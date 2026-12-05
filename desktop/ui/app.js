@@ -903,6 +903,20 @@ const SLASH_COMMANDS = [
 let activeSlashIndex = 0;
 
 function setupPcControlBar() {
+  const chkCitations = document.getElementById("chk-show-citations");
+  if (chkCitations) {
+    const savedShow = localStorage.getItem("hugur_show_citations");
+    const showCit = savedShow !== "0";
+    chkCitations.checked = showCit;
+    document.body.classList.toggle("hide-web-citations", !showCit);
+    chkCitations.addEventListener("change", () => {
+      const enabled = !!chkCitations.checked;
+      localStorage.setItem("hugur_show_citations", enabled ? "1" : "0");
+      document.body.classList.toggle("hide-web-citations", !enabled);
+      showToast(enabled ? "Web Citations drawer enabled (collapsed until clicked)" : "Web Citations hidden in chat", "info");
+    });
+  }
+
   const chkPc = document.getElementById("chk-pc-control-mode");
   const btnAbort = document.getElementById("btn-pc-abort");
   if (!chkPc) return;
@@ -2893,11 +2907,27 @@ function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "",
   }
 
   if (grounding && grounding.length > 0) {
+    const _decodeCitTitle = (rawTitle) => {
+      const s = String(rawTitle || "");
+      if (!s.includes("&")) return s;
+      const tmp = document.createElement("textarea");
+      tmp.innerHTML = s;
+      return tmp.value;
+    };
     html += `
-      <div class="grounding-badge-list">
-        <span class="grounding-label">${SVG_ICONS.globe} Web Citations:</span>
-        ${grounding.map(g => `<a href="${escapeHtml(sanitizeUrl(g.url))}" target="_blank" rel="noopener noreferrer" class="grounding-pill">${escapeHtml(g.title || g.url)}</a>`).join("")}
-      </div>
+      <details class="grounding-collapsible">
+        <summary class="grounding-summary">
+          <span class="grounding-summary-left">${SVG_ICONS.globe} <span>Web Citations (${grounding.length})</span></span>
+          <span class="fc-toggle-hint">Show Sources &#9662;</span>
+        </summary>
+        <div class="grounding-badge-list">
+          ${grounding.map(g => {
+            const cleanTitle = _decodeCitTitle(g.title || g.url);
+            const host = (() => { try { return new URL(sanitizeUrl(g.url)).hostname.replace(/^www\./, ""); } catch (_) { return ""; } })();
+            return `<a href="${escapeHtml(sanitizeUrl(g.url))}" target="_blank" rel="noopener noreferrer" class="grounding-pill" title="${escapeHtml(g.url || "")}">${escapeHtml(cleanTitle)}${host ? `<span class="grounding-host">${escapeHtml(host)}</span>` : ""}</a>`;
+          }).join("")}
+        </div>
+      </details>
     `;
   }
 
@@ -4428,6 +4458,42 @@ const MCP_PRESETS = {
     read_only: true,
     lockdown_mode: true,
     desc: "Remote Streamable HTTP / SSE MCP capability provider"
+  },
+  context7: {
+    name: "context7-docs",
+    transport: "stdio",
+    cmd: "npx -y @upstash/context7-mcp",
+    toolsets: "docs,libraries",
+    read_only: true,
+    lockdown_mode: true,
+    desc: "Upstash Context7: live version-specific documentation MCP server"
+  },
+  playwright: {
+    name: "playwright-browser",
+    transport: "stdio",
+    cmd: "npx -y @playwright/mcp@latest",
+    toolsets: "browser,accessibility_tree,e2e",
+    read_only: false,
+    lockdown_mode: true,
+    desc: "Microsoft Playwright MCP: fast browser automation via accessibility tree"
+  },
+  devtools: {
+    name: "chrome-devtools",
+    transport: "stdio",
+    cmd: "npx -y chrome-devtools-mcp@latest",
+    toolsets: "devtools,network,dom,performance",
+    read_only: true,
+    lockdown_mode: true,
+    desc: "Official Chrome DevTools MCP: DOM, network, console & performance diagnostics"
+  },
+  markitdown: {
+    name: "markitdown-docs",
+    transport: "stdio",
+    cmd: "uvx markitdown-mcp",
+    toolsets: "documents,pdf,office",
+    read_only: true,
+    lockdown_mode: false,
+    desc: "Microsoft MarkItDown MCP: convert PDF, Word, Excel, PPT & HTML to Markdown"
   }
 };
 
@@ -4727,13 +4793,161 @@ function renderAgencyDirectory() {
   });
 }
 
+let mcpVerifiedCatalog = [];
+let mcpInstalledNamesSet = new Set();
+
+function _formatStarCount(n) {
+  const num = Number(n || 0);
+  if (num >= 1000) return `${(num / 1000).toFixed(1).replace(/\.0$/, "")}k`;
+  return String(num);
+}
+
+function renderMcpVerifiedRegistry() {
+  const grid = document.getElementById("mcp-verified-registry-grid");
+  if (!grid) return;
+  const q = (document.getElementById("mcp-registry-search")?.value || "").trim().toLowerCase();
+  const filtered = q
+    ? mcpVerifiedCatalog.filter((it) =>
+        `${it.name || ""} ${it.title || ""} ${it.source || ""} ${it.description || ""} ${(it.toolsets || []).join(" ")}`.toLowerCase().includes(q)
+      )
+    : mcpVerifiedCatalog;
+  grid.innerHTML = "";
+  if (filtered.length === 0) {
+    grid.innerHTML = `<div class="text-muted p-2">No matching GitHub verified MCP servers found.</div>`;
+    return;
+  }
+  filtered.forEach((item) => {
+    const isAdded = mcpInstalledNamesSet.has(String(item.name || "").toLowerCase());
+    const stars = Number(item.github_stars || 0);
+    const card = document.createElement("div");
+    card.className = "mcp-registry-card";
+    card.innerHTML = `
+      <div class="mcp-reg-head">
+        <div class="mcp-reg-title-row">
+          <strong>${escapeHtml(item.title || item.name)}</strong>
+          <span class="mcp-tier-badge ${(item.trust_tier || "verified").toLowerCase()}">${escapeHtml(item.trust_tier || "Verified")}</span>
+          ${stars > 0 ? `<span class="mcp-star-badge" title="GitHub Repository Stars">&#9733; ${_formatStarCount(stars)}</span>` : ""}
+        </div>
+        <button type="button" class="btn ${isAdded ? "btn-secondary" : "btn-primary"} btn-xs btn-install-mcp-reg" ${isAdded ? "disabled" : ""}>
+          ${isAdded ? "Added ✓" : "+ Add MCP"}
+        </button>
+      </div>
+      <div class="mcp-desc">${escapeHtml(item.description || "")}</div>
+      <div class="mcp-reg-meta">
+        ${item.github_url ? `<a href="${escapeHtml(sanitizeUrl(item.github_url))}" target="_blank" rel="noopener noreferrer" class="vis-link">${escapeHtml(item.source || "GitHub")}</a>` : `<span class="text-muted">${escapeHtml(item.source || "")}</span>`}
+        <code class="mcp-reg-cmd font-mono-target">${escapeHtml(item.command || item.remote_url || "")}</code>
+      </div>
+    `;
+    const btnAdd = card.querySelector(".btn-install-mcp-reg");
+    if (btnAdd && !isAdded) {
+      btnAdd.addEventListener("click", async () => {
+        if (item.requires_secret_ref) {
+          // Pre-fill form so user can enter encrypted DPAPI secret cleanly
+          if (mcpNameInput) mcpNameInput.value = item.name || "";
+          if (mcpTransportSelect) mcpTransportSelect.value = item.transport || "stdio";
+          if (mcpCmdInput) mcpCmdInput.value = item.command || "";
+          if (mcpDescInput) mcpDescInput.value = item.description || "";
+          const tsEl = document.getElementById("mcp-toolsets-input");
+          const roEl = document.getElementById("mcp-readonly-check");
+          const ldEl = document.getElementById("mcp-lockdown-check");
+          const secEl = document.getElementById("mcp-secret-input");
+          if (tsEl) tsEl.value = Array.isArray(item.toolsets) ? item.toolsets.join(",") : "";
+          if (roEl) roEl.checked = !!item.supports_read_only;
+          if (ldEl) ldEl.checked = item.supports_lockdown !== false;
+          secEl?.focus();
+          showToast(`Loaded "${item.title}". Enter ${item.secret_env_var || "API token"} above (encrypted via DPAPI) and click Save & Connect.`, "info");
+          return;
+        }
+        const ok = await showPaiConfirm({
+          title: "Install Verified GitHub MCP Server",
+          badge: item.trust_tier || "Verified",
+          badgeTone: "info",
+          message: `Register "${item.title}" (${item.source}) into HUGUR's capability firewall?`,
+          safetyNote: `Command: ${item.command}${item.supports_lockdown ? " [Lockdown Guard Active]" : ""}`,
+          confirmText: "Approve & Add",
+          cancelText: "Cancel",
+        });
+        if (!ok) return;
+        btnAdd.disabled = true;
+        try {
+          const res = await fetch(`${API_BASE}/api/mcp/save`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              name: item.name,
+              transport: item.transport || "stdio",
+              command: item.command,
+              description: item.description,
+              toolsets: item.toolsets || [],
+              read_only: !!item.supports_read_only,
+              lockdown_mode: item.supports_lockdown !== false,
+              confirm: true,
+            }),
+          });
+          const d = await res.json();
+          if (d.success) {
+            showToast(`Added verified MCP server "${item.name}"! Click Connect whenever ready.`, "success");
+            loadMcpServers();
+          } else {
+            showToast(d.error || "Failed to add MCP server", "error");
+            btnAdd.disabled = false;
+          }
+        } catch (err) {
+          showToast(`Error adding MCP server: ${err.message}`, "error");
+          btnAdd.disabled = false;
+        }
+      });
+    }
+    grid.appendChild(card);
+  });
+}
+
+async function loadMcpVerifiedRegistry(refreshLive = false) {
+  const searchEl = document.getElementById("mcp-registry-search");
+  const syncBtn = document.getElementById("btn-sync-github-mcp");
+  if (searchEl && !searchEl._wired) {
+    searchEl._wired = true;
+    searchEl.addEventListener("input", () => renderMcpVerifiedRegistry());
+  }
+  if (syncBtn && !syncBtn._wired) {
+    syncBtn._wired = true;
+    syncBtn.addEventListener("click", () => loadMcpVerifiedRegistry(true));
+  }
+  if (refreshLive && syncBtn) {
+    syncBtn.disabled = true;
+    syncBtn.textContent = "Syncing...";
+  }
+  try {
+    const q = encodeURIComponent((searchEl?.value || "").trim());
+    const res = await fetch(`${API_BASE}/api/mcp/registry?q=${q}&refresh=${refreshLive ? "1" : "0"}`);
+    const data = await res.json();
+    if (data.success && Array.isArray(data.catalog)) {
+      mcpVerifiedCatalog = data.catalog;
+      renderMcpVerifiedRegistry();
+      if (refreshLive && data.message) {
+        showToast(data.message, data.synced_live ? "success" : "warning");
+      }
+    }
+  } catch (err) {
+    console.error("Failed to load MCP registry:", err);
+  } finally {
+    if (refreshLive && syncBtn) {
+      syncBtn.disabled = false;
+      syncBtn.textContent = "Sync GitHub Stars";
+    }
+  }
+}
+
 async function loadMcpServers() {
   if (!mcpServersGrid) return;
   try {
     const res = await fetch(`${API_BASE}/api/mcp/list`);
     const data = await res.json();
     if (data.success) {
-      renderMcpServers(data.servers || []);
+      const srvList = data.servers || [];
+      mcpInstalledNamesSet = new Set(srvList.map((s) => String(s.name || "").toLowerCase()));
+      renderMcpServers(srvList);
+      loadMcpVerifiedRegistry(false);
     }
   } catch (err) {
     console.error("Failed to load MCP servers:", err);
@@ -9137,8 +9351,42 @@ function renderRichVisualCard(v) {
   return "";
 }
 
+function _renderColorProgressBar(pct, inverse = false, note = "") {
+  const cleanPct = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)));
+  let cls = "meter-good";
+  if (inverse) {
+    cls = cleanPct >= 88 ? "meter-crit" : (cleanPct >= 68 ? "meter-warn" : "meter-good");
+  } else {
+    cls = cleanPct >= 70 ? "meter-good" : (cleanPct >= 40 ? "meter-warn" : "meter-crit");
+  }
+  const safeNote = note ? ` <span class="chat-meter-note">${escapeHtml(note)}</span>` : "";
+  return `<span class="chat-meter-wrap" title="${cleanPct}%"><span class="chat-meter-track"><span class="chat-meter-fill ${cls}" style="width: ${Math.max(4, cleanPct)}%;"></span></span><span class="chat-meter-pct ${cls}">${cleanPct}%</span>${safeNote}</span>`;
+}
+
 function _applyInlineMd(rawEscaped) {
   let s = rawEscaped;
+  // Convert legacy `[#####]` / `[###..]` or colored emoji percentage badges to crisp Red/Yellow/Green bars
+  const barSpans = [];
+  s = s.replace(
+    /(?:<strong>)?(\d{1,3})%(?:<\/strong>)?\s*(?:`)?\[([#.]{3,10})\](?:`)?/gi,
+    (_, pctStr) => {
+      const idx = barSpans.length;
+      barSpans.push(_renderColorProgressBar(parseInt(pctStr, 10), false));
+      return `__COLOR_BAR_${idx}__`;
+    }
+  );
+  s = s.replace(/`?\[(#+)(\.*)\]`?/g, (_, hashes, dots) => {
+    const total = Math.max(1, hashes.length + dots.length);
+    const pct = Math.round((hashes.length / total) * 100);
+    const idx = barSpans.length;
+    barSpans.push(_renderColorProgressBar(pct, false));
+    return `__COLOR_BAR_${idx}__`;
+  });
+  s = s.replace(/(?:🟢|🟡|🔴)\s*(\d{1,3})%(?:\s*\((Strong|Fair|Weak)\))?/gi, (_, pctStr, lbl) => {
+    const idx = barSpans.length;
+    barSpans.push(_renderColorProgressBar(parseInt(pctStr, 10), false, lbl || ""));
+    return `__COLOR_BAR_${idx}__`;
+  });
   // Inline code first (protect inner chars cleanly)
   const codeSpans = [];
   s = s.replace(/`([^`]+)`/g, (_, inner) => {
@@ -9154,6 +9402,7 @@ function _applyInlineMd(rawEscaped) {
   s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
   s = s.replace(/\*([^*\n]+)\*/g, "<em>$1</em>");
   s = s.replace(/__INLINE_CODE_(\d+)__/g, (_, idx) => codeSpans[Number(idx)] || "");
+  s = s.replace(/__COLOR_BAR_(\d+)__/g, (_, idx) => barSpans[Number(idx)] || "");
   return s;
 }
 
@@ -9225,7 +9474,16 @@ function formatMarkdown(text) {
         i++;
       }
       const thead = `<thead><tr>${headers.map((h) => `<th>${_applyInlineMd(h)}</th>`).join("")}</tr></thead>`;
-      const tbody = `<tbody>${rows.map((r) => `<tr>${r.map((c) => `<td>${_applyInlineMd(c)}</td>`).join("")}</tr>`).join("")}</tbody>`;
+      const tbody = `<tbody>${rows.map((r) => `<tr>${r.map((c, cIdx) => {
+        const hdr = String(headers[cIdx] || "").toLowerCase();
+        const plainCell = String(c || "").replace(/<[^>]+>/g, "").trim();
+        const pctOnly = plainCell.match(/^(\d{1,3}(?:\.\d+)?)%$/);
+        if (pctOnly && /(signal|usage|used|battery|health|load|progress|confidence|score)/.test(hdr)) {
+          const inv = /(usage|used|load)/.test(hdr);
+          return `<td>${_renderColorProgressBar(parseFloat(pctOnly[1]), inv)}</td>`;
+        }
+        return `<td>${_applyInlineMd(c)}</td>`;
+      }).join("")}</tr>`).join("")}</tbody>`;
       out.push(`<div class="md-table-wrap"><table class="md-table">${thead}${tbody}</table></div>`);
       continue;
     }

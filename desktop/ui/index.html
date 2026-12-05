@@ -317,6 +317,14 @@
                       <span>PC Control</span>
                     </span>
                   </label>
+                  <label class="toggle-pill" id="label-show-citations" title="Show or Hide Web Citations under chat replies">
+                    <input type="checkbox" id="chk-show-citations" checked />
+                    <span class="toggle-slider"></span>
+                    <span class="toggle-text">
+                      <svg class="pill-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><line x1="2" y1="12" x2="22" y2="12"></line><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path></svg>
+                      <span>Citations</span>
+                    </span>
+                  </label>
                   <button type="button" id="btn-pc-abort" class="btn-pc-abort hidden" title="Emergency Stop PC Automation">
                     <span>Stop PC</span>
                   </button>
@@ -549,6 +557,10 @@
             <div class="mcp-preset-pills">
               <span class="preset-pill-label">Registry Presets:</span>
               <button type="button" class="preset-pill-btn btn-mcp-preset" data-preset="github">GitHub Official</button>
+              <button type="button" class="preset-pill-btn btn-mcp-preset" data-preset="context7">Context7 Docs</button>
+              <button type="button" class="preset-pill-btn btn-mcp-preset" data-preset="playwright">Playwright</button>
+              <button type="button" class="preset-pill-btn btn-mcp-preset" data-preset="devtools">Chrome DevTools</button>
+              <button type="button" class="preset-pill-btn btn-mcp-preset" data-preset="markitdown">MarkItDown</button>
               <button type="button" class="preset-pill-btn btn-mcp-preset" data-preset="filesystem">Filesystem</button>
               <button type="button" class="preset-pill-btn btn-mcp-preset" data-preset="git">Git Inspector</button>
               <button type="button" class="preset-pill-btn btn-mcp-preset" data-preset="fetch">Web Fetch</button>
@@ -610,6 +622,23 @@
 
             <div class="mcp-servers-grid" id="mcp-servers-grid">
               <div class="loading-spinner">Loading MCP servers...</div>
+            </div>
+
+            <!-- GitHub Verified & High-Star MCP Marketplace -->
+            <div class="mcp-registry-section mt-4">
+              <div class="flex-between mb-2">
+                <div>
+                  <h4 class="mb-0">GitHub Verified &amp; High-Star MCP Registry</h4>
+                  <p class="text-muted text-xs mb-0">Official &amp; community-verified GitHub MCP servers ready for 1-click sandboxed integration.</p>
+                </div>
+                <div class="flex-center-gap">
+                  <input type="text" id="mcp-registry-search" class="form-input form-input-sm" placeholder="Filter MCP registry..." style="width: 190px;" />
+                  <button type="button" id="btn-sync-github-mcp" class="btn btn-secondary btn-xs" title="Fetch live GitHub star counts">Sync GitHub Stars</button>
+                </div>
+              </div>
+              <div class="mcp-registry-grid" id="mcp-verified-registry-grid">
+                <div class="text-muted p-2">Loading curated GitHub MCP catalog...</div>
+              </div>
             </div>
           </div>
 

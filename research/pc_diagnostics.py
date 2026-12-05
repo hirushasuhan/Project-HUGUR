@@ -76,12 +76,16 @@ def _run_argv(argv: List[str], timeout: float = 8.0) -> Tuple[bool, str]:
 
 
 def _signal_bar(pct_str: str) -> str:
+    """Returns a color-coded signal quality indicator without hash-character ASCII art."""
     try:
         val = int(re.sub(r"[^0-9]", "", str(pct_str or "0")) or "0")
     except Exception:
         val = 0
-    bars = max(1, min(5, (val + 19) // 20)) if val > 0 else 0
-    return ("#" * bars) + ("." * (5 - bars))
+    if val >= 70:
+        return f"🟢 {val}% (Strong)"
+    if val >= 40:
+        return f"🟡 {val}% (Fair)"
+    return f"🔴 {val}% (Weak)"
 
 
 def get_connected_wifi_interfaces(timeout: float = 6.0) -> List[Dict[str, str]]:
@@ -264,7 +268,7 @@ def get_wifi_full_report() -> Dict[str, Any]:
                 rssi_txt = f" ({rssi} dBm)" if rssi else ""
                 md.append(f"- **Adapter**: `{if_name}` — {desc}")
                 md.append(f"- **Connected SSID**: **{iface.get('ssid', 'Unknown')}** (`connected`)")
-                md.append(f"- **Signal Quality**: **{sig}** `[{_signal_bar(sig)}]`{rssi_txt}")
+                md.append(f"- **Signal Quality**: {_signal_bar(sig)}{rssi_txt}")
                 md.append(
                     f"- **Band / Channel / Radio**: {iface.get('band', '-')} · Channel `{iface.get('channel', '-')}` · {iface.get('radio_type', '-')}"
                 )
@@ -295,13 +299,12 @@ def get_wifi_full_report() -> Dict[str, Any]:
             bssids_low = {b.lower() for b in (net.get("bssids") or [])}
             is_conn = (ssid.lower() in connected_ssids) or bool(bssids_low & connected_bssids)
             status_lbl = "**Connected**" if is_conn else "Available"
-            sig = net.get("signal_display", "N/A")
-            bar = _signal_bar(sig)
+            sig_label = _signal_bar(sig)
             band_ch = f"{net.get('band', '-')} / Ch {net.get('channel', '-')}"
             sec = f"{net.get('auth', '-')} ({net.get('encryption', '-')})"
             ap_cnt = max(1, len(net.get("bssids") or []))
             md.append(
-                f"| {status_lbl} | `{ssid}` | {sig} `[{bar}]` | {band_ch} | {net.get('radio_type', '-')} | {sec} | {ap_cnt} |"
+                f"| {status_lbl} | `{ssid}` | {sig_label} | {band_ch} | {net.get('radio_type', '-')} | {sec} | {ap_cnt} |"
             )
 
     return {

@@ -582,6 +582,92 @@ class TestSelfEvolvingSkillLearnerAndAgency(unittest.TestCase):
             self.assertFalse(res["success"])
             self.assertTrue(res.get("blocked"))
 
+    def test_citation_relevance_station_identity_colored_bars_and_github_mcp(self) -> None:
+        import internet_service
+        import mcp_hub
+        import pc_diagnostics
+        from unittest.mock import patch
+
+        # 1. Standalone questions must NOT inherit prior turn entities via coreference
+        hist = [
+            {"role": "user", "content": "wifi report"},
+            {"role": "assistant", "content": "Connected to WPA2-Personal Hirusha A26 Realtek."},
+        ]
+        c_pres = thinking_engine.resolve_conversational_coreference(hist, "who is the president of the us?")
+        self.assertFalse(c_pres.needs_resolution)
+        self.assertEqual(c_pres.resolved_search_query, "who is the president of the us?")
+
+        hist_trump = [
+            {"role": "user", "content": "who is the president of the us?"},
+            {"role": "assistant", "content": "Donald Trump is the president of the United States."},
+        ]
+        c_mod = thinking_engine.resolve_conversational_coreference(hist_trump, "what model aye you?")
+        self.assertFalse(c_mod.needs_resolution)
+        self.assertNotIn("Donald", c_mod.resolved_search_query)
+
+        # Bridge helper must likewise keep standalone questions isolated
+        handler = PAIBridgeHandler.__new__(PAIBridgeHandler)
+        q_pres, _ = handler._compact_and_align_conversation_history(hist, "who is the president of the us?")
+        self.assertNotIn("WPA2", q_pres)
+        q_mod, _ = handler._compact_and_align_conversation_history(hist_trump, "what model aye you?")
+        self.assertNotIn("Donald", q_mod)
+
+        # 2. Citation HTML entity unescape + relevance filtering drops off-topic citations
+        dirty_cites = [
+            {
+                "title": "WPA2-Personal and PSK - HackTricks",
+                "url": "https://book.hacktricks.example/wpa2",
+                "snippet": "Wi-Fi security modes and WPA2-CCMP key exchange",
+            },
+            {
+                "title": "Donald Trump &#x27;Male Model&#x27; Story",
+                "url": "https://news.example/trump-model",
+                "snippet": "Donald Trump speech quote",
+            },
+            {
+                "title": "President of the United States - Wikipedia",
+                "url": "https://en.wikipedia.org/wiki/President_of_the_United_States",
+                "snippet": "Donald Trump assumed office as the 47th President of the United States.",
+            },
+        ]
+        rel = internet_service.filter_relevant_citations(
+            "who is the president of the us?",
+            dirty_cites,
+            response_text="The president of the United States is Donald Trump.",
+        )
+        urls = [c["url"] for c in rel]
+        self.assertIn("https://en.wikipedia.org/wiki/President_of_the_United_States", urls)
+        self.assertNotIn("https://book.hacktricks.example/wpa2", urls)
+        self.assertEqual(
+            internet_service._clean_html_text("Quote &#x27;Test&#x27; &amp; Demo"),
+            "Quote 'Test' & Demo",
+        )
+
+        # 3. Color-coded signal bars must never emit ASCII '#' hashes
+        self.assertNotIn("#", pc_diagnostics._signal_bar("87%"))
+        self.assertIn("87%", pc_diagnostics._signal_bar("87%"))
+        self.assertIn("25%", pc_diagnostics._signal_bar("25%"))
+
+        # 4. Workstation vs AI Model system prompt framing
+        sys_p = thinking_engine.format_cognitive_system_prompt("2026-12-05", active_model="Local Ollama (qwen2.5:7b)")
+        self.assertNotIn("You are HUGUR AI,", sys_p)
+        self.assertIn("HUGUR AI Workstation", sys_p)
+        self.assertIn("Local Ollama (qwen2.5:7b)", sys_p)
+
+        # 5. GitHub Verified & High-Star MCP Registry + offline fail-closed negative control
+        cat = mcp_hub.MCPHubManager.search_registry_catalog()
+        sources = {item.get("source") for item in cat}
+        self.assertIn("github/github-mcp-server", sources)
+        self.assertIn("upstash/context7", sources)
+        self.assertIn("microsoft/playwright-mcp", sources)
+        self.assertIn("ChromeDevTools/chrome-devtools-mcp", sources)
+
+        hub = mcp_hub.MCPHubManager(offline_check_fn=lambda: False)
+        ok_sync, cat_offline, err_msg = hub.sync_github_verified_catalog()
+        self.assertFalse(ok_sync)
+        self.assertIn("Offline Air-Gap Mode", err_msg)
+        self.assertGreaterEqual(len(cat_offline), 10)
+
 
 if __name__ == "__main__":
     unittest.main()

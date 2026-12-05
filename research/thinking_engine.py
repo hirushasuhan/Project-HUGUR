@@ -387,7 +387,13 @@ def format_cognitive_system_prompt(
 
     prompt_lines = [
         "<pai_cognitive_core>",
-        "You are HUGUR AI, a privacy-first personal assistant and autonomous engineering system.",
+        "You are an AI model operating inside HUGUR AI Workstation (Personal AI Station — a multi-model local and cloud engineering platform, NOT a single standalone AI model itself).",
+        "",
+        "<identity_and_station_protocol>",
+        "- HUGUR AI Workstation is the Personal AI Station software shell that orchestrates local (Ollama) and cloud AI models, tools, memory, and sandboxes.",
+        "- NEVER say 'Hey. I'm HUGUR AI' or claim that HUGUR itself is an AI model.",
+        "- When the user asks 'what model are you?', 'who are you?', or 'oyage model eka mokakda?', clearly state that they are interacting with HUGUR AI Workstation (Personal AI Station) powered by the active model/routing mode listed in <operational_parameters>.",
+        "</identity_and_station_protocol>",
         "",
         "<thinking_protocol>",
         "For complex, analytical, mathematical, algorithmic, or puzzle queries, you MUST think inside <think>...</think> tags before delivering your final answer.",
@@ -662,8 +668,25 @@ class CoreferenceResolution:
 
 _ANAPHOR_PATTERN = re.compile(
     r"\b(it|its|itself|that|this|those|these|they|them|their|he|him|his|she|her|"
-    r"eka|eke|eeka|ekata|ekak|meeka|meka|eya|eyaa|eyage|oya|oka|gena|gana|"
-    r"mokakda|kawda|kiyanna|thawa|poddak|again|same)\b",
+    r"eka|eke|eeka|ekata|meeka|meka|eya|eyaa|eyage|oka|okata|again|same)\b",
+    re.IGNORECASE,
+)
+
+_CONTINUATION_PHRASE_RE = re.compile(
+    r"(?:\b(tell me more|what about|and what about|explain further|more details|continue|follow up)\b|"
+    r"\b(thawa kiyanna|poddak kiyanna|eka gana|eeka gana|eka gena|eeka gena|thawa wisthara)\b)",
+    re.IGNORECASE,
+)
+
+_STANDALONE_TOPIC_RE = re.compile(
+    r"^\s*(?:who\s+(?:is|are|was|were)\b|what\s+(?:model|is|are|was|were)\b|"
+    r"which\s+(?:model|one|country|language)\b|where\s+(?:is|are|was)\b|"
+    r"when\s+(?:is|was|did|were)\b|define\s+|hi\b|hello\b|hey\b|thanks?\b)",
+    re.IGNORECASE,
+)
+
+_STRONG_PRONOUN_RE = re.compile(
+    r"\b(it|its|itself|those|these|they|them|their|he|him|his|she|her|eeka|eya|eyaa|eyage|oka)\b",
     re.IGNORECASE,
 )
 
@@ -760,8 +783,17 @@ def resolve_conversational_coreference(
         )
 
     has_anaphor = bool(_ANAPHOR_PATTERN.search(clean_cur))
+    has_continuation = bool(_CONTINUATION_PHRASE_RE.search(clean_cur))
+    has_strong_pronoun = bool(_STRONG_PRONOUN_RE.search(clean_cur))
     words = clean_cur.split()
-    is_short_followup = len(words) <= 9
+    is_elliptical_fragment = (
+        len(words) <= 3
+        and not _STANDALONE_TOPIC_RE.search(clean_cur)
+        and clean_cur.lower().rstrip("?.!") not in {"hi", "hello", "hey", "ok", "okay", "thanks", "thank you"}
+    )
+    # Do not overwrite self-contained standalone questions (e.g. "who is the president of the us?", "what model are you?")
+    # unless they explicitly reference a prior pronoun ("he", "she", "it", "eeka", etc.) or continuation phrase.
+    is_standalone_question = bool(_STANDALONE_TOPIC_RE.search(clean_cur)) and not has_strong_pronoun and not has_continuation
 
     # Walk recent turns newest-first to gather topic terms (prioritizing last 2 turns, assistant+user)
     topic_terms: List[str] = []
@@ -786,7 +818,11 @@ def resolve_conversational_coreference(
     if not active_topic and last_user:
         active_topic = last_user[:80].strip()
 
-    needs_resolution = bool(active_topic) and (has_anaphor or (is_short_followup and len(topic_terms) >= 1))
+    needs_resolution = (
+        bool(active_topic)
+        and not is_standalone_question
+        and (has_anaphor or has_continuation or (is_elliptical_fragment and len(topic_terms) >= 1))
+    )
     if not needs_resolution:
         return CoreferenceResolution(
             needs_resolution=False,

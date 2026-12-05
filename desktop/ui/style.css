@@ -4225,6 +4225,185 @@ body:has(#floating-download-widget:not(.hidden)) .floating-update-widget { botto
 .vis-link:hover {
   text-decoration: underline;
 }
+/* Web Citations Collapsible Drawer & Pill Chips */
+body.hide-web-citations .grounding-collapsible {
+  display: none !important;
+}
+.grounding-collapsible {
+  margin-top: 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--bg-surface);
+  overflow: hidden;
+}
+.grounding-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 10px;
+  cursor: pointer;
+  list-style: none;
+  font-size: 12px;
+  color: var(--text-secondary);
+  user-select: none;
+}
+.grounding-summary::-webkit-details-marker {
+  display: none;
+}
+.grounding-summary-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+}
+.grounding-badge-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 10px 10px 10px;
+  border-top: 1px solid var(--border-subtle);
+}
+.grounding-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-card);
+  color: var(--text-main);
+  font-size: 11.5px;
+  text-decoration: none;
+  max-width: 100%;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.grounding-pill:hover {
+  border-color: var(--border-glow);
+  background: var(--bg-card-hover);
+  text-decoration: none;
+}
+.grounding-host {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+}
+
+/* Inline Colored Progress Bars (Red / Yellow / Green) for Chat Reports & Tables */
+.chat-meter-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  vertical-align: middle;
+}
+.chat-meter-track {
+  width: 74px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  overflow: hidden;
+  display: inline-block;
+}
+.chat-meter-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+.chat-meter-fill.meter-good { background: #22c55e; }
+.chat-meter-fill.meter-warn { background: #f59e0b; }
+.chat-meter-fill.meter-crit { background: #ef4444; }
+.chat-meter-pct {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 700;
+}
+.chat-meter-pct.meter-good { color: #16a34a; }
+.chat-meter-pct.meter-warn { color: #d97706; }
+.chat-meter-pct.meter-crit { color: #dc2626; }
+[data-theme="dark"] .chat-meter-pct.meter-good { color: #4ade80; }
+[data-theme="dark"] .chat-meter-pct.meter-warn { color: #fbbf24; }
+[data-theme="dark"] .chat-meter-pct.meter-crit { color: #f87171; }
+.chat-meter-note {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+/* Verified GitHub MCP Registry Marketplace Grid */
+.mcp-registry-section {
+  border-top: 1px solid var(--border-subtle);
+  padding-top: 14px;
+}
+.mcp-registry-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(285px, 1fr));
+  gap: 10px;
+  margin-top: 10px;
+}
+.mcp-registry-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.mcp-reg-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+.mcp-reg-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  font-size: 12.5px;
+}
+.mcp-tier-badge {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  text-transform: uppercase;
+}
+.mcp-tier-badge.official { color: #22c55e; border-color: rgba(34, 197, 94, 0.4); background: rgba(34, 197, 94, 0.12); }
+.mcp-tier-badge.verified { color: #38bdf8; border-color: rgba(56, 189, 248, 0.4); background: rgba(56, 189, 248, 0.12); }
+.mcp-tier-badge.reference { color: #a855f7; border-color: rgba(168, 85, 247, 0.4); background: rgba(168, 85, 247, 0.12); }
+.mcp-tier-badge.native { color: #f59e0b; border-color: rgba(245, 158, 11, 0.4); background: rgba(245, 158, 11, 0.12); }
+.mcp-star-badge {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #d97706;
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  border-radius: 999px;
+  padding: 1px 6px;
+}
+[data-theme="dark"] .mcp-star-badge {
+  color: #fbbf24;
+}
+.mcp-reg-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11px;
+}
+.mcp-reg-cmd {
+  display: block;
+  font-size: 10.5px;
+  color: var(--text-muted);
+  background: var(--bg-code);
+  padding: 3px 6px;
+  border-radius: 5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .vis-terminal-out {
   margin: 0;
   padding: 10px;

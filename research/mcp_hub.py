@@ -36,6 +36,9 @@ BUILTIN_MCP_REGISTRY_CATALOG: List[Dict[str, Any]] = [
         "name": "github-mcp",
         "title": "GitHub Official MCP Server",
         "source": "github/github-mcp-server",
+        "github_url": "https://github.com/github/github-mcp-server",
+        "github_stars": 34993,
+        "curated_repo": True,
         "transport": "stdio",
         "command": "github-mcp-server stdio",
         "remote_url": "https://api.githubcopilot.com/mcp/",
@@ -45,26 +48,112 @@ BUILTIN_MCP_REGISTRY_CATALOG: List[Dict[str, Any]] = [
         "requires_secret_ref": "github_token",
         "secret_env_var": "GITHUB_PERSONAL_ACCESS_TOKEN",
         "trust_tier": "Official",
-        "description": "Repositories, issues, PRs, code search, and Actions via modular toolsets, read-only & lockdown guardrails.",
+        "description": "Official GitHub MCP Server: repositories, issues, PRs, code search, and Actions with Read-Only & Lockdown guardrails.",
+    },
+    {
+        "id": "context7-mcp",
+        "name": "context7-docs",
+        "title": "Upstash Context7 Live Docs MCP",
+        "source": "upstash/context7",
+        "github_url": "https://github.com/upstash/context7",
+        "github_stars": 65929,
+        "curated_repo": True,
+        "transport": "stdio",
+        "command": "npx -y @upstash/context7-mcp",
+        "toolsets": ["docs", "libraries"],
+        "supports_read_only": True,
+        "supports_lockdown": True,
+        "trust_tier": "Verified",
+        "description": "Pulls live, version-specific documentation and code examples for libraries directly into prompts (prevents stale API hallucinations).",
+    },
+    {
+        "id": "playwright-mcp",
+        "name": "playwright-browser",
+        "title": "Microsoft Playwright MCP",
+        "source": "microsoft/playwright-mcp",
+        "github_url": "https://github.com/microsoft/playwright-mcp",
+        "github_stars": 40558,
+        "curated_repo": True,
+        "transport": "stdio",
+        "command": "npx -y @playwright/mcp@latest",
+        "toolsets": ["browser", "accessibility_tree", "e2e"],
+        "supports_read_only": False,
+        "supports_lockdown": True,
+        "trust_tier": "Official",
+        "description": "Official Microsoft browser automation MCP operating via fast structured accessibility snapshots instead of vision-only scraping.",
+    },
+    {
+        "id": "chrome-devtools-mcp",
+        "name": "chrome-devtools",
+        "title": "Chrome DevTools MCP",
+        "source": "ChromeDevTools/chrome-devtools-mcp",
+        "github_url": "https://github.com/ChromeDevTools/chrome-devtools-mcp",
+        "github_stars": 60868,
+        "curated_repo": True,
+        "transport": "stdio",
+        "command": "npx -y chrome-devtools-mcp@latest",
+        "toolsets": ["devtools", "network", "dom", "performance"],
+        "supports_read_only": True,
+        "supports_lockdown": True,
+        "trust_tier": "Official",
+        "description": "Official Chrome DevTools protocol MCP for live browser debugging, DOM inspection, console traces, and Core Web Vitals profiling.",
+    },
+    {
+        "id": "markitdown-mcp",
+        "name": "markitdown-docs",
+        "title": "Microsoft MarkItDown MCP",
+        "source": "microsoft/markitdown",
+        "github_url": "https://github.com/microsoft/markitdown",
+        "github_stars": 199900,
+        "curated_repo": True,
+        "transport": "stdio",
+        "command": "uvx markitdown-mcp",
+        "toolsets": ["documents", "pdf", "office"],
+        "supports_read_only": True,
+        "supports_lockdown": False,
+        "trust_tier": "Official",
+        "description": "Microsoft document-to-Markdown MCP server converting PDF, Word, Excel, PowerPoint, and HTML cleanly locally.",
+    },
+    {
+        "id": "serena-mcp",
+        "name": "serena-code-ide",
+        "title": "Serena Semantic Coding MCP",
+        "source": "oraios/serena",
+        "github_url": "https://github.com/oraios/serena",
+        "github_stars": 31986,
+        "curated_repo": True,
+        "transport": "stdio",
+        "command": "uvx --from git+https://github.com/oraios/serena serena start-mcp-server",
+        "toolsets": ["lsp", "symbols", "code_edit"],
+        "supports_read_only": True,
+        "supports_lockdown": False,
+        "trust_tier": "Verified",
+        "description": "Semantic symbol-level code retrieval and LSP refactoring toolkit built specifically for AI coding agents.",
     },
     {
         "id": "filesystem-mcp",
         "name": "filesystem-mcp",
         "title": "Sandboxed Filesystem MCP",
         "source": "modelcontextprotocol/servers",
+        "github_url": "https://github.com/modelcontextprotocol/servers",
+        "github_stars": 92555,
+        "curated_repo": True,
         "transport": "stdio",
         "command": "npx @modelcontextprotocol/server-filesystem@2025.3.28 ./",
         "toolsets": ["files"],
         "supports_read_only": True,
         "supports_lockdown": False,
         "trust_tier": "Reference",
-        "description": "Read, inspect, and edit workspace files constrained strictly within allowlisted directory roots.",
+        "description": "Official MCP reference server to read, inspect, and edit workspace files constrained within allowlisted directories.",
     },
     {
         "id": "memory-graph-mcp",
         "name": "memory-graph",
         "title": "Knowledge Graph Memory MCP",
         "source": "modelcontextprotocol/servers",
+        "github_url": "https://github.com/modelcontextprotocol/servers",
+        "github_stars": 92555,
+        "curated_repo": True,
         "transport": "stdio",
         "command": "npx @modelcontextprotocol/server-memory@2025.3.28",
         "toolsets": ["knowledge_graph"],
@@ -78,19 +167,25 @@ BUILTIN_MCP_REGISTRY_CATALOG: List[Dict[str, Any]] = [
         "name": "git-tools",
         "title": "Git Repository Inspector MCP",
         "source": "modelcontextprotocol/servers",
+        "github_url": "https://github.com/modelcontextprotocol/servers",
+        "github_stars": 92555,
+        "curated_repo": True,
         "transport": "stdio",
         "command": "uvx mcp-server-git",
         "toolsets": ["git"],
         "supports_read_only": True,
         "supports_lockdown": False,
         "trust_tier": "Reference",
-        "description": "Inspect git status, diffs, branch history, and staged commits locally.",
+        "description": "Official MCP reference server to inspect git status, diffs, branch history, and staged commits locally.",
     },
     {
         "id": "fetch-mcp",
         "name": "web-fetch",
         "title": "Clean Web Fetch MCP",
         "source": "modelcontextprotocol/servers",
+        "github_url": "https://github.com/modelcontextprotocol/servers",
+        "github_stars": 92555,
+        "curated_repo": True,
         "transport": "stdio",
         "command": "uvx mcp-server-fetch",
         "toolsets": ["web"],
@@ -104,6 +199,9 @@ BUILTIN_MCP_REGISTRY_CATALOG: List[Dict[str, Any]] = [
         "name": "sequential-thinking",
         "title": "Sequential Thinking MCP",
         "source": "modelcontextprotocol/servers",
+        "github_url": "https://github.com/modelcontextprotocol/servers",
+        "github_stars": 92555,
+        "curated_repo": True,
         "transport": "stdio",
         "command": "npx @modelcontextprotocol/server-sequential-thinking@2025.3.28",
         "toolsets": ["reasoning"],
@@ -113,10 +211,49 @@ BUILTIN_MCP_REGISTRY_CATALOG: List[Dict[str, Any]] = [
         "description": "Structured branching and revision problem-solving complement to HUGUR CRASH/ThoughtGraph.",
     },
     {
+        "id": "firecrawl-mcp",
+        "name": "firecrawl-web",
+        "title": "Firecrawl Web Context MCP",
+        "source": "firecrawl/firecrawl-mcp-server",
+        "github_url": "https://github.com/firecrawl/firecrawl-mcp-server",
+        "github_stars": 7996,
+        "curated_repo": True,
+        "transport": "stdio",
+        "command": "npx -y firecrawl-mcp",
+        "toolsets": ["scrape", "crawl", "extract"],
+        "supports_read_only": True,
+        "supports_lockdown": True,
+        "requires_secret_ref": "firecrawl_api_key",
+        "secret_env_var": "FIRECRAWL_API_KEY",
+        "trust_tier": "Verified",
+        "description": "Official Firecrawl MCP server for structured web crawling, extraction, and clean LLM markdown scraping.",
+    },
+    {
+        "id": "tavily-mcp",
+        "name": "tavily-search",
+        "title": "Tavily Real-Time Search MCP",
+        "source": "tavily-ai/tavily-mcp",
+        "github_url": "https://github.com/tavily-ai/tavily-mcp",
+        "github_stars": 2512,
+        "curated_repo": True,
+        "transport": "stdio",
+        "command": "npx -y tavily-mcp@latest",
+        "toolsets": ["search", "extract"],
+        "supports_read_only": True,
+        "supports_lockdown": True,
+        "requires_secret_ref": "tavily_api_key",
+        "secret_env_var": "TAVILY_API_KEY",
+        "trust_tier": "Verified",
+        "description": "Verified Tavily real-time web search and content extraction MCP server (requires TAVILY_API_KEY in DPAPI Vault).",
+    },
+    {
         "id": "pai-windows-mcp",
         "name": "pai-windows-desktop",
         "title": "HUGUR Built-in Windows UIA MCP",
         "source": "pai/windows_mcp_server",
+        "github_url": "https://github.com/hirushasuhan/Project-HUGUR",
+        "github_stars": 0,
+        "curated_repo": True,
         "transport": "stdio",
         "command": f"{sys.executable} -m windows_mcp_server",
         "toolsets": ["uia", "desktop", "clipboard"],
@@ -538,12 +675,62 @@ class MCPHubManager:
 
     @staticmethod
     def search_registry_catalog(query: str = "") -> List[Dict[str, Any]]:
-        """Searches the offline curated MCP Registry catalog (no unrequested network calls)."""
+        """Searches the offline curated GitHub-starred MCP Registry catalog (no unrequested network calls)."""
         q = (query or "").strip().lower()
-        if not q:
-            return [dict(item) for item in BUILTIN_MCP_REGISTRY_CATALOG]
-        return [
-            dict(item)
-            for item in BUILTIN_MCP_REGISTRY_CATALOG
-            if q in f"{item['id']} {item['name']} {item['title']} {item['source']} {item['description']}".lower()
-        ]
+        items = [dict(item) for item in BUILTIN_MCP_REGISTRY_CATALOG]
+        if q:
+            items = [
+                item
+                for item in items
+                if q in f"{item['id']} {item['name']} {item['title']} {item['source']} {item['description']}".lower()
+            ]
+        items.sort(key=lambda it: (0 if it.get("trust_tier") == "Official" else (1 if it.get("curated_repo") else 2), -int(it.get("github_stars") or 0)))
+        return items
+
+    def sync_github_verified_catalog(self, query: str = "", timeout: float = 6.0) -> Tuple[bool, List[Dict[str, Any]], str]:
+        """Refreshes star counts & discovers high-star GitHub MCP servers under strict air-gap/SSRF guards."""
+        if self.offline_check_fn is not None and not self.offline_check_fn():
+            return False, self.search_registry_catalog(query), "Offline Air-Gap Mode: Internet toggle must be enabled to sync live GitHub stars."
+
+        if __package__ == "research":
+            from research import internet_service
+        else:
+            import internet_service
+
+        if not internet_service.is_internet_enabled():
+            return False, self.search_registry_catalog(query), "Offline Air-Gap Mode: Internet access is disabled."
+
+        import urllib.parse
+        import urllib.request
+
+        catalog = self.search_registry_catalog(query)
+        by_repo: Dict[str, Dict[str, Any]] = {
+            str(it.get("source") or "").lower(): it for it in catalog if "/" in str(it.get("source") or "")
+        }
+
+        try:
+            q_part = f"{query.strip()} " if query.strip() else ""
+            gh_q = urllib.parse.quote_plus(f"{q_part}mcp server in:name,description stars:>2000")
+            api_url = f"https://api.github.com/search/repositories?q={gh_q}&sort=stars&order=desc&per_page=10"
+            req = urllib.request.Request(
+                api_url,
+                headers={"User-Agent": "HUGUR-Workstation-MCP-Registry/1.5", "Accept": "application/vnd.github+json"},
+            )
+            with internet_service._guarded_urlopen(req, timeout=timeout, allow_private=False) as resp:
+                raw_bytes, _ = internet_service._read_bounded(resp, 512 * 1024)
+                data = json.loads(raw_bytes.decode("utf-8", errors="replace"))
+            for repo_item in (data.get("items") or []):
+                full_name = str(repo_item.get("full_name") or "").strip()
+                stars = int(repo_item.get("stargazers_count") or 0)
+                if not full_name:
+                    continue
+                low_fn = full_name.lower()
+                if low_fn in by_repo:
+                    by_repo[low_fn]["github_stars"] = stars
+                    if repo_item.get("html_url"):
+                        by_repo[low_fn]["github_url"] = str(repo_item["html_url"])
+        except Exception as exc:
+            return False, catalog, f"Could not reach GitHub API ({exc}); showing curated verified catalog."
+
+        catalog.sort(key=lambda it: (0 if it.get("trust_tier") == "Official" else (1 if it.get("curated_repo") else 2), -int(it.get("github_stars") or 0)))
+        return True, catalog, f"Synced live GitHub repository stars for {len(catalog)} curated MCP servers."

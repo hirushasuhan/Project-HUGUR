@@ -119,6 +119,7 @@ try:
     )
     from research.internet_service import (
         fetch_live_weather,
+        filter_relevant_citations,
         get_live_grounding_context,
         is_internet_enabled,
         search_web,
@@ -160,6 +161,7 @@ except ImportError:
     )
     from internet_service import (
         fetch_live_weather,
+        filter_relevant_citations,
         get_live_grounding_context,
         is_internet_enabled,
         search_web,
@@ -2583,7 +2585,7 @@ def run_local_model_fusion(
 # -------------------------------------------------------------------------
 # Software Update Management Subsystem (ADR-005, TUF-Lite, GitHub Releases)
 # -------------------------------------------------------------------------
-PAI_CURRENT_VERSION = "1.5.2-beta.3"
+PAI_CURRENT_VERSION = "1.5.2"
 try:
     _curr_dir = Path(__file__).resolve().parent
     _v_candidates = [
@@ -3585,7 +3587,12 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._send_json({"success": True, "servers": enriched})
         elif path == "/api/mcp/registry":
             q = query_params.get("q", [""])[0]
-            self._send_json({"success": True, "catalog": _mcp_hub.search_registry_catalog(q)})
+            do_refresh = query_params.get("refresh", ["0"])[0] in ("1", "true", "yes")
+            if do_refresh:
+                ok_sync, cat_items, sync_msg = _mcp_hub.sync_github_verified_catalog(q)
+                self._send_json({"success": True, "synced_live": ok_sync, "message": sync_msg, "catalog": cat_items})
+            else:
+                self._send_json({"success": True, "synced_live": False, "catalog": _mcp_hub.search_registry_catalog(q)})
         elif path == "/api/mcp/tools":
             q = query_params.get("q", [""])[0]
             srv = query_params.get("server", [""])[0] or None
@@ -5498,17 +5505,22 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         coref = resolve_conversational_coreference(valid_msgs, current_prompt)
         aligned_search_query = coref.resolved_search_query if coref.needs_resolution else current_prompt
 
-        # Fallback legacy anaphoric alignment when coref didn't rewrite
+        # Fallback anaphoric alignment only when explicit continuation/pronoun triggers appear on non-standalone queries
         if not coref.needs_resolution:
             user_queries = [m["content"] for m in valid_msgs if m["role"] == "user"]
             last_user_query = user_queries[-1] if user_queries else ""
-            q_low = current_prompt.lower()
-            follow_up_triggers = (
-                "rate eka", "eka", "it", "that", "again", "why", "how much", "tell me more",
-                "poddak kiyanna", "mokakda", "what about", "and this", "continue", "give me",
-                "denna", "ko", "rate", "price", "val", "cost", "difference", "explain", "thawa"
+            q_low = current_prompt.lower().strip()
+            standalone_q = bool(
+                re.match(
+                    r"^(who\s+(is|are|was|were)|what\s+(model|is|are|was|were)|which\s+(model|one)|where\s+|when\s+|define\s+|hi\b|hello\b|hey\b)",
+                    q_low,
+                )
             )
-            is_follow_up = len(current_prompt.split()) <= 7 and any(trig in q_low for trig in follow_up_triggers)
+            follow_up_triggers = (
+                "rate eka", "eeka", "eka gana", "meeka", "that one", "again", "how much", "tell me more",
+                "poddak kiyanna", "what about", "and this", "continue", "thawa kiyanna", "explain further"
+            )
+            is_follow_up = (not standalone_q) and len(current_prompt.split()) <= 6 and any(trig in q_low for trig in follow_up_triggers)
             if is_follow_up and last_user_query:
                 aligned_search_query = f"{last_user_query} {current_prompt}".strip()
 
@@ -6201,18 +6213,31 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         coref_eval = resolve_conversational_coreference(history, mention_clean_query)
         aligned_search_query, contextual_prompt = self._compact_and_align_conversation_history(history, mention_clean_query)
 
+        # Detect self-identity / runtime station queries so we neither web-search garbage nor misrepresent the station as a model
+        is_station_identity_q = bool(
+            re.search(
+                r"\b(what\s+model\s+(?:are|aye|r|is)\s+(?:you|u|this|running)|which\s+model\s+(?:are|is)\s+(?:you|running)|"
+                r"who\s+(?:are|r)\s+you|what\s+(?:are|is)\s+you|oyage\s+model|oya\s+kawda|oyaa\s+kawda|what\s+is\s+hugur)\b",
+                mention_clean_query,
+                re.IGNORECASE,
+            )
+        )
+        is_casual_greeting = bool(
+            re.match(r"^\s*(?:hi|hello|hey|good\s+(?:morning|afternoon|evening)|ayubowan|kohomada|thanks?|thank\s+you|ok|okay)\W*$", mention_clean_query, re.IGNORECASE)
+        )
+
         # Proactive Search-First Arbiter: evaluate temporal stability
         temporal_eval = assess_temporal_stability(aligned_search_query if coref_eval.needs_resolution else mention_clean_query)
         search_first_query = temporal_eval.suggested_search_query or aligned_search_query
 
-        # Real-time Web Grounding: Pre-inject authoritative live internet references
+        # Real-time Web Grounding: Pre-inject authoritative live internet references (skip on station identity & casual greetings)
         grounding_citations = []
         grounding_context = ""
-        if is_internet_enabled():
+        if is_internet_enabled() and not is_station_identity_q and not is_casual_greeting:
             has_ground, ground_ctx, cites = get_live_grounding_context(search_first_query)
             if has_ground and ground_ctx:
                 grounding_context = ground_ctx
-                grounding_citations = cites
+                grounding_citations = filter_relevant_citations(search_first_query, cites)
 
         # System clock timestamp for temporal awareness
         import datetime
@@ -6344,29 +6369,6 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             })
         tool_idx_ctx = _mcp_hub.tool_index.compact_index_prompt()
 
-        # Build full cognitive system prompt with invariant KV prefix + dynamic mode tail
-        cognitive_system_prompt = format_cognitive_system_prompt(
-            clock_context=clock_str,
-            workspace_path=project_path if project_path else None,
-            internet_enabled=is_internet_enabled(),
-            memory_context=active_mem_ctx,
-            skills_context=skills_ctx,
-            user_voice_profile=voice_ctx,
-            oververbosity=3,
-            active_model=model,
-            context_mode_directive=context_mode_eval.directive,
-        )
-
-        puzzle_eval = detect_puzzle_or_constraints(raw_prompt)
-        puzzle_guidance = f"\n<puzzle_guidance>{puzzle_eval.guidance}</puzzle_guidance>\n" if puzzle_eval.is_puzzle else ""
-
-        clarification_eval = evaluate_clarification_vs_assumption(raw_prompt)
-        clarification_guidance = ""
-        if clarification_eval.action == "assume" and clarification_eval.assumptions:
-            clarification_guidance = f"\n<autonomous_assumption>Proceed with standard default: {'; '.join(clarification_eval.assumptions)}</autonomous_assumption>\n"
-        elif clarification_eval.action == "clarify" and clarification_eval.questions:
-            clarification_guidance = f"\n<clarification_protocol>Request is open-ended. If needed, ask these targeted questions: {'; '.join(clarification_eval.questions)}</clarification_protocol>\n"
-
         if _chat_abort_event.is_set():
             append_log("[Chat] Request cancelled by user prior to model inference.")
             return {"success": False, "aborted": True, "error": "Generation cancelled by user"}
@@ -6380,6 +6382,48 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         is_virtual = req_model_lower in ("auto", "auto:fast", "auto:smart", "fusion")
         has_keys = has_usable_cloud_keys()
         actual_model_used = model
+        if is_direct_local:
+            station_active_model_label = f"Local Ollama ({installed_map[req_model_lower]})"
+        elif is_internet_enabled() and has_keys and (is_cloud_model(model) or is_virtual):
+            cloud_target = get_active_cloud_model() or model
+            station_active_model_label = f"Cloud Model ({cloud_target}) via '{model}' routing"
+        elif installed_names:
+            station_active_model_label = f"Local Ollama ({resolve_local_virtual_model(model, installed_names)}) via '{model}' routing"
+        else:
+            station_active_model_label = f"{model} (HUGUR Multi-Model Router)"
+
+        # Build full cognitive system prompt with invariant KV prefix + dynamic mode tail
+        cognitive_system_prompt = format_cognitive_system_prompt(
+            clock_context=clock_str,
+            workspace_path=project_path if project_path else None,
+            internet_enabled=is_internet_enabled(),
+            memory_context=active_mem_ctx,
+            skills_context=skills_ctx,
+            user_voice_profile=voice_ctx,
+            oververbosity=3,
+            active_model=station_active_model_label,
+            context_mode_directive=context_mode_eval.directive,
+        )
+
+        puzzle_eval = detect_puzzle_or_constraints(raw_prompt)
+        puzzle_guidance = f"\n<puzzle_guidance>{puzzle_eval.guidance}</puzzle_guidance>\n" if puzzle_eval.is_puzzle else ""
+
+        clarification_eval = evaluate_clarification_vs_assumption(raw_prompt)
+        clarification_guidance = ""
+        if clarification_eval.action == "assume" and clarification_eval.assumptions:
+            clarification_guidance = f"\n<autonomous_assumption>Proceed with standard default: {'; '.join(clarification_eval.assumptions)}</autonomous_assumption>\n"
+        elif clarification_eval.action == "clarify" and clarification_eval.questions:
+            clarification_guidance = f"\n<clarification_protocol>Request is open-ended. If needed, ask these targeted questions: {'; '.join(clarification_eval.questions)}</clarification_protocol>\n"
+        if is_station_identity_q:
+            clarification_guidance += (
+                f"\n<station_runtime_identity>\n"
+                f"Platform: HUGUR AI Workstation v{PAI_CURRENT_VERSION} (Personal AI Station — NOT a standalone AI model)\n"
+                f"Active Underlying Model: {station_active_model_label}\n"
+                f"Installed Local Models: {', '.join(installed_names) if installed_names else 'None'}\n"
+                f"Rule: NEVER introduce yourself as 'I\\'m HUGUR AI' or 'I am HUGUR AI'. "
+                f"Explain that you are running inside HUGUR AI Workstation and name the active underlying model above.\n"
+                f"</station_runtime_identity>\n"
+            )
         ctx_budget = _get_adaptive_budget(
             is_cloud=(is_cloud_model(model) and not is_direct_local),
             deep_mode=is_deep_think,
@@ -6763,10 +6807,25 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 pass
 
         # 3. Grounding & Fact-Checking Hook
+        if is_station_identity_q and reply_text:
+            # Ensure workstation vs model identity is never misrepresented as "I'm HUGUR AI"
+            if re.search(r"(?:hey[.,!]?\s*)?i['’]?m\s+hugur\s+ai|\bi\s+am\s+hugur\s+ai\b", reply_text, re.IGNORECASE):
+                reply_text = (
+                    f"You are working inside **HUGUR AI Workstation v{PAI_CURRENT_VERSION}** (Personal AI Station — a multi-model engineering station, not a single model).\n\n"
+                    f"- **Active Underlying Model**: `{actual_model_used}` (`{station_active_model_label}`)\n"
+                    f"- **Installed Local Models**: {', '.join(f'`{m}`' for m in installed_names[:8]) if installed_names else 'None'}\n"
+                    f"- **Station Architecture**: Hybrid router across local Ollama runtime, verified cloud providers, MCP tools, and hardware telemetry."
+                )
+        if grounding_citations and reply_text:
+            grounding_citations = filter_relevant_citations(
+                search_first_query or mention_clean_query,
+                grounding_citations,
+                response_text=reply_text,
+            )
         factcheck_claims = []
         factcheck_report = ""
         factcheck_score = 0.85 if grounding_citations else 0.78
-        if is_internet_enabled() and is_factcheck_enabled():
+        if is_internet_enabled() and is_factcheck_enabled() and not is_station_identity_q and not is_casual_greeting:
             try:
                 claims = verify_text_claims(reply_text, max_claims=3)
                 if claims:

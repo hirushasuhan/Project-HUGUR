@@ -1490,7 +1490,7 @@ def _execute_single_cloud_request(
 
 def run_model_fusion(
     prompt: str,
-    system_prompt: str = "You are HUGUR AI, a helpful and precise assistant.",
+    system_prompt: str = "You are a helpful AI model operating inside HUGUR AI Workstation (Personal AI Station).",
     temperature: float = 0.3,
     max_tokens: int = 2048,
     timeout: float = 45.0,
@@ -1555,7 +1555,7 @@ def run_model_fusion(
 
 def query_cloud_ai(
     prompt: str,
-    system_prompt: str = "You are HUGUR AI, a helpful and precise assistant.",
+    system_prompt: str = "You are a helpful AI model operating inside HUGUR AI Workstation (Personal AI Station).",
     model: Optional[str] = None,
     provider: Optional[str] = None,
     temperature: float = 0.3,
