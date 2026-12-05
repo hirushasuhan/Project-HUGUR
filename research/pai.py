@@ -3290,17 +3290,26 @@ def cmd_chat(args) -> int:
     wifi_context = ""
     if is_plain_wifi_query(user_prompt):
         try:
-            from shell import scan_local_wifi
-            detected_nets = scan_local_wifi()
-            if detected_nets:
-                net_summaries = []
-                for n in detected_nets:
-                    s_name = n.get("ssid", "Unknown")
-                    s_sig = n["signals"][0] if n.get("signals") else "Unknown"
-                    s_band = n.get("band", "Unknown")
-                    s_auth = n.get("auth", "Unknown")
-                    net_summaries.append(f"- SSID: '{s_name}', Signal: {s_sig}, Band: {s_band}, Security: {s_auth}")
-                wifi_context = "Live System Context - Visible Wi-Fi Networks Detected on this computer:\n" + "\n".join(net_summaries) + "\n\n"
+            try:
+                from research import pc_diagnostics
+            except ImportError:
+                import pc_diagnostics
+            ifaces = pc_diagnostics.get_connected_wifi_interfaces()
+            detected_nets = pc_diagnostics.scan_nearby_wifi_networks()
+            ctx_parts = []
+            for iface in ifaces:
+                if str(iface.get("state") or "").lower() == "connected":
+                    ctx_parts.append(
+                        f"- CONNECTED Wi-Fi: SSID='{iface.get('ssid', 'Unknown')}', Signal={iface.get('signal', '?')}, Band={iface.get('band', '?')}, Channel={iface.get('channel', '?')}, Rx/Tx={iface.get('rx_mbps', '?')}/{iface.get('tx_mbps', '?')} Mbps, Security={iface.get('authentication', '?')}"
+                    )
+            for n in detected_nets:
+                s_name = n.get("ssid", "Unknown")
+                s_sig = n.get("signal_display") or (n["signals"][0] if n.get("signals") else "Unknown")
+                s_band = n.get("band", "Unknown")
+                s_auth = n.get("auth", "Unknown")
+                ctx_parts.append(f"- NEARBY SSID: '{s_name}', Signal: {s_sig}, Band: {s_band}, Security: {s_auth}")
+            if ctx_parts:
+                wifi_context = "Live System Context - Wi-Fi Connection & Nearby Networks on this computer:\n" + "\n".join(ctx_parts) + "\n\n"
         except Exception:
             pass
 

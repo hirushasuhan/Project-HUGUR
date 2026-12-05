@@ -13,16 +13,18 @@ Implements:
 from __future__ import annotations
 
 import json
+import os
 import re
 import time
 from dataclasses import asdict, dataclass, field
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-try:
+if __package__ == "research":
     from research import crash_reasoning_mcp, ingest, mcp_hub
     from research.capabilities import PermissionDenied, ToolRequest
     from research.thinking_engine import ContextBudget
-except ModuleNotFoundError:
+else:
     import crash_reasoning_mcp
     import ingest
     import mcp_hub
@@ -45,13 +47,15 @@ class ContextTelemetry:
     utilization_pct: float
     compacted_turns: int
     sections: Dict[str, int] = field(default_factory=dict)
+    context_mode: str = "chat"
+    kv_prefix_chars: int = 0
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
 
 
 class ContextWindowAssembler:
-    """Packs prompt layers into `ContextBudget.num_ctx` with Observation Masking & KV stability."""
+    """Packs prompt layers into `ContextBudget.num_ctx` with Observation Masking, Strategic Compaction & KV stability."""
 
     @staticmethod
     def compact_history_with_observation_masking(
@@ -60,25 +64,43 @@ class ContextWindowAssembler:
         recent_full_turns: int = 2,
         bulky_threshold: int = 900,
     ) -> Tuple[str, int]:
-        """Compacts older verbose tool/code outputs while keeping recent turns intact."""
+        """Compacts older verbose tool/code outputs and summarizes prior phases when turns grow long."""
         if not history_turns:
             return "", 0
         compacted_count = 0
         total = len(history_turns)
+        older_summaries: List[str] = []
         rendered: List[str] = []
+
+        # Strategic phase compaction: condense turns earlier than recent window when >= 5 total turns
+        use_phase_summary = total >= 5
+        recent_cutoff = max(0, total - max(2, recent_full_turns))
 
         for idx, turn in enumerate(history_turns):
             role = str(turn.get("role", "user")).capitalize()
             content = str(turn.get("content", "")).strip()
-            is_older = idx < max(0, total - recent_full_turns)
-            if is_older and len(content) > bulky_threshold:
+            is_older = idx < recent_cutoff
+            if use_phase_summary and is_older:
+                snippet = re.sub(r"\s+", " ", content)[:130].strip()
+                if snippet:
+                    older_summaries.append(f"- {role}: {snippet}")
+                compacted_count += 1
+                continue
+            if idx < max(0, total - recent_full_turns) and len(content) > bulky_threshold:
                 head = content[:360].rstrip()
                 tail = content[-180:].lstrip()
                 content = f"{head}\n... [Observation masked: {len(content)} chars compacted] ...\n{tail}"
                 compacted_count += 1
             rendered.append(f"{role}: {content}")
 
-        joined = "\n".join(rendered)
+        parts_out: List[str] = []
+        if older_summaries:
+            summary_block = "<compacted_phase_summary>\n" + "\n".join(older_summaries[-6:]) + "\n</compacted_phase_summary>"
+            parts_out.append(summary_block)
+        if rendered:
+            parts_out.append("\n".join(rendered))
+
+        joined = "\n\n".join(parts_out)
         if len(joined) > max_chars:
             joined = "... [earlier turns truncated to fit context budget] ...\n" + joined[-(max_chars - 60) :]
         return joined, compacted_count
@@ -95,18 +117,23 @@ class ContextWindowAssembler:
         project_context: str = "",
         extra_guidance: str = "",
         history_turns: Optional[List[Dict[str, str]]] = None,
+        budget_shares: Optional[Dict[str, float]] = None,
+        context_mode: str = "chat",
     ) -> Tuple[str, ContextTelemetry]:
         """Assembles prompt sections strictly bounded within `budget.num_ctx` tokens."""
         max_total_chars = max(4000, (budget.num_ctx - min(budget.max_tokens, budget.num_ctx // 3)) * 4)
-        # Reserve space for system prompt + user query first
         sys_str = cognitive_system_prompt.strip()
         usr_str = user_query.strip()
         remaining = max(1200, max_total_chars - len(sys_str) - len(usr_str) - 256)
+
+        op_idx = sys_str.find("<operational_parameters>")
+        kv_prefix_chars = op_idx if op_idx > 0 else len(sys_str)
 
         sections: Dict[str, int] = {
             "system_core": estimate_tokens(sys_str),
             "user_query": estimate_tokens(usr_str),
         }
+        shares = budget_shares or {}
 
         def _take(label: str, raw: str, share: float) -> str:
             nonlocal remaining
@@ -121,10 +148,10 @@ class ContextWindowAssembler:
             sections[label] = estimate_tokens(clipped)
             return clipped
 
-        tool_blk = _take("mcp_tool_index", tool_index_prompt, 0.18)
-        res_blk = _take("attached_resources", attached_resources, 0.22)
-        web_blk = _take("grounded_web", grounding_context, 0.25)
-        proj_blk = _take("project_files", project_context, 0.45)
+        tool_blk = _take("mcp_tool_index", tool_index_prompt, float(shares.get("tool", 0.18)))
+        res_blk = _take("attached_resources", attached_resources, float(shares.get("res", 0.22)))
+        web_blk = _take("grounded_web", grounding_context, float(shares.get("web", 0.25)))
+        proj_blk = _take("project_files", project_context, float(shares.get("proj", 0.45)))
 
         hist_text, compacted_turns = cls.compact_history_with_observation_masking(
             history_turns or [],
@@ -158,8 +185,137 @@ class ContextWindowAssembler:
             utilization_pct=util,
             compacted_turns=compacted_turns,
             sections=sections,
+            context_mode=context_mode,
+            kv_prefix_chars=kv_prefix_chars,
         )
         return assembled, telemetry
+
+
+_RETRIEVAL_EXCLUDED_DIRS = frozenset({
+    ".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build",
+    "target", ".pai", ".idea", ".vscode", "coverage", ".pytest_cache",
+})
+_RETRIEVAL_CODE_EXTS = frozenset({".py", ".js", ".ts", ".tsx", ".jsx", ".html", ".css", ".rs", ".sql", ".json", ".md"})
+_SYMBOL_DEF_RE = re.compile(r"^\s*(?:def|async\s+def|class|function|const|export\s+(?:default\s+)?(?:function|class|const)|fn|struct|impl)\s+([A-Za-z_][A-Za-z0-9_]*)", re.MULTILINE)
+_IMPORT_REF_RE = re.compile(r"(?:from\s+([A-Za-z0-9_.]+)\s+import|import\s+([A-Za-z0-9_.,\s]+)|from\s+['\"]\.\/([^'\"]+)['\"])")
+
+
+def iterative_retrieve_workspace_context(
+    folder_path: Path,
+    query: str = "",
+    max_chars: int = 12000,
+    max_cycles: int = 3,
+) -> str:
+    """4-pass progressive workspace retrieval (DISPATCH -> EVALUATE -> REFINE -> PACK).
+
+    Preserves all symlink/reparse-point checks, secret-file filtering, secret-content scanning,
+    and nonce-wrapped <untrusted_content> boundaries while prioritizing high-relevance files.
+    """
+    if not folder_path.is_dir() or ingest._is_symlink_or_reparse(str(folder_path)):
+        return ""
+
+    # Pass 1 (DISPATCH): Discover safe files + extract lightweight symbol indexes
+    candidates: List[Dict[str, Any]] = []
+    for root, dirs, files in os.walk(folder_path, followlinks=False):
+        dirs[:] = [
+            d for d in sorted(dirs)
+            if d.lower() not in _RETRIEVAL_EXCLUDED_DIRS
+            and not d.startswith(".")
+            and not ingest.is_junk_dir(d)
+            and not ingest._is_symlink_or_reparse(os.path.join(root, d))
+        ]
+        for fname in sorted(files):
+            p = Path(root) / fname
+            if ingest._is_symlink_or_reparse(str(p)):
+                continue
+            if ingest.is_secret_file(str(p)) or fname.lower() in (".env", "cloud_ai.json", "credentials.json", "tokens.json"):
+                continue
+            if p.suffix.lower() not in _RETRIEVAL_CODE_EXTS or not p.is_file():
+                continue
+            try:
+                rel_str = p.relative_to(folder_path).as_posix()
+                raw_bytes = p.read_bytes()
+                if b"\x00" in raw_bytes or len(raw_bytes) > 512_000:
+                    continue
+                text = raw_bytes.decode("utf-8", errors="replace")
+                if ingest.scan_secret_content(text, file_path=rel_str) is not None:
+                    continue
+                symbols = _SYMBOL_DEF_RE.findall(text[:8000])[:24]
+                imports: List[str] = []
+                for im in _IMPORT_REF_RE.findall(text[:4000]):
+                    for grp in im:
+                        if grp:
+                            imports.extend(part.strip().split(".")[-1].lower() for part in grp.split(",") if part.strip())
+                candidates.append({
+                    "rel": rel_str,
+                    "stem": p.stem.lower(),
+                    "ext": p.suffix.lower(),
+                    "text": text,
+                    "symbols": symbols,
+                    "imports": list(dict.fromkeys(imports)),
+                    "score": 0.0,
+                })
+            except Exception:
+                continue
+            if len(candidates) >= 120:
+                break
+        if len(candidates) >= 120:
+            break
+
+    if not candidates:
+        return ""
+
+    q_tokens = {
+        tok.lower()
+        for tok in re.findall(r"[a-zA-Z0-9_]{2,}", query or "")
+        if tok.lower() not in {"the", "and", "for", "with", "this", "that", "from", "into", "please", "build", "make"}
+    }
+
+    # Pass 2 & 3 (EVALUATE -> REFINE up to max_cycles): score relevance and follow local imports
+    target_tokens = set(q_tokens)
+    for _cycle in range(max(1, min(3, int(max_cycles)))):
+        discovered_refs: set[str] = set()
+        for cand in candidates:
+            rel_low = cand["rel"].lower()
+            sym_low = " ".join(s.lower() for s in cand["symbols"])
+            head_low = cand["text"][:1500].lower()
+            if not target_tokens:
+                # Default ranking favors key entrypoints & lean config files
+                cand["score"] = 1.0 if cand["stem"] in ("main", "app", "index", "server", "cli", "readme") else 0.4
+                continue
+            score = 0.0
+            for t in target_tokens:
+                if t in cand["stem"] or t in rel_low:
+                    score += 0.45
+                elif t in sym_low:
+                    score += 0.35
+                elif t in head_low:
+                    score += 0.15
+            cand["score"] = round(min(1.5, score), 3)
+            if cand["score"] >= 0.45:
+                discovered_refs.update(cand["imports"][:8])
+        if not discovered_refs or discovered_refs.issubset(target_tokens):
+            break
+        target_tokens.update(discovered_refs)
+
+    candidates.sort(key=lambda c: (-float(c["score"]), len(c["text"]), c["rel"]))
+
+    # Pass 4 (PACK): Budgeted progressive snippet assembly (highest-signal files first)
+    snippets: List[str] = []
+    used = 0
+    per_file_cap = 2800 if len(candidates) <= 6 else 2200
+    for cand in candidates:
+        snippet_text = cand["text"][:per_file_cap]
+        header = cand["rel"] + (f" (symbols: {', '.join(cand['symbols'][:6])})" if cand["symbols"] else "")
+        wrapped = ingest.wrap_untrusted_envelope(snippet_text, header=header)
+        if used + len(wrapped) + 2 > max_chars:
+            continue
+        snippets.append(wrapped)
+        used += len(wrapped) + 2
+        if used >= max_chars * 0.94:
+            break
+
+    return "\n\n".join(snippets)
 
 
 _TOOL_CALL_RE = re.compile(r"<tool_call>\s*(\{[\s\S]*?\})\s*</tool_call>", re.IGNORECASE)

@@ -255,9 +255,40 @@ const preflightActionBox = document.getElementById("preflight-action-box");
 const preflightActionText = document.getElementById("preflight-action-text");
 const preflightActionButtons = document.getElementById("preflight-action-buttons");
 
-// Initial Setup
+async function reportStartupProgress(stage, percent) {
+  try {
+    const stageEl = document.getElementById("startup-overlay-stage");
+    if (stageEl && stage) stageEl.textContent = stage;
+    await invokeTauri("set_startup_progress", { stage: String(stage || ""), percent: Math.round(Number(percent) || 0) });
+  } catch (_) {}
+}
+
+async function waitForBridgeReady(maxAttempts = 12, delayMs = 250) {
+  for (let i = 0; i < maxAttempts; i++) {
+    try {
+      const controller = new AbortController();
+      const tId = setTimeout(() => controller.abort(), 1200);
+      const res = await fetch(`${API_BASE}/api/health`, { signal: controller.signal });
+      clearTimeout(tId);
+      if (res && res.ok) return true;
+    } catch (_) {}
+    await new Promise((r) => setTimeout(r, delayMs));
+  }
+  return false;
+}
+
+// Initial Setup: Gate main window visibility until core resources finish loading
 document.addEventListener("DOMContentLoaded", async () => {
+  const isTauri = Boolean(window.__TAURI__ || window.__TAURI_INTERNALS__);
+  const browserOverlay = document.getElementById("startup-resource-overlay");
+  if (!isTauri && browserOverlay) {
+    browserOverlay.style.display = "flex";
+  }
+
+  await reportStartupProgress("Connecting local HUGUR bridge server...", 24);
   await initBridgeConfig();
+  await waitForBridgeReady(12, 220);
+
   setupDesktopTitlebar();
   applyStoredSettings();
   setupSettings();
@@ -275,16 +306,43 @@ document.addEventListener("DOMContentLoaded", async () => {
   setupUpdateSystem();
   setupMemoryOptimizer();
   setupDesktopContextMenu();
-  checkStartupPreflight();
 
-  // Immediately populate models, projects, skills and MCP servers on startup
-  loadInstalledModels();
-  loadCloudModels();
-  loadProjects();
-  loadSkills();
-  loadMcpServers();
-  loadModelStoragePath();
+  await reportStartupProgress("Loading AI models, hardware profile & storage...", 48);
+  let deferredPreflight = null;
+  const loadTasks = Promise.allSettled([
+    checkStartupPreflight(true).then((pf) => { deferredPreflight = pf; }),
+    loadInstalledModels(),
+    loadCloudModels(),
+    loadModelStoragePath(),
+    refreshMemoryOptimizerPill(false),
+  ]);
+  await Promise.race([loadTasks, new Promise((r) => setTimeout(r, 7000))]);
+
+  await reportStartupProgress("Loading specialist agents, ECC skills & commands...", 78);
+  const catalogTasks = Promise.allSettled([
+    loadProjects(),
+    loadSkills(),
+    loadAgencyCatalog(),
+    loadMcpServers(),
+    syncDynamicMcpPromptsToSlashCommands(),
+  ]);
+  await Promise.race([catalogTasks, new Promise((r) => setTimeout(r, 7000))]);
+
   initLiveEnvironmentTelemetry();
+  await reportStartupProgress("Workstation ready.", 100);
+
+  // Allow browser/WebView one paint frame so lists/models render cleanly before window reveal
+  await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+  if (browserOverlay) {
+    browserOverlay.style.display = "none";
+  }
+  await invokeTauri("app_window_ready");
+
+  if (deferredPreflight && deferredPreflight.success && deferredPreflight.models) {
+    if (!preflightDismissed && (!deferredPreflight.ready || (deferredPreflight.ollama && !deferredPreflight.ollama.running))) {
+      showPreflightModal(deferredPreflight);
+    }
+  }
 
   setInterval(checkServerHealth, 5000);
 });
@@ -788,7 +846,7 @@ function updateChatPlaceholderForActiveModel() {
     if (m.includes("llava") || m.includes("moondream") || m.includes("vision")) {
       chatInput.placeholder = "Ask a question, type @ for specialist agents, or attach an image...";
     } else {
-      chatInput.placeholder = "Ask anything, type @ for 280+ specialist agents, or / for commands (/mail, /team, /image)...";
+      chatInput.placeholder = "Ask anything, type @ for curated specialist agents, or / for commands (/wifi, /github, /ps, /doctor)...";
     }
   }
 }
@@ -824,6 +882,22 @@ const SLASH_COMMANDS = [
   { cmd: "/search", desc: "Open Web Knowledge Search & ground truth citations", cat: "Search" },
   { cmd: "/settings", desc: "Open developer font typography, color mode & hardware diagnostics", cat: "System" },
   { cmd: "/clear", desc: "Clear current conversation history", cat: "Chat" },
+  { cmd: "/wifi", desc: "Scan & report currently connected Wi-Fi and all nearby networks", cat: "PC Diagnostics" },
+  { cmd: "/doctor", desc: "Full workstation diagnostics (CPU, GPU, RAM, Disk, Battery, Wi-Fi, Ollama)", cat: "PC Diagnostics" },
+  { cmd: "/disk", desc: "Show disk & storage free/used report across all mounted drives", cat: "PC Diagnostics" },
+  { cmd: "/network", desc: "Show network adapters, IPv4, gateway, DNS & link speed", cat: "PC Diagnostics" },
+  { cmd: "/battery", desc: "Show battery charge level, AC status & active Windows power plan", cat: "PC Diagnostics" },
+  { cmd: "/processes", desc: "Show top running processes by RAM & CPU usage", cat: "PC Diagnostics" },
+  { cmd: "/ps", desc: "Run PowerShell command on host/project (read-only instant, mutating HITL approved)", cat: "Terminal" },
+  { cmd: "/cmd", desc: "Run CMD terminal command (read-only instant, general commands HITL approved)", cat: "Terminal" },
+  { cmd: "/github status", desc: "Inspect Git branch, modified files, ahead/behind & recent commits", cat: "GitHub" },
+  { cmd: "/github create repo", desc: "Create a new GitHub repository and connect origin remote (HITL confirmed)", cat: "GitHub" },
+  { cmd: "/branch", desc: "Create and checkout a new Git branch (e.g. /branch feat/auth)", cat: "GitHub" },
+  { cmd: "/push", desc: "Push current branch commits to GitHub origin (HITL confirmed)", cat: "GitHub" },
+  { cmd: "/pull", desc: "Pull latest commits from GitHub origin (HITL confirmed)", cat: "GitHub" },
+  { cmd: "/ci", desc: "Check GitHub Actions CI/CD workflow runs & local workflow files", cat: "GitHub" },
+  { cmd: "/pr", desc: "List or inspect GitHub Pull Requests for current repository", cat: "GitHub" },
+  { cmd: "/time", desc: "Show local computer date, time, and timezone", cat: "PC Diagnostics" },
   { cmd: "/help", desc: "Display all available commands and keyboard shortcuts", cat: "Help" },
 ];
 let activeSlashIndex = 0;
@@ -912,10 +986,11 @@ function setupSlashCommands() {
       return;
     }
 
-    activeSlashIndex = Math.min(activeSlashIndex, filtered.length - 1);
+    const shown = filtered.slice(0, 40);
+    activeSlashIndex = Math.min(activeSlashIndex, shown.length - 1);
     if (activeSlashIndex < 0) activeSlashIndex = 0;
 
-    filtered.forEach((item, idx) => {
+    shown.forEach((item, idx) => {
       const el = document.createElement("div");
       el.className = `slash-item ${idx === activeSlashIndex ? "active" : ""}`;
       el.innerHTML = `
@@ -1015,7 +1090,7 @@ let currentMentionRange = null; // { start, end, query }
 async function loadAgencyCatalog(forceRefresh = false) {
   if (agencyCatalogLoaded && !forceRefresh && agencyCatalog.length > 0) return agencyCatalog;
   try {
-    const res = await fetch(`${API_BASE}/api/agents/catalog?limit=350`);
+    const res = await fetch(`${API_BASE}/api/agents/catalog?limit=600`);
     const data = await res.json();
     if (data && data.success && Array.isArray(data.agents)) {
       agencyCatalog = data.agents;
@@ -1039,6 +1114,7 @@ function getFilteredAgencyAgents(query = "", division = "all", limit = 45) {
     if (divFilter !== "all" && agDiv !== divFilter) continue;
     const aid = String(ag.id || "").toLowerCase();
     const shortA = String(ag.short_alias || aid).toLowerCase();
+    const eccAliases = Array.isArray(ag.ecc_aliases) ? ag.ecc_aliases.map((x) => String(x).toLowerCase()) : [];
     const name = String(ag.name || "").toLowerCase();
     const desc = String(ag.description || "").toLowerCase();
     const tags = Array.isArray(ag.tags) ? ag.tags.join(" ").toLowerCase() : "";
@@ -1047,9 +1123,9 @@ function getFilteredAgencyAgents(query = "", division = "all", limit = 45) {
       continue;
     }
     let score = 0;
-    if (shortA === q || aid === q) score = 100;
-    else if (shortA.startsWith(q) || aid.startsWith(q)) score = 85;
-    else if (shortA.includes(q) || aid.includes(q)) score = 65;
+    if (shortA === q || aid === q || eccAliases.includes(q)) score = 100;
+    else if (shortA.startsWith(q) || aid.startsWith(q) || eccAliases.some((a) => a.startsWith(q))) score = 85;
+    else if (shortA.includes(q) || aid.includes(q) || eccAliases.some((a) => a.includes(q))) score = 65;
     else if (name.includes(q)) score = 55;
     else if (tags.includes(q) || agDiv.includes(q)) score = 35;
     else if (desc.includes(q)) score = 20;
@@ -1076,13 +1152,11 @@ function setupMentionAutocomplete() {
     const topDivs = [
       { id: "all", label: `All (${agencyCatalog.length})` },
       { id: "engineering", label: "Engineering" },
-      { id: "design", label: "Design" },
+      { id: "design", label: "Design & UI" },
       { id: "security", label: "Security" },
-      { id: "testing", label: "Testing" },
+      { id: "testing", label: "Testing & QA" },
       { id: "product", label: "Product" },
       { id: "project-management", label: "PM" },
-      { id: "marketing", label: "Marketing" },
-      { id: "game-development", label: "Game" },
       { id: "specialized", label: "Specialized" },
     ];
     mentionDivisionPills.innerHTML = "";
@@ -1517,7 +1591,10 @@ function loadSessionMessages(session) {
         } else if (item.is_team && item.teamData) {
           updateAssistantTeamMessage(botId, item.teamData, item.userPrompt || "");
         } else {
-          updateAssistantMessage(botId, item.text, item.factcheck, item.grounding, item.userPrompt || "");
+          updateAssistantMessage(botId, item.text, item.factcheck, item.grounding, item.userPrompt || "", item.thinking || "", {
+            visual_data: item.visual_data || null,
+            pending_confirmation: item.pending_confirmation || null,
+          });
         }
         chatHistory.push({ role: "assistant", content: item.text });
       }
@@ -2204,6 +2281,7 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
           thought_graph_mermaid: data.thought_graph_mermaid,
           context_budget: data.context_budget,
           context_telemetry: data.context_telemetry,
+          visual_data: data.visual_data || null,
         });
       }
       chatHistory.push({ role: "user", content: promptToSend });
@@ -2220,6 +2298,7 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
         filename: data.filename,
         is_team: !!data.is_team,
         teamData: data.is_team ? data : null,
+        visual_data: data.visual_data || null,
         userPrompt: promptToSend,
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
       };
@@ -2326,6 +2405,7 @@ function pollChatJobUntilComplete(taskId) {
             teamData: result.is_team ? result : null,
             userPrompt: jobInfo.promptToSend,
             thinking: result.thinking,
+            visual_data: result.visual_data || null,
             timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
           };
 
@@ -2372,6 +2452,7 @@ function pollChatJobUntilComplete(taskId) {
                     thought_graph_mermaid: result.thought_graph_mermaid,
                     context_budget: result.context_budget,
                     context_telemetry: result.context_telemetry,
+                    visual_data: result.visual_data || null,
                   }
                 );
               }
@@ -2652,7 +2733,24 @@ function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "",
   const body = msg.querySelector(".msg-body");
   body.classList.remove("loading-indicator");
 
-  let html = formatMarkdown(text);
+  let html = "";
+  const visualData = extra && extra.visual_data;
+  if (visualData && typeof visualData === "object") {
+    html = renderRichVisualCard(visualData);
+    // Keep concise Markdown details collapsible below graphical dashboard so answers stay clean
+    if (visualData.kind && text) {
+      html += `
+        <details class="thinking-accordion mt-2">
+          <summary class="thinking-summary">
+            <span>View Full Text Report &amp; Copyable Details</span>
+          </summary>
+          <div class="thinking-body visual-raw-md">${formatMarkdown(text)}</div>
+        </details>
+      `;
+    }
+  } else {
+    html = formatMarkdown(text);
+  }
 
   if (extra && extra.tool_trace && Array.isArray(extra.tool_trace) && extra.tool_trace.length > 0) {
     const traceLines = extra.tool_trace.map((t) => {
@@ -2893,7 +2991,7 @@ function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "",
         </div>
         <div class="hitl-confirm-desc">${escapeHtml(pending.step_description || "Review and approve before continuing.")}</div>
         <div class="hitl-confirm-actions">
-          <button type="button" class="btn-hitl-approve">Approve &amp; Send</button>
+          <button type="button" class="btn-hitl-approve">${pending.kind === "github_action" || pending.kind === "terminal_command" ? "Approve &amp; Execute" : "Approve &amp; Send"}</button>
           <button type="button" class="btn-hitl-cancel">Cancel</button>
         </div>
         <div class="hitl-status-note"></div>
@@ -2988,7 +3086,13 @@ function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "",
         });
         const resp = await res.json();
         if (statusNote) {
-          statusNote.textContent = resp.summary || (resp.success ? "Completed." : (resp.error || "Failed."));
+          if (resp.visual_data) {
+            statusNote.innerHTML = renderRichVisualCard(resp.visual_data);
+          } else if (resp.markdown) {
+            statusNote.innerHTML = formatMarkdown(resp.markdown);
+          } else {
+            statusNote.textContent = resp.summary || (resp.success ? "Completed." : (resp.error || "Failed."));
+          }
         }
       } catch (err) {
         if (statusNote) statusNote.textContent = `Error: ${err.message}`;
@@ -4461,12 +4565,64 @@ function setupSkills() {
   });
 }
 
+let eccSkillsCatalog = [];
+
+function renderEccSkillsLibrary(query = "") {
+  const grid = document.getElementById("ecc-skills-grid");
+  const badge = document.getElementById("ecc-skills-count-badge");
+  if (badge) {
+    badge.textContent = `${eccSkillsCatalog.length} ECC Skills Active`;
+  }
+  if (!grid) return;
+  const q = String(query || "").trim().toLowerCase();
+  const matched = q
+    ? eccSkillsCatalog.filter((s) =>
+        `${s.name || ""} ${s.slug || ""} ${s.category || ""} ${s.description || ""} ${(s.tags || []).join(" ")}`.toLowerCase().includes(q)
+      )
+    : eccSkillsCatalog;
+  const shown = matched.slice(0, 18);
+  grid.innerHTML = "";
+  if (shown.length === 0) {
+    grid.innerHTML = `<div class="text-muted p-3">No matching ECC skills found.</div>`;
+    return;
+  }
+  shown.forEach((sk) => {
+    const card = document.createElement("div");
+    card.className = "skill-card active";
+    card.innerHTML = `
+      <div class="skill-header">
+        <div class="skill-identity">
+          <div class="skill-title-group">
+            <span class="skill-name">${escapeHtml(sk.name || sk.id)}</span>
+            <span class="skill-cat">${escapeHtml(sk.category || "ECC Skill")}</span>
+          </div>
+        </div>
+        <span class="skill-usage-badge agency">JIT</span>
+      </div>
+      <div class="skill-desc">${escapeHtml(sk.description || "")}</div>
+      <div class="skill-footer">
+        <span class="mcp-policy-pill live">${escapeHtml(sk.trust_badge || "VERIFIED")} (${Number(sk.trust_score || 95)})</span>
+      </div>
+    `;
+    grid.appendChild(card);
+  });
+}
+
 async function loadSkills() {
   try {
     const res = await fetch(`${API_BASE}/api/skills`);
     const data = await res.json();
     if (data.success) {
       renderSkillsList(data.skills);
+      if (Array.isArray(data.ecc_skills)) {
+        eccSkillsCatalog = data.ecc_skills;
+        const searchEl = document.getElementById("ecc-skills-search-input");
+        if (searchEl && !searchEl._wired) {
+          searchEl._wired = true;
+          searchEl.addEventListener("input", () => renderEccSkillsLibrary(searchEl.value));
+        }
+        renderEccSkillsLibrary(searchEl ? searchEl.value : "");
+      }
     }
   } catch (err) {
     console.error("Failed to load skills:", err);
@@ -6635,6 +6791,51 @@ function pullModel(modelName, targetPath = "") {
 
 // 7. Cloud Keys & Config
 function setupCloudKeys() {
+  // Wire GitHub PAT save/clear + initial status load
+  const ghInput = document.getElementById("github-token-input");
+  const ghSaveBtn = document.getElementById("btn-save-github-token");
+  const ghClearBtn = document.getElementById("btn-clear-github-token");
+  const ghBadge = document.getElementById("github-token-status");
+  const refreshGhStatus = async () => {
+    try {
+      const r = await fetch(`${API_BASE}/api/github/config`);
+      const d = await r.json();
+      if (ghBadge && d && d.success) {
+        ghBadge.textContent = d.configured ? `Configured (${d.source}: ${d.masked})` : "Using Git Credential Manager / None";
+      }
+    } catch (_) {}
+  };
+  refreshGhStatus();
+  if (ghSaveBtn && ghInput) {
+    ghSaveBtn.addEventListener("click", async () => {
+      const tok = ghInput.value.trim();
+      if (!tok) { showToast("Enter a GitHub token first.", "warn"); return; }
+      const r = await fetch(`${API_BASE}/api/github/token`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: tok }),
+      });
+      const d = await r.json();
+      if (d.success) {
+        ghInput.value = "";
+        showToast(d.message || "GitHub token saved.", "success");
+        refreshGhStatus();
+      } else {
+        showToast(d.error || "Invalid token", "error");
+      }
+    });
+  }
+  if (ghClearBtn) {
+    ghClearBtn.addEventListener("click", async () => {
+      await fetch(`${API_BASE}/api/github/token`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: "" }),
+      });
+      showToast("GitHub token cleared.", "info");
+      refreshGhStatus();
+    });
+  }
   document.querySelectorAll(".preset-pill").forEach((btn) => {
     btn.addEventListener("click", () => {
       cfgModelName.value = btn.getAttribute("data-name") || "";
@@ -7630,12 +7831,12 @@ function startPreflightPolling() {
 }
 
 // 10. Startup Preflight Check
-async function checkStartupPreflight() {
+async function checkStartupPreflight(deferModal = false) {
   try {
     const res = await fetch(`${API_BASE}/api/system/preflight`);
     const data = await res.json();
     if (data.success && data.models) {
-      if (!preflightDismissed && (!data.ready || (data.ollama && !data.ollama.running))) {
+      if (!deferModal && !preflightDismissed && (!data.ready || (data.ollama && !data.ollama.running))) {
         showPreflightModal(data);
       }
       availableModels = data.models.installed || [];
@@ -7650,8 +7851,10 @@ async function checkStartupPreflight() {
         }
       }
     }
+    return data;
   } catch (err) {
     console.warn("Preflight check warning:", err);
+    return null;
   }
 }
 
@@ -8743,13 +8946,241 @@ function escapeHtml(text) {
     .replace(/'/g, "&#039;");
 }
 
+function _visPctClass(pct, invertHighGood = false) {
+  const n = Number(pct) || 0;
+  if (invertHighGood) return n >= 65 ? "good" : (n >= 35 ? "warn" : "crit");
+  return n >= 88 ? "crit" : (n >= 70 ? "warn" : "good");
+}
+
+function renderRichVisualCard(v) {
+  if (!v || typeof v !== "object") return "";
+  const kind = String(v.kind || "").toLowerCase();
+
+  if (kind === "wifi") {
+    const ifaces = Array.isArray(v.interfaces) ? v.interfaces : [];
+    const nets = Array.isArray(v.networks) ? v.networks : [];
+    const conn = ifaces.find((i) => String(i.state || "").toLowerCase() === "connected");
+    const heroSig = conn ? parseInt(String(conn.signal || "0").replace(/[^0-9]/g, ""), 10) || 0 : 0;
+
+    let heroHtml = "";
+    if (conn) {
+      heroHtml = `
+        <div class="hugur-visual-card">
+          <div class="vis-card-head">
+            <div>
+              <div class="vis-card-title">${SVG_ICONS.globe} Connected Wi-Fi: <strong>${escapeHtml(conn.ssid || "Unknown")}</strong></div>
+              <div class="vis-card-sub">${escapeHtml(conn.name || "Wi-Fi")} &bull; ${escapeHtml(conn.description || "Wireless Adapter")}</div>
+            </div>
+            <span class="vis-pill good">CONNECTED &bull; ${heroSig}%</span>
+          </div>
+          <div class="vis-meter-track mb-2">
+            <div class="vis-meter-fill ${_visPctClass(heroSig, true)}" style="width: ${Math.min(100, Math.max(4, heroSig))}%;"></div>
+          </div>
+          <div class="vis-kpi-row">
+            <div class="vis-kpi"><span class="vis-kpi-lbl">Band / Ch</span><span class="vis-kpi-val">${escapeHtml(conn.band || "-")} (Ch ${escapeHtml(conn.channel || "-")})</span></div>
+            <div class="vis-kpi"><span class="vis-kpi-lbl">Radio</span><span class="vis-kpi-val">${escapeHtml(conn.radio_type || "-")}</span></div>
+            <div class="vis-kpi"><span class="vis-kpi-lbl">Speed (Rx/Tx)</span><span class="vis-kpi-val">${escapeHtml(conn.rx_mbps || "-")} / ${escapeHtml(conn.tx_mbps || "-")} Mbps</span></div>
+            <div class="vis-kpi"><span class="vis-kpi-lbl">Security</span><span class="vis-kpi-val">${escapeHtml(conn.authentication || "-")}</span></div>
+            ${conn.rssi ? `<div class="vis-kpi"><span class="vis-kpi-lbl">RSSI</span><span class="vis-kpi-val">${escapeHtml(conn.rssi)} dBm</span></div>` : ""}
+          </div>
+        </div>
+      `;
+    } else {
+      heroHtml = `
+        <div class="hugur-visual-card">
+          <div class="vis-card-head">
+            <div class="vis-card-title">${SVG_ICONS.globe} Wi-Fi Adapter Status</div>
+            <span class="vis-pill warn">NOT CONNECTED</span>
+          </div>
+        </div>
+      `;
+    }
+
+    const netRows = nets.map((n) => {
+      const pct = Number(n.max_signal_pct || 0);
+      const isConn = conn && String(n.ssid || "").toLowerCase() === String(conn.ssid || "").toLowerCase();
+      return `
+        <div class="vis-net-row ${isConn ? "connected" : ""}">
+          <div class="vis-net-main">
+            <span class="vis-net-ssid">${escapeHtml(n.ssid || "(Hidden)")}</span>
+            ${isConn ? `<span class="vis-pill good">Connected</span>` : `<span class="vis-pill muted">Available</span>`}
+          </div>
+          <div class="vis-net-meta">${escapeHtml(n.band || "-")} &bull; Ch ${escapeHtml(n.channel || "-")} &bull; ${escapeHtml(n.auth || "-")}</div>
+          <div class="vis-net-sig">
+            <div class="vis-meter-track compact"><div class="vis-meter-fill ${_visPctClass(pct, true)}" style="width: ${Math.min(100, Math.max(4, pct))}%;"></div></div>
+            <span class="vis-sig-pct">${pct}%</span>
+          </div>
+        </div>
+      `;
+    }).join("");
+
+    return `
+      ${heroHtml}
+      <div class="hugur-visual-card mt-2">
+        <div class="vis-card-head">
+          <div class="vis-card-title">Nearby Visible Wi-Fi Networks (${nets.length})</div>
+        </div>
+        <div class="vis-net-list">${netRows || `<div class="text-muted text-sm">No nearby Wi-Fi networks returned by adapter scan.</div>`}</div>
+      </div>
+    `;
+  }
+
+  if (kind === "disk" && Array.isArray(v.drives)) {
+    const driveCards = v.drives.map((d) => `
+      <div class="vis-kpi">
+        <div class="flex-between mb-1">
+          <strong>${escapeHtml(d.drive)}</strong>
+          <span class="vis-pill ${_visPctClass(d.used_pct)}">${d.used_pct}% Used</span>
+        </div>
+        <div class="vis-meter-track compact mb-1">
+          <div class="vis-meter-fill ${_visPctClass(d.used_pct)}" style="width: ${Math.min(100, Number(d.used_pct || 0))}%;"></div>
+        </div>
+        <div class="text-xs text-muted">${d.free_gb} GB free of ${d.total_gb} GB</div>
+      </div>
+    `).join("");
+    return `
+      <div class="hugur-visual-card">
+        <div class="vis-card-head"><div class="vis-card-title">${SVG_ICONS.layers} Local Disk &amp; Storage Volumes</div></div>
+        <div class="vis-grid">${driveCards}</div>
+      </div>
+    `;
+  }
+
+  if (kind === "battery" && v.power) {
+    const p = v.power;
+    const pct = p.percent !== null && p.percent !== undefined ? Number(p.percent) : 100;
+    const hasBatt = p.has_battery !== false;
+    return `
+      <div class="hugur-visual-card">
+        <div class="vis-card-head">
+          <div class="vis-card-title">${SVG_ICONS.cpu} Power &amp; Battery Health</div>
+          <span class="vis-pill ${p.ac_connected ? "good" : "warn"}">${p.ac_connected ? "AC Plugged In" : "On Battery"}</span>
+        </div>
+        ${hasBatt ? `
+          <div class="vis-meter-track mb-2"><div class="vis-meter-fill ${_visPctClass(pct, true)}" style="width: ${pct}%;"></div></div>
+          <div class="text-sm"><strong>${pct}%</strong> ${p.charging ? "(Charging)" : ""}</div>
+        ` : `<div class="text-sm text-muted">Desktop AC Power Source (no internal battery).</div>`}
+      </div>
+    `;
+  }
+
+  if (kind === "github") {
+    const runs = Array.isArray(v.ci_runs) ? v.ci_runs : [];
+    const prs = Array.isArray(v.prs) ? v.prs : [];
+    const branches = Array.isArray(v.branches) ? v.branches : [];
+    const repoUrl = v.repo_url ? sanitizeUrl(v.repo_url) : "";
+    const runHtml = runs.map((r) => {
+      const concl = String(r.conclusion || r.status || "unknown").toLowerCase();
+      const cls = concl === "success" ? "good" : (concl === "failure" || concl === "cancelled" ? "crit" : "warn");
+      const href = r.html_url ? sanitizeUrl(r.html_url) : "#";
+      return `
+        <div class="vis-net-row">
+          <div class="vis-net-main">
+            <a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer" class="vis-link">${escapeHtml(r.name || "Workflow")}</a>
+            <span class="vis-pill ${cls}">${escapeHtml((r.conclusion || r.status || "pending").toUpperCase())}</span>
+          </div>
+          <div class="vis-net-meta">Branch: <code>${escapeHtml(r.branch || "-")}</code> &bull; ${escapeHtml(r.event || "push")} &bull; #${escapeHtml(String(r.run_number || ""))}</div>
+        </div>
+      `;
+    }).join("");
+    const prHtml = prs.map((pr) => `
+      <div class="vis-net-row">
+        <div class="vis-net-main">
+          <a href="${escapeHtml(sanitizeUrl(pr.html_url || "#"))}" target="_blank" rel="noopener noreferrer" class="vis-link">#${escapeHtml(String(pr.number || ""))} ${escapeHtml(pr.title || "")}</a>
+          <span class="vis-pill ${pr.state === "open" ? "good" : "muted"}">${escapeHtml(String(pr.state || "open").toUpperCase())}</span>
+        </div>
+        <div class="vis-net-meta">${escapeHtml(pr.head || "")} &rarr; ${escapeHtml(pr.base || "")} (${escapeHtml(pr.user || "")})</div>
+      </div>
+    `).join("");
+
+    return `
+      <div class="hugur-visual-card">
+        <div class="vis-card-head">
+          <div>
+            <div class="vis-card-title">${SVG_ICONS.globe} GitHub / Git: <strong>${escapeHtml(v.repo || v.title || "Workspace")}</strong></div>
+            ${repoUrl ? `<div class="vis-card-sub"><a href="${escapeHtml(repoUrl)}" target="_blank" rel="noopener noreferrer" class="vis-link">${escapeHtml(repoUrl)}</a></div>` : ""}
+          </div>
+          ${v.branch ? `<span class="vis-pill good">${escapeHtml(v.branch)}</span>` : ""}
+        </div>
+        ${v.dirty_count !== undefined ? `
+          <div class="vis-kpi-row mb-2">
+            <div class="vis-kpi"><span class="vis-kpi-lbl">Changed Files</span><span class="vis-kpi-val">${Number(v.dirty_count || 0)}</span></div>
+            ${v.ahead !== undefined ? `<div class="vis-kpi"><span class="vis-kpi-lbl">Ahead / Behind</span><span class="vis-kpi-val">+${Number(v.ahead || 0)} / -${Number(v.behind || 0)}</span></div>` : ""}
+            ${branches.length ? `<div class="vis-kpi"><span class="vis-kpi-lbl">Local Branches</span><span class="vis-kpi-val">${branches.length}</span></div>` : ""}
+          </div>
+        ` : ""}
+        ${runHtml ? `<div class="vis-subhead mt-2">GitHub Actions CI Runs (${runs.length})</div><div class="vis-net-list">${runHtml}</div>` : ""}
+        ${prHtml ? `<div class="vis-subhead mt-2">Pull Requests (${prs.length})</div><div class="vis-net-list">${prHtml}</div>` : ""}
+      </div>
+    `;
+  }
+
+  if (kind === "terminal") {
+    const ok = Number(v.exit_code ?? (v.success ? 0 : 1)) === 0;
+    const outText = String(v.stdout || v.output || "").trim();
+    const errText = String(v.stderr || "").trim();
+    return `
+      <div class="hugur-visual-card">
+        <div class="vis-card-head">
+          <div>
+            <div class="vis-card-title">${SVG_ICONS.dev} ${escapeHtml(String(v.shell || "TERMINAL").toUpperCase())} Task</div>
+            <div class="vis-card-sub font-mono-target">${escapeHtml(v.command || "")}</div>
+          </div>
+          <span class="vis-pill ${ok ? "good" : "crit"}">EXIT ${escapeHtml(String(v.exit_code ?? (ok ? 0 : 1)))} &bull; ${Number(v.duration_ms || 0)}ms</span>
+        </div>
+        ${v.cwd ? `<div class="text-xs text-muted mb-2">Directory: <code>${escapeHtml(v.cwd)}</code></div>` : ""}
+        <pre class="vis-terminal-out font-mono-target">${escapeHtml(outText || errText || "(No terminal output)")}</pre>
+      </div>
+    `;
+  }
+
+  return "";
+}
+
+function _applyInlineMd(rawEscaped) {
+  let s = rawEscaped;
+  // Inline code first (protect inner chars cleanly)
+  const codeSpans = [];
+  s = s.replace(/`([^`]+)`/g, (_, inner) => {
+    const idx = codeSpans.length;
+    codeSpans.push(`<code class="font-mono-target">${inner}</code>`);
+    return `__INLINE_CODE_${idx}__`;
+  });
+  // Markdown links [text](url)
+  s = s.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_, lbl, rawUrl) => {
+    const clean = sanitizeUrl(rawUrl.replace(/&amp;/g, "&"));
+    return `<a href="${escapeHtml(clean)}" target="_blank" rel="noopener noreferrer">${lbl}</a>`;
+  });
+  s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+  s = s.replace(/\*([^*\n]+)\*/g, "<em>$1</em>");
+  s = s.replace(/__INLINE_CODE_(\d+)__/g, (_, idx) => codeSpans[Number(idx)] || "");
+  return s;
+}
+
+function _isMdTableRow(line) {
+  const t = line.trim();
+  return t.startsWith("|") && t.endsWith("|") && t.split("|").length >= 3;
+}
+
+function _isMdTableSep(line) {
+  const t = line.trim();
+  if (!t.includes("|") || !t.includes("-")) return false;
+  return /^\|?(\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?$/.test(t);
+}
+
+function _splitTableCells(line) {
+  const inner = line.trim().replace(/^\|/, "").replace(/\|$/, "");
+  return inner.split("|").map((c) => c.trim());
+}
+
 function formatMarkdown(text) {
   if (!text) return "";
-  let html = escapeHtml(text);
-  // Code blocks with syntax header and copy button
-  html = html.replace(/```([a-z0-9_\-]+)?\n([\s\S]*?)```/g, (match, lang, code) => {
-    const language = (lang || 'code').trim();
-    return `
+  // Extract fenced code blocks before escaping/block parsing
+  const codeBlocks = [];
+  const withPlaceholders = String(text).replace(/```([a-zA-Z0-9_\-]*)\r?\n([\s\S]*?)```/g, (_, lang, code) => {
+    const language = escapeHtml((lang || "code").trim());
+    const idx = codeBlocks.length;
+    codeBlocks.push(`
       <div class="code-block-wrapper">
         <div class="code-block-header">
           <span class="code-lang font-mono-target">${language}</span>
@@ -8758,25 +9189,134 @@ function formatMarkdown(text) {
             <span>Copy</span>
           </button>
         </div>
-        <pre><code class="language-${language} font-mono-target">${code.trim()}</code></pre>
+        <pre><code class="language-${language} font-mono-target">${escapeHtml(code.trim())}</code></pre>
       </div>
-    `;
+    `);
+    return `\n__CODE_BLOCK_${idx}__\n`;
   });
-  // Inline code
-  html = html.replace(/`([^`]+)`/g, '<code class="font-mono-target">$1</code>');
-  // Bold & Italic
-  html = html.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-  html = html.replace(/\*([^*]+)\*/g, '<em>$1</em>');
-  // Headings
-  html = html.replace(/^#### (.*?)$/gm, '<h4>$1</h4>');
-  html = html.replace(/^### (.*?)$/gm, '<h3>$1</h3>');
-  html = html.replace(/^## (.*?)$/gm, '<h2>$1</h2>');
-  // Blockquotes
-  html = html.replace(/^> (.*?)$/gm, '<blockquote>$1</blockquote>');
-  // Paragraphs
-  html = html.replace(/\n\n+/g, '</p><p>');
-  html = `<p>${html}</p>`;
-  return html;
+
+  const lines = escapeHtml(withPlaceholders).split(/\r?\n/);
+  const out = [];
+  let i = 0;
+
+  while (i < lines.length) {
+    const rawLine = lines[i];
+    const trimmed = rawLine.trim();
+
+    if (!trimmed) {
+      i++;
+      continue;
+    }
+
+    const cbMatch = trimmed.match(/^__CODE_BLOCK_(\d+)__$/);
+    if (cbMatch) {
+      out.push(codeBlocks[Number(cbMatch[1])] || "");
+      i++;
+      continue;
+    }
+
+    // Markdown Table
+    if (i + 1 < lines.length && _isMdTableRow(rawLine) && _isMdTableSep(lines[i + 1])) {
+      const headers = _splitTableCells(rawLine);
+      i += 2;
+      const rows = [];
+      while (i < lines.length && _isMdTableRow(lines[i])) {
+        rows.push(_splitTableCells(lines[i]));
+        i++;
+      }
+      const thead = `<thead><tr>${headers.map((h) => `<th>${_applyInlineMd(h)}</th>`).join("")}</tr></thead>`;
+      const tbody = `<tbody>${rows.map((r) => `<tr>${r.map((c) => `<td>${_applyInlineMd(c)}</td>`).join("")}</tr>`).join("")}</tbody>`;
+      out.push(`<div class="md-table-wrap"><table class="md-table">${thead}${tbody}</table></div>`);
+      continue;
+    }
+
+    // Horizontal Rule
+    if (/^[-*_]{3,}$/.test(trimmed)) {
+      out.push("<hr />");
+      i++;
+      continue;
+    }
+
+    // Headings
+    if (trimmed.startsWith("#### ")) {
+      out.push(`<h4>${_applyInlineMd(trimmed.slice(5))}</h4>`);
+      i++;
+      continue;
+    }
+    if (trimmed.startsWith("### ")) {
+      out.push(`<h3>${_applyInlineMd(trimmed.slice(4))}</h3>`);
+      i++;
+      continue;
+    }
+    if (trimmed.startsWith("## ")) {
+      out.push(`<h2>${_applyInlineMd(trimmed.slice(3))}</h2>`);
+      i++;
+      continue;
+    }
+    if (trimmed.startsWith("# ")) {
+      out.push(`<h2>${_applyInlineMd(trimmed.slice(2))}</h2>`);
+      i++;
+      continue;
+    }
+
+    // Blockquote
+    if (trimmed.startsWith("&gt; ")) {
+      const bq = [];
+      while (i < lines.length && lines[i].trim().startsWith("&gt; ")) {
+        bq.push(_applyInlineMd(lines[i].trim().slice(5)));
+        i++;
+      }
+      out.push(`<blockquote>${bq.join("<br />")}</blockquote>`);
+      continue;
+    }
+
+    // Unordered list
+    if (/^[-*]\s+/.test(trimmed)) {
+      const items = [];
+      while (i < lines.length && /^[-*]\s+/.test(lines[i].trim())) {
+        items.push(`<li>${_applyInlineMd(lines[i].trim().replace(/^[-*]\s+/, ""))}</li>`);
+        i++;
+      }
+      out.push(`<ul class="md-list">${items.join("")}</ul>`);
+      continue;
+    }
+
+    // Ordered list
+    if (/^\d+\.\s+/.test(trimmed)) {
+      const items = [];
+      while (i < lines.length && /^\d+\.\s+/.test(lines[i].trim())) {
+        items.push(`<li>${_applyInlineMd(lines[i].trim().replace(/^\d+\.\s+/, ""))}</li>`);
+        i++;
+      }
+      out.push(`<ol class="md-list">${items.join("")}</ol>`);
+      continue;
+    }
+
+    // Paragraph block (accumulate consecutive plain lines until blank or block start)
+    const para = [];
+    while (i < lines.length) {
+      const l = lines[i].trim();
+      if (
+        !l ||
+        /^__CODE_BLOCK_\d+__$/.test(l) ||
+        /^#{1,4}\s/.test(l) ||
+        /^[-*_]{3,}$/.test(l) ||
+        l.startsWith("&gt; ") ||
+        /^[-*]\s+/.test(l) ||
+        /^\d+\.\s+/.test(l) ||
+        (i + 1 < lines.length && _isMdTableRow(lines[i]) && _isMdTableSep(lines[i + 1]))
+      ) {
+        break;
+      }
+      para.push(_applyInlineMd(l));
+      i++;
+    }
+    if (para.length) {
+      out.push(`<p>${para.join("<br />")}</p>`);
+    }
+  }
+
+  return out.join("\n");
 }
 
 // Clipboard & Regenerate Utilities

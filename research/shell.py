@@ -3312,11 +3312,32 @@ def parse_shell_line(line: str) -> Tuple[str, List[str]]:
         if raw_cmd in ("wifi", "wlan"):
             return "wifi", []
 
+        if raw_cmd in ("disk", "storage"):
+            return "diag", ["disk"]
+
+        if raw_cmd in ("battery", "power"):
+            return "diag", ["battery"]
+
+        if raw_cmd in ("network", "ip"):
+            return "diag", ["network"]
+
+        if raw_cmd in ("processes", "tasks"):
+            return "diag", ["processes"]
+
         if raw_cmd in ("cmd", "run"):
             subcmd = stripped[len(tokens[0]):].strip()
             if not subcmd:
                 return "error", ["Error: /cmd requires a Windows command to execute (e.g. /cmd dir)."]
             return "cmd", [subcmd]
+
+        if raw_cmd in ("ps", "powershell"):
+            subcmd = stripped[len(tokens[0]):].strip()
+            if not subcmd:
+                return "error", ["Error: /ps requires a PowerShell command (e.g. /ps Get-Service)."]
+            return "ps", [subcmd]
+
+        if raw_cmd in ("github", "git", "ci", "pr", "push", "pull", "branch"):
+            return "github", [stripped]
 
         if raw_cmd == "save":
             args = tokens[1:]
@@ -4342,6 +4363,41 @@ def run_interactive_shell(
                 sep_char = "─" if can_encode_blocks(stream) else "-"
                 output_fn(colorize(sep_char * min(cols, 80), DIM, color_enabled))
                 continue
+            elif action in ("ps", "github"):
+                if action == "ps":
+                    try:
+                        import terminal_executor
+                    except ImportError:
+                        from research import terminal_executor
+                    tres = terminal_executor.run_terminal_task(
+                        argv[0], shell_kind="powershell", approved=True
+                    )
+                    report = tres.get("markdown") or tres.get("error") or ""
+                    output_fn(report)
+                    add_to_session_history(line, report)
+                else:
+                    try:
+                        import github_tools
+                    except ImportError:
+                        from research import github_tools
+                    gi = github_tools.detect_github_intent(argv[0]) or {"op": "status", "read_only": True}
+                    op = gi.get("op", "status")
+                    if gi.get("read_only"):
+                        if op == "ci":
+                            gres = github_tools.get_github_ci_report()
+                        elif op == "prs":
+                            gres = github_tools.get_github_prs_report()
+                        else:
+                            gres = github_tools.get_git_status_report()
+                    else:
+                        gres = github_tools.execute_github_mutation(gi)
+                    report = gres.get("markdown") or gres.get("summary") or gres.get("error") or ""
+                    output_fn(report)
+                    add_to_session_history(line, report)
+                cols, _ = get_terminal_dimensions()
+                sep_char = "─" if can_encode_blocks(stream) else "-"
+                output_fn(colorize(sep_char * min(cols, 80), DIM, color_enabled))
+                continue
             elif action == "cmd":
                 import subprocess
                 cmd_to_run = argv[0]
@@ -4367,8 +4423,43 @@ def run_interactive_shell(
                 output_fn(colorize(sep_char * min(cols, 80), DIM, color_enabled))
                 continue
             elif action == "wifi":
+                try:
+                    import pc_diagnostics
+                except ImportError:
+                    from research import pc_diagnostics
+                ifaces = pc_diagnostics.get_connected_wifi_interfaces()
+                conn_lines: List[str] = []
+                for iface in ifaces:
+                    if str(iface.get("state") or "").lower() == "connected":
+                        conn_lines.append(
+                            f"Connected Wi-Fi: {iface.get('ssid', '?')} ({iface.get('signal', '?')}, "
+                            f"{iface.get('band', '?')} Ch {iface.get('channel', '?')}, "
+                            f"Rx/Tx {iface.get('rx_mbps', '?')}/{iface.get('tx_mbps', '?')} Mbps)"
+                        )
                 nets = scan_local_wifi()
                 report = format_wifi_report(nets, color_enabled=color_enabled)
+                if conn_lines:
+                    report = colorize("\n".join(conn_lines), GREEN, color_enabled) + "\n\n" + report
+                output_fn(report)
+                add_to_session_history(line, report)
+                cols, _ = get_terminal_dimensions()
+                sep_char = "─" if can_encode_blocks(stream) else "-"
+                output_fn(colorize(sep_char * min(cols, 80), DIM, color_enabled))
+                continue
+            elif action == "diag":
+                try:
+                    import pc_diagnostics
+                except ImportError:
+                    from research import pc_diagnostics
+                dkind = argv[0] if argv else "disk"
+                res_map = {
+                    "disk": pc_diagnostics.get_disk_storage_report,
+                    "battery": pc_diagnostics.get_battery_power_report,
+                    "network": pc_diagnostics.get_network_interfaces_report,
+                    "processes": pc_diagnostics.get_top_processes_report,
+                }
+                dres = res_map.get(dkind, pc_diagnostics.get_disk_storage_report)()
+                report = dres.get("markdown", "")
                 output_fn(report)
                 add_to_session_history(line, report)
                 cols, _ = get_terminal_dimensions()

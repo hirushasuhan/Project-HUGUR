@@ -169,6 +169,7 @@ except ImportError:
 try:
     from research.thinking_engine import (
         assess_temporal_stability,
+        classify_context_mode,
         compute_adaptive_context_budget,
         detect_puzzle_or_constraints,
         enforce_commonmark_compliance,
@@ -179,6 +180,7 @@ try:
         evaluate_clarification_vs_assumption,
         quarantine_untrusted_input,
         resolve_conversational_coreference,
+        score_query_complexity,
     )
     from research.auto_memory import AutoMemoryManager, detect_implicit_preferences, detect_memory_intent
     from research.stylometry import StylometryAnalyzer
@@ -198,7 +200,14 @@ try:
     from research.desktop_orchestrator import DesktopOrchestrator
     from research import ingest, mcp_client, net_guard
     from research.mcp_hub import MCPHubManager, MCPVaultManager
-    from research.plugin_manager import PluginBundleManager, PluginScanner
+    from research.plugin_manager import (
+        PluginBundleManager,
+        PluginScanner,
+        load_ecc_commands_catalog,
+        load_ecc_skills_catalog,
+        resolve_ecc_slash_command,
+    )
+    from research import github_tools, pc_diagnostics, terminal_executor
     from research.skill_learner import (
         AGENCY_SPECIALIST_SKILLS,
         NEXUS_RUNBOOKS,
@@ -213,7 +222,7 @@ try:
         resolve_agent_mentions,
         search_agency_agents,
     )
-    from research.context_engine import AgentToolLoop, ContextWindowAssembler
+    from research.context_engine import AgentToolLoop, ContextWindowAssembler, iterative_retrieve_workspace_context
     from research.local_sidecars import (
         BONSAI_MODEL_CATALOG,
         FREE_CLOUD_IMAGE_CATALOG,
@@ -232,6 +241,7 @@ try:
 except ImportError:
     from thinking_engine import (
         assess_temporal_stability,
+        classify_context_mode,
         compute_adaptive_context_budget,
         detect_puzzle_or_constraints,
         enforce_commonmark_compliance,
@@ -242,6 +252,7 @@ except ImportError:
         evaluate_clarification_vs_assumption,
         quarantine_untrusted_input,
         resolve_conversational_coreference,
+        score_query_complexity,
     )
     from auto_memory import AutoMemoryManager, detect_implicit_preferences, detect_memory_intent
     from stylometry import StylometryAnalyzer
@@ -263,7 +274,16 @@ except ImportError:
     import mcp_client
     import net_guard
     from mcp_hub import MCPHubManager, MCPVaultManager
-    from plugin_manager import PluginBundleManager, PluginScanner
+    from plugin_manager import (
+        PluginBundleManager,
+        PluginScanner,
+        load_ecc_commands_catalog,
+        load_ecc_skills_catalog,
+        resolve_ecc_slash_command,
+    )
+    import github_tools
+    import pc_diagnostics
+    import terminal_executor
     from skill_learner import (
         AGENCY_SPECIALIST_SKILLS,
         NEXUS_RUNBOOKS,
@@ -278,7 +298,7 @@ except ImportError:
         resolve_agent_mentions,
         search_agency_agents,
     )
-    from context_engine import AgentToolLoop, ContextWindowAssembler
+    from context_engine import AgentToolLoop, ContextWindowAssembler, iterative_retrieve_workspace_context
     from local_sidecars import (
         BONSAI_MODEL_CATALOG,
         FREE_CLOUD_IMAGE_CATALOG,
@@ -962,59 +982,14 @@ def save_projects_data(data: Dict[str, Any]) -> None:
     cfg.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
-def get_project_codebase_context(folder_path: Path, max_chars: int = 12000) -> str:
-    """Collect snippets of code from active project folder for LLM context.
+def get_project_codebase_context(folder_path: Path, max_chars: int = 12000, query: str = "") -> str:
+    """Collect snippets of code from active project folder using iterative retrieval.
 
     FINDING-08: Skips symlinks/reparse points, filters secret files (.env, credentials,
     cloud_ai.json, private keys), scans content with ingest.scan_secret_content, and
     wraps snippets in ingest.wrap_untrusted_envelope with nonce.
     """
-    if not folder_path.is_dir():
-        return ""
-    try:
-        from research import ingest
-    except ImportError:
-        import ingest
-
-    if ingest._is_symlink_or_reparse(str(folder_path)):
-        return ""
-
-    code_exts = {".js", ".html", ".css", ".py", ".json", ".md", ".ts", ".rs", ".sql"}
-    snippets = []
-    total = 0
-    excluded_dirs = {
-        ".git", "node_modules", "__pycache__", ".venv", "dist", "build",
-        ".pai", ".idea", ".vscode", "coverage", ".pytest_cache"
-    }
-
-    for root, dirs, files in os.walk(folder_path):
-        dirs[:] = [d for d in dirs if d.lower() not in excluded_dirs and not d.startswith(".") and not ingest._is_symlink_or_reparse(os.path.join(root, d))]
-        for f in sorted(files):
-            p = Path(root) / f
-            p_str = str(p)
-            if ingest._is_symlink_or_reparse(p_str):
-                continue
-            # Skip secret filenames
-            if ingest.is_secret_path(f) or f.lower() in (".env", "cloud_ai.json", "credentials.json", "tokens.json"):
-                continue
-            if p.suffix.lower() in code_exts and p.is_file():
-                try:
-                    rel = p.relative_to(folder_path)
-                    raw_text = p.read_text(encoding="utf-8", errors="replace")[:2500]
-                    # Secret scanner check
-                    if ingest.scan_secret_content(raw_text, file_path=str(rel)) is not None:
-                        continue
-                    # Wrap in untrusted envelope
-                    wrapped = ingest.wrap_untrusted_envelope(raw_text, source_identifier=str(rel))
-                    if total + len(wrapped) > max_chars:
-                        break
-                    snippets.append(wrapped)
-                    total += len(wrapped)
-                except Exception:
-                    pass
-        if total >= max_chars:
-            break
-    return "\n\n".join(snippets)
+    return iterative_retrieve_workspace_context(folder_path, query=query, max_chars=max_chars)
 
 
 SKILLS_CATALOG = [
@@ -2608,7 +2583,7 @@ def run_local_model_fusion(
 # -------------------------------------------------------------------------
 # Software Update Management Subsystem (ADR-005, TUF-Lite, GitHub Releases)
 # -------------------------------------------------------------------------
-PAI_CURRENT_VERSION = "1.5.2-beta.2"
+PAI_CURRENT_VERSION = "1.5.2-beta.3"
 try:
     _curr_dir = Path(__file__).resolve().parent
     _v_candidates = [
@@ -3649,9 +3624,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             plugins = load_plugins_list()
             self._send_json({"success": True, "plugins": plugins})
         elif path == "/api/skills/learned":
+            proj_q = query_params.get("project_path", [""])[0]
             self._send_json({
                 "success": True,
                 "skills": _skill_learner.list_learned_skills(),
+                "instincts": _skill_learner.list_instincts(project_path=proj_q),
                 "agency_presets": AGENCY_SPECIALIST_SKILLS,
                 "runbooks": list(NEXUS_RUNBOOKS.values()),
             })
@@ -3667,9 +3644,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 q_str = query_params.get("q", [""])[0]
                 div_str = query_params.get("division", [""])[0]
                 try:
-                    lim = int(query_params.get("limit", ["350"])[0] or "350")
+                    lim = int(query_params.get("limit", ["600"])[0] or "600")
                 except ValueError:
-                    lim = 350
+                    lim = 600
                 full_list = load_agency_catalog()
                 matched_list = search_agency_agents(query=q_str, division=div_str, limit=lim)
                 compact = [
@@ -3683,6 +3660,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         "vibe": a.get("vibe"),
                         "nexus_role": a.get("nexus_role"),
                         "tags": a.get("tags", []),
+                        "ecc_aliases": a.get("ecc_aliases", []),
+                        "merged_sources": a.get("merged_sources", []),
                     }
                     for a in matched_list
                 ]
@@ -3692,6 +3671,21 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     "divisions": list_agency_divisions(),
                     "agents": compact,
                 })
+        elif path == "/api/system/diagnostics":
+            diag_kind = (query_params.get("kind", ["wifi"])[0] or "wifi").strip().lower()
+            diag_payload = self._run_pc_diagnostic_action({"kind": diag_kind, "command": query_params.get("cmd", [""])[0]})
+            self._send_json(diag_payload)
+        elif path == "/api/github/config":
+            self._send_json({"success": True, **github_tools.get_github_token_status()})
+        elif path == "/api/github/status":
+            proj = query_params.get("project_path", [""])[0].strip()
+            self._send_json(github_tools.get_git_status_report(proj))
+        elif path == "/api/github/ci":
+            proj = query_params.get("project_path", [""])[0].strip()
+            self._send_json(github_tools.get_github_ci_report(proj))
+        elif path == "/api/github/prs":
+            proj = query_params.get("project_path", [""])[0].strip()
+            self._send_json(github_tools.get_github_prs_report(proj))
         elif path == "/api/cowork/runbooks":
             self._send_json({"success": True, "runbooks": list(NEXUS_RUNBOOKS.values())})
         # 11. Doctor / Hardware telemetry
@@ -4159,6 +4153,34 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             if not body.get("confirm") and not body.get("confirmed"):
                 self._send_json({"success": False, "error": "Explicit confirm: true required."}, status=403)
                 return
+            if pending.get("kind") == "github_action":
+                gh_res = github_tools.execute_github_mutation(pending.get("spec") or {})
+                self._send_json({
+                    "success": bool(gh_res.get("success", False)),
+                    "status": "completed" if gh_res.get("success") else "failed",
+                    "summary": gh_res.get("summary") or gh_res.get("error") or "GitHub operation finished.",
+                    "markdown": gh_res.get("markdown") or "",
+                    "visual_data": gh_res if gh_res.get("success") else None,
+                    "error": gh_res.get("error"),
+                })
+                return
+            if pending.get("kind") == "terminal_command":
+                spec = pending.get("spec") or {}
+                term_res = terminal_executor.run_terminal_task(
+                    command=str(spec.get("command") or ""),
+                    shell_kind=str(spec.get("shell") or "powershell"),
+                    cwd=spec.get("cwd") or None,
+                    approved=True,
+                )
+                self._send_json({
+                    "success": bool(term_res.get("success", False)),
+                    "status": "completed" if term_res.get("success") else "failed",
+                    "summary": term_res.get("summary") or term_res.get("error") or "Terminal task finished.",
+                    "markdown": term_res.get("markdown") or "",
+                    "visual_data": term_res,
+                    "error": term_res.get("error"),
+                })
+                return
             _desktop_abort_event.clear()
             ctrl = DesktopController(confirm=lambda _r: True, abort_event=_desktop_abort_event)
             orch = DesktopOrchestrator(controller=ctrl)
@@ -4503,6 +4525,10 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             k = body.get("key", "").strip()
             ok_d = _auto_memory_mgr.delete(mem_type=mt, key=k)
             self._send_json({"success": ok_d, "key": k})
+        elif path == "/api/github/token":
+            tok = str(body.get("token") or "")
+            ok_tok, msg_tok = github_tools.save_github_token(tok)
+            self._send_json({"success": ok_tok, "message": msg_tok, **github_tools.get_github_token_status()}, status=200 if ok_tok else 400)
         # 26. Cowork Writing Voice Profile Analyze
         elif path == "/api/cowork/voice/analyze":
             samples = body.get("samples", [])
@@ -5104,7 +5130,63 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         self._send_json({"success": True, **res})
 
     def _handle_skills_list(self) -> None:
-        self._send_json({"success": True, "skills": load_plugins_list()})
+        ecc_raw = load_ecc_skills_catalog()
+        ecc_compact = [
+            {
+                "id": s.get("id"),
+                "slug": s.get("slug"),
+                "name": s.get("name"),
+                "category": s.get("category"),
+                "description": s.get("description"),
+                "tags": s.get("tags", [])[:6],
+                "enabled": bool(s.get("enabled", True)),
+                "trust_score": s.get("trust_score", 95),
+                "trust_badge": s.get("trust_badge", "VERIFIED"),
+            }
+            for s in ecc_raw
+        ]
+        self._send_json({
+            "success": True,
+            "skills": load_plugins_list(),
+            "ecc_skills_count": len(ecc_compact),
+            "ecc_skills": ecc_compact,
+        })
+
+    def _run_pc_diagnostic_action(self, intent: Dict[str, Any]) -> Dict[str, Any]:
+        kind = str(intent.get("kind") or "wifi").lower()
+        if kind == "wifi":
+            return pc_diagnostics.get_wifi_full_report()
+        if kind == "disk":
+            return pc_diagnostics.get_disk_storage_report()
+        if kind == "battery":
+            return pc_diagnostics.get_battery_power_report()
+        if kind == "network":
+            return pc_diagnostics.get_network_interfaces_report()
+        if kind == "processes":
+            return pc_diagnostics.get_top_processes_report()
+        if kind == "time":
+            return pc_diagnostics.format_clock_report()
+        if kind == "doctor":
+            hw = get_system_hardware_info()
+            installed, _ = get_all_installed_local_models()
+            return pc_diagnostics.get_system_doctor_report(
+                hardware_info=hw,
+                ollama_running=is_ollama_running(),
+                installed_model_count=len(installed),
+            )
+        if kind == "cmd":
+            cmd_str = str(intent.get("command") or "")
+            res = pc_diagnostics.run_safe_readonly_cmd(cmd_str)
+            if not res.get("success") and res.get("error"):
+                return {
+                    "success": False,
+                    "kind": "cmd",
+                    "title": "Command Policy Guard",
+                    "markdown": f"### Read-Only Command Guard\n\n{res['error']}",
+                    **res,
+                }
+            return res
+        return {"success": False, "error": f"Unknown diagnostic kind: {kind}"}
 
     def _handle_skill_toggle(self, body: Dict[str, Any]) -> None:
         s_id = body.get("skill", "").strip()
@@ -5565,7 +5647,16 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 )
 
 
-        # Resolve any @agent-handle mentions across all 280+ Agency Specialist roles
+        # Resolve ECC workflow slash commands (/tdd, /code-review, /build-fix, /plan, etc.)
+        ecc_cmd_eval = resolve_ecc_slash_command(raw_prompt)
+        if ecc_cmd_eval and not is_team_mode:
+            raw_prompt = (
+                ecc_cmd_eval.get("arguments")
+                or ecc_cmd_eval.get("desc")
+                or f"Execute workflow {ecc_cmd_eval.get('cmd')}"
+            )
+
+        # Resolve any @agent-handle mentions across all Agency + merged ECC Specialist roles
         mention_res = resolve_agent_mentions(raw_prompt)
         mention_clean_query = mention_res.cleaned_prompt or raw_prompt
 
@@ -5580,8 +5671,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             ensure_ollama_server()
 
             p_dir = Path(project_path).resolve()
-            # 1. Read existing codebase files first to understand structure before editing
-            proj_context = get_project_codebase_context(p_dir, max_chars=14000)
+            # 1. Read existing codebase files first using iterative retrieval before editing
+            proj_context = get_project_codebase_context(p_dir, max_chars=14000, query=mention_clean_query)
 
             team_task = (
                 f"Objective: {raw_prompt}\n\n"
@@ -5978,6 +6069,110 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         except Exception as auto_exc:
             append_log(f"[Automation] Error evaluating automation: {auto_exc}")
 
+        # Check Git & GitHub Integration Workflows + Terminal PowerShell/CMD Execution + Live PC Diagnostics
+        pc_control_active = bool(_desktop_control_enabled or body.get("pc_control_mode", False))
+        try:
+            gh_intent = github_tools.detect_github_intent(raw_prompt)
+            if gh_intent is not None and not is_team_mode and not ecc_cmd_eval:
+                op = gh_intent.get("op", "status")
+                if gh_intent.get("read_only"):
+                    if op == "ci":
+                        gh_res = github_tools.get_github_ci_report(project_path)
+                    elif op == "prs":
+                        gh_res = github_tools.get_github_prs_report(project_path)
+                    else:
+                        gh_res = github_tools.get_git_status_report(project_path)
+                    return {
+                        "success": bool(gh_res.get("success", True)),
+                        "response": gh_res.get("markdown") or gh_res.get("error") or "Git status checked.",
+                        "visual_data": gh_res,
+                        "model": "HUGUR GitHub & Git Engine",
+                        "project_path": project_path,
+                    }
+                else:
+                    action_id = f"gh_{int(time.time() * 1000)}"
+                    spec = {**gh_intent, "project_path": project_path}
+                    desc_map = {
+                        "create_repo": f"Create GitHub repository '{spec.get('repo_name') or Path(project_path or '.').name}' ({'Private' if spec.get('private', True) else 'Public'}) and link origin",
+                        "create_branch": f"Create and checkout new Git branch '{spec.get('branch_name', '')}'",
+                        "switch_branch": f"Switch Git branch to '{spec.get('branch_name', '')}'",
+                        "pull": "Pull latest commits from remote origin (git pull)",
+                        "push": f"Push local branch to origin ({spec.get('commit_message') or 'current commits'})",
+                        "create_pr": f"Create Pull Request: '{spec.get('title', 'Update')}'",
+                    }
+                    pending_gh = {
+                        "action_id": action_id,
+                        "kind": "github_action",
+                        "app": "GitHub / Git",
+                        "step_description": desc_map.get(op, f"Execute GitHub operation: {op}"),
+                        "spec": spec,
+                    }
+                    _store_pending_hitl(pending_gh)
+                    return {
+                        "success": True,
+                        "response": f"### GitHub Action Ready for Approval\n\n- **Operation**: `{op}`\n- **Workspace**: `{project_path or Path.cwd()}`\n- Click **Approve & Execute** below to run safely.",
+                        "model": "HUGUR GitHub & Git Engine",
+                        "pending_confirmation": pending_gh,
+                        "project_path": project_path,
+                    }
+        except Exception as gh_exc:
+            append_log(f"[GitHub] Error evaluating GitHub intent: {gh_exc}")
+
+        try:
+            term_intent = terminal_executor.detect_terminal_intent(raw_prompt)
+            if term_intent is not None and not is_team_mode and not ecc_cmd_eval:
+                sh_kind = term_intent.get("shell", "powershell")
+                cmd_str = term_intent.get("command", "")
+                term_res = terminal_executor.run_terminal_task(
+                    command=cmd_str,
+                    shell_kind=sh_kind,
+                    cwd=project_path or None,
+                    approved=pc_control_active,
+                )
+                if term_res.get("needs_confirmation"):
+                    action_id = f"term_{int(time.time() * 1000)}"
+                    pending_term = {
+                        "action_id": action_id,
+                        "kind": "terminal_command",
+                        "app": f"{sh_kind.upper()} Terminal",
+                        "step_description": f"Run `{cmd_str}` in `{project_path or Path.cwd()}`",
+                        "spec": {"command": cmd_str, "shell": sh_kind, "cwd": project_path or ""},
+                    }
+                    _store_pending_hitl(pending_term)
+                    return {
+                        "success": True,
+                        "response": f"### {sh_kind.upper()} Terminal Task Approval\n\n```text\n{cmd_str}\n```\n\nApprove execution below (or toggle **PC Control Mode** for pre-approved session tasks).",
+                        "model": "HUGUR Terminal Runner",
+                        "pending_confirmation": pending_term,
+                        "project_path": project_path,
+                    }
+                return {
+                    "success": bool(term_res.get("success", True)),
+                    "response": term_res.get("markdown") or term_res.get("error") or "Terminal task finished.",
+                    "visual_data": term_res,
+                    "model": "HUGUR Terminal Runner",
+                    "project_path": project_path,
+                }
+        except Exception as term_exc:
+            append_log(f"[Terminal] Error running terminal task: {term_exc}")
+
+        try:
+            diag_intent = pc_diagnostics.detect_pc_diagnostic_intent(raw_prompt)
+            if diag_intent is not None and not is_team_mode and not ecc_cmd_eval:
+                diag_res = self._run_pc_diagnostic_action(diag_intent)
+                diag_md = diag_res.get("markdown") or diag_res.get("error") or "No telemetry returned."
+                return {
+                    "success": bool(diag_res.get("success", True)),
+                    "response": diag_md,
+                    "visual_data": diag_res,
+                    "model": "HUGUR Live System Telemetry",
+                    "is_pc_diagnostic": True,
+                    "diagnostic_kind": diag_res.get("kind", diag_intent.get("kind")),
+                    "project_path": project_path,
+                }
+        except Exception as diag_exc:
+            append_log(f"[Diagnostics] Error running PC diagnostic: {diag_exc}")
+
         # Check auto-memory intent: explicit directives ("remember that...", "don't use...") + implicit workflow preferences
         mem_intent = detect_memory_intent(raw_prompt)
         auto_saved_memory = None
@@ -6103,15 +6298,24 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         voice_prof = _stylometry_analyzer.load_profile()
         voice_ctx = _stylometry_analyzer.format_voice_prompt(voice_prof) if voice_prof else ""
 
-        # Prepare workspace codebase context
+        # Classify optimal execution context mode (dev / research / review / chat)
+        context_mode_eval = classify_context_mode(
+            mention_clean_query,
+            has_project=bool(project_path),
+            internet_enabled=is_internet_enabled(),
+            summoned_roles=[str(a.get("nexus_role") or "") for a in mention_res.matched_agents],
+        )
+
+        # Prepare workspace codebase context using 4-pass iterative retrieval
         proj_context = ""
         if project_path and Path(project_path).is_dir():
-            proj_context = get_project_codebase_context(Path(project_path))
+            proj_context = get_project_codebase_context(Path(project_path), query=mention_clean_query)
 
-        # Load active plugins, learned workflow skills & Agency Specialist SKILL.md context
+        # Load active plugins, learned workflow skills, project-scoped instincts & Agency SKILL.md context
         skills_ctx, applied_skills = _skill_learner.build_skills_context(
             aligned_search_query if coref_eval.needs_resolution else mention_clean_query,
             base_catalog=SKILLS_CATALOG,
+            project_path=project_path,
         )
         if mention_res.persona_context:
             skills_ctx = f"{mention_res.persona_context}\n\n{skills_ctx}".strip()
@@ -6124,9 +6328,23 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     "auto_learned": False,
                     "is_agency_agent": True,
                 })
+        if ecc_cmd_eval and ecc_cmd_eval.get("workflow_prompt"):
+            cmd_tag = ecc_cmd_eval.get("cmd", "/ecc")
+            skills_ctx = (
+                f"<ecc_command_workflow command=\"{cmd_tag}\">\n"
+                f"{ecc_cmd_eval['workflow_prompt']}\n"
+                f"</ecc_command_workflow>\n\n{skills_ctx}"
+            ).strip()
+            applied_skills.insert(0, {
+                "id": f"ecc_cmd_{ecc_cmd_eval.get('id', 'cmd')}",
+                "name": cmd_tag,
+                "category": "ECC Command",
+                "usage_count": 1,
+                "auto_learned": False,
+            })
         tool_idx_ctx = _mcp_hub.tool_index.compact_index_prompt()
 
-        # Build full cognitive system prompt using PAI Cognitive Engine v2
+        # Build full cognitive system prompt with invariant KV prefix + dynamic mode tail
         cognitive_system_prompt = format_cognitive_system_prompt(
             clock_context=clock_str,
             workspace_path=project_path if project_path else None,
@@ -6136,6 +6354,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             user_voice_profile=voice_ctx,
             oververbosity=3,
             active_model=model,
+            context_mode_directive=context_mode_eval.directive,
         )
 
         puzzle_eval = detect_puzzle_or_constraints(raw_prompt)
@@ -6185,6 +6404,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             project_context=proj_context,
             extra_guidance=f"{coref_guidance}{puzzle_guidance}\n{clarification_guidance}",
             history_turns=history,
+            budget_shares=context_mode_eval.budget_shares,
+            context_mode=context_mode_eval.mode,
         )
 
         reply_text = ""
@@ -6230,23 +6451,67 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 tgt = installed_map.get(req_model_lower) or resolve_local_virtual_model(model, installed_names)
                 actual_model_used = f"{tgt} [Deep Think]"
 
-            deep_graph = ThoughtGraph(goal=raw_prompt)
+            deep_goal = mention_clean_query or raw_prompt
+            complexity_eval = score_query_complexity(
+                deep_goal,
+                history_len=len(history) if isinstance(history, list) else 0,
+                summoned_count=len(mention_res.matched_agents),
+                has_project=bool(project_path),
+            )
+            deep_context = "\n\n".join(
+                x
+                for x in [
+                    coref_guidance.strip(),
+                    proj_context[:2200].strip(),
+                    grounding_context[:1500].strip(),
+                    contextual_prompt[:1200].strip() if (history and not proj_context) else "",
+                ]
+                if x
+            )
+            deep_persona = "\n\n".join(
+                x
+                for x in [
+                    mention_res.persona_context.strip(),
+                    skills_ctx[:1000].strip() if (skills_ctx and mention_res.persona_context not in skills_ctx) else "",
+                    voice_ctx[:400].strip(),
+                ]
+                if x
+            )
+            deep_graph = ThoughtGraph(goal=deep_goal)
             tot_engine = TreeOfThoughtsEngine(
                 llm_fn=_invoke_active_llm,
                 graph=deep_graph,
-                breadth=2,
-                max_depth=2,
-                beam_width=2,
+                breadth=complexity_eval.tot_breadth,
+                max_depth=complexity_eval.tot_depth,
+                beam_width=2 if complexity_eval.level == "high" else 1,
             )
-            tot_res = tot_engine.solve(raw_prompt, context=proj_context[:2500] or grounding_context[:1500], strategy=tot_strategy)
+            tot_res = tot_engine.solve(
+                deep_goal,
+                context=deep_context,
+                strategy=tot_strategy,
+                persona_context=deep_persona,
+            )
+            fast_stages = None
+            if complexity_eval.thinktools_mode == "fast":
+                fast_stages = [s for s in ThinkToolsPipeline.DEFAULT_STAGES if s[0] in ("BedRock", "LaserLogic", "ProofGuard")]
             tt_res = ThinkToolsPipeline(llm_fn=_invoke_active_llm, graph=deep_graph).run(
-                raw_prompt,
-                context=tot_res.best_answer[:2500],
+                deep_goal,
+                context="\n\n".join(x for x in [deep_context[:1200], tot_res.best_answer[:2200]] if x),
+                stages=fast_stages,
+                persona_context=deep_persona,
             )
             deep_graph_mermaid = deep_graph.to_mermaid()
+            summoned_hdr = (
+                "Active @Agents: "
+                + ", ".join(f"@{a.get('short_alias') or a.get('id')}" for a in mention_res.matched_agents)
+                + "\n"
+                if mention_res.matched_agents
+                else ""
+            )
             think_text = (
-                f"Strategy: Tree-of-Thoughts ({tot_strategy.upper()}) + ThinkTools 5-Stage Pipeline\n"
-                f"Context Window: {ctx_size} tokens ({ctx_budget.tier})\n"
+                f"Strategy: Adaptive Tree-of-Thoughts ({tot_strategy.upper()}, complexity={complexity_eval.level}) + ThinkTools ({complexity_eval.thinktools_mode})\n"
+                f"{summoned_hdr}"
+                f"Context Mode: {context_mode_eval.mode} | Window: {ctx_size} tokens ({ctx_budget.tier})\n"
                 f"Explored Nodes: {tot_res.explored_nodes} (Pruned: {tot_res.pruned_nodes})\n"
                 f"Confidence: {tt_res.confidence:.2f} | Verdict: {tt_res.verdict}\n\n"
                 f"{tot_res.best_answer[:1800]}"
@@ -6460,6 +6725,43 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             think_text = think_trace
         reply_text = enforce_commonmark_compliance(clean_reply)
 
+        # 2b. Conditional Evaluator-Optimizer Pass (bounded 1-shot self-repair on flagged code/security defects)
+        evaluator_refined = False
+        verification_rep = None
+        if reply_text and "```" in reply_text and context_mode_eval.mode in ("dev", "review"):
+            try:
+                try:
+                    from research.multi_agent import MultiAgentTeam
+                except ImportError:
+                    from multi_agent import MultiAgentTeam
+                blocks_found = MultiAgentTeam._extract_code_blocks(reply_text)
+                if blocks_found:
+                    verification_rep = MultiAgentTeam._run_verification_harness(blocks_found)
+                    if not verification_rep.get("passed", True) and verification_rep.get("issues"):
+                        issues_bullet = "\n".join(f"- {iss}" for iss in verification_rep["issues"][:5])
+                        opt_sys = (
+                            "You are HUGUR Evaluator-Optimizer. Fix ONLY the concrete defects flagged below cleanly "
+                            "and return the complete repaired solution in properly fenced markdown."
+                        )
+                        opt_usr = (
+                            f"Original Request: {mention_clean_query}\n\n"
+                            f"Static Audit Defects Detected:\n{issues_bullet}\n\n"
+                            f"Draft Response to Repair:\n{reply_text[:4500]}"
+                        )
+                        ok_opt, repaired = _invoke_active_llm(opt_sys, opt_usr)
+                        if ok_opt and repaired and len(repaired.strip()) >= 40:
+                            r_clean, _ = parse_thinking_response(repaired)
+                            repaired_norm = enforce_commonmark_compliance(r_clean)
+                            new_blocks = MultiAgentTeam._extract_code_blocks(repaired_norm)
+                            if new_blocks:
+                                recheck = MultiAgentTeam._run_verification_harness(new_blocks)
+                                if recheck.get("passed") or len(recheck.get("issues", [])) < len(verification_rep["issues"]):
+                                    reply_text = repaired_norm
+                                    verification_rep = recheck
+                                    evaluator_refined = True
+            except Exception:
+                pass
+
         # 3. Grounding & Fact-Checking Hook
         factcheck_claims = []
         factcheck_report = ""
@@ -6654,6 +6956,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             "thought_graph_mermaid": deep_graph_mermaid if "deep_graph_mermaid" in locals() else "",
             "context_budget": _safe_asdict(ctx_budget) if "ctx_budget" in locals() else None,
             "context_telemetry": _safe_asdict(ctx_telemetry) if "ctx_telemetry" in locals() else None,
+            "context_mode": context_mode_eval.mode if "context_mode_eval" in locals() else "chat",
+            "evaluator_refined": evaluator_refined if "evaluator_refined" in locals() else False,
+            "verification_report": verification_rep if "verification_rep" in locals() else None,
             "tool_trace": tool_trace if "tool_trace" in locals() else [],
             "pending_mcp_confirmation": _safe_asdict(pending_mcp_hitl) if "pending_mcp_hitl" in locals() and pending_mcp_hitl else None,
             "model": actual_model_used,

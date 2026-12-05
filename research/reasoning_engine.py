@@ -146,6 +146,7 @@ class ThinkToolsPipeline:
         stages: Optional[List[Tuple[str, str, str]]] = None,
         parent_id: Optional[str] = None,
         branch_id: str = "thinktools",
+        persona_context: str = "",
     ) -> ThinkToolsResult:
         """Executes all ThinkTools stages in order and records each as a ThoughtNode."""
         t0 = time.monotonic()
@@ -157,6 +158,7 @@ class ThinkToolsPipeline:
         first_id = ""
         records: List[Dict[str, Any]] = []
         prior_summary = sanitize_thought_text(context)[:2500] if context else ""
+        persona_block = sanitize_thought_text(persona_context)[:2000] if persona_context else ""
 
         for stage_name, role, directive in stage_defs:
             sys_prompt = format_role_cognitive_prompt(
@@ -165,6 +167,8 @@ class ThinkToolsPipeline:
                 graph_context=prior_summary,
                 constraints=["Ground claims in observed facts", "Include <verdict> and <confidence> tags"],
             )
+            if persona_block:
+                sys_prompt = f"{sys_prompt}\n\n<active_persona_and_skills>\n{persona_block}\n</active_persona_and_skills>"
             user_prompt = (
                 f"Stage: {stage_name}\n"
                 f"Goal: {goal}\n"
@@ -269,13 +273,16 @@ class TreeOfThoughtsEngine:
         parent_node: ThoughtNode,
         context: str = "",
         k: Optional[int] = None,
+        persona_context: str = "",
     ) -> List[ThoughtNode]:
         """Generates up to `k` distinct next-step reasoning branches from `parent_node`."""
         branch_count = k or self.breadth
+        persona_trim = sanitize_thought_text(persona_context)[:1800] if persona_context else ""
         sys_prompt = (
             "You are a Tree-of-Thoughts Branch Generator. "
             f"Propose exactly {branch_count} distinct reasoning directions numbered 'Option 1:', 'Option 2:', etc. "
             "Each option should explore a non-overlapping hypothesis or implementation strategy."
+            + (f"\n\n<active_persona_and_skills>\n{persona_trim}\n</active_persona_and_skills>" if persona_trim else "")
         )
         user_prompt = (
             f"Goal: {goal}\n"
@@ -322,12 +329,14 @@ class TreeOfThoughtsEngine:
             created.append(node)
         return created
 
-    def evaluate_node(self, goal: str, node: ThoughtNode) -> Tuple[float, str]:
+    def evaluate_node(self, goal: str, node: ThoughtNode, persona_context: str = "") -> Tuple[float, str]:
         """Scores a reasoning node against `goal` in [0.0, 1.0] and updates its graph verdict."""
+        persona_trim = sanitize_thought_text(persona_context)[:1400] if persona_context else ""
         sys_prompt = (
             "You are a Tree-of-Thoughts Value Evaluator. Score the candidate reasoning step from 0.0 to 1.0 "
             "for logical soundness, feasibility, and progress toward the goal. "
             "Emit <confidence>0.XX</confidence> and <verdict>CONFIRMED|REFUTED</verdict>."
+            + (f"\n\n<active_persona_and_skills>\n{persona_trim}\n</active_persona_and_skills>" if persona_trim else "")
         )
         user_prompt = f"Goal: {goal}\nCandidate Reasoning Step:\n{node.content}"
         try:
@@ -368,6 +377,7 @@ class TreeOfThoughtsEngine:
         goal: str,
         context: str = "",
         strategy: str = "bfs",
+        persona_context: str = "",
     ) -> ToTResult:
         """Explores reasoning tree using BFS beam search or DFS with backtracking."""
         if not self.graph.goal:
@@ -393,11 +403,11 @@ class TreeOfThoughtsEngine:
                 nonlocal explored, pruned, best_leaf, best_score
                 if depth >= self.max_depth or best_score >= self.early_stop_score:
                     return
-                children = self.propose_branches(goal, node, context=context)
+                children = self.propose_branches(goal, node, context=context, persona_context=persona_context)
                 scored: List[Tuple[float, ThoughtNode]] = []
                 for child in children:
                     explored += 1
-                    score, verdict = self.evaluate_node(goal, child)
+                    score, verdict = self.evaluate_node(goal, child, persona_context=persona_context)
                     if verdict == "PRUNED":
                         pruned += 1
                         continue
@@ -417,10 +427,10 @@ class TreeOfThoughtsEngine:
             for _depth in range(self.max_depth):
                 candidates: List[Tuple[float, ThoughtNode]] = []
                 for parent in frontier:
-                    children = self.propose_branches(goal, parent, context=context)
+                    children = self.propose_branches(goal, parent, context=context, persona_context=persona_context)
                     for child in children:
                         explored += 1
-                        score, verdict = self.evaluate_node(goal, child)
+                        score, verdict = self.evaluate_node(goal, child, persona_context=persona_context)
                         if verdict == "PRUNED":
                             pruned += 1
                             continue

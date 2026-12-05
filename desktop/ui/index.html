@@ -15,6 +15,13 @@
   <!-- FINDING-09: Removed external Google Fonts links; using system font stack in CSS -->
 </head>
 <body class="dark-theme font-jetbrains">
+  <!-- Browser-mode Startup Resource Loader Overlay (Tauri uses native splash window until ready) -->
+  <div id="startup-resource-overlay" style="position:fixed;inset:0;z-index:99999;background:#070b14;display:none;align-items:center;justify-content:center;flex-direction:column;gap:14px;color:#e2e8f0;">
+    <img src="/assets/hugur-logo-512.png" alt="HUGUR Studio" style="width:48px;height:48px;object-fit:contain;" />
+    <div style="font-size:16px;font-weight:700;letter-spacing:-0.01em;">HUGUR Studio</div>
+    <div id="startup-overlay-stage" style="font-size:12px;color:#94a3b8;">Loading models, specialist agents, skills &amp; workspace resources...</div>
+  </div>
+
   <!-- Native Integrated Desktop Titlebar (Dark & Light Mode Responsive) -->
   <div class="desktop-titlebar" id="desktop-titlebar" data-tauri-drag-region>
     <div class="titlebar-drag-area" data-tauri-drag-region>
@@ -659,7 +666,27 @@
             </div>
           </div>
 
-          <!-- Section 3: Agency-Agents Role Directory (280+ @mention Specialists) -->
+          <!-- Section 2b: ECC Curated Skills Library (Searchable 327+ Skills from affaan-m/ECC) -->
+          <div class="glass-card mb-4">
+            <div class="flex-between mb-3">
+              <div>
+                <h3 class="card-title flex-center-gap mb-1">
+                  <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 2 7 12 12 22 7 12 2"></polygon><polyline points="2 17 12 22 22 17"></polyline><polyline points="2 12 12 17 22 12"></polyline></svg>
+                  <span>ECC Curated Skills Library (3-Stage Progressive Disclosure)</span>
+                </h3>
+                <p class="text-muted text-sm mb-0">Imported from Everything Claude Code (<code>affaan-m/ECC</code>). Relevant skills auto-activate JIT per turn without bloating context.</p>
+              </div>
+              <span class="mcp-policy-pill live" id="ecc-skills-count-badge">Loading ECC skills...</span>
+            </div>
+            <div class="agency-browser-controls mb-3">
+              <input type="text" id="ecc-skills-search-input" class="form-input" placeholder="Search 320+ ECC skills (e.g. security, python, react, tdd, docker, database)..." />
+            </div>
+            <div class="skills-grid agency-catalog-grid" id="ecc-skills-grid">
+              <div class="loading-spinner">Loading ECC skills library...</div>
+            </div>
+          </div>
+
+          <!-- Section 3: Agency-Agents Role Directory (339+ Merged @mention Specialists) -->
           <div class="glass-card mb-4">
             <div class="flex-between mb-3">
               <div>
@@ -673,7 +700,7 @@
             </div>
 
             <div class="agency-browser-controls mb-3">
-              <input type="text" id="agency-search-input" class="form-input" placeholder="Search 280+ roles (e.g. frontend, security, reality-checker, devops, finance, unity)..." />
+              <input type="text" id="agency-search-input" class="form-input" placeholder="Search curated Agency & ECC roles (e.g. tdd-guide, security-reviewer, frontend, devops, python)..." />
               <select id="agency-division-filter" class="select-field" style="max-width: 240px;">
                 <option value="all">All Divisions</option>
               </select>
@@ -920,6 +947,23 @@
                 <span id="save-model-status" class="status-notice"></span>
               </div>
             </form>
+          </div>
+
+          <!-- GitHub Integration Token Card -->
+          <div class="glass-card mb-4">
+            <div class="flex-between mb-2">
+              <h3 class="card-title flex-center-gap mb-0">
+                <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 19c-5 1.5-5-2.5-7-3m14 6v-3.87a3.37 3.37 0 0 0-.94-2.61c3.14-.35 6.44-1.54 6.44-7A5.44 5.44 0 0 0 20 4.77 5.07 5.07 0 0 0 19.91 1S18.73.65 16 2.48a13.38 13.38 0 0 0-7 0C6.27.65 5.09 1 5.09 1A5.07 5.07 0 0 0 5 4.77a5.44 5.44 0 0 0-1.5 3.78c0 5.42 3.3 6.61 6.44 7A3.37 3.37 0 0 0 9 18.13V22"></path></svg>
+                <span>GitHub Developer Integration (Create Repos, PRs, Push &amp; Actions CI)</span>
+              </h3>
+              <span class="mcp-policy-pill live" id="github-token-status">Checking...</span>
+            </div>
+            <p class="text-muted text-sm mb-3">Optional GitHub Personal Access Token (PAT) stored encrypted via Windows DPAPI. Public repos &amp; local Git remotes use your configured Git credentials automatically.</p>
+            <div class="input-group">
+              <input type="password" id="github-token-input" class="input-text" placeholder="Enter GitHub Personal Access Token (ghp_... or github_pat_...) to enable repo/PR creation..." />
+              <button type="button" id="btn-save-github-token" class="btn btn-primary btn-sm">Save GitHub Token</button>
+              <button type="button" id="btn-clear-github-token" class="btn btn-secondary btn-sm">Clear</button>
+            </div>
           </div>
 
           <!-- Configured External Models List -->

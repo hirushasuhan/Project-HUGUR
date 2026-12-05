@@ -35,6 +35,76 @@ _PLUGIN_INJECTION_PATTERNS = (
 )
 
 
+_ECC_SKILLS_CACHE: Optional[List[Dict[str, Any]]] = None
+_ECC_COMMANDS_CACHE: Optional[List[Dict[str, Any]]] = None
+
+
+def _find_catalog_file(filename: str) -> Optional[Path]:
+    here = Path(__file__).resolve().parent
+    for cand in (here / filename, here / "research" / filename, here.parent / "research" / filename):
+        if cand.is_file():
+            return cand
+    return None
+
+
+def load_ecc_skills_catalog(force_reload: bool = False) -> List[Dict[str, Any]]:
+    """Loads curated ECC skills compiled from affaan-m/ECC (cached)."""
+    global _ECC_SKILLS_CACHE
+    if _ECC_SKILLS_CACHE is not None and not force_reload:
+        return _ECC_SKILLS_CACHE
+    path = _find_catalog_file("ecc_skills_catalog.json")
+    if path is None:
+        _ECC_SKILLS_CACHE = []
+        return []
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8", errors="replace"))
+        _ECC_SKILLS_CACHE = [s for s in (raw.get("skills") or []) if isinstance(s, dict) and s.get("id")]
+    except Exception:
+        _ECC_SKILLS_CACHE = []
+    return _ECC_SKILLS_CACHE
+
+
+def load_ecc_commands_catalog(force_reload: bool = False) -> List[Dict[str, Any]]:
+    """Loads curated ECC slash commands compiled from affaan-m/ECC (cached)."""
+    global _ECC_COMMANDS_CACHE
+    if _ECC_COMMANDS_CACHE is not None and not force_reload:
+        return _ECC_COMMANDS_CACHE
+    path = _find_catalog_file("ecc_commands_catalog.json")
+    if path is None:
+        _ECC_COMMANDS_CACHE = []
+        return []
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8", errors="replace"))
+        _ECC_COMMANDS_CACHE = [c for c in (raw.get("commands") or []) if isinstance(c, dict) and c.get("cmd")]
+    except Exception:
+        _ECC_COMMANDS_CACHE = []
+    return _ECC_COMMANDS_CACHE
+
+
+def resolve_ecc_slash_command(raw_prompt: str) -> Optional[Dict[str, str]]:
+    """Matches a leading `/cmd [args]` prompt against the imported ECC commands catalog."""
+    stripped = (raw_prompt or "").strip()
+    if not stripped.startswith("/"):
+        return None
+    parts = stripped.split(None, 1)
+    head = parts[0].lower()
+    args = parts[1].strip() if len(parts) > 1 else ""
+    for item in load_ecc_commands_catalog():
+        cmd = str(item.get("cmd") or "").lower()
+        alias = str(item.get("alias") or "").lower()
+        if head == cmd or (alias and head == alias):
+            tmpl = str(item.get("template") or "").strip()
+            rendered = tmpl.replace("$ARGUMENTS", args if args else "(current workspace / conversation)")
+            return {
+                "id": str(item.get("id") or head.lstrip("/")),
+                "cmd": str(item.get("cmd") or head),
+                "desc": str(item.get("desc") or ""),
+                "arguments": args,
+                "workflow_prompt": rendered[:1800],
+            }
+    return None
+
+
 @dataclass
 class PluginScanResult:
     trust_score: int
@@ -273,12 +343,13 @@ class PluginBundleManager:
         base_catalog: Optional[Sequence[Dict[str, Any]]] = None,
         max_items: int = 6,
     ) -> List[Dict[str, Any]]:
-        """Ranks and selects active custom/learned/agency skills by semantic overlap, tags, and usage."""
+        """Ranks and selects active custom/learned/ECC/agency skills by semantic overlap, tags, and usage."""
         all_custom = self.load_all_custom_plugins()
         candidates: List[Dict[str, Any]] = []
         q_tokens = self._expand_semantic_tokens(query)
+        ecc_skills = load_ecc_skills_catalog() if q_tokens else []
 
-        for p in all_custom:
+        for p in list(all_custom) + list(ecc_skills):
             if not p.get("enabled", True) or p.get("scan_blocked"):
                 continue
             body = str(p.get("skill_prompt") or p.get("description") or "").strip()
@@ -338,12 +409,21 @@ class PluginBundleManager:
         base_catalog: Optional[Sequence[Dict[str, Any]]] = None,
         max_chars: int = 2400,
     ) -> str:
-        """Selects active custom/learned plugin instructions & triggers for <learned_skills> injection."""
+        """Selects active skills with 3-stage progressive disclosure (expand top <=3 full, index rest)."""
         candidates = self.select_active_skills(query=query, base_catalog=base_catalog, max_items=8)
         lines: List[str] = []
         used = 0
+        expanded_skills = 0
         for c in candidates:
-            entry = f"- [{c['category']}] {c['name']}: {c['body']}"
+            is_core = c.get("id") == "_core_capabilities"
+            if is_core or expanded_skills < 3:
+                entry = f"- [{c['category']}] {c['name']}: {c['body']}"
+                if not is_core:
+                    expanded_skills += 1
+            else:
+                # Progressive disclosure: metadata-only summary beyond top 3 skills
+                short_summary = str(c["body"]).split(".")[0].strip()[:110]
+                entry = f"- [Index: {c['category']}] {c['name']} ({short_summary})"
             if used + len(entry) + 1 > max_chars:
                 break
             lines.append(entry)
@@ -351,17 +431,31 @@ class PluginBundleManager:
         return "\n".join(lines)
 
     def collect_plugin_slash_commands(self) -> List[Dict[str, str]]:
-        """Exports custom slash commands declared inside enabled plugin bundles."""
+        """Exports custom plugin slash commands plus curated ECC slash commands."""
         cmds: List[Dict[str, str]] = []
+        seen_cmds: set[str] = set()
         for p in self.load_all_custom_plugins():
             if not p.get("enabled", True) or p.get("scan_blocked"):
                 continue
             for sc in (p.get("slash_commands") or []):
                 if isinstance(sc, dict) and sc.get("cmd"):
-                    cmds.append({
-                        "cmd": str(sc["cmd"]),
-                        "desc": str(sc.get("desc") or p.get("description") or "Plugin command"),
-                        "cat": f"Plugin:{p.get('name', p.get('id', 'custom'))}",
-                        "template": str(sc.get("template") or ""),
-                    })
+                    cmd_str = str(sc["cmd"])
+                    if cmd_str not in seen_cmds:
+                        seen_cmds.add(cmd_str)
+                        cmds.append({
+                            "cmd": cmd_str,
+                            "desc": str(sc.get("desc") or p.get("description") or "Plugin command"),
+                            "cat": f"Plugin:{p.get('name', p.get('id', 'custom'))}",
+                            "template": str(sc.get("template") or ""),
+                        })
+        for ec in load_ecc_commands_catalog():
+            cmd_str = str(ec.get("cmd") or "").strip()
+            if cmd_str and cmd_str not in seen_cmds:
+                seen_cmds.add(cmd_str)
+                cmds.append({
+                    "cmd": cmd_str,
+                    "desc": str(ec.get("desc") or f"ECC command {cmd_str}"),
+                    "cat": str(ec.get("cat") or "ECC Workflow"),
+                    "template": "",
+                })
         return cmds

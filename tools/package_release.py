@@ -173,7 +173,15 @@ def package_release(version: str, channel: str, output_dir: Path) -> None:
         research_dst.mkdir(parents=True, exist_ok=True)
         for item in sorted(research_src.iterdir()):
             if item.is_file() and (
-                item.suffix == ".py" or item.name in {"trust.json", "model_profiles.json", "catalog.json"}
+                item.suffix == ".py"
+                or item.name in {
+                    "trust.json",
+                    "model_profiles.json",
+                    "catalog.json",
+                    "agency_agents_catalog.json",
+                    "ecc_skills_catalog.json",
+                    "ecc_commands_catalog.json",
+                }
             ):
                 shutil.copy2(item, research_dst / item.name)
     const_src = REPO_ROOT / "docs" / "CONSTITUTION.md"

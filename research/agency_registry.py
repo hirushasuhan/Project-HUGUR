@@ -57,6 +57,10 @@ def _rebuild_caches(agents: List[Dict[str, Any]]) -> None:
         if short_a:
             by_alias[short_a] = ag
             by_alias[short_a.replace("_", "-")] = ag
+        for ea in (ag.get("ecc_aliases") or []):
+            ea_norm = str(ea or "").strip().lower().replace("_", "-")
+            if ea_norm and ea_norm not in by_id and ea_norm not in by_alias:
+                by_alias[ea_norm] = ag
         # Also allow agency_<id> normalized lookups
         by_alias[f"agency-{aid}"] = ag
         by_alias[f"agency_{aid}"] = ag
@@ -129,6 +133,7 @@ def search_agency_agents(query: str = "", division: str = "", limit: int = 50) -
         name = str(ag.get("name") or "").lower()
         desc = str(ag.get("description") or "").lower()
         tags = " ".join(str(t).lower() for t in (ag.get("tags") or []))
+        ecc_al = " ".join(str(e).lower() for e in (ag.get("ecc_aliases") or []))
 
         if not q:
             # Prefer engineering/design/security/testing/product near the top when browsing empty query
@@ -145,11 +150,11 @@ def search_agency_agents(query: str = "", division: str = "", limit: int = 50) -
             continue
 
         score = 0
-        if short_a == q or aid == q:
+        if short_a == q or aid == q or q in (str(e).lower() for e in (ag.get("ecc_aliases") or [])):
             score = 100
-        elif short_a.startswith(q) or aid.startswith(q):
+        elif short_a.startswith(q) or aid.startswith(q) or any(str(e).lower().startswith(q) for e in (ag.get("ecc_aliases") or [])):
             score = 80
-        elif q in short_a or q in aid:
+        elif q in short_a or q in aid or q in ecc_al:
             score = 60
         elif q in name:
             score = 50
@@ -160,7 +165,7 @@ def search_agency_agents(query: str = "", division: str = "", limit: int = 50) -
         else:
             # Multi-word partial match
             q_parts = [p for p in re.split(r"[\s-]+", q) if len(p) >= 2]
-            hay = f"{aid} {short_a} {name} {tags} {desc}"
+            hay = f"{aid} {short_a} {ecc_al} {name} {tags} {desc}"
             if q_parts and all(p in hay for p in q_parts):
                 score = 28
 
@@ -168,7 +173,7 @@ def search_agency_agents(query: str = "", division: str = "", limit: int = 50) -
             scored.append((-score, aid, ag))
 
     scored.sort(key=lambda item: (item[0], item[1]))
-    cap = max(1, min(350, int(limit)))
+    cap = max(1, min(600, int(limit)))
     return [item[2] for item in scored[:cap]]
 
 

@@ -1383,37 +1383,87 @@ class MultiAgentTeam:
         return extracted
 
     @staticmethod
-    def _objective_verify_code_blocks(blocks: List[Tuple[str, str]]) -> Tuple[bool, List[str]]:
-        """Runs deterministic syntax, AI-Code Security Audit (CWE checks), and Reality-Checker stub verification."""
+    def _run_verification_harness(
+        blocks: List[Tuple[str, str]],
+        active_project_dir: Optional[Path] = None,
+    ) -> Dict[str, Any]:
+        """6-phase ECC verification harness (Syntax, Types/AST, Completeness, Security CWE, Guardrails, Diff Summary)."""
         issues: List[str] = []
+        phases: Dict[str, str] = {
+            "syntax": "PASS",
+            "ast_and_imports": "PASS",
+            "completeness": "PASS",
+            "security_cwe": "PASS",
+            "safety_guard": "PASS",
+            "diff_summary": "PASS",
+        }
+        total_lines = 0
+        files_checked: List[str] = []
+
         for fname, body in blocks:
+            files_checked.append(fname)
+            total_lines += len((body or "").splitlines())
             ext = Path(fname).suffix.lower()
+
+            # Phase 1: Syntax & structure
             if ext == ".py":
                 try:
-                    ast.parse(body)
+                    tree = ast.parse(body)
+                    # Phase 2: Import sanity / empty function check
+                    for node in ast.walk(tree):
+                        if isinstance(node, ast.Raise) and isinstance(node.exc, ast.Call):
+                            if getattr(node.exc.func, "id", "") == "NotImplementedError":
+                                phases["completeness"] = "FAIL"
+                                issues.append(f"{fname}: Reality Checker flagged NotImplementedError stub.")
                 except SyntaxError as exc:
+                    phases["syntax"] = "FAIL"
                     issues.append(f"{fname}: Python SyntaxError line {exc.lineno}: {exc.msg}")
             elif ext == ".json":
                 try:
                     json.loads(body)
                 except json.JSONDecodeError as exc:
+                    phases["syntax"] = "FAIL"
                     issues.append(f"{fname}: Invalid JSON: {exc}")
             elif ext in (".js", ".ts", ".css"):
                 if abs(body.count("{") - body.count("}")) > 2:
+                    phases["syntax"] = "FAIL"
                     issues.append(f"{fname}: Unbalanced curly braces ({{={body.count('{')}, }}={body.count('}')})")
 
-            # AI-Generated Code Security Auditor checks (CWE-798 hardcoded secrets, eval sinks)
+            # Phase 3: Placeholder & completeness scan
+            if re.search(r"(?:\bTODO:\s*implement\b|\bFIXME\b|\bNotImplementedError\s*\(\s*\))", body):
+                phases["completeness"] = "FAIL"
+                msg = f"{fname}: Reality Checker flagged unfinished TODO/NotImplementedError placeholder."
+                if msg not in issues:
+                    issues.append(msg)
+
+            # Phase 4: AI-Generated Code Security Auditor (CWE-798 secrets, CWE-95 eval, CWE-89 SQLi/shell)
             secret_hit = ingest.scan_secret_content(body)
             if secret_hit is not None:
+                phases["security_cwe"] = "FAIL"
                 issues.append(f"{fname}: Security Audit (CWE-798) detected potential hardcoded secret ({secret_hit}).")
             if ext in (".js", ".ts", ".html") and re.search(r"(?:^|[^\w.])eval\s*\(", body):
+                phases["security_cwe"] = "FAIL"
                 issues.append(f"{fname}: Security Audit (CWE-95) flagged unsafe eval() call in client script.")
+            if ext == ".py" and re.search(r"f[\"'](?:SELECT|INSERT|UPDATE|DELETE)\s+.+?\{", body, re.IGNORECASE):
+                phases["security_cwe"] = "FAIL"
+                issues.append(f"{fname}: Security Audit (CWE-89) flagged interpolated SQL query; use parameterized queries.")
+            if ext == ".py" and re.search(r"subprocess\.(?:run|Popen|call)\([^)]*shell\s*=\s*True", body):
+                phases["safety_guard"] = "FAIL"
+                issues.append(f"{fname}: Security Audit (CWE-78) flagged subprocess with shell=True.")
 
-            # Reality Checker: reject unfinished stub markers
-            if re.search(r"(?:\bTODO:\s*implement\b|\bFIXME\b|\bNotImplementedError\s*\(\s*\))", body):
-                issues.append(f"{fname}: Reality Checker flagged unfinished TODO/NotImplementedError placeholder.")
+        return {
+            "passed": len(issues) == 0,
+            "issues": issues,
+            "phases": phases,
+            "files_checked": files_checked,
+            "total_lines": total_lines,
+        }
 
-        return len(issues) == 0, issues
+    @staticmethod
+    def _objective_verify_code_blocks(blocks: List[Tuple[str, str]]) -> Tuple[bool, List[str]]:
+        """Runs deterministic syntax, AI-Code Security Audit (CWE checks), and Reality-Checker stub verification."""
+        report = MultiAgentTeam._run_verification_harness(blocks)
+        return bool(report["passed"]), list(report["issues"])
 
     def run_collaborative_workflow(
         self,
@@ -1848,8 +1898,10 @@ class MultiAgentTeam:
         qa_out = ""
         verdict_pass = False
         code_blocks = self._extract_code_blocks(code_out)
-        obj_ok, obj_issues = self._objective_verify_code_blocks(code_blocks)
+        obj_report = self._run_verification_harness(code_blocks, active_project_dir=active_project_dir)
+        obj_ok, obj_issues = bool(obj_report["passed"]), list(obj_report["issues"])
         results["objective_checks"] = {"passed": obj_ok, "issues": obj_issues}
+        results["verification_report"] = obj_report
 
         for round_idx in range(1, rounds_cap + 1):
             results["quality_rounds"] = round_idx

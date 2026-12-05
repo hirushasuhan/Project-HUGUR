@@ -5,9 +5,10 @@ use std::io::{BufRead, BufReader, Read};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 use tauri::menu::{MenuBuilder, MenuItemBuilder};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
@@ -25,6 +26,7 @@ struct AppState {
     close_to_tray: Mutex<bool>,
     bridge_port: Mutex<u16>,
     bridge_token: Mutex<String>,
+    main_revealed: AtomicBool,
 }
 
 fn generate_token() -> String {
@@ -131,7 +133,7 @@ fn set_window_theme(window: tauri::WebviewWindow, dark: bool) {
 
 #[tauri::command]
 fn get_engine_status(state: tauri::State<AppState>) -> Result<serde_json::Value, String> {
-    let mut ver = "1.5.2-beta.2".to_string();
+    let mut ver = "1.5.2-beta.3".to_string();
     if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
         for prog in ["HUGUR", "PAI"] {
             let v_file = Path::new(&local_app).join(format!("Programs/{}/VERSION", prog));
@@ -199,6 +201,35 @@ fn app_window_exit(state: tauri::State<AppState>) {
         }
     }
     std::process::exit(0);
+}
+
+fn reveal_main_and_close_splash(app: &tauri::AppHandle) {
+    let state = app.state::<AppState>();
+    state.main_revealed.store(true, Ordering::SeqCst);
+    if let Some(main_win) = app.get_webview_window("main") {
+        let _ = main_win.show();
+        let _ = main_win.unminimize();
+        let _ = main_win.set_focus();
+    }
+    if let Some(splash_win) = app.get_webview_window("splash") {
+        let _ = splash_win.close();
+    }
+}
+
+#[tauri::command]
+fn set_startup_progress(app: tauri::AppHandle, stage: String, percent: u8) {
+    let _ = app.emit(
+        "hugur-startup-progress",
+        serde_json::json!({
+            "stage": stage,
+            "percent": percent.min(100),
+        }),
+    );
+}
+
+#[tauri::command]
+fn app_window_ready(app: tauri::AppHandle) {
+    reveal_main_and_close_splash(&app);
 }
 
 #[allow(dead_code)]
@@ -360,6 +391,14 @@ fn main() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            let state = app.state::<AppState>();
+            if !state.main_revealed.load(Ordering::SeqCst) {
+                if let Some(splash) = app.get_webview_window("splash") {
+                    let _ = splash.show();
+                    let _ = splash.set_focus();
+                    return;
+                }
+            }
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.show();
                 let _ = window.unminimize();
@@ -371,11 +410,14 @@ fn main() {
             close_to_tray: Mutex::new(true),
             bridge_port: Mutex::new(port),
             bridge_token: Mutex::new(token),
+            main_revealed: AtomicBool::new(false),
         })
         .invoke_handler(tauri::generate_handler![
             get_engine_status,
             get_bridge_config,
             set_window_theme,
+            set_startup_progress,
+            app_window_ready,
             app_window_minimize,
             app_window_unminimize,
             app_window_toggle_maximize,
@@ -387,7 +429,16 @@ fn main() {
             if let Some(window) = app.get_webview_window("main") {
                 apply_native_titlebar_theme(&window, true);
             }
-            let status_i = MenuItemBuilder::with_id("status", "HUGUR Studio v1.5.2-beta.2 (Active)")
+            // Fail-safe startup watchdog: reveal main window after 14s even if frontend resource gate stalls
+            let watchdog_handle = app.handle().clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(14));
+                let state = watchdog_handle.state::<AppState>();
+                if !state.main_revealed.load(Ordering::SeqCst) {
+                    reveal_main_and_close_splash(&watchdog_handle);
+                }
+            });
+            let status_i = MenuItemBuilder::with_id("status", "HUGUR Studio v1.5.2-beta.3 (Active)")
                 .enabled(false)
                 .build(app)?;
             let show_i = MenuItemBuilder::with_id("show", "Open HUGUR Studio").build(app)?;
@@ -458,38 +509,45 @@ fn main() {
 
             Ok(())
         })
-        .on_window_event(|window, event| {
-            match event {
-                tauri::WindowEvent::CloseRequested { api, .. } => {
-                    let state = window.state::<AppState>();
-                    let to_tray = {
-                        let lock_res = state.close_to_tray.lock();
-                        lock_res.map(|l| *l).unwrap_or(true)
-                    };
-                    if to_tray {
-                        api.prevent_close();
-                        let _ = window.hide();
-                    } else {
-                        let lock_res = state.bridge_child.lock();
-                        if let Ok(mut lock) = lock_res {
-                            if let Some(mut child) = lock.take() {
-                                let _ = child.kill();
+                .on_window_event(|window, event| {
+                    match event {
+                        tauri::WindowEvent::CloseRequested { api, .. } => {
+                            // Never treat splash window close/dismissal as closing main to tray or killing bridge
+                            if window.label() == "splash" {
+                                return;
+                            }
+                            let state = window.state::<AppState>();
+                            let to_tray = {
+                                let lock_res = state.close_to_tray.lock();
+                                lock_res.map(|l| *l).unwrap_or(true)
+                            };
+                            if to_tray {
+                                api.prevent_close();
+                                let _ = window.hide();
+                            } else {
+                                let lock_res = state.bridge_child.lock();
+                                if let Ok(mut lock) = lock_res {
+                                    if let Some(mut child) = lock.take() {
+                                        let _ = child.kill();
+                                    }
+                                }
                             }
                         }
-                    }
-                }
-                tauri::WindowEvent::Destroyed => {
-                    let state = window.state::<AppState>();
-                    let lock_res = state.bridge_child.lock();
-                    if let Ok(mut lock) = lock_res {
-                        if let Some(mut child) = lock.take() {
-                            let _ = child.kill();
+                        tauri::WindowEvent::Destroyed => {
+                            if window.label() == "splash" {
+                                return;
+                            }
+                            let state = window.state::<AppState>();
+                            let lock_res = state.bridge_child.lock();
+                            if let Ok(mut lock) = lock_res {
+                                if let Some(mut child) = lock.take() {
+                                    let _ = child.kill();
+                                }
+                            }
                         }
+                        _ => {}
                     }
-                }
-                _ => {}
-            }
-        })
+                })
         .run(tauri::generate_context!())
         .expect("error while running HUGUR Studio Tauri application");
 }

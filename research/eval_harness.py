@@ -1485,5 +1485,133 @@ def main(argv: Optional[List[str]] = None) -> int:
     return 1
 
 
+@dataclasses.dataclass
+class CandidateEvalSpec:
+    """Content-addressed response/agent candidate specification (ECC harness_eval pattern)."""
+    config: Dict[str, Any]
+    trace_refs: List[str] = dataclasses.field(default_factory=list)
+    evidence_refs: List[str] = dataclasses.field(default_factory=list)
+    candidate_id: str = ""
+
+    def __post_init__(self) -> None:
+        normalized_cfg = json.dumps(self.config, sort_keys=True, separators=(",", ":"))
+        normalized_traces = sorted(str(t).strip() for t in self.trace_refs if str(t).strip())
+        normalized_ev = sorted(str(e).strip() for e in self.evidence_refs if str(e).strip())
+        self.trace_refs = normalized_traces
+        self.evidence_refs = normalized_ev
+        payload = json.dumps(
+            {
+                "config": json.loads(normalized_cfg),
+                "trace_refs": normalized_traces,
+                "evidence_refs": normalized_ev,
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        self.candidate_id = hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+
+
+def evaluate_response_benchmark(
+    tasks: List[Dict[str, Any]],
+    runner_fn: Any,
+    seeds: Tuple[int, ...] = (42, 43, 44),
+) -> Dict[str, Any]:
+    """Runs multi-seed response quality + latency evaluation across agent/chat benchmarks."""
+    if not tasks or not seeds:
+        return {
+            "total_runs": 0,
+            "passed_runs": 0,
+            "pass_rate": 0.0,
+            "avg_latency_ms": 0.0,
+            "avg_tokens_est": 0.0,
+            "consistency_rate": 0.0,
+            "results": [],
+        }
+
+    records: List[Dict[str, Any]] = []
+    task_passes: Dict[str, List[bool]] = {}
+    for task in tasks:
+        tid = str(task.get("id") or task.get("name") or len(task_passes))
+        task_passes[tid] = []
+        for seed in seeds:
+            t0 = time.monotonic()
+            ok = False
+            reply = ""
+            err = ""
+            try:
+                out = runner_fn(task, seed)
+                if isinstance(out, dict):
+                    reply = str(out.get("response") or "")
+                    ok = bool(out.get("passed", False))
+                elif isinstance(out, tuple) and len(out) >= 2:
+                    ok, reply = bool(out[0]), str(out[1] or "")
+                else:
+                    reply = str(out or "")
+                    ok = bool(reply.strip())
+            except Exception as exc:
+                err = str(exc)
+            dt_ms = round((time.monotonic() - t0) * 1000.0, 2)
+            # Check optional expected substring / forbidden substring assertions in task definition
+            if ok and task.get("expected_substrings"):
+                low_r = reply.lower()
+                ok = all(str(s).lower() in low_r for s in task["expected_substrings"])
+            if ok and task.get("forbidden_substrings"):
+                low_r = reply.lower()
+                ok = not any(str(s).lower() in low_r for s in task["forbidden_substrings"])
+
+            tok_est = max(1, (len(reply) + 3) // 4) if reply else 0
+            task_passes[tid].append(ok)
+            records.append({
+                "task_id": tid,
+                "seed": seed,
+                "passed": ok,
+                "latency_ms": dt_ms,
+                "tokens_est": tok_est,
+                "error": err,
+            })
+
+    total = len(records)
+    passed = sum(1 for r in records if r["passed"])
+    consistent_tasks = sum(1 for vals in task_passes.values() if vals and all(vals))
+    return {
+        "total_runs": total,
+        "passed_runs": passed,
+        "pass_rate": round(passed / max(1, total), 4),
+        "avg_latency_ms": round(sum(r["latency_ms"] for r in records) / max(1, total), 2),
+        "avg_tokens_est": round(sum(r["tokens_est"] for r in records) / max(1, total), 1),
+        "consistency_rate": round(consistent_tasks / max(1, len(task_passes)), 4),
+        "results": records,
+    }
+
+
+def check_candidate_promotion_gate(
+    candidate_metrics: Dict[str, Any],
+    baseline_metrics: Dict[str, Any],
+    min_pass_rate: float = 0.80,
+    max_latency_ratio: float = 1.25,
+) -> Tuple[bool, str]:
+    """Fail-closed gate rejecting agent/prompt changes that regress accuracy or blow latency."""
+    cand_pass = float(candidate_metrics.get("pass_rate", 0.0) or 0.0)
+    base_pass = float(baseline_metrics.get("pass_rate", 0.0) or 0.0)
+    cand_lat = float(candidate_metrics.get("avg_latency_ms", 0.0) or 0.0)
+    base_lat = float(baseline_metrics.get("avg_latency_ms", 0.0) or 0.0)
+
+    if int(candidate_metrics.get("total_runs", 0) or 0) <= 0:
+        return False, "REJECTED: Candidate has zero evaluation runs."
+    if cand_pass < min_pass_rate:
+        return False, f"REJECTED: Candidate pass_rate {cand_pass:.2f} below floor {min_pass_rate:.2f}."
+    if cand_pass + 1e-6 < base_pass - 0.02:
+        return False, f"REJECTED: Candidate pass_rate {cand_pass:.2f} regressed below baseline {base_pass:.2f}."
+    if base_lat > 0 and cand_lat > base_lat * max_latency_ratio:
+        return False, (
+            f"REJECTED: Candidate avg_latency_ms {cand_lat:.1f}ms exceeded "
+            f"{max_latency_ratio:.2f}x baseline ({base_lat:.1f}ms)."
+        )
+    return True, (
+        f"PROMOTED: pass_rate={cand_pass:.2f} (baseline={base_pass:.2f}), "
+        f"avg_latency_ms={cand_lat:.1f}, consistency={candidate_metrics.get('consistency_rate', 0.0):.2f}."
+    )
+
+
 if __name__ == "__main__":
     sys.exit(main())

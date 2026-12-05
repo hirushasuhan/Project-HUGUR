@@ -17,6 +17,7 @@ Combines:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import time
@@ -43,6 +44,32 @@ class LearnedSkillSummary:
     confidence: float
     tags: List[str] = field(default_factory=list)
     summary: str = ""
+
+
+@dataclass
+class InstinctRecord:
+    """Atomic project-scoped or global behavioral instinct (ECC continuous-learning-v2)."""
+    id: str
+    trigger: str
+    action: str
+    domain: str = "workflow"
+    confidence: float = 0.55
+    scope: str = "project"  # "project" | "global"
+    project_ids: List[str] = field(default_factory=list)
+    evidence_count: int = 1
+    updated_at: float = 0.0
+
+
+def compute_project_scope_id(project_path: str = "") -> str:
+    """Computes a stable, non-PII project scope hash isolating instincts across workspaces."""
+    raw = (project_path or "").strip()
+    if not raw:
+        return "global"
+    try:
+        norm = str(Path(raw).resolve()).replace("\\", "/").lower()
+    except Exception:
+        norm = raw.replace("\\", "/").lower()
+    return hashlib.sha256(norm.encode("utf-8")).hexdigest()[:12]
 
 
 # ---------------------------------------------------------------------------
@@ -642,8 +669,27 @@ class SkillDistiller:
                 source_session_id=session_id,
                 pinned=True,
             )
+            for sn in style_notes[:2]:
+                self.record_instinct(
+                    trigger="chat and engineering response formatting",
+                    action=sn,
+                    domain="code-style",
+                    project_path=project_path,
+                    confidence_delta=0.2,
+                )
             if style_res and first_learned is None:
                 first_learned = style_res
+
+        # Record project-scoped instinct for the top concrete workflow technique
+        if techniques:
+            dom = first_learned.skill_id if first_learned else "workflow"
+            self.record_instinct(
+                trigger=f"when handling {dom.replace('learned_', '').replace('_', ' ')} tasks",
+                action=techniques[0],
+                domain=dom,
+                project_path=project_path,
+                confidence_delta=0.15,
+            )
 
         # 3. Fallback custom workflow capture if user explicitly requested save
         if force_save and first_learned is None:
@@ -692,15 +738,132 @@ class SkillDistiller:
         learned.sort(key=lambda x: (-int(x.get("usage_count", 0) or 0), -float(x.get("updated_at", 0.0) or 0.0)))
         return learned
 
+    def _instincts_path(self) -> Path:
+        return self.plugin_mgr.bundles_dir.parent / "instincts.json"
+
+    def _load_instincts(self) -> List[Dict[str, Any]]:
+        p = self._instincts_path()
+        if not p.is_file():
+            return []
+        try:
+            data = json.loads(p.read_text(encoding="utf-8", errors="replace"))
+            return [x for x in (data.get("instincts") or []) if isinstance(x, dict)]
+        except Exception:
+            return []
+
+    def _save_instincts(self, items: List[Dict[str, Any]]) -> None:
+        p = self._instincts_path()
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"version": 2, "instincts": items[-200:]}, indent=2), encoding="utf-8")
+        tmp.replace(p)
+
+    def record_instinct(
+        self,
+        trigger: str,
+        action: str,
+        domain: str = "workflow",
+        project_path: str = "",
+        confidence_delta: float = 0.15,
+    ) -> Optional[InstinctRecord]:
+        """Records an atomic instinct, isolated by project hash until proven across >= 2 projects."""
+        t_clean = re.sub(r"[\r\n]+", " ", str(trigger or "")).strip()[:140]
+        a_clean = re.sub(r"[\r\n]+", " ", str(action or "")).strip()[:220]
+        if len(t_clean) < 4 or len(a_clean) < 6:
+            return None
+        combined = f"{t_clean}\n{a_clean}"
+        if ingest.scan_secret_content(combined) is not None:
+            return None
+        scan = PluginScanner.scan({"id": "instinct", "name": t_clean, "description": a_clean}, skill_text=a_clean)
+        if scan.blocked:
+            return None
+
+        t_clean = ingest.defang_envelope_markers(t_clean)
+        a_clean = ingest.defang_envelope_markers(a_clean)
+        proj_id = compute_project_scope_id(project_path)
+        iid = hashlib.sha256(f"{domain.lower()}|{a_clean.lower()}".encode("utf-8")).hexdigest()[:12]
+
+        items = self._load_instincts()
+        existing = next((x for x in items if x.get("id") == iid), None)
+        if existing is None:
+            rec = InstinctRecord(
+                id=iid,
+                trigger=t_clean,
+                action=a_clean,
+                domain=domain.lower(),
+                confidence=round(min(0.95, 0.50 + max(0.0, confidence_delta)), 2),
+                scope="global" if proj_id == "global" else "project",
+                project_ids=[proj_id],
+                evidence_count=1,
+                updated_at=time.time(),
+            )
+            items.append(asdict(rec))
+            self._save_instincts(items)
+            return rec
+
+        pids = list(dict.fromkeys([str(p) for p in (existing.get("project_ids") or [])] + [proj_id]))
+        conf = round(min(0.98, float(existing.get("confidence", 0.55)) + max(0.05, confidence_delta)), 2)
+        ev_cnt = int(existing.get("evidence_count", 1) or 1) + 1
+        # Promote project-scoped instinct to global once verified in >=2 distinct workspaces with >=0.85 confidence
+        distinct_real = [p for p in pids if p != "global"]
+        promoted_global = (
+            existing.get("scope") == "global"
+            or proj_id == "global"
+            or (len(distinct_real) >= 2 and conf >= 0.85)
+        )
+        existing["project_ids"] = pids
+        existing["confidence"] = conf
+        existing["evidence_count"] = ev_cnt
+        existing["scope"] = "global" if promoted_global else "project"
+        existing["updated_at"] = time.time()
+        self._save_instincts(items)
+        return InstinctRecord(**{k: existing[k] for k in InstinctRecord.__dataclass_fields__ if k in existing})
+
+    def list_instincts(self, project_path: str = "", include_global: bool = True) -> List[Dict[str, Any]]:
+        """Returns global and matching-project instincts without cross-project contamination."""
+        proj_id = compute_project_scope_id(project_path)
+        items = self._load_instincts()
+        filtered: List[Dict[str, Any]] = []
+        for it in items:
+            scope = it.get("scope", "project")
+            pids = it.get("project_ids") or []
+            if scope == "global":
+                if include_global:
+                    filtered.append(it)
+            elif proj_id != "global" and proj_id in pids:
+                filtered.append(it)
+        filtered.sort(key=lambda x: (-float(x.get("confidence", 0.0)), -int(x.get("evidence_count", 0))))
+        return filtered
+
+    def format_instincts_context(self, project_path: str = "", max_chars: int = 700) -> str:
+        """Formats highest-confidence scoped instincts concisely for prompt injection."""
+        instincts = [i for i in self.list_instincts(project_path=project_path) if float(i.get("confidence", 0.0)) >= 0.60]
+        if not instincts:
+            return ""
+        lines: List[str] = []
+        used = 0
+        for ins in instincts[:5]:
+            entry = f"- [Instinct:{ins.get('scope','project')} conf={ins.get('confidence',0.6):.2f}] {ins.get('action')}"
+            if used + len(entry) + 1 > max_chars:
+                break
+            lines.append(entry)
+            used += len(entry) + 1
+        return "\n".join(lines)
+
     def build_skills_context(
         self,
         query: str,
         base_catalog: Optional[Sequence[Dict[str, Any]]] = None,
         max_chars: int = 2400,
+        project_path: str = "",
     ) -> Tuple[str, List[Dict[str, Any]]]:
-        """Selects relevant learned + agency skills for prompt injection and returns metadata for UI display."""
+        """Selects relevant learned/agency skills + scoped instincts for prompt injection."""
+        instinct_blk = self.format_instincts_context(project_path=project_path, max_chars=min(650, max_chars // 3))
+        skill_budget = max(800, max_chars - (len(instinct_blk) + 20 if instinct_blk else 0))
         selected = self.plugin_mgr.select_active_skills(query=query, base_catalog=base_catalog, max_items=6)
-        ctx = self.plugin_mgr.format_active_skills_context(query=query, base_catalog=base_catalog, max_chars=max_chars)
+        ctx = self.plugin_mgr.format_active_skills_context(query=query, base_catalog=base_catalog, max_chars=skill_budget)
+        if instinct_blk:
+            ctx = f"{ctx}\n\n# Active Scoped Instincts\n{instinct_blk}".strip()
         applied_meta = [
             {
                 "id": s["id"],

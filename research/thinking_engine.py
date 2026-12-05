@@ -363,20 +363,15 @@ def format_cognitive_system_prompt(
     user_voice_profile: str = "",
     oververbosity: int = 3,
     active_model: str = "HUGUR",
+    context_mode_directive: str = "",
 ) -> str:
     """Assembles an Anthropic-grade modular XML cognitive system prompt.
 
-    Enforces:
-      1. Thinking Protocol (step-by-step reasoning channel).
-      2. Constraint Quoting and Digit-by-Digit Arithmetic.
-      3. Oververbosity Control (Default = 3, concise & high density).
-      4. Prose-First formatting (suppresses unnecessary bullet points).
-      5. Strict CommonMark formatting standards.
-      6. Code citation rules (startLine:endLine:filepath).
-      7. Epistemic Humility (anti-hallucination caveats).
-      8. Trilingual fluency alignment (Sinhala, Singlish, English).
+    Places immutable static protocols first to maximize KV-cache prefix hits,
+    followed by operational parameters and per-turn dynamic context blocks.
     """
     workspace_block = f"<workspace_path>{workspace_path}</workspace_path>\n" if workspace_path else ""
+    mode_block = f"{context_mode_directive.strip()}\n" if context_mode_directive else ""
     memory_block = f"<persistent_memory>\n{memory_context.strip()}\n</persistent_memory>\n" if memory_context else ""
     skills_block = f"<learned_skills>\n{skills_context.strip()}\n</learned_skills>\n" if skills_context else ""
     history_block = f"<conversation_history>\n{history_context.strip()}\n</conversation_history>\n" if history_context else ""
@@ -392,19 +387,7 @@ def format_cognitive_system_prompt(
 
     prompt_lines = [
         "<pai_cognitive_core>",
-        f"You are HUGUR AI, an intelligent, privacy-first personal assistant and autonomous engineering system powered by {active_model}.",
-        "",
-        "<operational_parameters>",
-        f"- System Clock: {clock_context}",
-        f"- Internet Status: {internet_str}",
-        workspace_block.rstrip(),
-        f"- Desired Oververbosity: {oververbosity}/10 (1 = minimal essence, 3 = concise & dense default, 10 = exhaustive)",
-        "</operational_parameters>",
-        "",
-        memory_block.rstrip() if memory_block else "",
-        skills_block.rstrip() if skills_block else "",
-        history_block.rstrip() if history_block else "",
-        voice_block.rstrip() if voice_block else "",
+        "You are HUGUR AI, a privacy-first personal assistant and autonomous engineering system.",
         "",
         "<thinking_protocol>",
         "For complex, analytical, mathematical, algorithmic, or puzzle queries, you MUST think inside <think>...</think> tags before delivering your final answer.",
@@ -456,6 +439,20 @@ def format_cognitive_system_prompt(
         "- Never fabricate fake URLs, library versions, or academic citations.",
         "- Maintain a helpful, empathetic, and respectful register at all times.",
         "</epistemic_humility>",
+        "",
+        "<operational_parameters>",
+        f"- Active Model: {active_model}",
+        f"- System Clock: {clock_context}",
+        f"- Internet Status: {internet_str}",
+        workspace_block.rstrip(),
+        f"- Desired Oververbosity: {oververbosity}/10 (1 = minimal essence, 3 = concise & dense default, 10 = exhaustive)",
+        "</operational_parameters>",
+        "",
+        mode_block.rstrip() if mode_block else "",
+        memory_block.rstrip() if memory_block else "",
+        skills_block.rstrip() if skills_block else "",
+        history_block.rstrip() if history_block else "",
+        voice_block.rstrip() if voice_block else "",
         "</pai_cognitive_core>",
     ]
 
@@ -841,4 +838,144 @@ def resolve_conversational_coreference(
         resolved_search_query=resolved_query,
         referenced_entities=topic_terms,
         context_hint="\n".join(hint_lines),
+    )
+
+
+@dataclass
+class ContextModeAssessment:
+    """Task-aware execution mode optimizing token budgets and output behavior (ECC contexts/)."""
+    mode: str  # "dev" | "research" | "review" | "chat"
+    directive: str
+    budget_shares: Dict[str, float] = field(default_factory=dict)
+
+
+@dataclass
+class QueryComplexityAssessment:
+    """Adaptive reasoning complexity classification for /deep compute allocation."""
+    level: str  # "low" | "medium" | "high"
+    score: int
+    tot_breadth: int
+    tot_depth: int
+    thinktools_mode: str  # "fast" | "full"
+
+
+def classify_context_mode(
+    prompt: str,
+    has_project: bool = False,
+    internet_enabled: bool = False,
+    summoned_roles: Sequence[str] = (),
+) -> ContextModeAssessment:
+    """Classifies prompt intent into dev / research / review / chat execution modes."""
+    low = (prompt or "").strip().lower()
+    roles_low = {str(r).lower() for r in (summoned_roles or ())}
+
+    is_review = (
+        "qa_engineer" in roles_low
+        or "debugger" in roles_low
+        or bool(re.search(r"\b(review|audit|security|vulnerability|vulnerabilities|inspect|critique|bug|traceback|failing test|debug)\b", low))
+    )
+    if is_review:
+        return ContextModeAssessment(
+            mode="review",
+            directive=(
+                '<context_mode name="review">\n'
+                "- Mode: Code Review, Debugging & Security Audit.\n"
+                "- Behavior: Read thoroughly before commenting; rank findings by severity (Critical > High > Medium > Low); verify edge cases, injection sinks, and concrete fixes.\n"
+                "</context_mode>"
+            ),
+            budget_shares={"tool": 0.14, "res": 0.20, "web": 0.14, "proj": 0.52},
+        )
+
+    is_dev = bool(
+        re.search(
+            r"\b(build|create|make|implement|refactor|code|write|script|html|css|python|javascript|typescript|rust|sql|api|app|dashboard|hadanna|hadamu|liyamu)\b",
+            low,
+        )
+    ) or (has_project and bool(re.search(r"\b(file|function|class|module|fix|add|update|change|feature)\b", low)))
+    if is_dev:
+        return ContextModeAssessment(
+            mode="dev",
+            directive=(
+                '<context_mode name="dev">\n'
+                "- Mode: Active Engineering & Implementation.\n"
+                "- Behavior: Deliver complete, runnable code first with concise rationale; prioritize correctness, edge-case guards, and clean modularity; zero placeholders.\n"
+                "</context_mode>"
+            ),
+            budget_shares={"tool": 0.16, "res": 0.18, "web": 0.14, "proj": 0.52},
+        )
+
+    is_research = (
+        bool(re.search(r"\b(research|compare|comparison|trade-?off|explain|analyze|analyse|survey|architecture|why does|how does|difference between|visthara|pahadili)\b", low))
+        or assess_temporal_stability(prompt).is_unstable
+    )
+    if is_research:
+        return ContextModeAssessment(
+            mode="research",
+            directive=(
+                '<context_mode name="research">\n'
+                "- Mode: Deep Investigation & Evidence Synthesis.\n"
+                "- Behavior: Findings and verified evidence first, concrete recommendations second; ground temporal facts in live citations when online.\n"
+                "</context_mode>"
+            ),
+            budget_shares={"tool": 0.12, "res": 0.28, "web": 0.42 if internet_enabled else 0.25, "proj": 0.18},
+        )
+
+    return ContextModeAssessment(
+        mode="chat",
+        directive="",
+        budget_shares={"tool": 0.15, "res": 0.22, "web": 0.28, "proj": 0.35},
+    )
+
+
+def score_query_complexity(
+    prompt: str,
+    history_len: int = 0,
+    summoned_count: int = 0,
+    has_project: bool = False,
+) -> QueryComplexityAssessment:
+    """Scores query reasoning complexity so /deep allocates compute proportionally."""
+    p = (prompt or "").strip()
+    low = p.lower()
+    score = 0
+
+    if len(p) > 220:
+        score += 2
+    elif len(p) > 90:
+        score += 1
+
+    if detect_puzzle_or_constraints(p).is_puzzle:
+        score += 2
+    if summoned_count >= 2:
+        score += 2
+    elif summoned_count == 1:
+        score += 1
+    if has_project:
+        score += 1
+    if re.search(r"\b(architect|design|distributed|trade-?off|proof|algorithm|optimi[zs]e|security|audit|multi-step|pipeline|concurrency|async)\b", low):
+        score += 2
+    if p.count("?") >= 2 or p.count("\n") >= 3 or len(re.findall(r"\b(and|plus|with|vs|compare)\b", low)) >= 2:
+        score += 1
+
+    if score >= 4:
+        return QueryComplexityAssessment(
+            level="high",
+            score=score,
+            tot_breadth=2,
+            tot_depth=2,
+            thinktools_mode="full",
+        )
+    if score >= 2:
+        return QueryComplexityAssessment(
+            level="medium",
+            score=score,
+            tot_breadth=2,
+            tot_depth=1,
+            thinktools_mode="fast",
+        )
+    return QueryComplexityAssessment(
+        level="low",
+        score=score,
+        tot_breadth=1,
+        tot_depth=1,
+        thinktools_mode="fast",
     )
