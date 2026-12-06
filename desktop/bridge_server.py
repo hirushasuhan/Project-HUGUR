@@ -125,6 +125,7 @@ try:
         search_web,
         set_internet_enabled,
     )
+    from research.humanizer_engine import AIDetector, GrammarChecker, OllamaLogprobScorer, PlagiarismChecker, TextHumanizer
 except ImportError:
     from cloud_ai import (
         CLOUD_PROVIDERS,
@@ -167,6 +168,7 @@ except ImportError:
         search_web,
         set_internet_enabled,
     )
+    from humanizer_engine import AIDetector, GrammarChecker, OllamaLogprobScorer, PlagiarismChecker, TextHumanizer
 
 try:
     from research.thinking_engine import (
@@ -2256,7 +2258,7 @@ if ($res -eq [System.Windows.Forms.DialogResult]::OK -and $f.SelectedPath) {
     return None
 
 
-def parse_uploaded_file_content(filename: str, raw_bytes: bytes) -> Dict[str, Any]:
+def parse_uploaded_file_content(filename: str, raw_bytes: bytes, max_chars: int = 40000) -> Dict[str, Any]:
     """Extract readable text from txt, md, pdf, docx, xlsx, csv, and code files."""
     import io
     import os
@@ -2339,27 +2341,44 @@ def parse_uploaded_file_content(filename: str, raw_bytes: bytes) -> Dict[str, An
 
         # 4. PDF Documents (.pdf)
         elif ext == "pdf":
+            def _decode_pdf_str(raw_s: bytes) -> str:
+                raw_s = (
+                    raw_s.replace(rb"\(", b"(")
+                    .replace(rb"\)", b")")
+                    .replace(rb"\\", b"\\")
+                    .replace(rb"\n", b" ")
+                    .replace(rb"\r", b" ")
+                    .replace(rb"\t", b" ")
+                )
+                if raw_s.startswith(b"\xfe\xff"):
+                    return raw_s[2:].decode("utf-16-be", errors="replace")
+                return raw_s.decode("utf-8", errors="replace")
+
             text_pieces = []
-            streams = re.findall(rb'stream[\r\n]+([\s\S]*?)[\r\n]+endstream', raw_bytes)
+            streams = re.findall(rb"stream[\r\n]+([\s\S]*?)[\r\n]+endstream", raw_bytes)
             for s in streams:
                 try:
                     import zlib
                     decomp = zlib.decompress(s, max_length=10 * 1024 * 1024)
                 except Exception:
-                    decomp = s[:10 * 1024 * 1024]
-                matches = re.findall(rb'\(([^\)\\]*(?:\\.[^\)\\]*)*)\)\s*T[jJ]', decomp)
-                for m in matches:
-                    try:
-                        dec = m.decode("utf-8", errors="replace").replace("\\(", "(").replace("\\)", ")")
-                        if dec.strip():
-                            text_pieces.append(dec.strip())
-                    except Exception:
-                        pass
+                    decomp = s[: 10 * 1024 * 1024]
+                # Match both (text) Tj and [(text) -15 (more)] TJ arrays
+                for tok in re.finditer(rb"(\[(?:[^\[\]]|\((?:\\.|[^\)])*\))+\]\s*TJ|\((?:\\.|[^\)\\])*\)\s*T[jJ])", decomp):
+                    seg = tok.group(0)
+                    parts = re.findall(rb"\(([^\)\\]*(?:\\.[^\)\\]*)*)\)", seg)
+                    joined = "".join(_decode_pdf_str(p) for p in parts).strip()
+                    if joined:
+                        text_pieces.append(joined)
             if text_pieces:
                 text = " ".join(text_pieces)
+                text = re.sub(r"-\s+", "", text)
             else:
-                runs = re.findall(rb'[\x20-\x7E\r\n]{5,}', raw_bytes)
-                text = "\n".join(r.decode("latin-1", errors="ignore") for r in runs if not r.startswith(rb"%PDF") and not r.startswith(rb"/"))
+                runs = re.findall(rb"[\x20-\x7E\r\n]{5,}", raw_bytes)
+                text = "\n".join(
+                    r.decode("latin-1", errors="ignore")
+                    for r in runs
+                    if not r.startswith(rb"%PDF") and not r.startswith(rb"/")
+                )
 
         # 5. Image Files (.png, .jpg, .jpeg, .webp, .gif, .bmp) for Multimodal Vision (LLaVA / Moondream)
         elif ext in ("png", "jpg", "jpeg", "webp", "gif", "bmp"):
@@ -2396,7 +2415,7 @@ def parse_uploaded_file_content(filename: str, raw_bytes: bytes) -> Dict[str, An
     except Exception as e:
         return {"success": False, "error": f"Failed to parse {filename}: {e}"}
 
-    clean_text = text.strip()[:40000]
+    clean_text = text.strip()[: max(1000, int(max_chars or 40000))]
     return {
         "success": True,
         "filename": filename,
@@ -3532,8 +3551,10 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 self.wfile.write(content)
                 return
 
-        # 1. Status endpoint
-        if path == "/api/status":
+        # 1. Health & Status endpoints
+        if path == "/api/health":
+            self._send_json({"ok": True, "status": "ready"})
+        elif path == "/api/status":
             self._handle_status()
         # 2. Models list
         elif path in ("/api/models", "/api/installed-models"):
@@ -3626,6 +3647,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 "vision_mode": v_mode,
                 "vision_model": v_model,
             })
+        elif path == "/api/tools/status":
+            self._handle_tools_status()
         # 10c. Plugins & Learned Skills List
         elif path == "/api/plugins/list":
             plugins = load_plugins_list()
@@ -4612,8 +4635,307 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         elif path == "/api/update/cancel":
             res = _update_manager.cancel_download()
             self._send_json(res)
+        # 17. Tools Hub: AI Detector & Meaning-Preserving Humanizer
+        elif path == "/api/tools/detect":
+            self._handle_tools_detect(body)
+        elif path == "/api/tools/humanize":
+            self._handle_tools_humanize(body)
+        elif path == "/api/tools/grammar":
+            self._handle_tools_grammar(body)
+        elif path == "/api/tools/plagiarism":
+            self._handle_tools_plagiarism(body)
+        elif path == "/api/tools/extract_file":
+            self._handle_tools_extract_file(body)
         else:
             self._send_json({"error": f"Unknown endpoint: {path}"}, status=404)
+
+    _MAX_TOOL_TEXT_CHARS = 120_000
+
+    @staticmethod
+    def _parse_protected_terms(raw_terms: Any) -> List[str]:
+        if isinstance(raw_terms, str):
+            parts = [p.strip() for p in re.split(r"[,;\n]+", raw_terms) if p.strip()]
+            return parts[:50]
+        if isinstance(raw_terms, list):
+            parts = [str(p).strip() for p in raw_terms if str(p).strip()]
+            return parts[:50]
+        return []
+
+    @staticmethod
+    def _pick_humanizer_local_model() -> Tuple[Optional[str], bool]:
+        """Select the highest-fluency fast local Ollama model for prose humanization."""
+        try:
+            models_list, ollama_online = get_all_installed_local_models()
+        except Exception:
+            return None, False
+        if not ollama_online or not models_list:
+            return None, False
+        inst_names = [m["name"] for m in models_list if m.get("model_type") != "image"]
+        if not inst_names:
+            return None, ollama_online
+        active_m = (get_current_model() or "").strip()
+        low_active = active_m.lower()
+        # Only honor active_m directly if user chose a non-tiny general prose model (skip 1b/3b/vision/coder/r1/e2b defaults)
+        weak_or_special = ("llava", "moondream", "bakllava", "coder", "deepseek-r1", "llama3.2:1b", "llama3.2:3b", "gemma4:e2b")
+        if (
+            active_m
+            and low_active not in ("auto", "auto:smart", "auto:fast", "fusion")
+            and not is_cloud_model(active_m)
+            and active_m in inst_names
+            and not any(v in low_active for v in weak_or_special)
+        ):
+            return active_m, True
+        low_map = {n.lower(): n for n in inst_names}
+        for pref in ("mistral:7b", "qwen3.5:4b", "llama3.2:3b", "llama3.2:1b"):
+            if pref in low_map:
+                return low_map[pref], True
+        return resolve_local_virtual_model("auto:smart", inst_names), True
+
+    def _run_humanizer_llm(
+        self,
+        sys_prompt: str,
+        user_prompt: str,
+        temperature: float = 0.78,
+    ) -> Tuple[bool, str]:
+        has_keys = is_internet_enabled() and has_usable_cloud_keys()
+        active_m = get_current_model()
+        if has_keys and is_cloud_model(active_m):
+            try:
+                ok, reply = query_cloud_ai(
+                    prompt=f"{sys_prompt}\n\n{user_prompt}",
+                    model=active_m,
+                    temperature=temperature,
+                    max_tokens=1600,
+                )
+                if ok and str(reply).strip():
+                    return True, reply
+            except Exception:
+                pass
+        loc_m, ollama_ok = self._pick_humanizer_local_model()
+        if ollama_ok and loc_m:
+            try:
+                ok_loc, rep_loc = _execute_local_ollama_query(
+                    loc_m,
+                    f"{sys_prompt}\n\n{user_prompt}",
+                    temperature=temperature,
+                    num_ctx=2048,
+                    timeout=45.0,
+                )
+                if ok_loc and str(rep_loc).strip():
+                    return True, rep_loc
+            except Exception:
+                pass
+        if has_keys:
+            try:
+                ok_c, reply_c, _, _ = _call_cloud_chat_with_fallback(
+                    active_m, user_prompt, history=[], system_prompt=sys_prompt
+                )
+                if ok_c and str(reply_c).strip():
+                    return True, reply_c
+            except Exception:
+                pass
+        return False, ""
+
+    def _handle_tools_status(self) -> None:
+        loc_m, ollama_ok = self._pick_humanizer_local_model()
+        cloud_ready = bool(is_internet_enabled() and has_usable_cloud_keys())
+        active_m = get_current_model()
+        logprob_m = OllamaLogprobScorer.pick_fast_model(timeout=0.5) if ollama_ok else None
+        hybrid_ready = bool((ollama_ok and loc_m) or cloud_ready)
+        self._send_json({
+            "success": True,
+            "ollama_online": ollama_ok,
+            "cloud_ready": cloud_ready,
+            "active_model": active_m,
+            "humanizer_model": active_m if (cloud_ready and is_cloud_model(active_m)) else loc_m,
+            "logprob_model": logprob_m,
+            "recommended_mode": "hybrid" if hybrid_ready else "deterministic",
+        })
+
+    def _handle_tools_detect(self, body: Dict[str, Any]) -> None:
+        text = str(body.get("text", ""))
+        if not text.strip():
+            self._send_json({"success": False, "error": "Input text is required."}, status=400)
+            return
+        if len(text) > self._MAX_TOOL_TEXT_CHARS:
+            self._send_json(
+                {"success": False, "error": f"Input text exceeds {self._MAX_TOOL_TEXT_CHARS:,} character cap."},
+                status=400,
+            )
+            return
+        use_probe = (os.environ.get("PAI_DISABLE_OLLAMA_PROBE", "") != "1") and bool(body.get("use_logprob_probe", True))
+        try:
+            report = AIDetector.analyze(text, allow_ollama_probe=use_probe)
+            self._send_json({"success": True, **report})
+        except Exception as exc:
+            self._send_json({"success": False, "error": str(exc)}, status=500)
+
+    def _handle_tools_humanize(self, body: Dict[str, Any]) -> None:
+        text = str(body.get("text", ""))
+        if not text.strip():
+            self._send_json({"success": False, "error": "Input text is required."}, status=400)
+            return
+        if len(text) > self._MAX_TOOL_TEXT_CHARS:
+            self._send_json(
+                {"success": False, "error": f"Input text exceeds {self._MAX_TOOL_TEXT_CHARS:,} character cap."},
+                status=400,
+            )
+            return
+        mode = str(body.get("mode", "hybrid") or "hybrid").strip().lower()
+        tone = str(body.get("tone", "academic") or "academic").strip().lower()
+        strength = str(body.get("strength", "balanced") or "balanced").strip().lower()
+        protected_terms = self._parse_protected_terms(body.get("protected_terms"))
+        voice_sample = str(body.get("voice_sample", "") or "")[:2000]
+        use_probe = (os.environ.get("PAI_DISABLE_OLLAMA_PROBE", "") != "1") and bool(body.get("use_logprob_probe", True))
+
+        llm_cb = None
+        secret_blocked_note = None
+        if mode in ("hybrid", "auto"):
+            mode = "hybrid"
+            sec_findings = ingest.scan_secret_content(text, file_path="tools_humanize_input.txt")
+            if sec_findings:
+                mode = "deterministic"
+                secret_blocked_note = (
+                    "Secret-like pattern detected in input; Hybrid cloud/LLM pass bypassed "
+                    "and switched to local deterministic mode."
+                )
+            else:
+                llm_cb = lambda sys_p, usr_p, temp=0.78: self._run_humanizer_llm(
+                    sys_p, usr_p, temperature=float(temp)
+                )
+
+        try:
+            res = TextHumanizer.humanize(
+                text=text,
+                mode=mode,
+                tone=tone,
+                strength=strength,
+                protected_terms=protected_terms,
+                voice_sample=voice_sample,
+                llm_callback=llm_cb,
+                allow_ollama_probe=use_probe,
+            )
+            if secret_blocked_note:
+                res["fallback_note"] = secret_blocked_note
+            self._send_json(res)
+        except Exception as exc:
+            self._send_json({"success": False, "error": str(exc)}, status=500)
+
+    def _handle_tools_grammar(self, body: Dict[str, Any]) -> None:
+        text = str(body.get("text", ""))
+        if not text.strip():
+            self._send_json({"success": False, "error": "Input text is required."}, status=400)
+            return
+        if len(text) > self._MAX_TOOL_TEXT_CHARS:
+            self._send_json(
+                {"success": False, "error": f"Input text exceeds {self._MAX_TOOL_TEXT_CHARS:,} character cap."},
+                status=400,
+            )
+            return
+        tone = str(body.get("tone", "standard") or "standard").strip().lower()
+        use_llm = bool(body.get("use_llm", True))
+        llm_cb = None
+        if use_llm:
+            sec_findings = ingest.scan_secret_content(text, file_path="tools_grammar_input.txt")
+            if not sec_findings:
+                llm_cb = lambda sys_p, usr_p, temp=0.1: self._run_humanizer_llm(sys_p, usr_p, temperature=float(temp))
+        try:
+            res = GrammarChecker.analyze(text=text, tone=tone, llm_callback=llm_cb)
+            self._send_json(res)
+        except Exception as exc:
+            self._send_json({"success": False, "error": str(exc)}, status=500)
+
+    def _handle_tools_plagiarism(self, body: Dict[str, Any]) -> None:
+        text = str(body.get("text", ""))
+        if not text.strip():
+            self._send_json({"success": False, "error": "Input text is required."}, status=400)
+            return
+        if len(text) > self._MAX_TOOL_TEXT_CHARS:
+            self._send_json(
+                {"success": False, "error": f"Input text exceeds {self._MAX_TOOL_TEXT_CHARS:,} character cap."},
+                status=400,
+            )
+            return
+        reference_text = str(body.get("reference_text", "") or "")[: self._MAX_TOOL_TEXT_CHARS]
+        allow_web = bool(body.get("allow_web", True))
+        sec_findings = ingest.scan_secret_content(text, file_path="tools_plagiarism_input.txt")
+
+        web_results: List[Dict[str, Any]] = []
+        web_checked = False
+        status_note = ""
+        if sec_findings:
+            status_note = "Secret-like pattern detected; live web plagiarism search bypassed for safety."
+        elif allow_web and is_internet_enabled():
+            queries = PlagiarismChecker.extract_search_queries(text, max_queries=3)
+            for q in queries:
+                try:
+                    ok_w, _msg_w, res_w = search_web(q)
+                    if ok_w and isinstance(res_w, list):
+                        web_results.extend(res_w[:5])
+                        web_checked = True
+                except Exception:
+                    pass
+            if not web_checked:
+                status_note = "Live web search returned no snippets; checked local n-gram & paraphrase overlap."
+        elif not is_internet_enabled():
+            status_note = "Offline Mode active; checked local n-gram & paraphrase overlap (enable Internet for live web check)."
+
+        try:
+            res = PlagiarismChecker.check_originality(
+                text=text,
+                reference_text=reference_text,
+                web_results=web_results,
+                web_checked=web_checked,
+                status_note=status_note or None,
+            )
+            self._send_json(res)
+        except Exception as exc:
+            self._send_json({"success": False, "error": str(exc)}, status=500)
+
+    def _handle_tools_extract_file(self, body: Dict[str, Any]) -> None:
+        import base64
+
+        fname = str(body.get("name") or body.get("filename") or "document.txt").strip() or "document.txt"
+        ext = os.path.splitext(fname)[1].lower().lstrip(".")
+        if ext in ("png", "jpg", "jpeg", "webp", "gif", "bmp"):
+            self._send_json(
+                {"success": False, "error": "Image files are not supported here. Upload PDF, DOCX, TXT, MD, or CSV."},
+                status=400,
+            )
+            return
+        b64_data = str(body.get("base64") or body.get("data") or "")
+        if b64_data:
+            if "," in b64_data:
+                b64_data = b64_data.split(",", 1)[1]
+            if len(b64_data) > 14 * 1024 * 1024:
+                self._send_json({"success": False, "error": "Uploaded file exceeds 10 MiB limit."}, status=400)
+                return
+            try:
+                raw_bytes = base64.b64decode(b64_data)
+            except Exception as exc:
+                self._send_json({"success": False, "error": f"Invalid base64 payload: {exc}"}, status=400)
+                return
+        else:
+            raw_bytes = str(body.get("content", "") or "").encode("utf-8")
+
+        if not raw_bytes:
+            self._send_json({"success": False, "error": "Uploaded file is empty."}, status=400)
+            return
+        if len(raw_bytes) > 10 * 1024 * 1024:
+            self._send_json({"success": False, "error": "Uploaded file exceeds 10 MiB limit."}, status=400)
+            return
+
+        res = parse_uploaded_file_content(fname, raw_bytes, max_chars=self._MAX_TOOL_TEXT_CHARS)
+        if not res.get("success") or not str(res.get("content", "")).strip():
+            self._send_json(
+                {"success": False, "error": res.get("error") or f"Could not extract readable text from {fname}."},
+                status=400,
+            )
+            return
+        extracted = str(res["content"]).strip()
+        words = extracted.split()
+        res["word_count"] = len(words)
+        self._send_json(res)
 
     def _handle_status(self) -> None:
         p_data = load_projects_data()

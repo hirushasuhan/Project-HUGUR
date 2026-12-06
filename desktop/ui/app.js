@@ -268,7 +268,7 @@ async function waitForBridgeReady(maxAttempts = 12, delayMs = 250) {
     try {
       const controller = new AbortController();
       const tId = setTimeout(() => controller.abort(), 1200);
-      const res = await fetch(`${API_BASE}/api/health`, { signal: controller.signal });
+      const res = await fetch(`${API_BASE}/api/status`, { signal: controller.signal });
       clearTimeout(tId);
       if (res && res.ok) return true;
     } catch (_) {}
@@ -303,6 +303,8 @@ document.addEventListener("DOMContentLoaded", async () => {
   setupCloudKeys();
   setupAntigravity();
   setupWebSearch();
+  setupToolsHub();
+  setupHumanizerTool();
   setupUpdateSystem();
   setupMemoryOptimizer();
   setupDesktopContextMenu();
@@ -721,6 +723,14 @@ function updateInternetUIState(isOnline, switchedModel) {
 }
 
 function switchTab(tab) {
+  let requestedToolCard = null;
+  if (tab === "search") {
+    tab = "tools";
+    requestedToolCard = "web-knowledge";
+  } else if (tab === "humanizer") {
+    tab = "tools";
+    requestedToolCard = "humanizer";
+  }
   if (tab === "antigravity" || tab === "team") {
     tab = "cowork";
     setTimeout(() => {
@@ -735,7 +745,8 @@ function switchTab(tab) {
     projects: "Project Workspaces",
     models: "Models & Hardware",
     cloud: "Cloud Models",
-    search: "Web Knowledge Search",
+    tools: "Tools",
+    search: "Tools › Web Knowledge",
     team: "HUGUR Cowork & AI Team Workstation",
     settings: "Settings & System"
   };
@@ -776,10 +787,15 @@ function switchTab(tab) {
     loadSkills();
     loadMcpServers();
   }
-  if (tab === "search") {
-    setTimeout(() => toolSearchQuery?.focus(), 50);
+  if (tab === "tools") {
+    if (typeof openToolsCard === "function") {
+      openToolsCard(requestedToolCard);
+    }
+    if (requestedToolCard === "web-knowledge") {
+      setTimeout(() => toolSearchQuery?.focus(), 50);
+    }
   }
-  if (tab === "settings" || tab === "tools") loadDoctorTelemetry();
+  if (tab === "settings") loadDoctorTelemetry();
 }
 
 // 2. Chat System with Native AI Team & Slash Commands Integration
@@ -1946,6 +1962,16 @@ function setupChat() {
     }
     if (lowerPrompt === "/search" || lowerPrompt === "/web") {
       switchTab("search");
+      chatInput.value = "";
+      return;
+    }
+    if (lowerPrompt === "/tools") {
+      switchTab("tools");
+      chatInput.value = "";
+      return;
+    }
+    if (lowerPrompt === "/humanize" || lowerPrompt === "/humanizer" || lowerPrompt === "/detector") {
+      switchTab("humanizer");
       chatInput.value = "";
       return;
     }
@@ -7855,6 +7881,840 @@ function setupWebSearch() {
       const q = btn.getAttribute("data-query");
       if (q) executeWebSearch(q);
     });
+  });
+}
+
+// 9b. Tools Hub Navigation & Humanizer / AI Detector Tool
+function openToolsCard(cardName) {
+  const hub = document.getElementById("tools-hub-panel");
+  const webPanel = document.getElementById("tool-panel-web-knowledge");
+  const hmPanel = document.getElementById("tool-panel-humanizer");
+  const viewBreadcrumb = document.getElementById("current-view-name");
+  if (!hub || !webPanel || !hmPanel) return;
+
+  if (cardName === "web-knowledge") {
+    hub.classList.add("hidden");
+    hmPanel.classList.add("hidden");
+    webPanel.classList.remove("hidden");
+    if (viewBreadcrumb && currentTab === "tools") viewBreadcrumb.textContent = "Tools › Web Knowledge";
+    setTimeout(() => document.getElementById("tool-search-query")?.focus(), 50);
+  } else if (cardName === "humanizer") {
+    hub.classList.add("hidden");
+    webPanel.classList.add("hidden");
+    hmPanel.classList.remove("hidden");
+    if (viewBreadcrumb && currentTab === "tools") viewBreadcrumb.textContent = "Tools › Humanizer & AI Detector";
+    if (typeof window._refreshHumanizerStatus === "function") {
+      window._refreshHumanizerStatus();
+    }
+    setTimeout(() => document.getElementById("humanizer-input-text")?.focus(), 50);
+  } else {
+    webPanel.classList.add("hidden");
+    hmPanel.classList.add("hidden");
+    hub.classList.remove("hidden");
+    if (viewBreadcrumb && currentTab === "tools") viewBreadcrumb.textContent = "Tools";
+  }
+}
+
+function setupToolsHub() {
+  document.querySelectorAll("[data-tool-card]").forEach((card) => {
+    card.addEventListener("click", () => {
+      const target = card.getAttribute("data-tool-card");
+      openToolsCard(target);
+    });
+  });
+  document.getElementById("btn-tools-back-search")?.addEventListener("click", () => openToolsCard(null));
+  document.getElementById("btn-tools-back-humanizer")?.addEventListener("click", () => openToolsCard(null));
+}
+
+function setupHumanizerTool() {
+  const inputEl = document.getElementById("humanizer-input-text");
+  const outputEl = document.getElementById("humanizer-output-text");
+  const countsEl = document.getElementById("humanizer-input-counts");
+  const statusEl = document.getElementById("humanizer-status-tag");
+  const noteBar = document.getElementById("humanizer-note-bar");
+  const heatmapBox = document.getElementById("humanizer-heatmap-box");
+  const patternsBox = document.getElementById("humanizer-patterns-box");
+  const grammarBox = document.getElementById("humanizer-grammar-box");
+  const plagiarismBox = document.getElementById("humanizer-plagiarism-box");
+  const sourceCardEl = document.getElementById("hm-source-card");
+  const fileInputEl = document.getElementById("humanizer-file-input");
+  const loadedFilePill = document.getElementById("hm-loaded-file-pill");
+  if (!inputEl || !outputEl) return;
+
+  const statusPillEl = document.getElementById("hm-engine-status-pill");
+  const refreshHumanizerStatus = async () => {
+    if (!statusPillEl) return;
+    try {
+      const res = await fetch(`${API_BASE}/api/tools/status`);
+      const st = await res.json();
+      statusPillEl.classList.remove("ready", "offline");
+      if (st.recommended_mode === "hybrid") {
+        statusPillEl.classList.add("ready");
+        const lpTag = st.logprob_model ? ` + Logprobs (${st.logprob_model})` : "";
+        statusPillEl.textContent = `Hybrid Ready: ${st.humanizer_model || "Active AI"}${lpTag}`;
+      } else {
+        statusPillEl.classList.add("offline");
+        statusPillEl.textContent = "Offline Deterministic Mode";
+      }
+    } catch (_e) {
+      statusPillEl.classList.remove("ready");
+      statusPillEl.classList.add("offline");
+      statusPillEl.textContent = "Offline Deterministic Mode";
+    }
+  };
+  window._refreshHumanizerStatus = refreshHumanizerStatus;
+  refreshHumanizerStatus();
+
+  const updateInputCounts = () => {
+    const val = inputEl.value || "";
+    const trimmed = val.trim();
+    const words = trimmed ? trimmed.split(/\s+/).length : 0;
+    const sents = trimmed ? trimmed.split(/[.!?。！？]+(?:\s+|$)/).filter(Boolean).length : 0;
+    if (countsEl) countsEl.textContent = `${words} words · ${sents} sentences`;
+  };
+  inputEl.addEventListener("input", updateInputCounts);
+
+  document.querySelectorAll(".humanizer-subtab").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const target = btn.getAttribute("data-hm-tab");
+      document.querySelectorAll(".humanizer-subtab").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      document.getElementById("hm-pane-output")?.classList.toggle("hidden", target !== "output");
+      document.getElementById("hm-pane-heatmap")?.classList.toggle("hidden", target !== "heatmap");
+      document.getElementById("hm-pane-patterns")?.classList.toggle("hidden", target !== "patterns");
+      document.getElementById("hm-pane-grammar")?.classList.toggle("hidden", target !== "grammar");
+      document.getElementById("hm-pane-plagiarism")?.classList.toggle("hidden", target !== "plagiarism");
+    });
+  });
+
+  const getRiskClass = (prob) => {
+    const p = Number(prob || 0);
+    if (p >= 60) return "risk-ai";
+    if (p >= 35) return "risk-mixed";
+    return "risk-human";
+  };
+
+  const applyRiskClasses = (el, cls) => {
+    if (!el) return;
+    el.classList.remove("risk-ai", "risk-mixed", "risk-human");
+    if (cls) el.classList.add(cls);
+  };
+
+  const renderDetectorReport = (report, beforeScore = null, semanticCheck = null) => {
+    const bannerEl = document.getElementById("hm-verdict-banner");
+    const bannerDot = document.getElementById("hm-banner-dot");
+    const bannerTitle = document.getElementById("hm-banner-title");
+    const bannerSub = document.getElementById("hm-banner-sub");
+    const bannerPct = document.getElementById("hm-banner-pct");
+    const bannerFill = document.getElementById("hm-banner-bar-fill");
+    const bannerCompare = document.getElementById("hm-banner-compare");
+    const aiCardEl = document.getElementById("hm-stat-ai-card");
+    const fidCardEl = document.getElementById("hm-stat-fidelity-card");
+    const srcCardEl = document.getElementById("hm-source-card");
+    const outCardEl = document.getElementById("hm-output-card");
+    const srcPillEl = document.getElementById("hm-source-risk-pill");
+    const outPillEl = document.getElementById("hm-output-risk-pill");
+
+    const aiScoreEl = document.getElementById("hm-stat-ai-score");
+    const deltaEl = document.getElementById("hm-stat-ai-delta");
+    const verdictEl = document.getElementById("hm-stat-verdict");
+    const fidelityEl = document.getElementById("hm-stat-fidelity");
+    const anchorsEl = document.getElementById("hm-stat-anchors");
+    const ecodEl = document.getElementById("hm-stat-ecod");
+    const knnEl = document.getElementById("hm-stat-knn");
+    const burstEl = document.getElementById("hm-stat-burstiness");
+    const zippyEl = document.getElementById("hm-stat-zippy");
+
+    const m = report?.metrics || {};
+    const aiProb = typeof report?.ai_probability === "number" ? report.ai_probability : 0;
+    const riskCls = getRiskClass(aiProb);
+
+    // Update top color-coded verdict banner
+    if (bannerEl) {
+      bannerEl.classList.remove("hidden");
+      applyRiskClasses(bannerEl, riskCls);
+      applyRiskClasses(bannerDot, riskCls);
+      if (bannerPct) bannerPct.textContent = `${aiProb.toFixed(1)}%`;
+      if (bannerFill) {
+        bannerFill.style.width = `${Math.max(3, Math.min(100, aiProb))}%`;
+        applyRiskClasses(bannerFill, riskCls);
+      }
+      if (bannerTitle) {
+        if (riskCls === "risk-ai") bannerTitle.textContent = "HIGH AI PROBABILITY — LIKELY AI-GENERATED";
+        else if (riskCls === "risk-mixed") bannerTitle.textContent = "MODERATE / MIXED AI SIGNALS";
+        else bannerTitle.textContent = "HUMAN-LIKE — LOW AI DETECTION RISK";
+      }
+      if (bannerSub) {
+        bannerSub.textContent =
+          `Verdict: ${report?.verdict || "--"} (${report?.confidence || "Low"} confidence) · ` +
+          `Avg sentence: ${m.avg_sentence_length ?? "--"} words · Burstiness CV: ${m.burstiness_cv ?? "--"} · ` +
+          `Tells: ${m.ai_tell_count ?? 0}`;
+      }
+      if (bannerCompare) {
+        if (typeof beforeScore === "number") {
+          const bCls = getRiskClass(beforeScore);
+          bannerCompare.classList.remove("hidden");
+          bannerCompare.innerHTML =
+            `<span class="hm-risk-pill ${bCls}">Before: ${beforeScore.toFixed(1)}% AI</span>` +
+            `<span>&rarr;</span>` +
+            `<span class="hm-risk-pill ${riskCls}">After: ${aiProb.toFixed(1)}% AI</span>`;
+        } else {
+          bannerCompare.classList.add("hidden");
+          bannerCompare.innerHTML = "";
+        }
+      }
+    }
+
+    // Update source / output card pills & accent borders
+    if (typeof beforeScore === "number") {
+      const bCls = getRiskClass(beforeScore);
+      applyRiskClasses(srcCardEl, bCls);
+      if (srcPillEl) {
+        srcPillEl.classList.remove("hidden");
+        applyRiskClasses(srcPillEl, bCls);
+        srcPillEl.textContent = `${beforeScore.toFixed(1)}% AI`;
+      }
+      applyRiskClasses(outCardEl, riskCls);
+      if (outPillEl) {
+        outPillEl.classList.remove("hidden");
+        applyRiskClasses(outPillEl, riskCls);
+        outPillEl.textContent = `${aiProb.toFixed(1)}% AI`;
+      }
+    } else {
+      applyRiskClasses(srcCardEl, riskCls);
+      if (srcPillEl) {
+        srcPillEl.classList.remove("hidden");
+        applyRiskClasses(srcPillEl, riskCls);
+        srcPillEl.textContent = `${aiProb.toFixed(1)}% AI`;
+      }
+      applyRiskClasses(outCardEl, null);
+      if (outPillEl) outPillEl.classList.add("hidden");
+    }
+
+    applyRiskClasses(aiCardEl, riskCls);
+    if (aiScoreEl) aiScoreEl.textContent = `${aiProb.toFixed(1)}%`;
+    if (verdictEl) verdictEl.textContent = `${report?.verdict || "--"} (${report?.confidence || "Low"} conf.)`;
+
+    if (deltaEl) {
+      if (typeof beforeScore === "number") {
+        const diff = beforeScore - aiProb;
+        deltaEl.classList.remove("hidden", "good", "warn");
+        deltaEl.classList.add(diff > 0 ? "good" : "warn");
+        deltaEl.textContent = diff >= 0 ? `-${diff.toFixed(1)}% AI` : `+${Math.abs(diff).toFixed(1)}%`;
+      } else {
+        deltaEl.classList.add("hidden");
+      }
+    }
+
+    if (fidelityEl && anchorsEl) {
+      if (semanticCheck) {
+        const fid = Number(semanticCheck.fidelity_score || 0);
+        fidelityEl.textContent = `${fid.toFixed(1)}%`;
+        applyRiskClasses(fidCardEl, fid >= 80 ? "risk-human" : (fid >= 60 ? "risk-mixed" : "risk-ai"));
+        const missCount = Array.isArray(semanticCheck.missing_anchors) ? semanticCheck.missing_anchors.length : 0;
+        const polWarn = Array.isArray(semanticCheck.polarity_warnings) ? semanticCheck.polarity_warnings.length : 0;
+        anchorsEl.textContent = (missCount === 0 && polWarn === 0)
+          ? `Anchors ${semanticCheck.anchor_retention}% · Meaning preserved`
+          : `${missCount} missing anchor(s), ${polWarn} polarity warning(s)`;
+      } else {
+        fidelityEl.textContent = "--%";
+        applyRiskClasses(fidCardEl, null);
+        anchorsEl.textContent = `Watermarks found: ${m.watermarks_found ?? 0}`;
+      }
+    }
+
+    if (ecodEl) ecodEl.textContent = `${m.ecod_score ?? "--"} / ${m.copod_score ?? "--"}`;
+    if (knnEl) knnEl.textContent = m.logprob_model
+      ? `Logprob Top-5: ${Math.round((m.logprob_top5_rate || 0) * 100)}% (${m.logprob_model})`
+      : `KNN Margin: ${m.knn_ai_margin ?? "--"}`;
+    if (burstEl) burstEl.textContent = `CV ${m.burstiness_cv ?? "--"}`;
+    if (zippyEl) zippyEl.textContent = `ZipPy: ${m.zippy_entropy ?? "--"} | Tells: ${m.ai_tell_count ?? 0}`;
+
+    const sents = Array.isArray(report?.sentence_analysis) ? report.sentence_analysis : [];
+    if (heatmapBox) {
+      if (sents.length === 0) {
+        heatmapBox.innerHTML = `<div class="text-muted text-sm">No sentences analyzed.</div>`;
+      } else {
+        const legendHtml = `
+          <div class="hm-heatmap-legend">
+            <span class="hm-legend-item"><span class="hm-legend-dot ai"></span>Red: Likely AI (&ge;60%)</span>
+            <span class="hm-legend-item"><span class="hm-legend-dot mixed"></span>Amber: Mixed (35–59%)</span>
+            <span class="hm-legend-item"><span class="hm-legend-dot human"></span>Green: Human-Like (&lt;35%)</span>
+          </div>
+        `;
+        const rowsHtml = sents.map((s) => {
+          const cls = s.label === "ai" ? "ai" : (s.label === "mixed" ? "mixed" : "human");
+          const badgeLabel = s.label === "ai" ? "AI" : (s.label === "mixed" ? "MIXED" : "HUMAN");
+          const flagsHtml = (s.flags || []).map((f) => `<span class="hm-flag-pill">${escapeHtml(f)}</span>`).join("");
+          return `
+            <div class="hm-sentence-item ${cls}">
+              <div class="hm-sent-meta">
+                <span>Sentence ${Number(s.index) + 1} (${Number(s.word_count)} words)</span>
+                <span class="hm-sent-score-badge ${cls}">${Number(s.ai_score).toFixed(1)}% ${badgeLabel}</span>
+              </div>
+              <div>${escapeHtml(s.text || "")}</div>
+              ${flagsHtml ? `<div class="hm-flag-row">${flagsHtml}</div>` : ""}
+            </div>
+          `;
+        }).join("");
+        heatmapBox.innerHTML = legendHtml + rowsHtml;
+      }
+    }
+  };
+
+  const renderPatternsAndChanges = (report, changes = []) => {
+    if (!patternsBox) return;
+    const patterns = Array.isArray(report?.detected_patterns) ? report.detected_patterns : [];
+    const chunks = [];
+    if (patterns.length > 0) {
+      chunks.push(`<div class="text-xs font-semibold text-muted mb-1">DETECTED AI PATTERNS (${patterns.length})</div>`);
+      patterns.forEach((p) => {
+        chunks.push(`
+          <div class="hm-pattern-card">
+            <div class="flex-between">
+              <strong>${escapeHtml(p.category || "Pattern")}</strong>
+              <span class="tool-tag">x${Number(p.count || 1)}</span>
+            </div>
+            <div class="text-muted text-xs mt-1">${escapeHtml(p.pattern || "")}${p.sample ? ` — "${escapeHtml(p.sample)}"` : ""}</div>
+          </div>
+        `);
+      });
+    } else {
+      chunks.push(`<div class="hm-pattern-card text-muted">No stock AI patterns flagged in analyzed text.</div>`);
+    }
+
+    if (Array.isArray(changes) && changes.length > 0) {
+      chunks.push(`<div class="text-xs font-semibold text-muted mt-2 mb-1">SENTENCE EDITS (${changes.length})</div>`);
+      changes.forEach((c) => {
+        chunks.push(`
+          <div class="hm-pattern-card">
+            <div class="text-xs hm-diff-before"><strong>Before:</strong> ${escapeHtml(c.original || "")}</div>
+            <div class="text-xs hm-diff-after mt-1"><strong>After:</strong> ${escapeHtml(c.rewritten || "")}</div>
+          </div>
+        `);
+      });
+    }
+    patternsBox.innerHTML = chunks.join("");
+  };
+
+  const btnDetect = document.getElementById("btn-run-ai-detect");
+  const btnGrammar = document.getElementById("btn-run-grammar-check");
+  const btnPlagiarism = document.getElementById("btn-run-plagiarism-check");
+  const btnHumanize = document.getElementById("btn-run-humanize");
+  const btnRedetect = document.getElementById("btn-humanizer-redetect");
+  const btnUpload = document.getElementById("btn-humanizer-upload");
+  const btnExportTxt = document.getElementById("btn-humanizer-export-txt");
+  const origOutputPlaceholder = outputEl.getAttribute("placeholder") || "";
+  let hmBusy = false;
+  let lastGrammarTarget = "input";
+  let lastGrammarFixed = "";
+
+  const parseToolJson = async (res) => {
+    const raw = await res.text();
+    let parsed = null;
+    try {
+      parsed = raw ? JSON.parse(raw) : null;
+    } catch (_e) {
+      parsed = null;
+    }
+    if (!res.ok) {
+      const msg = (parsed && (parsed.error || parsed.message)) || `HTTP ${res.status}${raw ? `: ${raw.slice(0, 140)}` : ""}`;
+      throw new Error(msg);
+    }
+    if (!parsed || typeof parsed !== "object") {
+      throw new Error("Invalid response received from local bridge server.");
+    }
+    return parsed;
+  };
+
+  const setHumanizerBusy = (busy, kind = "humanize") => {
+    hmBusy = busy;
+    [btnDetect, btnGrammar, btnPlagiarism, btnHumanize, btnRedetect, btnUpload].forEach((b) => {
+      if (!b) return;
+      b.disabled = busy;
+      b.classList.toggle("is-busy", busy);
+    });
+    if (btnHumanize) {
+      if (!btnHumanize.dataset.origLabel) btnHumanize.dataset.origLabel = btnHumanize.textContent || "Humanize Text";
+      btnHumanize.textContent = busy && kind === "humanize" ? "Humanizing..." : btnHumanize.dataset.origLabel;
+    }
+    if (btnDetect) {
+      if (!btnDetect.dataset.origLabel) btnDetect.dataset.origLabel = btnDetect.textContent || "Detect AI";
+      btnDetect.textContent = busy && kind === "detect" ? "Analyzing..." : btnDetect.dataset.origLabel;
+    }
+    if (btnGrammar) {
+      if (!btnGrammar.dataset.origLabel) btnGrammar.dataset.origLabel = btnGrammar.textContent || "Grammar";
+      btnGrammar.textContent = busy && kind === "grammar" ? "Checking..." : btnGrammar.dataset.origLabel;
+    }
+    if (btnPlagiarism) {
+      if (!btnPlagiarism.dataset.origLabel) btnPlagiarism.dataset.origLabel = btnPlagiarism.textContent || "Plagiarism";
+      btnPlagiarism.textContent = busy && kind === "plagiarism" ? "Scanning..." : btnPlagiarism.dataset.origLabel;
+    }
+  };
+
+  const renderGrammarReport = (data, targetKind = "input") => {
+    if (!grammarBox) return;
+    lastGrammarTarget = targetKind;
+    lastGrammarFixed = String(data?.corrected_text || "");
+    const score = Number(data?.grammar_score ?? 100);
+    const risk = data?.risk_level || (score >= 88 ? "human" : score >= 68 ? "mixed" : "ai");
+    const issues = Array.isArray(data?.issues) ? data.issues : [];
+    const headerHtml = `
+      <div class="hm-summary-strip risk-${escapeHtml(risk)}">
+        <div>
+          <strong>Grammar Score: ${score.toFixed(1)}%</strong>
+          <span class="text-xs text-muted"> · ${escapeHtml(data?.verdict || "")} (${issues.length} issue(s))</span>
+        </div>
+        ${lastGrammarFixed ? `<button type="button" id="btn-apply-grammar-fixes" class="btn btn-secondary btn-xs">Apply Safe Auto-Fixes (${targetKind === "output" ? "Output" : "Source"})</button>` : ""}
+      </div>
+    `;
+    const listHtml = issues.length === 0
+      ? `<div class="hm-pattern-card text-muted">No grammar, agreement, or mechanics issues detected.</div>`
+      : issues.map((it) => `
+          <div class="hm-pattern-card">
+            <div class="flex-between">
+              <strong>${escapeHtml(it.rule || "Grammar")}</strong>
+              <span class="hm-sev-badge ${escapeHtml(it.severity || "warning")}">${escapeHtml(it.severity || "warning")}</span>
+            </div>
+            <div class="text-xs hm-diff-before mt-1"><strong>Found:</strong> "${escapeHtml(it.original || "")}"</div>
+            ${it.suggestion ? `<div class="text-xs hm-diff-after mt-1"><strong>Suggestion:</strong> "${escapeHtml(it.suggestion)}"</div>` : ""}
+            <div class="text-xs text-muted mt-1">${escapeHtml(it.message || "")}</div>
+          </div>
+        `).join("");
+    grammarBox.innerHTML = headerHtml + listHtml;
+    document.getElementById("btn-apply-grammar-fixes")?.addEventListener("click", () => {
+      if (!lastGrammarFixed) return;
+      if (lastGrammarTarget === "output" && outputEl.value.trim()) {
+        outputEl.value = lastGrammarFixed;
+      } else {
+        inputEl.value = lastGrammarFixed;
+        updateInputCounts();
+      }
+      showToast("Applied grammar auto-fixes cleanly.", "success", "Grammar Check");
+    });
+  };
+
+  const renderPlagiarismReport = (data) => {
+    if (!plagiarismBox) return;
+    const origScore = Number(data?.originality_score ?? 100);
+    const simPct = Number(data?.similarity_percent ?? 0);
+    const risk = data?.risk_level || (simPct >= 35 ? "ai" : simPct >= 15 ? "mixed" : "human");
+    const sources = Array.isArray(data?.matched_sources) ? data.matched_sources : [];
+    const flagged = Array.isArray(data?.flagged_passages) ? data.flagged_passages : [];
+
+    const headerHtml = `
+      <div class="hm-summary-strip risk-${escapeHtml(risk)}">
+        <div>
+          <strong>Originality: ${origScore.toFixed(1)}%</strong>
+          <span class="text-xs text-muted"> · Similarity Overlap: ${simPct.toFixed(1)}% · ${escapeHtml(data?.verdict || "")}</span>
+        </div>
+        <span class="tool-tag">${data?.web_checked ? "Live Web + Shingling" : "Local Shingling"}</span>
+      </div>
+      <div class="text-xs text-muted mb-2">${escapeHtml(data?.status_note || "")} (Longest matching run: ${Number(data?.longest_shared_words || 0)} words)</div>
+    `;
+
+    const srcHtml = sources.length === 0
+      ? `<div class="hm-pattern-card text-muted">No significant verbatim or paraphrase matches found.</div>`
+      : sources.map((s) => {
+          const safeUrl = s.url ? sanitizeUrl(s.url) : "";
+          const phrases = Array.isArray(s.matched_phrases) && s.matched_phrases.length
+            ? `<div class="text-xs text-muted mt-1">Matched phrases: ${s.matched_phrases.map((p) => `"${escapeHtml(p)}"`).join(", ")}</div>`
+            : "";
+          return `
+            <div class="hm-pattern-card">
+              <div class="flex-between">
+                <strong>${escapeHtml(s.title || "Source")}</strong>
+                <span class="tool-tag">${Number(s.similarity_pct || 0).toFixed(1)}% match</span>
+              </div>
+              ${safeUrl && safeUrl !== "#" ? `<div class="text-xs mt-1"><a href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer" class="vis-link">${escapeHtml(s.url)}</a></div>` : ""}
+              ${s.snippet ? `<div class="text-xs text-muted mt-1">${escapeHtml(s.snippet)}</div>` : ""}
+              ${phrases}
+            </div>
+          `;
+        }).join("");
+
+    const flagHtml = flagged.length
+      ? `<div class="text-xs font-semibold text-muted mt-2 mb-1">FLAGGED OVERLAPPING SENTENCES (${flagged.length})</div>` +
+        flagged.map((f) => `
+          <div class="hm-pattern-card">
+            <div class="flex-between">
+              <span class="text-xs font-semibold">Sentence ${Number(f.index) + 1}</span>
+              <span class="hm-sev-badge warning">${Number(f.overlap_pct || 0).toFixed(1)}%</span>
+            </div>
+            <div class="text-xs mt-1">${escapeHtml(f.text || "")}</div>
+          </div>
+        `).join("")
+      : "";
+
+    plagiarismBox.innerHTML = headerHtml + srcHtml + flagHtml;
+  };
+
+  const handleUploadedToolFile = async (file) => {
+    if (!file) return;
+    if (file.size > 10 * 1024 * 1024) {
+      showToast("File exceeds 10 MiB upload limit.", "error", "File Upload");
+      return;
+    }
+    setHumanizerBusy(true, "detect");
+    if (statusEl) statusEl.textContent = `Extracting ${file.name}...`;
+    try {
+      const base64 = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ""));
+        reader.onerror = () => reject(new Error("Failed to read selected file."));
+        reader.readAsDataURL(file);
+      });
+      const res = await fetch(`${API_BASE}/api/tools/extract_file`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ filename: file.name, base64 }),
+      });
+      const data = await parseToolJson(res);
+      if (!data.success) throw new Error(data.error || "File extraction failed.");
+      inputEl.value = data.content || "";
+      updateInputCounts();
+      if (loadedFilePill) {
+        loadedFilePill.classList.remove("hidden");
+        loadedFilePill.innerHTML = `<span>Loaded: <strong>${escapeHtml(data.filename || file.name)}</strong> (${Number(data.word_count || 0)} words · ${escapeHtml((data.type || "txt").toUpperCase())})</span><button type="button" class="btn btn-secondary btn-xs" id="btn-clear-loaded-file">Dismiss</button>`;
+        document.getElementById("btn-clear-loaded-file")?.addEventListener("click", () => {
+          loadedFilePill.classList.add("hidden");
+          loadedFilePill.innerHTML = "";
+        });
+      }
+      if (statusEl) statusEl.textContent = `Loaded ${file.name}`;
+      if (noteBar) noteBar.textContent = `Extracted ${Number(data.char_count || 0)} characters from ${file.name}. Click Detect AI, Grammar, Plagiarism, or Humanize Text.`;
+      showToast(`Extracted text from ${file.name}`, "success", "Document Loaded");
+    } catch (err) {
+      if (statusEl) statusEl.textContent = "Error";
+      showToast(`Could not extract file: ${err.message}`, "error", "File Upload");
+    } finally {
+      if (fileInputEl) fileInputEl.value = "";
+      setHumanizerBusy(false);
+    }
+  };
+
+  btnUpload?.addEventListener("click", () => fileInputEl?.click());
+  fileInputEl?.addEventListener("change", (e) => {
+    const f = e.target?.files?.[0];
+    if (f) handleUploadedToolFile(f);
+  });
+  if (sourceCardEl) {
+    ["dragenter", "dragover"].forEach((ev) => {
+      sourceCardEl.addEventListener(ev, (e) => {
+        e.preventDefault();
+        sourceCardEl.classList.add("drag-over");
+      });
+    });
+    ["dragleave", "drop"].forEach((ev) => {
+      sourceCardEl.addEventListener(ev, (e) => {
+        e.preventDefault();
+        sourceCardEl.classList.remove("drag-over");
+      });
+    });
+    sourceCardEl.addEventListener("drop", (e) => {
+      const f = e.dataTransfer?.files?.[0];
+      if (f) handleUploadedToolFile(f);
+    });
+  }
+
+  const runGrammarCheck = async () => {
+    if (hmBusy) return;
+    const outTxt = outputEl.value.trim();
+    const inTxt = inputEl.value.trim();
+    const targetKind = outTxt ? "output" : "input";
+    const txt = outTxt || inTxt;
+    if (!txt) {
+      showToast("Paste text or load a document before checking grammar.", "warning", "Grammar Check");
+      inputEl.focus();
+      return;
+    }
+    const tone = document.getElementById("humanizer-tone-select")?.value || "standard";
+    setHumanizerBusy(true, "grammar");
+    if (statusEl) statusEl.textContent = "Checking grammar...";
+    try {
+      const res = await fetch(`${API_BASE}/api/tools/grammar`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: txt, tone, use_llm: true }),
+      });
+      const data = await parseToolJson(res);
+      if (!data.success) throw new Error(data.error || "Grammar check failed.");
+      renderGrammarReport(data, targetKind);
+      document.querySelector('.humanizer-subtab[data-hm-tab="grammar"]')?.click();
+      if (statusEl) statusEl.textContent = `Grammar ${data.grammar_score}% (${data.issue_count} issue(s))`;
+      if (noteBar) noteBar.textContent = `Checked ${targetKind} grammar: ${data.verdict} (${data.grammar_score}%).`;
+    } catch (err) {
+      if (statusEl) statusEl.textContent = "Error";
+      showToast(`Grammar check failed: ${err.message}`, "error");
+    } finally {
+      setHumanizerBusy(false);
+    }
+  };
+
+  const runPlagiarismCheck = async () => {
+    if (hmBusy) return;
+    const outTxt = outputEl.value.trim();
+    const inTxt = inputEl.value.trim();
+    const txt = outTxt || inTxt;
+    if (!txt) {
+      showToast("Paste text or load a document before checking plagiarism.", "warning", "Plagiarism Check");
+      inputEl.focus();
+      return;
+    }
+    setHumanizerBusy(true, "plagiarism");
+    if (statusEl) statusEl.textContent = "Scanning originality & web matches...";
+    try {
+      const res = await fetch(`${API_BASE}/api/tools/plagiarism`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          text: txt,
+          reference_text: outTxt && inTxt ? inTxt : "",
+          allow_web: true,
+        }),
+      });
+      const data = await parseToolJson(res);
+      if (!data.success) throw new Error(data.error || "Plagiarism check failed.");
+      renderPlagiarismReport(data);
+      document.querySelector('.humanizer-subtab[data-hm-tab="plagiarism"]')?.click();
+      if (statusEl) statusEl.textContent = `Originality ${data.originality_score}% (${data.similarity_percent}% overlap)`;
+      if (noteBar) noteBar.textContent = data.status_note || `Originality: ${data.originality_score}%`;
+    } catch (err) {
+      if (statusEl) statusEl.textContent = "Error";
+      showToast(`Plagiarism check failed: ${err.message}`, "error");
+    } finally {
+      setHumanizerBusy(false);
+    }
+  };
+
+  const runDetect = async (targetText) => {
+    if (hmBusy) return;
+    const txt = (targetText !== undefined ? targetText : inputEl.value).trim();
+    if (!txt) {
+      if (statusEl) statusEl.textContent = "Enter text first";
+      if (noteBar) noteBar.textContent = "Paste or type text in the left box before running Detect AI.";
+      inputEl.focus();
+      showToast("Please paste or enter text to analyze.", "warning", "AI Detector");
+      return;
+    }
+    setHumanizerBusy(true, "detect");
+    if (statusEl) statusEl.textContent = "Analyzing...";
+    if (noteBar) noteBar.textContent = "Running PyOD stylometry, ZipPy entropy & Ollama log-probability detector...";
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 90000);
+    try {
+      const res = await fetch(`${API_BASE}/api/tools/detect`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: txt }),
+        signal: controller.signal,
+      });
+      const data = await parseToolJson(res);
+      if (!data.success) throw new Error(data.error || "Detection failed.");
+      renderDetectorReport(data, null, null);
+      renderPatternsAndChanges(data, []);
+      if (statusEl) statusEl.textContent = `Detected (${data.ai_probability}% AI)`;
+      if (noteBar) {
+        const wm = data.watermark_stats?.total_removed || 0;
+        noteBar.textContent = wm > 0
+          ? `Warning: ${wm} hidden zero-width/tracking character(s) found in source text.`
+          : "Analyzed with PyOD ECOD/COPOD stylometry + ZipPy compression + Ollama logprobs.";
+      }
+      document.querySelector('.humanizer-subtab[data-hm-tab="heatmap"]')?.click();
+    } catch (err) {
+      const msg = err?.name === "AbortError" ? "Detection timed out after 90s." : (err?.message || "Unknown error");
+      if (statusEl) statusEl.textContent = "Error";
+      if (noteBar) noteBar.textContent = `Error: ${msg}`;
+      showToast(`AI Detection failed: ${msg}`, "error");
+    } finally {
+      clearTimeout(timer);
+      setHumanizerBusy(false);
+    }
+  };
+
+  const runHumanize = async () => {
+    if (hmBusy) return;
+    const txt = inputEl.value.trim();
+    if (!txt) {
+      if (statusEl) statusEl.textContent = "Enter text first";
+      if (noteBar) noteBar.textContent = "Paste or type text in the left box before clicking Humanize Text.";
+      inputEl.focus();
+      showToast("Please enter text to humanize.", "warning", "Humanizer");
+      return;
+    }
+    const mode = document.getElementById("humanizer-mode-select")?.value || "hybrid";
+    const tone = document.getElementById("humanizer-tone-select")?.value || "standard";
+    const strength = document.getElementById("humanizer-strength-select")?.value || "balanced";
+    const protectedTerms = document.getElementById("humanizer-protected-input")?.value || "";
+    const voiceSample = document.getElementById("humanizer-voice-sample")?.value || "";
+
+    setHumanizerBusy(true, "humanize");
+    document.querySelector('.humanizer-subtab[data-hm-tab="output"]')?.click();
+    outputEl.value = "";
+    outputEl.setAttribute(
+      "placeholder",
+      mode === "hybrid"
+        ? "Running Hybrid Adversarial v2 tournament across paragraphs... Please wait."
+        : "Humanizing text locally..."
+    );
+    const startMs = Date.now();
+    const tickInterval = setInterval(() => {
+      const sec = Math.max(1, Math.floor((Date.now() - startMs) / 1000));
+      if (btnHumanize) btnHumanize.textContent = `Humanizing... ${sec}s`;
+      if (statusEl) {
+        statusEl.textContent = mode === "hybrid"
+          ? `Running Adversarial Tournament (${sec}s)...`
+          : `Humanizing (${sec}s)...`;
+      }
+    }, 1000);
+    if (statusEl) statusEl.textContent = mode === "hybrid" ? "Running Adversarial Tournament..." : "Humanizing...";
+    if (noteBar) {
+      noteBar.textContent = mode === "hybrid"
+        ? "Generating adversarial candidates + SemanticGuard verification via active model..."
+        : "Applying deterministic meaning-locked rewrite...";
+    }
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 180000);
+    try {
+      const res = await fetch(`${API_BASE}/api/tools/humanize`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          text: txt,
+          mode,
+          tone,
+          strength,
+          protected_terms: protectedTerms,
+          voice_sample: voiceSample,
+        }),
+        signal: controller.signal,
+      });
+      const data = await parseToolJson(res);
+      if (!data.success) throw new Error(data.error || "Humanization failed.");
+
+      outputEl.value = data.humanized_text || "";
+      const beforeProb = data.before?.ai_probability;
+      renderDetectorReport(data.after, beforeProb, data.semantic_check);
+      renderPatternsAndChanges(data.before, data.changes || []);
+      if (data.grammar_summary && grammarBox) {
+        renderGrammarReport({
+          grammar_score: data.grammar_summary.grammar_score,
+          issue_count: data.grammar_summary.issue_count,
+          verdict: data.grammar_summary.issue_count === 0 ? "Clean Grammar" : "Reviewed",
+          issues: [],
+          corrected_text: data.humanized_text || "",
+        }, "output");
+      }
+      if (data.paraphrase_originality && plagiarismBox) {
+        renderPlagiarismReport({
+          originality_score: data.paraphrase_originality.originality_score,
+          similarity_percent: data.paraphrase_originality.source_overlap_pct,
+          longest_shared_words: data.paraphrase_originality.longest_shared_words,
+          verdict: data.paraphrase_originality.source_overlap_pct < 15 ? "High Originality" : "Moderate Overlap",
+          web_checked: false,
+          matched_sources: [],
+          flagged_passages: [],
+          status_note: "Source-vs-Output paraphrase overlap checked automatically. Click 'Plagiarism' for live web source scan.",
+        });
+      }
+      document.querySelector('.humanizer-subtab[data-hm-tab="output"]')?.click();
+
+      const wm = data.watermark_stats?.total_removed || 0;
+      const hist = Array.isArray(data.pass_history)
+        ? data.pass_history.map((h) => `${h.stage}: ${h.ai_score}%`).join(" → ")
+        : "";
+      const notes = [`Engine: ${data.engine_used}`];
+      if (hist) notes.push(hist);
+      if (data.grammar_summary) notes.push(`Grammar: ${data.grammar_summary.grammar_score}%`);
+      if (data.paraphrase_originality) notes.push(`Originality vs Source: ${data.paraphrase_originality.originality_score}%`);
+      if (wm > 0) notes.push(`Scrubbed ${wm} hidden watermark(s)`);
+      if (data.fallback_note) notes.push(data.fallback_note);
+      if (noteBar) noteBar.textContent = notes.join(" · ");
+      if (statusEl) statusEl.textContent = `Complete (${beforeProb}% → ${data.after?.ai_probability}% AI)`;
+    } catch (err) {
+      const msg = err?.name === "AbortError"
+        ? "Request timed out after 180s. Try shorter paragraphs or Deterministic mode."
+        : (err?.message || "Unknown error");
+      if (statusEl) statusEl.textContent = "Error";
+      if (noteBar) noteBar.textContent = `Error: ${msg}`;
+      showToast(`Humanization failed: ${msg}`, "error");
+    } finally {
+      clearInterval(tickInterval);
+      clearTimeout(timeoutId);
+      outputEl.setAttribute("placeholder", origOutputPlaceholder);
+      setHumanizerBusy(false);
+    }
+  };
+
+  btnDetect?.addEventListener("click", () => runDetect());
+  btnGrammar?.addEventListener("click", () => runGrammarCheck());
+  btnPlagiarism?.addEventListener("click", () => runPlagiarismCheck());
+  btnHumanize?.addEventListener("click", () => runHumanize());
+  btnExportTxt?.addEventListener("click", () => {
+    const out = outputEl.value || inputEl.value;
+    if (!out.trim()) {
+      showToast("No text to export yet.", "info");
+      return;
+    }
+    const blob = new Blob([out], { type: "text/plain;charset=utf-8" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "hugur_humanized_output.txt";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+  });
+  btnRedetect?.addEventListener("click", () => {
+    const out = outputEl.value.trim();
+    if (!out) {
+      showToast("Humanize text first before re-detecting.", "info");
+      return;
+    }
+    runDetect(out);
+  });
+  document.getElementById("btn-humanizer-copy")?.addEventListener("click", async () => {
+    const out = outputEl.value;
+    if (!out) return;
+    try {
+      await navigator.clipboard.writeText(out);
+      showToast("Humanized text copied to clipboard.", "success", "Copied");
+    } catch (_e) {
+      outputEl.select();
+      document.execCommand("copy");
+      showToast("Copied to clipboard.", "success", "Copied");
+    }
+  });
+  document.getElementById("btn-humanizer-clear")?.addEventListener("click", () => {
+    inputEl.value = "";
+    outputEl.value = "";
+    updateInputCounts();
+    if (noteBar) noteBar.textContent = "";
+    if (statusEl) statusEl.textContent = "Ready";
+    if (loadedFilePill) {
+      loadedFilePill.classList.add("hidden");
+      loadedFilePill.innerHTML = "";
+    }
+    if (grammarBox) grammarBox.innerHTML = `<div class="text-muted text-sm">Run <strong>Grammar</strong> or <strong>Humanize Text</strong> to inspect subject-verb concord, articles, mechanics, and 1-click auto-fixes.</div>`;
+    if (plagiarismBox) plagiarismBox.innerHTML = `<div class="text-muted text-sm">Run <strong>Plagiarism</strong> or <strong>Humanize Text</strong> to check n-gram originality, paraphrase distance against source, and live web matches.</div>`;
+    document.getElementById("hm-verdict-banner")?.classList.add("hidden");
+    document.getElementById("hm-source-risk-pill")?.classList.add("hidden");
+    document.getElementById("hm-output-risk-pill")?.classList.add("hidden");
+    document.getElementById("hm-stat-ai-delta")?.classList.add("hidden");
+    applyRiskClasses(document.getElementById("hm-stat-ai-card"), null);
+    applyRiskClasses(document.getElementById("hm-stat-fidelity-card"), null);
+    applyRiskClasses(document.getElementById("hm-source-card"), null);
+    applyRiskClasses(document.getElementById("hm-output-card"), null);
+    const aiScoreEl = document.getElementById("hm-stat-ai-score");
+    if (aiScoreEl) aiScoreEl.textContent = "--%";
+    const fidelityEl = document.getElementById("hm-stat-fidelity");
+    if (fidelityEl) fidelityEl.textContent = "--%";
+    const verdictEl = document.getElementById("hm-stat-verdict");
+    if (verdictEl) verdictEl.textContent = "Run Detect or Humanize";
+  });
+  document.getElementById("btn-humanizer-load-sample")?.addEventListener("click", () => {
+    inputEl.value =
+      "It is worth noting that modern neural architectures are not just statistical predictors, but a pivotal cornerstone in today's ever-evolving technological landscape. Moreover, these robust and seamless systems leverage multifaceted embeddings to bolster accuracy by 34.5% across 12 benchmarks (Smith et al., 2025) — underscoring a groundbreaking paradigm shift. Furthermore, researchers must delve into intricate trade-offs in order to foster transparent, reliable, and scalable deployments. Ultimately, this serves as a testament to how thoughtful engineering shapes the future.";
+    updateInputCounts();
   });
 }
 

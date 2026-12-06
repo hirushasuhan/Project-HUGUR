@@ -11,7 +11,7 @@
   <link rel="manifest" href="/manifest.json" />
   <link rel="icon" type="image/x-icon" href="/favicon.ico" />
   <link rel="icon" type="image/png" sizes="32x32" href="/assets/hugur-logo-512.png" />
-  <link rel="stylesheet" href="style.css?v=20261202" />
+  <link rel="stylesheet" href="style.css?v=20261206" />
   <!-- FINDING-09: Removed external Google Fonts links; using system font stack in CSS -->
 </head>
 <body class="dark-theme font-jetbrains">
@@ -76,9 +76,9 @@
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>
           <span>Projects</span>
         </button>
-        <button class="nav-item" data-tab="search" title="Web Knowledge">
-          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
-          <span>Web Knowledge</span>
+        <button class="nav-item" data-tab="tools" title="Tools">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"></path></svg>
+          <span>Tools</span>
         </button>
         <button class="nav-item" data-tab="skills" title="Plugins & MCPs">
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>
@@ -1007,49 +1007,295 @@
           </div>
         </section>
 
-        <!-- 8. WEB KNOWLEDGE SEARCH VIEW -->
-        <section id="view-search" class="tab-view">
-          <div class="panel-header">
-            <h2>Web Knowledge & Grounding Search</h2>
-            <p>Directly search live web encyclopedias and real-time internet intelligence to inspect sources and ground facts.</p>
-          </div>
+        <!-- 8. TOOLS HUB VIEW (Web Knowledge + Humanizer & AI Detector) -->
+        <section id="view-tools" class="tab-view">
+          <!-- 8A. Tools Hub Card Grid -->
+          <div id="tools-hub-panel">
+            <div class="panel-header">
+              <h2>Tools</h2>
+              <p>Select a specialized workstation utility: live web grounding or meaning-preserving text humanization and AI detection.</p>
+            </div>
 
-          <div class="glass-card mb-4">
-            <h3 class="flex-center-gap mb-2">
-              <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
-              <span>Live Web Intelligence Query</span>
-            </h3>
-            <p class="text-muted text-sm mb-3">Query Wikipedia and real-time internet search results with live citations and ground truth extraction.</p>
-            
-            <div class="input-group mb-3">
-              <input type="text" id="tool-search-query" class="input-text" placeholder="e.g. President of Sri Lanka, Latest AI model releases, Python 3.14 features..." />
-              <button id="btn-run-search" class="btn btn-primary">
-                <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
-                <span>Search</span>
+            <div class="tools-hub-grid">
+              <button type="button" class="glass-card tool-launcher-card" id="card-tool-web-knowledge" data-tool-card="web-knowledge">
+                <div class="tool-card-top">
+                  <div class="tool-card-icon">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+                  </div>
+                  <span class="tool-card-badge">LIVE WEB</span>
+                </div>
+                <div class="tool-card-body">
+                  <h3>Web Knowledge &amp; Grounding</h3>
+                  <p>Search Wikipedia and real-time internet sources to inspect citations, verify claims, and extract grounded context.</p>
+                </div>
+                <div class="tool-card-footer">
+                  <div class="tool-card-tags">
+                    <span class="tool-tag">Wikipedia</span>
+                    <span class="tool-tag">Web Search</span>
+                    <span class="tool-tag">SSRF Guard</span>
+                  </div>
+                  <span class="tool-card-cta">Open Tool &rarr;</span>
+                </div>
+              </button>
+
+              <button type="button" class="glass-card tool-launcher-card" id="card-tool-humanizer" data-tool-card="humanizer">
+                <div class="tool-card-top">
+                  <div class="tool-card-icon">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"></path><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path></svg>
+                  </div>
+                  <span class="tool-card-badge">PYOD + SEMANTIC GUARD</span>
+                </div>
+                <div class="tool-card-body">
+                  <h3>Humanizer &amp; AI Detector</h3>
+                  <p>Detect AI signatures via PyOD outlier math &amp; ZipPy entropy, scrub hidden watermarks, and humanize prose without changing meaning.</p>
+                </div>
+                <div class="tool-card-footer">
+                  <div class="tool-card-tags">
+                    <span class="tool-tag">Turnitin-Safe</span>
+                    <span class="tool-tag">ECOD / COPOD</span>
+                    <span class="tool-tag">Meaning Lock</span>
+                  </div>
+                  <span class="tool-card-cta">Open Tool &rarr;</span>
+                </div>
               </button>
             </div>
+          </div>
 
-            <div class="preset-section">
-              <span class="preset-label">Suggested Searches:</span>
-              <div class="preset-pill-row">
-                <button type="button" class="preset-pill btn-quick-search" data-query="President of Sri Lanka">President of Sri Lanka</button>
-                <button type="button" class="preset-pill btn-quick-search" data-query="President of United States 2026">US President 2026</button>
-                <button type="button" class="preset-pill btn-quick-search" data-query="Latest AI breakthroughs and LLM news">AI Breakthroughs</button>
-                <button type="button" class="preset-pill btn-quick-search" data-query="Python 3.14 new features">Python 3.14</button>
-                <button type="button" class="preset-pill btn-quick-search" data-query="Ollama local models documentation">Ollama Docs</button>
+          <!-- 8B. Tool Subview: Web Knowledge & Grounding Search -->
+          <div id="tool-panel-web-knowledge" class="tool-subview hidden">
+            <div class="tool-subview-header">
+              <div class="tool-subview-topbar">
+                <button type="button" class="btn btn-secondary btn-sm btn-tools-back" id="btn-tools-back-search">&larr; All Tools</button>
               </div>
+              <div class="panel-header mb-0">
+                <h2>Web Knowledge &amp; Grounding Search</h2>
+                <p>Directly search live web encyclopedias and real-time internet intelligence to inspect sources and ground facts.</p>
+              </div>
+            </div>
+
+            <div class="glass-card mb-4">
+              <h3 class="flex-center-gap mb-2">
+                <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+                <span>Live Web Intelligence Query</span>
+              </h3>
+              <p class="text-muted text-sm mb-3">Query Wikipedia and real-time internet search results with live citations and ground truth extraction.</p>
+              
+              <div class="input-group mb-3">
+                <input type="text" id="tool-search-query" class="input-text" placeholder="e.g. President of Sri Lanka, Latest AI model releases, Python 3.14 features..." />
+                <button id="btn-run-search" class="btn btn-primary">
+                  <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+                  <span>Search</span>
+                </button>
+              </div>
+
+              <div class="preset-section">
+                <span class="preset-label">Suggested Searches:</span>
+                <div class="preset-pill-row">
+                  <button type="button" class="preset-pill btn-quick-search" data-query="President of Sri Lanka">President of Sri Lanka</button>
+                  <button type="button" class="preset-pill btn-quick-search" data-query="President of United States 2026">US President 2026</button>
+                  <button type="button" class="preset-pill btn-quick-search" data-query="Latest AI breakthroughs and LLM news">AI Breakthroughs</button>
+                  <button type="button" class="preset-pill btn-quick-search" data-query="Python 3.14 new features">Python 3.14</button>
+                  <button type="button" class="preset-pill btn-quick-search" data-query="Ollama local models documentation">Ollama Docs</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="glass-card">
+              <div class="flex-between mb-3">
+                <h3 class="card-title flex-center-gap">
+                  <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>
+                  <span>Search Findings &amp; Extracted Knowledge</span>
+                </h3>
+                <span class="text-muted text-xs" id="search-status-tag">Ready</span>
+              </div>
+              <div id="search-result-box" class="result-box font-mono-target search-full-result">Enter a search query above or click a suggested topic to explore live internet data.</div>
             </div>
           </div>
 
-          <div class="glass-card">
-            <div class="flex-between mb-3">
-              <h3 class="card-title flex-center-gap">
-                <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>
-                <span>Search Findings & Extracted Knowledge</span>
-              </h3>
-              <span class="text-muted text-xs" id="search-status-tag">Ready</span>
+          <!-- 8C. Tool Subview: Humanizer & AI Detector -->
+          <div id="tool-panel-humanizer" class="tool-subview hidden">
+            <div class="tool-subview-header">
+              <div class="tool-subview-topbar">
+                <button type="button" class="btn btn-secondary btn-sm btn-tools-back" id="btn-tools-back-humanizer">&larr; All Tools</button>
+                <div class="tool-subview-actions">
+                  <span id="hm-engine-status-pill" class="hm-engine-pill">Checking engine...</span>
+                  <button type="button" id="btn-humanizer-load-sample" class="btn btn-secondary btn-xs">Load AI Sample</button>
+                  <button type="button" id="btn-humanizer-clear" class="btn btn-secondary btn-xs">Clear</button>
+                </div>
+              </div>
+              <div class="panel-header mb-0">
+                <h2>Humanizer &amp; AI Detector</h2>
+                <p>PyOD outlier detection (ECOD / COPOD / KNN) + ZipPy entropy + Ollama logprobs + meaning-locked prose humanizer.</p>
+              </div>
             </div>
-            <div id="search-result-box" class="result-box font-mono-target search-full-result">Enter a search query above or click a suggested topic to explore live internet data.</div>
+
+            <!-- Configuration Bar -->
+            <div class="glass-card mb-3 humanizer-controls-card">
+              <div class="humanizer-controls-grid">
+                <div class="form-group mb-0">
+                  <label class="form-label" for="humanizer-mode-select">Engine Mode</label>
+                  <select id="humanizer-mode-select" class="form-input">
+                    <option value="hybrid" selected>Hybrid Adversarial v2 (Active Model + Guard)</option>
+                    <option value="deterministic">Deterministic (Fast Offline, Zero-Hallucination)</option>
+                  </select>
+                </div>
+                <div class="form-group mb-0">
+                  <label class="form-label" for="humanizer-tone-select">Register / Tone</label>
+                  <select id="humanizer-tone-select" class="form-input">
+                    <option value="standard" selected>Standard / Natural Prose</option>
+                    <option value="academic">Academic (Turnitin-Safe, No Contractions)</option>
+                    <option value="casual">Conversational / Blog</option>
+                    <option value="technical">Technical / Engineering</option>
+                  </select>
+                </div>
+                <div class="form-group mb-0">
+                  <label class="form-label" for="humanizer-strength-select">Rewrite Intensity</label>
+                  <select id="humanizer-strength-select" class="form-input">
+                    <option value="light">Light (Minimal Tells)</option>
+                    <option value="balanced" selected>Balanced (Recommended)</option>
+                    <option value="strong">Strong (Burstiness + Structural)</option>
+                  </select>
+                </div>
+                <div class="form-group mb-0">
+                  <label class="form-label" for="humanizer-protected-input">Protected Terms (Never Altered)</label>
+                  <input type="text" id="humanizer-protected-input" class="form-input" placeholder="e.g. HUGUR, PyOD, IEEE 802.11, Dr. Silva" />
+                </div>
+              </div>
+              <details class="hm-voice-details mt-2">
+                <summary class="text-xs text-muted">Optional: Match My Writing Style (Voice Sample)</summary>
+                <textarea id="humanizer-voice-sample" class="humanizer-textarea hm-voice-textarea mt-2" placeholder="Paste 1-2 paragraphs of your own natural writing here so Hybrid mode mirrors your sentence rhythm and tone (facts are never copied)."></textarea>
+              </details>
+            </div>
+
+            <!-- Visual Red / Amber / Green AI Verdict Banner -->
+            <div id="hm-verdict-banner" class="glass-card hm-verdict-banner mb-3 hidden">
+              <div class="hm-banner-top">
+                <div class="hm-banner-left">
+                  <span id="hm-banner-dot" class="hm-status-dot"></span>
+                  <div>
+                    <div class="hm-banner-title-row">
+                      <strong id="hm-banner-title">--</strong>
+                      <span id="hm-banner-compare" class="hm-banner-compare hidden"></span>
+                    </div>
+                    <div id="hm-banner-sub" class="text-xs text-muted">--</div>
+                  </div>
+                </div>
+                <div class="hm-banner-right">
+                  <span id="hm-banner-pct" class="hm-banner-pct">--%</span>
+                  <span class="text-2xs text-muted">AI SCORE</span>
+                </div>
+              </div>
+              <div class="hm-meter-track">
+                <div id="hm-banner-bar-fill" class="hm-meter-fill" style="width: 0%;"></div>
+              </div>
+            </div>
+
+            <!-- Telemetry Scoreboard -->
+            <div class="humanizer-metrics-grid mb-3" id="humanizer-metrics-grid">
+              <div class="glass-card humanizer-stat-card" id="hm-stat-ai-card">
+                <span class="humanizer-stat-label">AI Detection Score</span>
+                <div class="humanizer-stat-value-row">
+                  <strong id="hm-stat-ai-score">--%</strong>
+                  <span id="hm-stat-ai-delta" class="humanizer-delta-badge hidden"></span>
+                </div>
+                <span class="text-muted text-xs" id="hm-stat-verdict">Run Detect or Humanize</span>
+              </div>
+              <div class="glass-card humanizer-stat-card" id="hm-stat-fidelity-card">
+                <span class="humanizer-stat-label">Semantic Fidelity</span>
+                <div class="humanizer-stat-value-row">
+                  <strong id="hm-stat-fidelity">--%</strong>
+                </div>
+                <span class="text-muted text-xs" id="hm-stat-anchors">Numbers, citations &amp; polarity locked</span>
+              </div>
+              <div class="glass-card humanizer-stat-card">
+                <span class="humanizer-stat-label">PyOD ECOD / COPOD</span>
+                <div class="humanizer-stat-value-row">
+                  <strong id="hm-stat-ecod">--</strong>
+                </div>
+                <span class="text-muted text-xs" id="hm-stat-knn">KNN Margin: --</span>
+              </div>
+              <div class="glass-card humanizer-stat-card">
+                <span class="humanizer-stat-label">Burstiness &amp; Entropy</span>
+                <div class="humanizer-stat-value-row">
+                  <strong id="hm-stat-burstiness">--</strong>
+                </div>
+                <span class="text-muted text-xs" id="hm-stat-zippy">ZipPy Entropy: -- | Tells: --</span>
+              </div>
+            </div>
+
+            <!-- Dual-Pane Input / Output Workspace -->
+            <div class="humanizer-workspace-grid mb-3">
+              <div class="glass-card humanizer-pane" id="hm-source-card">
+                <div class="hm-pane-top-row mb-2">
+                  <div class="flex-center-gap">
+                    <h3 class="card-title mb-0">Source Paragraph / Text</h3>
+                    <span id="hm-source-risk-pill" class="hm-risk-pill hidden"></span>
+                  </div>
+                  <div class="hm-pane-actions">
+                    <input type="file" id="humanizer-file-input" accept=".pdf,.docx,.doc,.txt,.md,.csv,.log" class="hidden" />
+                    <button type="button" id="btn-humanizer-upload" class="btn btn-secondary btn-xs" title="Extract text from PDF, DOCX, TXT, or Markdown">Upload PDF / DOCX / TXT</button>
+                    <span class="text-muted text-xs font-mono" id="humanizer-input-counts">0 words · 0 sentences</span>
+                  </div>
+                </div>
+                <div id="hm-loaded-file-pill" class="hm-file-pill hidden"></div>
+                <textarea id="humanizer-input-text" class="humanizer-textarea" placeholder="Paste text or drag & drop a PDF, DOCX, TXT, or MD file here to detect AI, check grammar/plagiarism, or humanize without altering meaning..."></textarea>
+                <div class="hm-source-footer mt-3">
+                  <span class="text-muted text-xs" id="humanizer-status-tag">Ready</span>
+                  <div class="hm-action-group">
+                    <button type="button" id="btn-run-ai-detect" class="btn btn-secondary btn-sm">Detect AI</button>
+                    <button type="button" id="btn-run-grammar-check" class="btn btn-secondary btn-sm">Grammar</button>
+                    <button type="button" id="btn-run-plagiarism-check" class="btn btn-secondary btn-sm">Plagiarism</button>
+                    <button type="button" id="btn-run-humanize" class="btn btn-primary btn-sm">Humanize Text</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="glass-card humanizer-pane" id="hm-output-card">
+                <div class="hm-pane-top-row mb-2">
+                  <div class="flex-center-gap">
+                    <h3 class="card-title mb-0">Output &amp; Analysis</h3>
+                    <span id="hm-output-risk-pill" class="hm-risk-pill hidden"></span>
+                  </div>
+                  <div class="hm-pane-actions">
+                    <button type="button" id="btn-humanizer-redetect" class="btn btn-secondary btn-xs" title="Run AI Detector on the output text">Re-Detect</button>
+                    <button type="button" id="btn-humanizer-export-txt" class="btn btn-secondary btn-xs" title="Download output as .txt">Export .TXT</button>
+                    <button type="button" id="btn-humanizer-copy" class="btn btn-secondary btn-xs">Copy</button>
+                  </div>
+                </div>
+                <div class="humanizer-subtabs mb-2">
+                  <button type="button" class="humanizer-subtab active" data-hm-tab="output">Humanized Output</button>
+                  <button type="button" class="humanizer-subtab" data-hm-tab="heatmap">AI Sentence Heatmap</button>
+                  <button type="button" class="humanizer-subtab" data-hm-tab="patterns">Tells &amp; Changes</button>
+                  <button type="button" class="humanizer-subtab" data-hm-tab="grammar">Grammar Check</button>
+                  <button type="button" class="humanizer-subtab" data-hm-tab="plagiarism">Plagiarism Check</button>
+                </div>
+
+                <div id="hm-pane-output" class="hm-tab-pane">
+                  <textarea id="humanizer-output-text" class="humanizer-textarea" readonly placeholder="Humanized text will appear here. All numbers, citations, protected terms, and negations are guarded against drift."></textarea>
+                </div>
+                <div id="hm-pane-heatmap" class="hm-tab-pane hidden">
+                  <div id="humanizer-heatmap-box" class="humanizer-rich-box">
+                    <div class="text-muted text-sm">Run <strong>Detect AI</strong> or <strong>Humanize Text</strong> to inspect sentence-by-sentence AI scores and flags.</div>
+                  </div>
+                </div>
+                <div id="hm-pane-patterns" class="hm-tab-pane hidden">
+                  <div id="humanizer-patterns-box" class="humanizer-rich-box">
+                    <div class="text-muted text-sm">Matched AI patterns (blader/humanizer, Turnitout, Humanizer-zh) and sentence edits will appear here.</div>
+                  </div>
+                </div>
+                <div id="hm-pane-grammar" class="hm-tab-pane hidden">
+                  <div id="humanizer-grammar-box" class="humanizer-rich-box">
+                    <div class="text-muted text-sm">Run <strong>Grammar</strong> or <strong>Humanize Text</strong> to inspect subject-verb concord, articles, mechanics, and 1-click auto-fixes.</div>
+                  </div>
+                </div>
+                <div id="hm-pane-plagiarism" class="hm-tab-pane hidden">
+                  <div id="humanizer-plagiarism-box" class="humanizer-rich-box">
+                    <div class="text-muted text-sm">Run <strong>Plagiarism</strong> or <strong>Humanize Text</strong> to check n-gram originality, paraphrase distance against source, and live web matches.</div>
+                  </div>
+                </div>
+                <div class="mt-2 text-xs text-muted" id="humanizer-note-bar"></div>
+              </div>
+            </div>
           </div>
         </section>
 
@@ -2320,6 +2566,6 @@
     </div>
   </div>
 
-  <script src="app.js?v=20261202"></script>
+  <script src="app.js?v=20261206"></script>
 </body>
 </html>
