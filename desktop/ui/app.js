@@ -4646,6 +4646,322 @@ function setupTeam() {
       requestAnimationFrame(() => renderOfficeWires(_lastOfficeState.current_handoff || null));
     }
   });
+
+  bindOfficeControlPlaneEvents();
+}
+
+let _lastOfficeControlSnapshot = null;
+
+async function fetchOfficeControlPlane() {
+  try {
+    const q = activeProjectPath ? `?project_dir=${encodeURIComponent(activeProjectPath)}` : "";
+    const res = await fetch(`${API_BASE}/api/team/office_control${q}`);
+    if (!res.ok) return null;
+    const data = await res.json();
+    if (data && data.success) {
+      _lastOfficeControlSnapshot = data;
+      renderOfficeControlPanes(data);
+      return data;
+    }
+  } catch (err) {
+    console.warn("Office control plane fetch error:", err);
+  }
+  return null;
+}
+
+function renderOfficeControlPanes(data) {
+  const ctrl = data || _lastOfficeControlSnapshot || {};
+  const ticketsSnap = (ctrl.tickets && Array.isArray(ctrl.tickets.tickets)) ? ctrl.tickets : ((_lastOfficeState && _lastOfficeState.tickets) || {});
+  const tickets = Array.isArray(ticketsSnap.tickets) ? ticketsSnap.tickets : [];
+  const countEl = document.getElementById("office-ticket-count");
+  if (countEl) countEl.textContent = String(tickets.length);
+
+  const boardEl = document.getElementById("office-ticket-board");
+  if (boardEl) {
+    if (tickets.length === 0) {
+      boardEl.innerHTML = `<div class="text-xs text-muted">Start a sprint or add a ticket above to track HUG-* ownership and blockers.</div>`;
+    } else {
+      boardEl.innerHTML = tickets.map((tk) => {
+        const st = String(tk.status || "todo");
+        const blockers = Array.isArray(tk.blocked_by) && tk.blocked_by.length > 0
+          ? `<span class="office-skill-chip">blocked by: ${escapeHtml(tk.blocked_by.join(", "))}</span>`
+          : "";
+        const ownerName = tk.checked_out_by || tk.checkout_owner || "";
+        const ownerTag = ownerName
+          ? `<span class="office-skill-chip">lock: ${escapeHtml(ownerName)}</span>`
+          : `<span class="text-xs text-muted">${escapeHtml(tk.assignee_role || "")}</span>`;
+        const runBtn = st !== "done"
+          ? `<button type="button" class="btn btn-secondary btn-xs" data-run-ticket="${escapeHtml(tk.ticket_id)}">Run</button>`
+          : "";
+        return `
+          <div class="office-ticket-row">
+            <div class="office-ticket-main">
+              <span class="office-ticket-id">${escapeHtml(tk.ticket_id)}</span>
+              <span class="office-ticket-status ${escapeHtml(st)}">${escapeHtml(st)}</span>
+              <span class="truncate" title="${escapeHtml(tk.title || "")}">${escapeHtml(tk.title || "")}</span>
+              ${ownerTag}
+              ${blockers}
+            </div>
+            <div class="flex-center-gap">${runBtn}</div>
+          </div>
+        `;
+      }).join("");
+      boardEl.querySelectorAll("[data-run-ticket]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const tid = btn.getAttribute("data-run-ticket") || "";
+          const match = tickets.find((x) => x.ticket_id === tid);
+          if (!match) return;
+          if (teamTaskInput) teamTaskInput.value = match.title || "";
+          await startAsyncTeamSprint({
+            task: match.title || tid,
+            project_dir: activeProjectPath || "",
+            runbook: "auto",
+            model: "",
+            cowork_task_id: "",
+          });
+        });
+      });
+    }
+  }
+
+  const routinesEl = document.getElementById("office-routines-list");
+  const routines = Array.isArray(ctrl.routines) ? ctrl.routines : (_lastOfficeControlSnapshot && _lastOfficeControlSnapshot.routines) || [];
+  if (routinesEl && Array.isArray(routines)) {
+    if (routines.length === 0) {
+      routinesEl.innerHTML = `<div class="text-xs text-muted">No scheduled routines yet. Routines gate automatically on workspace activity.</div>`;
+    } else {
+      routinesEl.innerHTML = routines.map((rt) => {
+        const st = String(rt.status || "active");
+        const gateTag = (rt.activity_gated || rt.require_workspace_activity) ? `<span class="office-skill-chip">activity-gated</span>` : "";
+        return `
+          <div class="office-ticket-row">
+            <div class="office-ticket-main">
+              <span class="office-ticket-id">${escapeHtml(rt.id)}</span>
+              <span class="office-ticket-status ${st === "active" ? "done" : "blocked"}">${escapeHtml(st)}</span>
+              <span>${escapeHtml(rt.title || "")}</span>
+              <span class="text-xs text-muted">${escapeHtml(rt.assignee_role || "")} · ${escapeHtml(rt.cadence || "daily")}</span>
+              ${gateTag}
+            </div>
+            <div class="flex-center-gap">
+              <button type="button" class="btn btn-secondary btn-xs" data-check-routine="${escapeHtml(rt.id)}">Check</button>
+              <button type="button" class="btn btn-secondary btn-xs" data-toggle-routine="${escapeHtml(rt.id)}">${st === "active" ? "Pause" : "Activate"}</button>
+            </div>
+          </div>
+        `;
+      }).join("");
+      routinesEl.querySelectorAll("[data-toggle-routine]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const rid = btn.getAttribute("data-toggle-routine");
+          await fetch(`${API_BASE}/api/team/routine`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ action: "toggle", routine_id: rid }),
+          });
+          fetchOfficeControlPlane();
+        });
+      });
+      routinesEl.querySelectorAll("[data-check-routine]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const rid = btn.getAttribute("data-check-routine");
+          const res = await fetch(`${API_BASE}/api/team/routine`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ action: "trigger_check", routine_id: rid, project_dir: activeProjectPath || "" }),
+          });
+          const rdata = await res.json().catch(() => ({}));
+          showToast(rdata.reason || (rdata.allowed ? "Routine due — ready to execute." : "Routine skipped (idle workspace)."), "info", "Routine Gate");
+          fetchOfficeControlPlane();
+        });
+      });
+    }
+  }
+
+  const paraEl = document.getElementById("office-para-list");
+  const para = ctrl.para_memory || ctrl.para || (_lastOfficeControlSnapshot && (_lastOfficeControlSnapshot.para_memory || _lastOfficeControlSnapshot.para)) || null;
+  if (paraEl && para) {
+    const rows = [];
+    if (para.layers) {
+      ["projects", "areas", "resources", "daily"].forEach((layer) => {
+        (para.layers[layer] || []).forEach((it) => {
+          rows.push(`
+            <div class="office-ticket-row">
+              <div class="office-ticket-main">
+                <span class="office-ticket-status">${escapeHtml(layer)}</span>
+                <span class="office-ticket-id">${escapeHtml(it.name || "")}</span>
+                <span class="truncate text-xs text-muted">${escapeHtml((it.preview || "").replace(/\s+/g, " "))}</span>
+              </div>
+            </div>
+          `);
+        });
+      });
+    } else {
+      ["projects", "areas", "resources", "archives"].forEach((layer) => {
+        (para[layer] || []).forEach((it) => {
+          rows.push(`
+            <div class="office-ticket-row">
+              <div class="office-ticket-main">
+                <span class="office-ticket-status">${escapeHtml(layer)}</span>
+                <span class="office-ticket-id">${escapeHtml(it.slug || "")}</span>
+                <span class="truncate text-xs text-muted">${escapeHtml((it.summary || "").replace(/\s+/g, " "))}</span>
+              </div>
+            </div>
+          `);
+        });
+      });
+      (para.daily || []).forEach((it) => {
+        rows.push(`
+          <div class="office-ticket-row">
+            <div class="office-ticket-main">
+              <span class="office-ticket-status">daily</span>
+              <span class="office-ticket-id">${escapeHtml(it.date || "")}</span>
+              <span class="truncate text-xs text-muted">${escapeHtml((it.excerpt || "").replace(/\s+/g, " "))}</span>
+            </div>
+          </div>
+        `);
+      });
+    }
+    paraEl.innerHTML = rows.length > 0 ? rows.join("") : `<div class="text-xs text-muted">PARA memory stores durable project facts across sessions (~/.pai/virtual_office).</div>`;
+  }
+}
+
+function bindOfficeControlPlaneEvents() {
+  document.querySelectorAll("#office-ctrl-tabs [data-ctrl-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const target = btn.getAttribute("data-ctrl-tab");
+      document.querySelectorAll("#office-ctrl-tabs [data-ctrl-tab]").forEach((b) => b.classList.toggle("active", b === btn));
+      ["tickets", "routines", "para"].forEach((p) => {
+        document.getElementById(`office-ctrl-pane-${p}`)?.classList.toggle("hidden", p !== target);
+      });
+      if (target === "routines" || target === "para") fetchOfficeControlPlane();
+    });
+  });
+  document.getElementById("btn-refresh-office-ctrl")?.addEventListener("click", () => fetchOfficeControlPlane());
+
+  const hireDrawer = document.getElementById("office-hire-drawer");
+  document.getElementById("btn-office-hire-agent")?.addEventListener("click", () => {
+    hireDrawer?.classList.toggle("hidden");
+  });
+  document.getElementById("btn-cancel-hire-agent")?.addEventListener("click", () => {
+    hireDrawer?.classList.add("hidden");
+  });
+  document.getElementById("btn-confirm-hire-agent")?.addEventListener("click", async () => {
+    const title = (document.getElementById("hire-role-title")?.value || "").trim();
+    const reports_to = document.getElementById("hire-reports-to")?.value || "project_manager";
+    const charter = (document.getElementById("hire-charter")?.value || "").trim();
+    const skillsRaw = (document.getElementById("hire-skills")?.value || "").trim();
+    if (!title) {
+      showToast("Enter a title for the new specialist role.", "warning");
+      return;
+    }
+    const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "").slice(0, 32) || "specialist";
+    const desired_skills = skillsRaw ? skillsRaw.split(",").map((s) => s.trim()).filter(Boolean) : [];
+    const res = await fetch(`${API_BASE}/api/team/hire`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "hire", role: slug, title, charter, reports_to, desired_skills }),
+    });
+    const d = await res.json().catch(() => ({}));
+    if (d.success) {
+      hireDrawer?.classList.add("hidden");
+      if (document.getElementById("hire-role-title")) document.getElementById("hire-role-title").value = "";
+      if (document.getElementById("hire-charter")) document.getElementById("hire-charter").value = "";
+      if (document.getElementById("hire-skills")) document.getElementById("hire-skills").value = "";
+      showToast(`Added ${title} to the Office Org Chart.`, "success", "Specialist Hired");
+      await Promise.all([fetchOfficeStatusOnce(_activeOfficeRunId, ""), fetchOfficeControlPlane(), loadTeamRoster()]);
+    } else {
+      showToast(d.error || "Failed to hire specialist.", "error");
+    }
+  });
+
+  document.getElementById("btn-office-toggle-pause")?.addEventListener("click", async () => {
+    const roles = (_lastOfficeState && _lastOfficeState.roles) || {};
+    const cur = roles[_selectedOfficeRole] || {};
+    const isPaused = cur.lifecycle_state === "paused" || String(cur.status || "").toUpperCase() === "PAUSED";
+    const action = isPaused ? "resume" : "pause";
+    const res = await fetch(`${API_BASE}/api/team/hire`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action, role: _selectedOfficeRole }),
+    });
+    const d = await res.json().catch(() => ({}));
+    if (d.success) {
+      showToast(`${_selectedOfficeRole} ${action}d.`, "info", "Org Lifecycle");
+      await fetchOfficeStatusOnce(_activeOfficeRunId, "");
+    } else {
+      showToast(d.error || "Could not update desk lifecycle.", "error");
+    }
+  });
+
+  document.getElementById("btn-office-raise-budget")?.addEventListener("click", async () => {
+    const cur = (_lastOfficeState && _lastOfficeState.budget) || (_lastOfficeControlSnapshot && _lastOfficeControlSnapshot.budget) || {};
+    const nextCalls = Math.min(200, Math.max(12, Number(cur.calls_limit || 28) + 12));
+    const nextTokens = Math.min(2000000, Math.max(40000, Number(cur.token_budget || 120000) + 60000));
+    const res = await fetch(`${API_BASE}/api/team/budget`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ calls_limit: nextCalls, token_budget: nextTokens }),
+    });
+    const d = await res.json().catch(() => ({}));
+    if (d.success) {
+      showToast(`Raised sprint cap to ${nextCalls} calls / ${Math.round(nextTokens / 1000)}k tokens.`, "success", "Budget Guardrail");
+      await Promise.all([fetchOfficeStatusOnce(_activeOfficeRunId, ""), fetchOfficeControlPlane()]);
+    }
+  });
+
+  document.getElementById("btn-add-ticket")?.addEventListener("click", async () => {
+    const titleEl = document.getElementById("ticket-new-title");
+    const roleEl = document.getElementById("ticket-new-assignee");
+    const title = (titleEl?.value || "").trim();
+    if (!title) return;
+    const res = await fetch(`${API_BASE}/api/team/ticket`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "create", title, assignee_role: roleEl?.value || "senior_developer" }),
+    });
+    const d = await res.json().catch(() => ({}));
+    if (d.success) {
+      if (titleEl) titleEl.value = "";
+      renderOfficeControlPanes(d);
+    }
+  });
+
+  document.getElementById("btn-add-routine")?.addEventListener("click", async () => {
+    const titleEl = document.getElementById("routine-new-title");
+    const roleEl = document.getElementById("routine-new-role");
+    const title = (titleEl?.value || "").trim();
+    if (!title) return;
+    const res = await fetch(`${API_BASE}/api/team/routine`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "create", title, assignee_role: roleEl?.value || "qa_engineer", require_workspace_activity: true }),
+    });
+    const d = await res.json().catch(() => ({}));
+    if (d.success) {
+      if (titleEl) titleEl.value = "";
+      fetchOfficeControlPlane();
+    }
+  });
+
+  document.getElementById("btn-add-para")?.addEventListener("click", async () => {
+    const cat = document.getElementById("para-new-cat")?.value || "daily";
+    const nameEl = document.getElementById("para-new-name");
+    const bodyEl = document.getElementById("para-new-content");
+    const content = (bodyEl?.value || "").trim();
+    if (!content) return;
+    const res = await fetch(`${API_BASE}/api/team/para_memory`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "save", category: cat, name: (nameEl?.value || "note").trim() || "note", content }),
+    });
+    const d = await res.json().catch(() => ({}));
+    if (d.success) {
+      if (bodyEl) bodyEl.value = "";
+      showToast("Saved sanitized note to PARA org memory.", "success", "PARA Memory");
+      fetchOfficeControlPlane();
+    } else {
+      showToast(d.error || "Could not save PARA memory (secret guard active).", "error");
+    }
+  });
 }
 
 // ============================================================================
@@ -4693,11 +5009,19 @@ function getOfficeRoleIconSvg(roleId) {
 }
 
 function buildOfficeDeskCardHtml(roleId, roleData, isSelected, isActiveBaton) {
-  const meta = OFFICE_ROLE_UI[roleId] || { badge: roleId.toUpperCase(), shortTitle: roleId, fullTitle: roleId };
+  const meta = OFFICE_ROLE_UI[roleId] || {
+    badge: (roleData && roleData.badge) || "SPEC",
+    shortTitle: (roleData && roleData.title) || roleId.replace(/_/g, " "),
+    fullTitle: (roleData && roleData.title) || roleId,
+  };
   const rawStatus = String((roleData && roleData.status) || "WAITING").toUpperCase();
+  const isPaused = rawStatus === "PAUSED" || (roleData && roleData.lifecycle_state === "paused");
   let stateCls = "";
   let statusText = "Waiting";
-  if (rawStatus === "WORKING") {
+  if (isPaused) {
+    stateCls = "paused";
+    statusText = "Paused";
+  } else if (rawStatus === "WORKING") {
     stateCls = "working";
     statusText = "Working";
   } else if (rawStatus === "FALLBACK_CLOUD" || (roleData && roleData.cloud_fallback_used && rawStatus !== "ERROR")) {
@@ -4718,15 +5042,18 @@ function buildOfficeDeskCardHtml(roleId, roleData, isSelected, isActiveBaton) {
   const usedModel = (roleData && (roleData.actual_model_used || roleData.assigned_model)) || "auto";
   const workingDots = rawStatus === "WORKING" ? `<span class="office-working-dots"></span>` : "";
   const batonMark = isActiveBaton ? " &bull; Baton" : "";
+  const activeTicket = roleData && roleData.active_ticket
+    ? `<span class="office-desk-ticket" title="Checked-out ticket">${escapeHtml(roleData.active_ticket)}</span>`
+    : "";
 
   return `
     <button type="button" class="office-desk-card ${stateCls} ${isSelected ? "selected" : ""}" data-office-role="${escapeHtml(roleId)}">
       <div class="office-desk-top">
         <div class="office-desk-identity">
           <div class="office-desk-avatar">${getOfficeRoleIconSvg(roleId)}</div>
-          <div class="office-desk-name">${escapeHtml(meta.shortTitle)}</div>
+          <div class="office-desk-name">${escapeHtml(roleData && roleData.title && roleData.custom ? roleData.title : meta.shortTitle)}</div>
         </div>
-        <span class="office-desk-led" title="${escapeHtml(statusText)}"></span>
+        <div class="flex-center-gap">${activeTicket}<span class="office-desk-led" title="${escapeHtml(statusText)}"></span></div>
       </div>
       <div class="office-desk-task">${escapeHtml(taskLine)}</div>
       <div class="office-desk-meter">
@@ -4824,15 +5151,31 @@ function renderOfficeRoleInspector(state) {
   const statusEl = document.getElementById("office-insp-status");
   const pctEl = document.getElementById("office-insp-pct");
   const actionEl = document.getElementById("office-insp-action");
+  const charterEl = document.getElementById("office-insp-charter");
+  const skillsEl = document.getElementById("office-insp-skills");
+  const pauseBtn = document.getElementById("btn-office-toggle-pause");
   const artsEl = document.getElementById("office-insp-artifacts");
   const thoughtsEl = document.getElementById("office-insp-thoughts");
 
-  if (badgeEl) badgeEl.textContent = meta.badge;
+  if (badgeEl) badgeEl.textContent = r.badge || meta.badge;
   if (titleEl) titleEl.textContent = r.title || meta.fullTitle;
   const modelText = r.actual_model_used && r.actual_model_used !== r.assigned_model
     ? `${r.actual_model_used} (fallback from ${r.assigned_model || "local"})`
     : (r.actual_model_used || r.assigned_model || "auto");
-  if (metaEl) metaEl.textContent = `Model: ${modelText}`;
+  const repLine = r.reports_to ? ` · Reports to: ${r.reports_to}` : " · Root Lead";
+  const tktLine = r.active_ticket ? ` · Ticket: ${r.active_ticket}` : "";
+  if (metaEl) metaEl.textContent = `Model: ${modelText}${repLine}${tktLine}`;
+  const isPaused = r.lifecycle_state === "paused" || String(r.status || "").toUpperCase() === "PAUSED";
+  if (pauseBtn) pauseBtn.textContent = isPaused ? "Resume Desk" : "Pause Desk";
+  if (charterEl) charterEl.textContent = r.charter ? `Charter: ${r.charter}` : "";
+  if (skillsEl) {
+    const sk = Array.isArray(r.desired_skills) ? r.desired_skills : [];
+    skillsEl.innerHTML = `<span class="office-inspector-sublabel" style="margin:0;">Skills:</span>` + (
+      sk.length > 0
+        ? sk.map((s) => `<span class="office-skill-chip">${escapeHtml(s)}</span>`).join("")
+        : `<span class="text-xs text-muted">None pinned</span>`
+    );
+  }
   if (statusEl) statusEl.textContent = String(r.status || "WAITING").toUpperCase();
   if (pctEl) pctEl.textContent = `${Number(r.progress_pct || 0)}%`;
   if (actionEl) actionEl.textContent = r.current_task || "Ready at workstation.";
@@ -4923,7 +5266,9 @@ function renderVirtualOfficeStage(state) {
     activeRole === "project_manager" && isRunning
   );
 
-  floorGrid.innerHTML = OFFICE_DESK_ORDER.map((rid) =>
+  const extraRoles = Object.keys(roles).filter((rid) => rid !== "project_manager" && !OFFICE_DESK_ORDER.includes(rid));
+  const floorOrder = OFFICE_DESK_ORDER.concat(extraRoles);
+  floorGrid.innerHTML = floorOrder.map((rid) =>
     buildOfficeDeskCardHtml(
       rid,
       roles[rid] || {},
@@ -4931,6 +5276,31 @@ function renderVirtualOfficeStage(state) {
       activeRole === rid && isRunning
     )
   ).join("");
+
+  const bud = state.budget || (_lastOfficeControlSnapshot && _lastOfficeControlSnapshot.budget) || {};
+  const bTextEl = document.getElementById("office-budget-text");
+  const bFillEl = document.getElementById("office-budget-fill");
+  const bPillEl = document.getElementById("office-budget-status");
+  if (bTextEl && bud && (bud.calls_limit || bud.token_budget)) {
+    const cUsed = Number(bud.calls_used || 0);
+    const cLim = Number(bud.calls_limit || 28);
+    const tUsed = Number(bud.est_tokens_used || 0);
+    const tBud = Number(bud.token_budget || 120000);
+    const util = Math.max(0, Math.min(100, Number(bud.utilization_pct || 0)));
+    const bStat = String(bud.status || "healthy").toLowerCase();
+    const isWarn = bStat.startsWith("warning");
+    const isHold = Boolean(bud.paused_hold) || bStat.startsWith("paused");
+    bTextEl.textContent = `${cUsed} / ${cLim} calls · ${Math.round(tUsed / 1000)}k / ${Math.round(tBud / 1000)}k est. tok (${util}%)`;
+    if (bFillEl) {
+      bFillEl.style.width = `${util}%`;
+      bFillEl.className = `office-budget-fill ${isHold ? "exceeded" : (isWarn ? "warning" : "")}`;
+    }
+    if (bPillEl) {
+      bPillEl.textContent = isHold ? "HOLD (100%)" : (isWarn ? "WARN (80%+)" : "OK");
+      bPillEl.className = `office-budget-pill ${isHold ? "exceeded" : (isWarn ? "warning" : "")}`;
+    }
+  }
+  renderOfficeControlPanes({ tickets: state.tickets || {}, routines: (state.office_control || {}).routines, para_memory: (state.office_control || {}).para || (state.office_control || {}).para_memory });
 
   document.querySelectorAll(".office-desk-card[data-office-role]").forEach((card) => {
     card.addEventListener("click", () => {
@@ -4960,6 +5330,10 @@ async function fetchOfficeStatusOnce(runId = "", taskId = "", fromPoll = false) 
     const data = await res.json();
     if (data && data.success) {
       renderVirtualOfficeStage(data);
+      if (data.office_control) {
+        _lastOfficeControlSnapshot = { ...(data.office_control || {}), budget: data.budget || (data.office_control || {}).budget };
+        renderOfficeControlPanes({ ...data.office_control, tickets: data.tickets });
+      }
       if (!fromPoll && data.run_id && data.status === "RUNNING") {
         _activeOfficeRunId = data.run_id;
         ensureOfficePolling(data.run_id, "");

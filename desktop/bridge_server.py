@@ -248,6 +248,7 @@ try:
     )
     from research.sidecar_installer import provision_runtime_and_model
     from research import memory_optimizer
+    from research.office_control_plane import BudgetPolicy, OfficeControlPlane, TicketBoard
 except ImportError:
     from thinking_engine import (
         assess_temporal_stability,
@@ -330,6 +331,7 @@ except ImportError:
     )
     from sidecar_installer import provision_runtime_and_model
     import memory_optimizer
+    from office_control_plane import BudgetPolicy, OfficeControlPlane, TicketBoard
 
 # Desktop PC Control Governance & HITL Pending Actions
 _desktop_control_enabled: bool = False
@@ -456,6 +458,8 @@ _mcp_vault = MCPVaultManager()
 _mcp_hub = MCPHubManager(vault=_mcp_vault, offline_check_fn=is_internet_enabled)
 _plugin_mgr = PluginBundleManager()
 _skill_learner = SkillDistiller(plugin_mgr=_plugin_mgr)
+_office_control = OfficeControlPlane()
+_backlog_ticket_board = TicketBoard(goal_title="Office Task & Issue Queue")
 try:
     if os.environ.get("PAI_SKIP_PRESET_SEED") != "1":
         _skill_learner.ensure_agency_presets_seeded(enable_core=True)
@@ -526,6 +530,21 @@ def _start_or_reuse_static_preview(project_dir: str) -> Dict[str, Any]:
 
 def _build_idle_office_state() -> Dict[str, Any]:
     """Return baseline Virtual Software Office state & host RAM/VRAM execution policy."""
+    org_roster: Dict[str, Dict[str, Any]] = {}
+    budget_snap: Dict[str, Any] = {}
+    ctrl_snap: Dict[str, Any] = {}
+    try:
+        org_roster = _office_control.load_org_roster()
+        b_cfg = _office_control.load_budget_config()
+        budget_snap = BudgetPolicy(
+            calls_limit=int(b_cfg.get("calls_limit", 28)),
+            token_budget=int(b_cfg.get("token_budget", 120_000)),
+        ).snapshot()
+        ctrl_snap = _office_control.snapshot()
+    except Exception:
+        org_roster = {}
+        budget_snap = {}
+        ctrl_snap = {}
     try:
         try:
             from research.multi_agent import TeamRoleModelRegistry, assess_team_execution_policy
@@ -533,22 +552,54 @@ def _build_idle_office_state() -> Dict[str, Any]:
             from multi_agent import TeamRoleModelRegistry, assess_team_execution_policy
         reg = TeamRoleModelRegistry()
         policy = assess_team_execution_policy(prefer_parallel=False)
-        roles = {
-            rid: {
+        roles: Dict[str, Dict[str, Any]] = {}
+        for rid, title in TeamRoleModelRegistry.ROLE_TITLES.items():
+            org_meta = org_roster.get(rid, {})
+            lifecycle = str(org_meta.get("lifecycle_state") or "active")
+            roles[rid] = {
                 "role": rid,
-                "title": title,
+                "title": str(org_meta.get("title") or title),
+                "badge": str(org_meta.get("badge") or ""),
                 "icon": TeamRoleModelRegistry.ROLE_ICONS.get(rid, "🤖"),
-                "status": "WAITING",
+                "status": "PAUSED" if lifecycle == "paused" else "WAITING",
                 "progress_pct": 0,
                 "assigned_model": reg.role_models.get(rid, "auto"),
                 "actual_model_used": "",
                 "cloud_fallback_used": False,
-                "current_task": "Ready on office floor",
+                "current_task": "Paused via Org Control Plane" if lifecycle == "paused" else "Ready on office floor",
                 "thoughts": [],
                 "artifacts": [],
+                "reports_to": org_meta.get("reports_to"),
+                "charter": str(org_meta.get("charter") or ""),
+                "desired_skills": list(org_meta.get("desired_skills") or []),
+                "lifecycle_state": lifecycle,
+                "custom": False,
+                "active_ticket": "",
             }
-            for rid, title in TeamRoleModelRegistry.ROLE_TITLES.items()
-        }
+        for rid, org_meta in org_roster.items():
+            if rid in roles:
+                continue
+            lifecycle = str(org_meta.get("lifecycle_state") or "active")
+            roles[rid] = {
+                "role": rid,
+                "title": str(org_meta.get("title") or rid.replace("_", " ").title()),
+                "badge": str(org_meta.get("badge") or "Specialist"),
+                "icon": "✨",
+                "status": "PAUSED" if lifecycle == "paused" else "WAITING",
+                "progress_pct": 0,
+                "assigned_model": reg.role_models.get("specialist_developer", "auto"),
+                "actual_model_used": "",
+                "cloud_fallback_used": False,
+                "current_task": "Paused via Org Control Plane" if lifecycle == "paused" else "Hired on roster (standby)",
+                "thoughts": [],
+                "artifacts": [],
+                "reports_to": org_meta.get("reports_to") or "project_manager",
+                "charter": str(org_meta.get("charter") or ""),
+                "desired_skills": list(org_meta.get("desired_skills") or []),
+                "lifecycle_state": lifecycle,
+                "custom": True,
+                "active_ticket": "",
+            }
     except Exception:
         policy = {"mode": "sequential_local", "reason": "Sequential RAM-safe default"}
         roles = {}
@@ -560,6 +611,10 @@ def _build_idle_office_state() -> Dict[str, Any]:
         "current_handoff": None,
         "execution_policy": policy,
         "roles": roles,
+        "tickets": _backlog_ticket_board.snapshot(),
+        "budget": budget_snap,
+        "org_chart": org_roster,
+        "office_control": ctrl_snap,
         "messages": [],
         "raw_log": "",
     }
@@ -3884,6 +3939,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._handle_team_roster()
         elif path == "/api/team/status":
             self._handle_team_status(query_params)
+        elif path == "/api/team/office_control":
+            self._handle_team_office_control(query_params)
         # 8. Skills list
         elif path == "/api/skills":
             self._handle_skills_list(query_params)
@@ -4432,6 +4489,16 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._handle_team_plan(body)
         elif path == "/api/team/debug":
             self._handle_team_debug(body)
+        elif path == "/api/team/ticket":
+            self._handle_team_ticket(body)
+        elif path == "/api/team/hire":
+            self._handle_team_hire(body)
+        elif path == "/api/team/budget":
+            self._handle_team_budget(body)
+        elif path == "/api/team/routine":
+            self._handle_team_routine(body)
+        elif path == "/api/team/para_memory":
+            self._handle_team_para_memory(body)
         # 9. Skills Toggle
         elif path == "/api/skills/toggle":
             self._handle_skill_toggle(body)
@@ -5866,8 +5933,12 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         reg.load_saved_config()
         local_models, _ = get_all_installed_local_models()
         model_names = [m["name"] for m in local_models]
+        org_roster = _office_control.load_org_roster()
         roster = []
+        seen_roles = set()
         for role, title in reg.ROLE_TITLES.items():
+            seen_roles.add(role)
+            org_meta = org_roster.get(role, {})
             curr_model = reg.role_models.get(role, "")
             prefs = reg.ROLE_PREFERENCES.get(role, [])
             icon = reg.ROLE_ICONS.get(role, "")
@@ -5882,15 +5953,39 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             }.get(role, "")
             roster.append({
                 "role": role,
-                "title": title,
+                "title": str(org_meta.get("title") or title),
+                "badge": str(org_meta.get("badge") or ""),
                 "icon": icon,
                 "current_model": curr_model,
                 "preferred_models": prefs,
                 "description": desc,
+                "reports_to": org_meta.get("reports_to"),
+                "charter": str(org_meta.get("charter") or ""),
+                "desired_skills": list(org_meta.get("desired_skills") or []),
+                "lifecycle_state": str(org_meta.get("lifecycle_state") or "active"),
+                "custom": False,
+            })
+        for role, org_meta in org_roster.items():
+            if role in seen_roles:
+                continue
+            roster.append({
+                "role": role,
+                "title": str(org_meta.get("title") or role.replace("_", " ").title()),
+                "badge": str(org_meta.get("badge") or "Specialist"),
+                "icon": "✨",
+                "current_model": reg.role_models.get("specialist_developer", ""),
+                "preferred_models": reg.ROLE_PREFERENCES.get("specialist_developer", []),
+                "description": str(org_meta.get("charter") or "Custom hired specialist on org roster."),
+                "reports_to": org_meta.get("reports_to") or "project_manager",
+                "charter": str(org_meta.get("charter") or ""),
+                "desired_skills": list(org_meta.get("desired_skills") or []),
+                "lifecycle_state": str(org_meta.get("lifecycle_state") or "active"),
+                "custom": True,
             })
         self._send_json({
             "success": True,
             "roster": roster,
+            "org_chart": org_roster,
             "available_models": model_names,
         })
 
@@ -5921,7 +6016,212 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             else:
                 raw_snap = _build_idle_office_state()
             snap = {k: v for k, v in raw_snap.items() if not str(k).startswith("_")}
+        if not snap.get("tickets") or not (snap.get("tickets") or {}).get("tickets"):
+            snap["tickets"] = _backlog_ticket_board.snapshot()
+        snap.setdefault("org_chart", _office_control.load_org_roster())
+        snap["office_control"] = _office_control.snapshot()
         self._send_json({"success": True, **snap})
+
+    def _handle_team_office_control(self, query_params: Optional[Dict[str, List[str]]] = None) -> None:
+        qp = query_params or {}
+        proj_q = (qp.get("project_dir", [""])[0] or "").strip()
+        ws = Path(proj_q).resolve() if proj_q and Path(proj_q).is_dir() else None
+        ctrl = _office_control.snapshot()
+        skills_list = []
+        try:
+            skills_list = [
+                {"id": s.get("id") or s.get("name"), "name": s.get("name") or s.get("id"), "category": s.get("category", "Built-in")}
+                for s in (SKILLS_CATALOG or [])
+                if isinstance(s, dict)
+            ]
+        except Exception:
+            skills_list = []
+        b_cfg = ctrl.get("budget_config") or {}
+        budget_snap = BudgetPolicy(
+            calls_limit=int(b_cfg.get("calls_limit", 28)),
+            token_budget=int(b_cfg.get("token_budget", 120_000)),
+        ).snapshot()
+        self._send_json({
+            "success": True,
+            "org_chart": ctrl.get("org_chart", {}),
+            "budget": budget_snap,
+            "budget_config": b_cfg,
+            "tickets": _backlog_ticket_board.snapshot(),
+            "routines": ctrl.get("routines", []),
+            "para_memory": ctrl.get("para", {}),
+            "available_skills": skills_list,
+            "workspace_mtime": _office_control.compute_workspace_mtime(ws) if ws else 0.0,
+        })
+
+    def _handle_team_ticket(self, body: Dict[str, Any]) -> None:
+        if not isinstance(body, dict):
+            self._send_json({"success": False, "error": "JSON object required."}, status=400)
+            return
+        action = str(body.get("action") or "create").strip().lower()
+        ticket_id = str(body.get("ticket_id") or "").strip().upper()
+        if action == "create":
+            title = str(body.get("title") or "").strip()
+            if not title:
+                self._send_json({"success": False, "error": "Ticket title is required."}, status=400)
+                return
+            tk = _backlog_ticket_board.create_ticket(
+                title=title,
+                assignee_role=str(body.get("assignee_role") or "senior_developer").strip(),
+                description=str(body.get("description") or "").strip(),
+                priority=str(body.get("priority") or "medium").strip().lower(),
+                parent_id=str(body.get("parent_id") or "").strip() or None,
+                blocked_by=body.get("blocked_by") if isinstance(body.get("blocked_by"), list) else None,
+            )
+            self._send_json({"success": True, "ticket": tk.to_dict(), "tickets": _backlog_ticket_board.snapshot()})
+            return
+        if not ticket_id:
+            self._send_json({"success": False, "error": "ticket_id is required."}, status=400)
+            return
+        if action == "checkout":
+            owner = str(body.get("agent_role") or body.get("owner") or "").strip()
+            if not owner:
+                self._send_json({"success": False, "error": "agent_role is required for checkout."}, status=400)
+                return
+            ok, code, msg = _backlog_ticket_board.checkout_ticket(ticket_id, agent_role=owner, run_id=str(body.get("run_id") or "manual"))
+            self._send_json({"success": ok, "status_code": code, "message": msg, "tickets": _backlog_ticket_board.snapshot()}, status=200 if ok else code)
+            return
+        if action == "update":
+            ok, woken, msg = _backlog_ticket_board.update_ticket(
+                ticket_id,
+                status=body.get("status"),
+                comment=str(body.get("comment") or ""),
+                author_role=str(body.get("author_role") or "board"),
+                artifacts=body.get("artifacts") if isinstance(body.get("artifacts"), list) else None,
+                release_checkout=bool(body.get("release_checkout", True)),
+            )
+            self._send_json({"success": ok, "woken_ids": woken, "message": msg, "tickets": _backlog_ticket_board.snapshot()}, status=200 if ok else 400)
+            return
+        if action == "add_blocker":
+            blocker_id = str(body.get("blocker_id") or "").strip().upper()
+            ok, msg = _backlog_ticket_board.add_blocker(ticket_id, blocker_id)
+            self._send_json({"success": ok, "message": msg, "tickets": _backlog_ticket_board.snapshot()}, status=200 if ok else 400)
+            return
+        self._send_json({"success": False, "error": f"Unknown ticket action: {action}"}, status=400)
+
+    def _handle_team_hire(self, body: Dict[str, Any]) -> None:
+        if not isinstance(body, dict):
+            self._send_json({"success": False, "error": "JSON object required."}, status=400)
+            return
+        action = str(body.get("action") or "hire").strip().lower()
+        role = str(body.get("role") or "").strip()
+        if not role:
+            self._send_json({"success": False, "error": "role identifier is required."}, status=400)
+            return
+        if action in ("pause", "resume"):
+            state = "paused" if action == "pause" else "ready"
+            res = _office_control.set_agent_lifecycle(role, state)
+            if not res.get("success"):
+                self._send_json({"success": False, "error": res.get("error", "Lifecycle update failed.")}, status=400)
+                return
+            entry = res.get("agent") or {}
+            with _TEAM_RUNS_LOCK:
+                if _TEAM_LATEST_RUN_ID and _TEAM_LATEST_RUN_ID in _TEAM_RUNS:
+                    r_map = _TEAM_RUNS[_TEAM_LATEST_RUN_ID].get("roles") or {}
+                    if entry.get("role") in r_map:
+                        r_map[entry["role"]]["lifecycle_state"] = state
+                        if state == "paused":
+                            r_map[entry["role"]]["status"] = "PAUSED"
+                        elif r_map[entry["role"]].get("status") == "PAUSED":
+                            r_map[entry["role"]]["status"] = "WAITING"
+        elif action in ("hire", "update"):
+            res = _office_control.hire_or_update_agent(
+                role=role,
+                title=str(body.get("title") or "").strip(),
+                charter=str(body.get("charter") or "").strip(),
+                reports_to=body.get("reports_to", "project_manager"),
+                desired_skills=body.get("desired_skills") if isinstance(body.get("desired_skills"), list) else None,
+                lifecycle_state=body.get("lifecycle_state"),
+            )
+            if not res.get("success"):
+                self._send_json({"success": False, "error": res.get("error", "Hire failed.")}, status=400)
+                return
+            entry = res.get("agent") or {}
+        else:
+            self._send_json({"success": False, "error": f"Unknown hire action: {action}"}, status=400)
+            return
+        self._send_json({"success": True, "agent": entry, "org_chart": _office_control.load_org_roster()})
+
+    def _handle_team_budget(self, body: Dict[str, Any]) -> None:
+        if not isinstance(body, dict):
+            self._send_json({"success": False, "error": "JSON object required."}, status=400)
+            return
+        calls_lim = body.get("calls_limit")
+        token_bud = body.get("token_budget")
+        try:
+            saved = _office_control.save_budget_config(
+                calls_limit=int(calls_lim) if calls_lim is not None else None,
+                token_budget=int(token_bud) if token_bud is not None else None,
+            )
+            policy = BudgetPolicy(calls_limit=int(saved["calls_limit"]), token_budget=int(saved["token_budget"]))
+            self._send_json({"success": True, "budget_config": saved, "budget": policy.snapshot()})
+        except (TypeError, ValueError) as exc:
+            self._send_json({"success": False, "error": f"Invalid budget values: {exc}"}, status=400)
+
+    def _handle_team_routine(self, body: Dict[str, Any]) -> None:
+        if not isinstance(body, dict):
+            self._send_json({"success": False, "error": "JSON object required."}, status=400)
+            return
+        action = str(body.get("action") or "create").strip().lower()
+        if action == "create":
+            title = str(body.get("title") or "").strip()
+            if not title:
+                self._send_json({"success": False, "error": "Routine title is required."}, status=400)
+                return
+            prompt = str(body.get("prompt") or title).strip()
+            res = _office_control.create_routine(
+                title=title,
+                prompt=prompt,
+                assignee_role=str(body.get("assignee_role") or "qa_engineer").strip(),
+                action=str(body.get("routine_action") or "sprint").strip(),
+                cadence=str(body.get("cadence") or "daily").strip(),
+                activity_gated=bool(body.get("activity_gated", body.get("require_workspace_activity", True))),
+            )
+            self._send_json(res, status=200 if res.get("success") else 400)
+            return
+        rid = str(body.get("routine_id") or "").strip()
+        if not rid:
+            self._send_json({"success": False, "error": "routine_id is required."}, status=400)
+            return
+        if action == "toggle":
+            res = _office_control.toggle_routine(rid, status=body.get("status"))
+            self._send_json(res, status=200 if res.get("success") else 404)
+            return
+        if action == "trigger_check":
+            ws_str = str(body.get("project_dir") or "").strip()
+            ws = Path(ws_str).resolve() if ws_str and Path(ws_str).is_dir() else None
+            res = _office_control.check_and_mark_routine_due(rid, workspace_dir=ws, force=bool(body.get("force", False)))
+            ok_rt = res.get("routine") is not None
+            self._send_json({"success": ok_rt, **res, "routines": _office_control.load_routines()}, status=200 if ok_rt else 404)
+            return
+        self._send_json({"success": False, "error": f"Unknown routine action: {action}"}, status=400)
+
+    def _handle_team_para_memory(self, body: Dict[str, Any]) -> None:
+        if not isinstance(body, dict):
+            self._send_json({"success": False, "error": "JSON object required."}, status=400)
+            return
+        action = str(body.get("action") or "save").strip().lower()
+        if action == "list":
+            self._send_json({"success": True, "para_memory": _office_control.para.get_summary()})
+            return
+        category = str(body.get("category") or "daily").strip().lower()
+        name = str(body.get("name") or "note").strip()
+        content = str(body.get("content") or "").strip()
+        if not content:
+            self._send_json({"success": False, "error": "Memory content is required."}, status=400)
+            return
+        res = _office_control.para.save_entry(
+            category=category,
+            name=name,
+            content=content,
+            author_role=str(body.get("author_role") or "user"),
+        )
+        ok_save = bool(res.get("success"))
+        self._send_json({**res, "para_memory": _office_control.para.get_summary()}, status=200 if ok_save else 400)
 
     def _handle_team_cancel(self, body: Dict[str, Any]) -> None:
         run_id = str(body.get("run_id") or "").strip()
@@ -5949,6 +6249,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
 
     def _handle_team_run(self, body: Dict[str, Any]) -> None:
         task = body.get("task", "").strip()
+        ticket_id = str(body.get("ticket_id") or "").strip().upper()
+        if not task and ticket_id:
+            bt = _backlog_ticket_board.get_ticket(ticket_id)
+            if bt is not None:
+                task = f"{bt.title}\n{bt.description}".strip()
         project_dir_str = body.get("project_dir", "").strip()
         runbook = body.get("runbook", "auto").strip() or "auto"
         requested_model = str(body.get("model") or "").strip() or None
@@ -6034,6 +6339,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     output_fn=_team_output,
                     event_callback=_on_office_event,
                     cancel_event=cancel_ev,
+                    control_plane=_office_control,
                 )
                 res = team.run_collaborative_workflow(
                     task_prompt=task,
@@ -6081,6 +6387,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 "current_handoff": office_snap.get("current_handoff"),
                 "execution_policy": office_snap.get("execution_policy", {}),
                 "roles": office_snap.get("roles", {}),
+                "tickets": res.get("tickets") or office_snap.get("tickets") or {},
+                "budget": res.get("budget") or office_snap.get("budget") or {},
+                "org_chart": office_snap.get("org_chart") or _office_control.load_org_roster(),
                 "office_state": office_snap,
                 "task": task,
                 "cowork_task_id": cowork_task_id,

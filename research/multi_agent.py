@@ -56,6 +56,7 @@ try:
     from research.thinking_engine import extract_structured_verdict, format_role_cognitive_prompt
     from research.skill_learner import SkillDistiller, classify_nexus_runbook, format_nexus_handoff
     from research.agency_registry import build_agent_persona_context, resolve_agent_mentions
+    from research.office_control_plane import BudgetPolicy, OfficeControlPlane, ParaMemoryStore, TicketBoard
 except ModuleNotFoundError:
     try:
         from thought_graph import SubconsciousBlackboard, ThoughtGraph
@@ -64,6 +65,7 @@ except ModuleNotFoundError:
         from thinking_engine import extract_structured_verdict, format_role_cognitive_prompt
         from skill_learner import SkillDistiller, classify_nexus_runbook, format_nexus_handoff
         from agency_registry import build_agent_persona_context, resolve_agent_mentions
+        from office_control_plane import BudgetPolicy, OfficeControlPlane, ParaMemoryStore, TicketBoard
     except ImportError:  # pragma: no cover
         SubconsciousBlackboard = None  # type: ignore
         ThoughtGraph = None  # type: ignore
@@ -76,6 +78,10 @@ except ModuleNotFoundError:
         format_nexus_handoff = None  # type: ignore
         build_agent_persona_context = None  # type: ignore
         resolve_agent_mentions = None  # type: ignore
+        BudgetPolicy = None  # type: ignore
+        OfficeControlPlane = None  # type: ignore
+        ParaMemoryStore = None  # type: ignore
+        TicketBoard = None  # type: ignore
 
 
 def _is_internet_allowed_safely() -> bool:
@@ -798,6 +804,7 @@ class MultiAgentTeam:
         event_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
         allow_cloud_fallback: Optional[bool] = None,
         cancel_event: Optional[Any] = None,
+        control_plane: Optional[Any] = None,
     ):
         self.registry = TeamRoleModelRegistry(model_override=model_name)
         self.executor = executor
@@ -809,6 +816,20 @@ class MultiAgentTeam:
         self.event_callback = event_callback
         self.allow_cloud_fallback = allow_cloud_fallback
         self.cancel_event = cancel_event
+        self.control_plane = control_plane or (OfficeControlPlane() if OfficeControlPlane is not None else None)
+        self._persist_para_memory = (control_plane is not None) or (self.executor is None)
+        self._ticket_board = TicketBoard() if TicketBoard is not None else None
+        b_cfg = self.control_plane.load_budget_config() if self.control_plane is not None else {}
+        self._budget_policy = (
+            BudgetPolicy(
+                calls_limit=int(b_cfg.get("calls_limit", 28)),
+                token_budget=int(b_cfg.get("token_budget", 120_000)),
+            )
+            if BudgetPolicy is not None
+            else None
+        )
+        self._sprint_run_id = ""
+        self._sprint_tickets_map: Dict[str, str] = {}
         self.conversation_log: List[AgentMessage] = []
         self._msg_counter = 0
         self._handoff_seq = 0
@@ -832,22 +853,63 @@ class MultiAgentTeam:
         return False
 
     def _init_office_state(self) -> None:
+        org_roster: Dict[str, Dict[str, Any]] = {}
+        if self.control_plane is not None:
+            try:
+                org_roster = self.control_plane.load_org_roster()
+            except Exception:
+                org_roster = {}
         roles_dict: Dict[str, Dict[str, Any]] = {}
         for role_id, title in TeamRoleModelRegistry.ROLE_TITLES.items():
+            org_meta = org_roster.get(role_id, {})
+            lifecycle = str(org_meta.get("lifecycle_state") or "active")
             roles_dict[role_id] = {
                 "role": role_id,
-                "title": title,
+                "title": str(org_meta.get("title") or title),
+                "badge": str(org_meta.get("badge") or ""),
                 "icon": TeamRoleModelRegistry.ROLE_ICONS.get(role_id, "🤖"),
-                "status": "WAITING",
+                "status": "PAUSED" if lifecycle == "paused" else "WAITING",
                 "progress_pct": 0,
                 "assigned_model": self.registry.role_models.get(role_id, "auto"),
                 "actual_model_used": "",
                 "cloud_fallback_used": False,
-                "current_task": "Waiting for assignment",
+                "current_task": "Paused via Org Control Plane" if lifecycle == "paused" else "Waiting for assignment",
                 "thoughts": [],
                 "artifacts": [],
                 "started_at": None,
                 "finished_at": None,
+                "reports_to": org_meta.get("reports_to"),
+                "charter": str(org_meta.get("charter") or ""),
+                "desired_skills": list(org_meta.get("desired_skills") or []),
+                "lifecycle_state": lifecycle,
+                "custom": False,
+                "active_ticket": "",
+            }
+        for role_id, org_meta in org_roster.items():
+            if role_id in roles_dict:
+                continue
+            lifecycle = str(org_meta.get("lifecycle_state") or "active")
+            roles_dict[role_id] = {
+                "role": role_id,
+                "title": str(org_meta.get("title") or role_id.replace("_", " ").title()),
+                "badge": str(org_meta.get("badge") or "Specialist"),
+                "icon": "✨",
+                "status": "PAUSED" if lifecycle == "paused" else "WAITING",
+                "progress_pct": 0,
+                "assigned_model": self.registry.role_models.get("specialist_developer", "auto"),
+                "actual_model_used": "",
+                "cloud_fallback_used": False,
+                "current_task": "Paused via Org Control Plane" if lifecycle == "paused" else "Hired on roster (standby)",
+                "thoughts": [],
+                "artifacts": [],
+                "started_at": None,
+                "finished_at": None,
+                "reports_to": org_meta.get("reports_to") or "project_manager",
+                "charter": str(org_meta.get("charter") or ""),
+                "desired_skills": list(org_meta.get("desired_skills") or []),
+                "lifecycle_state": lifecycle,
+                "custom": bool(org_meta.get("custom", True)),
+                "active_ticket": "",
             }
         self._office_state: Dict[str, Any] = {
             "status": "IDLE",
@@ -857,8 +919,33 @@ class MultiAgentTeam:
             "execution_policy": dict(self._execution_policy),
             "roles": roles_dict,
             "deliverables": {},
+            "tickets": self._ticket_board.snapshot() if self._ticket_board is not None else {"goal_title": "", "total": 0, "counts": {}, "tickets": []},
+            "budget": self._budget_policy.snapshot() if self._budget_policy is not None else {},
+            "org_chart": org_roster,
             "updated_at": time.time(),
         }
+
+    def _sync_control_plane_state(self) -> None:
+        st = getattr(self, "_office_state", None)
+        if not isinstance(st, dict):
+            return
+        if self._ticket_board is not None:
+            t_snap = self._ticket_board.snapshot()
+            st["tickets"] = t_snap
+            active_by_role: Dict[str, str] = {}
+            for tk in t_snap.get("tickets") or []:
+                owner = tk.get("checked_out_by") or tk.get("checkout_owner")
+                if tk.get("status") == "in_progress" and owner:
+                    active_by_role[str(owner)] = str(tk.get("ticket_id") or "")
+            for r_id, r_obj in (st.get("roles") or {}).items():
+                r_obj["active_ticket"] = active_by_role.get(r_id, "")
+        if self._budget_policy is not None:
+            st["budget"] = self._budget_policy.snapshot()
+        if self.control_plane is not None:
+            try:
+                st["org_chart"] = self.control_plane.load_org_roster()
+            except Exception:
+                pass
 
     def _update_deliverables_preview(self, **fields: Any) -> None:
         deliv = self._office_state.setdefault("deliverables", {})
@@ -953,12 +1040,14 @@ class MultiAgentTeam:
 
     def get_office_snapshot(self) -> Dict[str, Any]:
         """Return a shallow JSON-safe snapshot of current office state and messages."""
+        self._sync_control_plane_state()
         st = getattr(self, "_office_state", {})
         roles_copy = {
             k: {
                 **v,
                 "thoughts": list(v.get("thoughts") or []),
                 "artifacts": list(v.get("artifacts") or []),
+                "desired_skills": list(v.get("desired_skills") or []),
             }
             for k, v in (st.get("roles") or {}).items()
         }
@@ -969,6 +1058,9 @@ class MultiAgentTeam:
             "current_handoff": dict(st["current_handoff"]) if isinstance(st.get("current_handoff"), dict) else None,
             "execution_policy": dict(st.get("execution_policy") or self._execution_policy),
             "roles": roles_copy,
+            "tickets": dict(st.get("tickets") or {}) if isinstance(st.get("tickets"), dict) else {},
+            "budget": dict(st.get("budget") or {}) if isinstance(st.get("budget"), dict) else {},
+            "org_chart": dict(st.get("org_chart") or {}) if isinstance(st.get("org_chart"), dict) else {},
             "updated_at": time.time(),
         }
 
@@ -1182,6 +1274,110 @@ class MultiAgentTeam:
         except Exception as exc:
             return False, str(exc), ""
 
+    def _build_role_control_context(self, role: str) -> str:
+        """Assemble Paperclip charter, attached skills, active ticket, and PARA memory context."""
+        blocks: List[str] = []
+        roles_map = (self._office_state.get("roles") or {}) if isinstance(getattr(self, "_office_state", None), dict) else {}
+        r_meta = roles_map.get(role) or {}
+        charter = str(r_meta.get("charter") or "").strip()
+        reports_to = r_meta.get("reports_to")
+        skills = [str(s) for s in (r_meta.get("desired_skills") or []) if str(s).strip()]
+        if charter or reports_to:
+            blocks.append(f"Org Charter (reports_to={reports_to or 'board'}): {charter}")
+        if skills:
+            blocks.append(f"Attached Desk Skills: {', '.join(skills)}")
+        t_id = (getattr(self, "_sprint_tickets_map", None) or {}).get(role) or str(r_meta.get("active_ticket") or "")
+        if t_id and self._ticket_board is not None:
+            tk = self._ticket_board.get_ticket(t_id)
+            if tk is not None:
+                blocks.append(f"Checked-Out Ticket [{tk.ticket_id}] ({tk.status}): {tk.title}")
+        if self.control_plane is not None and self._persist_para_memory:
+            try:
+                para_ctx = self.control_plane.para.format_context_for_role()
+                if para_ctx:
+                    blocks.append(para_ctx)
+            except Exception:
+                pass
+        return "\n".join(blocks)
+
+    def _record_budget_usage(self, role: str, prompt_text: str, output_text: str) -> None:
+        """Record call & estimated token consumption against the Paperclip BudgetPolicy."""
+        if self._budget_policy is None:
+            return
+        snap = self._budget_policy.record_usage(
+            role,
+            prompt_chars=len(prompt_text or ""),
+            output_chars=len(output_text or ""),
+        )
+        self._sync_control_plane_state()
+        if snap.get("paused_hold"):
+            reason = str(snap.get("hold_reason") or "Budget ceiling reached (100%).")
+            self._add_role_thought("project_manager", f"Budget guardrail hold engaged: {reason}")
+            self.log_and_display_message(
+                sender="project_manager",
+                recipient=role,
+                performative="INFORM",
+                content_preview=f"Budget guardrail auto-pause (100%): {reason}",
+            )
+        elif snap.get("status") == "warning_80" and snap.get("utilization_pct", 0) >= 80:
+            self._add_role_thought(
+                "project_manager",
+                f"Budget alert at {snap.get('utilization_pct')}% ({snap.get('calls_used')}/{snap.get('calls_limit')} calls).",
+            )
+
+    def _checkout_stage_ticket(self, role: str, ticket_key: str) -> None:
+        """Atomically check out a sprint ticket for `role` before executing its stage."""
+        if self._ticket_board is None:
+            return
+        t_id = self._sprint_tickets_map.get(ticket_key)
+        if not t_id:
+            return
+        ok, code, msg = self._ticket_board.checkout_ticket(
+            t_id,
+            agent_role=role,
+            run_id=self._sprint_run_id or "sprint",
+        )
+        if not ok and code == 409:
+            self._add_role_thought(role, f"Ticket {t_id} checkout conflict (409): {msg}")
+        elif ok:
+            tk_obj = self._ticket_board.get_ticket(t_id)
+            self._add_role_thought(role, f"Checked out ticket {t_id}: {tk_obj.title if tk_obj else t_id}")
+        self._sync_control_plane_state()
+        self._emit_office_state()
+
+    def _complete_stage_ticket(
+        self,
+        role: str,
+        ticket_key: str,
+        *,
+        status: str = "done",
+        comment: str = "",
+        artifacts: Optional[List[str]] = None,
+    ) -> None:
+        """Transition a sprint ticket and wake any downstream blocked tickets."""
+        if self._ticket_board is None:
+            return
+        t_id = self._sprint_tickets_map.get(ticket_key)
+        if not t_id:
+            return
+        ok, woken, msg = self._ticket_board.update_ticket(
+            t_id,
+            status=status,
+            comment=comment,
+            author_role=role,
+            artifacts=artifacts,
+            release_checkout=True,
+        )
+        if ok and woken:
+            self._add_role_thought(
+                "project_manager",
+                f"Ticket {t_id} -> {status}; unblocked & woke: {', '.join(woken)}.",
+            )
+        elif not ok and msg:
+            self._add_role_thought(role, f"Ticket {t_id} update note: {msg}")
+        self._sync_control_plane_state()
+        self._emit_office_state()
+
     def _call_agent_persona(
         self,
         role: str,
@@ -1192,19 +1388,40 @@ class MultiAgentTeam:
     ) -> str:
         """
         Invokes model assigned to the role with memory-safe sequential eviction,
+        Paperclip lifecycle/budget guardrails, charter/skill injection,
         direct cloud/zero-key routing, and optional cloud fallback when local execution fails.
         """
         if self._is_cancelled():
             self._last_error = "Sprint cancelled by user."
             return ""
 
+        roles_map = (self._office_state.get("roles") or {}) if isinstance(getattr(self, "_office_state", None), dict) else {}
+        if (roles_map.get(role) or {}).get("lifecycle_state") == "paused":
+            self._set_role_state(role, status="PAUSED", current_task="Paused via Org Control Plane")
+            self._add_role_thought(role, "Desk paused via Org Control Plane; skipping call.")
+            return ""
+
+        if self._budget_policy is not None:
+            ok_budget, budget_reason = self._budget_policy.can_admit(critical=(role == "project_manager"))
+            if not ok_budget:
+                self._last_error = f"Budget guardrail hold: {budget_reason}"
+                self._office_state["status"] = "PAUSED"
+                self._set_role_state(role, status="PAUSED", current_task=budget_reason[:120])
+                self._add_role_thought(role, f"Paused by budget guardrail: {budget_reason}")
+                self._emit_office_state()
+                return ""
+
         primary_model = self.registry.role_models.get(role, "qwen2.5-coder:1.5b")
         fallbacks = self.registry.role_fallbacks.get(role, [])
         candidate_queue = [primary_model] + [fb for fb in fallbacks if fb != primary_model]
 
+        ctrl_ctx = self._build_role_control_context(role)
+        ctrl_block = f"\nPaperclip Org & Memory Context:\n{ctrl_ctx}\n" if ctrl_ctx else ""
+
         persona_prompt = (
             f"Role: {role}\n"
             f"You are the {system_role} in an autonomous professional software engineering team.\n"
+            f"{ctrl_block}"
             f"FIPA-ACL Role Directive:\n{instructions}\n\n"
             f"Team State & Task Context:\n{user_prompt}\n\n"
             f"Respond concisely, strictly adhering to your engineering role."
@@ -1235,6 +1452,7 @@ class MultiAgentTeam:
                         if thought_s:
                             self._add_role_thought(role, thought_s)
                         self._set_role_state(role, actual_model=used_c or attempt_model)
+                        self._record_budget_usage(role, persona_prompt, clean_c)
                         return clean_c
                     self._last_error = out_c
                     self.output_fn(f"  ⚠️ [Cloud Failover] Role '{role}' on '{attempt_model}' failed ({out_c}).")
@@ -1280,6 +1498,7 @@ class MultiAgentTeam:
                             if thought_s:
                                 self._add_role_thought(role, thought_s)
                             self._set_role_state(role, actual_model=attempt_model)
+                            self._record_budget_usage(role, persona_prompt, clean_sc)
                             return clean_sc
                         err_text = sc_out or "Ternary Bonsai sidecar unavailable"
                     except Exception as exc:
@@ -1315,6 +1534,7 @@ class MultiAgentTeam:
                         if thought_s:
                             self._add_role_thought(role, thought_s)
                         self._set_role_state(role, actual_model=attempt_model)
+                        self._record_budget_usage(role, persona_prompt, clean_out)
                         return clean_out
                 except Exception as e:
                     rc = 1
@@ -1367,6 +1587,7 @@ class MultiAgentTeam:
                             performative="FAILOVER",
                             content_preview=f"Memory/local fallback -> Cloud AI ({used_fb or 'auto'})",
                         )
+                        self._record_budget_usage(role, persona_prompt, clean_fb)
                         return clean_fb
                     self._last_error = self._last_error or out_fb
         finally:
@@ -2266,6 +2487,31 @@ class MultiAgentTeam:
         self._service_offline = False
         self._last_error = ""
         self._execution_policy = assess_team_execution_policy(prefer_parallel=False)
+        self._sprint_run_id = f"sprint-{int(time.time())}"
+        self._sprint_tickets_map = {}
+        if BudgetPolicy is not None:
+            b_cfg = self.control_plane.load_budget_config() if self.control_plane is not None else {}
+            self._budget_policy = BudgetPolicy(
+                calls_limit=int(b_cfg.get("calls_limit", 28)),
+                token_budget=int(b_cfg.get("token_budget", 120_000)),
+            )
+        if TicketBoard is not None:
+            tb = TicketBoard(goal_title=task_prompt[:120], run_id=self._sprint_run_id)
+            t_exp = tb.create_ticket("Scout codebase symbols & citations", assignee_role="explorer", priority="high")
+            t_pln = tb.create_ticket("Architect WBS & critical files", assignee_role="planner", priority="high", blocked_by=[t_exp.ticket_id])
+            t_spc = tb.create_ticket("Design domain interfaces & assets", assignee_role="specialist_developer", priority="medium", blocked_by=[t_pln.ticket_id])
+            t_dev = tb.create_ticket("Implement complete solution", assignee_role="senior_developer", priority="critical", blocked_by=[t_spc.ticket_id])
+            t_qa = tb.create_ticket("Verify syntax, security & acceptance gates", assignee_role="qa_engineer", priority="high", blocked_by=[t_dev.ticket_id])
+            t_pm = tb.create_ticket("Atomic disk sync & sprint sign-off", assignee_role="project_manager", priority="high", blocked_by=[t_qa.ticket_id])
+            self._ticket_board = tb
+            self._sprint_tickets_map = {
+                "explorer": t_exp.ticket_id,
+                "planner": t_pln.ticket_id,
+                "specialist_developer": t_spc.ticket_id,
+                "senior_developer": t_dev.ticket_id,
+                "qa_engineer": t_qa.ticket_id,
+                "project_manager": t_pm.ticket_id,
+            }
         self._init_office_state()
         self._office_state["status"] = "RUNNING"
         self._set_role_state(
@@ -2327,11 +2573,13 @@ class MultiAgentTeam:
         )
         explorer_findings = ""
         if has_existing_files:
+            self._checkout_stage_ticket("explorer", "explorer")
             exp_res = self.run_code_exploration(query=task_prompt, project_dir=active_project_dir)
             explorer_findings = exp_res.get("findings", "")
             results["explorer_findings"] = explorer_findings
             results["citations"] = exp_res.get("citations", [])
             if self._service_offline or self._is_cancelled():
+                self._complete_stage_ticket("explorer", "explorer", status="blocked", comment=self._last_error or "Cancelled")
                 self._office_state["status"] = "CANCELLED" if self._is_cancelled() else "FAILED"
                 self._set_role_state("explorer", status="ERROR", current_task=self._last_error or "Cancelled")
                 results["office_state"] = self.get_office_snapshot()
@@ -2339,6 +2587,13 @@ class MultiAgentTeam:
                 self.output_fn(f"\n❌ [Team Aborted] {err_ret}")
                 results["error"] = err_ret
                 return results
+            self._complete_stage_ticket(
+                "explorer",
+                "explorer",
+                status="done",
+                comment=f"Scouted {len(results['citations'])} symbol citation(s)",
+                artifacts=results["citations"][:4],
+            )
             if blackboard is not None and explorer_findings:
                 blackboard.post("explorer", "codebase_recon", explorer_findings[:600], confidence=0.8, citations=results["citations"][:5])
             if crash is not None:
@@ -2352,6 +2607,7 @@ class MultiAgentTeam:
                     citations=results["citations"][:4],
                 )
         else:
+            self._complete_stage_ticket("explorer", "explorer", status="done", comment="Greenfield workspace (skipped scan)")
             self._set_role_state(
                 "explorer",
                 status="SKIPPED",
@@ -2381,6 +2637,7 @@ class MultiAgentTeam:
             p_ctx = "\n\n".join(str(a.get("system_prompt") or "")[:900] for a in lead_planners[:2])
             planner_findings = f"[Summoned Strategy / Architecture Role(s)]\n{p_ctx}\n\n{explorer_findings}".strip()
 
+        self._checkout_stage_ticket("planner", "planner")
         plan_res = self.run_implementation_planning(
             task_prompt=task_prompt,
             project_dir=active_project_dir,
@@ -2389,14 +2646,24 @@ class MultiAgentTeam:
         plan_out = plan_res.get("plan", "")
         results["plan"] = plan_out
         results["critical_files"] = plan_res.get("critical_files", [])
-        if self._service_offline or self._is_cancelled():
-            self._office_state["status"] = "CANCELLED" if self._is_cancelled() else "FAILED"
-            self._set_role_state("planner", status="ERROR", current_task=self._last_error or "Cancelled")
+        if self._service_offline or self._is_cancelled() or (self._budget_policy is not None and self._budget_policy.paused_hold):
+            paused_b = self._budget_policy is not None and self._budget_policy.paused_hold
+            self._complete_stage_ticket("planner", "planner", status="blocked", comment=self._last_error or "Paused/Cancelled")
+            self._office_state["status"] = "PAUSED" if paused_b else ("CANCELLED" if self._is_cancelled() else "FAILED")
+            self._set_role_state("planner", status="PAUSED" if paused_b else "ERROR", current_task=self._last_error or "Cancelled")
             results["office_state"] = self.get_office_snapshot()
             err_ret = self._last_error or "Sprint cancelled by user."
             self.output_fn(f"\n❌ [Team Aborted] {err_ret}")
             results["error"] = err_ret
+            results["paused"] = paused_b
             return results
+        self._complete_stage_ticket(
+            "planner",
+            "planner",
+            status="done",
+            comment=f"WBS ready ({len(results['critical_files'])} critical files)",
+            artifacts=results["critical_files"][:6],
+        )
         if plan_out:
             self._update_deliverables_preview(plan=plan_out, critical_files=results["critical_files"])
             self.output_fn(f"\n📋 [WBS Execution Plan by PM & Planner]\n{plan_out}\n")
@@ -2514,6 +2781,7 @@ class MultiAgentTeam:
         if codebase_ctx:
             spec_prompt += f"\n\nExisting Codebase:\n{codebase_ctx[:4000]}"
 
+        self._checkout_stage_ticket("specialist_developer", "specialist_developer")
         specialist_out = self._call_agent_persona(
             role="specialist_developer",
             system_role=spec_role,
@@ -2536,13 +2804,22 @@ class MultiAgentTeam:
         results["specialist_assets"] = specialist_out
         if specialist_out:
             self._update_deliverables_preview(specialist_assets=specialist_out)
-        if self._service_offline:
-            self._office_state["status"] = "FAILED"
-            self._set_role_state("specialist_developer", status="ERROR", current_task=self._last_error)
+        if self._service_offline or (self._budget_policy is not None and self._budget_policy.paused_hold):
+            paused_b = self._budget_policy is not None and self._budget_policy.paused_hold
+            self._complete_stage_ticket("specialist_developer", "specialist_developer", status="blocked", comment=self._last_error)
+            self._office_state["status"] = "PAUSED" if paused_b else "FAILED"
+            self._set_role_state("specialist_developer", status="PAUSED" if paused_b else "ERROR", current_task=self._last_error)
             results["office_state"] = self.get_office_snapshot()
             self.output_fn(f"\n❌ [Team Aborted] {self._last_error}")
             results["error"] = self._last_error
+            results["paused"] = paused_b
             return results
+        self._complete_stage_ticket(
+            "specialist_developer",
+            "specialist_developer",
+            status="done",
+            comment=f"{domain} specifications complete ({len(specialist_out):,} chars)" if specialist_out else "Escalated to Senior Developer",
+        )
 
         if specialist_out:
             spec_parsed = extract_structured_verdict(specialist_out) if extract_structured_verdict else {"confidence": 0.78}
@@ -2651,6 +2928,7 @@ class MultiAgentTeam:
             )
             + "\nIf you need domain asset/UI or architecture help, add `[CONSULT: specialist_developer] <request>` or `[CONSULT: planner] <request>`."
         )
+        self._checkout_stage_ticket("senior_developer", "senior_developer")
         code_out = self._call_agent_persona(
             role="senior_developer",
             system_role="Principal Software Engineer & Core Architect",
@@ -2670,15 +2948,19 @@ class MultiAgentTeam:
                 )
                 if peer_ans:
                     code_out = f"{code_out}\n\n{peer_ans}".strip()
-        if self._service_offline:
-            self._office_state["status"] = "FAILED"
-            self._set_role_state("senior_developer", status="ERROR", current_task=self._last_error)
+        if self._service_offline or (self._budget_policy is not None and self._budget_policy.paused_hold):
+            paused_b = self._budget_policy is not None and self._budget_policy.paused_hold
+            self._complete_stage_ticket("senior_developer", "senior_developer", status="blocked", comment=self._last_error)
+            self._office_state["status"] = "PAUSED" if paused_b else "FAILED"
+            self._set_role_state("senior_developer", status="PAUSED" if paused_b else "ERROR", current_task=self._last_error)
             results["office_state"] = self.get_office_snapshot()
             self.output_fn(f"\n❌ [Team Aborted] {self._last_error}")
             results["error"] = self._last_error
+            results["paused"] = paused_b
             return results
         if not code_out or not code_out.strip():
             err_detail = self._last_error or "Senior Developer did not produce runnable source files."
+            self._complete_stage_ticket("senior_developer", "senior_developer", status="blocked", comment=err_detail)
             self._office_state["status"] = "CANCELLED" if self._is_cancelled() else "FAILED"
             self._set_role_state("senior_developer", status="ERROR", current_task=err_detail)
             self.log_and_display_message(
@@ -2697,6 +2979,13 @@ class MultiAgentTeam:
         qa_out = ""
         verdict_pass = False
         code_blocks = self._extract_code_blocks(code_out)
+        self._complete_stage_ticket(
+            "senior_developer",
+            "senior_developer",
+            status="done",
+            comment=f"Synthesized {len(code_blocks)} artifact(s)",
+            artifacts=[bf for bf, _ in code_blocks[:8]],
+        )
         self._set_role_state(
             "senior_developer",
             status="DONE",
@@ -2712,6 +3001,7 @@ class MultiAgentTeam:
         results["objective_checks"] = {"passed": obj_ok, "issues": obj_issues}
         results["verification_report"] = obj_report
 
+        self._checkout_stage_ticket("qa_engineer", "qa_engineer")
         for round_idx in range(1, rounds_cap + 1):
             results["quality_rounds"] = round_idx
             self._set_role_state(
@@ -2869,6 +3159,13 @@ class MultiAgentTeam:
             results["zero_incomplete_leaves"] = ok_leaves
 
         # ------------------------------------------------------------- 7. Project Manager Disk Sync
+        self._complete_stage_ticket(
+            "qa_engineer",
+            "qa_engineer",
+            status="done" if verdict_pass else "in_review",
+            comment=f"QA completed after {results['quality_rounds']} round(s); pass={verdict_pass}",
+        )
+        self._checkout_stage_ticket("project_manager", "project_manager")
         self._set_role_state(
             "project_manager",
             status="WORKING",
@@ -2918,6 +3215,28 @@ class MultiAgentTeam:
             except Exception:
                 pass
 
+        self._complete_stage_ticket(
+            "project_manager",
+            "project_manager",
+            status="done",
+            comment=f"Approved & synced {len(results['code_updates'])} file(s)",
+            artifacts=list(results["code_updates"].keys())[:8],
+        )
+        if self._persist_para_memory and self.control_plane is not None and not self._service_offline:
+            try:
+                proj_label = Path(active_project_dir).name if active_project_dir else "default_workspace"
+                summary_line = (
+                    f"Sprint completed ({selected_runbook.get('mode', 'Sprint')}): "
+                    f"{task_prompt[:120]} -> {len(results['code_updates'])} file(s), QA pass={verdict_pass}"
+                )
+                self.control_plane.para.save_entry("daily", "sprint_log", summary_line, author_role="project_manager")
+                self.control_plane.para.save_entry("projects", proj_label, summary_line, author_role="project_manager")
+            except Exception:
+                pass
+        if self._ticket_board is not None:
+            results["tickets"] = self._ticket_board.snapshot()
+        if self._budget_policy is not None:
+            results["budget"] = self._budget_policy.snapshot()
         self.log_and_display_message(
             sender="project_manager",
             recipient="user",

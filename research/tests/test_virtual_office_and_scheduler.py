@@ -310,23 +310,28 @@ class TestVirtualOfficeAndScheduler(unittest.TestCase):
         self.assertNotIn("Hey. I'm HUGUR AI", sys_p)
 
     def test_bridge_desktop_callbacks_and_slash_email_youtube_open(self):
+        import contextlib
         import io
+        import webbrowser
         from unittest.mock import patch
         from desktop import bridge_server
         from research import automation
 
-        # Regression test: _build_desktop_model_callbacks must not crash with NameError on local models
-        plan_fn, _, mode, _ = bridge_server._build_desktop_model_callbacks("llama3.2:3b")
-        self.assertTrue(callable(plan_fn))
-        self.assertIn(mode, ("local", "none", "cloud"))
-
         opened_urls = []
         handler = bridge_server.PAIBridgeHandler.__new__(bridge_server.PAIBridgeHandler)
 
-        with patch.object(bridge_server, "get_all_installed_local_models", return_value=([{"name": "llama3.2:3b"}], None)), \
-             patch.object(bridge_server, "_execute_local_ollama_query", return_value=(False, "")), \
-             patch.object(automation.webbrowser, "open", side_effect=lambda u, **kw: opened_urls.append(u) or True), \
-             patch.object(automation, "copy_to_clipboard", return_value=True):
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(patch.object(bridge_server, "get_all_installed_local_models", return_value=([{"name": "llama3.2:3b"}], None)))
+            stack.enter_context(patch.object(bridge_server, "_execute_local_ollama_query", return_value=(False, "")))
+            stack.enter_context(patch.object(webbrowser, "open", side_effect=lambda u, **kw: opened_urls.append(u) or True))
+            for auto_mod in {automation, sys.modules.get("automation")}:
+                if auto_mod is not None:
+                    stack.enter_context(patch.object(auto_mod, "copy_to_clipboard", return_value=True))
+
+            # Regression test: _build_desktop_model_callbacks must not crash with NameError on local models
+            plan_fn, _, mode, _ = bridge_server._build_desktop_model_callbacks("llama3.2:3b")
+            self.assertTrue(callable(plan_fn))
+            self.assertIn(mode, ("local", "none", "cloud"))
 
             # 1. /youtube open music
             yt_res = handler._execute_chat_pipeline_sync({"prompt": "/youtube open music", "model": "llama3.2:3b"})

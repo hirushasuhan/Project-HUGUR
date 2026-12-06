@@ -1807,8 +1807,40 @@
                       <div class="office-progress-fill" id="office-overall-bar-fill" style="width: 0%;"></div>
                     </div>
                   </div>
+                  <button type="button" class="btn btn-secondary btn-xs" id="btn-office-hire-agent" title="Hire a new specialist onto the Org Chart">+ Hire Specialist</button>
                   <button type="button" class="btn btn-secondary btn-xs" id="btn-office-preview-web" title="Open live web preview or index.html in browser">Preview Web App</button>
                   <button type="button" class="btn btn-secondary btn-xs hidden" id="btn-office-cancel-run" title="Stop active sprint">Stop</button>
+                </div>
+              </div>
+
+              <!-- Paperclip Cost & Governance Budget Strip -->
+              <div class="office-budget-strip" id="office-budget-strip">
+                <div class="office-budget-left">
+                  <span class="office-budget-label">BUDGET</span>
+                  <span class="font-mono text-xs" id="office-budget-text">0 / 28 calls · 0 / 120k est. tok</span>
+                  <div class="office-budget-track"><div class="office-budget-fill" id="office-budget-fill" style="width: 0%;"></div></div>
+                </div>
+                <div class="office-budget-actions">
+                  <span class="office-budget-pill" id="office-budget-status">OK</span>
+                  <button type="button" class="btn btn-secondary btn-xs" id="btn-office-raise-budget" title="Raise sprint call & token guardrails">+ Cap</button>
+                </div>
+              </div>
+
+              <!-- Inline Hire Specialist Drawer (Collapsed by default) -->
+              <div class="office-hire-drawer hidden" id="office-hire-drawer">
+                <div class="office-hire-grid">
+                  <input type="text" id="hire-role-title" class="input-text" placeholder="Specialist Title (e.g. Audio & SFX Engineer)" />
+                  <select id="hire-reports-to" class="select-field">
+                    <option value="project_manager">Reports to: Project Manager</option>
+                    <option value="planner">Reports to: Architect</option>
+                    <option value="senior_developer">Reports to: Senior Dev</option>
+                  </select>
+                  <input type="text" id="hire-charter" class="input-text" placeholder="Short mission charter &amp; scope..." />
+                  <input type="text" id="hire-skills" class="input-text" placeholder="Skills comma-sep (e.g. web_audio,security)" />
+                  <div class="flex-center-gap">
+                    <button type="button" class="btn btn-primary btn-xs" id="btn-confirm-hire-agent">Add to Org</button>
+                    <button type="button" class="btn btn-secondary btn-xs" id="btn-cancel-hire-agent">Cancel</button>
+                  </div>
                 </div>
               </div>
 
@@ -1838,10 +1870,13 @@
                     </div>
                   </div>
                   <div class="flex-center-gap">
+                    <button type="button" class="btn btn-secondary btn-xs" id="btn-office-toggle-pause" title="Pause or resume this desk (Paperclip lifecycle hold)">Pause Desk</button>
                     <span class="office-role-status-pill" id="office-insp-status">WAITING</span>
                     <span class="font-mono text-xs" id="office-insp-pct">0%</span>
                   </div>
                 </div>
+                <div class="office-inspector-charter" id="office-insp-charter"></div>
+                <div class="office-inspector-skills" id="office-insp-skills"></div>
                 <div class="office-inspector-body">
                   <div class="office-inspector-col">
                     <div class="office-inspector-sublabel">Current Action</div>
@@ -1857,6 +1892,73 @@
                       <div class="text-xs text-muted">Select any team desk to view live reasoning and handoff notes.</div>
                     </div>
                   </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Paperclip Ticket Queue, Routines & PARA Organizational Memory -->
+            <div class="glass-card mb-4" id="office-control-card">
+              <div class="flex-between mb-2">
+                <div class="office-ctrl-tabs" id="office-ctrl-tabs">
+                  <button type="button" class="deliv-tab-btn active" data-ctrl-tab="tickets">Ticket Queue (<span id="office-ticket-count">0</span>)</button>
+                  <button type="button" class="deliv-tab-btn" data-ctrl-tab="routines">Scheduled Routines</button>
+                  <button type="button" class="deliv-tab-btn" data-ctrl-tab="para">PARA Org Memory</button>
+                </div>
+                <button type="button" class="btn btn-secondary btn-xs" id="btn-refresh-office-ctrl" title="Refresh control plane">Refresh</button>
+              </div>
+
+              <!-- Pane 1: Tickets -->
+              <div id="office-ctrl-pane-tickets" class="office-ctrl-pane">
+                <div class="office-inline-form mb-2">
+                  <input type="text" id="ticket-new-title" class="input-text" placeholder="Create backlog ticket (e.g. Fix WebGL resize handler)" />
+                  <select id="ticket-new-assignee" class="select-field" style="max-width: 170px;">
+                    <option value="senior_developer">Senior Dev</option>
+                    <option value="specialist_developer">Specialist Dev</option>
+                    <option value="planner">Architect</option>
+                    <option value="explorer">Codebase Scout</option>
+                    <option value="qa_engineer">QA Auditor</option>
+                    <option value="debugger">Debugger</option>
+                    <option value="project_manager">Project Manager</option>
+                  </select>
+                  <button type="button" class="btn btn-secondary btn-sm" id="btn-add-ticket">+ Add Ticket</button>
+                </div>
+                <div id="office-ticket-board" class="office-list-stack">
+                  <div class="text-xs text-muted">Start a sprint or add a ticket above to track HUG-* ownership and blockers.</div>
+                </div>
+              </div>
+
+              <!-- Pane 2: Routines -->
+              <div id="office-ctrl-pane-routines" class="office-ctrl-pane hidden">
+                <div class="office-inline-form mb-2">
+                  <input type="text" id="routine-new-title" class="input-text" placeholder="Recurring routine title (e.g. Hourly QA &amp; Smoke Check)" />
+                  <select id="routine-new-role" class="select-field" style="max-width: 165px;">
+                    <option value="qa_engineer">QA Auditor</option>
+                    <option value="explorer">Codebase Scout</option>
+                    <option value="debugger">Debugger</option>
+                    <option value="project_manager">Project Manager</option>
+                  </select>
+                  <button type="button" class="btn btn-secondary btn-sm" id="btn-add-routine">+ Add Routine</button>
+                </div>
+                <div id="office-routines-list" class="office-list-stack">
+                  <div class="text-xs text-muted">No scheduled routines yet. Routines gate automatically on workspace activity.</div>
+                </div>
+              </div>
+
+              <!-- Pane 3: PARA Organizational Memory -->
+              <div id="office-ctrl-pane-para" class="office-ctrl-pane hidden">
+                <div class="office-inline-form mb-2">
+                  <select id="para-new-cat" class="select-field" style="max-width: 120px;">
+                    <option value="projects">Projects</option>
+                    <option value="areas">Areas</option>
+                    <option value="resources">Resources</option>
+                    <option value="daily">Daily Note</option>
+                  </select>
+                  <input type="text" id="para-new-name" class="input-text" style="max-width: 160px;" placeholder="Topic (e.g. architecture)" />
+                  <input type="text" id="para-new-content" class="input-text" placeholder="Save enduring team convention or architecture decision..." />
+                  <button type="button" class="btn btn-secondary btn-sm" id="btn-add-para">+ Save Memory</button>
+                </div>
+                <div id="office-para-list" class="office-list-stack">
+                  <div class="text-xs text-muted">PARA memory stores durable project facts across sessions (~/.pai/virtual_office).</div>
                 </div>
               </div>
             </div>

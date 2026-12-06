@@ -5793,3 +5793,212 @@ body.light-theme .cid-option-btn.tone-decline { color: #dc2626; }
   75% { content: "..."; }
 }
 
+.office-budget-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 12px;
+  margin-bottom: 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  font-size: 11px;
+}
+
+.office-budget-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1;
+  min-width: 0;
+}
+
+.office-budget-label {
+  font-family: var(--font-mono);
+  font-weight: 700;
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  color: var(--text-dim);
+}
+
+.office-budget-track {
+  flex: 1;
+  max-width: 180px;
+  height: 6px;
+  border-radius: 99px;
+  background: var(--bg-base);
+  border: 1px solid var(--border-subtle);
+  overflow: hidden;
+}
+
+.office-budget-fill {
+  height: 100%;
+  background: var(--accent-green);
+  transition: width 0.25s ease;
+}
+
+.office-budget-fill.warning {
+  background: var(--accent-amber);
+}
+
+.office-budget-fill.exceeded {
+  background: var(--accent-red);
+}
+
+.office-budget-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.office-budget-pill {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 7px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border-strong);
+  color: var(--accent-green);
+}
+
+.office-budget-pill.warning {
+  color: var(--accent-amber);
+  border-color: var(--accent-amber);
+}
+
+.office-budget-pill.exceeded {
+  color: var(--accent-red);
+  border-color: var(--accent-red);
+}
+
+.office-hire-drawer {
+  padding: 10px 12px;
+  margin-bottom: 10px;
+  border-radius: var(--radius-sm);
+  border: 1px dashed var(--border-strong);
+  background: var(--bg-surface);
+}
+
+.office-hire-grid {
+  display: grid;
+  grid-template-columns: 1.2fr 1fr 1.6fr 1.2fr auto;
+  gap: 8px;
+  align-items: center;
+}
+
+@media (max-width: 960px) {
+  .office-hire-grid {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
+.office-desk-card.paused {
+  opacity: 0.65;
+  border-style: dashed;
+  border-color: var(--accent-amber);
+}
+
+.office-desk-ticket {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--text-main);
+}
+
+.office-inspector-charter {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  margin: 0 0 8px 0;
+  line-height: 1.4;
+}
+
+.office-inspector-skills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  margin-bottom: 10px;
+}
+
+.office-skill-chip {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  padding: 2px 7px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-base);
+  color: var(--text-secondary);
+}
+
+.office-ctrl-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.office-inline-form {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.office-inline-form .input-text {
+  flex: 1;
+  min-width: 160px;
+}
+
+.office-list-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 230px;
+  overflow-y: auto;
+}
+
+.office-ticket-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  font-size: 12px;
+}
+
+.office-ticket-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.office-ticket-id {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--text-main);
+}
+
+.office-ticket-status {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border-strong);
+  text-transform: uppercase;
+}
+
+.office-ticket-status.in_progress { color: var(--accent-green); border-color: var(--accent-green); }
+.office-ticket-status.done { color: var(--accent-green); }
+.office-ticket-status.blocked { color: var(--accent-amber); border-color: var(--accent-amber); }
+
+
