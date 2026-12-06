@@ -1435,6 +1435,7 @@ worker_proc = subprocess.Popen(
     cwd=scratch_dir,
     env=worker_env,
     text=True,
+    creationflags=(0x08000000 if sys.platform == "win32" else 0),
 )
 
 handshake_line = worker_proc.stdout.readline()

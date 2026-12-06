@@ -31,6 +31,11 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+try:
+    from research.subprocess_win32 import no_window_kwargs
+except ImportError:
+    from subprocess_win32 import no_window_kwargs
+
 logger = logging.getLogger("pai.service_manager")
 
 OLLAMA_LOOPBACK_ENDPOINT = "http://127.0.0.1:11434"
@@ -295,9 +300,13 @@ class OllamaServiceManager:
                 if taskkill.is_file():
                     subprocess.run(
                         [str(taskkill), "/F", "/T", "/PID", str(target_pid)],
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                        timeout=5.0,
+                        **no_window_kwargs(
+                            {
+                                "stdout": subprocess.DEVNULL,
+                                "stderr": subprocess.DEVNULL,
+                                "timeout": 5.0,
+                            }
+                        ),
                     )
             except Exception as e:
                 logger.warning("taskkill failed for PID %s: %s", target_pid, e)

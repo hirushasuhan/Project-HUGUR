@@ -300,6 +300,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   setupTeam();
   setupSkills();
   setupModels();
+  setupFineTuneLab();
   setupCloudKeys();
   setupAntigravity();
   setupWebSearch();
@@ -720,6 +721,9 @@ function updateInternetUIState(isOnline, switchedModel) {
   if (typeof populateModelSelectors === "function" && Array.isArray(availableModels)) {
     populateModelSelectors(availableModels);
   }
+  if (window.__lastTeamRosterState && typeof renderTeamRoster === "function") {
+    renderTeamRoster(window.__lastTeamRosterState.roster, window.__lastTeamRosterState.availableModels);
+  }
 }
 
 function switchTab(tab) {
@@ -913,10 +917,46 @@ const SLASH_COMMANDS = [
   { cmd: "/pull", desc: "Pull latest commits from GitHub origin (HITL confirmed)", cat: "GitHub" },
   { cmd: "/ci", desc: "Check GitHub Actions CI/CD workflow runs & local workflow files", cat: "GitHub" },
   { cmd: "/pr", desc: "List or inspect GitHub Pull Requests for current repository", cat: "GitHub" },
+  { cmd: "/deps", desc: "Run offline Dependency Doctor audit (requirements.txt, package.json)", cat: "Developer" },
+  { cmd: "/release-radar", desc: "Inspect manifest issues & GitHub release updates (air-gap gated)", cat: "Developer" },
+  { cmd: "/scope", desc: "Detect git diff scope creep vs stated task intent (Keep / Split / Justify)", cat: "GitHub" },
+  { cmd: "/archaeology", desc: "Reconstruct git commit origin & co-edited files for a file path", cat: "GitHub" },
   { cmd: "/time", desc: "Show local computer date, time, and timezone", cat: "PC Diagnostics" },
   { cmd: "/help", desc: "Display all available commands and keyboard shortcuts", cat: "Help" },
 ];
 let activeSlashIndex = 0;
+let _scanExternalWorkspaceSkills = false;
+
+function refreshSkillSlashCommands(pluginCommands = [], mcpPrompts = []) {
+  // Remove previous dynamic entries and rebuild cleanly for the current workspace
+  for (let i = SLASH_COMMANDS.length - 1; i >= 0; i--) {
+    if (SLASH_COMMANDS[i]._dynamic) SLASH_COMMANDS.splice(i, 1);
+  }
+  const existingSet = new Set(SLASH_COMMANDS.map((c) => c.cmd));
+  (pluginCommands || []).forEach((pc) => {
+    if (pc && pc.cmd && !existingSet.has(pc.cmd)) {
+      SLASH_COMMANDS.push({
+        cmd: pc.cmd,
+        desc: pc.desc || "Workflow Skill",
+        cat: pc.cat || "Workflow Skill",
+        _dynamic: true,
+      });
+      existingSet.add(pc.cmd);
+    }
+  });
+  (mcpPrompts || []).forEach((p) => {
+    const cmdStr = `/mcp:${p.server_name}:${p.name}`;
+    if (!existingSet.has(cmdStr)) {
+      SLASH_COMMANDS.push({
+        cmd: cmdStr,
+        desc: p.description || "MCP Server Prompt",
+        cat: "MCP Prompt",
+        _dynamic: true,
+      });
+      existingSet.add(cmdStr);
+    }
+  });
+}
 
 function setupPcControlBar() {
   const chkCitations = document.getElementById("chk-show-citations");
@@ -1004,16 +1044,35 @@ function setupPcControlBar() {
 function setupSlashCommands() {
   if (!slashCommandsPopup || !slashCommandsList || !chatInput) return;
 
+  const ZERO_ARG_SLASH_COMMANDS = new Set([
+    "/clear", "/team", "/supervisor", "/antigravity",
+    "/internet on", "/internet off", "/factcheck on", "/factcheck off",
+    "/mcp", "/plugins", "/skills", "/models", "/settings",
+    "/search", "/web", "/tools", "/humanize", "/humanizer", "/detector",
+    "/projects", "/help", "/wifi", "/doctor", "/disk", "/network",
+    "/battery", "/processes", "/time", "/github status", "/ci", "/pr",
+    "/deps", "/release-radar", "/scope"
+  ]);
+
   function renderSlashList(filterText = "") {
-    const q = filterText.toLowerCase();
-    const filtered = SLASH_COMMANDS.filter((item) =>
-      !q || item.cmd.toLowerCase().includes(q) || item.desc.toLowerCase().includes(q)
-    );
+    const raw = String(filterText || "");
+    const q = raw.trim().toLowerCase();
+    const hasWhitespace = /\s/.test(raw);
+    const filtered = SLASH_COMMANDS.filter((item) => {
+      const cmdLow = item.cmd.toLowerCase();
+      const descLow = (item.desc || "").toLowerCase();
+      if (!q) return true;
+      if (hasWhitespace) {
+        // After typing whitespace (e.g. "/youtube open music"), only show multi-word commands that match
+        return cmdLow.startsWith(q) || (cmdLow.includes(" ") && cmdLow.includes(q));
+      }
+      return cmdLow.includes(q) || descLow.includes(q);
+    });
 
     slashCommandsList.innerHTML = "";
     if (filtered.length === 0) {
       slashCommandsList.innerHTML = `<div class="slash-item empty">No matching slash commands</div>`;
-      return;
+      return false;
     }
 
     const shown = filtered.slice(0, 40);
@@ -1039,6 +1098,7 @@ function setupSlashCommands() {
       });
       slashCommandsList.appendChild(el);
     });
+    return true;
   }
 
   function updateActiveSlashItem() {
@@ -1054,7 +1114,8 @@ function setupSlashCommands() {
   }
 
   function applySlashCommand(cmd) {
-    chatInput.value = cmd + (cmd.includes(" ") ? "" : " ");
+    const isZeroArg = ZERO_ARG_SLASH_COMMANDS.has(String(cmd || "").toLowerCase());
+    chatInput.value = isZeroArg ? cmd : (cmd + (cmd.includes(" ") ? "" : " "));
     slashCommandsPopup.classList.add("hidden");
     chatInput.focus();
     chatInput.setSelectionRange(chatInput.value.length, chatInput.value.length);
@@ -1069,8 +1130,13 @@ function setupSlashCommands() {
     const val = chatInput.value;
     if (val.startsWith("/")) {
       activeSlashIndex = 0;
-      renderSlashList(val);
-      slashCommandsPopup.classList.remove("hidden");
+      const hasMatches = renderSlashList(val);
+      // Hide popup automatically once arguments begin (e.g. "/youtube open music") so Enter submits normally
+      if (/\s/.test(val) && !hasMatches) {
+        slashCommandsPopup.classList.add("hidden");
+      } else {
+        slashCommandsPopup.classList.remove("hidden");
+      }
     } else {
       slashCommandsPopup.classList.add("hidden");
     }
@@ -1080,7 +1146,12 @@ function setupSlashCommands() {
     if (slashCommandsPopup.classList.contains("hidden")) return;
 
     const items = slashCommandsList.querySelectorAll(".slash-item:not(.empty)");
-    if (!items.length) return;
+    if (!items.length) {
+      if (e.key === "Escape" || (e.key === "Enter" && !e.shiftKey)) {
+        slashCommandsPopup.classList.add("hidden");
+      }
+      return;
+    }
 
     if (e.key === "ArrowDown") {
       e.preventDefault();
@@ -1090,11 +1161,27 @@ function setupSlashCommands() {
       e.preventDefault();
       activeSlashIndex = (activeSlashIndex - 1 + items.length) % items.length;
       updateActiveSlashItem();
-    } else if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) {
+    } else if (e.key === "Tab") {
       const activeEl = slashCommandsList.querySelector(".slash-item.active .slash-cmd-pill");
       if (activeEl) {
         e.preventDefault();
         applySlashCommand(activeEl.textContent.trim());
+      }
+    } else if (e.key === "Enter" && !e.shiftKey) {
+      const activeEl = slashCommandsList.querySelector(".slash-item.active .slash-cmd-pill");
+      if (activeEl) {
+        const selectedCmd = activeEl.textContent.trim();
+        const currentTrimmed = chatInput.value.trim().toLowerCase();
+        // If user already typed an exact standalone command or full command + args, hide popup and let form submit
+        if (
+          (currentTrimmed === selectedCmd.toLowerCase() && ZERO_ARG_SLASH_COMMANDS.has(selectedCmd.toLowerCase())) ||
+          /\s/.test(chatInput.value) && currentTrimmed !== "/internet" && currentTrimmed !== "/factcheck" && currentTrimmed !== "/github"
+        ) {
+          slashCommandsPopup.classList.add("hidden");
+          return;
+        }
+        e.preventDefault();
+        applySlashCommand(selectedCmd);
       }
     } else if (e.key === "Escape") {
       e.preventDefault();
@@ -1624,6 +1711,10 @@ function loadSessionMessages(session) {
           updateAssistantMessage(botId, item.text, item.factcheck, item.grounding, item.userPrompt || "", item.thinking || "", {
             visual_data: item.visual_data || null,
             pending_confirmation: item.pending_confirmation || null,
+            workflow_worthy: item.workflow_worthy,
+            applied_skills: item.applied_skills,
+            summoned_agents: item.summoned_agents,
+            learned_skill: item.learned_skill,
           });
         }
         chatHistory.push({ role: "assistant", content: item.text });
@@ -1821,8 +1912,24 @@ function setupChat() {
   setupMentionAutocomplete();
   loadAgencyCatalog();
   setupPcControlBar();
+  initSkillDistillModal();
   updateChatPlaceholderForActiveModel();
   updateAttachmentCapabilities();
+
+  const btnDistillSession = document.getElementById("btn-distill-chat-session");
+  if (btnDistillSession) {
+    btnDistillSession.addEventListener("click", () => {
+      if (!Array.isArray(chatHistory) || chatHistory.length < 2) {
+        showToast("Have at least one completed workflow turn in this chat before distilling a session skill.", "info", "Nothing to Distill");
+        return;
+      }
+      openSkillDistillModal({
+        history: chatHistory,
+        session_id: activeSessionId || "",
+        project_path: activeProjectPath || "",
+      });
+    });
+  }
 
   // Attach File Button & File Input
   if (btnAttachFile && chatFileInput) {
@@ -2009,18 +2116,21 @@ function setupChat() {
       const botId = "msg-" + Date.now();
       appendAssistantPlaceholder(botId, false);
       const helpText = `### Available Slash Commands\n\n` +
+        `- \`/mail <to/topic>\` : Draft email & open Gmail/Outlook compose with Subject and Body\n` +
+        `- \`/youtube <query>\` or \`/yt\` : Search or play video/music on YouTube in browser\n` +
+        `- \`/open <app/site/folder>\` : Safely launch apps, shortcuts, or folders\n` +
+        `- \`/whatsapp\` / \`/telegram\` : Draft and stage messages safely with approval\n` +
         `- \`/internet [on|off]\` : Toggle real-time web grounding and RAG\n` +
         `- \`/factcheck [on|off]\` : Toggle automated claim verification and audit engine\n` +
-        `- \`/team\` : Toggle autonomous 4-role AI engineering team\n` +
-        `- \`/supervisor\` or \`/antigravity\` : Open Antigravity Autonomous Supervisor in AI Team\n` +
-        `- \`/image <prompt>\` : Synthesize image with Local SD-Turbo or Cloud AI (Imagen / DALL-E)\n` +
+        `- \`/team\` / \`/swarm <goal>\` : Toggle AI Engineering Team or dispatch autonomous swarm\n` +
+        `- \`/deep <prompt>\` / \`/tot <goal>\` : Run deep reasoning or Tree-of-Thoughts exploration\n` +
+        `- \`/ps <cmd>\` / \`/cmd <cmd>\` : Run PowerShell or CMD terminal commands safely\n` +
+        `- \`/wifi\` / \`/doctor\` / \`/disk\` / \`/time\` : Live PC telemetry & hardware diagnostics\n` +
+        `- \`/image <prompt>\` : Synthesize image with Local FLUX/SD or Cloud Imagen/DALL-E\n` +
         `- \`/weather [city]\` : Fetch live real-time Open-Meteo weather forecast\n` +
         `- \`/web <query>\` : Search Wikipedia & DuckDuckGo with live web citations\n` +
-        `- \`/mcp\` : Open Model Context Protocol (MCP) servers & plugins hub\n` +
-        `- \`/models\` : Open Model Manager to pull or switch local models\n` +
-        `- \`/projects\` : Open active project workspace context\n` +
-        `- \`/clear\` : Clear current conversation history\n\n` +
-        `*Tip:* Type \`/\` in the chat box anytime to trigger the interactive auto-complete popup!`;
+        `- \`/mcp\`, \`/models\`, \`/projects\`, \`/clear\` : Navigate tools or clear chat\n\n` +
+        `*Tip:* Type \`/\` to pick a command with \`Tab\`/\`Enter\`, then type arguments and press \`Enter\` to run!`;
       updateAssistantMessage(botId, helpText, null, []);
       return;
     }
@@ -2310,10 +2420,13 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
         updateAssistantMessage(botMsgId, data.response, data.factcheck, data.grounding, promptToSend, data.thinking, {
           auto_saved_memory: data.auto_saved_memory,
           applied_skills: data.applied_skills,
+          summoned_agents: data.summoned_agents,
           learned_skill: data.learned_skill,
+          workflow_worthy: data.workflow_worthy,
           council_result: data.council_result,
           pending_confirmation: data.pending_confirmation,
           pending_mcp_confirmation: data.pending_mcp_confirmation,
+          pending_question: data.pending_question,
           desktop_steps: data.desktop_steps,
           tool_trace: data.tool_trace,
           requires_pc_control: data.requires_pc_control,
@@ -2339,6 +2452,10 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
         is_team: !!data.is_team,
         teamData: data.is_team ? data : null,
         visual_data: data.visual_data || null,
+        applied_skills: data.applied_skills || [],
+        summoned_agents: data.summoned_agents || [],
+        learned_skill: data.learned_skill || null,
+        workflow_worthy: !!data.workflow_worthy,
         userPrompt: promptToSend,
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
       };
@@ -2446,6 +2563,10 @@ function pollChatJobUntilComplete(taskId) {
             userPrompt: jobInfo.promptToSend,
             thinking: result.thinking,
             visual_data: result.visual_data || null,
+            applied_skills: result.applied_skills || [],
+            summoned_agents: result.summoned_agents || [],
+            learned_skill: result.learned_skill || null,
+            workflow_worthy: !!result.workflow_worthy,
             timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
           };
 
@@ -2482,9 +2603,11 @@ function pollChatJobUntilComplete(taskId) {
                     applied_skills: result.applied_skills,
                     summoned_agents: result.summoned_agents,
                     learned_skill: result.learned_skill,
+                    workflow_worthy: result.workflow_worthy,
                     council_result: result.council_result,
                     pending_confirmation: result.pending_confirmation,
                     pending_mcp_confirmation: result.pending_mcp_confirmation,
+                    pending_question: result.pending_question,
                     desktop_steps: result.desktop_steps,
                     tool_trace: result.tool_trace,
                     requires_pc_control: result.requires_pc_control,
@@ -2765,6 +2888,256 @@ function appendAssistantPlaceholder(id, isTeam = false) {
   }
   messagesList.appendChild(msg);
   messagesList.scrollTop = messagesList.scrollHeight;
+}
+
+let _interactiveDockSubmitFn = null;
+
+function hideChatInteractiveDock() {
+  const dock = document.getElementById("chat-interactive-dock");
+  if (dock) dock.classList.add("hidden");
+  _interactiveDockSubmitFn = null;
+}
+
+function initChatInteractiveDock() {
+  const dock = document.getElementById("chat-interactive-dock");
+  const dismissBtn = document.getElementById("cid-dismiss-btn");
+  const form = document.getElementById("cid-custom-form");
+  const input = document.getElementById("cid-custom-input");
+  if (!dock || dock._wired) return;
+  dock._wired = true;
+
+  dismissBtn?.addEventListener("click", hideChatInteractiveDock);
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !dock.classList.contains("hidden")) {
+      hideChatInteractiveDock();
+    }
+  });
+  form?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const val = (input?.value || "").trim();
+    if (!val || typeof _interactiveDockSubmitFn !== "function") return;
+    await _interactiveDockSubmitFn(val);
+  });
+}
+
+function showChatQuestionDock(questionObj) {
+  if (!questionObj || !questionObj.question) return;
+  initChatInteractiveDock();
+  const dock = document.getElementById("chat-interactive-dock");
+  const badge = document.getElementById("cid-badge");
+  const title = document.getElementById("cid-title");
+  const sub = document.getElementById("cid-subtitle");
+  const cmdPre = document.getElementById("cid-command-preview");
+  const optList = document.getElementById("cid-options-list");
+  const input = document.getElementById("cid-custom-input");
+  const submitBtn = document.getElementById("cid-custom-submit");
+  if (!dock || !optList) return;
+
+  dock.classList.remove("permission-mode");
+  if (badge) badge.textContent = "Question";
+  if (title) title.textContent = questionObj.question;
+  if (sub) {
+    sub.textContent = "Select one of the suggested answers below or type a custom response.";
+    sub.classList.remove("hidden");
+  }
+  cmdPre?.classList.add("hidden");
+  if (input) {
+    input.value = "";
+    input.placeholder = "Or enter your own custom answer...";
+  }
+  if (submitBtn) submitBtn.textContent = "Send Answer";
+
+  const sendReplyText = (replyVal) => {
+    hideChatInteractiveDock();
+    if (chatInput) {
+      chatInput.value = replyVal;
+      chatForm?.requestSubmit();
+    }
+  };
+  _interactiveDockSubmitFn = async (customText) => sendReplyText(customText);
+
+  optList.innerHTML = "";
+  const opts = Array.isArray(questionObj.options) ? questionObj.options : [];
+  opts.forEach((optText, idx) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "cid-option-btn";
+    btn.innerHTML = `<span class="cid-option-num">${idx + 1}.</span><span>${escapeHtml(optText)}</span>`;
+    btn.addEventListener("click", () => sendReplyText(optText));
+    optList.appendChild(btn);
+  });
+
+  dock.classList.remove("hidden");
+  input?.focus();
+}
+
+function wireDevServerStopButtons(containerEl) {
+  if (!containerEl) return;
+  containerEl.querySelectorAll(".btn-stop-dev-server").forEach((btn) => {
+    if (btn._wired) return;
+    btn._wired = true;
+    btn.addEventListener("click", async () => {
+      const sid = btn.getAttribute("data-server-id") || "";
+      if (!sid) return;
+      btn.disabled = true;
+      btn.textContent = "Stopping...";
+      try {
+        const res = await fetch(`${API_BASE}/api/desktop/stop_dev_server`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ server_id: sid }),
+        });
+        const d = await res.json();
+        showToast(d.summary || d.error || "Dev server stopped", d.success ? "success" : "warning");
+        btn.textContent = d.success ? "Stopped" : "Stop Failed";
+      } catch (err) {
+        showToast(`Failed to stop server: ${err.message}`, "error");
+        btn.disabled = false;
+        btn.textContent = "Stop Server";
+      }
+    });
+  });
+
+  containerEl.querySelectorAll(".btn-open-dev-preview").forEach((btn) => {
+    if (btn._wired) return;
+    btn._wired = true;
+    btn.addEventListener("click", async () => {
+      const targetUrl = btn.getAttribute("data-url") || "";
+      const projDir = btn.getAttribute("data-cwd") || activeProjectPath || "";
+      btn.disabled = true;
+      try {
+        const res = await fetch(`${API_BASE}/api/desktop/open_preview`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ url: targetUrl, project_dir: targetUrl ? "" : projDir, open_browser: true, inspect: true }),
+        });
+        const d = await res.json();
+        if (d.success && d.url) {
+          showToast(`Opened preview at ${d.url}`, "success", "Web Preview");
+        } else {
+          showToast(d.error || "Could not open web preview", "warning");
+        }
+      } catch (err) {
+        showToast(`Preview failed: ${err.message}`, "error");
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  });
+
+  containerEl.querySelectorAll(".btn-refresh-dev-preview").forEach((btn) => {
+    if (btn._wired) return;
+    btn._wired = true;
+    btn.addEventListener("click", async () => {
+      const sid = btn.getAttribute("data-server-id") || "";
+      if (!sid) return;
+      btn.disabled = true;
+      btn.textContent = "Checking...";
+      try {
+        const res = await fetch(`${API_BASE}/api/desktop/dev_server_status?server_id=${encodeURIComponent(sid)}`);
+        const d = await res.json();
+        const card = btn.closest(".hugur-visual-card");
+        if (d.success && d.url && card) {
+          const linkRow = card.querySelector(".dev-server-url-slot");
+          if (linkRow) {
+            const safeU = sanitizeUrl(d.url);
+            linkRow.innerHTML = `<button type="button" class="btn btn-primary btn-xs btn-open-dev-preview" data-url="${escapeHtml(safeU)}">Open ${escapeHtml(d.url)}</button>`;
+            wireDevServerStopButtons(card);
+          }
+          showToast(`Server listening at ${d.url}`, "success", "Link Found");
+        } else {
+          showToast(d.running ? "Server still initializing port..." : "Server is not running.", "info");
+        }
+      } catch (err) {
+        showToast(`Check failed: ${err.message}`, "error");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Check Link";
+      }
+    });
+  });
+}
+
+function showChatPermissionDock(pending, onSubmitDecision) {
+  if (!pending || !pending.action_id) return;
+  initChatInteractiveDock();
+  const dock = document.getElementById("chat-interactive-dock");
+  const badge = document.getElementById("cid-badge");
+  const title = document.getElementById("cid-title");
+  const sub = document.getElementById("cid-subtitle");
+  const cmdPre = document.getElementById("cid-command-preview");
+  const optList = document.getElementById("cid-options-list");
+  const input = document.getElementById("cid-custom-input");
+  const submitBtn = document.getElementById("cid-custom-submit");
+  if (!dock || !optList) return;
+
+  const spec = pending.spec || {};
+  const cmd = spec.command || pending.step_description || "";
+  const cwd = spec.cwd || activeProjectPath || "Current Workspace";
+  const prefix = spec.prefix || cmd.split(/\s+/)[0] || "command";
+
+  dock.classList.add("permission-mode");
+  if (badge) badge.textContent = spec.is_dev_server ? "Dev Server Permission" : "Terminal Permission";
+  if (title) title.textContent = `Run ${spec.shell ? spec.shell.toUpperCase() : "PowerShell"} command in ${cwd}?`;
+  if (sub) {
+    sub.textContent = spec.is_dev_server
+      ? "Starts dev server in background and captures its local URL without blocking chat."
+      : "Review the command below, allow once or for this project session, or enter a custom command.";
+    sub.classList.remove("hidden");
+  }
+  if (cmdPre) {
+    cmdPre.textContent = cmd;
+    cmdPre.classList.remove("hidden");
+  }
+  if (input) {
+    input.value = "";
+    input.placeholder = "Custom command to run instead (e.g. npm run dev -- --port 4000)...";
+  }
+  if (submitBtn) submitBtn.textContent = "Run Custom";
+
+  _interactiveDockSubmitFn = async (customCmd) => {
+    hideChatInteractiveDock();
+    await onSubmitDecision(true, { custom_command: customCmd });
+  };
+
+  optList.innerHTML = "";
+  const actions = [
+    { label: "Allow Once (Run)", tone: "tone-allow", handler: async () => { hideChatInteractiveDock(); await onSubmitDecision(true, {}); } },
+    { label: `Allow "${prefix}" for Project`, tone: "tone-session", handler: async () => { hideChatInteractiveDock(); await onSubmitDecision(true, { session_allow: true }); } },
+    { label: "Decline", tone: "tone-decline", handler: async () => { hideChatInteractiveDock(); await onSubmitDecision(false, {}); } },
+  ];
+  actions.forEach((act, idx) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `cid-option-btn ${act.tone}`;
+    btn.innerHTML = `<span class="cid-option-num">${idx + 1}.</span><span>${escapeHtml(act.label)}</span>`;
+    btn.addEventListener("click", act.handler);
+    optList.appendChild(btn);
+  });
+
+  dock.classList.remove("hidden");
+}
+
+function isResponseWorkflowWorthy(text, userPrompt = "", extra = {}) {
+  if (extra && typeof extra.workflow_worthy === "boolean") {
+    return extra.workflow_worthy;
+  }
+  const uTxt = String(userPrompt || "").trim();
+  const aTxt = String(text || "").trim();
+  if (!uTxt || !aTxt) return false;
+  if (/^\s*(?:hi|hello|hey|good\s+(?:morning|afternoon|evening)|ayubowan|kohomada|thanks?|thank\s+you|ok|okay)\W*$/i.test(uTxt)) {
+    return false;
+  }
+  const hasCodeFence = aTxt.includes("```") && aTxt.length >= 60;
+  const hasToolTrace = Array.isArray(extra?.tool_trace) && extra.tool_trace.length > 0;
+  const stepLines = aTxt.match(/^\s*(?:\d+[.)]|[-*]\s+\*\*Step)/gm) || [];
+  const hasSteps = stepLines.length >= 2;
+  const hasBuildOrFix = /\b(?:build|create|implement|design|refactor|fix|debug|deploy|configure|migrate|test|audit|workflow|script|api|schema|hadanna|hadamu|liyamu)\b/i.test(uTxt);
+  const hasCli = /\b(?:python|pytest|unittest|cargo|npm|npx|git|docker|pip|uvicorn|fastapi|curl|powershell|SELECT\s+.+\s+FROM)\b/i.test(aTxt);
+  if (/You are interacting with HUGUR AI Workstation/i.test(aTxt) && !hasCodeFence && !hasSteps) {
+    return false;
+  }
+  return hasToolTrace || hasCodeFence || hasSteps || (hasCli && (hasBuildOrFix || aTxt.length >= 180));
 }
 
 function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "", thinking = "", extra = {}) {
@@ -3064,6 +3437,7 @@ function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "",
     `;
   }
 
+  const showSaveSkillBtn = !!(promptForRetry && isResponseWorkflowWorthy(text, promptForRetry, extra));
   html += `
     <div class="msg-footer-actions">
       <button type="button" class="btn-msg-action btn-copy-msg" title="Copy response to clipboard">
@@ -3075,7 +3449,9 @@ function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "",
           <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
           <span>Regenerate</span>
         </button>
-        <button type="button" class="btn-msg-action btn-save-chat-skill" title="Distill this workflow into a reusable Skill">
+      ` : ""}
+      ${showSaveSkillBtn ? `
+        <button type="button" class="btn-msg-action btn-save-chat-skill" title="Distill this reusable workflow into a SKILL.md bundle">
           <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>
           <span>Save Skill</span>
         </button>
@@ -3130,7 +3506,7 @@ function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "",
     const btnCancel = hitlCard.querySelector(".btn-hitl-cancel");
     const statusNote = hitlCard.querySelector(".hitl-status-note");
 
-    const submitDecision = async (approved) => {
+    const submitDecision = async (approved, decisionOpts = {}) => {
       if (btnApprove) btnApprove.disabled = true;
       if (btnCancel) btnCancel.disabled = true;
       if (statusNote) statusNote.textContent = approved ? "Executing approved action..." : "Cancelling...";
@@ -3138,12 +3514,38 @@ function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "",
         const res = await fetch(`${API_BASE}/api/desktop/confirm_action`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action_id: actionId, approved: approved, confirm: approved }),
+          body: JSON.stringify({
+            action_id: actionId,
+            approved: approved,
+            confirm: approved,
+            session_allow: !!decisionOpts.session_allow,
+            custom_command: decisionOpts.custom_command || "",
+          }),
         });
         const resp = await res.json();
+        if (resp.session_allowed_prefix) {
+          showToast(`Allowed "${resp.session_allowed_prefix}" for this project session.`, "success", "Session Permission");
+        }
         if (statusNote) {
           if (resp.visual_data) {
             statusNote.innerHTML = renderRichVisualCard(resp.visual_data);
+            wireDevServerStopButtons(statusNote);
+            const vd = resp.visual_data;
+            if (vd.kind === "terminal_dev_server") {
+              if (vd.url) {
+                const safeLink = sanitizeUrl(vd.url);
+                const prevInfo = vd.preview && vd.preview.ok ? ` (HTTP ${vd.preview.status_code} · ${escapeHtml(vd.preview.title || "Ready")})` : "";
+                const noteDiv = document.createElement("div");
+                noteDiv.className = "text-xs mt-2";
+                noteDiv.innerHTML = `<strong>Running Link:</strong> <a href="${escapeHtml(safeLink)}" target="_blank" rel="noopener noreferrer">${escapeHtml(vd.url)}</a>${prevInfo}`;
+                statusNote.appendChild(noteDiv);
+              } else if (vd.server_id) {
+                setTimeout(() => {
+                  const chkBtn = statusNote.querySelector(".btn-refresh-dev-preview");
+                  if (chkBtn) chkBtn.click();
+                }, 1600);
+              }
+            }
           } else if (resp.markdown) {
             statusNote.innerHTML = formatMarkdown(resp.markdown);
           } else {
@@ -3156,7 +3558,16 @@ function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "",
     };
     if (btnApprove) btnApprove.addEventListener("click", () => submitDecision(true));
     if (btnCancel) btnCancel.addEventListener("click", () => submitDecision(false));
+
+    if (pending && pending.kind === "terminal_command") {
+      showChatPermissionDock(pending, submitDecision);
+    }
   }
+
+  if (extra && extra.pending_question && !pending) {
+    showChatQuestionDock(extra.pending_question);
+  }
+  wireDevServerStopButtons(body);
 
   const btnEnablePc = body.querySelector(".btn-enable-pc-control");
   if (btnEnablePc && promptForRetry) {
@@ -3196,32 +3607,14 @@ function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "",
 
   const btnSaveSkill = body.querySelector(".btn-save-chat-skill");
   if (btnSaveSkill && promptForRetry) {
-    btnSaveSkill.addEventListener("click", async () => {
-      btnSaveSkill.disabled = true;
-      try {
-        const res = await fetch(`${API_BASE}/api/skills/learn_from_chat`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            prompt: promptForRetry,
-            response: text,
-            session_id: activeSessionId || "",
-            project_path: activeProjectPath || "",
-          }),
-        });
-        const d = await res.json();
-        if (d.success && d.learned_skill) {
-          showToast(`Saved skill "${d.learned_skill.name}" (Use #${d.learned_skill.usage_count})`, "success", "Skill Learned");
-          const labelSpan = btnSaveSkill.querySelector("span");
-          if (labelSpan) labelSpan.textContent = "Skill Saved";
-        } else {
-          showToast(d.error || "Could not distill skill from turn", "warning");
-          btnSaveSkill.disabled = false;
-        }
-      } catch (err) {
-        showToast(`Save skill failed: ${err.message}`, "error");
-        btnSaveSkill.disabled = false;
-      }
+    btnSaveSkill.addEventListener("click", () => {
+      openSkillDistillModal({
+        prompt: promptForRetry,
+        response: text,
+        session_id: activeSessionId || "",
+        project_path: activeProjectPath || "",
+        sourceBtn: btnSaveSkill,
+      });
     });
   }
 
@@ -3244,6 +3637,7 @@ function updateAssistantTeamMessage(id, data, userPrompt = "") {
   }
 
   const promptForRetry = userPrompt || lastSentPrompt;
+  const showTeamSaveSkill = !!(promptForRetry && (data.workflow_worthy !== false));
   body.innerHTML = `
     <div class="chat-team-summary">
       <div class="chat-team-header">
@@ -3263,6 +3657,12 @@ function updateAssistantTeamMessage(id, data, userPrompt = "") {
             <span>Regenerate</span>
           </button>
         ` : ""}
+        ${showTeamSaveSkill ? `
+          <button type="button" class="btn-msg-action btn-save-chat-skill" title="Distill team workflow into a reusable Skill">
+            <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>
+            <span>Save Skill</span>
+          </button>
+        ` : ""}
       </div>
     </div>
   `;
@@ -3278,32 +3678,14 @@ function updateAssistantTeamMessage(id, data, userPrompt = "") {
 
   const btnSaveSkill = body.querySelector(".btn-save-chat-skill");
   if (btnSaveSkill && promptForRetry) {
-    btnSaveSkill.addEventListener("click", async () => {
-      btnSaveSkill.disabled = true;
-      try {
-        const res = await fetch(`${API_BASE}/api/skills/learn_from_chat`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            prompt: promptForRetry,
-            response: text,
-            session_id: activeSessionId || "",
-            project_path: activeProjectPath || "",
-          }),
-        });
-        const d = await res.json();
-        if (d.success && d.learned_skill) {
-          showToast(`Saved skill "${d.learned_skill.name}" (Use #${d.learned_skill.usage_count})`, "success", "Skill Learned");
-          const labelSpan = btnSaveSkill.querySelector("span");
-          if (labelSpan) labelSpan.textContent = "Skill Saved";
-        } else {
-          showToast(d.error || "Could not distill skill from turn", "warning");
-          btnSaveSkill.disabled = false;
-        }
-      } catch (err) {
-        showToast(`Save skill failed: ${err.message}`, "error");
-        btnSaveSkill.disabled = false;
-      }
+    btnSaveSkill.addEventListener("click", () => {
+      openSkillDistillModal({
+        prompt: promptForRetry,
+        response: data.response || "",
+        session_id: activeSessionId || "",
+        project_path: activeProjectPath || "",
+        sourceBtn: btnSaveSkill,
+      });
     });
   }
 
@@ -3754,7 +4136,10 @@ async function activateProject(folderPath) {
       if (activeProjectPath) {
         showToast(`Workspace set to: ${activeProjectName}`, "success", "Active Project");
         loadProjectFiles(activeProjectPath);
-      } else {
+      }
+      loadSkills();
+      syncDynamicMcpPromptsToSlashCommands();
+      if (!activeProjectPath) {
         showToast("Switched to Global mode (no active project)", "info");
         fileTreeContainer.innerHTML = `
           <div class="file-tree-empty">
@@ -4133,125 +4518,569 @@ function setupTeam() {
   const btnQuickScout = document.getElementById("btn-team-quick-scout");
   if (btnQuickScout) {
     btnQuickScout.addEventListener("click", async () => {
-      const q = teamTaskInput.value.trim() || "game engine loop";
-      btnQuickScout.disabled = true;
-      showToast(`Scouting codebase symbols for "${q}"...`, "info");
-      try {
-        const res = await fetch(`${API_BASE}/api/team/explore`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ query: q, project_dir: activeProjectPath }),
-        });
-        const d = await res.json();
-        if (d.success) {
-          currentDeliverables.explorer_findings = d.findings || "";
-          currentDeliverables.citations = d.citations || [];
-          renderDeliverableTab("explore");
-          delivTabBtns.forEach(b => b.classList.toggle("active", b.dataset.tab === "explore"));
-          showToast(`Scouted ${d.citations?.length || 0} citations across ${d.scanned_files?.length || 0} files`, "success");
-        }
-      } catch (err) {
-        showToast(`Scout failed: ${err.message}`, "error");
-      } finally {
-        btnQuickScout.disabled = false;
-      }
+      const q = teamTaskInput.value.trim() || "project codebase structure";
+      await startAsyncOfficeAction(`${API_BASE}/api/team/explore`, {
+        query: q,
+        project_dir: activeProjectPath || "",
+        async_mode: true,
+      }, {
+        triggerBtn: btnQuickScout,
+        startLabel: `Scouting codebase symbols for "${q}"...`,
+        doneTitle: "Codebase Scout Complete",
+        deliverableTab: "explore",
+      });
     });
   }
 
   const btnQuickDebug = document.getElementById("btn-team-quick-debug");
   if (btnQuickDebug) {
     btnQuickDebug.addEventListener("click", async () => {
-      const bug = teamTaskInput.value.trim() || "TypeError or syntax issue in codebase";
-      btnQuickDebug.disabled = true;
-      showToast(`Formulating scientific hypotheses for "${bug}"...`, "info");
-      try {
-        const res = await fetch(`${API_BASE}/api/team/debug`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ bug: bug, project_dir: activeProjectPath }),
-        });
-        const d = await res.json();
-        if (d.success) {
-          currentDeliverables.debug_report = d;
-          renderDeliverableTab("debug");
-          delivTabBtns.forEach(b => b.classList.toggle("active", b.dataset.tab === "debug"));
-          showToast(`Debug complete: Root cause confirmed`, "success");
-        }
-      } catch (err) {
-        showToast(`Debug failed: ${err.message}`, "error");
-      } finally {
-        btnQuickDebug.disabled = false;
-      }
+      const bug = teamTaskInput.value.trim() || "Diagnose runtime defect or gameplay/UI bug in codebase";
+      await startAsyncOfficeAction(`${API_BASE}/api/team/debug`, {
+        bug: bug,
+        project_dir: activeProjectPath || "",
+        async_mode: true,
+      }, {
+        triggerBtn: btnQuickDebug,
+        startLabel: `Triaging defect in Virtual Software Office: "${bug}"...`,
+        doneTitle: "Defect Triage & Repair Done",
+        deliverableTab: "debug",
+      });
     });
   }
+
+  const openWebPreviewFromUi = async (btnEl) => {
+    const srvUrl = (_lastOfficeState && _lastOfficeState.preview_url) || "";
+    if (!srvUrl && !activeProjectPath) {
+      showToast("Select or activate a web project folder first to preview in browser.", "info", "Web Preview");
+      return;
+    }
+    if (btnEl) btnEl.disabled = true;
+    try {
+      const res = await fetch(`${API_BASE}/api/desktop/open_preview`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url: srvUrl, project_dir: activeProjectPath || "", open_browser: true, inspect: true }),
+      });
+      const d = await res.json();
+      if (d.success && d.url) {
+        const titleNote = d.preview && d.preview.ok ? ` (${d.preview.title || "HTTP " + d.preview.status_code})` : "";
+        showToast(`Preview opened at ${d.url}${titleNote}`, "success", "Browser Preview");
+      } else {
+        showToast(d.error || "Could not launch web preview.", "warning", "Browser Preview");
+      }
+    } catch (err) {
+      showToast(`Preview failed: ${err.message}`, "error");
+    } finally {
+      if (btnEl) btnEl.disabled = false;
+    }
+  };
+  document.getElementById("btn-office-preview-web")?.addEventListener("click", (e) => openWebPreviewFromUi(e.currentTarget));
+  document.getElementById("btn-deliv-preview-web")?.addEventListener("click", (e) => openWebPreviewFromUi(e.currentTarget));
 
   teamSprintForm.addEventListener("submit", async (e) => {
     e.preventDefault();
     const task = teamTaskInput.value.trim();
     if (!task) return;
 
-    btnRunTeam.disabled = true;
+    const rbSelect = document.getElementById("team-runbook-select");
+    const runbook = rbSelect ? rbSelect.value : "auto";
+    await startAsyncTeamSprint({
+      task,
+      project_dir: activeProjectPath || "",
+      runbook,
+      model: "",
+      cowork_task_id: "",
+    });
+  });
+
+  const btnCancelOffice = document.getElementById("btn-office-cancel-run");
+  if (btnCancelOffice) {
+    btnCancelOffice.addEventListener("click", async () => {
+      const targetRunId = _activeOfficeRunId;
+      btnCancelOffice.disabled = true;
+      try {
+        const res = await fetch(`${API_BASE}/api/team/cancel`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ run_id: targetRunId }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (_officePollTimer) {
+          clearInterval(_officePollTimer);
+          _officePollTimer = null;
+        }
+        _activeOfficeRunId = "";
+        if (btnRunTeam) btnRunTeam.disabled = false;
+        if (data && data.roles) {
+          renderVirtualOfficeStage(data);
+        } else if (_lastOfficeState) {
+          _lastOfficeState.status = "CANCELLED";
+          _lastOfficeState.error = "Sprint stopped by user.";
+          renderVirtualOfficeStage(_lastOfficeState);
+        }
+        showToast("Team sprint stopped cleanly.", "info", "Sprint Cancelled");
+      } catch (err) {
+        showToast(`Failed to stop sprint: ${err.message}`, "error");
+      } finally {
+        btnCancelOffice.disabled = false;
+      }
+    });
+  }
+
+  const autoFollowEl = document.getElementById("office-auto-follow");
+  if (autoFollowEl) {
+    autoFollowEl.addEventListener("change", () => {
+      _officeAutoFollow = Boolean(autoFollowEl.checked);
+      if (_lastOfficeState) {
+        if (_officeAutoFollow && _lastOfficeState.active_role) {
+          _selectedOfficeRole = _lastOfficeState.active_role;
+        }
+        renderVirtualOfficeStage(_lastOfficeState);
+      }
+    });
+  }
+
+  window.addEventListener("resize", () => {
+    if (_lastOfficeState) {
+      requestAnimationFrame(() => renderOfficeWires(_lastOfficeState.current_handoff || null));
+    }
+  });
+}
+
+// ============================================================================
+// Virtual Software Development Office Controller (Live Desks, Batons & Thoughts)
+// ============================================================================
+let _activeOfficeRunId = "";
+let _officePollTimer = null;
+let _lastOfficeState = null;
+let _selectedOfficeRole = "project_manager";
+let _officeAutoFollow = true;
+
+const OFFICE_DESK_ORDER = [
+  "explorer",
+  "planner",
+  "specialist_developer",
+  "senior_developer",
+  "qa_engineer",
+  "debugger",
+];
+
+const OFFICE_ROLE_UI = {
+  project_manager: { badge: "PM", shortTitle: "Project Manager", fullTitle: "Product & Project Manager" },
+  explorer: { badge: "SCOUT", shortTitle: "Codebase Scout", fullTitle: "Codebase Scout & Grep Explorer" },
+  planner: { badge: "ARCH", shortTitle: "Architect", fullTitle: "Software Architect & Planner" },
+  specialist_developer: { badge: "SPEC", shortTitle: "Specialist Dev", fullTitle: "UX, Security & Domain Specialist" },
+  senior_developer: { badge: "DEV", shortTitle: "Senior Dev", fullTitle: "Principal Software Engineer" },
+  qa_engineer: { badge: "QA", shortTitle: "QA Auditor", fullTitle: "Lead QA & Reality Checker" },
+  debugger: { badge: "DBG", shortTitle: "Debugger", fullTitle: "Runtime Debug Specialist" },
+};
+
+function getOfficeRoleIconSvg(roleId) {
+  if (roleId === "project_manager") return SVG_ICONS.pm || "";
+  if (roleId === "senior_developer") return SVG_ICONS.dev || "";
+  if (roleId === "specialist_developer") return SVG_ICONS.specialist || "";
+  if (roleId === "explorer") {
+    return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>`;
+  }
+  if (roleId === "planner") {
+    return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line></svg>`;
+  }
+  if (roleId === "debugger") {
+    return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect width="8" height="14" x="8" y="5" rx="4"></rect><path d="m19 7-3 2"></path><path d="m5 7 3 2"></path><path d="m19 19-3-2"></path><path d="m5 19 3-2"></path><path d="M20 13h-4"></path><path d="M4 13h4"></path></svg>`;
+  }
+  return SVG_ICONS.qa || "";
+}
+
+function buildOfficeDeskCardHtml(roleId, roleData, isSelected, isActiveBaton) {
+  const meta = OFFICE_ROLE_UI[roleId] || { badge: roleId.toUpperCase(), shortTitle: roleId, fullTitle: roleId };
+  const rawStatus = String((roleData && roleData.status) || "WAITING").toUpperCase();
+  let stateCls = "";
+  let statusText = "Waiting";
+  if (rawStatus === "WORKING") {
+    stateCls = "working";
+    statusText = "Working";
+  } else if (rawStatus === "FALLBACK_CLOUD" || (roleData && roleData.cloud_fallback_used && rawStatus !== "ERROR")) {
+    stateCls = rawStatus === "DONE" ? "done fallback" : "fallback";
+    statusText = rawStatus === "DONE" ? "Done (Cloud)" : "Cloud Fallback";
+  } else if (rawStatus === "DONE") {
+    stateCls = "done";
+    statusText = "Done";
+  } else if (rawStatus === "ERROR") {
+    stateCls = "error";
+    statusText = "Issue";
+  } else if (rawStatus === "SKIPPED") {
+    stateCls = "skipped";
+    statusText = "Skipped";
+  }
+  const pct = Math.max(0, Math.min(100, Number((roleData && roleData.progress_pct) || 0)));
+  const taskLine = (roleData && roleData.current_task) || "Ready at desk";
+  const usedModel = (roleData && (roleData.actual_model_used || roleData.assigned_model)) || "auto";
+  const workingDots = rawStatus === "WORKING" ? `<span class="office-working-dots"></span>` : "";
+  const batonMark = isActiveBaton ? " &bull; Baton" : "";
+
+  return `
+    <button type="button" class="office-desk-card ${stateCls} ${isSelected ? "selected" : ""}" data-office-role="${escapeHtml(roleId)}">
+      <div class="office-desk-top">
+        <div class="office-desk-identity">
+          <div class="office-desk-avatar">${getOfficeRoleIconSvg(roleId)}</div>
+          <div class="office-desk-name">${escapeHtml(meta.shortTitle)}</div>
+        </div>
+        <span class="office-desk-led" title="${escapeHtml(statusText)}"></span>
+      </div>
+      <div class="office-desk-task">${escapeHtml(taskLine)}</div>
+      <div class="office-desk-meter">
+        <div class="office-desk-bar"><div class="office-desk-bar-fill" style="width: ${pct}%;"></div></div>
+        <span class="office-desk-pct">${pct}%</span>
+      </div>
+      <div class="office-desk-footer">
+        <span class="office-desk-model" title="${escapeHtml(usedModel)}">${escapeHtml(usedModel)}</span>
+        <span>${escapeHtml(statusText)}${workingDots}${batonMark}</span>
+      </div>
+    </button>
+  `;
+}
+
+function renderOfficeWires(handoff) {
+  const svg = document.getElementById("office-wires-svg");
+  const layer = document.getElementById("office-wires-layer");
+  const pmRow = document.getElementById("office-pm-row");
+  const floorGrid = document.getElementById("office-floor-grid");
+  const chipEl = document.getElementById("office-handoff-chip");
+  if (!svg || !layer || !pmRow || !floorGrid) return;
+
+  const layerRect = layer.getBoundingClientRect();
+  if (layerRect.width <= 10 || layerRect.height <= 4) return;
+
+  const pmCard = pmRow.querySelector("[data-office-role='project_manager']");
+  const deskCards = Array.from(floorGrid.querySelectorAll("[data-office-role]"));
+  if (!pmCard || deskCards.length === 0) return;
+
+  const pmRect = pmCard.getBoundingClientRect();
+  const pmX = pmRect.left + pmRect.width / 2 - layerRect.left;
+  const busY = Math.round(layerRect.height * 0.52);
+
+  const fromRole = handoff ? String(handoff.from_role || "") : "";
+  const toRole = handoff ? String(handoff.to_role || "") : "";
+  const paths = [];
+  const deskXMap = {};
+
+  deskCards.forEach((card) => {
+    const rid = card.getAttribute("data-office-role") || "";
+    const cr = card.getBoundingClientRect();
+    const dx = cr.left + cr.width / 2 - layerRect.left;
+    deskXMap[rid] = dx;
+    const isPmActive =
+      (fromRole === "project_manager" && toRole === rid) ||
+      (toRole === "project_manager" && fromRole === rid);
+    const cls = isPmActive ? "office-wire-active" : "office-wire-line";
+    paths.push(
+      `<path class="${cls}" d="M ${pmX.toFixed(1)} 0 L ${pmX.toFixed(1)} ${busY} L ${dx.toFixed(1)} ${busY} L ${dx.toFixed(1)} ${layerRect.height.toFixed(1)}" />`
+    );
+  });
+
+  // Peer-to-peer curved SVG arc between any two engineering floor desks
+  if (
+    fromRole &&
+    toRole &&
+    fromRole !== toRole &&
+    deskXMap[fromRole] !== undefined &&
+    deskXMap[toRole] !== undefined
+  ) {
+    const sx = deskXMap[fromRole];
+    const tx = deskXMap[toRole];
+    const midX = (sx + tx) / 2;
+    const h = layerRect.height;
+    paths.push(
+      `<path class="office-wire-active" d="M ${sx.toFixed(1)} ${h.toFixed(1)} Q ${midX.toFixed(1)} 4 ${tx.toFixed(1)} ${h.toFixed(1)}" />`
+    );
+  }
+
+  svg.setAttribute("viewBox", `0 0 ${layerRect.width.toFixed(1)} ${layerRect.height.toFixed(1)}`);
+  svg.innerHTML = paths.join("");
+
+  if (chipEl) {
+    if (handoff && fromRole && toRole) {
+      const fShort = (OFFICE_ROLE_UI[fromRole] || {}).badge || fromRole.toUpperCase();
+      const tShort = toRole === "user" ? "YOU" : ((OFFICE_ROLE_UI[toRole] || {}).badge || toRole.toUpperCase());
+      const perf = String(handoff.performative || "HANDOFF").toUpperCase();
+      chipEl.textContent = `${fShort} --${perf}--> ${tShort}: ${String(handoff.label || "").slice(0, 64)}`;
+      chipEl.classList.remove("hidden");
+    } else {
+      chipEl.classList.add("hidden");
+    }
+  }
+}
+
+function renderOfficeRoleInspector(state) {
+  const roles = (state && state.roles) || {};
+  const roleId = _selectedOfficeRole && roles[_selectedOfficeRole] ? _selectedOfficeRole : "project_manager";
+  const r = roles[roleId] || {};
+  const meta = OFFICE_ROLE_UI[roleId] || { badge: roleId.toUpperCase(), fullTitle: roleId };
+
+  const badgeEl = document.getElementById("office-insp-role-badge");
+  const titleEl = document.getElementById("office-insp-title");
+  const metaEl = document.getElementById("office-insp-meta");
+  const statusEl = document.getElementById("office-insp-status");
+  const pctEl = document.getElementById("office-insp-pct");
+  const actionEl = document.getElementById("office-insp-action");
+  const artsEl = document.getElementById("office-insp-artifacts");
+  const thoughtsEl = document.getElementById("office-insp-thoughts");
+
+  if (badgeEl) badgeEl.textContent = meta.badge;
+  if (titleEl) titleEl.textContent = r.title || meta.fullTitle;
+  const modelText = r.actual_model_used && r.actual_model_used !== r.assigned_model
+    ? `${r.actual_model_used} (fallback from ${r.assigned_model || "local"})`
+    : (r.actual_model_used || r.assigned_model || "auto");
+  if (metaEl) metaEl.textContent = `Model: ${modelText}`;
+  if (statusEl) statusEl.textContent = String(r.status || "WAITING").toUpperCase();
+  if (pctEl) pctEl.textContent = `${Number(r.progress_pct || 0)}%`;
+  if (actionEl) actionEl.textContent = r.current_task || "Ready at workstation.";
+
+  if (artsEl) {
+    const arts = Array.isArray(r.artifacts) ? r.artifacts : [];
+    artsEl.innerHTML = arts.length > 0
+      ? arts.map((a) => `<span class="office-artifact-chip">${escapeHtml(a)}</span>`).join("")
+      : `<span class="text-xs text-muted">No files touched yet.</span>`;
+  }
+
+  if (thoughtsEl) {
+    const thoughts = Array.isArray(r.thoughts) ? r.thoughts : [];
+    thoughtsEl.innerHTML = thoughts.length > 0
+      ? thoughts.map((th) => `<div class="office-thought-item">${escapeHtml(th)}</div>`).join("")
+      : `<div class="text-xs text-muted">Waiting for task steps or thoughts from ${escapeHtml(meta.shortTitle || roleId)}...</div>`;
+    thoughtsEl.scrollTop = thoughtsEl.scrollHeight;
+  }
+}
+
+function renderVirtualOfficeStage(state) {
+  const pmRow = document.getElementById("office-pm-row");
+  const floorGrid = document.getElementById("office-floor-grid");
+  if (!pmRow || !floorGrid || !state) return;
+
+  _lastOfficeState = state;
+  const statusUpper = String(state.status || "IDLE").toUpperCase();
+  const isRunning = statusUpper === "RUNNING";
+  const activeRole = state.active_role || "project_manager";
+
+  if (_officeAutoFollow && isRunning && activeRole) {
+    _selectedOfficeRole = activeRole;
+  }
+
+  const badgeEl = document.getElementById("office-overall-status");
+  if (badgeEl) {
+    badgeEl.textContent = statusUpper;
+    badgeEl.className = "office-live-badge";
+    if (statusUpper === "RUNNING") badgeEl.classList.add("running");
+    else if (statusUpper === "COMPLETED") badgeEl.classList.add("completed");
+    else if (statusUpper === "FAILED" || statusUpper === "CANCELLED") badgeEl.classList.add("failed");
+  }
+
+  const pct = Math.max(0, Math.min(100, Number(state.overall_progress_pct || 0)));
+  const pctEl = document.getElementById("office-overall-pct");
+  const barEl = document.getElementById("office-overall-bar-fill");
+  if (pctEl) pctEl.textContent = `${pct}%`;
+  if (barEl) {
+    barEl.style.width = `${pct}%`;
+    barEl.classList.toggle("running", isRunning);
+  }
+
+  const cancelBtn = document.getElementById("btn-office-cancel-run");
+  if (cancelBtn) {
+    cancelBtn.classList.toggle("hidden", !isRunning || !_activeOfficeRunId);
+  }
+
+  const policyEl = document.getElementById("office-policy-pill");
+  if (policyEl && state.execution_policy) {
+    const pol = state.execution_policy;
+    const availGb = pol.avail_ram_mb > 0 ? ` · ${(pol.avail_ram_mb / 1024).toFixed(1)} GB Free` : "";
+    const cloudTxt = pol.cloud_fallback_available ? " · Cloud Overflow On" : " · Local Only";
+    policyEl.textContent = `${pol.mode === "parallel_local" ? "Parallel Ready" : "Sequential RAM-Safe"}${availGb}${cloudTxt}`;
+    policyEl.title = pol.reason || "";
+    policyEl.classList.toggle("cloud-ready", Boolean(pol.cloud_fallback_available));
+  }
+
+  const batonEl = document.getElementById("office-baton-label");
+  if (batonEl) {
+    const activeMeta = (OFFICE_ROLE_UI[activeRole] || {}).shortTitle || activeRole;
+    if (isRunning) {
+      const rTask = ((state.roles || {})[activeRole] || {}).current_task || "Working...";
+      batonEl.textContent = `Currently with ${activeMeta}: ${rTask}`;
+    } else if (statusUpper === "COMPLETED") {
+      batonEl.textContent = "All assigned engineering steps finished & synced.";
+    } else if (statusUpper === "FAILED" || statusUpper === "CANCELLED") {
+      batonEl.textContent = state.error ? `Stopped: ${state.error}` : `Sprint ${statusUpper.toLowerCase()}.`;
+    } else {
+      batonEl.textContent = "Ready — assign a project goal above or click any desk to inspect";
+    }
+  }
+
+  const roles = state.roles || {};
+  pmRow.innerHTML = buildOfficeDeskCardHtml(
+    "project_manager",
+    roles.project_manager || {},
+    _selectedOfficeRole === "project_manager",
+    activeRole === "project_manager" && isRunning
+  );
+
+  floorGrid.innerHTML = OFFICE_DESK_ORDER.map((rid) =>
+    buildOfficeDeskCardHtml(
+      rid,
+      roles[rid] || {},
+      _selectedOfficeRole === rid,
+      activeRole === rid && isRunning
+    )
+  ).join("");
+
+  document.querySelectorAll(".office-desk-card[data-office-role]").forEach((card) => {
+    card.addEventListener("click", () => {
+      const rid = card.getAttribute("data-office-role");
+      if (!rid) return;
+      _selectedOfficeRole = rid;
+      _officeAutoFollow = false;
+      const af = document.getElementById("office-auto-follow");
+      if (af) af.checked = false;
+      if (_lastOfficeState) {
+        renderVirtualOfficeStage(_lastOfficeState);
+      }
+    });
+  });
+
+  renderOfficeRoleInspector(state);
+  requestAnimationFrame(() => renderOfficeWires(state.current_handoff || null));
+}
+
+async function fetchOfficeStatusOnce(runId = "", taskId = "", fromPoll = false) {
+  try {
+    let url = `${API_BASE}/api/team/status`;
+    if (runId) url += `?run_id=${encodeURIComponent(runId)}`;
+    else if (taskId) url += `?task_id=${encodeURIComponent(taskId)}`;
+    const res = await fetch(url);
+    if (!res.ok) return null;
+    const data = await res.json();
+    if (data && data.success) {
+      renderVirtualOfficeStage(data);
+      if (!fromPoll && data.run_id && data.status === "RUNNING") {
+        _activeOfficeRunId = data.run_id;
+        ensureOfficePolling(data.run_id, "");
+      }
+      return data;
+    }
+  } catch (err) {
+    console.error("Office status poll error:", err);
+  }
+  return null;
+}
+
+function ensureOfficePolling(runId = "", taskId = "", onComplete = null) {
+  if (_officePollTimer) {
+    clearInterval(_officePollTimer);
+    _officePollTimer = null;
+  }
+  _officePollTimer = setInterval(async () => {
+    const snap = await fetchOfficeStatusOnce(runId, taskId, true);
+    if (!snap) return;
+    if (Array.isArray(snap.messages) && snap.messages.length > 0 && teamActivityFeed) {
+      renderTeamMessages(snap.messages);
+    }
+    if (snap.plan || snap.explorer_findings || snap.specialist_assets || snap.qa_verdict || (snap.code_updates && Object.keys(snap.code_updates).length > 0)) {
+      currentDeliverables = {
+        plan: snap.plan || currentDeliverables.plan || "",
+        specialist: snap.specialist_assets || currentDeliverables.specialist || "",
+        code: (snap.code_updates && Object.keys(snap.code_updates).length > 0) ? snap.code_updates : (currentDeliverables.code || {}),
+        qa: snap.qa_verdict || currentDeliverables.qa || "",
+        explorer_findings: snap.explorer_findings || currentDeliverables.explorer_findings || "",
+        citations: snap.citations || currentDeliverables.citations || [],
+        critical_files: snap.critical_files || currentDeliverables.critical_files || [],
+        debug_report: snap.debug_report || currentDeliverables.debug_report || {},
+      };
+    }
+    const st = String(snap.status || "").toUpperCase();
+    if (st === "COMPLETED" || st === "FAILED" || st === "CANCELLED") {
+      clearInterval(_officePollTimer);
+      _officePollTimer = null;
+      _activeOfficeRunId = "";
+      if (btnRunTeam) btnRunTeam.disabled = false;
+      if (st === "COMPLETED") {
+        if (typeof renderDeliverableTab === "function") renderDeliverableTab("plan");
+        if (activeProjectPath && typeof loadProjectFiles === "function") loadProjectFiles(activeProjectPath);
+      }
+      if (typeof loadCoworkData === "function") loadCoworkData();
+      if (typeof onComplete === "function") onComplete(snap);
+    }
+  }, 850);
+}
+
+async function startAsyncOfficeAction(endpoint, payload, opts = {}) {
+  const triggerBtn = opts.triggerBtn || btnRunTeam;
+  if (triggerBtn) triggerBtn.disabled = true;
+  if (btnRunTeam) btnRunTeam.disabled = true;
+  _officeAutoFollow = true;
+  const af = document.getElementById("office-auto-follow");
+  if (af) af.checked = true;
+  showToast(opts.startLabel || "Starting Virtual Software Office flow...", "info");
+
+  if (teamActivityFeed) {
     teamActivityFeed.innerHTML = `
       <div class="fipa-msg-card inform">
         <div class="fipa-header">
           <span class="fipa-badge">COORDINATOR</span>
-          <span class="fipa-agents">HUGUR MultiAgentTeam &rarr; Engine</span>
+          <span class="fipa-agents">HUGUR MultiAgentTeam &rarr; Virtual Office</span>
         </div>
-        <div class="fipa-body">Reviewing existing project codebase and initiating IEEE / FIPA-ACL collaborative sprint for: "${escapeHtml(task)}"...</div>
+        <div class="fipa-body">${escapeHtml(opts.startLabel || "Dispatching across engineering desks...")}</div>
       </div>
     `;
+  }
 
-    try {
-      const rbSelect = document.getElementById("team-runbook-select");
-      const runbook = rbSelect ? rbSelect.value : "auto";
-      const res = await fetch(`${API_BASE}/api/team/run`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          task,
-          project_dir: activeProjectPath,
-          runbook,
-        }),
-      });
-
-      const data = await res.json();
-      if (data.success) {
-        showToast("Team sprint completed successfully!", "success", "Sprint Done");
-        currentDeliverables = {
-          plan: data.plan,
-          specialist: data.specialist_assets,
-          code: data.code_updates,
-          qa: data.qa_verdict,
-          explorer_findings: data.explorer_findings || "",
-          citations: data.citations || [],
-          critical_files: data.critical_files || [],
-          debug_report: data.debug_report || {},
-        };
-
-        renderTeamMessages(data.messages || []);
-        renderDeliverableTab("plan");
-
-        if (activeProjectPath) {
-          loadProjectFiles(activeProjectPath);
-        }
-      } else {
-        showToast(data.error || "Team sprint failed", "error");
-        const errCard = document.createElement("div");
-        errCard.className = "fipa-msg-card reject";
-        errCard.innerHTML = `
-          <div class="fipa-header">
-            <span class="fipa-badge">ERROR</span>
-            <span class="fipa-agents">Sprint Aborted</span>
-          </div>
-          <div class="fipa-body">${escapeHtml(data.error || "Execution error")}</div>
-        `;
-        teamActivityFeed.appendChild(errCard);
-      }
-    } catch (err) {
-      showToast(`Team sprint connection error: ${err.message}`, "error");
-    } finally {
-      btnRunTeam.disabled = false;
+  try {
+    const res = await fetch(endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...payload, async_mode: true }),
+    });
+    const data = await res.json();
+    if (!data.success) {
+      if (triggerBtn) triggerBtn.disabled = false;
+      if (btnRunTeam) btnRunTeam.disabled = false;
+      showToast(data.error || "Workflow failed to start", "error");
+      return;
     }
+    _activeOfficeRunId = data.run_id || "";
+    renderVirtualOfficeStage(data);
+    ensureOfficePolling(_activeOfficeRunId, "", (finalSnap) => {
+      if (triggerBtn) triggerBtn.disabled = false;
+      if (btnRunTeam) btnRunTeam.disabled = false;
+      if (finalSnap.status === "COMPLETED") {
+        if (opts.deliverableTab && typeof renderDeliverableTab === "function") {
+          renderDeliverableTab(opts.deliverableTab);
+          delivTabBtns.forEach(b => b.classList.toggle("active", b.dataset.tab === opts.deliverableTab));
+        }
+        showToast(opts.doneTitle || "Workflow completed!", "success", opts.doneTitle || "Done");
+        showSystemNotification("HUGUR Software Office", `${opts.doneTitle || "Task finished"} cleanly.`);
+      } else {
+        showToast(finalSnap.error || `Workflow ${String(finalSnap.status || "stopped").toLowerCase()}`, "error");
+      }
+    });
+  } catch (err) {
+    if (triggerBtn) triggerBtn.disabled = false;
+    if (btnRunTeam) btnRunTeam.disabled = false;
+    showToast(`Connection error: ${err.message}`, "error");
+  }
+}
+
+async function startAsyncTeamSprint({ task, project_dir = "", runbook = "auto", model = "", cowork_task_id = "" }) {
+  if (!task) return;
+  await startAsyncOfficeAction(`${API_BASE}/api/team/run`, {
+    task,
+    project_dir,
+    runbook,
+    model,
+    cowork_task_id,
+  }, {
+    triggerBtn: btnRunTeam,
+    startLabel: `Starting Virtual Software Office sprint for: "${task}"...`,
+    doneTitle: "Sprint Complete",
+    deliverableTab: "plan",
   });
 }
 
@@ -4268,7 +5097,58 @@ async function loadTeamRoster() {
   }
 }
 
+function buildGroupedModelOptionsHtml(selectedValue = "", includeWorkstationDefault = false, localList = null) {
+  const isOffline = Boolean(toggleInternet && !toggleInternet.checked);
+  const localRaw = Array.isArray(localList) ? localList : (Array.isArray(availableModels) ? availableModels : []);
+  const localNames = localRaw
+    .map((m) => (typeof m === "string" ? m : (m?.name || "")))
+    .filter(Boolean);
+
+  let html = "";
+  if (includeWorkstationDefault) {
+    const activeLbl = activeModel ? `Use Active Workstation Model (${escapeHtml(activeModel)})` : "Use Active Workstation Model";
+    html += `<option value="" ${!selectedValue ? "selected" : ""}>${activeLbl}</option>`;
+  }
+
+  if (localNames.length > 0) {
+    html += `<optgroup label="Local Installed Models (Ollama)">`;
+    localNames.forEach((m) => {
+      html += `<option value="${escapeHtml(m)}" ${m === selectedValue ? "selected" : ""}>${escapeHtml(m)}</option>`;
+    });
+    html += `</optgroup>`;
+  }
+
+  (window.__cloudProviders || []).forEach((prov) => {
+    const isZeroKey = Boolean(prov.zero_key);
+    const isUsable = (prov.key_count && prov.key_count > 0) || isZeroKey || Boolean(prov.has_key);
+    const modelsList = prov.models || [];
+    if (isUsable && modelsList.length > 0) {
+      const provName = prov.name || (prov.id || "CLOUD").toUpperCase();
+      const tag = isZeroKey && !(prov.key_count > 0) ? "Zero-Key Free" : "Cloud";
+      html += `<optgroup label="${escapeHtml(provName)} (${tag}${isOffline ? " - Offline" : ""})">`;
+      modelsList.forEach((cm) => {
+        const disabledAttr = isOffline ? "disabled" : "";
+        html += `<option value="${escapeHtml(cm)}" ${disabledAttr} ${cm === selectedValue ? "selected" : ""}>${escapeHtml(cm)} (${escapeHtml(provName)})</option>`;
+      });
+      html += `</optgroup>`;
+    }
+  });
+
+  const customList = window.__configuredCloudModels || [];
+  if (customList.length > 0) {
+    html += `<optgroup label="Custom Cloud Endpoints${isOffline ? " (Offline)" : ""}">`;
+    customList.forEach((cm) => {
+      const disabledAttr = isOffline ? "disabled" : "";
+      html += `<option value="${escapeHtml(cm.model_name)}" ${disabledAttr} ${cm.model_name === selectedValue ? "selected" : ""}>${escapeHtml(cm.model_name)} (Custom Cloud)</option>`;
+    });
+    html += `</optgroup>`;
+  }
+
+  return html;
+}
+
 function renderTeamRoster(roster, availableModels) {
+  window.__lastTeamRosterState = { roster, availableModels };
   teamRosterCards.innerHTML = "";
   roster.forEach((member) => {
     const card = document.createElement("div");
@@ -4282,17 +5162,7 @@ function renderTeamRoster(roster, availableModels) {
                     member.role === "debugger" ? `<svg class="role-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect width="8" height="14" x="8" y="5" rx="4"></rect><path d="m19 7-3 2"></path><path d="m5 7 3 2"></path><path d="m19 19-3-2"></path><path d="m5 19 3-2"></path><path d="M20 13h-4"></path><path d="M4 13h4"></path><path d="m10 4 1 2"></path><path d="m14 4-1 2"></path></svg>` :
                     SVG_ICONS.qa;
 
-    let modelOptions = availableModels.map(m => `<option value="${m}" ${m === member.current_model ? "selected" : ""}>${m}</option>`).join("");
-    (window.__cloudProviders || []).forEach(prov => {
-      if (prov.key_count > 0 && prov.models) {
-        prov.models.forEach(cm => {
-          modelOptions += `<option value="${cm}" ${cm === member.current_model ? "selected" : ""}>${cm} (${prov.name || prov.id.toUpperCase()})</option>`;
-        });
-      }
-    });
-    (window.__configuredCloudModels || []).forEach(cm => {
-      modelOptions += `<option value="${cm.model_name}" ${cm.model_name === member.current_model ? "selected" : ""}>${cm.model_name} (Custom Cloud)</option>`;
-    });
+    const modelOptions = buildGroupedModelOptionsHtml(member.current_model, false, availableModels);
 
     card.innerHTML = `
       <div class="role-card-header">
@@ -4323,6 +5193,7 @@ function renderTeamRoster(roster, availableModels) {
         const d = await res.json();
         if (d.success) {
           showToast(`Assigned ${newModel} to ${member.title}`, "success");
+          fetchOfficeStatusOnce(_activeOfficeRunId, "");
         }
       } catch (err) {
         showToast(`Assignment failed: ${err.message}`, "error");
@@ -4570,23 +5441,11 @@ const PLUGIN_PRESETS = {
 
 async function syncDynamicMcpPromptsToSlashCommands() {
   try {
-    const res = await fetch(`${API_BASE}/api/mcp/prompts`);
+    const pq = encodeURIComponent(activeProjectPath || "");
+    const res = await fetch(`${API_BASE}/api/mcp/prompts?project_path=${pq}`);
     const data = await res.json();
     if (!data || !data.success) return;
-    const existingSet = new Set(SLASH_COMMANDS.map((c) => c.cmd));
-    (data.prompts || []).forEach((p) => {
-      const cmdStr = `/mcp:${p.server_name}:${p.name}`;
-      if (!existingSet.has(cmdStr)) {
-        SLASH_COMMANDS.push({ cmd: cmdStr, desc: p.description || "MCP Server Prompt", cat: "MCP Prompt" });
-        existingSet.add(cmdStr);
-      }
-    });
-    (data.plugin_commands || []).forEach((pc) => {
-      if (pc.cmd && !existingSet.has(pc.cmd)) {
-        SLASH_COMMANDS.push({ cmd: pc.cmd, desc: pc.desc || "Plugin Command", cat: pc.cat || "Plugin" });
-        existingSet.add(pc.cmd);
-      }
-    });
+    refreshSkillSlashCommands(data.plugin_commands || [], data.prompts || []);
   } catch (_) {}
 }
 
@@ -4594,6 +5453,19 @@ function setupSkills() {
   setupMcpForm();
   setupPluginForm();
   syncDynamicMcpPromptsToSlashCommands();
+
+  const btnScanExt = document.getElementById("btn-scan-external-skills");
+  if (btnScanExt) {
+    btnScanExt.addEventListener("click", () => {
+      if (!activeProjectPath) {
+        showToast("Select or attach an Active Project folder in the top bar first to scan .claude/.cursor skills.", "warning", "Workspace Needed");
+        return;
+      }
+      _scanExternalWorkspaceSkills = !_scanExternalWorkspaceSkills;
+      btnScanExt.textContent = _scanExternalWorkspaceSkills ? "Hide .claude / .cursor Scans" : "Scan .claude / .cursor Skills";
+      loadSkills();
+    });
+  }
 
   const btnFirewall = document.getElementById("btn-mcp-firewall-log");
   if (btnFirewall) {
@@ -4702,7 +5574,9 @@ function renderEccSkillsLibrary(query = "") {
 
 async function loadSkills() {
   try {
-    const res = await fetch(`${API_BASE}/api/skills`);
+    const pq = encodeURIComponent(activeProjectPath || "");
+    const extQ = _scanExternalWorkspaceSkills ? "1" : "0";
+    const res = await fetch(`${API_BASE}/api/skills?project_path=${pq}&scan_external=${extQ}`);
     const data = await res.json();
     if (data.success) {
       renderSkillsList(data.skills);
@@ -4715,6 +5589,7 @@ async function loadSkills() {
         }
         renderEccSkillsLibrary(searchEl ? searchEl.value : "");
       }
+      syncDynamicMcpPromptsToSlashCommands();
     }
   } catch (err) {
     console.error("Failed to load skills:", err);
@@ -5248,6 +6123,248 @@ function setupPluginForm() {
   });
 }
 
+let _skillModalState = {
+  mode: "distill", // "distill" | "edit"
+  skillId: "",
+  projectPath: "",
+  sourceBtn: null,
+};
+
+function initSkillDistillModal() {
+  const modal = document.getElementById("skill-distill-modal");
+  const form = document.getElementById("form-skill-distill");
+  const closeBtn = document.getElementById("btn-close-skill-modal");
+  const cancelBtn = document.getElementById("btn-cancel-skill-modal");
+  const slugInput = document.getElementById("skill-draft-slug");
+  const cmdPreview = document.getElementById("skill-draft-cmd-preview");
+  const optBtn = document.getElementById("btn-optimize-skill-modal");
+  if (!modal || !form || modal._wired) return;
+  modal._wired = true;
+
+  const closeModal = () => modal.classList.add("hidden");
+  closeBtn?.addEventListener("click", closeModal);
+  cancelBtn?.addEventListener("click", closeModal);
+  modal.addEventListener("click", (e) => {
+    if (e.target === modal) closeModal();
+  });
+
+  slugInput?.addEventListener("input", () => {
+    const norm = slugInput.value.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "") || "custom-workflow";
+    if (cmdPreview) cmdPreview.textContent = `/${norm}`;
+  });
+
+  optBtn?.addEventListener("click", async () => {
+    const sid = _skillModalState.skillId;
+    if (!sid) return;
+    optBtn.disabled = true;
+    const origText = optBtn.textContent;
+    optBtn.textContent = "Optimizing...";
+    try {
+      const res = await fetch(`${API_BASE}/api/skills/optimize`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          skill_id: sid,
+          project_path: _skillModalState.projectPath || activeProjectPath || "",
+          max_rounds: 2,
+        }),
+      });
+      const d = await res.json();
+      if (d.success) {
+        const msg = d.improved
+          ? `Baseline ${Math.round((d.baseline_score || 0) * 100)}% -> Improved ${Math.round((d.final_score || 0) * 100)}%`
+          : `Score stayed at ${Math.round((d.baseline_score || 0) * 100)}% (verified against PluginScanner).`;
+        showToast(msg, d.improved ? "success" : "info", "AutoResearch Optimize");
+        await openSkillDistillModal({ mode: "edit", skill_id: sid, project_path: _skillModalState.projectPath });
+        loadSkills();
+      } else {
+        showToast(d.error || "Optimization failed", "error");
+      }
+    } catch (err) {
+      showToast(`Optimize error: ${err.message}`, "error");
+    } finally {
+      optBtn.disabled = false;
+      optBtn.textContent = origText;
+    }
+  });
+
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const saveBtn = document.getElementById("btn-confirm-save-skill");
+    const name = document.getElementById("skill-draft-name")?.value.trim() || "";
+    const slug = document.getElementById("skill-draft-slug")?.value.trim() || "";
+    const scope = document.getElementById("skill-draft-scope")?.value || "global";
+    const category = document.getElementById("skill-draft-category")?.value.trim() || "Workflow Skill";
+    const description = document.getElementById("skill-draft-description")?.value.trim() || "";
+    const tagsRaw = document.getElementById("skill-draft-tags")?.value || "";
+    const tags = tagsRaw.split(",").map((s) => s.trim()).filter(Boolean);
+    const skillMd = document.getElementById("skill-draft-md")?.value.trim() || "";
+    const projPath = _skillModalState.projectPath || activeProjectPath || "";
+
+    if (scope === "project" && !projPath) {
+      showToast("Select an Active Project folder before saving to Workspace (.hugur/skills/).", "warning", "Workspace Required");
+      return;
+    }
+    if (saveBtn) saveBtn.disabled = true;
+    try {
+      const endpoint = _skillModalState.mode === "edit" ? "/api/skills/update" : "/api/skills/save_distilled";
+      const res = await fetch(`${API_BASE}${endpoint}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: _skillModalState.skillId || "",
+          name,
+          slug,
+          scope,
+          category,
+          description,
+          tags,
+          skill_md: skillMd,
+          project_path: projPath,
+        }),
+      });
+      const d = await res.json();
+      if (d.success) {
+        const badge = d.scan ? ` (${d.scan.trust_badge} ${d.scan.trust_score}/100)` : "";
+        showToast(`Saved /${d.skill?.slug || slug}${badge}`, "success", "Workflow Skill Saved");
+        if (_skillModalState.sourceBtn) {
+          const sp = _skillModalState.sourceBtn.querySelector("span");
+          if (sp) sp.textContent = "Saved Skill";
+          _skillModalState.sourceBtn.disabled = true;
+        }
+        closeModal();
+        loadSkills();
+        syncDynamicMcpPromptsToSlashCommands();
+      } else {
+        const detail = d.scan?.findings?.length ? `\n\nFindings:\n- ${d.scan.findings.join("\n- ")}` : "";
+        await showPaiAlert({
+          title: "Skill Blocked by Trust Scanner",
+          badge: "Security",
+          badgeTone: "danger",
+          message: (d.error || "Skill could not be saved.") + detail,
+        });
+      }
+    } catch (err) {
+      showToast(`Save failed: ${err.message}`, "error");
+    } finally {
+      if (saveBtn) saveBtn.disabled = false;
+    }
+  });
+}
+
+async function openSkillDistillModal(opts = {}) {
+  initSkillDistillModal();
+  const modal = document.getElementById("skill-distill-modal");
+  if (!modal) return;
+  const titleEl = document.getElementById("skill-distill-modal-title");
+  const loadingEl = document.getElementById("skill-draft-loading");
+  const scanBadge = document.getElementById("skill-draft-scan-badge");
+  const nameInp = document.getElementById("skill-draft-name");
+  const slugInp = document.getElementById("skill-draft-slug");
+  const cmdPreview = document.getElementById("skill-draft-cmd-preview");
+  const scopeSel = document.getElementById("skill-draft-scope");
+  const catInp = document.getElementById("skill-draft-category");
+  const descInp = document.getElementById("skill-draft-description");
+  const tagsInp = document.getElementById("skill-draft-tags");
+  const mdArea = document.getElementById("skill-draft-md");
+  const l3Wrap = document.getElementById("skill-draft-l3-wrap");
+  const l3List = document.getElementById("skill-draft-l3-list");
+  const optBtn = document.getElementById("btn-optimize-skill-modal");
+
+  const projPath = opts.project_path || activeProjectPath || "";
+  const isEdit = opts.mode === "edit" && opts.skill_id;
+  _skillModalState = {
+    mode: isEdit ? "edit" : "distill",
+    skillId: opts.skill_id || "",
+    projectPath: projPath,
+    sourceBtn: opts.sourceBtn || null,
+  };
+
+  if (scopeSel) {
+    const projOpt = scopeSel.querySelector('option[value="project"]');
+    if (projOpt) {
+      projOpt.disabled = !projPath;
+      projOpt.textContent = projPath ? "Workspace Repo (.hugur/skills/)" : "Workspace Repo (Select Project First)";
+    }
+    scopeSel.value = projPath && opts.scope === "project" ? "project" : "global";
+  }
+
+  if (titleEl) titleEl.textContent = isEdit ? "Inspect & Edit Workflow Skill (SKILL.md)" : "Save Workflow Skill (Draft Review)";
+  if (optBtn) optBtn.classList.toggle("hidden", !isEdit);
+  if (l3Wrap) l3Wrap.classList.add("hidden");
+  if (scanBadge) {
+    scanBadge.className = "mcp-policy-pill readonly";
+    scanBadge.textContent = isEdit ? "LOADING..." : "DISTILLING...";
+  }
+  if (loadingEl) loadingEl.classList.remove("hidden");
+  modal.classList.remove("hidden");
+
+  try {
+    let payloadSkill = null;
+    let scanInfo = null;
+    if (isEdit) {
+      const res = await fetch(`${API_BASE}/api/skills/read?id=${encodeURIComponent(opts.skill_id)}&project_path=${encodeURIComponent(projPath)}`);
+      const d = await res.json();
+      if (!d.success || !d.skill) {
+        showToast(d.error || "Could not load SKILL.md", "error");
+        modal.classList.add("hidden");
+        return;
+      }
+      payloadSkill = d.skill;
+      scanInfo = { trust_badge: d.skill.trust_badge || "REVIEW", trust_score: d.skill.trust_score || 0 };
+      if (Array.isArray(d.skill.level3_files) && d.skill.level3_files.length > 0 && l3Wrap && l3List) {
+        l3List.textContent = d.skill.level3_files.join(", ");
+        l3Wrap.classList.remove("hidden");
+      }
+    } else {
+      const res = await fetch(`${API_BASE}/api/skills/preview_distill`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          prompt: opts.prompt || "",
+          response: opts.response || "",
+          history: opts.history || null,
+          session_id: opts.session_id || "",
+          task_id: opts.task_id || "",
+          project_path: projPath,
+          scope: projPath ? "project" : "global",
+        }),
+      });
+      const d = await res.json();
+      if (!d.success || !d.draft) {
+        showToast(d.error || "Could not distill workflow skill.", "warning");
+        modal.classList.add("hidden");
+        return;
+      }
+      payloadSkill = d.draft;
+      scanInfo = d.scan;
+      _skillModalState.skillId = d.draft.id || "";
+    }
+
+    if (nameInp) nameInp.value = payloadSkill.name || "";
+    const slugVal = payloadSkill.slug || "custom-workflow";
+    if (slugInp) slugInp.value = slugVal;
+    if (cmdPreview) cmdPreview.textContent = `/${slugVal}`;
+    if (scopeSel && payloadSkill.scope) {
+      scopeSel.value = (payloadSkill.scope === "project" && projPath) ? "project" : "global";
+    }
+    if (catInp) catInp.value = payloadSkill.category || "Workflow Skill";
+    if (descInp) descInp.value = payloadSkill.description || "";
+    if (tagsInp) tagsInp.value = Array.isArray(payloadSkill.tags) ? payloadSkill.tags.join(", ") : "";
+    if (mdArea) mdArea.value = payloadSkill.skill_md || "";
+    if (scanBadge && scanInfo) {
+      const cls = scanInfo.trust_badge === "BLOCKED" ? "lockdown" : (scanInfo.trust_badge === "REVIEW" ? "vault" : "live");
+      scanBadge.className = `mcp-policy-pill ${cls}`;
+      scanBadge.textContent = `${scanInfo.trust_badge || "VERIFIED"} ${Number(scanInfo.trust_score || 95)}/100`;
+    }
+  } catch (err) {
+    showToast(`Skill preview failed: ${err.message}`, "error");
+    modal.classList.add("hidden");
+  } finally {
+    if (loadingEl) loadingEl.classList.add("hidden");
+  }
+}
+
 function renderSkillsList(skills) {
   skillsCatalogGrid.innerHTML = "";
   const ribbonSkills = document.getElementById("ribbon-skills-count");
@@ -5260,7 +6377,8 @@ function renderSkillsList(skills) {
     card.className = `skill-card ${skill.enabled ? "active" : ""}`;
 
     const iconSvg = SVG_ICONS[skill.icon] || SVG_ICONS.zap || SVG_ICONS.shield;
-    const isCustom = !["internet", "factcheck", "ai_team", "project_workspace", "image_gen", "antigravity", "router"].includes(skill.id);
+    const isCore = ["internet", "factcheck", "ai_team", "project_workspace", "image_gen", "antigravity", "router"].includes(skill.id);
+    const isCustom = !isCore;
     const deleteBtnHtml = isCustom ? `
       <button type="button" class="btn btn-secondary btn-icon-only btn-sm btn-delete-plugin" data-id="${escapeHtml(skill.id)}" title="Delete plugin">
         <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
@@ -5272,9 +6390,20 @@ function renderSkillsList(skills) {
     const trustClass = trustBadge === "BLOCKED" ? "lockdown" : (trustBadge === "REVIEW" ? "vault" : "live");
     const isAutoLearned = !!(skill.auto_learned || String(skill.id || "").startsWith("learned_"));
     const usageCount = typeof skill.usage_count === "number" ? skill.usage_count : 0;
+    const slashCmd = skill.slash_command || (skill.slug ? `/${skill.slug}` : "");
+    const scopePill = skill.scope === "project"
+      ? `<span class="skill-scope-pill project">${escapeHtml(skill.workspace_source || ".hugur/skills")}</span>`
+      : (isCustom ? `<span class="skill-scope-pill">GLOBAL</span>` : "");
     const learnedTagHtml = isAutoLearned
       ? `<span class="skill-usage-badge">LEARNED${usageCount > 0 ? ` • ${usageCount}x` : ""}</span>`
       : (String(skill.id || "").startsWith("agency_") ? `<span class="skill-usage-badge agency">AGENCY</span>` : "");
+    const customActionsHtml = isCustom ? `
+      <div class="skill-card-actions">
+        ${slashCmd ? `<button type="button" class="btn btn-primary btn-xs btn-use-skill-chat" data-cmd="${escapeHtml(slashCmd)}">Use ${escapeHtml(slashCmd)}</button>` : ""}
+        <button type="button" class="btn btn-secondary btn-xs btn-edit-skill-md" data-id="${escapeHtml(skill.id)}">Inspect / Edit SKILL.md</button>
+        <button type="button" class="btn btn-secondary btn-xs btn-optimize-skill-card" data-id="${escapeHtml(skill.id)}">Optimize</button>
+      </div>
+    ` : "";
     card.innerHTML = `
       <div class="skill-header">
         <div class="skill-identity">
@@ -5293,12 +6422,60 @@ function renderSkillsList(skills) {
         </div>
       </div>
       <div class="skill-desc">${escapeHtml(skill.description)}</div>
+      ${customActionsHtml}
       <div class="skill-footer">
         <span class="skill-status-tag ${skill.enabled ? "enabled" : "disabled"}">${skill.enabled ? "ACTIVE" : "INACTIVE"}</span>
+        ${scopePill}
         ${learnedTagHtml}
         <span class="mcp-policy-pill ${trustClass}">${escapeHtml(trustBadge)} ${trustScore}/100</span>
       </div>
     `;
+
+    card.querySelector(".btn-use-skill-chat")?.addEventListener("click", (ev) => {
+      const cmd = ev.currentTarget.getAttribute("data-cmd") || "";
+      switchTab("chat");
+      if (chatInput && cmd) {
+        chatInput.value = `${cmd} `;
+        chatInput.focus();
+        chatInput.setSelectionRange(chatInput.value.length, chatInput.value.length);
+      }
+      showToast(`Inserted ${cmd} in Chat. Describe your target task to run this skill.`, "info");
+    });
+
+    card.querySelector(".btn-edit-skill-md")?.addEventListener("click", () => {
+      openSkillDistillModal({ mode: "edit", skill_id: skill.id, project_path: activeProjectPath || "" });
+    });
+
+    card.querySelector(".btn-optimize-skill-card")?.addEventListener("click", async (ev) => {
+      const btn = ev.currentTarget;
+      btn.disabled = true;
+      btn.textContent = "Optimizing...";
+      try {
+        const res = await fetch(`${API_BASE}/api/skills/optimize`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ skill_id: skill.id, project_path: activeProjectPath || "", max_rounds: 2 }),
+        });
+        const d = await res.json();
+        if (d.success) {
+          showToast(
+            d.improved
+              ? `Improved "${skill.name}": ${Math.round((d.baseline_score || 0) * 100)}% -> ${Math.round((d.final_score || 0) * 100)}%`
+              : `"${skill.name}" verified at ${Math.round((d.baseline_score || 0) * 100)}%`,
+            d.improved ? "success" : "info",
+            "AutoResearch Complete"
+          );
+          loadSkills();
+        } else {
+          showToast(d.error || "Optimization failed", "error");
+        }
+      } catch (err) {
+        showToast(`Optimize failed: ${err.message}`, "error");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Optimize";
+      }
+    });
 
     const toggle = card.querySelector(".skill-toggle-input");
     toggle.addEventListener("change", async (e) => {
@@ -5338,7 +6515,7 @@ function renderSkillsList(skills) {
           const res = await fetch(`${API_BASE}/api/plugins/delete`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ id: skill.id }),
+            body: JSON.stringify({ id: skill.id, project_path: activeProjectPath || "" }),
           });
           const d = await res.json();
           if (d.success) {
@@ -5352,6 +6529,131 @@ function renderSkillsList(skills) {
     }
 
     skillsCatalogGrid.appendChild(card);
+  });
+}
+
+// 5b. Local Fine-Tuning Studio (Unsloth 4-bit QLoRA + Secret-Scrubbed ShareGPT + Colab/Modelfile Export)
+let lastFtDatasetPath = "";
+let lastFtScriptPath = "";
+
+function setupFineTuneLab() {
+  const recipeSel = document.getElementById("ft-recipe-select");
+  const outNameInp = document.getElementById("ft-output-name");
+  const badgeEl = document.getElementById("ft-readiness-badge");
+  const statusBox = document.getElementById("ft-status-box");
+  const btnDataset = document.getElementById("btn-ft-build-dataset");
+  const btnGen = document.getElementById("btn-ft-generate");
+  const btnRun = document.getElementById("btn-ft-run-local");
+  if (!recipeSel || !statusBox) return;
+
+  async function refreshFtStatus() {
+    try {
+      const rId = encodeURIComponent(recipeSel.value || "gemma3-270m");
+      const res = await fetch(`${API_BASE}/api/finetune/status?recipe=${rId}`);
+      const d = await res.json();
+      if (d && d.success) {
+        if (badgeEl) {
+          badgeEl.textContent = d.mode === "local_gpu_ready"
+            ? `GPU Ready (${d.vram_gb} GB VRAM)`
+            : (d.has_cuda_gpu ? `${d.gpu_name} (${d.vram_gb} GB)` : "Colab Export Ready (No CUDA)");
+          badgeEl.className = `mcp-policy-pill ${d.mode === "local_gpu_ready" ? "live" : "readonly"}`;
+        }
+        if (btnRun) {
+          btnRun.classList.toggle("hidden", !d.isolated_venv_ready);
+        }
+        statusBox.textContent = d.note || "Ready to export dataset or script.";
+      }
+    } catch (_) {}
+  }
+
+  recipeSel.addEventListener("change", refreshFtStatus);
+  refreshFtStatus();
+
+  btnDataset?.addEventListener("click", async () => {
+    btnDataset.disabled = true;
+    try {
+      const res = await fetch(`${API_BASE}/api/finetune/dataset`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ max_examples: 250 }),
+      });
+      const d = await res.json();
+      if (d && d.success) {
+        lastFtDatasetPath = d.dataset_path || "";
+        statusBox.innerHTML = `<strong>Dataset Ready:</strong> <code>${escapeHtml(d.dataset_name || "")}</code> &bull; Kept <strong>${Number(d.kept_examples || 0)}</strong> scrubbed turns (Skipped: ${Number(d.skipped_count || 0)} secrets/tainted/short).`;
+        showToast(`Built scrubbed ShareGPT dataset (${d.kept_examples} examples)`, "success");
+      } else {
+        showToast(d.error || "Failed to build dataset", "error");
+      }
+    } catch (err) {
+      showToast(`Dataset build failed: ${err.message}`, "error");
+    } finally {
+      btnDataset.disabled = false;
+    }
+  });
+
+  btnGen?.addEventListener("click", async () => {
+    btnGen.disabled = true;
+    try {
+      const res = await fetch(`${API_BASE}/api/finetune/generate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          recipe_id: recipeSel.value || "gemma3-270m",
+          dataset_path: lastFtDatasetPath,
+          output_name: (outNameInp?.value || "hugur-custom-lora").trim(),
+        }),
+      });
+      const d = await res.json();
+      if (d && d.success) {
+        lastFtScriptPath = d.script_path || "";
+        statusBox.innerHTML = `
+          <div><strong>Generated Unsloth QLoRA Artifacts:</strong></div>
+          <div>&bull; Python Script: <code>${escapeHtml(d.script_path)}</code></div>
+          <div>&bull; Colab Notebook: <code>${escapeHtml(d.notebook_path)}</code></div>
+          <div>&bull; Ollama Command: <code>${escapeHtml(d.ollama_import_cmd)}</code></div>
+        `;
+        showToast(`Generated script, Colab .ipynb & Modelfile for ${d.output_name}`, "success");
+      } else {
+        showToast(d.error || "Failed to generate artifacts", "error");
+      }
+    } catch (err) {
+      showToast(`Generate error: ${err.message}`, "error");
+    } finally {
+      btnGen.disabled = false;
+    }
+  });
+
+  btnRun?.addEventListener("click", async () => {
+    if (!lastFtScriptPath) {
+      showToast("Generate QLoRA artifacts first (Step 2).", "warning");
+      return;
+    }
+    const ok = await showPaiConfirm({
+      title: "Launch Local 4-bit QLoRA Training",
+      badge: "Fine-Tune Lab",
+      badgeTone: "warn",
+      message: "Start Unsloth QLoRA training inside isolated '~/.pai/finetune_venv'?",
+      safetyNote: "Executes only the curated, generated script in isolated venv with local GPU headroom.",
+      confirmText: "Approve & Train",
+      cancelText: "Cancel",
+    });
+    if (!ok) return;
+    try {
+      const res = await fetch(`${API_BASE}/api/finetune/run`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ script_path: lastFtScriptPath, confirm: true }),
+      });
+      const d = await res.json();
+      if (d && d.success) {
+        showToast(d.message || "Local training started!", "success");
+      } else {
+        showToast(d.error || "Could not launch local training", "error");
+      }
+    } catch (err) {
+      showToast(`Launch error: ${err.message}`, "error");
+    }
   });
 }
 
@@ -6169,10 +7471,28 @@ function setupCustomModelDropdown() {
   });
 }
 
+function positionProviderSubmenu(provItem) {
+  const sub = provItem?.querySelector(".cmd-submenu");
+  if (!sub) return;
+  const rect = provItem.getBoundingClientRect();
+  const subW = Math.min(300, Math.max(220, window.innerWidth - 260));
+  const leftPos = Math.max(12, Math.min(rect.right - 2, window.innerWidth - subW - 12));
+  const maxSubH = Math.max(160, Math.min(340, window.innerHeight - 24));
+  sub.style.width = `${subW}px`;
+  sub.style.left = `${leftPos}px`;
+  sub.style.maxHeight = `${maxSubH}px`;
+  const estH = Math.min(maxSubH, Math.max(120, sub.scrollHeight || 220));
+  const topPos = Math.max(8, Math.min(rect.top - 4, window.innerHeight - estH - 12));
+  sub.style.top = `${topPos}px`;
+}
+
 function openCustomModelMenu() {
   const trigger = document.getElementById("custom-model-trigger");
   const menu = document.getElementById("custom-model-menu");
   if (!menu || !trigger) return;
+  const trigRect = trigger.getBoundingClientRect();
+  const availH = Math.max(220, Math.floor(window.innerHeight - trigRect.bottom - 18));
+  menu.style.maxHeight = `${availH}px`;
   menu.classList.remove("hidden");
   menu.removeAttribute("hidden");
   trigger.classList.add("is-open");
@@ -6365,12 +7685,13 @@ function populateModelSelectors(models) {
   let cloudHtml = "";
 
   cloudProviders.forEach((prov) => {
-    const hasKeys = (prov.key_count && prov.key_count > 0) || (prov.has_key && prov.key_count > 0);
+    const isZeroKey = Boolean(prov.zero_key);
+    const hasKeys = (prov.key_count && prov.key_count > 0) || isZeroKey || Boolean(prov.has_key);
     const modelsList = prov.models || [];
     if (hasKeys && modelsList.length > 0) {
       const grpProv = document.createElement("optgroup");
       const provTitle = prov.name || prov.id.toUpperCase();
-      grpProv.label = `${provTitle} (Cloud${isOffline ? ' - Offline' : ''})`;
+      grpProv.label = `${provTitle} (${isZeroKey && !prov.key_count ? 'Zero-Key Cloud' : 'Cloud'}${isOffline ? ' - Offline' : ''})`;
 
       let subItemsHtml = "";
       modelsList.forEach((mName) => {
@@ -6393,7 +7714,7 @@ function populateModelSelectors(models) {
         grpProv.appendChild(opt);
 
         subItemsHtml += `
-          <div class="cmd-option ${isOffline ? 'is-offline-disabled' : ''} ${isAct ? 'is-active' : ''}" data-value="${escapeHtml(mName)}" ${isOffline ? 'style="opacity: 0.4; pointer-events: none;" title="Offline Mode: Cloud model disabled"' : ''}>
+          <div class="cmd-option ${isOffline ? 'is-offline-disabled' : ''} ${isAct ? 'is-active' : ''}" data-value="${escapeHtml(mName)}" title="${escapeHtml(mName)}" ${isOffline ? 'style="opacity: 0.4; pointer-events: none;" title="Offline Mode: Cloud model disabled"' : ''}>
             <div class="cmd-opt-main">
               <span class="cmd-opt-name">${escapeHtml(mName)}</span>
               <span class="cmd-tier-pill ${badge.cssClass}">${badge.label}${isOffline ? ' (Offline)' : ''}</span>
@@ -6405,6 +7726,11 @@ function populateModelSelectors(models) {
       headerModelSelect.appendChild(grpProv);
 
       const provHasActiveModel = modelsList.includes(currentVal);
+      const statusDotText = isOffline
+        ? "● Offline (Disabled)"
+        : isZeroKey && !(prov.key_count > 0)
+          ? "● Zero-Key Free"
+          : "● Connected";
       cloudHtml += `
         <div class="cmd-provider-item ${provHasActiveModel ? 'has-active-child' : ''}" data-provider-id="${escapeHtml(prov.id)}" ${isOffline ? 'style="opacity: 0.55;"' : ''}>
           <div class="cmd-provider-row">
@@ -6419,7 +7745,7 @@ function populateModelSelectors(models) {
           <div class="cmd-submenu">
             <div class="cmd-submenu-header">
               <span>${escapeHtml(provTitle)} Models</span>
-              <span class="cmd-active-key-dot" title="${isOffline ? 'Offline - Disconnected' : 'Active Key Connected'}">${isOffline ? '● Offline (Disabled)' : '● Connected'}</span>
+              <span class="cmd-active-key-dot" title="${isOffline ? 'Offline - Disconnected' : statusDotText}">${statusDotText}</span>
             </div>
             <div class="cmd-submenu-list">
               ${subItemsHtml}
@@ -6545,6 +7871,7 @@ function populateModelSelectors(models) {
           leaveTimer = null;
         }
         provItem.classList.add("is-hovered");
+        positionProviderSubmenu(provItem);
       });
       provItem.addEventListener("mouseleave", () => {
         leaveTimer = setTimeout(() => {
@@ -6552,6 +7879,25 @@ function populateModelSelectors(models) {
         }, 220); // 220ms grace buffer so diagonal mouse movement never loses flyout
       });
     });
+
+    if (!menuEl.dataset.scrollBound) {
+      menuEl.dataset.scrollBound = "1";
+      menuEl.addEventListener("scroll", () => {
+        const activeSub = menuEl.querySelector(".cmd-provider-item.is-hovered, .cmd-provider-item.is-open");
+        if (activeSub) positionProviderSubmenu(activeSub);
+      }, { passive: true });
+      window.addEventListener("resize", () => {
+        if (!menuEl.classList.contains("hidden") && !menuEl.hasAttribute("hidden")) {
+          const trig = document.getElementById("custom-model-trigger");
+          if (trig) {
+            const tr = trig.getBoundingClientRect();
+            menuEl.style.maxHeight = `${Math.max(220, Math.floor(window.innerHeight - tr.bottom - 18))}px`;
+          }
+          const activeSub = menuEl.querySelector(".cmd-provider-item.is-hovered, .cmd-provider-item.is-open");
+          if (activeSub) positionProviderSubmenu(activeSub);
+        }
+      });
+    }
 
     // Click on provider row toggles/pins submenu open
     menuEl.querySelectorAll(".cmd-provider-row").forEach((pRow) => {
@@ -6567,6 +7913,7 @@ function populateModelSelectors(models) {
           item.classList.remove("is-open");
         } else {
           item.classList.add("is-open");
+          positionProviderSubmenu(item);
         }
       });
     });
@@ -7076,19 +8423,107 @@ function setupCloudKeys() {
       refreshGhStatus();
     });
   }
+  const btnTestCloudModel = document.getElementById("btn-test-cloud-model");
+  const cloudConnDot = document.getElementById("cloud-conn-dot");
+  const cloudConnStatus = document.getElementById("cloud-conn-status");
+  const btnTestCloudLabel = document.getElementById("btn-test-cloud-label");
+  let selectedPresetProv = "custom";
+  let selectedPresetZero = false;
+
+  const setCloudConnIndicator = (state, text = "") => {
+    if (cloudConnDot) {
+      cloudConnDot.className = state ? `conn-dot ${state}` : "conn-dot";
+    }
+    if (cloudConnStatus) {
+      cloudConnStatus.className = state ? `conn-status-text ${state}` : "conn-status-text";
+      cloudConnStatus.textContent = text;
+    }
+  };
+
+  const resetCloudConnIndicator = () => {
+    setCloudConnIndicator("", "");
+    if (btnTestCloudLabel) btnTestCloudLabel.textContent = "Test Connection";
+  };
+
+  [cfgModelName, cfgProviderUrl, cfgApiKey].forEach((inp) => {
+    inp?.addEventListener("input", resetCloudConnIndicator);
+  });
+  document.querySelectorAll('input[name="model-type"]').forEach((r) => {
+    r.addEventListener("change", resetCloudConnIndicator);
+  });
+
   document.querySelectorAll(".preset-pill").forEach((btn) => {
     btn.addEventListener("click", () => {
       cfgModelName.value = btn.getAttribute("data-name") || "";
       cfgProviderUrl.value = btn.getAttribute("data-url") || "";
+      selectedPresetProv = btn.getAttribute("data-prov") || "custom";
+      selectedPresetZero = btn.getAttribute("data-zero") === "true";
+      cfgApiKey.dataset.zeroKey = selectedPresetZero ? "true" : "false";
       const mtype = btn.getAttribute("data-type") || "chat";
       const radio = document.querySelector(`input[name="model-type"][value="${mtype}"]`);
       if (radio) radio.checked = true;
-      if (btn.getAttribute("data-zero") === "true") {
+      resetCloudConnIndicator();
+      if (selectedPresetZero) {
         cfgApiKey.value = "zero-key-open";
       } else {
+        cfgApiKey.value = "";
         cfgApiKey.focus();
       }
     });
+  });
+
+  btnTestCloudModel?.addEventListener("click", async () => {
+    const modelName = cfgModelName.value.trim();
+    const providerUrl = cfgProviderUrl.value.trim();
+    let apiKey = cfgApiKey.value.trim();
+    const modelType = document.querySelector('input[name="model-type"]:checked')?.value || "chat";
+    const isLoopbackGw = /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\]):(3001|11434)(\/|$)/i.test(providerUrl);
+    if (!apiKey && (selectedPresetZero || isLoopbackGw)) {
+      apiKey = "zero-key-open";
+    }
+
+    if (!providerUrl) {
+      setCloudConnIndicator("fail", "Missing URL");
+      showToast("Please enter a Provider / Base URL first.", "warning");
+      return;
+    }
+
+    btnTestCloudModel.disabled = true;
+    if (btnTestCloudLabel) btnTestCloudLabel.textContent = "Pinging...";
+    setCloudConnIndicator("testing", "Pinging endpoint...");
+
+    try {
+      const res = await fetch(`${API_BASE}/api/cloud/test_connection`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          provider: selectedPresetProv || "custom",
+          model_name: modelName,
+          provider_url: providerUrl,
+          api_key: apiKey,
+          model_type: modelType,
+        }),
+      });
+      const data = await res.json();
+      if (data.success) {
+        const ms = Math.round((data.latency_sec || 0) * 1000);
+        setCloudConnIndicator("ok", `Connected · ${ms}ms`);
+        if (btnTestCloudLabel) btnTestCloudLabel.textContent = "Test Connection";
+        showToast(data.message || `Connection verified in ${ms}ms`, "success", "Connection OK");
+      } else {
+        const errMsg = data.message || data.error || "Connection failed";
+        const shortErr = errMsg.length > 48 ? `${errMsg.slice(0, 45)}...` : errMsg;
+        setCloudConnIndicator("fail", `Failed · ${shortErr}`);
+        if (btnTestCloudLabel) btnTestCloudLabel.textContent = "Retry Test";
+        showToast(errMsg, "error", "Connection Failed");
+      }
+    } catch (err) {
+      setCloudConnIndicator("fail", `Error · ${err.message}`);
+      if (btnTestCloudLabel) btnTestCloudLabel.textContent = "Retry Test";
+      showToast(`Connection test error: ${err.message}`, "error");
+    } finally {
+      btnTestCloudModel.disabled = false;
+    }
   });
 
   btnToggleKeyVis.addEventListener("click", () => {
@@ -7103,8 +8538,12 @@ function setupCloudKeys() {
     e.preventDefault();
     const modelName = cfgModelName.value.trim();
     const providerUrl = cfgProviderUrl.value.trim();
-    const apiKey = cfgApiKey.value.trim();
+    let apiKey = cfgApiKey.value.trim();
     const modelType = document.querySelector('input[name="model-type"]:checked')?.value || "chat";
+    const isLoopbackGw = /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\]):(3001|11434)(\/|$)/i.test(providerUrl);
+    if (!apiKey && (selectedPresetZero || isLoopbackGw)) {
+      apiKey = "zero-key-open";
+    }
 
     if (!modelName || !providerUrl || !apiKey) {
       showToast("Please fill in model name, provider URL, and API key", "warning");
@@ -7120,6 +8559,7 @@ function setupCloudKeys() {
           provider_url: providerUrl,
           api_key: apiKey,
           model_type: modelType,
+          provider: selectedPresetProv || "custom",
         }),
       });
       const data = await res.json();
@@ -7142,10 +8582,20 @@ const PROVIDER_KEY_LINKS = {
   groq: { name: "Groq Cloud Console", url: "https://console.groq.com/keys" },
   cerebras: { name: "Cerebras Cloud Dashboard", url: "https://cloud.cerebras.ai/" },
   gemini: { name: "Google AI Studio", url: "https://aistudio.google.com/app/apikey" },
+  nvidia: { name: "NVIDIA NIM Build Portal", url: "https://build.nvidia.com/settings/api-keys" },
+  huggingface: { name: "HuggingFace Tokens", url: "https://huggingface.co/settings/tokens" },
   deepseek: { name: "DeepSeek Open Platform", url: "https://platform.deepseek.com/api_keys" },
   openrouter: { name: "OpenRouter Key Management", url: "https://openrouter.ai/keys" },
   mistral: { name: "Mistral La Plateforme", url: "https://console.mistral.ai/api-keys/" },
   cohere: { name: "Cohere Dashboard", url: "https://dashboard.cohere.com/api-keys" },
+  zhipu: { name: "Z.ai / Zhipu API Console", url: "https://z.ai/manage-apikey/apikey-list" },
+  siliconflow: { name: "SiliconFlow Console", url: "https://siliconflow.com" },
+  ollama_cloud: { name: "Ollama Cloud Keys", url: "https://ollama.com/settings/keys" },
+  cloudflare: { name: "Cloudflare Workers AI", url: "https://dash.cloudflare.com" },
+  kilo: { name: "Kilo AI Gateway (Optional Key)", url: "https://app.kilo.ai" },
+  ovh: { name: "OVH AI Endpoints", url: "https://endpoints.ai.cloud.ovh.net" },
+  llm7: { name: "LLM7.io Free Token", url: "https://llm7.io" },
+  aihorde: { name: "AI Horde Priority Key", url: "https://aihorde.net/register" },
   pollinations: { name: "Pollinations.ai", url: "https://enter.pollinations.ai/" },
   together: { name: "Together AI Settings", url: "https://api.together.xyz/settings/api-keys" },
 };
@@ -7176,9 +8626,9 @@ function openApiKeyModal(pId, pData) {
   }
 
   if (helpEl) {
-    const linkInfo = PROVIDER_KEY_LINKS[pId.toLowerCase()];
-    if (linkInfo) {
-      helpEl.innerHTML = `Need a key? Get one for free at <a href="${linkInfo.url}" target="_blank" rel="noopener noreferrer" style="color: #38bdf8; text-decoration: underline;">${linkInfo.name}</a>.`;
+    const linkInfo = PROVIDER_KEY_LINKS[pId.toLowerCase()] || (pData?.signup_url ? { name: pData?.name || pId, url: pData.signup_url } : null);
+    if (linkInfo && linkInfo.url) {
+      helpEl.innerHTML = `Need a key? Get one for free at <a href="${escapeHtml(linkInfo.url)}" target="_blank" rel="noopener noreferrer" style="color: #38bdf8; text-decoration: underline;">${escapeHtml(linkInfo.name)}</a>.`;
     } else {
       helpEl.textContent = "Your API key is encrypted and stored in your local HUGUR configuration.";
     }
@@ -7451,6 +8901,9 @@ async function loadCloudModels() {
     renderConfiguredCloudModels(customList, data.active_model, providersArr);
 
     populateModelSelectors(availableModels);
+    if (window.__lastTeamRosterState) {
+      renderTeamRoster(window.__lastTeamRosterState.roster, window.__lastTeamRosterState.availableModels);
+    }
     updateVirtualModelsBarActive(data.active_model || activeModel);
   } catch (err) {
     console.error("Cloud config error:", err);
@@ -7487,7 +8940,7 @@ function renderCloudProvidersHub(providers, activeModel, healthData) {
     if (health.rate_limited) {
       statusClass = "status-cooldown";
       statusText = `Cooldown (${Math.round(health.cooldown_remaining_sec || 0)}s)`;
-    } else if (pData.is_free && pData.key_count === 0) {
+    } else if (pData.zero_key && pData.key_count === 0) {
       statusClass = "status-ready";
       statusText = "Zero-Key Ready";
     } else if (pData.key_count === 0) {
@@ -7526,7 +8979,7 @@ function renderCloudProvidersHub(providers, activeModel, healthData) {
           </div>
         </div>
       `;
-    } else if (pData.is_free && pData.key_count === 0) {
+    } else if (pData.zero_key && pData.key_count === 0) {
       keysSectionHtml = `
         <div class="phub-keys-section phub-zero-key-section">
           <div class="phub-no-keys-note zero-key">
@@ -7569,7 +9022,7 @@ function renderCloudProvidersHub(providers, activeModel, healthData) {
         </div>
         <div class="flex-center-gap">
           <span class="latency-display" id="latency-${pId}" style="display:none; font-size:11px; font-weight:600; color:var(--text-main);"></span>
-          <button type="button" class="btn-phub-action btn-test btn-ping-prov" data-provider="${pId}"><svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" style="vertical-align:middle;margin-right:2px"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon></svg>Ping</button>
+          <button type="button" class="btn-phub-action btn-test btn-ping-prov" data-provider="${pId}"><span class="conn-dot" id="dot-${pId}" style="width:7px;height:7px;" aria-hidden="true"></span>Ping</button>
         </div>
       </div>
     `;
@@ -7627,7 +9080,9 @@ function renderCloudProvidersHub(providers, activeModel, healthData) {
     if (pingBtn) {
       pingBtn.addEventListener("click", async () => {
         const latSpan = card.querySelector(`#latency-${pId}`);
+        const dotEl = card.querySelector(`#dot-${pId}`);
         pingBtn.disabled = true;
+        if (dotEl) dotEl.className = "conn-dot testing";
         if (latSpan) {
           latSpan.textContent = "...";
           latSpan.style.display = "inline";
@@ -7642,12 +9097,14 @@ function renderCloudProvidersHub(providers, activeModel, healthData) {
           const testRes = await res.json();
           if (testRes.success) {
             const ms = Math.round((testRes.latency_sec || 0) * 1000);
+            if (dotEl) dotEl.className = "conn-dot ok";
             if (latSpan) {
               latSpan.textContent = `${ms}ms`;
-              latSpan.style.color = ms < 500 ? "var(--accent-green)" : "var(--text-main)";
+              latSpan.style.color = "var(--accent-green)";
             }
             showToast(`${pData.name} responded in ${ms}ms`, "success", "Connection Verified");
           } else {
+            if (dotEl) dotEl.className = "conn-dot fail";
             if (latSpan) {
               latSpan.textContent = "Fail";
               latSpan.style.color = "var(--accent-red)";
@@ -7656,6 +9113,7 @@ function renderCloudProvidersHub(providers, activeModel, healthData) {
             showToast(`${pData.name} ping failed: ${errMsg}`, "warning", "Ping Failed");
           }
         } catch (err) {
+          if (dotEl) dotEl.className = "conn-dot fail";
           if (latSpan) {
             latSpan.textContent = "Err";
             latSpan.style.color = "var(--accent-red)";
@@ -7681,19 +9139,21 @@ function renderConfiguredCloudModels(customModels, activeModel, cloudProviders) 
   const allActiveModels = [];
   const providersList = Array.isArray(cloudProviders) ? cloudProviders : (window.__cloudProviders || []);
 
-  // 1. Models from connected Cloud Providers (with valid key count or has_key)
+  // 1. Models from connected Cloud Providers (with valid key count or zero_key/has_key)
   providersList.forEach((prov) => {
-    const hasKeys = (prov.key_count && prov.key_count > 0) || prov.has_key;
+    const isZeroKey = Boolean(prov.zero_key);
+    const hasKeys = (prov.key_count && prov.key_count > 0) || isZeroKey || prov.has_key;
     if (hasKeys && Array.isArray(prov.models) && prov.models.length > 0) {
       prov.models.forEach((mName) => {
         allActiveModels.push({
           model_name: mName,
           provider_name: prov.name || prov.id.toUpperCase(),
           provider_id: prov.id,
-          provider_url: "Connected Cloud API",
+          provider_url: isZeroKey && !(prov.key_count > 0) ? "Keyless Free API" : "Connected Cloud API",
           model_type: prov.type || "chat",
           is_provider: true,
-          key_count: prov.key_count || 1,
+          is_zero_key: isZeroKey && !(prov.key_count > 0),
+          key_count: prov.key_count || 0,
         });
       });
     }
@@ -7742,7 +9202,9 @@ function renderConfiguredCloudModels(customModels, activeModel, cloudProviders) 
           : `<span class="active-badge">Active</span>`}
         ${!m.is_provider 
           ? `<button class="btn btn-secondary btn-sm btn-delete-cloud-model" data-name="${escapeHtml(m.model_name)}" title="Delete Model">&times;</button>`
-          : `<span class="provider-key-status" title="Managed by ${escapeHtml(m.provider_name)}">● Connected (${m.key_count} Key${m.key_count === 1 ? '' : 's'})</span>`}
+          : m.is_zero_key
+            ? `<span class="provider-key-status" title="Public zero-key access via ${escapeHtml(m.provider_name)}">● Zero-Key Free</span>`
+            : `<span class="provider-key-status" title="Managed by ${escapeHtml(m.provider_name)}">● Connected (${m.key_count} Key${m.key_count === 1 ? '' : 's'})</span>`}
       </div>
     `;
 
@@ -10208,6 +11670,33 @@ function renderRichVisualCard(v) {
     `;
   }
 
+  if (kind === "terminal_dev_server") {
+    const srvUrl = v.url ? sanitizeUrl(v.url) : "";
+    const prevBadge = (v.preview && v.preview.ok)
+      ? `<span class="badge badge-subtle">HTTP ${escapeHtml(String(v.preview.status_code || 200))} &bull; ${escapeHtml(v.preview.title || "Ready")}</span>`
+      : "";
+    return `
+      <div class="hugur-visual-card">
+        <div class="dev-server-bar">
+          <div>
+            <div class="vis-card-title">${SVG_ICONS.dev} Dev Server Running (PID ${escapeHtml(String(v.pid || ""))})</div>
+            <div class="vis-card-sub font-mono-target">${escapeHtml(v.command || "")}</div>
+          </div>
+          <div class="flex-center-gap">
+            <span class="dev-server-url-slot flex-center-gap">
+              ${srvUrl ? `<button type="button" class="btn btn-primary btn-xs btn-open-dev-preview" data-url="${escapeHtml(srvUrl)}">Open ${escapeHtml(v.url)}</button>` : `<span class="vis-pill good">RUNNING</span>`}
+            </span>
+            ${prevBadge}
+            ${v.server_id ? `<button type="button" class="btn btn-secondary btn-xs btn-refresh-dev-preview" data-server-id="${escapeHtml(v.server_id)}">Check Link</button>` : ""}
+            ${v.server_id ? `<button type="button" class="btn btn-secondary btn-xs btn-stop-dev-server" data-server-id="${escapeHtml(v.server_id)}">Stop Server</button>` : ""}
+          </div>
+        </div>
+        ${v.cwd ? `<div class="text-xs text-muted mb-2">Directory: <code>${escapeHtml(v.cwd)}</code></div>` : ""}
+        <pre class="vis-terminal-out font-mono-target">${escapeHtml(String(v.stdout || "Dev server started in background."))}</pre>
+      </div>
+    `;
+  }
+
   return "";
 }
 
@@ -10726,6 +12215,11 @@ function setupDesktopContextMenu() {
 
     if (subview === "team") {
       loadTeamRoster();
+    } else if (subview === "sessions") {
+      fetchOfficeStatusOnce(_activeOfficeRunId, "");
+      if (_lastOfficeState) {
+        requestAnimationFrame(() => renderOfficeWires(_lastOfficeState.current_handoff || null));
+      }
     }
   };
 
@@ -10813,9 +12307,13 @@ function setupDesktopContextMenu() {
     const titleInp = document.getElementById("cowork-modal-title");
     const goalInp = document.getElementById("cowork-modal-goal");
     const checkInp = document.getElementById("cowork-modal-checklist");
+    const modelSel = document.getElementById("cowork-modal-model");
     if (titleInp) titleInp.value = "";
     if (goalInp) goalInp.value = "";
     if (checkInp) checkInp.value = "Decompose requirements\nExecute modifications\nVerify test results";
+    if (modelSel) {
+      modelSel.innerHTML = buildGroupedModelOptionsHtml("", true, availableModels);
+    }
 
     coworkModal.classList.remove("hidden");
     titleInp?.focus();
@@ -10931,6 +12429,7 @@ function setupDesktopContextMenu() {
     const checklist = checklistRaw.split("\n").map(s => s.trim()).filter(Boolean);
     const execMode = document.querySelector('input[name="cowork-exec-mode"]:checked')?.value || "team";
     const runbook = document.getElementById("cowork-modal-runbook")?.value || "auto";
+    const taskModel = document.getElementById("cowork-modal-model")?.value || "";
 
     if (!title || !goal) {
       showToast("Please provide both a title and objective goal.", "info", "Validation");
@@ -10947,6 +12446,7 @@ function setupDesktopContextMenu() {
           folder,
           mode: execMode,
           runbook,
+          model: taskModel,
           auto_run: execMode !== "team",
           checklist: checklist.length > 0 ? checklist : []
         })
@@ -10959,78 +12459,24 @@ function setupDesktopContextMenu() {
         loadCoworkData();
 
         if (execMode === "team") {
-          // Switch to Team / Live Collab subview to monitor sprint live
-          window.switchCoworkSubnav?.("team");
+          window.switchCoworkSubnav?.("sessions");
           const targetDir = folder || activeProjectPath || "";
-          
-          if (teamActivityFeed) {
-            teamActivityFeed.innerHTML = `
-              <div class="fipa-msg-card inform">
-                <div class="fipa-header">
-                  <span class="fipa-badge">COORDINATOR</span>
-                  <span class="fipa-agents">HUGUR MultiAgentTeam &rarr; Cowork Task #${taskId}</span>
-                </div>
-                <div class="fipa-body">Initiating collaborative sprint for Task #${taskId}: "${escapeHtml(title)}" across 7 engineering roles...</div>
-              </div>
-            `;
-          }
-
-          // Trigger team sprint in background
-          fetch(`${API_BASE}/api/team/run`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              task: `${title}: ${goal}`,
-              project_dir: targetDir,
-              runbook,
-            })
-          })
-          .then(r => r.json())
-          .then(async teamData => {
-            if (teamData.success) {
-              currentDeliverables = {
-                plan: teamData.plan,
-                specialist: teamData.specialist_assets,
-                code: teamData.code_updates,
-                qa: teamData.qa_verdict,
-                explorer_findings: teamData.explorer_findings || "",
-                citations: teamData.citations || [],
-                critical_files: teamData.critical_files || [],
-                debug_report: teamData.debug_report || {}
-              };
-              renderTeamMessages(teamData.messages || []);
-              renderDeliverableTab("plan");
-              if (targetDir) loadProjectFiles(targetDir);
-
-              const artifacts = Object.keys(teamData.code_updates || {});
-              await fetch("http://127.0.0.1:8765/api/cowork/tasks/complete", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                  task_id: taskId,
-                  artifacts: artifacts.length > 0 ? artifacts : ["Deliverables WBS Plan", "QA Verdict"],
-                  verified: ["QA Architecture Review & Code Verification"],
-                  handoff_notes: `Sprint successfully completed by AI Team with ${artifacts.length} file artifacts.`
-                })
-              }).catch(() => {});
-
-              loadCoworkData();
-              showToast(`Task #${taskId} sprint completed with ${artifacts.length} deliverables!`, "success", "Sprint Complete");
-              showSystemNotification("HUGUR Cowork: Task Completed", `Task #${taskId}: "${title}" completed with ${artifacts.length} deliverables.`);
-            } else {
-              showToast(`Sprint error: ${teamData.error || "Unknown error"}`, "error");
-            }
-          })
-          .catch(err => {
-            console.error("Team sprint fetch error:", err);
+          await startAsyncTeamSprint({
+            task: `${title}: ${goal}`,
+            project_dir: targetDir,
+            runbook,
+            model: taskModel,
+            cowork_task_id: taskId,
           });
         } else {
-          // Direct Solo mode: Trigger autonomous background loop
+          // Direct Solo mode: Trigger autonomous background loop and watch live on Virtual Office
+          window.switchCoworkSubnav?.("sessions");
           fetch("http://127.0.0.1:8765/api/cowork/tasks/run_auto", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ task_id: taskId, mode: "solo" })
           }).then(() => {
+            ensureOfficePolling("", taskId);
             const pollTask = setInterval(async () => {
               try {
                 const tr = await fetch("http://127.0.0.1:8765/api/cowork/tasks");
@@ -11123,7 +12569,7 @@ async function loadCoworkData() {
   const memoryCount = document.getElementById("cowork-memory-count");
   const tasksTable = document.getElementById("cowork-tasks-table");
 
-  if (!foldersList || !memoryList || !tasksTable) return;
+  if (!foldersList && !memoryList && !tasksTable) return;
 
   // 1. Load Connected Folders
   try {
@@ -11260,8 +12706,8 @@ async function loadCoworkData() {
     }
   }
 
-  // 4. Load Cowork Tasks
-  try {
+  // 4. Load Cowork Tasks (if table present)
+  if (tasksTable) try {
     const res = await fetch("http://127.0.0.1:8765/api/cowork/tasks");
     const data = await res.json();
     if (data.success && data.tasks && data.tasks.length > 0) {
@@ -11303,11 +12749,22 @@ async function loadCoworkData() {
               ` : (isPaused ? `
                 <button type="button" class="btn btn-primary btn-xs btn-resume-task" data-id="${escapeHtml(t.task_id)}">Resume</button>
                 <button type="button" class="btn btn-secondary btn-xs btn-cancel-task" data-id="${escapeHtml(t.task_id)}">Cancel</button>
-              ` : `<span class="text-xs text-muted">${escapeHtml(statusUpper === "COMPLETED" ? "Finished" : t.status)}</span>`)}
+              ` : (statusUpper === "COMPLETED" ? `
+                <button type="button" class="btn btn-primary btn-xs btn-package-cowork-skill" data-id="${escapeHtml(t.task_id)}" data-ws="${escapeHtml(t.workspace_dir || '')}" title="Package this finished Cowork workflow into a reusable SKILL.md">Package Skill</button>
+                <span class="text-xs text-muted">Finished</span>
+              ` : `<span class="text-xs text-muted">${escapeHtml(t.status)}</span>`))}
             </div>
           </div>
         `;
       }).join("");
+
+      tasksTable.querySelectorAll(".btn-package-cowork-skill").forEach(btn => {
+        btn.addEventListener("click", (e) => {
+          const tid = e.currentTarget.getAttribute("data-id");
+          const ws = e.currentTarget.getAttribute("data-ws") || activeProjectPath || "";
+          openSkillDistillModal({ task_id: tid, project_path: ws, scope: ws ? "project" : "global", sourceBtn: e.currentTarget });
+        });
+      });
 
       tasksTable.querySelectorAll(".btn-graph-task").forEach(btn => {
         btn.addEventListener("click", async (e) => {
@@ -11425,6 +12882,9 @@ async function loadCoworkData() {
   } catch (e) {
     console.error("Error loading cowork tasks:", e);
   }
+
+  // 5. Refresh live Virtual Software Office floor state
+  fetchOfficeStatusOnce(_activeOfficeRunId, "");
 }
 
 // =========================================================================

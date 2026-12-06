@@ -325,6 +325,10 @@
                       <span>Citations</span>
                     </span>
                   </label>
+                  <button type="button" id="btn-distill-chat-session" class="btn-msg-action" title="Distill current multi-turn chat workflow into a reusable SKILL.md">
+                    <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>
+                    <span>Distill Skill</span>
+                  </button>
                   <button type="button" id="btn-pc-abort" class="btn-pc-abort hidden" title="Emergency Stop PC Automation">
                     <span>Stop PC</span>
                   </button>
@@ -381,6 +385,24 @@
                 </div>
                 <div id="mention-division-pills" class="mention-division-pills"></div>
                 <div id="mention-agents-list" class="slash-popup-list"></div>
+              </div>
+
+              <!-- Interactive Question & Terminal Permission Dock (Anchored above Chat Bar) -->
+              <div id="chat-interactive-dock" class="chat-interactive-dock hidden" role="dialog" aria-label="Interactive Action Prompt">
+                <div class="cid-header">
+                  <div class="cid-header-left">
+                    <span class="cid-badge" id="cid-badge">Question</span>
+                    <span class="cid-title" id="cid-title">Please choose an option</span>
+                  </div>
+                  <button type="button" class="cid-close-btn" id="cid-dismiss-btn" title="Dismiss (Esc)">&times;</button>
+                </div>
+                <div class="cid-subtitle hidden" id="cid-subtitle"></div>
+                <pre class="cid-command-preview font-mono-target hidden" id="cid-command-preview"></pre>
+                <div class="cid-options-list" id="cid-options-list"></div>
+                <form id="cid-custom-form" class="cid-custom-row">
+                  <input type="text" id="cid-custom-input" class="form-input form-input-sm cid-custom-input" placeholder="Or enter your own custom answer..." autocomplete="off" />
+                  <button type="submit" id="cid-custom-submit" class="btn btn-primary btn-xs">Send</button>
+                </form>
               </div>
 
               <!-- Attachments Tray for docs, txt, pdf, excel, md -->
@@ -644,11 +666,14 @@
 
           <!-- Section 2: Installed Plugins & Cognitive Skills -->
           <div class="glass-card mb-4">
-            <div class="flex-between mb-3">
+            <div class="flex-between mb-3" style="flex-wrap: wrap; gap: 8px;">
               <h3 class="card-title flex-center-gap mb-0">
                 <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>
-                <span>Installed Plugins, SKILL.md Bundles & Trust Scanner</span>
+                <span>Installed Plugins, Workspace Skills (.hugur/skills) &amp; Trust Scanner</span>
               </h3>
+              <div class="flex-center-gap">
+                <button type="button" id="btn-scan-external-skills" class="btn btn-secondary btn-xs" title="Scan active project .claude/skills and .cursor/skills directories with PluginScanner">Scan .claude / .cursor Skills</button>
+              </div>
             </div>
             <p class="text-muted mb-3">Every plugin and SKILL.md bundle is scanned by PluginScanner (Trust Score 0-100) before active skill context injection.</p>
 
@@ -873,6 +898,48 @@
               <div class="loading-spinner">Loading models...</div>
             </div>
           </div>
+
+          <!-- Fine-Tuning Lab (Unsloth 4-bit QLoRA + Secret-Scrubbed ShareGPT + GGUF/Colab Export) -->
+          <div class="glass-card mt-4" id="finetune-lab-card">
+            <div class="flex-between mb-3">
+              <div>
+                <h3 class="card-title flex-center-gap mb-1">
+                  <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 2 7 12 12 22 7 12 2"></polygon><polyline points="2 17 12 22 22 17"></polyline><polyline points="2 12 12 17 22 12"></polyline></svg>
+                  <span>Local Fine-Tune Lab (Unsloth 4-bit QLoRA &amp; Colab Exporter)</span>
+                </h3>
+                <p class="text-muted text-xs mb-0">Builds a secret- &amp; taint-scrubbed ShareGPT dataset from local chats and generates Gemma 3 / Llama 3.2 / Qwen 2.5 QLoRA + Ollama Modelfile recipes.</p>
+              </div>
+              <span class="mcp-policy-pill readonly" id="ft-readiness-badge">Checking GPU...</span>
+            </div>
+
+            <div class="form-row-grid mb-3">
+              <div class="form-group mb-0">
+                <label class="form-label">Base Model Recipe</label>
+                <select id="ft-recipe-select" class="form-input">
+                  <option value="gemma3-270m">Gemma 3 270M Instruct (Ultra-Light QLoRA, >=4GB VRAM)</option>
+                  <option value="gemma3-1b">Gemma 3 1B Instruct (Edge QLoRA, >=6GB VRAM)</option>
+                  <option value="gemma3-4b">Gemma 3 4B Instruct (Reasoning QLoRA, >=8GB VRAM)</option>
+                  <option value="llama3.2-1b">Llama 3.2 1B Instruct (Fast QLoRA, >=5GB VRAM)</option>
+                  <option value="llama3.2-3b">Llama 3.2 3B Instruct (Workstation QLoRA, >=8GB VRAM)</option>
+                  <option value="qwen2.5-3b">Qwen 2.5 3B Instruct (Coding QLoRA, >=8GB VRAM)</option>
+                </select>
+              </div>
+              <div class="form-group mb-0">
+                <label class="form-label">Output Model Name (Ollama Tag)</label>
+                <input type="text" id="ft-output-name" class="form-input font-mono-target" value="hugur-custom-lora" placeholder="e.g. hugur-custom-lora" />
+              </div>
+            </div>
+
+            <div class="flex-center-gap mb-3" style="flex-wrap: wrap;">
+              <button type="button" id="btn-ft-build-dataset" class="btn btn-secondary btn-sm">1. Build Secret-Scrubbed Dataset</button>
+              <button type="button" id="btn-ft-generate" class="btn btn-primary btn-sm">2. Generate QLoRA Script, Colab &amp; Modelfile</button>
+              <button type="button" id="btn-ft-run-local" class="btn btn-secondary btn-sm hidden">3. Launch Local GPU Train</button>
+            </div>
+
+            <div id="ft-status-box" class="text-xs text-muted p-2" style="background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: 8px;">
+              Checking hardware readiness...
+            </div>
+          </div>
         </section>
 
         <!-- 6. CLOUD AI & IMAGE GENERATION VIEW -->
@@ -917,10 +984,19 @@
                 <button type="button" class="preset-pill" data-name="gemini-2.5-flash" data-url="https://generativelanguage.googleapis.com/v1beta/openai/" data-type="chat" data-prov="gemini">Gemini 2.5 Flash</button>
                 <button type="button" class="preset-pill" data-name="llama-3.3-70b-versatile" data-url="https://api.groq.com/openai/v1" data-type="chat" data-prov="groq">Groq Llama 3.3 70B</button>
                 <button type="button" class="preset-pill" data-name="llama-3.3-70b" data-url="https://api.cerebras.ai/v1" data-type="chat" data-prov="cerebras">Cerebras (2,000 tps)</button>
+                <button type="button" class="preset-pill" data-name="meta/llama-3.3-70b-instruct" data-url="https://integrate.api.nvidia.com/v1" data-type="chat" data-prov="nvidia">NVIDIA NIM Free</button>
                 <button type="button" class="preset-pill" data-name="meta-llama/llama-3.3-70b-instruct:free" data-url="https://openrouter.ai/api/v1" data-type="chat" data-prov="openrouter">OpenRouter Free</button>
+                <button type="button" class="preset-pill" data-name="Qwen/Qwen3-Coder-Next" data-url="https://router.huggingface.co/v1" data-type="chat" data-prov="huggingface">HuggingFace Free</button>
+                <button type="button" class="preset-pill" data-name="command-a-03-2025" data-url="https://api.cohere.ai/compatibility/v1" data-type="chat" data-prov="cohere">Cohere Free</button>
+                <button type="button" class="preset-pill" data-name="glm-4.5-flash" data-url="https://api.z.ai/api/paas/v4" data-type="chat" data-prov="zhipu">Z.ai GLM-4.5 Flash</button>
                 <button type="button" class="preset-pill" data-name="mistral-small-latest" data-url="https://api.mistral.ai/v1" data-type="chat" data-prov="mistral">Mistral Free</button>
                 <button type="button" class="preset-pill" data-name="deepseek-chat" data-url="https://api.deepseek.com" data-type="chat" data-prov="deepseek">DeepSeek V3</button>
+                <button type="button" class="preset-pill" data-name="nvidia/nemotron-3-super-120b-a12b:free" data-url="https://api.kilo.ai/api/gateway/v1" data-type="chat" data-prov="kilo" data-zero="true">Kilo Gateway (Zero-Key)</button>
+                <button type="button" class="preset-pill" data-name="gpt-oss-20b" data-url="https://api.llm7.io/v1" data-type="chat" data-prov="llm7" data-zero="true">LLM7.io (Zero-Key)</button>
+                <button type="button" class="preset-pill" data-name="Meta-Llama-3_3-70B-Instruct" data-url="https://oai.endpoints.kepler.ai.cloud.ovh.net/v1" data-type="chat" data-prov="ovh" data-zero="true">OVH AI (Zero-Key)</button>
+                <button type="button" class="preset-pill" data-name="koboldcpp/Mixtral-8x7B-Instruct-v0.1" data-url="https://oai.aihorde.net/v1" data-type="chat" data-prov="aihorde" data-zero="true">AI Horde (Zero-Key)</button>
                 <button type="button" class="preset-pill" data-name="openai" data-url="https://text.pollinations.ai/openai" data-type="chat" data-prov="pollinations" data-zero="true">Pollinations (Zero-Key)</button>
+                <button type="button" class="preset-pill" data-name="auto" data-url="http://127.0.0.1:3001/v1" data-type="chat" data-prov="custom" data-zero="true">FreeLLMAPI Local (:3001)</button>
                 <button type="button" class="preset-pill" data-name="imagen-3.0-generate-002" data-url="https://generativelanguage.googleapis.com/v1beta" data-type="image" data-prov="gemini">Google Imagen 3</button>
                 <button type="button" class="preset-pill" data-name="dall-e-3" data-url="https://api.openai.com/v1" data-type="image" data-prov="openai">DALL-E 3</button>
               </div>
@@ -943,14 +1019,14 @@
 
               <!-- 3. API Key -->
               <div class="form-group mb-3">
-                <label for="cfg-api-key" class="form-label">API Key <span class="req">*</span></label>
+                <label for="cfg-api-key" class="form-label">API Key</label>
                 <div class="input-pw-wrap">
-                  <input type="password" id="cfg-api-key" class="input-text" placeholder="Enter API Key (e.g. AIzaSy... or sk-...)" required />
+                  <input type="password" id="cfg-api-key" class="input-text" placeholder="Enter API Key (or leave blank for Zero-Key / FreeLLMAPI local :3001)" />
                   <button type="button" class="btn btn-secondary btn-pw-toggle" id="btn-toggle-key-visibility" title="Toggle visibility">
                     <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
                   </button>
                 </div>
-                <span class="field-hint">Your secret key. Saved strictly in ~/.pai/cloud_ai.json (Threat T22 compliant).</span>
+                <span class="field-hint">Your secret key (optional for Zero-Key presets or FreeLLMAPI :3001). Saved strictly in ~/.pai/cloud_ai.json (Threat T22 compliant).</span>
               </div>
 
               <!-- 4. Capability / Type -->
@@ -969,11 +1045,20 @@
               </div>
 
               <div class="form-actions flex-between">
-                <button type="submit" class="btn btn-primary" id="btn-save-cloud-model">
-                  <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"></path><polyline points="17 21 17 13 7 13 7 21"></polyline><polyline points="7 3 7 8 15 8"></polyline></svg>
-                  <span>Save & Activate Model</span>
-                </button>
-                <span id="save-model-status" class="status-notice"></span>
+                <div class="flex-center-gap">
+                  <button type="submit" class="btn btn-primary" id="btn-save-cloud-model">
+                    <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"></path><polyline points="17 21 17 13 7 13 7 21"></polyline><polyline points="7 3 7 8 15 8"></polyline></svg>
+                    <span>Save & Activate Model</span>
+                  </button>
+                  <button type="button" class="btn btn-secondary btn-test-conn" id="btn-test-cloud-model" title="Ping model endpoint and verify connectivity &amp; key">
+                    <span class="conn-dot" id="cloud-conn-dot" aria-hidden="true"></span>
+                    <span id="btn-test-cloud-label">Test Connection</span>
+                  </button>
+                </div>
+                <div class="flex-center-gap">
+                  <span id="cloud-conn-status" class="conn-status-text" aria-live="polite"></span>
+                  <span id="save-model-status" class="status-notice"></span>
+                </div>
               </div>
             </form>
           </div>
@@ -1454,7 +1539,7 @@
                 <div class="status-left flex-center-gap">
                   <span class="status-indicator-dot online" id="dot-update-status"></span>
                   <div>
-                    <strong id="update-status-title">HUGUR Studio is Up to Date (v1.5.2-beta.2)</strong>
+                    <strong id="update-status-title">HUGUR Studio is Up to Date (v1.5.3-beta.2)</strong>
                     <div class="text-xs text-muted" id="update-last-checked-time">Last checked: Not checked yet</div>
                   </div>
                 </div>
@@ -1636,42 +1721,47 @@
           <!-- Unified Sub-Navigation Tabs inside Cowork Workstation -->
           <div class="cowork-subnav-bar mb-4">
             <button type="button" class="cowork-subnav-btn active" data-subview="sessions">
-              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>
-              <span>Task Sessions & Sprints</span>
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"></rect><path d="M9 3v18"></path><path d="M9 12h12"></path></svg>
+              <span>Software Office &amp; Sprints</span>
             </button>
             <button type="button" class="cowork-subnav-btn" data-subview="team">
               <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M23 21v-2a4 4 0 0 0-3-3.87"></path><path d="M16 3.13a4 4 0 0 1 0 7.75"></path></svg>
-              <span>AI Team Roles & Live Collab</span>
+              <span>Roster Models &amp; FIPA Feed</span>
             </button>
             <button type="button" class="cowork-subnav-btn" data-subview="deliverables">
               <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line></svg>
-              <span>Workspace & Deliverables</span>
+              <span>Workspace &amp; Deliverables</span>
             </button>
             <button type="button" class="cowork-subnav-btn" data-subview="memory">
               <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><path d="M12 6v6l4 2"></path></svg>
-              <span>Memory & Tone Profile</span>
+              <span>Memory &amp; Tone Profile</span>
             </button>
           </div>
 
-          <!-- SUBVIEW 1: Task Sessions & Sprints -->
+          <!-- SUBVIEW 1: Virtual Software Office & Sprints -->
           <div id="cowork-subview-sessions" class="cowork-subview">
             <!-- Team Sprint Launcher Card -->
             <div class="glass-card mb-4">
-              <h3 class="card-title flex-center-gap">
-                <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
-                <span>Launch Collaborative Team Sprint</span>
-              </h3>
-              <p class="text-muted mb-3">Give the multi-agent team a software objective. The Scout explores codebase symbols, the Architect drafts the WBS plan & critical files, the Engineers synthesize components, QA verifies playability, and Debugger repairs defects.</p>
+              <div class="flex-between mb-2">
+                <h3 class="card-title flex-center-gap">
+                  <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
+                  <span>Assign Project to Your AI Software Office</span>
+                </h3>
+                <span class="office-policy-pill" id="office-policy-pill" title="Host RAM/VRAM execution strategy">
+                  Sequential RAM-Safe
+                </span>
+              </div>
+              <p class="text-muted mb-3">Describe what you want built. The Project Manager takes your brief, delegates work across Scout, Architect, Specialist, Senior Dev, QA, and Debugger desks one-by-one when RAM is tight (or via Cloud fallback), and hands you verified files.</p>
               
               <form id="team-sprint-form" class="team-sprint-form">
                 <div class="form-group mb-3">
-                  <label for="team-task-input" class="form-label">Software Goal / Sprint Objective</label>
-                  <input type="text" id="team-task-input" class="input-text" placeholder="e.g. Build an interactive HTML5 Retro Space Shooter game with canvas graphics and particle effects" required />
+                  <label for="team-task-input" class="form-label">What should the team build or fix?</label>
+                  <input type="text" id="team-task-input" class="input-text" placeholder="e.g. Build an interactive HTML5 Retro Space Shooter game with canvas graphics and sound" required />
                 </div>
                 <div class="form-group mb-3">
-                  <label for="team-runbook-select" class="form-label">NEXUS Agency Workflow Runbook</label>
+                  <label for="team-runbook-select" class="form-label">Workflow Runbook (Optional)</label>
                   <select id="team-runbook-select" class="select-field">
-                    <option value="auto">Auto-Detect Best NEXUS Runbook</option>
+                    <option value="auto">Auto-Detect Best Workflow</option>
                     <option value="startup_mvp">NEXUS-Sprint: Startup MVP Build (UX + Rapid Dev + Reality Checker)</option>
                     <option value="frontend_ui_craft">NEXUS-Micro: Frontend &amp; Web App Craft (UX + UI + Evidence QA)</option>
                     <option value="backend_architecture">NEXUS-Sprint: Backend &amp; API Architecture (Schema + Security Audit)</option>
@@ -1684,10 +1774,10 @@
                 <div class="flex-between">
                   <span class="text-muted text-sm" id="team-target-proj-note">Target: Active project directory</span>
                   <div class="flex-gap-2">
-                    <button type="button" id="btn-team-quick-scout" class="btn btn-secondary btn-sm" title="Run fast read-only Claude Code regex exploration">
+                    <button type="button" id="btn-team-quick-scout" class="btn btn-secondary btn-sm" title="Run fast read-only codebase exploration">
                       <span>Scout Codebase</span>
                     </button>
-                    <button type="button" id="btn-team-quick-debug" class="btn btn-secondary btn-sm" title="Formulate scientific hypotheses and execute runtime debugging">
+                    <button type="button" id="btn-team-quick-debug" class="btn btn-secondary btn-sm" title="Diagnose runtime bugs">
                       <span>Debug Defect</span>
                     </button>
                     <button type="submit" id="btn-run-team" class="btn btn-primary">
@@ -1699,16 +1789,75 @@
               </form>
             </div>
 
-            <!-- Active Task Sessions & Transcripts List -->
-            <div class="glass-card">
-              <div class="card-header flex-between mb-3">
-                <h3 class="card-title flex-center-gap">
-                  <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 11 12 14 22 4"></polyline><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"></path></svg>
-                  <span>Active Task Sessions & Transcripts</span>
-                </h3>
+            <!-- Virtual Software Development Office Live Floor -->
+            <div class="glass-card office-stage-card mb-4" id="virtual-office-card">
+              <div class="office-topbar">
+                <div class="office-topbar-left">
+                  <span class="office-live-badge" id="office-overall-status">IDLE</span>
+                  <span class="office-baton-label" id="office-baton-label">Ready — assign a goal above or pick a desk to inspect</span>
+                </div>
+                <div class="office-topbar-right">
+                  <label class="office-follow-toggle" title="Automatically focus inspector on whoever is working right now">
+                    <input type="checkbox" id="office-auto-follow" checked />
+                    <span>Auto-Follow Active</span>
+                  </label>
+                  <div class="office-overall-meter" title="Overall Sprint Completion">
+                    <span class="font-mono text-xs" id="office-overall-pct">0%</span>
+                    <div class="office-progress-track">
+                      <div class="office-progress-fill" id="office-overall-bar-fill" style="width: 0%;"></div>
+                    </div>
+                  </div>
+                  <button type="button" class="btn btn-secondary btn-xs" id="btn-office-preview-web" title="Open live web preview or index.html in browser">Preview Web App</button>
+                  <button type="button" class="btn btn-secondary btn-xs hidden" id="btn-office-cancel-run" title="Stop active sprint">Stop</button>
+                </div>
               </div>
-              <div id="cowork-tasks-table" class="cowork-tasks-container">
-                <div class="text-xs text-muted">No active task sessions. Dispatch a task using 'New Task / Sprint' or the sprint form above.</div>
+
+              <!-- Animated Virtual Office Floor -->
+              <div class="office-floor-canvas" id="office-floor-canvas">
+                <!-- Executive Top Desk: Project Manager -->
+                <div class="office-exec-row" id="office-pm-row"></div>
+
+                <!-- Animated Handoff & Delegation Cables -->
+                <div class="office-wires-layer" id="office-wires-layer" aria-hidden="true">
+                  <svg id="office-wires-svg" class="office-wires-svg" preserveAspectRatio="none"></svg>
+                  <div class="office-handoff-chip hidden" id="office-handoff-chip"></div>
+                </div>
+
+                <!-- 6 Specialist Desks -->
+                <div class="office-floor-grid" id="office-floor-grid"></div>
+              </div>
+
+              <!-- Live Role Thought & Detail Inspector -->
+              <div class="office-inspector-panel" id="office-role-inspector">
+                <div class="office-inspector-header">
+                  <div class="flex-center-gap">
+                    <span class="office-inspector-role-badge" id="office-insp-role-badge">PM</span>
+                    <div>
+                      <div class="office-inspector-title" id="office-insp-title">Product &amp; Project Manager</div>
+                      <div class="office-inspector-meta" id="office-insp-meta">Model: auto &bull; Waiting for task</div>
+                    </div>
+                  </div>
+                  <div class="flex-center-gap">
+                    <span class="office-role-status-pill" id="office-insp-status">WAITING</span>
+                    <span class="font-mono text-xs" id="office-insp-pct">0%</span>
+                  </div>
+                </div>
+                <div class="office-inspector-body">
+                  <div class="office-inspector-col">
+                    <div class="office-inspector-sublabel">Current Action</div>
+                    <div class="office-inspector-action" id="office-insp-action">Ready on office floor. Assign a project goal above to begin.</div>
+                    <div class="office-inspector-sublabel mt-2">Files / Artifacts</div>
+                    <div class="office-inspector-artifacts" id="office-insp-artifacts">
+                      <span class="text-xs text-muted">No files touched yet.</span>
+                    </div>
+                  </div>
+                  <div class="office-inspector-col">
+                    <div class="office-inspector-sublabel">Live Thought Trace &amp; Reasoning</div>
+                    <div class="office-inspector-thoughts font-mono" id="office-insp-thoughts">
+                      <div class="text-xs text-muted">Select any team desk to view live reasoning and handoff notes.</div>
+                    </div>
+                  </div>
+                </div>
               </div>
             </div>
           </div>
@@ -1797,7 +1946,10 @@
                   <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line></svg>
                   <span>Sprint Deliverables & Codebase Output</span>
                 </h3>
-                <button type="button" class="btn btn-secondary btn-sm" id="btn-copy-deliverable">Copy All</button>
+                <div class="flex-center-gap">
+                  <button type="button" class="btn btn-secondary btn-sm" id="btn-deliv-preview-web" title="Open workspace web app or game in browser">Preview in Browser</button>
+                  <button type="button" class="btn btn-secondary btn-sm" id="btn-copy-deliverable">Copy All</button>
+                </div>
               </div>
               <div class="deliverables-tab-bar">
                 <button type="button" class="deliv-tab-btn active" data-tab="plan">WBS Plan</button>
@@ -2235,6 +2387,15 @@
             <option value="game_simulation">NEXUS-Sprint: 2D/3D Game &amp; Canvas</option>
             <option value="research_strategy">NEXUS-Micro: Research &amp; Architecture Brief</option>
           </select>
+          <div class="mt-2">
+            <div class="flex-between mb-1">
+              <label for="cowork-modal-model" class="form-label mb-0" style="font-weight: 600;">Execution Model</label>
+              <span class="text-xs text-muted">Local · Zero-Key · Cloud</span>
+            </div>
+            <select id="cowork-modal-model" class="select-field font-mono-target">
+              <option value="">Use Active Workstation Model</option>
+            </select>
+          </div>
         </div>
 
         <div class="form-group mb-4">
@@ -2563,6 +2724,71 @@
         <button type="button" class="btn btn-secondary" id="btn-cancel-mem-opt">Close</button>
         <button type="button" class="btn btn-primary" id="btn-run-mem-opt">Optimize &amp; Free Memory Now</button>
       </div>
+    </div>
+  </div>
+
+  <!-- Save / Edit Workflow Skill Modal (Draft Review & SKILL.md Editor) -->
+  <div id="skill-distill-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="skill-distill-modal-title">
+    <div class="modal-card skill-distill-modal-card">
+      <div class="modal-header flex-between">
+        <div class="flex-center-gap">
+          <h3 class="modal-title" id="skill-distill-modal-title" style="margin: 0;">Save Workflow Skill</h3>
+          <span class="mcp-policy-pill live" id="skill-draft-scan-badge">SCAN PENDING</span>
+        </div>
+        <button type="button" class="btn-close-modal" id="btn-close-skill-modal" title="Close">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        </button>
+      </div>
+      <form id="form-skill-distill">
+        <div class="modal-body">
+          <div id="skill-draft-loading" class="text-xs text-muted mb-2 hidden">Synthesizing reusable workflow steps and generalizing parameters...</div>
+          <div class="form-row-grid mb-2">
+            <div class="form-group mb-0">
+              <label class="form-label" for="skill-draft-name">Skill Name</label>
+              <input type="text" id="skill-draft-name" class="form-input" placeholder="e.g. FastAPI Service Bootstrap" required />
+            </div>
+            <div class="form-group mb-0">
+              <label class="form-label" for="skill-draft-slug">Slug &amp; Slash Trigger (<code id="skill-draft-cmd-preview">/custom-workflow</code>)</label>
+              <input type="text" id="skill-draft-slug" class="form-input font-mono-target" placeholder="e.g. fastapi-bootstrap" required />
+            </div>
+          </div>
+          <div class="form-row-grid mb-2">
+            <div class="form-group mb-0">
+              <label class="form-label" for="skill-draft-scope">Scope</label>
+              <select id="skill-draft-scope" class="select-field">
+                <option value="global">Global User (~/.pai/plugins/)</option>
+                <option value="project">Workspace Repo (.hugur/skills/)</option>
+              </select>
+            </div>
+            <div class="form-group mb-0">
+              <label class="form-label" for="skill-draft-category">Category</label>
+              <input type="text" id="skill-draft-category" class="form-input" placeholder="Workflow Skill" />
+            </div>
+          </div>
+          <div class="form-group mb-2">
+            <label class="form-label" for="skill-draft-description">Trigger Description (Level 1 Index &mdash; "Use when...")</label>
+            <input type="text" id="skill-draft-description" class="form-input" placeholder="Use when..." required />
+          </div>
+          <div class="form-group mb-2">
+            <label class="form-label" for="skill-draft-tags">Tags (comma-separated)</label>
+            <input type="text" id="skill-draft-tags" class="form-input font-mono-target" placeholder="python, fastapi, workflow" />
+          </div>
+          <div class="form-group mb-2">
+            <label class="form-label" for="skill-draft-md">Canonical <code>SKILL.md</code> (YAML Frontmatter + Steps + Verification)</label>
+            <textarea id="skill-draft-md" class="form-input font-mono-target skill-md-textarea" rows="11" required></textarea>
+          </div>
+          <div id="skill-draft-l3-wrap" class="text-xs text-muted hidden">
+            <strong>Level-3 Bundle Resources:</strong> <span id="skill-draft-l3-list"></span>
+          </div>
+        </div>
+        <div class="modal-footer flex-between">
+          <button type="button" class="btn btn-secondary btn-sm hidden" id="btn-optimize-skill-modal" title="Run Karpathy AutoResearch mutation loop with fail-closed security scan">AutoResearch Optimize</button>
+          <div class="flex-center-gap" style="margin-left: auto;">
+            <button type="button" class="btn btn-secondary" id="btn-cancel-skill-modal">Cancel</button>
+            <button type="submit" class="btn btn-primary" id="btn-confirm-save-skill">Scan &amp; Save Skill</button>
+          </div>
+        </div>
+      </form>
     </div>
   </div>
 

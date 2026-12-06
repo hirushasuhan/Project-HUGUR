@@ -18,6 +18,11 @@ import sys
 import tempfile
 from typing import Any, Dict, List, Optional, Tuple, Union
 
+try:
+    from research.subprocess_win32 import no_window_kwargs
+except ImportError:
+    from subprocess_win32 import no_window_kwargs
+
 
 WORKER_SCRIPT = """
 import sys
@@ -186,13 +191,17 @@ def invoke_isolated_worker(
     try:
         proc = subprocess.Popen(
             cmd,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            cwd=tmp_dir,
-            env=env,
-            text=True,
-            encoding="utf-8",
+            **no_window_kwargs(
+                {
+                    "stdin": subprocess.PIPE,
+                    "stdout": subprocess.PIPE,
+                    "stderr": subprocess.PIPE,
+                    "cwd": tmp_dir,
+                    "env": env,
+                    "text": True,
+                    "encoding": "utf-8",
+                }
+            ),
         )
         stdout, stderr = proc.communicate(input=payload_json, timeout=timeout_sec)
     except subprocess.TimeoutExpired:

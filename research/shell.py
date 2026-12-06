@@ -853,11 +853,13 @@ def scan_local_wifi(timeout: float = 8.0) -> List[dict]:
     if sys.platform != "win32":
         return []
     try:
+        from subprocess_win32 import no_window_kwargs
+    except ImportError:
+        from research.subprocess_win32 import no_window_kwargs
+    try:
         proc = subprocess.run(
             ["netsh", "wlan", "show", "networks", "mode=bssid"],
-            capture_output=True,
-            text=True,
-            timeout=timeout,
+            **no_window_kwargs({"capture_output": True, "text": True, "timeout": timeout}),
         )
         out = proc.stdout
     except Exception:
@@ -1345,14 +1347,22 @@ def _verify_generated_syntax(file_path: Path, content: str) -> Optional[str]:
                 ) as tf:
                     tf.write(content)
                     tmp_path = Path(tf.name)
+                try:
+                    from subprocess_win32 import no_window_kwargs as _nw_kw
+                except ImportError:
+                    from research.subprocess_win32 import no_window_kwargs as _nw_kw
                 proc = subprocess.run(
                     [node_bin, "--check", str(tmp_path)],
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    timeout=8,
-                    check=False,
+                    **_nw_kw(
+                        {
+                            "capture_output": True,
+                            "text": True,
+                            "encoding": "utf-8",
+                            "errors": "replace",
+                            "timeout": 8,
+                            "check": False,
+                        }
+                    ),
                 )
                 if proc.returncode != 0:
                     err = (proc.stderr or proc.stdout or "JavaScript syntax error").strip()
@@ -3842,7 +3852,10 @@ def execute_subcommand(argv: List[str]) -> int:
     Exercises identical capability broker, sandbox, and telemetry invariants.
     Intercepts SystemExit so invalid arguments or --help do not terminate the REPL.
     """
-    from pai import main as pai_main
+    try:
+        from research.pai import main as pai_main
+    except ImportError:
+        from pai import main as pai_main
     try:
         return pai_main(argv)
     except SystemExit as se:
@@ -4402,7 +4415,14 @@ def run_interactive_shell(
                 import subprocess
                 cmd_to_run = argv[0]
                 try:
-                    proc = subprocess.run(cmd_to_run, shell=True, text=True, capture_output=True, timeout=30)
+                    proc = subprocess.run(
+                        cmd_to_run,
+                        shell=True,
+                        text=True,
+                        capture_output=True,
+                        timeout=30,
+                        creationflags=(0x08000000 if sys.platform == "win32" else 0),
+                    )
                     cmd_out = proc.stdout
                     if proc.stderr:
                         cmd_out += ("\n" if cmd_out else "") + proc.stderr

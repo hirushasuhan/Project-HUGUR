@@ -23,6 +23,11 @@ import uuid
 from dataclasses import dataclass
 from typing import Any, Dict, Optional, Tuple
 
+try:
+    from research.subprocess_win32 import no_window_kwargs
+except ImportError:
+    from subprocess_win32 import no_window_kwargs
+
 # ---- Win32 Struct Definitions -----------------------------------------------
 
 class SECURITY_CAPABILITIES(ctypes.Structure):
@@ -243,8 +248,7 @@ def ensure_sandbox_runtime() -> str:
         icacls_bin = _get_icacls_bin()
         subprocess.run(
             [icacls_bin, runtime_dir, "/grant", f"*{ALL_APPLICATION_PACKAGES_SID}:(OI)(CI)RX", "/T"],
-            capture_output=True,
-            check=False
+            **no_window_kwargs({"capture_output": True, "check": False}),
         )
 
     return target_exe
@@ -365,8 +369,7 @@ class Win32Sandbox:
         icacls_bin = _get_icacls_bin()
         res = subprocess.run(
             [icacls_bin, self.scratch_dir, "/grant", f"*{self.sid_str}:(OI)(CI)F"],
-            capture_output=True,
-            check=False
+            **no_window_kwargs({"capture_output": True, "check": False}),
         )
         if res.returncode != 0:
             raise OSError(f"icacls failed to grant scratch dir ACL: {res.stderr.decode()}")
@@ -376,8 +379,7 @@ class Win32Sandbox:
             if os.path.exists(ed):
                 subprocess.run(
                     [icacls_bin, ed, "/grant", f"*{self.sid_str}:(OI)(CI)F"],
-                    capture_output=True,
-                    check=False
+                    **no_window_kwargs({"capture_output": True, "check": False}),
                 )
 
         self._is_setup = True
@@ -760,9 +762,7 @@ with open('probe_report.txt', 'w', encoding='utf-8') as f:
 
         p_proc = subprocess.run(
             [sys.executable, pos_script],
-            cwd=pos_control_dir,
-            capture_output=True,
-            timeout=5.0
+            **no_window_kwargs({"cwd": pos_control_dir, "capture_output": True, "timeout": 5.0}),
         )
         pos_report = os.path.join(pos_control_dir, "probe_report.txt")
         if not os.path.exists(pos_report):

@@ -21,13 +21,14 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 if __package__ == "research":
-    from research import crash_reasoning_mcp, ingest, mcp_hub
+    from research import crash_reasoning_mcp, ingest, mcp_hub, prompt_optimizer
     from research.capabilities import PermissionDenied, ToolRequest
     from research.thinking_engine import ContextBudget
 else:
     import crash_reasoning_mcp
     import ingest
     import mcp_hub
+    import prompt_optimizer
     from capabilities import PermissionDenied, ToolRequest
     from thinking_engine import ContextBudget
 
@@ -49,6 +50,8 @@ class ContextTelemetry:
     sections: Dict[str, int] = field(default_factory=dict)
     context_mode: str = "chat"
     kv_prefix_chars: int = 0
+    saved_tokens_est: int = 0
+    ccr_refs: List[str] = field(default_factory=list)
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -87,9 +90,11 @@ class ContextWindowAssembler:
                 compacted_count += 1
                 continue
             if idx < max(0, total - recent_full_turns) and len(content) > bulky_threshold:
-                head = content[:360].rstrip()
-                tail = content[-180:].lstrip()
-                content = f"{head}\n... [Observation masked: {len(content)} chars compacted] ...\n{tail}"
+                content, meta = prompt_optimizer.smart_crush_text(
+                    content,
+                    max_chars=max(560, bulky_threshold),
+                    label=f"turn_{idx}",
+                )
                 compacted_count += 1
             rendered.append(f"{role}: {content}")
 
@@ -135,15 +140,22 @@ class ContextWindowAssembler:
         }
         shares = budget_shares or {}
 
+        saved_tokens_est = 0
+        ccr_refs: List[str] = []
+
         def _take(label: str, raw: str, share: float) -> str:
-            nonlocal remaining
+            nonlocal remaining, saved_tokens_est
             clean = (raw or "").strip()
             if not clean or remaining <= 120:
                 return ""
             cap = min(remaining, max(300, int(remaining * share)))
-            clipped = clean[:cap]
             if len(clean) > cap:
-                clipped = clipped.rstrip() + "\n... [budget truncated]"
+                clipped, crush_meta = prompt_optimizer.smart_crush_text(clean, query=usr_str, max_chars=cap, label=label)
+                saved_tokens_est += int(crush_meta.get("saved_tokens_est", 0))
+                if crush_meta.get("ccr_ref"):
+                    ccr_refs.append(str(crush_meta["ccr_ref"]))
+            else:
+                clipped = clean
             remaining -= len(clipped)
             sections[label] = estimate_tokens(clipped)
             return clipped
@@ -187,6 +199,8 @@ class ContextWindowAssembler:
             sections=sections,
             context_mode=context_mode,
             kv_prefix_chars=kv_prefix_chars,
+            saved_tokens_est=saved_tokens_est,
+            ccr_refs=ccr_refs,
         )
         return assembled, telemetry
 

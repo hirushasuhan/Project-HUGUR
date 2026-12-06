@@ -36,8 +36,10 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+import webbrowser
 from dataclasses import asdict, is_dataclass
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from functools import partial
+from http.server import BaseHTTPRequestHandler, SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
@@ -177,6 +179,7 @@ try:
         compute_adaptive_context_budget,
         detect_puzzle_or_constraints,
         enforce_commonmark_compliance,
+        extract_interactive_question,
         extract_structured_verdict,
         format_cognitive_system_prompt,
         format_role_cognitive_prompt,
@@ -210,12 +213,15 @@ try:
         load_ecc_commands_catalog,
         load_ecc_skills_catalog,
         resolve_ecc_slash_command,
+        resolve_skill_slash_command,
+        sanitize_skill_slug,
     )
-    from research import github_tools, pc_diagnostics, terminal_executor
+    from research import finetune_studio, github_tools, pc_diagnostics, prompt_optimizer, terminal_executor
     from research.skill_learner import (
         AGENCY_SPECIALIST_SKILLS,
         NEXUS_RUNBOOKS,
         SkillDistiller,
+        assess_workflow_worthiness,
         classify_nexus_runbook,
     )
     from research.agency_registry import (
@@ -249,6 +255,7 @@ except ImportError:
         compute_adaptive_context_budget,
         detect_puzzle_or_constraints,
         enforce_commonmark_compliance,
+        extract_interactive_question,
         extract_structured_verdict,
         format_cognitive_system_prompt,
         format_role_cognitive_prompt,
@@ -284,14 +291,19 @@ except ImportError:
         load_ecc_commands_catalog,
         load_ecc_skills_catalog,
         resolve_ecc_slash_command,
+        resolve_skill_slash_command,
+        sanitize_skill_slug,
     )
+    import finetune_studio
     import github_tools
     import pc_diagnostics
+    import prompt_optimizer
     import terminal_executor
     from skill_learner import (
         AGENCY_SPECIALIST_SKILLS,
         NEXUS_RUNBOOKS,
         SkillDistiller,
+        assess_workflow_worthiness,
         classify_nexus_runbook,
     )
     from agency_registry import (
@@ -337,17 +349,23 @@ def _store_pending_hitl(action: Optional[Dict[str, Any]]) -> None:
         _pending_hitl_actions[action["action_id"]] = action
 
 
+def _can_route_model_via_cloud(model_name: str) -> bool:
+    """Return True if internet is enabled and model should run via Cloud AI (keyed or explicit/zero-key)."""
+    if not is_internet_enabled():
+        return False
+    m_low = (model_name or "").strip().lower()
+    if not m_low:
+        return False
+    if m_low in ("auto", "auto:fast", "auto:smart", "fusion"):
+        return bool(has_usable_cloud_keys())
+    return bool(is_cloud_model(model_name))
+
+
 def _build_desktop_model_callbacks(active_model: str):
     """Build planner and vision callbacks strictly matching active model mode (local Ollama vs Cloud)."""
     req_m = (active_model or "").strip()
     req_low = req_m.lower()
-    use_cloud = bool(
-        is_internet_enabled()
-        and (
-            is_cloud_model(req_m)
-            or (req_low in ("auto", "auto:fast", "auto:smart", "fusion") and has_usable_cloud_keys())
-        )
-    )
+    use_cloud = _can_route_model_via_cloud(req_m)
 
     if use_cloud:
         def _cloud_plan(prompt_txt: str) -> str:
@@ -445,6 +463,133 @@ except Exception:
     pass
 _sidecar_mgr = SidecarRuntimeManager()
 _chat_abort_event = threading.Event()
+_TEAM_RUNS_LOCK = threading.Lock()
+_TEAM_RUNS: Dict[str, Dict[str, Any]] = {}
+_TEAM_CANCEL_EVENTS: Dict[str, threading.Event] = {}
+_TEAM_LATEST_RUN_ID: str = ""
+_STATIC_PREVIEW_LOCK = threading.Lock()
+_STATIC_PREVIEW_SERVERS: Dict[str, Dict[str, Any]] = {}
+
+
+def _start_or_reuse_static_preview(project_dir: str) -> Dict[str, Any]:
+    """Start a strictly contained localhost static preview server for a web workspace."""
+    p_raw = (project_dir or "").strip()
+    if not p_raw or not Path(p_raw).is_dir() or ingest._is_symlink_or_reparse(p_raw):
+        return {"success": False, "error": "Valid project workspace directory is required."}
+    root = Path(p_raw).resolve()
+    key = str(root).lower()
+    with _STATIC_PREVIEW_LOCK:
+        existing = _STATIC_PREVIEW_SERVERS.get(key)
+        if existing and existing.get("url"):
+            prev = terminal_executor.inspect_loopback_web_preview(existing["url"])
+            return {"success": True, "url": existing["url"], "preview": prev, "reused": True}
+
+    class _SafeWorkspaceHandler(SimpleHTTPRequestHandler):
+        def translate_path(self, req_path: str) -> str:
+            rel = urllib.parse.unquote(req_path.split("?", 1)[0].split("#", 1)[0]).lstrip("/")
+            parts = [pt for pt in Path(rel).parts if pt not in ("", ".")]
+            if any(pt == ".." or pt.startswith(".") for pt in parts):
+                return str(root / "__forbidden__")
+            cand = root.joinpath(*parts) if parts else (root / "index.html")
+            try:
+                cand_res = cand.resolve()
+                if not cand_res.is_relative_to(root) or ingest._is_symlink_or_reparse(str(cand)):
+                    return str(root / "__forbidden__")
+                if cand_res.is_file() and ingest.is_secret_file(cand_res.name):
+                    return str(root / "__forbidden__")
+                return str(cand_res)
+            except Exception:
+                return str(root / "__forbidden__")
+
+        def log_message(self, format: str, *args: Any) -> None:
+            return
+
+    handler_cls = partial(_SafeWorkspaceHandler, directory=str(root))
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), handler_cls)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, name=f"HUGURPreview-{port}", daemon=True)
+    t.start()
+    url = f"http://127.0.0.1:{port}/"
+    with _STATIC_PREVIEW_LOCK:
+        if len(_STATIC_PREVIEW_SERVERS) >= 4:
+            old_k = next(iter(_STATIC_PREVIEW_SERVERS))
+            old_srv = _STATIC_PREVIEW_SERVERS.pop(old_k, None)
+            if old_srv and old_srv.get("server"):
+                try:
+                    old_srv["server"].shutdown()
+                except Exception:
+                    pass
+        _STATIC_PREVIEW_SERVERS[key] = {"server": srv, "url": url, "root": str(root)}
+    prev = terminal_executor.inspect_loopback_web_preview(url)
+    return {"success": True, "url": url, "preview": prev, "reused": False}
+
+
+def _build_idle_office_state() -> Dict[str, Any]:
+    """Return baseline Virtual Software Office state & host RAM/VRAM execution policy."""
+    try:
+        try:
+            from research.multi_agent import TeamRoleModelRegistry, assess_team_execution_policy
+        except ImportError:
+            from multi_agent import TeamRoleModelRegistry, assess_team_execution_policy
+        reg = TeamRoleModelRegistry()
+        policy = assess_team_execution_policy(prefer_parallel=False)
+        roles = {
+            rid: {
+                "role": rid,
+                "title": title,
+                "icon": TeamRoleModelRegistry.ROLE_ICONS.get(rid, "🤖"),
+                "status": "WAITING",
+                "progress_pct": 0,
+                "assigned_model": reg.role_models.get(rid, "auto"),
+                "actual_model_used": "",
+                "cloud_fallback_used": False,
+                "current_task": "Ready on office floor",
+                "thoughts": [],
+                "artifacts": [],
+            }
+            for rid, title in TeamRoleModelRegistry.ROLE_TITLES.items()
+        }
+    except Exception:
+        policy = {"mode": "sequential_local", "reason": "Sequential RAM-safe default"}
+        roles = {}
+    return {
+        "run_id": "",
+        "status": "IDLE",
+        "overall_progress_pct": 0,
+        "active_role": "project_manager",
+        "current_handoff": None,
+        "execution_policy": policy,
+        "roles": roles,
+        "messages": [],
+        "raw_log": "",
+    }
+
+
+def _store_team_run_snapshot(run_id: str, patch: Dict[str, Any]) -> None:
+    """Thread-safely merge live telemetry or final deliverables into _TEAM_RUNS."""
+    global _TEAM_LATEST_RUN_ID
+    with _TEAM_RUNS_LOCK:
+        entry = _TEAM_RUNS.setdefault(
+            run_id,
+            {
+                "run_id": run_id,
+                "status": "RUNNING",
+                "overall_progress_pct": 0,
+                "active_role": "project_manager",
+                "current_handoff": None,
+                "execution_policy": {},
+                "roles": {},
+                "messages": [],
+                "raw_log": "",
+            },
+        )
+        entry.update(patch)
+        entry["run_id"] = run_id
+        _TEAM_LATEST_RUN_ID = run_id
+        if len(_TEAM_RUNS) > 25:
+            oldest = next(iter(_TEAM_RUNS))
+            if oldest != run_id:
+                _TEAM_RUNS.pop(oldest, None)
 
 
 class ChatJobManager:
@@ -585,10 +730,11 @@ def _run_cowork_step_llm(
     sys_prompt: str,
     num_ctx: int,
     max_tokens: int,
+    target_model: Optional[str] = None,
 ) -> Tuple[bool, str]:
-    has_keys = is_internet_enabled() and has_usable_cloud_keys()
-    active_m = get_current_model()
-    if has_keys and is_cloud_model(active_m):
+    active_m = (target_model or "").strip() or get_current_model()
+    use_cloud = _can_route_model_via_cloud(active_m)
+    if use_cloud:
         try:
             ok, reply = query_cloud_ai(
                 prompt=f"{sys_prompt}\n\n{step_prompt}",
@@ -602,12 +748,12 @@ def _run_cowork_step_llm(
             pass
     try:
         target_loc = active_m
-        if not target_loc or target_loc.lower() in ("auto", "auto:smart", "auto:fast", "fusion"):
+        if not target_loc or target_loc.lower() in ("auto", "auto:smart", "auto:fast", "fusion") or is_cloud_model(target_loc):
             models_list, _ = get_all_installed_local_models()
             inst_names = [m["name"] for m in models_list if m.get("model_type") != "image"]
             if inst_names:
                 target_loc = resolve_local_virtual_model(target_loc or "auto:smart", inst_names)
-        if target_loc:
+        if target_loc and not is_cloud_model(target_loc):
             ok_loc, rep_loc = _execute_local_ollama_query(
                 target_loc,
                 f"{sys_prompt}\n\n{step_prompt}",
@@ -618,7 +764,7 @@ def _run_cowork_step_llm(
                 return True, rep_loc
     except Exception:
         pass
-    if has_keys:
+    if use_cloud or (is_internet_enabled() and has_usable_cloud_keys()):
         try:
             ok_c, reply_c, _, _ = _call_cloud_chat_with_fallback(
                 active_m, step_prompt, history=[], system_prompt=sys_prompt
@@ -660,7 +806,7 @@ def _run_cowork_background_loop(task_id: str, mode: str = "team") -> None:
     blackboard = SubconsciousBlackboard(session_id=f"cowork_{task_id}")
     watchdog = StuckDetectorWatchdog(step_timeout_sec=180.0, max_identical_window=2, max_low_conf_streak=2, max_recoveries=3)
 
-    active_m = get_current_model()
+    active_m = (getattr(task, "model_name", "") or "").strip() or get_current_model()
     ctx_budget = _get_adaptive_budget(
         is_cloud=is_cloud_model(active_m),
         deep_mode=True,
@@ -694,6 +840,53 @@ def _run_cowork_background_loop(task_id: str, mode: str = "team") -> None:
 
         step_id = item["id"]
         step_name = item["task"]
+        step_role = "qa_engineer" if idx == total_steps - 1 else ("senior_developer" if mode == "team" else "planner")
+        base_pct = int((idx / total_steps) * 85) + 5
+        _store_team_run_snapshot(
+            f"cowork_{task_id}",
+            {
+                "task": task.title,
+                "cowork_task_id": task_id,
+                "status": "RUNNING",
+                "overall_progress_pct": base_pct,
+                "active_role": step_role,
+                "current_handoff": {
+                    "from_role": "project_manager",
+                    "to_role": step_role,
+                    "performative": "REQUEST",
+                    "label": f"Step #{step_id}/{total_steps}: {step_name[:80]}",
+                    "seq": idx + 1,
+                },
+                "execution_policy": {
+                    "mode": "sequential_local",
+                    "reason": "Sequential step execution with checkpoint recovery",
+                    "cloud_fallback_available": bool(is_internet_enabled() and has_usable_cloud_keys()),
+                },
+                "roles": {
+                    **_build_idle_office_state().get("roles", {}),
+                    "project_manager": {
+                        "role": "project_manager",
+                        "title": "Product & Project Manager",
+                        "status": "DONE" if idx > 0 else "WORKING",
+                        "progress_pct": 100 if idx > 0 else 45,
+                        "assigned_model": active_m,
+                        "current_task": f"Managing Cowork checklist ({idx}/{total_steps})",
+                        "thoughts": [f"Coordinating '{task.title}' in sequential memory-safe mode."],
+                        "artifacts": [],
+                    },
+                    step_role: {
+                        "role": step_role,
+                        "title": step_role.replace("_", " ").title(),
+                        "status": "WORKING",
+                        "progress_pct": min(90, int(((idx + 0.5) / total_steps) * 100)),
+                        "assigned_model": active_m,
+                        "current_task": f"Step #{step_id}: {step_name[:120]}",
+                        "thoughts": [f"Working on step #{step_id} with context budget {ctx_budget.num_ctx} tokens."],
+                        "artifacts": [],
+                    },
+                },
+            },
+        )
         _cowork_orchestrator.update_task_progress(
             task_id,
             message=f"Starting step #{step_id}/{total_steps}: '{step_name}' (branch={watchdog._low_conf_streak})",
@@ -710,10 +903,13 @@ def _run_cowork_background_loop(task_id: str, mode: str = "team") -> None:
 
             graph_ctx = graph.retrieve_relevant_context(f"{task.goal} {step_name}", top_k=6, max_chars=3000)
             bb_ctx = blackboard.format_context(max_chars=2000)
+            cw_skill_cmd = resolve_skill_slash_command(task.goal, _plugin_mgr, project_path=task.workspace_dir or "")
             learned_ctx_cw, applied_cw = _skill_learner.build_skills_context(
                 f"{task.title} {task.goal} {step_name}",
                 base_catalog=SKILLS_CATALOG,
                 max_chars=1200,
+                project_path=task.workspace_dir or "",
+                force_skill_ids=[cw_skill_cmd["skill_id"]] if cw_skill_cmd else None,
             )
             if applied_cw:
                 for sk in applied_cw:
@@ -749,6 +945,7 @@ def _run_cowork_background_loop(task_id: str, mode: str = "team") -> None:
                 sys_prompt,
                 num_ctx=ctx_budget.num_ctx,
                 max_tokens=ctx_budget.max_tokens,
+                target_model=active_m,
             )
             if not ok_step:
                 raw_step_reply = (
@@ -818,6 +1015,18 @@ def _run_cowork_background_loop(task_id: str, mode: str = "team") -> None:
             summary_step = step_reply.strip()
             if len(summary_step) > 450:
                 summary_step = summary_step[:450] + "..."
+            done_pct = int(((idx + 1) / total_steps) * 95)
+            with _TEAM_RUNS_LOCK:
+                cw_snap = _TEAM_RUNS.get(f"cowork_{task_id}")
+                if cw_snap:
+                    cw_snap["overall_progress_pct"] = done_pct
+                    r_map = cw_snap.setdefault("roles", {})
+                    if step_role in r_map:
+                        r_map[step_role]["status"] = "DONE"
+                        r_map[step_role]["progress_pct"] = 100
+                        r_map[step_role]["thoughts"] = [
+                            parsed["thinking"][:280] or f"Completed step #{step_id} (confidence {conf:.2f})."
+                        ]
             _cowork_orchestrator.update_task_progress(
                 task_id,
                 message=f"Step #{step_id} completed (conf={conf:.2f}, ctx={ctx_budget.num_ctx}):\n{summary_step}",
@@ -1651,13 +1860,14 @@ def get_plugins_config_path() -> Path:
     return p
 
 
-def load_plugins_list() -> List[Dict[str, Any]]:
-    custom_plugins = _plugin_mgr.load_all_custom_plugins()
+def load_plugins_list(project_path: str = "", include_external: bool = False) -> List[Dict[str, Any]]:
+    custom_plugins = _plugin_mgr.load_all_custom_plugins(project_path=project_path, include_external=include_external)
     all_plugins = []
     for s in SKILLS_CATALOG:
         enriched = dict(s)
         enriched.setdefault("trust_score", 100)
         enriched.setdefault("trust_badge", "CORE")
+        enriched.setdefault("scope", "core")
         all_plugins.append(enriched)
     seen_ids = {s["id"] for s in all_plugins}
     for cp in custom_plugins:
@@ -2113,9 +2323,11 @@ def open_native_folder_dialog(title: str = "Select Project Workspace Folder", in
                 cmd = [picker_exe, title, out_txt]
                 if initial_path and os.path.isdir(initial_path):
                     cmd.append(initial_path)
+                flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) if sys.platform == "win32" else 0
                 proc = subprocess.run(
                     cmd,
                     capture_output=True,
+                    creationflags=flags,
                     timeout=300.0,
                 )
                 if proc.returncode == 0:
@@ -2173,9 +2385,11 @@ if ($res -eq [System.Windows.Forms.DialogResult]::OK -and $f.SelectedPath) {
             if initial_path and os.path.isdir(initial_path):
                 cmd.append(initial_path)
 
+            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) if sys.platform == "win32" else 0
             ps_proc = subprocess.run(
                 cmd,
                 capture_output=True,
+                creationflags=flags,
                 timeout=180.0,
             )
             try:
@@ -3319,6 +3533,98 @@ def _resolve_ui_dir(desktop_dir: Optional[Path] = None) -> Path:
     return base
 
 
+_IMAGE_NON_VISUAL_EXCLUSION_RE = re.compile(
+    r"\b(?:website|web\s*app|webapp|html|css|javascript|typescript|react|next\.?js|vue|python|code|script|"
+    r"api|endpoint|server|sql|database|unit\s*test|pytest|bug|error|traceback|function|class\s+|algorithm|"
+    r"how\s+to\b|how\s+do\b|what\s+is\b|why\s+does\b|explain\b|summarize\b|translate\b|essay|email|article)\b",
+    re.IGNORECASE,
+)
+
+_IMAGE_VISUAL_NOUN_RE = re.compile(
+    r"\b(?:image|img|picture|pic|photo|photograph|illustration|painting|portrait|wallpaper|logo|poster|"
+    r"avatar|banner|thumbnail|icon|cartoon|anime|artwork|sketch|scene|pinthura|pinthurayak|chithra|chithrayak)\b",
+    re.IGNORECASE,
+)
+
+_IMAGE_ADVISORY_RE = re.compile(
+    r"\b(?:suggest\w*|sugget\w*|idea\w*|prompt\w*|recommend\w*|option\w*|choices?|example\w*|monawada|kiyanna)\b",
+    re.IGNORECASE,
+)
+
+_IMAGE_ACTION_VERB_RE = re.compile(
+    r"^\s*(?:(?:please|can\s+you|could\s+you|would\s+you|kindly|mata|poddak|mata\s+poddak)\s+)*"
+    r"(?:generate|genarate|generat|genrate|create|draw|paint|sketch|render|illustrate|design|make)\s+"
+    r"(?:(?:an?|the|me|for\s+me)\s+)*(.+)$",
+    re.IGNORECASE,
+)
+
+
+def _extract_natural_image_prompt(prompt_text: str) -> Optional[str]:
+    """Detects natural-language image synthesis requests (with or without `/image`, even with typos like `genarate`)."""
+    raw = (prompt_text or "").strip()
+    if not raw:
+        return None
+    low = raw.lower()
+    if low.startswith(("/image ", "/img ", "/image\n", "/img\n")) or low in ("/image", "/img"):
+        return re.sub(r"^/(?:image|img)\s*", "", raw, flags=re.IGNORECASE).strip()
+
+    # Negative control: asking for image suggestions, ideas, or prompt recommendations is NEVER direct synthesis
+    if _IMAGE_ADVISORY_RE.search(low):
+        return None
+
+    # Negative control: coding/website/documentation questions are NEVER intercepted
+    if _IMAGE_NON_VISUAL_EXCLUSION_RE.search(low) and not re.search(
+        r"\b(?:generate|genarate|draw|paint|sketch|render|create)\s+(?:an?\s+)?(?:image|picture|photo|illustration|portrait|logo|wallpaper|poster|artwork)\b",
+        low,
+    ):
+        return None
+    if low.startswith(("who ", "what ", "why ", "when ", "where ", "which ", "how ")):
+        return None
+
+    # Pattern 1: Singlish visual requests ("sunset beach ekaka photo ekak hadanna", "mata ... pinthurayak andanna")
+    if _IMAGE_VISUAL_NOUN_RE.search(low) and re.search(
+        r"\b(?:hadanna|hadala|andanna|adanna|draw|paint|generate|genarate|generat|create|make|render|design)\b",
+        low,
+    ):
+        cleaned = re.sub(
+            r"(?i)^(?:please|can\s+you|could\s+you|mata|poddak)\s+",
+            "",
+            raw,
+        ).strip()
+        cleaned = re.sub(
+            r"(?i)\b(?:generate|genarate|generat|create|draw|paint|render|make)\s+(?:an?\s+)?(?:image|picture|pic|photo|illustration|artwork|wallpaper|logo|poster)\s*(?::|\b(?:of|for|about|with)\b)?\s*",
+            "",
+            cleaned,
+        ).strip()
+        cleaned = re.sub(r"(?i)\b(?:ekaka|ekak|hadala\s+denna|hadanna|andanna|adanna|pinthurayak|chithrayak|photo\s+ekak|image\s+ekak)\b", "", cleaned).strip()
+        return cleaned or raw
+
+    # Pattern 2: Direct action phrasing like "can you genarate sunset beach" or "draw cyberpunk cityscape"
+    m = _IMAGE_ACTION_VERB_RE.match(raw)
+    if m and not low.endswith("?"):
+        subject = (m.group(1) or "").strip()
+        if subject and len(subject.split()) <= 24:
+            subject = re.sub(
+                r"(?i)^(?:an?\s+)?(?:image|picture|pic|photo|illustration|painting|sketch|artwork)\s+(?:of|showing|with|about)?\s*",
+                "",
+                subject,
+            ).strip()
+            if subject and not _IMAGE_NON_VISUAL_EXCLUSION_RE.search(subject):
+                return subject
+    return None
+
+
+def _extract_llm_image_action_json(reply_text: str) -> Optional[str]:
+    """Recovers `{ "action": "generate_image", "prompt": "..." }` JSON accidentally emitted by text models."""
+    txt = str(reply_text or "").strip()
+    if '"generate_image"' not in txt and "'generate_image'" not in txt:
+        return None
+    m = re.search(r"\{[\s\S]*?\"action\"\s*:\s*\"generate_image\"[\s\S]*?\"prompt\"\s*:\s*\"([^\"]{3,500})\"[\s\S]*?\}", txt)
+    if m:
+        return m.group(1).strip()
+    return None
+
+
 def _looks_like_image_generation_request(prompt_text: str) -> bool:
     """Distinguishes visual image-generation requests from general text/coding/Q&A questions when an image model is selected."""
     txt = (prompt_text or "").strip().lower()
@@ -3326,13 +3632,12 @@ def _looks_like_image_generation_request(prompt_text: str) -> bool:
         return False
     if txt.startswith(("/image", "/img")):
         return True
-    visual_tokens = (
-        "draw", "paint", "painting", "sketch", "illustrate", "illustration", "render",
-        "image", "picture", "photo", "portrait", "wallpaper", "logo", "poster", "avatar",
-        "banner", "thumbnail", "icon", "cartoon", "anime", "art", "pinthura", "chithra",
+    if _extract_natural_image_prompt(prompt_text) is not None:
+        return True
+    has_visual = bool(_IMAGE_VISUAL_NOUN_RE.search(txt)) or any(
+        re.search(rf"\b{tok}\b", txt) for tok in ("draw", "paint", "sketch", "illustrate", "render", "genarate", "generate")
     )
-    has_visual = any(re.search(rf"\b{re.escape(tok)}\b", txt) for tok in visual_tokens)
-    if has_visual and not txt.startswith(("how to ", "what is a ", "explain ", "why does ", "write python ", "write code ")):
+    if has_visual and not _IMAGE_NON_VISUAL_EXCLUSION_RE.search(txt):
         return True
     chat_question_starts = (
         "who ", "what ", "why ", "when ", "where ", "which ", "how ", "can you explain",
@@ -3574,12 +3879,22 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         # 6. Project file content
         elif path == "/api/projects/file/content":
             self._handle_project_file_content(query_params)
-        # 7. AI Team roster
+        # 7. AI Team roster & live Virtual Software Office status
         elif path == "/api/team/roster":
             self._handle_team_roster()
+        elif path == "/api/team/status":
+            self._handle_team_status(query_params)
         # 8. Skills list
         elif path == "/api/skills":
-            self._handle_skills_list()
+            self._handle_skills_list(query_params)
+        elif path == "/api/skills/read":
+            sid = query_params.get("id", [""])[0].strip()
+            proj_q = query_params.get("project_path", [""])[0].strip()
+            detail = _plugin_mgr.read_skill_bundle_detail(sid, project_path=proj_q, include_external=True) if sid else None
+            if detail is None:
+                self._send_json({"success": False, "error": f"Skill '{sid}' not found."}, status=404)
+            else:
+                self._send_json({"success": True, "skill": detail})
         # 9. Live weather
         elif path == "/api/weather":
             city = query_params.get("city", [""])[0]
@@ -3628,7 +3943,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._send_json({"success": True, "resources": res_list})
         elif path == "/api/mcp/prompts":
             prompts = [asdict(p) for p in mcp_client.MCPRegistry.list_all_prompts()]
-            plugin_cmds = _plugin_mgr.collect_plugin_slash_commands()
+            proj_q = query_params.get("project_path", [""])[0].strip()
+            plugin_cmds = _plugin_mgr.collect_plugin_slash_commands(project_path=proj_q)
             self._send_json({"success": True, "prompts": prompts, "plugin_commands": plugin_cmds})
         elif path == "/api/mcp/firewall":
             self._send_json({"success": True, "events": _mcp_hub.get_firewall_log(limit=60)})
@@ -3636,7 +3952,10 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             m_name = query_params.get("model", [get_current_model()])[0] or get_current_model()
             b = _get_adaptive_budget(is_cloud=is_cloud_model(m_name), deep_mode=False, has_project=False)
             self._send_json({"success": True, "budget": asdict(b)})
-        # 10b2. Desktop Control Capabilities
+        elif path == "/api/finetune/status":
+            rid = query_params.get("recipe", ["gemma3-270m"])[0] or "gemma3-270m"
+            self._send_json(finetune_studio.assess_finetune_readiness(recipe_id=rid))
+        # 10b2. Desktop Control Capabilities & Dev Server Status
         elif path == "/api/desktop/capabilities":
             ui_bin = find_ui_agent_binary()
             _, _, v_mode, v_model = _build_desktop_model_callbacks(get_current_model())
@@ -3647,6 +3966,10 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 "vision_mode": v_mode,
                 "vision_model": v_model,
             })
+        elif path == "/api/desktop/dev_server_status":
+            sid = (query_params.get("server_id", [""])[0] or "").strip()
+            st = terminal_executor.get_dev_server_status(sid)
+            self._send_json(st, status=200 if st.get("success") else 404)
         elif path == "/api/tools/status":
             self._handle_tools_status()
         # 10c. Plugins & Learned Skills List
@@ -3705,6 +4028,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             diag_kind = (query_params.get("kind", ["wifi"])[0] or "wifi").strip().lower()
             diag_payload = self._run_pc_diagnostic_action({"kind": diag_kind, "command": query_params.get("cmd", [""])[0]})
             self._send_json(diag_payload)
+        elif path == "/api/desktop/dev_servers":
+            self._send_json({"success": True, "servers": terminal_executor.list_dev_servers()})
         elif path == "/api/github/config":
             self._send_json({"success": True, **github_tools.get_github_token_status()})
         elif path == "/api/github/status":
@@ -3930,10 +4255,37 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             p_url = body.get("provider_url", "").strip()
             key = body.get("api_key", "").strip()
             m_type = body.get("model_type", "chat").strip()
-            prov = body.get("provider", "custom").strip()
+            prov = (body.get("provider") or "").strip().lower()
+            if not prov or prov == "custom":
+                try:
+                    from research.cloud_ai import _infer_provider_from_url
+                    prov = _infer_provider_from_url(p_url)
+                except Exception:
+                    try:
+                        from cloud_ai import _infer_provider_from_url
+                        prov = _infer_provider_from_url(p_url)
+                    except Exception:
+                        prov = "custom"
+            prov = prov or "custom"
+            is_zero = bool(CLOUD_PROVIDERS.get(prov, {}).get("zero_key", False))
+            if not key and is_zero:
+                key = "zero-key-open"
+            if not key and p_url:
+                try:
+                    from urllib.parse import urlsplit as _usplit
+                    _up = _usplit(p_url)
+                    if _up.hostname in ("127.0.0.1", "localhost", "::1") and _up.port in (11434, 3001):
+                        key = "zero-key-open"
+                except Exception:
+                    pass
             if m_name and p_url and key:
-                saved = add_configured_model(m_name, p_url, key, m_type, prov)
-                self._send_json({"success": True, "model": saved})
+                try:
+                    saved = add_configured_model(m_name, p_url, key, m_type, prov)
+                    safe_model = {k: v for k, v in saved.items() if k != "api_key"}
+                    safe_model["has_key"] = bool(saved.get("api_key"))
+                    self._send_json({"success": True, "model": safe_model})
+                except Exception as exc:
+                    self._send_json({"success": False, "error": str(exc)}, status=400)
             else:
                 self._send_json({"success": False, "error": "Model name, provider URL, and API key are required."}, status=400)
         # 5. Delete Cloud Model
@@ -4002,15 +4354,24 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 self._send_json({"success": False, "error": "Provider is required."}, status=400)
         # 5d. Test provider connection and latency
         elif path == "/api/cloud/test_connection":
-            prov = body.get("provider", "").strip().lower()
+            prov = (body.get("provider") or "").strip().lower()
             key = (body.get("key") or body.get("api_key") or "").strip() or None
-            ok_test, test_msg, test_sec = test_provider_connection(prov, key)
+            provider_url = (body.get("provider_url") or "").strip() or None
+            model_name = (body.get("model_name") or "").strip() or None
+            model_type = (body.get("model_type") or "chat").strip().lower()
+            ok_test, test_msg, test_sec = test_provider_connection(
+                prov,
+                key,
+                provider_url=provider_url,
+                model_name=model_name,
+                model_type=model_type,
+            )
             self._send_json({
                 "success": ok_test,
                 "message": test_msg,
                 "error": test_msg if not ok_test else None,
                 "latency_sec": test_sec,
-                "provider": prov,
+                "provider": prov or "custom",
             })
         # 6. Generate Image Endpoint (Offline local sd.cpp when installed, else fail-closed online check)
         elif path == "/api/image/generate":
@@ -4063,6 +4424,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._handle_team_assign(body)
         elif path == "/api/team/run":
             self._handle_team_run(body)
+        elif path == "/api/team/cancel":
+            self._handle_team_cancel(body)
         elif path == "/api/team/explore":
             self._handle_team_explore(body)
         elif path == "/api/team/plan":
@@ -4196,18 +4559,27 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 return
             if pending.get("kind") == "terminal_command":
                 spec = pending.get("spec") or {}
+                custom_cmd = str(body.get("custom_command") or "").strip()
+                cmd_to_run = custom_cmd or str(spec.get("command") or "")
+                sh_kind = str(spec.get("shell") or "powershell")
+                cwd_val = spec.get("cwd") or None
+                session_allow = bool(body.get("session_allow", False))
                 term_res = terminal_executor.run_terminal_task(
-                    command=str(spec.get("command") or ""),
-                    shell_kind=str(spec.get("shell") or "powershell"),
-                    cwd=spec.get("cwd") or None,
+                    command=cmd_to_run,
+                    shell_kind=sh_kind,
+                    cwd=cwd_val,
                     approved=True,
                 )
+                allowed_prefix = ""
+                if term_res.get("success") and session_allow and not term_res.get("blocked"):
+                    allowed_prefix = terminal_executor.allow_prefix_for_session(cwd_val, cmd_to_run) or ""
                 self._send_json({
                     "success": bool(term_res.get("success", False)),
                     "status": "completed" if term_res.get("success") else "failed",
                     "summary": term_res.get("summary") or term_res.get("error") or "Terminal task finished.",
                     "markdown": term_res.get("markdown") or "",
                     "visual_data": term_res,
+                    "session_allowed_prefix": allowed_prefix,
                     "error": term_res.get("error"),
                 })
                 return
@@ -4221,6 +4593,52 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 "summary": res.summary,
                 "steps": res.steps,
                 "error": res.error or None,
+            })
+        elif path == "/api/desktop/stop_dev_server":
+            sid = str(body.get("server_id") or "").strip()
+            res_stop = terminal_executor.stop_dev_server(sid)
+            self._send_json(res_stop, status=200 if res_stop.get("success") else 404)
+        elif path == "/api/desktop/open_preview":
+            req_url = str(body.get("url") or "").strip()
+            proj_dir = str(body.get("project_dir") or "").strip()
+            open_browser = bool(body.get("open_browser", True))
+            inspect_only = bool(body.get("inspect", True))
+            target_url = ""
+            preview_info: Dict[str, Any] = {}
+            if req_url:
+                low_u = req_url.lower()
+                if not (low_u.startswith("http://127.0.0.1:") or low_u.startswith("http://localhost:")):
+                    self._send_json({"success": False, "error": "Only local loopback preview URLs are permitted."}, status=403)
+                    return
+                try:
+                    net_guard.validate_url(req_url, allow_private=True)
+                    target_url = req_url
+                except Exception as exc:
+                    self._send_json({"success": False, "error": str(exc)}, status=400)
+                    return
+                if inspect_only:
+                    preview_info = terminal_executor.inspect_loopback_web_preview(target_url)
+            elif proj_dir:
+                st_res = _start_or_reuse_static_preview(proj_dir)
+                if not st_res.get("success"):
+                    self._send_json(st_res, status=400)
+                    return
+                target_url = st_res["url"]
+                preview_info = st_res.get("preview") or {}
+            else:
+                self._send_json({"success": False, "error": "Provide a loopback url or project_dir."}, status=400)
+                return
+            opened = False
+            if open_browser and target_url:
+                try:
+                    opened = bool(webbrowser.open(target_url, new=2))
+                except Exception:
+                    opened = False
+            self._send_json({
+                "success": True,
+                "url": target_url,
+                "opened": opened,
+                "preview": preview_info,
             })
         elif path == "/api/desktop/abort":
             _desktop_abort_event.set()
@@ -4375,6 +4793,59 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 self._send_json({"success": False, "allowed": False, "error": f"Elicitation Form Mode cannot request secret field '{bad_field}'."}, status=400)
             else:
                 self._send_json({"success": True, "allowed": True})
+        elif path == "/api/finetune/dataset":
+            max_ex = max(5, min(int(body.get("max_examples") or 200), 1000))
+            extra_pairs = body.get("extra_pairs") if isinstance(body.get("extra_pairs"), list) else None
+            self._send_json(finetune_studio.build_safe_sharegpt_dataset(extra_pairs=extra_pairs, max_examples=max_ex))
+        elif path == "/api/finetune/generate":
+            rid = str(body.get("recipe_id") or "gemma3-270m").strip()
+            ds_path = str(body.get("dataset_path") or "").strip()
+            out_name = str(body.get("output_name") or "hugur-custom-lora").strip()
+            steps = int(body.get("max_steps") or 60)
+            lora_r = int(body.get("lora_r") or 16)
+            res_ft = finetune_studio.generate_finetune_artifacts(
+                recipe_id=rid,
+                dataset_path=ds_path,
+                output_name=out_name,
+                max_steps=steps,
+                lora_r=lora_r,
+            )
+            self._send_json(res_ft, status=200 if res_ft.get("success") else 400)
+        elif path == "/api/finetune/run":
+            sp = str(body.get("script_path") or "").strip()
+            confirmed = bool(body.get("confirm") or body.get("confirmed"))
+            res_run = finetune_studio.launch_local_finetune(script_path=sp, confirmed=confirmed)
+            self._send_json(res_run, status=200 if res_run.get("success") else (403 if res_run.get("needs_confirmation") else 400))
+        elif path == "/api/skills/optimize":
+            skill_id = str(body.get("skill_id") or "").strip()
+            proj_p = str(body.get("project_path") or "").strip()
+            scenarios = body.get("scenarios") if isinstance(body.get("scenarios"), list) else None
+            criteria = body.get("criteria") if isinstance(body.get("criteria"), list) else None
+            rounds = max(1, min(int(body.get("max_rounds") or 2), 4))
+            active_m = get_current_model()
+            local_m_list, _ = get_all_installed_local_models()
+            inst_names = [m["name"] for m in local_m_list]
+
+            def _opt_llm(sys_p: str, usr_p: str) -> Tuple[bool, str]:
+                comb = f"{sys_p}\n\n{usr_p}"
+                if _can_route_model_via_cloud(active_m):
+                    ok_c, rep_c = query_cloud_ai(prompt=comb, model=active_m, temperature=0.2)
+                    if ok_c and rep_c:
+                        return True, rep_c
+                if inst_names:
+                    tgt = active_m if active_m in inst_names else resolve_local_virtual_model(active_m, inst_names)
+                    return _execute_local_ollama_query(tgt, comb, temperature=0.2, num_ctx=4096)
+                return False, ""
+
+            opt_res = _skill_learner.optimize_skill_with_autoresearch(
+                skill_id=skill_id,
+                llm_fn=_opt_llm,
+                scenarios=scenarios,
+                criteria=criteria,
+                max_rounds=rounds,
+                project_path=proj_p,
+            )
+            self._send_json(opt_res, status=200 if opt_res.get("success") else 400)
         # 17. Save Custom Plugin (with PluginScanner Trust Scoring)
         elif path == "/api/plugins/save":
             p_name = body.get("name", "").strip()
@@ -4410,6 +4881,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         # 18. Delete Custom Plugin
         elif path == "/api/plugins/delete":
             p_id = body.get("id", "").strip()
+            proj_p = str(body.get("project_path") or "").strip()
             cfg_p = get_plugins_config_path()
             curr = []
             if cfg_p.is_file():
@@ -4425,10 +4897,113 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     bundle_dir = _plugin_mgr.bundles_dir / safe_pid
                     if bundle_dir.is_dir():
                         shutil.rmtree(bundle_dir, ignore_errors=True)
-                self._send_json({"success": True, "plugins": load_plugins_list()})
+                    if proj_p and p_id.startswith("proj_") and os.path.isdir(proj_p) and not ingest._is_symlink_or_reparse(proj_p):
+                        ws_root = Path(proj_p).resolve()
+                        slug_part = sanitize_skill_slug(p_id[len("proj_"):].replace("_", "-"))
+                        ws_skill_dir = ws_root / ".hugur" / "skills" / slug_part
+                        if ws_skill_dir.is_dir() and not ingest._is_symlink_or_reparse(ws_skill_dir):
+                            try:
+                                if ws_skill_dir.resolve().is_relative_to(ws_root):
+                                    shutil.rmtree(ws_skill_dir, ignore_errors=True)
+                            except Exception:
+                                pass
+                self._send_json({"success": True, "plugins": load_plugins_list(project_path=proj_p)})
             except Exception as e:
                 self._send_json({"success": False, "error": str(e)}, status=500)
-        # 18b. Distill Workflow Skill from Chat Turn
+        # 18b. Distill Workflow Skill Preview (Chat / Multi-Turn Session / Cowork Task)
+        elif path == "/api/skills/preview_distill":
+            u_prompt = str(body.get("prompt") or "").strip()
+            a_reply = str(body.get("response") or "").strip()
+            sess_id = str(body.get("session_id") or "").strip()
+            task_id = str(body.get("task_id") or "").strip()
+            proj_p = str(body.get("project_path") or "").strip()
+            scope_val = str(body.get("scope") or "global").strip().lower()
+            hist = body.get("history") if isinstance(body.get("history"), list) else None
+            use_llm = bool(body.get("use_llm", True))
+
+            task_summary = None
+            if task_id:
+                t_obj = _cowork_orchestrator._tasks.get(task_id)
+                if t_obj is not None:
+                    task_summary = asdict(t_obj)
+                    proj_p = proj_p or t_obj.workspace_dir or ""
+            if not hist and sess_id and not task_summary:
+                hist = _chat_job_manager.load_session_history(sess_id, max_messages=12)
+
+            llm_helper = None
+            if use_llm:
+                active_m = get_current_model()
+                local_m_list, _ = get_all_installed_local_models()
+                inst_names = [m["name"] for m in local_m_list]
+                can_cloud = _can_route_model_via_cloud(active_m)
+                if can_cloud or (inst_names and is_ollama_running()):
+                    def _distill_llm(sys_p: str, usr_p: str) -> Tuple[bool, str]:
+                        comb = f"{sys_p}\n\n{usr_p}"
+                        if can_cloud:
+                            ok_c, rep_c = query_cloud_ai(prompt=comb, model=active_m, temperature=0.2)
+                            if ok_c and rep_c:
+                                return True, rep_c
+                        if inst_names and is_ollama_running():
+                            tgt = active_m if active_m in inst_names else resolve_local_virtual_model(active_m, inst_names)
+                            return _execute_local_ollama_query(tgt, comb, temperature=0.2, num_ctx=4096)
+                        return False, ""
+                    llm_helper = _distill_llm
+
+            draft_res = _skill_learner.distill_workflow_draft(
+                prompt=u_prompt,
+                response=a_reply,
+                history=hist,
+                task_summary=task_summary,
+                project_path=proj_p,
+                scope=scope_val,
+                llm_fn=llm_helper,
+            )
+            self._send_json(draft_res, status=200 if draft_res.get("success") else 400)
+        # 18c. Save Reviewed Distilled Skill (Global or Workspace .hugur/skills)
+        elif path == "/api/skills/save_distilled":
+            proj_p = str(body.get("project_path") or "").strip()
+            res_save = _skill_learner.save_distilled_skill(
+                skill_id=str(body.get("id") or "").strip(),
+                name=str(body.get("name") or "").strip(),
+                slug=str(body.get("slug") or "").strip(),
+                description=str(body.get("description") or "").strip(),
+                skill_md=str(body.get("skill_md") or "").strip(),
+                category=str(body.get("category") or "Workflow Skill").strip(),
+                tags=body.get("tags") if isinstance(body.get("tags"), list) else None,
+                scope=str(body.get("scope") or "global").strip().lower(),
+                project_path=proj_p,
+            )
+            if res_save.get("success"):
+                res_save["plugins"] = load_plugins_list(project_path=proj_p)
+            self._send_json(res_save, status=200 if res_save.get("success") else 400)
+        # 18d. Update Existing Skill SKILL.md (with fail-closed scan)
+        elif path == "/api/skills/update":
+            sid = str(body.get("id") or "").strip()
+            new_md = str(body.get("skill_md") or "").strip()
+            proj_p = str(body.get("project_path") or "").strip()
+            existing = _plugin_mgr.read_skill_bundle_detail(sid, project_path=proj_p, include_external=True) if sid else None
+            if not existing:
+                self._send_json({"success": False, "error": f"Skill '{sid}' not found."}, status=404)
+            else:
+                target_scope = str(body.get("scope") or existing.get("scope") or "global").strip().lower()
+                if existing.get("workspace_source") and existing["workspace_source"] != ".hugur/skills":
+                    # Promoting/updating an external workspace skill writes a trusted copy to .hugur/skills
+                    target_scope = "project" if proj_p else "global"
+                upd_res = _skill_learner.save_distilled_skill(
+                    skill_id=existing.get("id", sid),
+                    name=str(body.get("name") or existing.get("name") or sid),
+                    slug=str(body.get("slug") or existing.get("slug") or sid),
+                    description=str(body.get("description") or existing.get("description") or ""),
+                    skill_md=new_md,
+                    category=str(body.get("category") or existing.get("category") or "Workflow Skill"),
+                    tags=existing.get("tags") or [],
+                    scope=target_scope,
+                    project_path=proj_p,
+                )
+                if upd_res.get("success"):
+                    upd_res["plugins"] = load_plugins_list(project_path=proj_p)
+                self._send_json(upd_res, status=200 if upd_res.get("success") else 400)
+        # 18e. Legacy / Fast Save Skill from Chat Turn
         elif path == "/api/skills/learn_from_chat":
             u_prompt = body.get("prompt", "").strip()
             a_reply = body.get("response", "").strip()
@@ -4473,6 +5048,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             items = body.get("checklist", [])
             exec_mode = body.get("mode", "team").strip() or "team"
             runbook = body.get("runbook", "auto").strip() or "auto"
+            task_model = str(body.get("model") or "").strip()
             auto_run = bool(body.get("auto_run", False))
             task = _cowork_orchestrator.start_task(
                 title=title,
@@ -4481,6 +5057,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 checklist_items=items,
                 mode=exec_mode,
                 runbook=runbook,
+                model_name=task_model,
             )
             if auto_run:
                 _agent_executor.submit(_run_cowork_background_loop, task.task_id, exec_mode)
@@ -4697,9 +5274,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         user_prompt: str,
         temperature: float = 0.78,
     ) -> Tuple[bool, str]:
-        has_keys = is_internet_enabled() and has_usable_cloud_keys()
         active_m = get_current_model()
-        if has_keys and is_cloud_model(active_m):
+        use_cloud = _can_route_model_via_cloud(active_m)
+        if use_cloud:
             try:
                 ok, reply = query_cloud_ai(
                     prompt=f"{sys_prompt}\n\n{user_prompt}",
@@ -4725,7 +5302,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     return True, rep_loc
             except Exception:
                 pass
-        if has_keys:
+        if use_cloud or (is_internet_enabled() and has_usable_cloud_keys()):
             try:
                 ok_c, reply_c, _, _ = _call_cloud_chat_with_fallback(
                     active_m, user_prompt, history=[], system_prompt=sys_prompt
@@ -5006,6 +5583,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 "models": meta.get("models", []),
                 "type": meta.get("type", "chat"),
                 "is_free": meta.get("is_free", False),
+                "zero_key": meta.get("zero_key", False),
+                "signup_url": meta.get("signup_url", ""),
                 "speed_rank": meta.get("speed_rank", 70),
                 "intel_rank": meta.get("intel_rank", 70),
                 "rpm_cap": meta.get("rpm_cap", 30),
@@ -5329,10 +5908,52 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         ok, msg = reg.set_role_model(role, model, persist=True)
         self._send_json({"success": ok, "message": msg, "role": role, "model": model})
 
+    def _handle_team_status(self, query_params: Optional[Dict[str, List[str]]] = None) -> None:
+        qp = query_params or {}
+        run_id = (qp.get("run_id", [""])[0] or "").strip()
+        task_id = (qp.get("task_id", [""])[0] or "").strip()
+        lookup_id = run_id or (f"cowork_{task_id}" if task_id else "")
+        with _TEAM_RUNS_LOCK:
+            if lookup_id and lookup_id in _TEAM_RUNS:
+                raw_snap = _TEAM_RUNS[lookup_id]
+            elif not lookup_id and _TEAM_LATEST_RUN_ID and _TEAM_LATEST_RUN_ID in _TEAM_RUNS:
+                raw_snap = _TEAM_RUNS[_TEAM_LATEST_RUN_ID]
+            else:
+                raw_snap = _build_idle_office_state()
+            snap = {k: v for k, v in raw_snap.items() if not str(k).startswith("_")}
+        self._send_json({"success": True, **snap})
+
+    def _handle_team_cancel(self, body: Dict[str, Any]) -> None:
+        run_id = str(body.get("run_id") or "").strip()
+        snap: Dict[str, Any] = {}
+        ev = None
+        with _TEAM_RUNS_LOCK:
+            target_id = run_id or _TEAM_LATEST_RUN_ID
+            ev = _TEAM_CANCEL_EVENTS.get(target_id) if target_id else None
+            if ev is not None and hasattr(ev, "set"):
+                ev.set()
+            entry = _TEAM_RUNS.get(target_id) if target_id else None
+            if entry is not None:
+                if entry.get("status") == "RUNNING":
+                    entry["status"] = "CANCELLED"
+                entry["error"] = "Sprint stopped by user."
+                ar = entry.get("active_role") or "project_manager"
+                roles = entry.get("roles") or {}
+                if ar in roles and roles[ar].get("status") in ("WORKING", "WAITING"):
+                    roles[ar]["status"] = "ERROR"
+                    roles[ar]["current_task"] = "Stopped by user."
+                    th = roles[ar].setdefault("thoughts", [])
+                    th.append("Sprint stopped by user.")
+                snap = {k: v for k, v in entry.items() if not str(k).startswith("_")}
+        self._send_json({"success": True, "run_id": target_id, "cancelled": bool(ev is not None or snap), **snap})
+
     def _handle_team_run(self, body: Dict[str, Any]) -> None:
         task = body.get("task", "").strip()
         project_dir_str = body.get("project_dir", "").strip()
         runbook = body.get("runbook", "auto").strip() or "auto"
+        requested_model = str(body.get("model") or "").strip() or None
+        async_mode = bool(body.get("async_mode", False))
+        cowork_task_id = str(body.get("cowork_task_id") or "").strip()
         if not task:
             self._send_json({"error": "Task description is required for AI Team sprint."}, status=400)
             return
@@ -5340,15 +5961,13 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         ensure_ollama_server()
 
         p_dir = Path(project_dir_str).resolve() if project_dir_str and Path(project_dir_str).is_dir() else None
+        run_id = f"team_{secrets.token_hex(6)}"
+        cancel_ev = threading.Event()
 
         try:
             from research.multi_agent import MultiAgentTeam
         except ImportError:
             from multi_agent import MultiAgentTeam
-
-        messages_log = []
-        def _team_output(msg: str):
-            messages_log.append(str(msg))
 
         mention_team = resolve_agent_mentions(task)
         learned_team_ctx, applied_team_skills = _skill_learner.build_skills_context(
@@ -5356,62 +5975,170 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             base_catalog=SKILLS_CATALOG,
             max_chars=1400,
         )
-        team = MultiAgentTeam(output_fn=_team_output)
-        res = team.run_collaborative_workflow(
-            task_prompt=task,
-            active_project_dir=p_dir,
-            deep_think=True,
-            max_quality_rounds=3,
-            runbook=runbook,
-            learned_skills_context=learned_team_ctx,
-            summoned_agents=mention_team.matched_agents,
-        )
-        for ma in mention_team.matched_agents:
-            applied_team_skills.append({
+        applied_agency = [
+            {
                 "id": ma.get("id"),
                 "name": f"@{ma.get('short_alias') or ma.get('id')} ({ma.get('name')})",
                 "category": ma.get("category", "Agency Agent"),
                 "usage_count": 1,
                 "auto_learned": False,
                 "is_agency_agent": True,
-            })
+            }
+            for ma in mention_team.matched_agents
+        ]
+        all_applied_skills = list(applied_team_skills) + applied_agency
 
-        # Structure messages into FIPA-ACL events
-        fipa_events = []
-        for m in getattr(team, "conversation_log", []):
-            fipa_events.append({
-                "id": m.msg_id,
-                "sender": m.sender_role,
-                "sender_model": m.sender_model,
-                "recipient": m.recipient_role,
-                "performative": m.performative,
-                "content": m.content,
-                "timestamp": m.timestamp,
-            })
-
-        self._send_json({
-            "success": not bool(res.get("error")),
-            "error": res.get("error"),
+        init_snap = _build_idle_office_state()
+        init_snap.update({
+            "run_id": run_id,
             "task": task,
-            "plan": res.get("plan", ""),
-            "specialist_assets": res.get("specialist_assets", ""),
-            "code_updates": res.get("code_updates", {}),
-            "qa_verdict": res.get("qa_verdict", ""),
-            "explorer_findings": res.get("explorer_findings", ""),
-            "citations": res.get("citations", []),
-            "critical_files": res.get("critical_files", []),
-            "debug_report": res.get("debug_report", {}),
-            "nexus_runbook": res.get("nexus_runbook"),
-            "learned_skill": res.get("learned_skill"),
-            "summoned_agents": res.get("summoned_agents", []),
-            "applied_skills": applied_team_skills,
-            "messages": fipa_events,
-            "raw_log": "\n".join(messages_log),
+            "cowork_task_id": cowork_task_id,
+            "status": "RUNNING",
+            "overall_progress_pct": 4,
+            "active_role": "project_manager",
         })
+        with _TEAM_RUNS_LOCK:
+            _TEAM_CANCEL_EVENTS[run_id] = cancel_ev
+        _store_team_run_snapshot(run_id, init_snap)
+
+        def _execute_sprint() -> Dict[str, Any]:
+            messages_log: List[str] = []
+
+            def _team_output(msg: str) -> None:
+                messages_log.append(str(msg))
+
+            def _on_office_event(snap: Dict[str, Any]) -> None:
+                snap["task"] = task
+                snap["cowork_task_id"] = cowork_task_id
+                snap["raw_log"] = "\n".join(messages_log[-60:])
+                deliv = snap.pop("deliverables", None)
+                if isinstance(deliv, dict):
+                    for dk, dv in deliv.items():
+                        if dv:
+                            snap[dk] = dv
+                _store_team_run_snapshot(run_id, snap)
+                if cowork_task_id:
+                    active_r = snap.get("active_role") or "project_manager"
+                    r_info = (snap.get("roles") or {}).get(active_r, {})
+                    cur_t = r_info.get("current_task") or ""
+                    if cur_t:
+                        _cowork_orchestrator.update_task_progress(
+                            cowork_task_id,
+                            message=f"[{snap.get('overall_progress_pct', 0)}% · {active_r}] {cur_t}",
+                            sender=str(r_info.get("title") or active_r),
+                        )
+
+            try:
+                team = MultiAgentTeam(
+                    model_name=requested_model,
+                    output_fn=_team_output,
+                    event_callback=_on_office_event,
+                    cancel_event=cancel_ev,
+                )
+                res = team.run_collaborative_workflow(
+                    task_prompt=task,
+                    active_project_dir=p_dir,
+                    deep_think=True,
+                    max_quality_rounds=3,
+                    runbook=runbook,
+                    learned_skills_context=learned_team_ctx,
+                    summoned_agents=mention_team.matched_agents,
+                )
+            except Exception as exc:
+                err_txt = f"{type(exc).__name__}: {exc}"
+                append_log(f"[TeamSprint:{run_id}] Background execution failed: {err_txt}")
+                fail_payload = {
+                    "run_id": run_id,
+                    "success": False,
+                    "error": err_txt,
+                    "status": "CANCELLED" if cancel_ev.is_set() else "FAILED",
+                    "raw_log": "\n".join(messages_log[-60:]),
+                }
+                _store_team_run_snapshot(run_id, fail_payload)
+                return fail_payload
+
+            fipa_events = [
+                {
+                    "id": m.msg_id,
+                    "sender": m.sender_role,
+                    "sender_model": m.sender_model,
+                    "recipient": m.recipient_role,
+                    "performative": m.performative,
+                    "content": m.content,
+                    "timestamp": m.timestamp,
+                }
+                for m in getattr(team, "conversation_log", [])
+            ]
+            office_snap = res.get("office_state") or team.get_office_snapshot()
+            ok_sprint = not bool(res.get("error"))
+            payload = {
+                "run_id": run_id,
+                "success": ok_sprint,
+                "error": res.get("error"),
+                "status": "COMPLETED" if ok_sprint else ("CANCELLED" if cancel_ev.is_set() else "FAILED"),
+                "overall_progress_pct": 100 if ok_sprint else office_snap.get("overall_progress_pct", 0),
+                "active_role": office_snap.get("active_role", "project_manager"),
+                "current_handoff": office_snap.get("current_handoff"),
+                "execution_policy": office_snap.get("execution_policy", {}),
+                "roles": office_snap.get("roles", {}),
+                "office_state": office_snap,
+                "task": task,
+                "cowork_task_id": cowork_task_id,
+                "plan": res.get("plan", ""),
+                "specialist_assets": res.get("specialist_assets", ""),
+                "code_updates": res.get("code_updates", {}),
+                "qa_verdict": res.get("qa_verdict", ""),
+                "explorer_findings": res.get("explorer_findings", ""),
+                "citations": res.get("citations", []),
+                "critical_files": res.get("critical_files", []),
+                "debug_report": res.get("debug_report", {}),
+                "nexus_runbook": res.get("nexus_runbook"),
+                "learned_skill": res.get("learned_skill"),
+                "summoned_agents": res.get("summoned_agents", []),
+                "applied_skills": all_applied_skills,
+                "messages": fipa_events,
+                "raw_log": "\n".join(messages_log),
+            }
+            _store_team_run_snapshot(run_id, payload)
+            if cowork_task_id:
+                artifacts = list((res.get("code_updates") or {}).keys())
+                if ok_sprint:
+                    _cowork_orchestrator.complete_task(
+                        cowork_task_id,
+                        artifacts=artifacts if artifacts else ["Deliverables WBS Plan", "QA Verdict"],
+                        verified=["QA Architecture Review & Code Verification"],
+                        handoff_notes=f"Sprint completed with {len(artifacts)} file artifact(s).",
+                    )
+                else:
+                    _cowork_orchestrator.update_task_progress(
+                        cowork_task_id,
+                        message=f"Sprint ended with status {payload['status']}: {res.get('error') or 'aborted'}",
+                        sender="Project Manager",
+                    )
+            return payload
+
+        if async_mode:
+            t = threading.Thread(target=_execute_sprint, name=f"HUGURTeam-{run_id}", daemon=True)
+            t.start()
+            self._send_json({
+                "success": True,
+                "async": True,
+                "run_id": run_id,
+                "status": "RUNNING",
+                "overall_progress_pct": 4,
+                "active_role": "project_manager",
+                "execution_policy": init_snap["execution_policy"],
+                "roles": init_snap["roles"],
+            })
+            return
+
+        payload = _execute_sprint()
+        self._send_json(payload)
 
     def _handle_team_explore(self, body: Dict[str, Any]) -> None:
         query = body.get("query", "").strip()
         project_dir_str = body.get("project_dir", "").strip()
+        async_mode = bool(body.get("async_mode", False))
         if not query:
             self._send_json({"error": "Exploration query required."}, status=400)
             return
@@ -5421,9 +6148,52 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             from research.multi_agent import MultiAgentTeam
         except ImportError:
             from multi_agent import MultiAgentTeam
-        team = MultiAgentTeam()
-        res = team.run_code_exploration(query=query, project_dir=p_dir)
-        self._send_json({"success": True, **res})
+
+        if not async_mode:
+            team = MultiAgentTeam()
+            res = team.run_code_exploration(query=query, project_dir=p_dir)
+            self._send_json({"success": True, **res})
+            return
+
+        run_id = f"explore_{secrets.token_hex(6)}"
+        cancel_ev = threading.Event()
+        init_snap = _build_idle_office_state()
+        init_snap.update({"run_id": run_id, "task": f"Scout: {query}", "status": "RUNNING", "overall_progress_pct": 6, "active_role": "project_manager"})
+        with _TEAM_RUNS_LOCK:
+            _TEAM_CANCEL_EVENTS[run_id] = cancel_ev
+        _store_team_run_snapshot(run_id, init_snap)
+
+        def _run_exp() -> None:
+            logs: List[str] = []
+            def _on_evt(snap: Dict[str, Any]) -> None:
+                snap["task"] = f"Scout: {query}"
+                deliv = snap.pop("deliverables", None)
+                if isinstance(deliv, dict):
+                    snap.update({k: v for k, v in deliv.items() if v})
+                _store_team_run_snapshot(run_id, snap)
+            try:
+                team = MultiAgentTeam(output_fn=lambda m: logs.append(str(m)), event_callback=_on_evt, cancel_event=cancel_ev)
+                res = team.run_code_exploration(query=query, project_dir=p_dir)
+                off = res.get("office_state") or team.get_office_snapshot()
+                _store_team_run_snapshot(run_id, {
+                    "run_id": run_id,
+                    "success": True,
+                    "status": "CANCELLED" if cancel_ev.is_set() else "COMPLETED",
+                    "overall_progress_pct": 100,
+                    "active_role": off.get("active_role", "project_manager"),
+                    "current_handoff": off.get("current_handoff"),
+                    "roles": off.get("roles", {}),
+                    "explorer_findings": res.get("findings", ""),
+                    "citations": res.get("citations", []),
+                    "scanned_files": res.get("scanned_files", []),
+                    "messages": [{"id": m.msg_id, "sender": m.sender_role, "sender_model": m.sender_model, "recipient": m.recipient_role, "performative": m.performative, "content": m.content, "timestamp": m.timestamp} for m in team.conversation_log],
+                    "raw_log": "\n".join(logs),
+                })
+            except Exception as exc:
+                _store_team_run_snapshot(run_id, {"run_id": run_id, "success": False, "status": "FAILED", "error": f"{type(exc).__name__}: {exc}"})
+
+        threading.Thread(target=_run_exp, name=f"HUGURScout-{run_id}", daemon=True).start()
+        self._send_json({"success": True, "async": True, "run_id": run_id, **init_snap})
 
     def _handle_team_plan(self, body: Dict[str, Any]) -> None:
         task = body.get("task", "").strip()
@@ -5445,6 +6215,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         bug = body.get("bug", "").strip()
         project_dir_str = body.get("project_dir", "").strip()
         test_cmd = body.get("test_cmd", "").strip()
+        async_mode = bool(body.get("async_mode", False))
         if not bug:
             self._send_json({"error": "Bug description required for debugging."}, status=400)
             return
@@ -5454,11 +6225,57 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             from research.multi_agent import MultiAgentTeam
         except ImportError:
             from multi_agent import MultiAgentTeam
-        team = MultiAgentTeam()
-        res = team.run_debug_workflow(bug_description=bug, project_dir=p_dir, test_cmd=test_cmd or None)
-        self._send_json({"success": True, **res})
 
-    def _handle_skills_list(self) -> None:
+        if not async_mode:
+            team = MultiAgentTeam()
+            res = team.run_debug_workflow(bug_description=bug, project_dir=p_dir, test_cmd=test_cmd or None)
+            self._send_json({"success": True, **res})
+            return
+
+        run_id = f"debug_{secrets.token_hex(6)}"
+        cancel_ev = threading.Event()
+        init_snap = _build_idle_office_state()
+        init_snap.update({"run_id": run_id, "task": f"Debug: {bug}", "status": "RUNNING", "overall_progress_pct": 6, "active_role": "project_manager"})
+        with _TEAM_RUNS_LOCK:
+            _TEAM_CANCEL_EVENTS[run_id] = cancel_ev
+        _store_team_run_snapshot(run_id, init_snap)
+
+        def _run_dbg() -> None:
+            logs: List[str] = []
+            def _on_evt(snap: Dict[str, Any]) -> None:
+                snap["task"] = f"Debug: {bug}"
+                deliv = snap.pop("deliverables", None)
+                if isinstance(deliv, dict):
+                    snap.update({k: v for k, v in deliv.items() if v})
+                _store_team_run_snapshot(run_id, snap)
+            try:
+                team = MultiAgentTeam(output_fn=lambda m: logs.append(str(m)), event_callback=_on_evt, cancel_event=cancel_ev)
+                res = team.run_debug_workflow(bug_description=bug, project_dir=p_dir, test_cmd=test_cmd or None)
+                off = res.get("office_state") or team.get_office_snapshot()
+                _store_team_run_snapshot(run_id, {
+                    "run_id": run_id,
+                    "success": True,
+                    "status": "CANCELLED" if cancel_ev.is_set() else "COMPLETED",
+                    "overall_progress_pct": 100,
+                    "active_role": off.get("active_role", "project_manager"),
+                    "current_handoff": off.get("current_handoff"),
+                    "roles": off.get("roles", {}),
+                    "debug_report": res,
+                    "code_updates": res.get("code_updates", {}),
+                    "qa_verdict": res.get("qa_verdict", ""),
+                    "messages": [{"id": m.msg_id, "sender": m.sender_role, "sender_model": m.sender_model, "recipient": m.recipient_role, "performative": m.performative, "content": m.content, "timestamp": m.timestamp} for m in team.conversation_log],
+                    "raw_log": "\n".join(logs),
+                })
+            except Exception as exc:
+                _store_team_run_snapshot(run_id, {"run_id": run_id, "success": False, "status": "FAILED", "error": f"{type(exc).__name__}: {exc}"})
+
+        threading.Thread(target=_run_dbg, name=f"HUGURDebug-{run_id}", daemon=True).start()
+        self._send_json({"success": True, "async": True, "run_id": run_id, **init_snap})
+
+    def _handle_skills_list(self, query_params: Optional[Dict[str, List[str]]] = None) -> None:
+        qp = query_params or {}
+        proj_p = (qp.get("project_path", [""])[0] or "").strip()
+        scan_external = (qp.get("scan_external", ["0"])[0] or "0").lower() in ("1", "true", "yes")
         ecc_raw = load_ecc_skills_catalog()
         ecc_compact = [
             {
@@ -5476,7 +6293,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         ]
         self._send_json({
             "success": True,
-            "skills": load_plugins_list(),
+            "skills": load_plugins_list(project_path=proj_p, include_external=scan_external),
+            "project_path": proj_p,
+            "scan_external": scan_external,
             "ecc_skills_count": len(ecc_compact),
             "ecc_skills": ecc_compact,
         })
@@ -5990,6 +6809,28 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 or f"Execute workflow {ecc_cmd_eval.get('cmd')}"
             )
 
+        # Resolve explicit custom/learned/workspace skill commands (/<slug>, /skill:<slug>, /skill <slug>)
+        _BUILTIN_SLASH_PREFIXES = {
+            "/auto", "/telegram", "/tg", "/desktop", "/mouse", "/ui", "/mail", "/whatsapp", "/wa",
+            "/youtube", "/yt", "/open", "/weather", "/image", "/img", "/deep", "/tot", "/swarm",
+            "/council", "/team", "/wifi", "/doctor", "/disk", "/network", "/battery", "/processes",
+            "/ps", "/cmd", "/github", "/branch", "/push", "/pull", "/ci", "/pr", "/deps",
+            "/release-radar", "/scope", "/archaeology", "/time", "/help", "/clear", "/web",
+            "/search", "/mcp", "/models", "/projects", "/settings", "/internet", "/factcheck",
+            "/supervisor", "/antigravity",
+        }
+        skill_cmd_eval = None
+        if not ecc_cmd_eval and not is_team_mode and raw_prompt.strip().startswith("/"):
+            cmd_head = raw_prompt.strip().split(None, 1)[0].lower()
+            if cmd_head not in _BUILTIN_SLASH_PREFIXES:
+                skill_cmd_eval = resolve_skill_slash_command(raw_prompt, _plugin_mgr, project_path=project_path)
+                if skill_cmd_eval:
+                    raw_prompt = (
+                        skill_cmd_eval.get("arguments")
+                        or f"Apply the '{skill_cmd_eval['name']}' workflow cleanly in the active context."
+                    )
+                    _skill_learner.bump_skill_usage(skill_cmd_eval["skill_id"], project_path=project_path)
+
         # Resolve any @agent-handle mentions across all Agency + merged ECC Specialist roles
         mention_res = resolve_agent_mentions(raw_prompt)
         mention_clean_query = mention_res.cleaned_prompt or raw_prompt
@@ -6098,13 +6939,19 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 "applied_skills": chat_team_applied,
                 "summoned_agents": res.get("summoned_agents", []),
                 "learned_skill": res.get("learned_skill"),
+                "workflow_worthy": bool(saved_files or len(team_reply) >= 200),
             }
 
-        # Check if requested model or prompt is an explicit image synthesis request
+        # Check if requested model or prompt is an explicit or natural-language image synthesis request
         stripped_prompt = raw_prompt.strip()
         prompt_is_image = (
             stripped_prompt.startswith(("/image ", "/img ", "/image\n", "/img\n"))
             or stripped_prompt in ("/image", "/img")
+        )
+        nat_img_prompt = (
+            None
+            if (is_team_mode or ecc_cmd_eval or skill_cmd_eval or body.get("attachments"))
+            else _extract_natural_image_prompt(stripped_prompt)
         )
 
         is_img_model = False
@@ -6138,8 +6985,13 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 "model": model,
             }
 
-        if is_img_model or prompt_is_image:
-            clean_prompt = re.sub(r"^/(image|img)\s*", "", stripped_prompt).strip()
+        if is_img_model or prompt_is_image or nat_img_prompt is not None:
+            if prompt_is_image:
+                clean_prompt = re.sub(r"^/(image|img)\s*", "", stripped_prompt).strip()
+            elif nat_img_prompt is not None and not is_img_model:
+                clean_prompt = nat_img_prompt.strip()
+            else:
+                clean_prompt = re.sub(r"^/(image|img)\s*", "", stripped_prompt).strip()
 
             if not clean_prompt:
                 return {
@@ -6248,30 +7100,33 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         auto_sub_action = None
         clean_auto_prompt = stripped_auto
 
-        if stripped_auto.lower().startswith(("/auto ", "/auto\n")):
-            auto_sub_action = "auto"
-            clean_auto_prompt = stripped_auto[len("/auto"):].strip()
-        elif stripped_auto.lower().startswith(("/mail ", "/mail\n")):
-            auto_sub_action = "mail"
-            clean_auto_prompt = stripped_auto[len("/mail"):].strip()
-        elif stripped_auto.lower().startswith(("/whatsapp ", "/whatsapp\n", "/wa ", "/wa\n")):
-            auto_sub_action = "whatsapp"
-            clean_auto_prompt = re.sub(r"^/(?:whatsapp|wa)\s*", "", stripped_auto, flags=re.IGNORECASE).strip()
-        elif stripped_auto.lower().startswith(("/telegram ", "/telegram\n", "/tg ", "/tg\n")):
-            auto_sub_action = "telegram"
-            clean_auto_prompt = re.sub(r"^/(?:telegram|tg)\s*", "", stripped_auto, flags=re.IGNORECASE).strip()
-        elif stripped_auto.lower().startswith(("/desktop ", "/desktop\n", "/mouse ", "/mouse\n", "/ui ", "/ui\n")):
-            auto_sub_action = "desktop_control"
-            clean_auto_prompt = re.sub(r"^/(?:desktop|mouse|ui)\s*", "", stripped_auto, flags=re.IGNORECASE).strip()
-        elif stripped_auto.lower().startswith(("/youtube ", "/youtube\n", "/yt ", "/yt\n")):
-            auto_sub_action = "youtube"
-            clean_auto_prompt = re.sub(r"^/(?:youtube|yt)\s*", "", stripped_auto, flags=re.IGNORECASE).strip()
-        elif stripped_auto.lower().startswith(("/open ", "/open\n")):
-            auto_sub_action = "open"
-            clean_auto_prompt = stripped_auto[len("/open"):].strip()
-        elif stripped_auto.lower().startswith(("/weather ", "/weather\n")):
-            auto_sub_action = "weather"
-            clean_auto_prompt = stripped_auto[len("/weather"):].strip()
+        m_slash_auto = re.match(
+            r"^/(auto|mail|email|whatsapp|wa|telegram|tg|desktop|mouse|ui|youtube|yt|open|weather|web|search)(?:\s+([\s\S]*))?$",
+            stripped_auto,
+            flags=re.IGNORECASE,
+        )
+        if m_slash_auto:
+            cmd_tok = m_slash_auto.group(1).lower()
+            cmd_args = (m_slash_auto.group(2) or "").strip()
+            clean_auto_prompt = cmd_args
+            if cmd_tok == "auto":
+                auto_sub_action = "auto"
+            elif cmd_tok in ("mail", "email"):
+                auto_sub_action = "mail"
+            elif cmd_tok in ("whatsapp", "wa"):
+                auto_sub_action = "whatsapp"
+            elif cmd_tok in ("telegram", "tg"):
+                auto_sub_action = "telegram"
+            elif cmd_tok in ("desktop", "mouse", "ui"):
+                auto_sub_action = "desktop_control"
+            elif cmd_tok in ("youtube", "yt"):
+                auto_sub_action = "youtube"
+            elif cmd_tok == "open":
+                auto_sub_action = "open"
+            elif cmd_tok == "weather":
+                auto_sub_action = "weather"
+            elif cmd_tok in ("web", "search"):
+                auto_sub_action = "web"
 
         try:
             auto_intent = parse_automation_intent(clean_auto_prompt, sub_action=auto_sub_action)
@@ -6376,6 +7231,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     "telegram": "Telegram Automation",
                     "email": "Email Compose Automation",
                     "web_search": "Web & Media Search",
+                    "web_knowledge": "Web Knowledge Search",
                     "open_app": "Desktop Application",
                     "notepad_type": "Notepad Automation",
                     "open_folder": "File Explorer",
@@ -6414,6 +7270,14 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         gh_res = github_tools.get_github_ci_report(project_path)
                     elif op == "prs":
                         gh_res = github_tools.get_github_prs_report(project_path)
+                    elif op == "deps":
+                        gh_res = github_tools.audit_dependency_manifest(project_path)
+                    elif op == "release_radar":
+                        gh_res = github_tools.get_release_radar_report(project_path)
+                    elif op == "scope_creep":
+                        gh_res = github_tools.analyze_diff_scope_creep(project_path, stated_intent=str(gh_intent.get("intent") or ""))
+                    elif op == "archaeology":
+                        gh_res = github_tools.get_git_file_archaeology(str(gh_intent.get("file_path") or ""), project_path=project_path)
                     else:
                         gh_res = github_tools.get_git_status_report(project_path)
                     return {
@@ -6470,12 +7334,18 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         "kind": "terminal_command",
                         "app": f"{sh_kind.upper()} Terminal",
                         "step_description": f"Run `{cmd_str}` in `{project_path or Path.cwd()}`",
-                        "spec": {"command": cmd_str, "shell": sh_kind, "cwd": project_path or ""},
+                        "spec": {
+                            "command": cmd_str,
+                            "shell": sh_kind,
+                            "cwd": project_path or "",
+                            "prefix": terminal_executor.extract_permission_prefix(cmd_str),
+                            "is_dev_server": terminal_executor.is_dev_server_command(cmd_str),
+                        },
                     }
                     _store_pending_hitl(pending_term)
                     return {
                         "success": True,
-                        "response": f"### {sh_kind.upper()} Terminal Task Approval\n\n```text\n{cmd_str}\n```\n\nApprove execution below (or toggle **PC Control Mode** for pre-approved session tasks).",
+                        "response": f"### {sh_kind.upper()} Terminal Permission Required\n\n```text\n{cmd_str}\n```\n\nChoose **Allow Once**, **Allow for Project**, or enter a custom command/reply in the prompt bar below.",
                         "model": "HUGUR Terminal Runner",
                         "pending_confirmation": pending_term,
                         "project_path": project_path,
@@ -6582,6 +7452,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     grounding_context=grounding_context,
                     clock_context=clock_str,
                     deep_deliberate=is_deep_think,
+                    rebuttal_round=is_deep_think,
                 )
                 council_dict = asdict(c_res)
                 council_claims = []
@@ -6658,12 +7529,24 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         if project_path and Path(project_path).is_dir():
             proj_context = get_project_codebase_context(Path(project_path), query=mention_clean_query)
 
-        # Load active plugins, learned workflow skills, project-scoped instincts & Agency SKILL.md context
-        skills_ctx, applied_skills = _skill_learner.build_skills_context(
-            aligned_search_query if coref_eval.needs_resolution else mention_clean_query,
-            base_catalog=SKILLS_CATALOG,
-            project_path=project_path,
-        )
+        # Load active plugins, learned workflow skills, workspace skills, project-scoped instincts & Agency SKILL.md context
+        forced_skill_ids = [skill_cmd_eval["skill_id"]] if skill_cmd_eval and skill_cmd_eval.get("skill_id") else None
+        if (is_station_identity_q or is_casual_greeting) and not forced_skill_ids:
+            skills_ctx, applied_skills = "", []
+        else:
+            skills_ctx, applied_skills = _skill_learner.build_skills_context(
+                aligned_search_query if coref_eval.needs_resolution else mention_clean_query,
+                base_catalog=SKILLS_CATALOG,
+                project_path=project_path,
+                force_skill_ids=forced_skill_ids,
+            )
+        if skill_cmd_eval and skill_cmd_eval.get("skill_prompt"):
+            skills_ctx = (
+                f"<active_explicit_skill name=\"{skill_cmd_eval.get('name', '')}\" "
+                f"command=\"{skill_cmd_eval.get('slash_command', '')}\">\n"
+                f"{skill_cmd_eval['skill_prompt']}\n"
+                f"</active_explicit_skill>\n\n{skills_ctx}"
+            ).strip()
         if mention_res.persona_context:
             skills_ctx = f"{mention_res.persona_context}\n\n{skills_ctx}".strip()
             for ma in mention_res.matched_agents:
@@ -6703,11 +7586,12 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         is_direct_local = req_model_lower in installed_map
         is_virtual = req_model_lower in ("auto", "auto:fast", "auto:smart", "fusion")
         has_keys = has_usable_cloud_keys()
+        can_use_cloud = _can_route_model_via_cloud(model)
         actual_model_used = model
         if is_direct_local:
             station_active_model_label = f"Local Ollama ({installed_map[req_model_lower]})"
-        elif is_internet_enabled() and has_keys and (is_cloud_model(model) or is_virtual):
-            cloud_target = get_active_cloud_model() or model
+        elif can_use_cloud and (is_cloud_model(model) or is_virtual):
+            cloud_target = (model if not is_virtual else get_active_cloud_model()) or model
             station_active_model_label = f"Cloud Model ({cloud_target}) via '{model}' routing"
         elif installed_names:
             station_active_model_label = f"Local Ollama ({resolve_local_virtual_model(model, installed_names)}) via '{model}' routing"
@@ -6790,7 +7674,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     images=images_for_ollama,
                     num_ctx=ctx_size,
                 )
-            if is_internet_enabled() and has_keys and (is_cloud_model(model) or is_virtual):
+            if can_use_cloud and (is_cloud_model(model) or is_virtual):
                 ok_c, rep_c = query_cloud_ai(
                     prompt=combined_p,
                     model=model,
@@ -6811,7 +7695,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             return False, ""
 
         if is_deep_think and raw_prompt:
-            if not is_direct_local and is_internet_enabled() and has_keys and (is_cloud_model(model) or is_virtual):
+            if not is_direct_local and can_use_cloud and (is_cloud_model(model) or is_virtual):
                 actual_model_used = f"{model} [Deep Think]"
             elif installed_names:
                 tgt = installed_map.get(req_model_lower) or resolve_local_virtual_model(model, installed_names)
@@ -6883,7 +7767,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 f"{tot_res.best_answer[:1800]}"
             )
             reply_text = tt_res.final_synthesis or tot_res.best_answer
-        elif len(mention_res.matched_agents) >= 2 and (is_direct_local or installed_names or (is_internet_enabled() and has_keys)):
+        elif len(mention_res.matched_agents) >= 2 and (is_direct_local or installed_names or can_use_cloud):
             try:
                 try:
                     from research.multi_agent import MultiAgentTeam
@@ -6908,7 +7792,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     reply_text = loop_fb_txt
                 else:
                     error_msg = "Failed to execute multi-agent panel."
-        elif _mcp_hub.get_live_clients() and (is_direct_local or installed_names or (is_internet_enabled() and has_keys)):
+        elif _mcp_hub.get_live_clients() and (is_direct_local or installed_names or can_use_cloud):
             loop_turns = 8 if ctx_budget.tier == "HIGH" else (5 if ctx_budget.tier == "BALANCED" else 3)
             loop = AgentToolLoop(hub=_mcp_hub, llm_fn=_invoke_active_llm, max_turns=loop_turns)
             loop_res = loop.run(
@@ -6920,7 +7804,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             reply_text = loop_res.final_reply
             tool_trace = loop_res.tool_trace
             pending_mcp_hitl = loop_res.pending_hitl
-            if installed_names and not (is_internet_enabled() and has_keys and (is_cloud_model(model) or is_virtual)) and not is_direct_local:
+            if installed_names and not (can_use_cloud and (is_cloud_model(model) or is_virtual)) and not is_direct_local:
                 actual_model_used = resolve_local_virtual_model(model, installed_names)
         elif is_direct_local:
             # 1. Exact local Ollama model selected by user (e.g. deepseek-r1:7b, mistral:7b, llama3.2:1b)
@@ -7128,7 +8012,14 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             except Exception:
                 pass
 
-        # 3. Grounding & Fact-Checking Hook
+        # 3. Grounding, Identity Boilerplate Guard & Fact-Checking Hook
+        if not is_station_identity_q and reply_text:
+            reply_text = re.sub(
+                r"^(?:Hey[.,!]?\s+)?(?:I\s+am|I'm|You\s+are\s+interacting\s+with)\s+HUGUR\s+AI\s+Workstation[^.\n]*[.\n]+\s*",
+                "",
+                reply_text.strip(),
+                flags=re.IGNORECASE,
+            ).strip()
         if is_station_identity_q and reply_text:
             # Ensure workstation vs model identity is never misrepresented as "I'm HUGUR AI"
             if re.search(r"(?:hey[.,!]?\s*)?i['’]?m\s+hugur\s+ai|\bi\s+am\s+hugur\s+ai\b", reply_text, re.IGNORECASE):
@@ -7313,9 +8204,96 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 pass
             return None
 
-        # 5. Self-Evolving Procedural Skill Distillation (learn reusable workflows & user habits from this turn)
+        # 4b. Post-LLM Safeguards: recover leaked `generate_image` JSON, proposed terminal permissions, & interactive questions
+        pending_question = None
+        pending_confirmation_out = None
+        visual_data_out = None
+        if reply_text and not error_msg:
+            leaked_img_prompt = _extract_llm_image_action_json(reply_text)
+            if leaked_img_prompt and not is_deep_think:
+                has_img_gen, img_model_fb, _ = self._check_image_generation_availability()
+                if has_img_gen:
+                    ok_img, uri_img, fpath_img, fname_img = generate_image_cloud(leaked_img_prompt, model=img_model_fb or "pollinations-flux")
+                    if ok_img:
+                        return {
+                            "success": True,
+                            "is_image": True,
+                            "image_url": uri_img,
+                            "image_path": fpath_img,
+                            "filename": fname_img,
+                            "prompt": leaked_img_prompt,
+                            "model": img_model_fb or "pollinations-flux",
+                            "response": f"Generated image for: \"{leaked_img_prompt}\" (`{img_model_fb or 'pollinations-flux'}`)",
+                        }
+
+            reply_text, proposed_term = terminal_executor.extract_proposed_terminal_command(
+                reply_text,
+                has_project=bool(project_path),
+            )
+            if proposed_term and proposed_term.get("command"):
+                cmd_p = proposed_term["command"]
+                sh_p = proposed_term.get("shell") or "powershell"
+                if terminal_executor.is_session_allowed(sh_p, cmd_p, cwd=project_path or None):
+                    auto_res = terminal_executor.run_terminal_task(cmd_p, shell_kind=sh_p, cwd=project_path or None, approved=True)
+                    if auto_res.get("markdown"):
+                        reply_text = f"{reply_text}\n\n{auto_res['markdown']}".strip()
+                    # Multi-step completion follow-up: surface detected URL / verification result cleanly
+                    srv_url = str(auto_res.get("url") or "").strip()
+                    if srv_url:
+                        reply_text = f"{reply_text}\n\n**Running Link**: [{srv_url}]({srv_url})".strip()
+                    elif not auto_res.get("success", True):
+                        try:
+                            cont_sys = (
+                                "A terminal step just ran with an error. Explain the exact cause briefly and give the repaired command or next concrete fix."
+                            )
+                            cont_usr = (
+                                f"Original goal: {raw_prompt}\nCommand: {cmd_p}\n"
+                                f"Output/Error:\n{str(auto_res.get('stdout') or auto_res.get('error') or '')[:1500]}"
+                            )
+                            ok_cont, cont_txt = _invoke_active_llm(cont_sys, cont_usr)
+                            if ok_cont and cont_txt.strip():
+                                c_clean, _ = parse_thinking_response(cont_txt)
+                                reply_text = f"{reply_text}\n\n{enforce_commonmark_compliance(c_clean)}".strip()
+                        except Exception:
+                            pass
+                    if auto_res.get("kind") == "terminal_dev_server":
+                        visual_data_out = auto_res
+                else:
+                    action_id = f"term_{int(time.time() * 1000)}"
+                    pending_confirmation_out = {
+                        "action_id": action_id,
+                        "kind": "terminal_command",
+                        "app": f"{sh_p.upper()} Terminal",
+                        "step_description": f"Run `{cmd_p}` in `{project_path or Path.cwd()}`",
+                        "spec": {
+                            "command": cmd_p,
+                            "shell": sh_p,
+                            "cwd": project_path or "",
+                            "prefix": terminal_executor.extract_permission_prefix(cmd_p),
+                            "is_dev_server": terminal_executor.is_dev_server_command(cmd_p),
+                        },
+                    }
+                    _store_pending_hitl(pending_confirmation_out)
+
+            reply_text, pending_question = extract_interactive_question(
+                reply_text,
+                clarification_eval=clarification_eval if "clarification_eval" in locals() else None,
+                user_prompt=raw_prompt,
+            )
+
+        # 5. Evaluate whether this turn represents a reusable workflow (gates UI Save Skill & auto-learn)
+        wf_eval = {"worthy": False, "kind": "trivial", "score": 0, "reason": ""}
         learned_skill_info = None
         if reply_text and not error_msg:
+            try:
+                wf_eval = assess_workflow_worthiness(
+                    raw_prompt,
+                    reply_text,
+                    tool_trace=tool_trace if "tool_trace" in locals() else [],
+                    history=history,
+                )
+            except Exception:
+                pass
             try:
                 distilled = _skill_learner.learn_from_chat_turn(
                     user_prompt=raw_prompt,
@@ -7342,6 +8320,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             "verification_report": verification_rep if "verification_rep" in locals() else None,
             "tool_trace": tool_trace if "tool_trace" in locals() else [],
             "pending_mcp_confirmation": _safe_asdict(pending_mcp_hitl) if "pending_mcp_hitl" in locals() and pending_mcp_hitl else None,
+            "pending_confirmation": pending_confirmation_out,
+            "visual_data": visual_data_out,
+            "pending_question": pending_question,
             "model": actual_model_used,
             "project_path": project_path,
             "grounding": grounding_citations,
@@ -7353,6 +8334,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             "applied_skills": applied_skills if "applied_skills" in locals() else [],
             "summoned_agents": mention_res.compact_summary_list() if "mention_res" in locals() else [],
             "learned_skill": learned_skill_info,
+            "workflow_worthy": bool(wf_eval.get("worthy", False)),
+            "workflow_kind": wf_eval.get("kind", "trivial"),
+            "workflow_reason": wf_eval.get("reason", ""),
             "factcheck": {
                 "claims": factcheck_claims,
                 "report": factcheck_report,
@@ -7399,6 +8383,10 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         "thinking": res.get("thinking", ""),
                         "grounding": res.get("grounding", []),
                         "factcheck": res.get("factcheck"),
+                        "applied_skills": res.get("applied_skills", []),
+                        "summoned_agents": res.get("summoned_agents", []),
+                        "learned_skill": res.get("learned_skill"),
+                        "workflow_worthy": bool(res.get("workflow_worthy", False)),
                         "model": res.get("model", model),
                         "timestamp": time.strftime("%I:%M %p")
                     }

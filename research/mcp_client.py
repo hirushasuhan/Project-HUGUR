@@ -24,6 +24,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 if __package__ == "research":
     from research import ingest, net_guard
+    from research.subprocess_win32 import no_window_kwargs
     from research.capabilities import (
         Grant,
         PermissionDenied,
@@ -35,6 +36,7 @@ if __package__ == "research":
 else:
     import ingest
     import net_guard
+    from subprocess_win32 import no_window_kwargs
     from capabilities import (
         Grant,
         PermissionDenied,
@@ -421,13 +423,17 @@ class StdioMCPTransport(MCPTransport):
         try:
             self._proc = subprocess.Popen(
                 validated_cmd,
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                encoding="utf-8",
-                bufsize=1,
-                env=scrubbed_env,
+                **no_window_kwargs(
+                    {
+                        "stdin": subprocess.PIPE,
+                        "stdout": subprocess.PIPE,
+                        "stderr": subprocess.PIPE,
+                        "text": True,
+                        "encoding": "utf-8",
+                        "bufsize": 1,
+                        "env": scrubbed_env,
+                    }
+                ),
             )
         except Exception as e:
             raise ConnectionError(f"Failed to start MCP server process '{validated_cmd}': {e}")
@@ -677,11 +683,24 @@ class MCPClient:
         return True
 
     def list_tools(self, apply_policy: bool = True) -> List[MCPToolDefinition]:
-        """Discovers tools registered on the MCP server, enforcing policy/toolset filters."""
+        """Discovers tools registered on the MCP server with bounded nextCursor pagination and policy filtering."""
         if not self.is_initialized:
             self.initialize()
-        res = self.transport.send_request("tools/list", {})
-        tools_raw = res.get("tools", [])
+        tools_raw: List[Dict[str, Any]] = []
+        cursor: Optional[str] = None
+        seen_cursors: set[str] = set()
+        for _ in range(10):  # Bound pages to prevent infinite cursor DoS loops
+            params = {"cursor": cursor} if cursor else {}
+            res = self.transport.send_request("tools/list", params)
+            page_tools = res.get("tools", [])
+            if isinstance(page_tools, list):
+                tools_raw.extend(page_tools)
+            next_c = res.get("nextCursor")
+            if not next_c or not isinstance(next_c, str) or next_c in seen_cursors:
+                break
+            seen_cursors.add(next_c)
+            cursor = next_c
+
         self.available_tools.clear()
         is_remote = isinstance(self.transport, StreamableHttpMCPTransport) and not self.transport.is_loopback
         tool_list: List[MCPToolDefinition] = []

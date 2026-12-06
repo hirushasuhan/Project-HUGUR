@@ -1,7 +1,7 @@
 {
   "version": 1,
   "source": "affaan-m/ECC",
-  "count": 327,
+  "count": 334,
   "skills": [
     {
       "id": "ecc_skill_accessibility",
@@ -6352,6 +6352,148 @@
       "skill_prompt": "# Yoruba Localization Testing\n\nUse this skill when implementing or reviewing **Yoruba–English** interfaces. It targets correctness of Yoruba typography, message handling, and user experience, rather than providing automatically approved translations. It complements `i18n-sync` (message parity) and `accessibility` (assistive technology support).\n\n## When to Activate\n\n- Building web or mobile interfaces with `yo` or `en` locale options.\n- Fixing misplaced, removed, or corrupted Yoruba diacritics in text, input, search, storage, or exports.\n- Reviewing English fallbacks, language selection, localization regression tests, and screen-reader language metadata.\n- Evaluating an AI-generated Yoruba translation before it is released to users.\n\n## Core Concepts\n\n- Yoruba includes distinct letters `ẹ`, `ọ`, `ṣ` and tone-marked vowels such as `á`, `à`, `ẹ́`, and `ọ̀`. Tone and underdot differences can change meaning.\n- Store and transmit text in UTF-8. Normalize to NFC for canonical comparisons or consistent storage, but **do not** strip tones or underdots from the visible text.\n- Prefer BCP 47 language tags `yo` and `en`. Set the screen-reader language for Yoruba text (for example, `lang=\"yo\"` on web content), and verify the assistive technology's actual language support.\n- Do not replace human review with machine translation. Require fluent Yoruba review for meaning, naturalness, tone, terminology, and dialect-sensitive content.\n- A missing translation may fall back visibly to English. Never silently fabricate strings for legal, medical, safety, or financial content.\n- Placeholders and message keys are code contracts: do not translate identifiers or remove interpolation fields.\n\n## Implementation Workflow\n\n1. Audit visible interface strings and extract them to stable locale keys.\n...",
       "trust_score": 100,
       "trust_badge": "VERIFIED"
+    },
+    {
+      "id": "awesome_skill_commit_archaeologist",
+      "name": "Curated: Commit Archaeologist",
+      "slug": "commit-archaeologist",
+      "category": "Git & History",
+      "description": "Reconstructs why code or functions exist from local git history, introducing commits, companion files, and historical constraints before refactoring.",
+      "enabled": true,
+      "source": "Shubhamsaboo/awesome-llm-apps",
+      "tags": [
+        "git",
+        "history",
+        "archaeology",
+        "refactor",
+        "blame",
+        "why"
+      ],
+      "skill_prompt": "# Commit Archaeologist\n\nBefore modifying unfamiliar legacy code, reconstruct why it exists locally:\n1. Identify introducing commit (git log --follow), commit message intent, and key follow-up bugfixes.\n2. Track companion files repeatedly edited alongside the target.\n3. Report historical constraints and regression risks factually before suggesting edits.",
+      "trust_score": 100,
+      "trust_badge": "CURATED"
+    },
+    {
+      "id": "awesome_skill_dependency_doctor",
+      "name": "Curated: Dependency Doctor",
+      "slug": "dependency-doctor",
+      "category": "Dependencies & Packaging",
+      "description": "Offline manifest auditor for requirements.txt, pyproject.toml, and package.json detecting stdlib-shadowing pins, dead backports, unpinned packages, and duplicates.",
+      "enabled": true,
+      "source": "Shubhamsaboo/awesome-llm-apps",
+      "tags": [
+        "dependency",
+        "requirements",
+        "package.json",
+        "pyproject",
+        "audit",
+        "pip",
+        "npm"
+      ],
+      "skill_prompt": "# Dependency Doctor\n\nInspect project manifests deterministically before proposing package upgrades:\n1. Flag standard-library shadowing packages and obsolete Python 2/3 backports.\n2. Identify duplicate constraints and unpinned wildcard versions.\n3. Offer minimal, reversible, testable fixes tied to real imports.",
+      "trust_score": 100,
+      "trust_badge": "CURATED"
+    },
+    {
+      "id": "awesome_skill_scope_creep_detector",
+      "name": "Curated: Scope Creep Detector",
+      "slug": "scope-creep-detector",
+      "category": "Code Review & QA",
+      "description": "Compares git diff against stated change intent to flag unrelated edits, dependency creep, API renames, config/CI drift, and oversized hunks (Keep / Split / Justify).",
+      "enabled": true,
+      "source": "Shubhamsaboo/awesome-llm-apps",
+      "tags": [
+        "scope",
+        "diff",
+        "pr",
+        "review",
+        "git",
+        "split",
+        "qa"
+      ],
+      "skill_prompt": "# Scope Creep Detector\n\nAudit diffs against stated user intent:\n1. Separate core task edits from opportunistic refactors, CI edits, dependency bumps, and formatting churn.\n2. Recommend Keep / Split into follow-up PR / Justify for every out-of-scope file.",
+      "trust_score": 100,
+      "trust_badge": "CURATED"
+    },
+    {
+      "id": "awesome_skill_thinking_out_loud",
+      "name": "Curated: Thinking Out Loud Echo Brief",
+      "slug": "thinking-out-loud",
+      "category": "Reasoning & Planning",
+      "description": "Echo-brief contract for long voice rambles or messy specs: locks user constraints, flags mid-message reversals, and quarantines model guesses before acting.",
+      "enabled": true,
+      "source": "Shubhamsaboo/awesome-llm-apps",
+      "tags": [
+        "ramble",
+        "voice",
+        "brief",
+        "constraints",
+        "echo",
+        "clarify"
+      ],
+      "skill_prompt": "# Thinking Out Loud\n\nWhen receiving a messy stream-of-consciousness prompt or voice dictation with mid-message reversals:\n1. Present a concise Echo Brief listing: Core Goal, Locked Decisions, Explicit Reversals, Parked Tangents.\n2. Quarantine any inferred defaults explicitly under [Model Assumptions for Confirmation] before modifying code.",
+      "trust_score": 100,
+      "trust_badge": "CURATED"
+    },
+    {
+      "id": "awesome_skill_advisor_orchestrator",
+      "name": "Curated: Advisor-Orchestrator-Worker",
+      "slug": "advisor-orchestrator-worker",
+      "category": "Multi-Model Orchestration",
+      "description": "Three-tier execution loop where a strong Advisor model critiques plans, Orchestrator tracks handoffs, and fast Worker models execute bounded subtasks in parallel.",
+      "enabled": true,
+      "source": "Shubhamsaboo/awesome-llm-apps",
+      "tags": [
+        "advisor",
+        "orchestrator",
+        "worker",
+        "fan-out",
+        "multi-model",
+        "parallel"
+      ],
+      "skill_prompt": "# Advisor-Orchestrator-Worker\n\nFor wide multi-file or multi-source tasks:\n1. Decompose work into isolated worker slices with explicit acceptance criteria.\n2. Route plan audit through the highest-reasoning advisor tier (auto:smart), execute independent slices concisely via fast workers, and synthesize verified results.",
+      "trust_score": 100,
+      "trust_badge": "CURATED"
+    },
+    {
+      "id": "awesome_skill_rag_diagnostics",
+      "name": "Curated: RAG Failure Diagnostics Clinic",
+      "slug": "rag-failure-diagnostics",
+      "category": "RAG & Knowledge",
+      "description": "Systematic failure taxonomy for retrieval/RAG bugs (chunk boundary splits, embedding mismatch, stale index, citation drift) proposing minimal structural fixes.",
+      "enabled": true,
+      "source": "Shubhamsaboo/awesome-llm-apps",
+      "tags": [
+        "rag",
+        "retrieval",
+        "embeddings",
+        "chunking",
+        "crag",
+        "diagnostics"
+      ],
+      "skill_prompt": "# RAG Failure Diagnostics Clinic\n\nClassify retrieval failures before rewriting prompts:\n1. Isolate ingestion/chunking errors vs retriever recall vs relevance grading vs synthesis hallucination.\n2. Apply Corrective RAG grading (RELEVANT / AMBIGUOUS / IRRELEVANT) and query rewriting before falling back to web search.",
+      "trust_score": 100,
+      "trust_badge": "CURATED"
+    },
+    {
+      "id": "awesome_skill_first_reader",
+      "name": "Curated: First Reader Review",
+      "slug": "first-reader",
+      "category": "Writing & Documentation",
+      "description": "Simulates realistic busy-reader engagement on drafts/docs (skim gate, attention drop points, next-day recall, trust ledger) without rewriting prose.",
+      "enabled": true,
+      "source": "Shubhamsaboo/awesome-llm-apps",
+      "tags": [
+        "reader",
+        "review",
+        "draft",
+        "writing",
+        "docs",
+        "feedback"
+      ],
+      "skill_prompt": "# First Reader\n\nEvaluate finished drafts as an impatient domain reader:\n1. Score the 5-second Skim Gate (headline & opening hook).\n2. Flag exact paragraph where reader attention drops or trust weakens, plus Next-Day Recall (what survives after closing the page). Report findings without rewriting the user draft.",
+      "trust_score": 100,
+      "trust_badge": "CURATED"
     }
   ]
 }

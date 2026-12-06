@@ -24,6 +24,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 try:
     from research import ingest
+    from research.subprocess_win32 import no_window_kwargs
     from research.capabilities import (
         Grant,
         PermissionDenied,
@@ -34,6 +35,7 @@ try:
     )
 except ModuleNotFoundError:
     import ingest
+    from subprocess_win32 import no_window_kwargs
     from capabilities import (
         Grant,
         PermissionDenied,
@@ -267,20 +269,18 @@ def audit_workspace_files(project_dir: Path) -> Dict[str, Any]:
                 if p.suffix == ".py" and size > 0:
                     proc = subprocess.run(
                         [sys.executable, "-m", "py_compile", str(p)],
-                        capture_output=True,
-                        text=True,
-                        timeout=5,
-                        check=False,
+                        **no_window_kwargs(
+                            {"capture_output": True, "text": True, "timeout": 5, "check": False}
+                        ),
                     )
                     if proc.returncode != 0:
                         syntax_errors.append(f"{rel}: {proc.stderr.strip() or 'Python compilation error'}")
                 elif p.suffix == ".js" and size > 0 and shutil.which("node"):
                     proc = subprocess.run(
                         ["node", "--check", str(p)],
-                        capture_output=True,
-                        text=True,
-                        timeout=5,
-                        check=False,
+                        **no_window_kwargs(
+                            {"capture_output": True, "text": True, "timeout": 5, "check": False}
+                        ),
                     )
                     if proc.returncode != 0:
                         syntax_errors.append(f"{rel}: {proc.stderr.strip() or 'JS syntax error'}")
@@ -450,10 +450,14 @@ def run_antigravity_continuous_task(
         try:
             proc = subprocess.run(
                 cmd,
-                capture_output=True,
-                text=True,
-                timeout=turn_timeout,
-                check=False,
+                **no_window_kwargs(
+                    {
+                        "capture_output": True,
+                        "text": True,
+                        "timeout": turn_timeout,
+                        "check": False,
+                    }
+                ),
             )
             out_preview = (proc.stdout or "").strip()
             if out_preview:

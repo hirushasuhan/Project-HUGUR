@@ -194,6 +194,162 @@ class TestEnhancedCloudAI(unittest.TestCase):
             self.assertTrue(ok)
             self.assertIn("Synthesized consensus", reply)
 
+    def test_freellmapi_providers_and_zero_key_exclusion(self):
+        """Verify FreeLLMAPI-sourced keyless/free providers stay isolated from usable user key checks."""
+        for expected in ("kilo", "ovh", "llm7", "aihorde", "nvidia", "huggingface", "cohere", "zhipu", "siliconflow", "ollama_cloud"):
+            self.assertIn(expected, cloud_ai.CLOUD_PROVIDERS)
+        for zero_p in ("kilo", "ovh", "llm7", "aihorde", "pollinations"):
+            self.assertTrue(cloud_ai.CLOUD_PROVIDERS[zero_p].get("zero_key"))
+        # Local Ollama model classification must stay False
+        self.assertFalse(cloud_ai.is_cloud_model("llama3.2:3b"))
+        self.assertTrue(cloud_ai.is_cloud_model("nvidia/nemotron-3-super-120b-a12b:free"))
+        self.assertTrue(cloud_ai.is_cloud_model("qwen3-coder-next"))
+
+        # Without personal keys, zero_key providers alone must not count as configured user keys
+        with patch.object(cloud_ai, "load_cloud_config", return_value={"keys": {}, "configured_models": []}), \
+             patch.dict(os.environ, {}, clear=True):
+            self.assertFalse(cloud_ai.has_usable_cloud_keys())
+
+    def test_test_provider_connection_custom_url_and_image_probe(self):
+        """Test custom Connect Cloud AI ping (success green / auth fail red) and image /models probe."""
+        import urllib.parse
+
+        captured_reqs = []
+
+        class _OkResp:
+            def __init__(self, body: bytes):
+                self._body = body
+
+            def read(self, n: int = -1):
+                return self._body
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        def _fake_urlopen(req, timeout=15.0):
+            captured_reqs.append(req)
+            if req.get_method() == "GET":
+                return _OkResp(b'{"models": []}')
+            return _OkResp(json.dumps({"choices": [{"message": {"content": "PONG"}}]}).encode("utf-8"))
+
+        dyn_test_key = "".join(["sk-test-", "ConnProbe_" * 3])
+        with patch.dict(os.environ, {"PAI_INTERNET_ENABLED": "1"}), \
+             patch.object(cloud_ai, "validate_url", return_value=(urllib.parse.urlsplit("https://api.example.com/v1/chat/completions"), ["93.184.216.34"])), \
+             patch("urllib.request.urlopen", side_effect=_fake_urlopen):
+            ok, msg, sec = cloud_ai.test_provider_connection(
+                provider="custom",
+                key=dyn_test_key,
+                provider_url="https://api.example.com/v1",
+                model_name="custom-fast-1",
+                model_type="chat",
+            )
+            self.assertTrue(ok)
+            self.assertIn("Connection verified", msg)
+            self.assertGreaterEqual(sec, 0.0)
+            sent_body = json.loads(captured_reqs[-1].data.decode("utf-8"))
+            self.assertEqual(sent_body["model"], "custom-fast-1")
+            self.assertGreaterEqual(sent_body["max_tokens"], 16)
+
+        # Negative control: HTTP 401 returns False (red status trigger)
+        import io
+        import urllib.error
+        err_401 = urllib.error.HTTPError(
+            "https://api.example.com/v1/chat/completions",
+            401,
+            "Unauthorized",
+            {},
+            io.BytesIO(b"invalid key"),
+        )
+        with patch.dict(os.environ, {"PAI_INTERNET_ENABLED": "1"}), \
+             patch.object(cloud_ai, "validate_url", return_value=(urllib.parse.urlsplit("https://api.example.com/v1/chat/completions"), ["93.184.216.34"])), \
+             patch("urllib.request.urlopen", side_effect=err_401):
+            ok_bad, msg_bad, _ = cloud_ai.test_provider_connection(
+                provider="custom",
+                key="bad-key",
+                provider_url="https://api.example.com/v1",
+                model_name="custom-fast-1",
+            )
+            self.assertFalse(ok_bad)
+            self.assertIn("401", msg_bad)
+
+        # Image endpoint probe uses GET /models with X-Goog-Api-Key header (never ?key= query)
+        with patch.dict(os.environ, {"PAI_INTERNET_ENABLED": "1"}), \
+             patch.object(cloud_ai, "validate_url", return_value=(urllib.parse.urlsplit("https://generativelanguage.googleapis.com/v1beta/models"), ["142.250.190.10"])), \
+             patch("urllib.request.urlopen", side_effect=_fake_urlopen):
+            ok_img, msg_img, _ = cloud_ai.test_provider_connection(
+                provider="gemini",
+                key=dyn_test_key,
+                provider_url="https://generativelanguage.googleapis.com/v1beta",
+                model_name="imagen-3.0-generate-002",
+                model_type="image",
+            )
+            self.assertTrue(ok_img)
+            self.assertIn("models reachable", msg_img)
+            last_req = captured_reqs[-1]
+            self.assertNotIn("?key=", last_req.full_url)
+            self.assertEqual(last_req.get_header("X-goog-api-key"), dyn_test_key)
+
+    def test_cowork_and_team_support_zero_key_cloud_models(self):
+        """Cowork tasks, bridge _can_route_model_via_cloud, and TeamRoleModelRegistry accept zero-key cloud models."""
+        import tempfile
+        from pathlib import Path
+        import cowork
+        import multi_agent
+
+        repo_root = os.path.dirname(os.path.dirname(TEST_DIR))
+        if repo_root not in sys.path:
+            sys.path.insert(0, repo_root)
+        from desktop import bridge_server
+
+        # 1. Explicit zero-key cloud model routes via cloud when online even with zero personal API keys; fails closed offline
+        with patch.object(bridge_server, "has_usable_cloud_keys", return_value=False), \
+             patch.object(bridge_server, "is_internet_enabled", return_value=True):
+            self.assertTrue(bridge_server._can_route_model_via_cloud("nvidia/nemotron-3-super-120b-a12b:free"))
+            self.assertTrue(bridge_server._can_route_model_via_cloud("gpt-oss-20b"))
+            self.assertFalse(bridge_server._can_route_model_via_cloud("auto"))
+            self.assertFalse(bridge_server._can_route_model_via_cloud("llama3.2:3b"))
+        with patch.object(bridge_server, "has_usable_cloud_keys", return_value=True), \
+             patch.object(bridge_server, "is_internet_enabled", return_value=False):
+            self.assertFalse(bridge_server._can_route_model_via_cloud("nvidia/nemotron-3-super-120b-a12b:free"))
+
+        # 2. Cowork step runner executes explicit zero-key model via query_cloud_ai
+        with patch.object(bridge_server, "has_usable_cloud_keys", return_value=False), \
+             patch.object(bridge_server, "is_internet_enabled", return_value=True), \
+             patch.object(bridge_server, "query_cloud_ai", return_value=(True, "<verdict>CONFIRMED</verdict>")) as mock_qc:
+            ok_cw, rep_cw = bridge_server._run_cowork_step_llm(
+                "Step 1",
+                "Sys",
+                num_ctx=4096,
+                max_tokens=512,
+                target_model="gpt-oss-20b",
+            )
+            self.assertTrue(ok_cw)
+            self.assertIn("CONFIRMED", rep_cw)
+            mock_qc.assert_called_once()
+            self.assertEqual(mock_qc.call_args.kwargs.get("model"), "gpt-oss-20b")
+
+        # 3. TeamRoleModelRegistry honors zero-key cloud override & assignment even when local models exist
+        with patch.object(multi_agent, "discover_available_models", return_value=["llama3.2:3b", "qwen2.5-coder:7b"]):
+            reg = multi_agent.TeamRoleModelRegistry(model_override="nvidia/nemotron-3-super-120b-a12b:free")
+            self.assertEqual(reg.role_models["senior_developer"], "nvidia/nemotron-3-super-120b-a12b:free")
+            ok_set, status_msg = reg.set_role_model("pm", "gpt-oss-20b", persist=False)
+            self.assertTrue(ok_set)
+            self.assertIn("Zero-Key", status_msg)
+
+        # 4. CoworkOrchestrator persists explicit zero-key task model_name
+        with tempfile.TemporaryDirectory() as td, patch.object(Path, "home", return_value=Path(td)):
+            orch = cowork.CoworkOrchestrator(workspace_path=td)
+            task = orch.start_task(
+                title="Zero-key Cowork Test",
+                goal="Verify model storage",
+                mode="solo",
+                model_name="nvidia/nemotron-3-super-120b-a12b:free",
+            )
+            self.assertEqual(task.model_name, "nvidia/nemotron-3-super-120b-a12b:free")
+
 
 if __name__ == "__main__":
     unittest.main()

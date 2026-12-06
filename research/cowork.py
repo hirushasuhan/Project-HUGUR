@@ -43,6 +43,7 @@ class CoworkTask:
     runbook: str = "auto"  # startup_mvp | frontend_ui_craft | backend_architecture | security_hardening | bug_fix_micro | game_simulation | research_strategy
     nexus_mode: str = "NEXUS-Sprint"
     skills_used: List[str] = field(default_factory=list)
+    model_name: str = ""
     max_iterations: int = 12
     current_iteration: int = 0
     quality_score: float = 0.0
@@ -312,6 +313,7 @@ class CoworkOrchestrator:
         mode: str = "team",
         max_iterations: int = 12,
         runbook: str = "auto",
+        model_name: str = "",
     ) -> CoworkTask:
         """Spawns a new Cowork task session with NEXUS Runbook routing."""
         tid = uuid.uuid4().hex[:10]
@@ -377,6 +379,7 @@ class CoworkOrchestrator:
             runbook=rb_slug,
             nexus_mode=nexus_m,
             skills_used=summoned_handles,
+            model_name=(model_name or "").strip(),
             max_iterations=max(1, int(max_iterations)),
         )
 

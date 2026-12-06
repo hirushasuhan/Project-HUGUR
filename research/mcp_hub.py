@@ -247,6 +247,39 @@ BUILTIN_MCP_REGISTRY_CATALOG: List[Dict[str, Any]] = [
         "description": "Verified Tavily real-time web search and content extraction MCP server (requires TAVILY_API_KEY in DPAPI Vault).",
     },
     {
+        "id": "deepwiki-mcp",
+        "name": "deepwiki-docs",
+        "title": "DeepWiki Public Repo Q&A MCP",
+        "source": "devin/deepwiki-mcp",
+        "github_url": "https://docs.devin.ai/work-with-devin/deepwiki-mcp",
+        "github_stars": 0,
+        "curated_repo": True,
+        "transport": "sse",
+        "command": "https://mcp.deepwiki.com/mcp",
+        "remote_url": "https://mcp.deepwiki.com/mcp",
+        "toolsets": ["docs", "deepwiki", "repos"],
+        "supports_read_only": True,
+        "supports_lockdown": True,
+        "trust_tier": "Verified",
+        "description": "Streamable HTTP MCP server answering architectural and code questions across public GitHub repositories (air-gap gated, no key required).",
+    },
+    {
+        "id": "excaliflow-mcp",
+        "name": "excaliflow-diagrams",
+        "title": "ExcaliFlow Animated Diagrams MCP",
+        "source": "Shubhamsaboo/awesome-llm-apps",
+        "github_url": "https://github.com/Shubhamsaboo/awesome-llm-apps/tree/main/advanced_llm_apps/excaliflow",
+        "github_stars": 0,
+        "curated_repo": True,
+        "transport": "stdio",
+        "command": "npx -y @excaliflow/mcp-app",
+        "toolsets": ["diagrams", "ui"],
+        "supports_read_only": True,
+        "supports_lockdown": False,
+        "trust_tier": "Curated",
+        "description": "Hand-drawn system architecture diagrams with live animated flows for MCP Apps-compatible clients.",
+    },
+    {
         "id": "pai-windows-mcp",
         "name": "pai-windows-desktop",
         "title": "HUGUR Built-in Windows UIA MCP",
@@ -349,17 +382,23 @@ class ToolIndex:
     def __init__(self, hub: "MCPHubManager") -> None:
         self._hub = hub
 
-    def compact_index_prompt(self, max_chars: int = 1200) -> str:
-        """Builds a compact (~20-40 token/server) catalog for LLM system prompts."""
+    def compact_index_prompt(self, max_chars: int = 1200, allowed_toolsets: Optional[Sequence[str]] = None) -> str:
+        """Builds a compact (~20-40 token/server) catalog for LLM system prompts, optionally scoped by role toolsets."""
         servers = self._hub.get_live_clients()
         if not servers:
             return ""
+        allowed_set = {str(x).strip().lower() for x in (allowed_toolsets or ()) if str(x).strip()}
         lines: List[str] = [
             "Connected MCP Capability Servers (use pai_search_tools / pai_describe_tool before calling):"
         ]
         total = len(lines[0])
+        added = 0
         for s_name, client in sorted(servers.items()):
             tools = list(client.available_tools.values())
+            if allowed_set:
+                tools = [t for t in tools if (t.toolset or "default").lower() in allowed_set or t.toolset == "default"]
+                if not tools:
+                    continue
             toolsets = sorted({t.toolset for t in tools if t.toolset})
             sample_names = [t.name for t in tools[:5]]
             mode_tags = []
@@ -377,22 +416,27 @@ class ToolIndex:
                 break
             lines.append(row)
             total += len(row) + 1
-        return "\n".join(lines)
+            added += 1
+        return "\n".join(lines) if added > 0 else ""
 
     def search_tools(
         self,
         query: str = "",
         server: Optional[str] = None,
         limit: int = 10,
+        allowed_toolsets: Optional[Sequence[str]] = None,
     ) -> List[Dict[str, Any]]:
-        """Searches connected MCP servers cleanly returning concise descriptors (no full schemas)."""
+        """Searches connected MCP servers cleanly returning concise descriptors scoped by optional role toolsets."""
         tokens = [tok for tok in re.findall(r"[a-zA-Z0-9_]{2,}", (query or "").lower())]
+        allowed_set = {str(x).strip().lower() for x in (allowed_toolsets or ()) if str(x).strip()}
         matches: List[Tuple[int, Dict[str, Any]]] = []
         clients = self._hub.get_live_clients()
         for s_name, client in clients.items():
             if server and s_name != server:
                 continue
             for t in client.available_tools.values():
+                if allowed_set and (t.toolset or "default").lower() not in allowed_set and t.toolset != "default":
+                    continue
                 hay = f"{s_name} {t.toolset} {t.name} {t.description}".lower()
                 score = sum(2 if tok in t.name.lower() else 1 for tok in tokens if tok in hay) if tokens else 1
                 if score > 0:
@@ -408,6 +452,34 @@ class ToolIndex:
                     ))
         matches.sort(key=lambda pair: (-pair[0], pair[1]["server"], pair[1]["tool"]))
         return [item for _, item in matches[: max(1, min(limit, 30))]]
+
+    def to_openai_function_tools(
+        self,
+        server: Optional[str] = None,
+        allowed_toolsets: Optional[Sequence[str]] = None,
+        limit: int = 24,
+    ) -> List[Dict[str, Any]]:
+        """Converts connected MCP tools into bounded OpenAI-compatible function-calling schemas."""
+        allowed_set = {str(x).strip().lower() for x in (allowed_toolsets or ()) if str(x).strip()}
+        out: List[Dict[str, Any]] = []
+        for s_name, client in sorted(self._hub.get_live_clients().items()):
+            if server and s_name != server:
+                continue
+            for t in client.available_tools.values():
+                if allowed_set and (t.toolset or "default").lower() not in allowed_set and t.toolset != "default":
+                    continue
+                schema = t.input_schema if isinstance(t.input_schema, dict) else {"type": "object", "properties": {}}
+                out.append({
+                    "type": "function",
+                    "function": {
+                        "name": f"{s_name}__{t.name}",
+                        "description": (t.description or "")[:300],
+                        "parameters": schema,
+                    },
+                })
+                if len(out) >= limit:
+                    return out
+        return out
 
     def describe_tool(self, server: str, tool_name: str) -> Optional[Dict[str, Any]]:
         """Hydrates the full JSON inputSchema for one tool on demand."""

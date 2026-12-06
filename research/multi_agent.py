@@ -78,6 +78,99 @@ except ModuleNotFoundError:
         resolve_agent_mentions = None  # type: ignore
 
 
+def _is_internet_allowed_safely() -> bool:
+    """Return current internet toggle cleanly (fail-closed False on error)."""
+    try:
+        try:
+            from research.internet_service import is_internet_enabled
+        except ModuleNotFoundError:
+            from internet_service import is_internet_enabled
+        return bool(is_internet_enabled())
+    except Exception:
+        return False
+
+
+def _is_cloud_model_name(model_name: str) -> bool:
+    try:
+        try:
+            from research.cloud_ai import is_cloud_model
+        except ModuleNotFoundError:
+            from cloud_ai import is_cloud_model
+        return bool(is_cloud_model(model_name or ""))
+    except Exception:
+        return False
+
+
+def _has_usable_cloud_models() -> bool:
+    """Return True if keyed, custom-configured, or zero-key cloud models are usable."""
+    try:
+        try:
+            from research.cloud_ai import CLOUD_PROVIDERS, has_usable_cloud_keys, load_cloud_config
+        except ModuleNotFoundError:
+            from cloud_ai import CLOUD_PROVIDERS, has_usable_cloud_keys, load_cloud_config
+        if has_usable_cloud_keys():
+            return True
+        cfg = load_cloud_config() or {}
+        if cfg.get("configured_models"):
+            return True
+        return any(bool(meta.get("zero_key", False)) for meta in CLOUD_PROVIDERS.values())
+    except Exception:
+        return False
+
+
+def assess_team_execution_policy(prefer_parallel: bool = False) -> Dict[str, Any]:
+    """Assess host RAM/VRAM pressure to choose safe sequential vs parallel role execution."""
+    stats: Dict[str, float] = {
+        "total_ram_mb": 0.0,
+        "avail_ram_mb": 0.0,
+        "memory_load_pct": 0.0,
+        "page_avail_mb": 0.0,
+    }
+    try:
+        try:
+            from research.memory_optimizer import get_host_ram_stats
+        except ModuleNotFoundError:
+            from memory_optimizer import get_host_ram_stats
+        loaded = get_host_ram_stats()
+        if isinstance(loaded, dict):
+            stats.update({k: float(loaded.get(k) or 0.0) for k in stats})
+    except Exception:
+        pass
+
+    avail_mb = float(stats.get("avail_ram_mb") or 0.0)
+    total_mb = float(stats.get("total_ram_mb") or 0.0)
+    load_pct = float(stats.get("memory_load_pct") or 0.0)
+    internet_ok = _is_internet_allowed_safely()
+    cloud_ready = bool(internet_ok and _has_usable_cloud_models())
+
+    if prefer_parallel and avail_mb >= 8192.0 and load_pct < 65.0:
+        mode = "parallel_local"
+        evict_between = False
+        reason = f"Parallel execution safe ({int(avail_mb)} MB RAM free, load {load_pct:.0f}%)."
+    else:
+        mode = "sequential_local"
+        evict_between = True
+        if avail_mb > 0:
+            reason = (
+                f"Sequential role execution active ({int(avail_mb)} MB RAM free"
+                f"{f' / {int(total_mb)} MB' if total_mb > 0 else ''}, load {load_pct:.0f}%): "
+                "one agent finishes and evicts idle local weights before the next starts."
+            )
+        else:
+            reason = "Sequential role execution active: one agent runs to completion before handing off."
+
+    return {
+        "mode": mode,
+        "evict_between_roles": evict_between,
+        "avail_ram_mb": round(avail_mb, 1),
+        "total_ram_mb": round(total_mb, 1),
+        "memory_load_pct": round(load_pct, 1),
+        "internet_enabled": internet_ok,
+        "cloud_fallback_available": cloud_ready,
+        "reason": reason,
+    }
+
+
 SYNC_TOOL_NAME = "sync_project_file"
 _MAX_DISCOVERY_BYTES = 1_048_576
 _UNTRUSTED_MARKER_RE = re.compile(r"---\s*UNTRUSTED DATA BEGIN(?:\s*\[[^\]]+\])?\s*---")
@@ -405,6 +498,18 @@ class TeamRoleModelRegistry:
         "fix": "debugger",
     }
 
+    @classmethod
+    def resolve_role(cls, raw_role: str) -> Optional[str]:
+        """Resolve a user or peer-mentioned role alias to its canonical role ID."""
+        key = re.sub(r"[\s\-]+", "_", (raw_role or "").strip().lower())
+        if not key:
+            return None
+        if key in cls.ROLE_ALIASES:
+            return cls.ROLE_ALIASES[key]
+        if key in cls.ROLE_TITLES:
+            return key
+        return None
+
     def __init__(self, model_override: Optional[str] = None):
         self._model_override = model_override
         self.available_models = discover_available_models()
@@ -493,7 +598,18 @@ class TeamRoleModelRegistry:
         icon = self.ROLE_ICONS.get(canon, "🤖")
         title = self.ROLE_TITLES.get(canon, canon)
         status = f"Assigned {icon} {title} ({canon}) -> model '{clean_model}'"
-        if self.available_models and clean_model not in self.available_models:
+        is_cloud_target = False
+        try:
+            try:
+                from research.cloud_ai import is_cloud_model
+            except ModuleNotFoundError:
+                from cloud_ai import is_cloud_model
+            is_cloud_target = bool(is_cloud_model(clean_model))
+        except Exception:
+            is_cloud_target = False
+        if is_cloud_target:
+            status += " (Cloud / Zero-Key AI routing active)"
+        elif self.available_models and clean_model not in self.available_models:
             status += f" (Note: '{clean_model}' is not currently running in local Ollama tags)"
         return True, status
 
@@ -572,8 +688,18 @@ class TeamRoleModelRegistry:
         return "\n".join(lines)
 
     def _initialize_mappings(self, override: Optional[str] = None):
+        is_override_cloud = False
+        if override:
+            try:
+                try:
+                    from research.cloud_ai import is_cloud_model
+                except ModuleNotFoundError:
+                    from cloud_ai import is_cloud_model
+                is_override_cloud = bool(is_cloud_model(override))
+            except Exception:
+                is_override_cloud = False
         for role, prefs in self.ROLE_PREFERENCES.items():
-            if override and (not self.available_models or override in self.available_models):
+            if override and (not self.available_models or override in self.available_models or is_override_cloud):
                 # If user explicitly overrode model, use it as primary
                 self.role_models[role] = override
                 self.role_fallbacks[role] = [m for m in prefs if m != override and m in self.available_models]
@@ -669,6 +795,9 @@ class MultiAgentTeam:
         broker: Optional[ToolBroker] = None,
         confirm: Optional[Callable[[ToolRequest], bool]] = None,
         tainted: bool = False,
+        event_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
+        allow_cloud_fallback: Optional[bool] = None,
+        cancel_event: Optional[Any] = None,
     ):
         self.registry = TeamRoleModelRegistry(model_override=model_name)
         self.executor = executor
@@ -677,10 +806,256 @@ class MultiAgentTeam:
         self.broker = broker
         self.confirm = confirm
         self.tainted = bool(tainted)
+        self.event_callback = event_callback
+        self.allow_cloud_fallback = allow_cloud_fallback
+        self.cancel_event = cancel_event
         self.conversation_log: List[AgentMessage] = []
         self._msg_counter = 0
+        self._handoff_seq = 0
         self._service_offline = False
         self._last_error = ""
+        self._last_loaded_local_model = ""
+        self._execution_policy = assess_team_execution_policy(prefer_parallel=False)
+        self._init_office_state()
+
+    def _is_cancelled(self) -> bool:
+        ev = getattr(self, "cancel_event", None)
+        if ev is None:
+            return False
+        try:
+            if callable(ev):
+                return bool(ev())
+            if hasattr(ev, "is_set"):
+                return bool(ev.is_set())
+        except Exception:
+            pass
+        return False
+
+    def _init_office_state(self) -> None:
+        roles_dict: Dict[str, Dict[str, Any]] = {}
+        for role_id, title in TeamRoleModelRegistry.ROLE_TITLES.items():
+            roles_dict[role_id] = {
+                "role": role_id,
+                "title": title,
+                "icon": TeamRoleModelRegistry.ROLE_ICONS.get(role_id, "🤖"),
+                "status": "WAITING",
+                "progress_pct": 0,
+                "assigned_model": self.registry.role_models.get(role_id, "auto"),
+                "actual_model_used": "",
+                "cloud_fallback_used": False,
+                "current_task": "Waiting for assignment",
+                "thoughts": [],
+                "artifacts": [],
+                "started_at": None,
+                "finished_at": None,
+            }
+        self._office_state: Dict[str, Any] = {
+            "status": "IDLE",
+            "overall_progress_pct": 0,
+            "active_role": "project_manager",
+            "current_handoff": None,
+            "execution_policy": dict(self._execution_policy),
+            "roles": roles_dict,
+            "deliverables": {},
+            "updated_at": time.time(),
+        }
+
+    def _update_deliverables_preview(self, **fields: Any) -> None:
+        deliv = self._office_state.setdefault("deliverables", {})
+        for k, v in fields.items():
+            if v is not None and v != "" and v != [] and v != {}:
+                deliv[k] = v
+        self._emit_office_state()
+
+    def consult_teammate(
+        self,
+        sender_role: str,
+        recipient_role: str,
+        topic: str,
+        context: str = "",
+        performative: str = "REQUEST",
+        timeout: float = 150.0,
+    ) -> str:
+        """Allow any agent role to consult or escalate work directly to any peer role."""
+        target = TeamRoleModelRegistry.resolve_role(recipient_role) or recipient_role
+        if target not in TeamRoleModelRegistry.ROLE_TITLES:
+            return ""
+        sender = TeamRoleModelRegistry.resolve_role(sender_role) or sender_role
+        target_title = TeamRoleModelRegistry.ROLE_TITLES[target]
+        card = get_role_agent_card(target)
+
+        self.log_and_display_message(
+            sender=sender,
+            recipient=target,
+            performative=performative,
+            content_preview=topic[:120],
+        )
+        self._add_role_thought(sender, f"Asked {target_title}: {topic[:140]}")
+        self._set_role_state(
+            target,
+            status="WORKING",
+            progress_pct=55,
+            current_task=f"Peer assist for {sender}: {topic[:90]}",
+        )
+        peer_instructions = (
+            f"You are the {target_title} collaborating directly with '{sender}'.\n"
+            f"Policy scope: {'Read-only advisor' if card.get('mcp_read_only') else 'Workspace engineer (may output ### File: blocks)'}.\n"
+            "Give a concrete, actionable answer or fix to resolve their request cleanly.\n"
+            "Only if you genuinely need another teammate's input, mention '[CONSULT: role_name] question'."
+        )
+        peer_prompt = (
+            f"Incoming Peer Request from {sender}:\n{topic}\n\n"
+            + (f"Shared Context:\n{context[:4500]}\n" if context else "")
+        )
+        reply = self._call_agent_persona(
+            role=target,
+            system_role=target_title,
+            instructions=peer_instructions,
+            user_prompt=peer_prompt,
+            timeout=timeout,
+        )
+        if self._service_offline or self._is_cancelled():
+            self._set_role_state(target, status="ERROR", current_task=self._last_error or "Interrupted")
+            return ""
+        self._set_role_state(
+            target,
+            status="DONE",
+            progress_pct=100,
+            current_task=f"Responded to {sender}" if reply else f"No extra output for {sender}",
+        )
+        if reply:
+            self._add_role_thought(target, f"Sent solution/guidance back to {sender} ({len(reply)} chars).")
+            self.log_and_display_message(
+                sender=target,
+                recipient=sender,
+                performative="INFORM",
+                content_preview=f"Peer response to {sender} ({len(reply):,} chars)",
+            )
+        return reply
+
+    @staticmethod
+    def _extract_peer_consult_request(output_text: str) -> Optional[Tuple[str, str]]:
+        """Detect explicit peer escalation/consultation markers in any agent response."""
+        txt = output_text or ""
+        m = re.search(
+            r"(?:\[\s*CONSULT\s*:\s*([a-zA-Z0-9_\- ]+)\s*\]|ESCALATE_TO\s*:\s*([a-zA-Z0-9_\-]+))\s*([^\n]*)",
+            txt,
+            re.IGNORECASE,
+        )
+        if not m:
+            return None
+        raw_role = (m.group(1) or m.group(2) or "").strip()
+        note = (m.group(3) or "Assist with resolving blocking technical issue.").strip()
+        resolved = TeamRoleModelRegistry.resolve_role(raw_role)
+        if not resolved:
+            return None
+        return resolved, note
+
+    def get_office_snapshot(self) -> Dict[str, Any]:
+        """Return a shallow JSON-safe snapshot of current office state and messages."""
+        st = getattr(self, "_office_state", {})
+        roles_copy = {
+            k: {
+                **v,
+                "thoughts": list(v.get("thoughts") or []),
+                "artifacts": list(v.get("artifacts") or []),
+            }
+            for k, v in (st.get("roles") or {}).items()
+        }
+        return {
+            "status": st.get("status", "IDLE"),
+            "overall_progress_pct": int(st.get("overall_progress_pct") or 0),
+            "active_role": st.get("active_role") or "project_manager",
+            "current_handoff": dict(st["current_handoff"]) if isinstance(st.get("current_handoff"), dict) else None,
+            "execution_policy": dict(st.get("execution_policy") or self._execution_policy),
+            "roles": roles_copy,
+            "updated_at": time.time(),
+        }
+
+    def _emit_office_state(self) -> None:
+        cb = getattr(self, "event_callback", None)
+        if cb is None:
+            return
+        try:
+            snap = self.get_office_snapshot()
+            deliv = self._office_state.get("deliverables")
+            if isinstance(deliv, dict) and deliv:
+                snap["deliverables"] = dict(deliv)
+            snap["messages"] = [
+                {
+                    "id": m.msg_id,
+                    "sender": m.sender_role,
+                    "sender_model": m.sender_model,
+                    "recipient": m.recipient_role,
+                    "performative": m.performative,
+                    "content": m.content,
+                    "timestamp": m.timestamp,
+                }
+                for m in self.conversation_log[-40:]
+            ]
+            cb(snap)
+        except Exception:
+            pass
+
+    def _add_role_thought(self, role: str, thought: str) -> None:
+        clean = re.sub(r"\s+", " ", str(thought or "")).strip()
+        if not clean:
+            return
+        roles = self._office_state.get("roles") or {}
+        if role not in roles:
+            return
+        thoughts = roles[role].setdefault("thoughts", [])
+        if not thoughts or thoughts[-1] != clean[:320]:
+            thoughts.append(clean[:320])
+            if len(thoughts) > 12:
+                del thoughts[:-12]
+        self._office_state["updated_at"] = time.time()
+        self._emit_office_state()
+
+    def _set_role_state(
+        self,
+        role: str,
+        *,
+        status: Optional[str] = None,
+        progress_pct: Optional[int] = None,
+        current_task: Optional[str] = None,
+        overall_pct: Optional[int] = None,
+        actual_model: Optional[str] = None,
+        cloud_fallback_used: Optional[bool] = None,
+        artifact: Optional[str] = None,
+    ) -> None:
+        roles = self._office_state.get("roles") or {}
+        r = roles.get(role)
+        if r is not None:
+            now = time.time()
+            if status is not None:
+                r["status"] = status
+                if status == "WORKING" and r.get("started_at") is None:
+                    r["started_at"] = now
+                if status in ("DONE", "ERROR", "SKIPPED"):
+                    r["finished_at"] = now
+            if progress_pct is not None:
+                r["progress_pct"] = max(0, min(100, int(progress_pct)))
+            if current_task is not None:
+                r["current_task"] = str(current_task)[:180]
+            if actual_model is not None and actual_model:
+                r["actual_model_used"] = str(actual_model)
+            if cloud_fallback_used is not None:
+                r["cloud_fallback_used"] = bool(cloud_fallback_used)
+            if artifact:
+                arts = r.setdefault("artifacts", [])
+                if artifact not in arts:
+                    arts.append(artifact)
+            r["assigned_model"] = self.registry.role_models.get(role, r.get("assigned_model", "auto"))
+        if status == "WORKING":
+            self._office_state["active_role"] = role
+        if overall_pct is not None:
+            self._office_state["overall_progress_pct"] = max(
+                int(self._office_state.get("overall_progress_pct") or 0),
+                max(0, min(100, int(overall_pct))),
+            )
+        self._office_state["updated_at"] = time.time()
+        self._emit_office_state()
 
     @staticmethod
     def _is_service_offline_error(text: str) -> bool:
@@ -755,7 +1130,57 @@ class MultiAgentTeam:
         )
         self.output_fn(f"\n[FIPA-ACL] [{performative}] {s_icon} {sender} ({sender_model}) {arrow} {r_icon} {recipient}")
         self.output_fn(f"   Payload: {content_preview}")
+        self._handoff_seq += 1
+        self._office_state["current_handoff"] = {
+            "from_role": sender,
+            "to_role": recipient,
+            "performative": performative,
+            "label": str(content_preview or "")[:120],
+            "seq": self._handoff_seq,
+        }
+        if recipient in (self._office_state.get("roles") or {}):
+            self._office_state["active_role"] = recipient
+        self._add_role_thought(sender, f"-> {recipient} [{performative}]: {content_preview}")
         return msg
+
+    @staticmethod
+    def _extract_thought_summary(raw_text: str) -> Tuple[str, str]:
+        """Extract <thought>...</thought> reasoning without modifying downstream output."""
+        txt = raw_text or ""
+        matches = re.findall(r"<thought>([\s\S]*?)</thought>", txt, flags=re.IGNORECASE)
+        if not matches:
+            return "", txt
+        summary = " ".join(m.strip() for m in matches if m.strip())[:320]
+        return summary, txt
+
+    def _try_cloud_persona_query(
+        self,
+        role: str,
+        persona_prompt: str,
+        target_model: Optional[str],
+        timeout: float,
+    ) -> Tuple[bool, str, str]:
+        """Execute a cloud/zero-key request fail-closed unless internet is enabled."""
+        if not _is_internet_allowed_safely():
+            return False, "Offline Air-Gap Mode active: cloud AI fallback is blocked.", ""
+        try:
+            try:
+                from research.cloud_ai import query_cloud_ai
+            except ModuleNotFoundError:
+                from cloud_ai import query_cloud_ai
+            chosen = (target_model or "auto").strip() or "auto"
+            ok_c, out_c = query_cloud_ai(
+                prompt=persona_prompt,
+                model=chosen,
+                temperature=0.25,
+                max_tokens=3072,
+                timeout=min(float(timeout), 120.0),
+            )
+            if ok_c and str(out_c).strip():
+                return True, str(out_c).strip(), chosen
+            return False, str(out_c or "Cloud provider returned empty output."), chosen
+        except Exception as exc:
+            return False, str(exc), ""
 
     def _call_agent_persona(
         self,
@@ -766,9 +1191,13 @@ class MultiAgentTeam:
         timeout: float = 240.0,
     ) -> str:
         """
-        Invokes model assigned to the role with automatic failover to alternative models
-        if primary times out or is unresponsive.
+        Invokes model assigned to the role with memory-safe sequential eviction,
+        direct cloud/zero-key routing, and optional cloud fallback when local execution fails.
         """
+        if self._is_cancelled():
+            self._last_error = "Sprint cancelled by user."
+            return ""
+
         primary_model = self.registry.role_models.get(role, "qwen2.5-coder:1.5b")
         fallbacks = self.registry.role_fallbacks.get(role, [])
         candidate_queue = [primary_model] + [fb for fb in fallbacks if fb != primary_model]
@@ -789,9 +1218,52 @@ class MultiAgentTeam:
         exec_fn = self.executor or execute_subcommand
         prev_disable_failover = os.environ.get("PAI_DISABLE_CHAT_FAILOVER")
         os.environ["PAI_DISABLE_CHAT_FAILOVER"] = "1"
+        cloud_candidate_attempted = False
         try:
             for attempt_model in candidate_queue:
+                if self._is_cancelled():
+                    self._last_error = "Sprint cancelled by user."
+                    return ""
+
+                # Route explicit Cloud / Zero-Key / Custom Cloud models directly when no test executor is injected
+                if self.executor is None and _is_cloud_model_name(attempt_model):
+                    cloud_candidate_attempted = True
+                    self._add_role_thought(role, f"Routing task to assigned Cloud model '{attempt_model}'.")
+                    ok_c, out_c, used_c = self._try_cloud_persona_query(role, persona_prompt, attempt_model, timeout)
+                    if ok_c:
+                        thought_s, clean_c = self._extract_thought_summary(out_c)
+                        if thought_s:
+                            self._add_role_thought(role, thought_s)
+                        self._set_role_state(role, actual_model=used_c or attempt_model)
+                        return clean_c
+                    self._last_error = out_c
+                    self.output_fn(f"  ⚠️ [Cloud Failover] Role '{role}' on '{attempt_model}' failed ({out_c}).")
+                    continue
+
+                # Sequential RAM/VRAM safety: evict previous local Ollama weights before loading a different local model
+                if (
+                    self.executor is None
+                    and self._execution_policy.get("evict_between_roles", True)
+                    and not _is_cloud_model_name(attempt_model)
+                    and self._last_loaded_local_model
+                    and self._last_loaded_local_model.lower() != attempt_model.lower()
+                ):
+                    try:
+                        try:
+                            from research.memory_optimizer import evict_ollama_loaded_models
+                        except ModuleNotFoundError:
+                            from memory_optimizer import evict_ollama_loaded_models
+                        evicted = evict_ollama_loaded_models(except_model=attempt_model, timeout=2.0)
+                        if evicted:
+                            self._add_role_thought(
+                                role,
+                                f"Freed RAM/VRAM from {', '.join(evicted)} before running local '{attempt_model}'.",
+                            )
+                    except Exception:
+                        pass
+
                 if self.executor is None and ("ternary-bonsai" in attempt_model.lower() or attempt_model.lower().endswith(".gguf")):
+                    self._add_role_thought(role, f"Running local GGUF sidecar '{attempt_model}'...")
                     try:
                         try:
                             from research.local_sidecars import SidecarRuntimeManager
@@ -804,7 +1276,11 @@ class MultiAgentTeam:
                             timeout=min(timeout, 240.0),
                         )
                         if ok_sc and sc_out and len(sc_out.strip()) > 20:
-                            return sc_out.strip()
+                            thought_s, clean_sc = self._extract_thought_summary(sc_out.strip())
+                            if thought_s:
+                                self._add_role_thought(role, thought_s)
+                            self._set_role_state(role, actual_model=attempt_model)
+                            return clean_sc
                         err_text = sc_out or "Ternary Bonsai sidecar unavailable"
                     except Exception as exc:
                         err_text = str(exc)
@@ -821,6 +1297,7 @@ class MultiAgentTeam:
                 if "gemma" in attempt_model.lower():
                     exec_argv.append("--gemma4-opt-in")
                 exec_argv += ["--", persona_prompt]
+                self._add_role_thought(role, f"Running local model '{attempt_model}'...")
                 cap_out = io.StringIO()
                 cap_err = io.StringIO()
                 rc = 0
@@ -833,8 +1310,12 @@ class MultiAgentTeam:
                     out = cap_out.getvalue().strip()
                     err_text = cap_err.getvalue().strip()
                     if rc == 0 and out and len(out) > 20:
-                        # Success
-                        return out
+                        self._last_loaded_local_model = attempt_model
+                        thought_s, clean_out = self._extract_thought_summary(out)
+                        if thought_s:
+                            self._add_role_thought(role, thought_s)
+                        self._set_role_state(role, actual_model=attempt_model)
+                        return clean_out
                 except Exception as e:
                     rc = 1
                     err_text = f"{cap_err.getvalue().strip()} {e}".strip()
@@ -858,6 +1339,36 @@ class MultiAgentTeam:
                     next_model = candidate_queue[candidate_queue.index(attempt_model) + 1]
                     self.output_fn(f"  🔄 [Auto-Switch] Role '{role}' switching from '{attempt_model}' -> '{next_model}'...")
                     self.registry.role_models[role] = next_model
+
+            # Cloud Fallback when local execution is constrained / offline / fails,
+            # permitted ONLY when offline air-gap is NOT active and either real runtime or explicit allow_cloud_fallback=True.
+            cloud_permitted = (self.executor is None or self.allow_cloud_fallback is True) and (self.allow_cloud_fallback is not False)
+            if cloud_permitted and not cloud_candidate_attempted and not self._is_cancelled():
+                if not _is_internet_allowed_safely():
+                    self._add_role_thought(role, "Offline Air-Gap active: cloud fallback blocked fail-closed.")
+                elif _has_usable_cloud_models():
+                    self._add_role_thought(role, "Local model unavailable or memory-constrained; engaging Cloud AI fallback...")
+                    ok_fb, out_fb, used_fb = self._try_cloud_persona_query(role, persona_prompt, "auto", timeout)
+                    if ok_fb:
+                        self._service_offline = False
+                        self._last_error = ""
+                        thought_s, clean_fb = self._extract_thought_summary(out_fb)
+                        if thought_s:
+                            self._add_role_thought(role, thought_s)
+                        self._set_role_state(
+                            role,
+                            status="FALLBACK_CLOUD",
+                            actual_model=used_fb or "cloud:auto",
+                            cloud_fallback_used=True,
+                        )
+                        self.log_and_display_message(
+                            sender="project_manager",
+                            recipient=role,
+                            performative="FAILOVER",
+                            content_preview=f"Memory/local fallback -> Cloud AI ({used_fb or 'auto'})",
+                        )
+                        return clean_fb
+                    self._last_error = self._last_error or out_fb
         finally:
             if prev_disable_failover is None:
                 os.environ.pop("PAI_DISABLE_CHAT_FAILOVER", None)
@@ -1047,6 +1558,22 @@ class MultiAgentTeam:
         - Scans project codebase for symbols, functions, classes, and references.
         - Emits file_path:line_number citations and structural summary.
         """
+        standalone = self._office_state.get("status") != "RUNNING"
+        if standalone:
+            self._service_offline = False
+            self._last_error = ""
+            self._execution_policy = assess_team_execution_policy(prefer_parallel=False)
+            self._init_office_state()
+            self._office_state["status"] = "RUNNING"
+            self._set_role_state(
+                "project_manager",
+                status="WORKING",
+                progress_pct=50,
+                current_task=f"Dispatching codebase scout: '{query[:55]}'",
+                overall_pct=6,
+            )
+            self._add_role_thought("project_manager", f"Assigned Codebase Scout to inspect '{query[:80]}'.")
+
         results: Dict[str, Any] = {
             "query": query,
             "findings": "",
@@ -1054,6 +1581,13 @@ class MultiAgentTeam:
             "scanned_files": [],
             "read_only_verified": True,
         }
+        self._set_role_state(
+            "explorer",
+            status="WORKING",
+            progress_pct=25,
+            current_task=f"Scanning codebase for '{query[:60]}'",
+            overall_pct=12,
+        )
         self.log_and_display_message(
             sender="project_manager",
             recipient="explorer",
@@ -1110,6 +1644,17 @@ class MultiAgentTeam:
 
         results["citations"] = citations[:max_matches]
         results["scanned_files"] = scanned_files
+        self._set_role_state(
+            "explorer",
+            status="WORKING",
+            progress_pct=60,
+            current_task=f"Analyzing {len(scanned_files)} file(s), {len(citations)} match(es)",
+            overall_pct=16,
+        )
+        self._add_role_thought(
+            "explorer",
+            f"Scanned {len(scanned_files)} workspace file(s) and extracted {len(citations)} citation(s).",
+        )
 
         explorer_instructions = (
             "CRITICAL: READ-ONLY MODE - NO FILE MODIFICATIONS ALLOWED.\n"
@@ -1140,12 +1685,41 @@ class MultiAgentTeam:
         results["findings"] = exp_out
 
         if not self._service_offline:
+            self._set_role_state(
+                "explorer",
+                status="DONE",
+                progress_pct=100,
+                current_task=f"Found {len(citations)} citation(s) across {len(scanned_files)} file(s)",
+                overall_pct=92 if standalone else 20,
+            )
+            self._update_deliverables_preview(
+                explorer_findings=exp_out,
+                citations=results["citations"],
+            )
             self.log_and_display_message(
                 sender="explorer",
                 recipient="project_manager",
                 performative="INFORM",
                 content_preview=f"Scouted codebase: {len(citations)} citations found across {len(scanned_files)} files.",
             )
+            if standalone:
+                self._set_role_state(
+                    "project_manager",
+                    status="DONE",
+                    progress_pct=100,
+                    current_task=f"Reviewed {len(citations)} codebase citation(s)",
+                    overall_pct=100,
+                )
+                self._office_state["status"] = "COMPLETED"
+                self._office_state["active_role"] = "project_manager"
+                self._emit_office_state()
+                results["office_state"] = self.get_office_snapshot()
+        else:
+            self._set_role_state("explorer", status="ERROR", current_task=self._last_error or "Explorer unavailable")
+            if standalone:
+                self._office_state["status"] = "FAILED"
+                self._emit_office_state()
+                results["office_state"] = self.get_office_snapshot()
         return results
 
     def run_implementation_planning(
@@ -1165,6 +1739,13 @@ class MultiAgentTeam:
             "plan": "",
             "critical_files": [],
         }
+        self._set_role_state(
+            "planner",
+            status="WORKING",
+            progress_pct=30,
+            current_task="Drafting Work Breakdown Structure (WBS) & critical files",
+            overall_pct=26,
+        )
         self.log_and_display_message(
             sender="project_manager",
             recipient="planner",
@@ -1214,12 +1795,23 @@ class MultiAgentTeam:
         results["critical_files"] = crit_files
 
         if not self._service_offline:
+            self._set_role_state(
+                "planner",
+                status="DONE",
+                progress_pct=100,
+                current_task=f"WBS ready ({len(crit_files)} critical file(s))",
+                overall_pct=36,
+            )
+            for cf in crit_files[:6]:
+                self._set_role_state("planner", artifact=cf)
             self.log_and_display_message(
                 sender="planner",
                 recipient="project_manager",
                 performative="INFORM",
                 content_preview=f"Architectural WBS complete with {len(crit_files)} critical implementation files.",
             )
+        else:
+            self._set_role_state("planner", status="ERROR", current_task=self._last_error or "Planner unavailable")
         return results
 
     def run_debug_workflow(
@@ -1237,6 +1829,22 @@ class MultiAgentTeam:
         4. Hypothesis Evaluation: Confirm or reject hypotheses against runtime trace.
         5. Verified Fix & Auto-Clean: Apply verified fix and clean up all instrumentation blocks.
         """
+        standalone = self._office_state.get("status") != "RUNNING"
+        if standalone:
+            self._service_offline = False
+            self._last_error = ""
+            self._execution_policy = assess_team_execution_policy(prefer_parallel=False)
+            self._init_office_state()
+            self._office_state["status"] = "RUNNING"
+            self._set_role_state(
+                "project_manager",
+                status="WORKING",
+                progress_pct=30,
+                current_task=f"Triaging defect & routing to engineering floor",
+                overall_pct=8,
+            )
+            self._add_role_thought("project_manager", f"Received defect report: '{bug_description[:90]}'. Dispatching team triage.")
+
         results: Dict[str, Any] = {
             "bug": bug_description,
             "hypotheses": [],
@@ -1245,11 +1853,26 @@ class MultiAgentTeam:
             "clean_up_performed": True,
             "code_updates": {},
             "sync_errors": {},
+            "consultations": [],
         }
         effective_tainted = (
             self.tainted or _contains_untrusted_marker(bug_description)
             if tainted is None
             else bool(tainted)
+        )
+        if standalone and project_dir and Path(project_dir).is_dir() and self.executor is None:
+            exp_bug = self.run_code_exploration(query=bug_description, project_dir=project_dir, max_matches=12)
+            if exp_bug.get("findings"):
+                self._update_deliverables_preview(
+                    explorer_findings=exp_bug.get("findings", ""),
+                    citations=exp_bug.get("citations", []),
+                )
+        self._set_role_state(
+            "debugger",
+            status="WORKING",
+            progress_pct=35,
+            current_task="Formulating falsifiable bug hypotheses & patch",
+            overall_pct=45 if standalone else 92,
         )
         self.log_and_display_message(
             sender="project_manager",
@@ -1268,6 +1891,7 @@ class MultiAgentTeam:
             "2. For each hypothesis, describe the suspect location and expected runtime behavior.\n"
             "3. Conclude with the most probable root cause and provide a verified patch formatted with markdown code blocks:\n"
             "### File: filename.ext\n```language\n...verified fix...\n```\n"
+            "4. If the root cause requires UI, shader/canvas, audio, or system architecture help you cannot resolve cleanly alone, include `ESCALATE_TO: specialist_developer` (or `senior_developer` / `planner`) with a short explanation so that teammate fixes it with you."
         )
         debug_prompt = f"Bug Report / Failure Notice:\n{bug_description}\n"
         if codebase_ctx:
@@ -1307,7 +1931,38 @@ class MultiAgentTeam:
         # Step 2: Auto-Clean any '#region agent log' or instrumentation
         cleaned_fix = re.sub(r"//\s*#region agent log[\s\S]*?//\s*#endregion\r?\n?", "", debug_out)
         cleaned_fix = re.sub(r"#\s*region agent log[\s\S]*?#\s*endregion\r?\n?", "", cleaned_fix)
+
+        # Step 2b: Peer Escalation (Debugger -> Specialist/Senior Dev -> QA) when explicitly requested or when no concrete patch was produced in live runtime
+        esc_req = self._extract_peer_consult_request(cleaned_fix)
+        has_patch_blocks = bool(self._extract_code_blocks(cleaned_fix))
+        should_escalate = (esc_req is not None) or (self.executor is None and not has_patch_blocks and not self._service_offline and not self._is_cancelled())
+        last_fixer_role = "debugger"
+        if should_escalate and not self._service_offline and not self._is_cancelled():
+            target_peer, peer_note = esc_req if esc_req else (
+                "specialist_developer",
+                f"Debugger could not produce complete patch for '{confirmed_root_cause[:90]}'. Please craft the concrete fix.",
+            )
+            if target_peer == "debugger":
+                target_peer = "specialist_developer"
+            self._add_role_thought("debugger", f"Escalating defect to {target_peer}: {peer_note[:140]}")
+            self._set_role_state("debugger", status="WORKING", progress_pct=70, current_task=f"Consulting {target_peer}", overall_pct=65 if standalone else 93)
+            peer_fix = self.consult_teammate(
+                sender_role="debugger",
+                recipient_role=target_peer,
+                topic=f"Fix defect ({confirmed_root_cause}): {peer_note}",
+                context=f"Bug:\n{bug_description}\n\nDebugger Analysis:\n{cleaned_fix[:3000]}\n\n{codebase_ctx[:3000]}",
+                performative="REQUEST",
+            )
+            if peer_fix:
+                results["consultations"].append({"from": "debugger", "to": target_peer, "topic": peer_note, "reply": peer_fix[:600]})
+                last_fixer_role = target_peer
+                cleaned_peer_fix = re.sub(r"//\s*#region agent log[\s\S]*?//\s*#endregion\r?\n?", "", peer_fix)
+                cleaned_peer_fix = re.sub(r"#\s*region agent log[\s\S]*?#\s*endregion\r?\n?", "", cleaned_peer_fix)
+                if self._extract_code_blocks(cleaned_peer_fix) or not has_patch_blocks:
+                    cleaned_fix = f"{cleaned_fix}\n\n### Escalated Resolution ({target_peer}):\n{cleaned_peer_fix}".strip()
+
         results["fix"] = cleaned_fix
+        self._update_deliverables_preview(debug_report=results)
 
         # If project_dir is provided and code blocks exist in fix, safely synchronize
         ok_proj, _, _ = _validate_workspace_dir(project_dir)
@@ -1331,19 +1986,60 @@ class MultiAgentTeam:
                     else:
                         results["sync_errors"][fname] = sync_msg
 
-        if not self._service_offline:
-            self.log_and_display_message(
-                sender="debugger",
-                recipient="senior_developer",
-                performative="INFORM",
-                content_preview=f"Root cause confirmed ({hypotheses[0]['id']}): {confirmed_root_cause[:70]}... Patch prepared.",
+        if not self._service_offline and not self._is_cancelled():
+            self._set_role_state(
+                "debugger",
+                status="DONE",
+                progress_pct=100,
+                current_task=f"Patch prepared ({hypotheses[0]['id']})",
+                overall_pct=82 if standalone else 96,
             )
+            for fn in list(results["code_updates"].keys())[:6]:
+                self._set_role_state(last_fixer_role, artifact=fn)
+            self._add_role_thought("debugger", f"Confirmed root cause {hypotheses[0]['id']}: {confirmed_root_cause[:180]}")
+
+            if standalone and self.executor is None:
+                qa_review = self.consult_teammate(
+                    sender_role=last_fixer_role,
+                    recipient_role="qa_engineer",
+                    topic=f"Verify fix for defect: '{bug_description[:80]}'",
+                    context=cleaned_fix[:3000],
+                    performative="INFORM",
+                )
+                results["qa_verdict"] = qa_review
+                self._update_deliverables_preview(qa_verdict=qa_review, code_updates=results["code_updates"], debug_report=results)
+            else:
+                self.log_and_display_message(
+                    sender=last_fixer_role,
+                    recipient="senior_developer" if last_fixer_role == "debugger" else "qa_engineer",
+                    performative="INFORM",
+                    content_preview=f"Root cause confirmed ({hypotheses[0]['id']}): {confirmed_root_cause[:70]}... Patch prepared.",
+                )
             self.log_and_display_message(
                 sender="qa_engineer",
                 recipient="project_manager",
                 performative="ACCEPT",
                 content_preview="Verified runtime fix validated; all instrumentation cleaned up.",
             )
+            if standalone:
+                self._set_role_state("qa_engineer", status="DONE", progress_pct=100, current_task="Verified defect patch cleanly")
+                self._set_role_state(
+                    "project_manager",
+                    status="DONE",
+                    progress_pct=100,
+                    current_task=f"Defect resolved ({len(results['code_updates'])} updated file(s))",
+                    overall_pct=100,
+                )
+                self._office_state["status"] = "COMPLETED"
+                self._office_state["active_role"] = "project_manager"
+                self._emit_office_state()
+                results["office_state"] = self.get_office_snapshot()
+        else:
+            self._set_role_state("debugger", status="ERROR", current_task=self._last_error or "Debugger unavailable")
+            if standalone:
+                self._office_state["status"] = "CANCELLED" if self._is_cancelled() else "FAILED"
+                self._emit_office_state()
+                results["office_state"] = self.get_office_snapshot()
         return results
 
     @staticmethod
@@ -1569,6 +2265,20 @@ class MultiAgentTeam:
         }
         self._service_offline = False
         self._last_error = ""
+        self._execution_policy = assess_team_execution_policy(prefer_parallel=False)
+        self._init_office_state()
+        self._office_state["status"] = "RUNNING"
+        self._set_role_state(
+            "project_manager",
+            status="WORKING",
+            progress_pct=15,
+            current_task=f"Analyzing goal & selecting {selected_runbook.get('mode', 'NEXUS')}",
+            overall_pct=6,
+        )
+        self._add_role_thought(
+            "project_manager",
+            f"Runbook '{selected_runbook.get('title', 'Sprint')}' initialized. {self._execution_policy['reason']}",
+        )
         graphql_tainted = False
         effective_tainted = self.tainted or _contains_untrusted_marker(task_prompt)
 
@@ -1621,9 +2331,13 @@ class MultiAgentTeam:
             explorer_findings = exp_res.get("findings", "")
             results["explorer_findings"] = explorer_findings
             results["citations"] = exp_res.get("citations", [])
-            if self._service_offline:
-                self.output_fn(f"\n❌ [Team Aborted] {self._last_error}")
-                results["error"] = self._last_error
+            if self._service_offline or self._is_cancelled():
+                self._office_state["status"] = "CANCELLED" if self._is_cancelled() else "FAILED"
+                self._set_role_state("explorer", status="ERROR", current_task=self._last_error or "Cancelled")
+                results["office_state"] = self.get_office_snapshot()
+                err_ret = self._last_error or "Sprint cancelled by user."
+                self.output_fn(f"\n❌ [Team Aborted] {err_ret}")
+                results["error"] = err_ret
                 return results
             if blackboard is not None and explorer_findings:
                 blackboard.post("explorer", "codebase_recon", explorer_findings[:600], confidence=0.8, citations=results["citations"][:5])
@@ -1637,8 +2351,23 @@ class MultiAgentTeam:
                     estimated_total=6,
                     citations=results["citations"][:4],
                 )
+        else:
+            self._set_role_state(
+                "explorer",
+                status="SKIPPED",
+                progress_pct=100,
+                current_task="Greenfield workspace (no existing files to scan)",
+                overall_pct=18,
+            )
 
         # ------------------------------------------------------------- 1. Project Manager & Planner (Planning)
+        self._set_role_state(
+            "project_manager",
+            status="WORKING",
+            progress_pct=45,
+            current_task="Delegating architecture planning & milestones",
+            overall_pct=22,
+        )
         self.log_and_display_message(
             sender="project_manager",
             recipient="senior_developer",
@@ -1660,11 +2389,16 @@ class MultiAgentTeam:
         plan_out = plan_res.get("plan", "")
         results["plan"] = plan_out
         results["critical_files"] = plan_res.get("critical_files", [])
-        if self._service_offline:
-            self.output_fn(f"\n❌ [Team Aborted] {self._last_error}")
-            results["error"] = self._last_error
+        if self._service_offline or self._is_cancelled():
+            self._office_state["status"] = "CANCELLED" if self._is_cancelled() else "FAILED"
+            self._set_role_state("planner", status="ERROR", current_task=self._last_error or "Cancelled")
+            results["office_state"] = self.get_office_snapshot()
+            err_ret = self._last_error or "Sprint cancelled by user."
+            self.output_fn(f"\n❌ [Team Aborted] {err_ret}")
+            results["error"] = err_ret
             return results
         if plan_out:
+            self._update_deliverables_preview(plan=plan_out, critical_files=results["critical_files"])
             self.output_fn(f"\n📋 [WBS Execution Plan by PM & Planner]\n{plan_out}\n")
         if blackboard is not None and plan_out:
             blackboard.post("project_manager", "wbs_plan", plan_out[:700], confidence=0.82)
@@ -1762,6 +2496,13 @@ class MultiAgentTeam:
                 )
             )
 
+        self._set_role_state(
+            "specialist_developer",
+            status="WORKING",
+            progress_pct=35,
+            current_task=spec_preview,
+            overall_pct=42,
+        )
         self.log_and_display_message(
             sender="senior_developer",
             recipient="specialist_developer",
@@ -1776,12 +2517,29 @@ class MultiAgentTeam:
         specialist_out = self._call_agent_persona(
             role="specialist_developer",
             system_role=spec_role,
-            instructions=specialist_instructions,
+            instructions=specialist_instructions + "\n(Optional: if blocked on another specialist/architect detail, add '[CONSULT: planner] <question>'.)",
             user_prompt=spec_prompt,
             timeout=180.0,
         )
+        if specialist_out:
+            spec_peer_req = self._extract_peer_consult_request(specialist_out)
+            if spec_peer_req and spec_peer_req[0] != "specialist_developer" and not self._is_cancelled():
+                peer_r, peer_q = spec_peer_req
+                peer_ans = self.consult_teammate(
+                    sender_role="specialist_developer",
+                    recipient_role=peer_r,
+                    topic=peer_q,
+                    context=f"Task: {task_prompt}\n{specialist_out[:2500]}",
+                )
+                if peer_ans:
+                    specialist_out = f"{specialist_out}\n\n[Peer Consultation from {peer_r}]:\n{peer_ans}".strip()
         results["specialist_assets"] = specialist_out
+        if specialist_out:
+            self._update_deliverables_preview(specialist_assets=specialist_out)
         if self._service_offline:
+            self._office_state["status"] = "FAILED"
+            self._set_role_state("specialist_developer", status="ERROR", current_task=self._last_error)
+            results["office_state"] = self.get_office_snapshot()
             self.output_fn(f"\n❌ [Team Aborted] {self._last_error}")
             results["error"] = self._last_error
             return results
@@ -1799,6 +2557,14 @@ class MultiAgentTeam:
                     confidence=spec_parsed.get("confidence", 0.78),
                     estimated_total=6,
                 )
+            self._set_role_state(
+                "specialist_developer",
+                status="DONE",
+                progress_pct=100,
+                current_task=f"Delivered {domain} specifications",
+                overall_pct=55,
+            )
+            self._add_role_thought("specialist_developer", f"Completed {spec_role} specs ({len(specialist_out):,} chars).")
             self.log_and_display_message(
                 sender="specialist_developer",
                 recipient="senior_developer",
@@ -1806,6 +2572,13 @@ class MultiAgentTeam:
                 content_preview=f"Delivered {domain} specifications and components ({len(specialist_out):,} chars)",
             )
         else:
+            self._set_role_state(
+                "specialist_developer",
+                status="DONE",
+                progress_pct=100,
+                current_task="Escalated specs directly to Senior Developer",
+                overall_pct=52,
+            )
             self.log_and_display_message(
                 sender="specialist_developer",
                 recipient="senior_developer",
@@ -1814,6 +2587,13 @@ class MultiAgentTeam:
             )
 
         # ------------------------------------------------------------- 4. Senior Developer (Core Synthesis)
+        self._set_role_state(
+            "senior_developer",
+            status="WORKING",
+            progress_pct=35,
+            current_task="Synthesizing complete implementation files",
+            overall_pct=60,
+        )
         self.log_and_display_message(
             sender="project_manager",
             recipient="senior_developer",
@@ -1869,6 +2649,7 @@ class MultiAgentTeam:
                 if domain == "game_simulation"
                 else "Ensure clean modular structure, explicit error handling, and verifiable logic."
             )
+            + "\nIf you need domain asset/UI or architecture help, add `[CONSULT: specialist_developer] <request>` or `[CONSULT: planner] <request>`."
         )
         code_out = self._call_agent_persona(
             role="senior_developer",
@@ -1877,18 +2658,36 @@ class MultiAgentTeam:
             user_prompt=coder_context,
             timeout=300.0,
         )
+        if code_out:
+            dev_peer_req = self._extract_peer_consult_request(code_out)
+            if dev_peer_req and dev_peer_req[0] != "senior_developer" and not self._is_cancelled():
+                peer_r, peer_q = dev_peer_req
+                peer_ans = self.consult_teammate(
+                    sender_role="senior_developer",
+                    recipient_role=peer_r,
+                    topic=peer_q,
+                    context=f"Task: {task_prompt}\n{code_out[:2500]}",
+                )
+                if peer_ans:
+                    code_out = f"{code_out}\n\n{peer_ans}".strip()
         if self._service_offline:
+            self._office_state["status"] = "FAILED"
+            self._set_role_state("senior_developer", status="ERROR", current_task=self._last_error)
+            results["office_state"] = self.get_office_snapshot()
             self.output_fn(f"\n❌ [Team Aborted] {self._last_error}")
             results["error"] = self._last_error
             return results
         if not code_out or not code_out.strip():
             err_detail = self._last_error or "Senior Developer did not produce runnable source files."
+            self._office_state["status"] = "CANCELLED" if self._is_cancelled() else "FAILED"
+            self._set_role_state("senior_developer", status="ERROR", current_task=err_detail)
             self.log_and_display_message(
                 sender="senior_developer",
                 recipient="project_manager",
                 performative="REJECT",
                 content_preview=f"Code synthesis failed: {err_detail}",
             )
+            results["office_state"] = self.get_office_snapshot()
             self.output_fn(f"\n❌ [Team Aborted] {err_detail}")
             results["error"] = err_detail
             return results
@@ -1898,6 +2697,16 @@ class MultiAgentTeam:
         qa_out = ""
         verdict_pass = False
         code_blocks = self._extract_code_blocks(code_out)
+        self._set_role_state(
+            "senior_developer",
+            status="DONE",
+            progress_pct=100,
+            current_task=f"Synthesized {len(code_blocks)} artifact(s)",
+            overall_pct=74,
+        )
+        for bf, _ in code_blocks[:8]:
+            self._set_role_state("senior_developer", artifact=bf)
+        self._add_role_thought("senior_developer", f"Synthesized {len(code_blocks)} file block(s) ready for QA verification.")
         obj_report = self._run_verification_harness(code_blocks, active_project_dir=active_project_dir)
         obj_ok, obj_issues = bool(obj_report["passed"]), list(obj_report["issues"])
         results["objective_checks"] = {"passed": obj_ok, "issues": obj_issues}
@@ -1905,6 +2714,13 @@ class MultiAgentTeam:
 
         for round_idx in range(1, rounds_cap + 1):
             results["quality_rounds"] = round_idx
+            self._set_role_state(
+                "qa_engineer",
+                status="WORKING",
+                progress_pct=min(90, 30 + round_idx * 25),
+                current_task=f"Round {round_idx}: Auditing {len(code_blocks)} file(s) & objective checks",
+                overall_pct=80,
+            )
             self.log_and_display_message(
                 sender="senior_developer",
                 recipient="qa_engineer",
@@ -1947,13 +2763,26 @@ class MultiAgentTeam:
                 timeout=180.0,
             )
             results["qa_verdict"] = qa_out
+            if qa_out:
+                self._update_deliverables_preview(qa_verdict=qa_out)
             if self._service_offline:
+                self._office_state["status"] = "FAILED"
+                self._set_role_state("qa_engineer", status="ERROR", current_task=self._last_error)
+                results["office_state"] = self.get_office_snapshot()
                 self.output_fn(f"\n❌ [Team Aborted] {self._last_error}")
                 results["error"] = self._last_error
                 return results
 
             qa_wants_pass = "pass" in qa_out.lower() and "revise" not in qa_out.lower()
             verdict_pass = bool(code_out.strip()) and qa_wants_pass and obj_ok
+            self._set_role_state(
+                "qa_engineer",
+                status="DONE" if verdict_pass else "WORKING",
+                progress_pct=100 if verdict_pass else 65,
+                current_task=f"Round {round_idx} verdict: {'PASS' if verdict_pass else 'REVISE'}",
+                overall_pct=88 if verdict_pass else 84,
+            )
+            self._add_role_thought("qa_engineer", f"Round {round_idx}: obj_ok={obj_ok}, verdict={'PASS' if verdict_pass else 'REVISE'}.")
 
             if crash is not None:
                 crash.record_step(
@@ -2040,6 +2869,22 @@ class MultiAgentTeam:
             results["zero_incomplete_leaves"] = ok_leaves
 
         # ------------------------------------------------------------- 7. Project Manager Disk Sync
+        self._set_role_state(
+            "project_manager",
+            status="WORKING",
+            progress_pct=85,
+            current_task="Final sign-off & atomic project file sync",
+            overall_pct=96,
+        )
+        if not results.get("debug_report"):
+            dbg_role = (self._office_state.get("roles") or {}).get("debugger", {})
+            if dbg_role.get("status") == "WAITING":
+                self._set_role_state(
+                    "debugger",
+                    status="SKIPPED",
+                    progress_pct=100,
+                    current_task="Not needed (QA passed cleanly)",
+                )
         if ok_active_dir and active_project_dir is not None and code_out:
             for fname, body in code_blocks:
                 ok_sync, sync_msg = self._safe_sync_file(
@@ -2051,6 +2896,7 @@ class MultiAgentTeam:
                 )
                 if ok_sync:
                     results["code_updates"][fname] = body
+                    self._set_role_state("project_manager", artifact=fname)
                 else:
                     results["sync_errors"][fname] = sync_msg
 
@@ -2078,6 +2924,22 @@ class MultiAgentTeam:
             performative="INFORM",
             content_preview="Sprint release approved and deployed. Active project files ready for execution.",
         )
+        self._set_role_state(
+            "qa_engineer",
+            status="DONE",
+            progress_pct=100,
+        )
+        self._set_role_state(
+            "project_manager",
+            status="DONE",
+            progress_pct=100,
+            current_task=f"Completed ({len(results['code_updates'])} synced file(s))",
+            overall_pct=100,
+        )
+        self._office_state["status"] = "COMPLETED"
+        self._office_state["active_role"] = "project_manager"
+        self._emit_office_state()
+        results["office_state"] = self.get_office_snapshot()
         return results
 
     def run_summoned_agent_panel(

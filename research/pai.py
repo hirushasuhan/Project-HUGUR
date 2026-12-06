@@ -62,6 +62,7 @@ def probe_gpu() -> str:
             capture_output=True,
             text=True,
             timeout=1.5,
+            creationflags=(0x08000000 if sys.platform == "win32" else 0),
         )
         if res.returncode == 0 and res.stdout.strip():
             return "; ".join([line.strip() for line in res.stdout.splitlines() if line.strip()])

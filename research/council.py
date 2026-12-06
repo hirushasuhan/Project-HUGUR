@@ -20,6 +20,7 @@ import os
 import re
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -39,6 +40,8 @@ class CouncilResult:
     confidence: float = 0.75
     judge_used: bool = False
     judge_scores: Dict[str, float] = field(default_factory=dict)
+    rebuttals: Dict[str, List[Dict[str, str]]] = field(default_factory=dict)
+    contested_claims: List[Dict[str, Any]] = field(default_factory=list)
 
 
 COUNCIL_FRAMING_TEMPLATE = (
@@ -114,8 +117,9 @@ class ModelCouncilRunner:
         clock_context: Optional[str] = None,
         deep_deliberate: bool = False,
         judge_fn: Optional[Callable[[str, str], str]] = None,
+        rebuttal_round: bool = False,
     ) -> CouncilResult:
-        """Runs the council deliberation across selected models."""
+        """Runs blind parallel council deliberation + optional anonymous Round 2 rebuttal & judge."""
         target_models = models or self.get_default_models(active_model=active_model)
         if len(target_models) < 2:
             target_models = ["qwen3.5:4b", "llama3.2:3b"]
@@ -131,7 +135,7 @@ class ModelCouncilRunner:
         else:
             gen_callable = generator_fn
 
-        # Phase 1: Dispatch to council members with live grounding if available
+        # Phase 1: Blind parallel generation (no model sees another's answer)
         ground_section = f"\n\nVerified Real-Time Search Grounding:\n{grounding_context}\n" if grounding_context else ""
         clock_section = f"\nCurrent System Clock: {clock_context}\n" if clock_context else ""
         deep_section = (
@@ -146,12 +150,23 @@ class ModelCouncilRunner:
             f"{ground_section}"
             f"{deep_section}"
         )
-        for model in target_models:
+
+        def _invoke_one(m_name: str) -> Tuple[str, str]:
             try:
-                reply = gen_callable(model, council_prompt)
-                responses[model] = reply.strip() if reply else "[Model produced empty response]"
-            except Exception as e:
-                responses[model] = f"[Execution Error with {model}: {e}]"
+                rep = gen_callable(m_name, council_prompt)
+                return m_name, (rep.strip() if rep else "[Model produced empty response]")
+            except Exception as exc:
+                return m_name, f"[Execution Error with {m_name}: {exc}]"
+
+        with ThreadPoolExecutor(max_workers=min(4, len(target_models))) as pool:
+            for m_name, rep_txt in pool.map(_invoke_one, target_models):
+                responses[m_name] = rep_txt
+
+        # Optional Round 2: Anonymous peer rebuttal (UPHOLD / REJECT / CONCEDE / MISSED)
+        rebuttals: Dict[str, List[Dict[str, str]]] = {}
+        contested_claims: List[Dict[str, Any]] = []
+        if rebuttal_round and len(target_models) >= 2:
+            rebuttals, contested_claims = self._run_anonymous_rebuttal(prompt, responses, gen_callable)
 
         # Phase 2: Compute Agreement, Disagreement, and Synthesis (with optional Judge rubric)
         judge_scores: Dict[str, float] = {}
@@ -181,7 +196,47 @@ class ModelCouncilRunner:
             confidence=min(0.98, avg_conf),
             judge_used=judge_used,
             judge_scores=judge_scores,
+            rebuttals=rebuttals,
+            contested_claims=contested_claims,
         )
+
+    def _run_anonymous_rebuttal(
+        self,
+        prompt: str,
+        responses: Dict[str, str],
+        gen_callable: Callable[[str, str], str],
+    ) -> Tuple[Dict[str, List[Dict[str, str]]], List[Dict[str, Any]]]:
+        """Round 2 anonymized debate: each model reviews blinded peer drafts via UPHOLD/REJECT/CONCEDE/MISSED."""
+        models = list(responses.keys())
+        labels = [f"Reviewer {chr(65 + idx)}" for idx in range(len(models))]
+        rebuttals: Dict[str, List[Dict[str, str]]] = {}
+        contested: List[Dict[str, Any]] = []
+        for idx, model in enumerate(models):
+            peers = []
+            for p_idx, peer_m in enumerate(models):
+                if p_idx == idx:
+                    continue
+                peers.append(f"=== {labels[p_idx]} ===\n{responses[peer_m][:1400]}")
+            reb_prompt = (
+                "Round 2 Blind Peer Review: Examine these anonymized peer answers without bias.\n"
+                "Respond with lines starting with UPHOLD:, REJECT:, CONCEDE:, or MISSED: naming concrete technical points.\n\n"
+                f"Query: {prompt.strip()}\n\n"
+                + "\n\n".join(peers)
+            )
+            try:
+                raw_reb = gen_callable(model, reb_prompt) or ""
+                entries: List[Dict[str, str]] = []
+                for m_tag in re.finditer(r"^\s*(UPHOLD|REJECT|CONCEDE|MISSED)\s*[:\-]\s*(.+)$", raw_reb, re.IGNORECASE | re.MULTILINE):
+                    stance = m_tag.group(1).upper()
+                    point = m_tag.group(2).strip()[:240]
+                    entries.append({"stance": stance, "point": point})
+                    if stance in ("REJECT", "MISSED"):
+                        contested.append({"reviewer_model": model, "stance": stance, "point": point})
+                if entries:
+                    rebuttals[model] = entries[:6]
+            except Exception:
+                continue
+        return rebuttals, contested[:10]
 
     def _run_pairwise_judge(
         self,

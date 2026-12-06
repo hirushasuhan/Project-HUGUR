@@ -164,8 +164,19 @@ def _is_unconditionally_blocked_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Add
     return False
 
 
+def _is_vetted_loopback_url(url: str) -> bool:
+    """Return True only if URL resolves strictly to loopback on vetted ports (11434 Ollama, 3001 FreeLLMAPI)."""
+    try:
+        parts, raw_ips = validate_url((url or "").strip(), allow_private=True)
+        resolved_ips = [ipaddress.ip_address(ip_str) for ip_str in raw_ips]
+        port = parts.port if parts.port is not None else (443 if parts.scheme.lower() == "https" else 80)
+        return bool(resolved_ips) and all(ip.is_loopback for ip in resolved_ips) and port in (11434, 3001)
+    except Exception:
+        return False
+
+
 def _validate_cloud_endpoint_url(url: str, allow_private: bool = False) -> str:
-    """Validate a cloud or vetted local Ollama endpoint URL against SSRF rules."""
+    """Validate a cloud or vetted local Ollama/FreeLLMAPI endpoint URL against SSRF rules."""
     clean = (url or "").strip()
     if not clean:
         raise UrlRejected("empty URL")
@@ -177,9 +188,9 @@ def _validate_cloud_endpoint_url(url: str, allow_private: bool = False) -> str:
             raise UrlRejected(f"address {ip} is blocked by outbound policy")
 
     port = parts.port if parts.port is not None else (443 if parts.scheme.lower() == "https" else 80)
-    is_local_ollama = all(ip.is_loopback for ip in resolved_ips) and port == 11434
+    is_vetted_loopback = all(ip.is_loopback for ip in resolved_ips) and port in (11434, 3001)
 
-    if not is_local_ollama and not allow_private:
+    if not is_vetted_loopback and not allow_private:
         validate_url(clean, allow_private=False)
         if parts.scheme.lower() != "https":
             raise UrlRejected("remote cloud endpoints must use https://")
@@ -250,10 +261,17 @@ CLOUD_PROVIDERS: Dict[str, Dict[str, Any]] = {
         "default_model": "meta-llama/llama-3.3-70b-instruct:free",
         "models": [
             "meta-llama/llama-3.3-70b-instruct:free",
+            "nvidia/nemotron-3-super-120b-a12b:free",
+            "qwen/qwen3-next-80b-a3b-instruct:free",
             "deepseek/deepseek-r1:free",
             "mistralai/mistral-small:free",
             "qwen/qwen-2.5-coder-32b-instruct:free",
         ],
+        "extra_headers": {
+            "HTTP-Referer": "https://github.com/hirushasuhan/Project-HUGUR",
+            "X-Title": "HUGUR AI Workstation",
+        },
+        "signup_url": "https://openrouter.ai/keys",
         "type": "chat",
         "speed_rank": 70,
         "intel_rank": 90,
@@ -313,6 +331,172 @@ CLOUD_PROVIDERS: Dict[str, Dict[str, Any]] = {
         "rpd_cap": 5000,
         "is_free": True,
         "zero_key": True,
+        "signup_url": "https://enter.pollinations.ai/",
+    },
+    "kilo": {
+        "display_name": "Kilo Gateway (Zero-Key)",
+        "endpoint": "https://api.kilo.ai/api/gateway/v1/chat/completions",
+        "env_var": "KILO_API_KEY",
+        "default_model": "nvidia/nemotron-3-super-120b-a12b:free",
+        "models": [
+            "nvidia/nemotron-3-super-120b-a12b:free",
+            "stepfun/step-3.7-flash:free",
+            "poolside/laguna-m.1:free",
+        ],
+        "type": "chat",
+        "speed_rank": 78,
+        "intel_rank": 90,
+        "rpm_cap": 20,
+        "rpd_cap": 2400,
+        "is_free": True,
+        "zero_key": True,
+        "signup_url": "https://app.kilo.ai",
+    },
+    "ovh": {
+        "display_name": "OVH AI Endpoints (Zero-Key)",
+        "endpoint": "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/chat/completions",
+        "env_var": "OVH_AI_KEY",
+        "default_model": "Meta-Llama-3_3-70B-Instruct",
+        "models": ["Meta-Llama-3_3-70B-Instruct", "gpt-oss-120b"],
+        "type": "chat",
+        "speed_rank": 72,
+        "intel_rank": 86,
+        "rpm_cap": 2,
+        "rpd_cap": 500,
+        "is_free": True,
+        "zero_key": True,
+        "signup_url": "https://endpoints.ai.cloud.ovh.net",
+    },
+    "llm7": {
+        "display_name": "LLM7.io Free (Zero-Key)",
+        "endpoint": "https://api.llm7.io/v1/chat/completions",
+        "env_var": "LLM7_API_KEY",
+        "default_model": "gpt-oss-20b",
+        "models": [
+            "gpt-oss-20b",
+            "meta-llama/Meta-Llama-3.1-8B-Instruct-Turbo",
+            "ministral-8b-2512",
+        ],
+        "type": "chat",
+        "speed_rank": 76,
+        "intel_rank": 82,
+        "rpm_cap": 20,
+        "rpd_cap": 2400,
+        "is_free": True,
+        "zero_key": True,
+        "signup_url": "https://llm7.io",
+    },
+    "aihorde": {
+        "display_name": "AI Horde (Zero-Key Cluster)",
+        "endpoint": "https://oai.aihorde.net/v1/chat/completions",
+        "env_var": "AIHORDE_API_KEY",
+        "default_model": "koboldcpp/Mixtral-8x7B-Instruct-v0.1",
+        "models": [
+            "koboldcpp/Mixtral-8x7B-Instruct-v0.1",
+            "aphrodite/meta-llama/Meta-Llama-3.1-8B-Instruct",
+        ],
+        "type": "chat",
+        "speed_rank": 35,
+        "intel_rank": 78,
+        "rpm_cap": 10,
+        "rpd_cap": 1000,
+        "is_free": True,
+        "zero_key": True,
+        "anon_bearer": "0000000000",
+        "min_max_tokens": 16,
+        "signup_url": "https://aihorde.net/register",
+    },
+    "nvidia": {
+        "display_name": "NVIDIA NIM",
+        "endpoint": "https://integrate.api.nvidia.com/v1/chat/completions",
+        "env_var": "NVIDIA_API_KEY",
+        "default_model": "meta/llama-3.3-70b-instruct",
+        "models": [
+            "meta/llama-3.3-70b-instruct",
+            "deepseek-ai/deepseek-v4-pro",
+            "google/gemma-4-31b-it",
+        ],
+        "type": "chat",
+        "speed_rank": 86,
+        "intel_rank": 94,
+        "rpm_cap": 40,
+        "rpd_cap": 4000,
+        "is_free": True,
+        "signup_url": "https://build.nvidia.com/settings/api-keys",
+    },
+    "huggingface": {
+        "display_name": "HuggingFace Router",
+        "endpoint": "https://router.huggingface.co/v1/chat/completions",
+        "env_var": "HF_TOKEN",
+        "default_model": "Qwen/Qwen3-Coder-Next",
+        "models": [
+            "Qwen/Qwen3-Coder-Next",
+            "deepseek-ai/DeepSeek-V4-Flash",
+            "moonshotai/Kimi-K2.6",
+        ],
+        "type": "chat",
+        "speed_rank": 82,
+        "intel_rank": 92,
+        "rpm_cap": 20,
+        "rpd_cap": 2000,
+        "is_free": True,
+        "signup_url": "https://huggingface.co/settings/tokens",
+    },
+    "cohere": {
+        "display_name": "Cohere (Free Trial)",
+        "endpoint": "https://api.cohere.ai/compatibility/v1/chat/completions",
+        "env_var": "COHERE_API_KEY",
+        "default_model": "command-a-03-2025",
+        "models": ["command-a-03-2025", "command-r-plus-08-2024"],
+        "type": "chat",
+        "speed_rank": 80,
+        "intel_rank": 89,
+        "rpm_cap": 20,
+        "rpd_cap": 1000,
+        "is_free": True,
+        "signup_url": "https://dashboard.cohere.com/api-keys",
+    },
+    "zhipu": {
+        "display_name": "Zhipu AI (Z.ai)",
+        "endpoint": "https://api.z.ai/api/paas/v4/chat/completions",
+        "env_var": "ZHIPU_API_KEY",
+        "default_model": "glm-4.5-flash",
+        "models": ["glm-4.5-flash", "glm-4.7-flash"],
+        "type": "chat",
+        "speed_rank": 84,
+        "intel_rank": 88,
+        "rpm_cap": 20,
+        "rpd_cap": 2000,
+        "is_free": True,
+        "signup_url": "https://z.ai/manage-apikey/apikey-list",
+    },
+    "siliconflow": {
+        "display_name": "SiliconFlow",
+        "endpoint": "https://api.siliconflow.com/v1/chat/completions",
+        "env_var": "SILICONFLOW_API_KEY",
+        "default_model": "Qwen/Qwen2.5-7B-Instruct",
+        "models": ["Qwen/Qwen2.5-7B-Instruct", "deepseek-ai/DeepSeek-R1-Distill-Qwen-7B"],
+        "type": "chat",
+        "speed_rank": 82,
+        "intel_rank": 86,
+        "rpm_cap": 20,
+        "rpd_cap": 2000,
+        "is_free": True,
+        "signup_url": "https://siliconflow.com",
+    },
+    "ollama_cloud": {
+        "display_name": "Ollama Cloud",
+        "endpoint": "https://ollama.com/v1/chat/completions",
+        "env_var": "OLLAMA_CLOUD_API_KEY",
+        "default_model": "qwen3-coder-next",
+        "models": ["qwen3-coder-next", "deepseek-v3.2"],
+        "type": "chat",
+        "speed_rank": 74,
+        "intel_rank": 92,
+        "rpm_cap": 15,
+        "rpd_cap": 1500,
+        "is_free": True,
+        "signup_url": "https://ollama.com/settings/keys",
     },
     "openai": {
         "display_name": "OpenAI",
@@ -725,7 +909,24 @@ def get_active_cloud_provider() -> Optional[str]:
     active = cfg.get("active_provider")
     if active and active in CLOUD_PROVIDERS and get_provider_keys(active):
         return active
-    for prov in ("gemini", "groq", "cerebras", "openrouter", "deepseek", "mistral", "pollinations"):
+    for prov in (
+        "gemini",
+        "groq",
+        "cerebras",
+        "nvidia",
+        "openrouter",
+        "huggingface",
+        "cohere",
+        "deepseek",
+        "mistral",
+        "zhipu",
+        "siliconflow",
+        "ollama_cloud",
+        "kilo",
+        "llm7",
+        "ovh",
+        "pollinations",
+    ):
         if get_provider_keys(prov):
             return prov
     return None
@@ -814,8 +1015,8 @@ def is_cloud_model(model_name: str) -> bool:
 
 def has_usable_cloud_keys() -> bool:
     """Return True if user has configured at least one commercial/free cloud provider API key."""
-    for prov in CLOUD_PROVIDERS:
-        if prov == "pollinations":
+    for prov, meta in CLOUD_PROVIDERS.items():
+        if meta.get("zero_key", False):
             continue
         k_list = get_provider_keys(prov)
         if k_list and any(str(k).strip() for k in k_list):
@@ -993,6 +1194,9 @@ def generate_image_cloud(
             key = get_provider_key("openai")
             endpoint = endpoint or "https://api.openai.com/v1/images/generations"
 
+    # Never send a text/chat Gemini model name (e.g. gemini-3.8-flash) to :predict
+    imagen_model = target_model if "imagen" in target_model.lower() else "imagen-3.0-generate-002"
+
     images_dir = Path.home() / ".pai" / "generated_images"
     images_dir.mkdir(parents=True, exist_ok=True)
     filename = f"pai_image_{int(time.time())}.png"
@@ -1007,7 +1211,7 @@ def generate_image_cloud(
     # 1. Try Gemini Imagen
     if key and endpoint and _is_gemini_endpoint(endpoint):
         try:
-            safe_model = urllib.parse.quote(target_model, safe="")
+            safe_model = urllib.parse.quote(imagen_model, safe="")
             target_url = f"https://generativelanguage.googleapis.com/v1beta/models/{safe_model}:predict"
             payload = {
                 "instances": [{"prompt": prompt_clean}],
@@ -1141,8 +1345,8 @@ def generate_image_cloud(
         except Exception as exc:
             backend_errors.append(f"Cloudflare: {_sanitize_err_msg(exc)}")
 
-    # 5. Free Keyless Pollinations FLUX (Online Only, Zero-Key, net_guard SSRF validated)
-    keyless_allowed = target_model in ("pollinations-flux", "hf-flux-schnell", "cloudflare-flux-schnell", "flux", "auto", "imagen-3.0-generate-002") or not key
+    # 5. Free Keyless Pollinations FLUX + AI Horde fallback (Online Only, net_guard SSRF validated)
+    keyless_allowed = is_internet_enabled()
     if keyless_allowed:
         try:
             encoded_prompt = urllib.parse.quote(prompt_clean[:500], safe="")
@@ -1296,12 +1500,40 @@ def _resolve_candidate_chain(requested_model: str, requested_prov: Optional[str]
 
     # 2. Virtual model routing
     if req_m in ("auto", "auto:fast", "auto:smart", ""):
-        # Prioritize based on strategy
-        preferred_provs = ["cerebras", "groq", "gemini", "openrouter", "mistral", "deepseek", "pollinations"]
+        # Prioritize keyed providers by strategy, with FreeLLMAPI-sourced zero-key providers as fallback
+        preferred_provs = [
+            "cerebras",
+            "groq",
+            "gemini",
+            "nvidia",
+            "openrouter",
+            "huggingface",
+            "cohere",
+            "mistral",
+            "zhipu",
+            "siliconflow",
+            "ollama_cloud",
+            "deepseek",
+            "kilo",
+            "llm7",
+            "ovh",
+            "pollinations",
+        ]
         if req_m == "auto:fast":
-            preferred_provs = ["cerebras", "groq", "gemini"]
+            preferred_provs = ["cerebras", "groq", "gemini", "nvidia", "zhipu", "llm7", "kilo"]
         elif req_m == "auto:smart":
-            preferred_provs = ["gemini", "deepseek", "openrouter", "groq"]
+            preferred_provs = [
+                "gemini",
+                "deepseek",
+                "nvidia",
+                "huggingface",
+                "openrouter",
+                "ollama_cloud",
+                "cohere",
+                "groq",
+                "kilo",
+                "ovh",
+            ]
 
         for prov in preferred_provs:
             meta = CLOUD_PROVIDERS.get(prov, {})
@@ -1316,6 +1548,9 @@ def _resolve_candidate_chain(requested_model: str, requested_prov: Optional[str]
                         "key": k,
                         "rpm_cap": meta.get("rpm_cap", 30),
                         "rpd_cap": meta.get("rpd_cap", 10000),
+                        "extra_headers": meta.get("extra_headers"),
+                        "anon_bearer": meta.get("anon_bearer"),
+                        "min_max_tokens": meta.get("min_max_tokens"),
                     })
         return candidates
 
@@ -1367,8 +1602,8 @@ def _resolve_candidate_chain(requested_model: str, requested_prov: Optional[str]
             "rpd_cap": meta.get("rpd_cap", 10000),
         })
 
-    # Add fallback providers in chain (Groq, Cerebras, Gemini, OpenRouter)
-    for alt_prov in ("gemini", "groq", "cerebras", "openrouter"):
+    # Add fallback providers in chain (Groq, Cerebras, Gemini, OpenRouter, NVIDIA, Kilo)
+    for alt_prov in ("gemini", "groq", "cerebras", "nvidia", "openrouter", "kilo", "llm7"):
         if alt_prov != target_prov:
             alt_meta = CLOUD_PROVIDERS.get(alt_prov, {})
             alt_keys = get_provider_keys(alt_prov)
@@ -1382,6 +1617,9 @@ def _resolve_candidate_chain(requested_model: str, requested_prov: Optional[str]
                         "key": k,
                         "rpm_cap": alt_meta.get("rpm_cap", 30),
                         "rpd_cap": alt_meta.get("rpd_cap", 10000),
+                        "extra_headers": alt_meta.get("extra_headers"),
+                        "anon_bearer": alt_meta.get("anon_bearer"),
+                        "min_max_tokens": alt_meta.get("min_max_tokens"),
                     })
 
     return candidates
@@ -1402,6 +1640,10 @@ def _execute_single_cloud_request(
     key = candidate.get("key") or ""
     endpoint = candidate.get("endpoint") or ""
     allow_private = bool(candidate.get("allow_private", False))
+    meta = CLOUD_PROVIDERS.get(prov, {})
+    anon_bearer = candidate.get("anon_bearer") or meta.get("anon_bearer") or ""
+    extra_headers = candidate.get("extra_headers") or meta.get("extra_headers") or {}
+    min_max_tokens = candidate.get("min_max_tokens") or meta.get("min_max_tokens") or 1
 
     if not endpoint:
         return False, f"Missing endpoint for provider '{prov}'", 400
@@ -1427,6 +1669,7 @@ def _execute_single_cloud_request(
         if len(parts) > 1:
             user_content = parts
 
+    effective_max_tokens = max(int(max_tokens or 1), int(min_max_tokens or 1))
     payload = {
         "model": model,
         "messages": [
@@ -1434,17 +1677,23 @@ def _execute_single_cloud_request(
             {"role": "user", "content": user_content},
         ],
         "temperature": temperature,
-        "max_tokens": max_tokens,
+        "max_tokens": effective_max_tokens,
     }
 
     req_headers = {
         "Content-Type": "application/json",
         "User-Agent": USER_AGENT,
     }
-    if key and key != "zero-key-open":
-        req_headers["Authorization"] = f"Bearer {key}"
+    if isinstance(extra_headers, dict):
+        for hk, hv in extra_headers.items():
+            if hk and hv and hk.lower() != "authorization":
+                req_headers[str(hk)] = str(hv)
+
+    auth_token = key if (key and key != "zero-key-open") else anon_bearer
+    if auth_token:
+        req_headers["Authorization"] = f"Bearer {auth_token}"
         if is_gemini:
-            req_headers["x-goog-api-key"] = key
+            req_headers["x-goog-api-key"] = auth_token
 
     req = urllib.request.Request(
         target_url,
@@ -1457,7 +1706,7 @@ def _execute_single_cloud_request(
         with _guarded_urlopen(
             req,
             timeout=timeout,
-            allow_private=allow_private,
+            allow_private=allow_private or _is_vetted_loopback_url(target_url),
             redirect_allow_private=False,
         ) as resp:
             raw_bytes, truncated = _read_bounded(resp, 4 * 1024 * 1024)
@@ -1490,7 +1739,7 @@ def _execute_single_cloud_request(
 
 def run_model_fusion(
     prompt: str,
-    system_prompt: str = "You are a helpful AI model operating inside HUGUR AI Workstation (Personal AI Station).",
+    system_prompt: str = "You are a helpful, accurate engineering AI assistant. Answer the user's request directly.",
     temperature: float = 0.3,
     max_tokens: int = 2048,
     timeout: float = 45.0,
@@ -1555,7 +1804,7 @@ def run_model_fusion(
 
 def query_cloud_ai(
     prompt: str,
-    system_prompt: str = "You are a helpful AI model operating inside HUGUR AI Workstation (Personal AI Station).",
+    system_prompt: str = "You are a helpful, accurate engineering AI assistant. Answer the user's request directly.",
     model: Optional[str] = None,
     provider: Optional[str] = None,
     temperature: float = 0.3,
@@ -1625,25 +1874,128 @@ def query_cloud_ai(
     return False, f"Cloud AI fallback chain exhausted: {summary_err}"
 
 
-def test_provider_connection(provider: str, key: Optional[str] = None) -> Tuple[bool, str, float]:
-    """Test ping a cloud provider to verify connectivity, auth key, and latency."""
+def _infer_provider_from_url(provider_url: str) -> str:
+    """Infer known provider key from an endpoint URL host if possible."""
+    host = (urlsplit(provider_url or "").hostname or "").lower()
+    if not host:
+        return "custom"
+    for p_id, meta in CLOUD_PROVIDERS.items():
+        ep = meta.get("endpoint") or ""
+        if ep and (urlsplit(ep).hostname or "").lower() == host:
+            return p_id
+    return "custom"
+
+
+def _probe_image_or_models_endpoint(
+    endpoint: str,
+    key: str,
+    disp: str,
+    allow_private: bool = False,
+) -> Tuple[bool, str, float]:
+    """Perform a lightweight GET /models reachability & auth check for image or model-list endpoints."""
+    parsed = urlsplit(endpoint)
+    base = endpoint.rstrip("/")
+    if base.endswith("/chat/completions"):
+        models_url = base[: -len("/chat/completions")] + "/models"
+    elif base.endswith("/images/generations"):
+        models_url = base[: -len("/images/generations")] + "/models"
+    elif base.endswith("/models"):
+        models_url = base
+    else:
+        models_url = base + "/models"
+
+    try:
+        target_url = _validate_cloud_endpoint_url(models_url, allow_private=allow_private)
+    except UrlRejected as exc:
+        return False, f"URL rejected by outbound policy: {exc}", 0.0
+
+    req_headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
+    is_gemini = (parsed.hostname or "").lower() == "generativelanguage.googleapis.com"
+    if key and key != "zero-key-open":
+        if is_gemini:
+            req_headers["x-goog-api-key"] = key
+        else:
+            req_headers["Authorization"] = f"Bearer {key}"
+
+    req = urllib.request.Request(target_url, headers=req_headers, method="GET")
+    t0 = time.time()
+    try:
+        with _guarded_urlopen(
+            req,
+            timeout=12.0,
+            allow_private=allow_private or _is_vetted_loopback_url(target_url),
+            redirect_allow_private=False,
+        ) as resp:
+            _read_bounded(resp, 128 * 1024)
+            elapsed = round(time.time() - t0, 3)
+            return True, f"Connection verified in {elapsed}s ({disp} models reachable)", elapsed
+    except urllib.error.HTTPError as exc:
+        elapsed = round(time.time() - t0, 3)
+        if exc.code in (401, 403):
+            return False, f"Authentication failed (HTTP {exc.code}): Invalid API key for {disp}.", elapsed
+        return False, f"{disp} ping failed (HTTP {exc.code}): {exc.reason}", elapsed
+    except urllib.error.URLError as exc:
+        elapsed = round(time.time() - t0, 3)
+        return False, f"Connection failed: {exc.reason}", elapsed
+    except Exception as exc:
+        elapsed = round(time.time() - t0, 3)
+        return False, f"{disp} ping failed: {exc}", elapsed
+
+
+def test_provider_connection(
+    provider: str = "",
+    key: Optional[str] = None,
+    provider_url: Optional[str] = None,
+    model_name: Optional[str] = None,
+    model_type: str = "chat",
+    allow_private: bool = False,
+) -> Tuple[bool, str, float]:
+    """Test ping a cloud provider or custom model endpoint to verify connectivity, auth key, and latency."""
     if not is_internet_enabled():
         return False, "Internet access is disabled in settings (Offline Mode active).", 0.0
 
     prov = (provider or "").strip().lower()
+    raw_url = (provider_url or "").strip()
+    if raw_url:
+        try:
+            ep = _validate_cloud_endpoint_url(raw_url, allow_private=allow_private)
+        except UrlRejected as exc:
+            return False, f"URL rejected by outbound policy: {exc}", 0.0
+        if not prov or prov == "custom":
+            inferred = _infer_provider_from_url(ep)
+            prov = inferred if inferred != "custom" else "custom"
+    else:
+        meta_init = CLOUD_PROVIDERS.get(prov, {})
+        ep = meta_init.get("endpoint") or ""
+        if not ep and prov == "custom":
+            ep = load_cloud_config().get("custom_endpoint", "").strip()
+            if ep:
+                try:
+                    ep = _validate_cloud_endpoint_url(ep, allow_private=allow_private)
+                except UrlRejected as exc:
+                    return False, f"URL rejected by outbound policy: {exc}", 0.0
+
     meta = CLOUD_PROVIDERS.get(prov, {})
-    disp = meta.get("display_name", prov.title())
-    ep = meta.get("endpoint")
+    disp = meta.get("display_name") or (urlsplit(ep).hostname if ep else "") or (prov.title() if prov else "Custom Endpoint")
     if not ep:
         return False, f"Unknown provider '{prov}'", 0.0
 
-    k = key or get_provider_key(prov)
-    if not k and not meta.get("zero_key", False):
+    parsed_ep = urlsplit(ep)
+    is_loopback_gateway = parsed_ep.hostname in ("127.0.0.1", "localhost", "::1") and parsed_ep.port in (11434, 3001)
+    k = (key or "").strip() or (get_provider_key(prov) if prov in CLOUD_PROVIDERS else None)
+    is_zero_key = bool(meta.get("zero_key", False)) or k == "zero-key-open" or is_loopback_gateway
+    if not k and not is_zero_key:
         return False, f"No API key configured for {disp}. Please add an API key first.", 0.0
+    if not k and is_zero_key:
+        k = "zero-key-open"
 
-    m = meta.get("default_model") or "test"
+    req_type = (model_type or meta.get("type") or "chat").strip().lower()
+    if req_type == "image" or _is_openai_image_endpoint(ep):
+        return _probe_image_or_models_endpoint(ep, k, disp, allow_private=allow_private)
+
+    m = (model_name or "").strip() or meta.get("default_model") or "test"
     models_to_try = [m]
-    if prov == "gemini":
+    if prov == "gemini" and not (model_name or "").strip():
         for alt_m in ["gemini-3.1-flash-lite", "gemini-3-flash-preview", "gemini-3.5-flash"]:
             if alt_m not in models_to_try:
                 models_to_try.append(alt_m)
@@ -1651,19 +2003,24 @@ def test_provider_connection(provider: str, key: Optional[str] = None) -> Tuple[
     t0 = time.time()
     last_reply = ""
     last_status = 0
+    ping_tokens = max(16, int(meta.get("min_max_tokens", 16) or 16))
     for try_model in models_to_try:
         cand = {
-            "provider": prov,
+            "provider": prov or "custom",
             "model": try_model,
             "endpoint": ep,
             "key": k,
+            "allow_private": allow_private,
+            "extra_headers": meta.get("extra_headers"),
+            "anon_bearer": meta.get("anon_bearer"),
+            "min_max_tokens": ping_tokens,
         }
         ok, reply, status_code = _execute_single_cloud_request(
             candidate=cand,
             prompt="Ping. Reply with exactly 'PONG'.",
             system_prompt="Be concise.",
-            max_tokens=10,
-            timeout=12.0,
+            max_tokens=ping_tokens,
+            timeout=15.0,
         )
         elapsed = round(time.time() - t0, 3)
         if ok:

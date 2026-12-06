@@ -24,6 +24,11 @@ import webbrowser
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+try:
+    from research.subprocess_win32 import no_window_kwargs
+except ImportError:
+    from subprocess_win32 import no_window_kwargs
+
 
 _EMAIL_RE = re.compile(r"\b([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})\b")
 _URL_RE = re.compile(r"\b((?:https?://|www\.)[^\s<>'\"]+)\b", re.IGNORECASE)
@@ -220,12 +225,16 @@ def copy_to_clipboard(text: str) -> bool:
             ps_script = "$t = [Console]::In.ReadToEnd(); Set-Clipboard -Value $t"
             proc = subprocess.run(
                 ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", ps_script],
-                input=text,
-                text=True,
-                encoding="utf-8",
-                capture_output=True,
-                timeout=6,
-                check=False,
+                **no_window_kwargs(
+                    {
+                        "input": text,
+                        "text": True,
+                        "encoding": "utf-8",
+                        "capture_output": True,
+                        "timeout": 6,
+                        "check": False,
+                    }
+                ),
             )
             return proc.returncode == 0
         if sys.platform == "darwin" and shutil.which("pbcopy"):
@@ -627,9 +636,13 @@ def _open_notepad_and_type(text: str) -> Tuple[bool, str]:
         try:
             subprocess.Popen(
                 ["powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps_paste],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                stdin=subprocess.DEVNULL,
+                **no_window_kwargs(
+                    {
+                        "stdout": subprocess.DEVNULL,
+                        "stderr": subprocess.DEVNULL,
+                        "stdin": subprocess.DEVNULL,
+                    }
+                ),
             )
         except Exception:
             pass
@@ -1030,6 +1043,23 @@ def parse_automation_intent(prompt: str, sub_action: Optional[str] = None) -> Op
     if sub_action == "mail":
         return {"kind": "email", "prompt": raw}
 
+    if sub_action == "open":
+        if not raw:
+            return {"kind": "unsupported", "prompt": ""}
+        for folder_key in sorted(_FOLDER_MAP, key=len, reverse=True):
+            if re.search(rf"\b{re.escape(folder_key)}\b", lower):
+                return {"kind": "open_folder", "folder": folder_key}
+        for app_key in sorted(_APP_ALLOWLIST, key=len, reverse=True):
+            if re.search(rf"\b{re.escape(app_key)}\b", lower):
+                return {"kind": "open_app", "app": app_key}
+        for site_key, site_url in sorted(_WEB_SHORTCUTS.items(), key=lambda kv: len(kv[0]), reverse=True):
+            if re.search(rf"\b{re.escape(site_key)}\b", lower):
+                return {"kind": "open_url", "url": site_url, "label": site_key.title()}
+        url_open_m = _URL_RE.search(raw)
+        if url_open_m:
+            return {"kind": "open_url", "url": url_open_m.group(1)}
+        return {"kind": "unsupported", "prompt": f"open {raw}"}
+
     if sub_action == "whatsapp":
         return {"kind": "whatsapp", "prompt": raw}
 
@@ -1089,22 +1119,40 @@ def parse_automation_intent(prompt: str, sub_action: Optional[str] = None) -> Op
             "email ekak",
             "e-mail",
             "send mail",
+            "send a mail",
             "send email",
             "send an email",
             "compose email",
             "compose mail",
+            "compose a mail",
+            "compose an email",
             "write an email",
             "write a mail",
+            "write email",
+            "write mail",
             "draft email",
+            "draft a mail",
             "mail danna",
             "mail yawanna",
+            "mail hadanna",
+            "mail karanna",
+            "mail send",
             "email danna",
             "email yawanna",
+            "email hadanna",
+            "email karanna",
+            "email send",
             "email type",
             "mail type",
         )
     )
-    if email_phrase or (_EMAIL_RE.search(raw) and any(k in lower for k in ("mail", "email", "yawanna", "danna", "send", "write"))):
+    email_action_re = bool(
+        re.search(
+            r"\b(?:mail|email|gmail|outlook)\b.*\b(?:yawanna|danna|hadanna|hadala|send|compose|draft|write)\b",
+            lower,
+        )
+    )
+    if email_phrase or email_action_re or (_EMAIL_RE.search(raw) and any(k in lower for k in ("mail", "email", "yawanna", "danna", "hadanna", "send", "write"))):
         return {"kind": "email", "prompt": raw}
 
     # 2. Clipboard copy
@@ -1212,7 +1260,7 @@ def execute_automation_task(
 ) -> Tuple[bool, str]:
     """Execute a computer or browser automation instruction safely."""
     raw = (prompt or "").strip()
-    if not raw or raw.lower() in ("help", "--help", "-h", "?"):
+    if (not raw and sub_action not in ("youtube", "yt", "mail", "weather")) or raw.lower() in ("help", "--help", "-h", "?"):
         help_txt = format_automation_help()
         _emit(stream, help_txt)
         return True, help_txt

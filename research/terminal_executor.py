@@ -11,19 +11,135 @@ Provides safe Windows / cross-platform terminal automation for CLI & Desktop:
 
 from __future__ import annotations
 
+import json
 import re
+import socket
 import subprocess
 import sys
+import threading
 import time
+import urllib.request
+import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 if __package__ == "research":
-    from research import ingest
+    from research import ingest, net_guard
+    from research.subprocess_win32 import no_window_kwargs
 else:
     import ingest
+    import net_guard
+    from subprocess_win32 import no_window_kwargs
 
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+_CHAIN_TOKENS = ("&&", "||", ";", ">", "<", "`", "$(")
+
+_SESSION_ALLOW_LOCK = threading.Lock()
+_SESSION_ALLOWED_PREFIXES: Dict[str, set[str]] = {}
+
+_DEV_SERVER_LOCK = threading.Lock()
+_ACTIVE_DEV_SERVERS: Dict[str, Dict[str, Any]] = {}
+
+_DEV_SERVER_RE = re.compile(
+    r"(?i)^(?:npm\s+run\s+(?:dev|start|serve|preview)|pnpm\s+(?:run\s+)?(?:dev|start)|yarn\s+(?:dev|start)|"
+    r"npx\s+(?:vite|next|astro|remix)|vite\b|next\s+dev\b|uvicorn\b|python\s+-m\s+http\.server\b|flask\s+run\b)"
+)
+
+_DEV_URL_RE = re.compile(r"https?://(?:127\.0\.0\.1|localhost|0\.0\.0\.0):\d{2,5}(?:/[^\s\"'<>]*)?", re.IGNORECASE)
+_PORT_HINT_RE = re.compile(r"(?i)(?:listening\s+(?:on\s+)?(?:port\s+)?|localhost:|127\.0\.0\.1:|0\.0\.0\.0:|port\s*[:=]\s*)(\d{2,5})\b")
+
+
+def _normalize_dev_url(raw_url: str) -> str:
+    u = (raw_url or "").strip().rstrip(".,;)")
+    u = re.sub(r"^(https?://)0\.0\.0\.0:", r"\g<1>127.0.0.1:", u, flags=re.IGNORECASE)
+    return u
+
+
+def _probe_tcp_open(port: int, host: str = "127.0.0.1", timeout: float = 0.25) -> bool:
+    if port < 1024 or port > 65535:
+        return False
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except Exception:
+        return False
+
+
+def _detect_descendant_listening_url(root_pid: int, raw_out: str, work_dir: Path) -> str:
+    """Detect local URL from server stdout, listening descendant TCP sockets, or open dev port hints."""
+    m_url = _DEV_URL_RE.search(raw_out or "")
+    if m_url:
+        return _normalize_dev_url(m_url.group(0))
+
+    for pm in _PORT_HINT_RE.finditer(raw_out or ""):
+        try:
+            p_num = int(pm.group(1))
+            if _probe_tcp_open(p_num):
+                return f"http://127.0.0.1:{p_num}"
+        except Exception:
+            pass
+
+    if sys.platform == "win32" and root_pid > 0:
+        try:
+            ps_cmd = (
+                f"$root = {int(root_pid)}; "
+                "$all = Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId; "
+                "$pids = New-Object System.Collections.Generic.HashSet[int]; "
+                "[void]$pids.Add($root); "
+                "$changed = $true; "
+                "while ($changed) { $changed = $false; foreach ($p in $all) { "
+                "if ($pids.Contains([int]$p.ParentProcessId) -and -not $pids.Contains([int]$p.ProcessId)) { "
+                "[void]$pids.Add([int]$p.ProcessId); $changed = $true } } }; "
+                "Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | "
+                "Where-Object { $pids.Contains([int]$_.OwningProcess) } | "
+                "Select-Object -ExpandProperty LocalPort"
+            )
+            proc = subprocess.run(
+                ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", ps_cmd],
+                **no_window_kwargs({"capture_output": True, "text": True, "timeout": 2.0, "check": False}),
+            )
+            if proc.returncode == 0 and proc.stdout:
+                for tok in proc.stdout.split():
+                    if tok.strip().isdigit():
+                        p_num = int(tok.strip())
+                        if 1024 <= p_num <= 65535 and _probe_tcp_open(p_num):
+                            return f"http://127.0.0.1:{p_num}"
+        except Exception:
+            pass
+
+    return ""
+
+
+def inspect_loopback_web_preview(url: str, timeout: float = 2.5) -> Dict[str, Any]:
+    """Fetch a loopback URL safely to verify HTTP status, page title, and script/canvas presence."""
+    clean_url = _normalize_dev_url(url)
+    if not clean_url:
+        return {"ok": False, "error": "No URL to inspect."}
+    parsed = clean_url.lower()
+    if not (parsed.startswith("http://127.0.0.1:") or parsed.startswith("http://localhost:")):
+        return {"ok": False, "error": "Web preview inspection is restricted strictly to loopback dev servers."}
+    try:
+        net_guard.validate_url(clean_url, allow_private=True)
+        req = urllib.request.Request(clean_url, headers={"User-Agent": "HUGUR-WebPreview/1.0"})
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(req, timeout=timeout) as resp:
+            status = int(getattr(resp, "status", 200) or 200)
+            raw_html = resp.read(32768).decode("utf-8", errors="replace")
+        m_title = re.search(r"<title[^>]*>([\s\S]*?)</title>", raw_html, re.IGNORECASE)
+        title = re.sub(r"\s+", " ", m_title.group(1)).strip() if m_title else "(no title)"
+        has_canvas = bool(re.search(r"<canvas\b", raw_html, re.IGNORECASE))
+        has_script = bool(re.search(r"<script\b", raw_html, re.IGNORECASE))
+        return {
+            "ok": 200 <= status < 400,
+            "url": clean_url,
+            "status_code": status,
+            "title": title[:120],
+            "has_canvas": has_canvas,
+            "has_script": has_script,
+            "bytes_read": len(raw_html),
+        }
+    except Exception as exc:
+        return {"ok": False, "url": clean_url, "error": str(exc)}
 
 # Strictly blocked catastrophic / credential-extraction / remote-cradle patterns
 _CATASTROPHIC_PATTERNS = (
@@ -65,8 +181,76 @@ def _sanitize_output(text: str, max_chars: int = 6000) -> str:
     return clean
 
 
-def assess_terminal_command(shell_kind: str, command: str) -> Tuple[str, str]:
-    """Returns ('blocked'|'readonly'|'confirm_required', reason)."""
+def _norm_cwd_key(cwd: Optional[str]) -> str:
+    if not cwd:
+        return "_global_"
+    try:
+        return str(Path(cwd).resolve()).replace("\\", "/").lower()
+    except Exception:
+        return str(cwd).replace("\\", "/").lower()
+
+
+def extract_permission_prefix(command: str) -> str:
+    """Extracts a narrow non-chained prefix (e.g. 'npm run dev', 'pytest') for session approval."""
+    cmd = (command or "").strip()
+    if not cmd or any(tok in cmd for tok in _CHAIN_TOKENS) or "|" in cmd:
+        return ""
+    parts = cmd.split()
+    if not parts:
+        return ""
+    head = parts[0].lower()
+    if head in ("npm", "pnpm", "yarn", "cargo", "git") and len(parts) >= 2:
+        if len(parts) >= 3 and parts[1].lower() == "run":
+            return " ".join(parts[:3]).lower()
+        return " ".join(parts[:2]).lower()
+    if head in ("python", "python3", "py") and len(parts) >= 3 and parts[1] == "-m":
+        return " ".join(parts[:3]).lower()
+    return head
+
+
+def allow_prefix_for_session(cwd: Optional[str], command: str) -> Optional[str]:
+    """Registers a validated command prefix for the active workspace session (never bypasses blocked list)."""
+    tier, _ = assess_terminal_command("powershell", command, cwd=cwd)
+    if tier == "blocked":
+        return None
+    pref = extract_permission_prefix(command)
+    if not pref:
+        return None
+    key = _norm_cwd_key(cwd)
+    with _SESSION_ALLOW_LOCK:
+        _SESSION_ALLOWED_PREFIXES.setdefault(key, set()).add(pref)
+    return pref
+
+
+def is_session_allowed(shell_kind: str, command: str, cwd: Optional[str] = None) -> bool:
+    """Checks if a safe, non-chained command matches a user-approved prefix for the workspace."""
+    _ = shell_kind
+    pref = extract_permission_prefix(command)
+    if not pref:
+        return False
+    key = _norm_cwd_key(cwd)
+    with _SESSION_ALLOW_LOCK:
+        allowed = _SESSION_ALLOWED_PREFIXES.get(key) or set()
+        return pref in allowed
+
+
+def clear_session_allowlist(cwd: Optional[str] = None) -> None:
+    with _SESSION_ALLOW_LOCK:
+        if cwd is None:
+            _SESSION_ALLOWED_PREFIXES.clear()
+        else:
+            _SESSION_ALLOWED_PREFIXES.pop(_norm_cwd_key(cwd), None)
+
+
+def is_dev_server_command(command: str) -> bool:
+    cmd = (command or "").strip()
+    if any(tok in cmd for tok in _CHAIN_TOKENS) or "|" in cmd:
+        return False
+    return bool(_DEV_SERVER_RE.search(cmd))
+
+
+def assess_terminal_command(shell_kind: str, command: str, cwd: Optional[str] = None) -> Tuple[str, str]:
+    """Returns ('blocked'|'readonly'|'session_allowed'|'confirm_required', reason)."""
     cmd = (command or "").strip()
     if not cmd:
         return "blocked", "Empty terminal command."
@@ -87,7 +271,216 @@ def assess_terminal_command(shell_kind: str, command: str) -> Tuple[str, str]:
                     return "readonly", "Read-only PowerShell inspection pipeline."
             else:
                 return "readonly", "Read-only PowerShell Get-* cmdlet."
+        if is_session_allowed(shell_kind, cmd, cwd=cwd):
+            return "session_allowed", "Approved for this workspace session."
     return "confirm_required", "Mutating or general terminal execution requires user approval."
+
+
+def start_dev_server_task(
+    command: str,
+    shell_kind: str = "powershell",
+    cwd: Optional[str] = None,
+    approved: bool = False,
+    startup_wait: float = 3.5,
+) -> Dict[str, Any]:
+    """Starts a long-running dev server (npm run dev, vite, uvicorn) cleanly in background with startup capture."""
+    tier, reason = assess_terminal_command(shell_kind, command, cwd=cwd)
+    if tier == "blocked":
+        return {"success": False, "kind": "terminal", "blocked": True, "error": reason}
+    if tier not in ("readonly", "session_allowed") and not approved:
+        return {
+            "success": False,
+            "kind": "terminal_dev_server",
+            "command": command,
+            "shell": shell_kind,
+            "needs_confirmation": True,
+            "reason": reason,
+        }
+
+    work_dir = Path(cwd).resolve() if (cwd and Path(cwd).is_dir()) else Path.cwd().resolve()
+    if shell_kind == "cmd":
+        argv = ["cmd.exe", "/d", "/s", "/c", command] if sys.platform == "win32" else ["sh", "-c", command]
+    else:
+        argv = (
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", command]
+            if sys.platform == "win32"
+            else ["pwsh", "-NoProfile", "-NonInteractive", "-Command", command]
+        )
+
+    try:
+        kwargs: Dict[str, Any] = {
+            "cwd": str(work_dir),
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.STDOUT,
+            "stdin": subprocess.DEVNULL,
+            "text": True,
+            "encoding": "utf-8",
+            "errors": "replace",
+        }
+        if sys.platform == "win32":
+            kwargs["creationflags"] = _NO_WINDOW
+        proc = subprocess.Popen(argv, **kwargs)
+
+        lines: List[str] = []
+        done_evt = threading.Event()
+
+        def _reader() -> None:
+            try:
+                if proc.stdout:
+                    for raw_ln in proc.stdout:
+                        lines.append(raw_ln.rstrip("\r\n"))
+                        if len(lines) >= 80:
+                            break
+            except Exception:
+                pass
+            finally:
+                done_evt.set()
+
+        t = threading.Thread(target=_reader, daemon=True)
+        t.start()
+
+        deadline = time.monotonic() + max(1.2, min(startup_wait, 4.5))
+        detected_url = ""
+        while time.monotonic() < deadline:
+            if done_evt.wait(timeout=0.45):
+                break
+            detected_url = _detect_descendant_listening_url(proc.pid, "\n".join(lines), work_dir)
+            if detected_url:
+                break
+
+        raw_out = "\n".join(lines[-25:])
+        if not detected_url and proc.poll() is None:
+            detected_url = _detect_descendant_listening_url(proc.pid, raw_out, work_dir)
+
+        clean_out = _sanitize_output(raw_out, max_chars=2500)
+        rc = proc.poll()
+        preview_info = inspect_loopback_web_preview(detected_url) if detected_url else {}
+
+        if rc is not None and rc != 0:
+            return {
+                "success": False,
+                "kind": "terminal",
+                "shell": shell_kind,
+                "command": command,
+                "cwd": str(work_dir),
+                "exit_code": rc,
+                "stdout": clean_out,
+                "error": f"Dev server exited immediately with code {rc}.",
+                "markdown": f"### Dev Server Failed (`exit {rc}`)\n\n```text\n{clean_out or 'No output'}\n```",
+            }
+
+        server_id = f"srv_{uuid.uuid4().hex[:8]}"
+        with _DEV_SERVER_LOCK:
+            # Prune exited servers & keep max 4 live handles
+            dead = [k for k, v in _ACTIVE_DEV_SERVERS.items() if v["proc"].poll() is not None]
+            for dk in dead:
+                _ACTIVE_DEV_SERVERS.pop(dk, None)
+            _ACTIVE_DEV_SERVERS[server_id] = {
+                "server_id": server_id,
+                "pid": proc.pid,
+                "proc": proc,
+                "command": command,
+                "cwd": str(work_dir),
+                "url": detected_url,
+                "lines": lines,
+                "started_at": time.time(),
+            }
+
+        url_note = f"\n- **Local URL**: [{detected_url}]({detected_url})" if detected_url else "\n- **Port Check**: Listening port is initializing; click **Check Link / Refresh** or **Open Preview**."
+        preview_note = (
+            f"\n- **Live Page Check**: HTTP {preview_info.get('status_code')} · Title `{preview_info.get('title')}`"
+            if preview_info.get("ok")
+            else ""
+        )
+        return {
+            "success": True,
+            "kind": "terminal_dev_server",
+            "server_id": server_id,
+            "pid": proc.pid,
+            "url": detected_url,
+            "preview": preview_info,
+            "command": command,
+            "shell": shell_kind,
+            "cwd": str(work_dir),
+            "stdout": clean_out,
+            "summary": f"Dev server running (PID {proc.pid})" + (f" at {detected_url}" if detected_url else ""),
+            "markdown": (
+                f"### Dev Server Running (`{command}`)\n\n"
+                f"- **PID**: `{proc.pid}` | **Workspace**: `{work_dir}`{url_note}{preview_note}\n\n"
+                f"```text\n{clean_out or 'Server started in background.'}\n```"
+            ),
+        }
+    except Exception as exc:
+        return {"success": False, "kind": "terminal", "error": str(exc)}
+
+
+def get_dev_server_status(server_id: str) -> Dict[str, Any]:
+    """Re-probe stdout and descendant listening ports of an active background dev server."""
+    with _DEV_SERVER_LOCK:
+        rec = _ACTIVE_DEV_SERVERS.get(server_id)
+    if not rec:
+        return {"success": False, "error": f"Dev server '{server_id}' not found."}
+    proc = rec["proc"]
+    running = proc.poll() is None
+    raw_out = "\n".join(list(rec.get("lines") or [])[-25:])
+    url = rec.get("url") or ""
+    if running and not url:
+        url = _detect_descendant_listening_url(rec["pid"], raw_out, Path(rec["cwd"]))
+        if url:
+            with _DEV_SERVER_LOCK:
+                if server_id in _ACTIVE_DEV_SERVERS:
+                    _ACTIVE_DEV_SERVERS[server_id]["url"] = url
+    preview = inspect_loopback_web_preview(url) if (running and url) else {}
+    return {
+        "success": True,
+        "server_id": server_id,
+        "pid": rec["pid"],
+        "running": running,
+        "url": url,
+        "preview": preview,
+        "stdout": _sanitize_output(raw_out, max_chars=2500),
+    }
+
+
+def stop_dev_server(server_id: str) -> Dict[str, Any]:
+    with _DEV_SERVER_LOCK:
+        rec = _ACTIVE_DEV_SERVERS.pop(server_id, None)
+    if not rec:
+        return {"success": False, "error": f"Dev server '{server_id}' not found or already stopped."}
+    proc = rec["proc"]
+    try:
+        if proc.poll() is None:
+            if sys.platform == "win32":
+                subprocess.run(
+                    ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                    **no_window_kwargs({"capture_output": True, "timeout": 4.0, "check": False}),
+                )
+            else:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=3.0)
+                except Exception:
+                    proc.kill()
+        return {"success": True, "server_id": server_id, "summary": f"Stopped dev server `{rec['command']}`."}
+    except Exception as exc:
+        return {"success": False, "error": str(exc)}
+
+
+def list_dev_servers() -> List[Dict[str, Any]]:
+    with _DEV_SERVER_LOCK:
+        dead = [k for k, v in _ACTIVE_DEV_SERVERS.items() if v["proc"].poll() is not None]
+        for dk in dead:
+            _ACTIVE_DEV_SERVERS.pop(dk, None)
+        return [
+            {
+                "server_id": v["server_id"],
+                "pid": v["pid"],
+                "command": v["command"],
+                "cwd": v["cwd"],
+                "url": v["url"],
+            }
+            for v in _ACTIVE_DEV_SERVERS.values()
+        ]
 
 
 def run_terminal_task(
@@ -98,7 +491,7 @@ def run_terminal_task(
     timeout: float = 25.0,
 ) -> Dict[str, Any]:
     """Executes PowerShell (`-NoProfile -NonInteractive -Command`) or CMD safely."""
-    tier, reason = assess_terminal_command(shell_kind, command)
+    tier, reason = assess_terminal_command(shell_kind, command, cwd=cwd)
     if tier == "blocked":
         return {
             "success": False,
@@ -118,6 +511,13 @@ def run_terminal_task(
             "needs_confirmation": True,
             "reason": reason,
         }
+    if is_dev_server_command(command):
+        return start_dev_server_task(
+            command=command,
+            shell_kind=shell_kind,
+            cwd=cwd,
+            approved=True,
+        )
 
     work_dir = Path(cwd).resolve() if (cwd and Path(cwd).is_dir()) else Path.cwd().resolve()
     if shell_kind == "cmd":
@@ -204,12 +604,57 @@ def detect_terminal_intent(prompt: str) -> Optional[Dict[str, str]]:
         cmd = raw[len("/terminal"):].strip()
         return {"shell": "powershell" if "get-" in cmd.lower() else "cmd", "command": cmd}
 
-    # Natural language: quoted/backticked command with explicit powershell/cmd run intent
+    # Natural language: quoted/backticked command OR direct CLI tool run intent (English + Singlish)
+    if re.search(r"^(?:how\s+to|how\s+do|what\s+is|explain|write\s+(?:a\s+)?(?:python|js|code|script))", low):
+        return None
     if any(k in low for k in ("powershell", "terminal eke", "terminal eken", "cmd eken", "cmd command")):
-        if any(v in low for v in ("run ", "execute", "run karanna", "execute karanna", "ganna", "balanna", "check")):
+        if any(v in low for v in ("run ", "execute", "run karanna", "execute karanna", "ganna", "balanna", "check", "start")):
             m = re.search(r"`([^`]+)`", raw) or re.search(r"[\"']([^\"']+)[\"']", raw)
             if m:
                 cmd_txt = m.group(1).strip()
                 sh = "powershell" if ("powershell" in low or "get-" in cmd_txt.lower()) else "cmd"
                 return {"shell": sh, "command": cmd_txt}
+
+    # Explicit project test/dev CLI runs like "npm run dev run karanna", "run pytest", "start npm run dev"
+    cli_m = re.search(
+        r"\b(npm\s+run\s+[a-zA-Z0-9_\-]+(?:\s+--[^\n`\"']*)?|npm\s+test|pnpm\s+(?:run\s+)?[a-zA-Z0-9_\-]+|yarn\s+(?:dev|test|build)|pytest\b[^\n`\"']*|python\s+-m\s+(?:unittest|pytest|http\.server)[^\n`\"']*|cargo\s+(?:test|build|check)\b[^\n`\"']*)",
+        raw,
+        re.IGNORECASE,
+    )
+    if cli_m and re.search(r"\b(?:run|execute|start|test|karanna|karamu|ganna|balanna)\b", low):
+        return {"shell": "powershell", "command": cli_m.group(1).strip()}
     return None
+
+
+def extract_proposed_terminal_command(reply_text: str, has_project: bool = False) -> Tuple[str, Optional[Dict[str, str]]]:
+    """Parses and strips <propose_terminal> tags (or explicit workspace run directives) safely."""
+    clean = str(reply_text or "")
+    tag_re = re.compile(
+        r"<propose_terminal(?:\s+shell=[\"']?(powershell|cmd)[\"']?)?\s*>([\s\S]*?)</propose_terminal>",
+        re.IGNORECASE,
+    )
+    m = tag_re.search(clean)
+    proposed: Optional[Dict[str, str]] = None
+    if m:
+        sh = (m.group(1) or "powershell").lower()
+        cmd = re.sub(r"[\r\n]+", " ", m.group(2) or "").strip()
+        clean = tag_re.sub("", clean).strip()
+        if cmd:
+            tier, _ = assess_terminal_command(sh, cmd)
+            if tier != "blocked":
+                proposed = {"shell": sh, "command": cmd, "tier": tier}
+        return clean, proposed
+
+    if has_project and not proposed:
+        # Look for an explicit workspace verification/dev server instruction referencing safe standard runners
+        m_cli = re.search(
+            r"(?:run|start|execute|launch)\s+`((?:npm\s+(?:run\s+(?:dev|build|test|start)|test)|pnpm\s+(?:dev|test|build)|yarn\s+(?:dev|test|build)|pytest[^\n`]*|python\s+-m\s+(?:unittest|pytest|http\.server)[^\n`]*|cargo\s+(?:test|build|check)[^\n`]*|uvicorn\s+[^\n`]*))`",
+            clean,
+            re.IGNORECASE,
+        )
+        if m_cli:
+            cmd = m_cli.group(1).strip()
+            tier, _ = assess_terminal_command("powershell", cmd)
+            if tier != "blocked":
+                proposed = {"shell": "powershell", "command": cmd, "tier": tier}
+    return clean, proposed

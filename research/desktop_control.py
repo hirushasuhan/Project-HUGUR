@@ -19,6 +19,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 try:
     from research import ingest
+    from research.subprocess_win32 import no_window_kwargs
     from research.capabilities import (
         Grant,
         PermissionDenied,
@@ -29,6 +30,7 @@ try:
     )
 except ModuleNotFoundError:
     import ingest
+    from subprocess_win32 import no_window_kwargs
     from capabilities import (
         Grant,
         PermissionDenied,
@@ -184,12 +186,16 @@ class DesktopController:
         try:
             proc = subprocess.run(
                 cmd,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=timeout,
-                check=False,
+                **no_window_kwargs(
+                    {
+                        "capture_output": True,
+                        "text": True,
+                        "encoding": "utf-8",
+                        "errors": "replace",
+                        "timeout": timeout,
+                        "check": False,
+                    }
+                ),
             )
         except subprocess.TimeoutExpired as exc:
             raise DesktopControlError(f"Desktop UI agent timed out after {timeout}s") from exc

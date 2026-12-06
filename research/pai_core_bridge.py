@@ -23,6 +23,11 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
+try:
+    from research.subprocess_win32 import no_window_kwargs
+except ImportError:
+    from subprocess_win32 import no_window_kwargs
+
 from ingest import (
     DEFAULT_JUNK_DIR_PATTERNS,
     DEFAULT_MAX_DEPTH,
@@ -66,6 +71,11 @@ from verify_loop import (
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
+
+try:
+    from research.subprocess_win32 import no_window_kwargs
+except ImportError:
+    from subprocess_win32 import no_window_kwargs
 
 logger = logging.getLogger("pai.core_bridge")
 
@@ -890,11 +900,15 @@ def check_handshake(binary_path: str) -> Dict[str, Any]:
     try:
         proc = subprocess.run(
             [binary_path, "--bridge"],
-            input=req_json.encode("utf-8"),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            check=False,
-            timeout=5,
+            **no_window_kwargs(
+                {
+                    "input": req_json.encode("utf-8"),
+                    "stdout": subprocess.PIPE,
+                    "stderr": subprocess.PIPE,
+                    "check": False,
+                    "timeout": 5,
+                }
+            ),
         )
     except Exception as exc:
         raise CoreBridgeUnavailableError(f"Failed to execute '{binary_path}' for handshake: {exc}") from exc
@@ -1063,11 +1077,15 @@ def call_core_bridge(op: str, **kwargs: Any) -> Any:
     try:
         proc = subprocess.run(
             [binary, "--bridge"],
-            input=req_bytes,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            check=False,
-            timeout=10,
+            **no_window_kwargs(
+                {
+                    "input": req_bytes,
+                    "stdout": subprocess.PIPE,
+                    "stderr": subprocess.PIPE,
+                    "check": False,
+                    "timeout": 10,
+                }
+            ),
         )
     except subprocess.TimeoutExpired as exc:
         raise TimeoutError(f"pai-core bridge timed out for op '{op}'") from exc

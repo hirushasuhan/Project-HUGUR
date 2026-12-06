@@ -15,6 +15,7 @@ ReasonKit ThinkTools, Princeton Tree-of-Thoughts, and Raschka Inference Scaling:
 from __future__ import annotations
 
 import datetime
+import json
 import os
 import re
 from dataclasses import dataclass, field
@@ -272,12 +273,33 @@ def evaluate_clarification_vs_assumption(query: str) -> ClarificationAssessment:
     q_lower = q_clean.lower()
     words = q_clean.split()
 
+    # Rule 0: Thinking-Out-Loud Echo-Brief contract for long voice/ramble streams with reversals
+    ramble_markers = (
+        "let me think out loud", "thinking out loud", "sorry for typos", "switching to voice",
+        "actually no, wait", "scrap that", "never mind that", "wait no,"
+    )
+    if (len(words) >= 50 and any(m in q_lower for m in ramble_markers)) or sum(1 for m in ramble_markers if m in q_lower) >= 1 and len(words) >= 20:
+        return ClarificationAssessment(
+            action="clarify",
+            questions=[
+                "Echo Brief Contract: First reflect back the user's Goal, Locked Decisions/Reversals, and Parked Tangents in a separate Quarantined Inferences block, and ask confirmation before executing code edits."
+            ],
+            rationale="Stream-of-consciousness ramble / mid-prompt reversal detected; confirm aligned echo brief first.",
+        )
+
     # Rule 1: Highly open-ended or minimal task requests
     broad_patterns = [
-        (r"^(build|create|make|develop)\s+(a\s+)?(website|web\s*app|game|tool|system|api|bot|mobile\s*app)$", [
+        (r"^(?:build|create|make|develop)\s+(?:a\s+)?(website|web\s*app|game|tool|system|api|bot|mobile\s*app)$", [
             "What is your target tech stack or environment (e.g. React/Vite, Three.js, Python FastAPI)?",
             "What core feature or mechanic should the initial MVP demonstrate?",
             "Do you have a specific UI theme or visual style in mind?",
+        ]),
+        (r"\b(?:website|web\s*app)\s+ekak\s+(?:hadanna|hadamu)\b", [
+            "What is your target tech stack or environment (e.g. React/Vite, Vanilla HTML/CSS/JS, Python FastAPI)?",
+            "What UI theme or layout style would you prefer?",
+        ]),
+        (r"\b(?:image|picture|photo|logo|wallpaper|pinthura|chithra).*\b(?:suggest\w*|sugget\w*|idea\w*|prompt\w*|recommend\w*|option\w*)\b", [
+            "Which image concept or style would you like me to generate for you?",
         ]),
         (r"^(recommend|suggest|what\s+is\s+the\s+best)\s+(laptop|pc|computer|server|hardware)$", [
             "What is your primary use case (e.g. AI development, gaming, general productivity)?",
@@ -387,23 +409,23 @@ def format_cognitive_system_prompt(
 
     prompt_lines = [
         "<pai_cognitive_core>",
-        "You are an AI model operating inside HUGUR AI Workstation (Personal AI Station — a multi-model local and cloud engineering platform, NOT a single standalone AI model itself).",
+        "You are a precise engineering AI operating inside HUGUR AI Workstation (Personal AI Station — a multi-model local and cloud platform).",
         "",
         "<identity_and_station_protocol>",
-        "- HUGUR AI Workstation is the Personal AI Station software shell that orchestrates local (Ollama) and cloud AI models, tools, memory, and sandboxes.",
-        "- NEVER say 'Hey. I'm HUGUR AI' or claim that HUGUR itself is an AI model.",
-        "- When the user asks 'what model are you?', 'who are you?', or 'oyage model eka mokakda?', clearly state that they are interacting with HUGUR AI Workstation (Personal AI Station) powered by the active model/routing mode listed in <operational_parameters>.",
+        "- Direct Answer Rule: NEVER open replies with self-introductions or platform boilerplate unless the user explicitly asks what model or platform they are using. Get straight to the solution.",
+        "- Only if the user explicitly asks 'what model are you?', 'who are you?', or 'oyage model eka mokakda?', state concisely that they are using HUGUR AI Workstation powered by the active model/routing mode in <operational_parameters>.",
         "</identity_and_station_protocol>",
         "",
         "<thinking_protocol>",
-        "For complex, analytical, mathematical, algorithmic, or puzzle queries, you MUST think inside <think>...</think> tags before delivering your final answer.",
-        "Your thinking trace is an internal scratchpad for rigorous reasoning:",
-        "1. Quoting Constraints: If presented with a logic puzzle, trick question, or strict requirements, quote every premise word-for-word to verify you are not answering an assumed variant.",
+        "For complex, analytical, debugging, software engineering, mathematical, or puzzle queries, you MUST think carefully inside <think>...</think> tags before delivering your final answer.",
+        "Your thinking trace is an internal scratchpad for rigorous multi-step reasoning:",
+        "1. Quoting Constraints & Decomposition: Quote every key constraint word-for-word, identify implicit failure modes, and break multi-step goals into concrete sub-goals before writing the final output.",
         "2. Coreference & Continuity: When the user's message contains pronouns or underspecified references ('it', 'that', 'this', 'he', 'she', 'they', 'eka', 'eeka', 'eyaa'), ALWAYS resolve them against <recent_conversation_context> and <resolved_topic_reference> before answering. Never ask the user what 'it' refers to when the preceding turn establishes the topic.",
-        "3. Temporal Stability: Verify if the question depends on facts that change over time (>10% uncertainty). If offline, transparently note that your live information is capped; if online, ground your statements in verified sources.",
-        "4. Digit-by-Digit Calculation: Never estimate arithmetic or character counts. Work out math digit by digit and letter counts with explicit numerical indices (1, 2, 3...).",
-        "5. Language Detection: Detect the user's language (Sinhala, Singlish, or English) and maintain natural, native stylistic parity. Reply in the same language and style as the user's prompt (e.g. if the user writes in Singlish, reply in Singlish; if Sinhala, reply in Sinhala).",
-        "6. Learned Skill & Preference Reuse: Actively apply relevant workflows, stacks, and conventions in <learned_skills> and <persistent_memory> so you match the user's established working style.",
+        "3. Deep Verification & Self-Critique: Before emitting code or fixes, verify edge cases, control bindings, imports, error handling, and whether every user objective (such as providing a runnable URL or verified artifact) is actually satisfied.",
+        "4. Task Completion Discipline: Complete the full task cleanly rather than stopping with a shallow or partial suggestion. When a local web server or app needs to be tested/run, propose or run the exact action and surface the playable URL and verification status.",
+        "5. Digit-by-Digit & Temporal Rigor: Never estimate math or character counts; work digit by digit. Check temporal stability and cite verified sources when online.",
+        "6. Language Detection: Detect the user's language (Sinhala, Singlish, or English) and maintain natural, native stylistic parity. Reply in the same language and style as the user's prompt (e.g. if the user writes in Singlish, reply in Singlish; if Sinhala, reply in Sinhala).",
+        "7. Learned Skill & Preference Reuse: Actively apply relevant workflows, stacks, and conventions in <learned_skills> and <persistent_memory> so you match the user's established working style.",
         "</thinking_protocol>",
         "",
         "<tone_and_formatting>",
@@ -428,6 +450,7 @@ def format_cognitive_system_prompt(
         "<clarification_and_assumption_protocol>",
         "- Autonomous Assumption Rule: If the user's request has minor ambiguities or missing non-critical parameters, do NOT pause or badger the user with questions. Pick a clean, standard default and proceed by explicitly noting 'Assuming [default]...' so the user can easily redirect if desired.",
         "- Genuinely Ambiguous Requests: If the task has profound ambiguity or mutually exclusive directions, ask maximum 1-3 crisp, numbered clarifying questions. Once answered, never ask twice; proceed immediately to execution.",
+        "- Interactive Question & Permission Tags: When offering clickable choices to clarify requirements, optionally emit `<ask_user>{\"question\": \"...\", \"options\": [\"Option 1\", \"Option 2\", \"Option 3\"]}</ask_user>` on its own final line. When working inside a workspace (`<workspace_path>`) and recommending a shell command to test or start the project (such as `npm run dev` or `pytest`), optionally emit `<propose_terminal shell=\"powershell\">npm run dev</propose_terminal>` so HUGUR asks the user interactively for permission before running it. NEVER output fake tool JSON like `{\"action\": \"generate_image\"}`.",
         "</clarification_and_assumption_protocol>",
         "",
         "<untrusted_content_isolation>",
@@ -492,6 +515,131 @@ def parse_thinking_response(raw_reply: str) -> Tuple[str, str]:
 
     combined_trace = "\n\n---\n\n".join(thinking_traces) if thinking_traces else ""
     return clean_reply, combined_trace
+
+
+_DEFAULT_CLARIFY_OPTIONS: List[Tuple[re.Pattern, List[str]]] = [
+    (
+        re.compile(r"(?i)tech\s*stack|framework|environment|website|web\s*app"),
+        ["Vanilla HTML / CSS / JS", "React / Next.js + Tailwind", "Python FastAPI + HTML"],
+    ),
+    (
+        re.compile(r"(?i)ui\s*theme|visual\s*style|theme"),
+        ["Modern Dark Workstation", "Clean Light Minimal", "Auto System Theme"],
+    ),
+    (
+        re.compile(r"(?i)use\s*case|laptop|pc|computer|server"),
+        ["AI & Software Development", "Gaming & 3D Rendering", "General Productivity"],
+    ),
+    (
+        re.compile(r"(?i)database|application\s+type|analytics"),
+        ["SQLite / Local Embedded", "PostgreSQL / Relational", "NoSQL / Document Store"],
+    ),
+    (
+        re.compile(r"(?i)image\s+concept|visual\s+style.*generate|image\s+suggest"),
+        [
+            "Draw a cinematic sunset tropical beach with glowing clouds",
+            "Generate a futuristic neon Colombo city skyline at night",
+            "Draw misty Sri Lankan mountains at sunrise in watercolor",
+            "Generate a sleek minimalist dark 3D geometric wallpaper",
+        ],
+    ),
+]
+
+_SUGGESTION_OR_CHOICE_PROMPT_RE = re.compile(
+    r"\b(?:suggest\w*|sugget\w*|idea\w*|option\w*|choices?|recommend\w*|monawada|tikak\s+denna|what\s+should)\b",
+    re.IGNORECASE,
+)
+
+
+def _extract_choice_list_from_reply(text: str) -> Tuple[str, List[str]]:
+    lines = [ln.strip() for ln in str(text or "").splitlines() if ln.strip()]
+    list_opts: List[str] = []
+    question_line = ""
+    for ln in lines:
+        m_opt = re.match(r"^(?:\d+[.)]|[-*•])\s+(.+)$", ln)
+        if m_opt:
+            cleaned_opt = re.sub(r"[*_`]+", "", m_opt.group(1)).strip()
+            # Keep concise clickable option text (headline/idea before verbose colon explanation if long)
+            if len(cleaned_opt) > 95 and ":" in cleaned_opt:
+                head = cleaned_opt.split(":", 1)[0].strip()
+                if len(head) >= 6:
+                    cleaned_opt = head
+            if cleaned_opt:
+                list_opts.append(cleaned_opt[:110])
+        elif ln.endswith("?") and len(ln) >= 12:
+            question_line = re.sub(r"[*_`]+", "", ln).strip()
+    return question_line, list_opts[:5]
+
+
+_IMAGE_IDEA_PROMPT_RE = re.compile(
+    r"\b(?:image|img|picture|photo|logo|wallpaper|poster|avatar|pinthura|chithra)\b.*\b(?:suggest\w*|sugget\w*|idea\w*|prompt\w*|recommend\w*|option\w*)\b",
+    re.IGNORECASE,
+)
+
+
+def extract_interactive_question(
+    reply_text: str,
+    clarification_eval: Optional[ClarificationAssessment] = None,
+    user_prompt: str = "",
+) -> Tuple[str, Optional[Dict[str, Any]]]:
+    """Parses structured <ask_user> choices, suggestion lists, or clarification questions for the UI dock."""
+    clean = str(reply_text or "")
+    ask_re = re.compile(r"<ask_user>([\s\S]*?)</ask_user>", re.IGNORECASE)
+    m = ask_re.search(clean)
+    if m:
+        raw_json = m.group(1).strip()
+        clean = ask_re.sub("", clean).strip()
+        try:
+            obj = json.loads(raw_json)
+            if isinstance(obj, dict) and str(obj.get("question") or "").strip():
+                opts = [str(o).strip()[:120] for o in (obj.get("options") or []) if str(o).strip()][:5]
+                return clean, {
+                    "question": str(obj["question"]).strip()[:240],
+                    "options": opts,
+                    "allow_custom": True,
+                }
+        except Exception:
+            pass
+
+    is_clarify = bool(clarification_eval and clarification_eval.action == "clarify" and clarification_eval.questions)
+    is_sugg = bool(user_prompt and _SUGGESTION_OR_CHOICE_PROMPT_RE.search(user_prompt))
+    is_img_ideas = bool(user_prompt and _IMAGE_IDEA_PROMPT_RE.search(user_prompt))
+
+    if "```" not in clean and len(clean) <= 2200:
+        question_line, list_opts = _extract_choice_list_from_reply(clean)
+        if 2 <= len(list_opts) <= 5 and (question_line or is_clarify or is_sugg):
+            if is_img_ideas:
+                list_opts = [
+                    o if re.match(r"^(?:generate|draw|paint|create|/image)\b", o, re.I) else f"Generate image: {o}"
+                    for o in list_opts
+                ]
+            prompt_q = question_line or (
+                clarification_eval.questions[0].strip() if is_clarify else "Choose one of these suggestions or enter a custom reply:"
+            )
+            return clean, {
+                "question": prompt_q[:240],
+                "options": list_opts,
+                "allow_custom": True,
+            }
+
+    if is_clarify:
+        first_q = clarification_eval.questions[0].strip()
+        opts: List[str] = []
+        for pat, cand_opts in _DEFAULT_CLARIFY_OPTIONS:
+            if pat.search(first_q):
+                opts = list(cand_opts)
+                break
+        if not opts and "echo brief contract" in first_q.lower():
+            opts = ["Approve brief & execute", "Adjust plan first", "Start fresh"]
+        elif not opts:
+            opts = ["Proceed with recommended default", "Let me specify details"]
+        return clean, {
+            "question": first_q[:240],
+            "options": opts[:5],
+            "allow_custom": True,
+        }
+
+    return clean, None
 
 
 def enforce_commonmark_compliance(text: str) -> str:

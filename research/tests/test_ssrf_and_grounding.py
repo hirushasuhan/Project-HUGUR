@@ -394,8 +394,22 @@ class TestCloudAISSRFAndHeaders(unittest.TestCase, _TempEnvMixin):
                 cloud_ai.set_custom_endpoint("http://remote.example.com/v1")
             cloud_ai.set_custom_endpoint("https://api.together.xyz/v1")
 
-        # Vetted local Ollama on port 11434 is allowed
+        # Vetted local Ollama (11434) and FreeLLMAPI router (3001) on loopback are allowed
         cloud_ai.set_custom_endpoint("http://127.0.0.1:11434/v1")
+        cloud_ai.set_custom_endpoint("http://127.0.0.1:3001/v1")
+
+        # Negative control: non-vetted loopback ports remain strictly rejected by test_provider_connection & config
+        with patch("urllib.request.urlopen") as mock_open:
+            for bad_ep in ("http://127.0.0.1:3002/v1", "http://127.0.0.1:8765/api/sessions", "http://169.254.169.254/v1"):
+                ok_probe, msg_probe, _ = cloud_ai.test_provider_connection(
+                    provider="custom",
+                    key="test-key",
+                    provider_url=bad_ep,
+                    model_name="m1",
+                )
+                self.assertFalse(ok_probe, f"Expected test_provider_connection to reject {bad_ep}")
+                self.assertIn("rejected", msg_probe.lower())
+            mock_open.assert_not_called()
 
         # Metadata link-local is unconditionally rejected even when allow_private=True
         with self.assertRaises(UrlRejected):
