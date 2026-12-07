@@ -159,6 +159,7 @@ class TestVirtualOfficeAndScheduler(unittest.TestCase):
             self.assertTrue(any("Offline Air-Gap" in th for th in thoughts))
 
     def test_bridge_async_team_run_status_and_cancel_json_roundtrip(self):
+        import contextlib
         import json
         import threading
         import time
@@ -170,10 +171,11 @@ class TestVirtualOfficeAndScheduler(unittest.TestCase):
         def slow_workflow(self_team, task_prompt, **kwargs):
             self_team._office_state["status"] = "RUNNING"
             self_team._set_role_state("explorer", status="WORKING", progress_pct=40, current_task="Scanning", overall_pct=15)
-            for _ in range(30):
+            # Hold deterministically until cancelled (or bounded safety timeout) so cancel never races completion
+            for _ in range(250):
                 if self_team._is_cancelled():
                     return {"error": "Sprint cancelled by user.", "office_state": self_team.get_office_snapshot()}
-                time.sleep(0.05)
+                time.sleep(0.02)
             return {
                 "plan": "Plan ready",
                 "code_updates": {"app.js": "console.log('ok');"},
@@ -186,9 +188,14 @@ class TestVirtualOfficeAndScheduler(unittest.TestCase):
         t.start()
         hdrs = {"Content-Type": "application/json", "X-PAI-Token": bridge_server.PAI_BRIDGE_TOKEN}
         try:
-            with mock.patch.object(bridge_server, "PORT", port), \
-                 mock.patch.object(bridge_server, "ensure_ollama_server", return_value=True), \
-                 mock.patch.object(multi_agent.MultiAgentTeam, "run_collaborative_workflow", slow_workflow):
+            with contextlib.ExitStack() as stack:
+                stack.enter_context(mock.patch.object(bridge_server, "PORT", port))
+                stack.enter_context(mock.patch.object(bridge_server, "ensure_ollama_server", return_value=True))
+                for ma_mod in {multi_agent, sys.modules.get("multi_agent"), sys.modules.get("research.multi_agent")}:
+                    if ma_mod is not None:
+                        stack.enter_context(mock.patch.object(ma_mod, "discover_available_models", return_value=[]))
+                        stack.enter_context(mock.patch.object(ma_mod.MultiAgentTeam, "run_collaborative_workflow", slow_workflow))
+
                 req_run = urllib.request.Request(
                     f"http://127.0.0.1:{port}/api/team/run",
                     data=json.dumps({"task": "Enhance game loop", "async_mode": True}).encode("utf-8"),
@@ -201,8 +208,8 @@ class TestVirtualOfficeAndScheduler(unittest.TestCase):
                 run_id = d1["run_id"]
 
                 d2 = {}
-                for _ in range(30):
-                    time.sleep(0.1)
+                for _ in range(80):
+                    time.sleep(0.05)
                     req_st = urllib.request.Request(
                         f"http://127.0.0.1:{port}/api/team/status?run_id={run_id}",
                         headers={"X-PAI-Token": bridge_server.PAI_BRIDGE_TOKEN},

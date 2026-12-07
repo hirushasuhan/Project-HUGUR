@@ -3852,10 +3852,13 @@ def execute_subcommand(argv: List[str]) -> int:
     Exercises identical capability broker, sandbox, and telemetry invariants.
     Intercepts SystemExit so invalid arguments or --help do not terminate the REPL.
     """
-    try:
-        from research.pai import main as pai_main
-    except ImportError:
-        from pai import main as pai_main
+    if "pai" in sys.modules:
+        pai_main = sys.modules["pai"].main
+    else:
+        try:
+            from pai import main as pai_main
+        except ImportError:
+            from research.pai import main as pai_main
     try:
         return pai_main(argv)
     except SystemExit as se:

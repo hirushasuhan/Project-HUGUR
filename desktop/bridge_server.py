@@ -528,7 +528,7 @@ def _start_or_reuse_static_preview(project_dir: str) -> Dict[str, Any]:
     return {"success": True, "url": url, "preview": prev, "reused": False}
 
 
-def _build_idle_office_state() -> Dict[str, Any]:
+def _build_idle_office_state(registry: Optional[Any] = None) -> Dict[str, Any]:
     """Return baseline Virtual Software Office state & host RAM/VRAM execution policy."""
     org_roster: Dict[str, Dict[str, Any]] = {}
     budget_snap: Dict[str, Any] = {}
@@ -550,7 +550,7 @@ def _build_idle_office_state() -> Dict[str, Any]:
             from research.multi_agent import TeamRoleModelRegistry, assess_team_execution_policy
         except ImportError:
             from multi_agent import TeamRoleModelRegistry, assess_team_execution_policy
-        reg = TeamRoleModelRegistry()
+        reg = registry if registry is not None else TeamRoleModelRegistry()
         policy = assess_team_execution_policy(prefer_parallel=False)
         roles: Dict[str, Dict[str, Any]] = {}
         for rid, title in TeamRoleModelRegistry.ROLE_TITLES.items():
@@ -6270,9 +6270,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         cancel_ev = threading.Event()
 
         try:
-            from research.multi_agent import MultiAgentTeam
+            from research.multi_agent import MultiAgentTeam, TeamRoleModelRegistry
         except ImportError:
-            from multi_agent import MultiAgentTeam
+            from multi_agent import MultiAgentTeam, TeamRoleModelRegistry
+
+        team_registry = TeamRoleModelRegistry(model_override=requested_model)
 
         mention_team = resolve_agent_mentions(task)
         learned_team_ctx, applied_team_skills = _skill_learner.build_skills_context(
@@ -6293,7 +6295,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         ]
         all_applied_skills = list(applied_team_skills) + applied_agency
 
-        init_snap = _build_idle_office_state()
+        init_snap = _build_idle_office_state(registry=team_registry)
         init_snap.update({
             "run_id": run_id,
             "task": task,
@@ -6340,6 +6342,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     event_callback=_on_office_event,
                     cancel_event=cancel_ev,
                     control_plane=_office_control,
+                    registry=team_registry,
                 )
                 res = team.run_collaborative_workflow(
                     task_prompt=task,

@@ -805,8 +805,9 @@ class MultiAgentTeam:
         allow_cloud_fallback: Optional[bool] = None,
         cancel_event: Optional[Any] = None,
         control_plane: Optional[Any] = None,
+        registry: Optional[TeamRoleModelRegistry] = None,
     ):
-        self.registry = TeamRoleModelRegistry(model_override=model_name)
+        self.registry = registry if registry is not None else TeamRoleModelRegistry(model_override=model_name)
         self.executor = executor
         self.output_fn = self._make_safe_output(output_fn)
         self.color_enabled = color_enabled
