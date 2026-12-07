@@ -17,11 +17,11 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
 
-try:
-    from research import automation, ingest
-    from research.capabilities import PermissionDenied, ToolRequest
-    from research.desktop_control import DesktopControlError, DesktopController, FailSafeTriggered
-except ModuleNotFoundError:
+if __package__:
+    from . import automation, ingest
+    from .capabilities import PermissionDenied, ToolRequest
+    from .desktop_control import DesktopControlError, DesktopController, FailSafeTriggered
+else:
     import automation
     import ingest
     from capabilities import PermissionDenied, ToolRequest

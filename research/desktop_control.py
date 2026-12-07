@@ -17,10 +17,10 @@ import threading
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-try:
-    from research import ingest
-    from research.subprocess_win32 import no_window_kwargs
-    from research.capabilities import (
+if __package__:
+    from . import ingest
+    from .subprocess_win32 import no_window_kwargs
+    from .capabilities import (
         Grant,
         PermissionDenied,
         Risk,
@@ -28,7 +28,7 @@ try:
         ToolBroker,
         ToolRequest,
     )
-except ModuleNotFoundError:
+else:
     import ingest
     from subprocess_win32 import no_window_kwargs
     from capabilities import (

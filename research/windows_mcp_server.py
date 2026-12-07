@@ -30,11 +30,11 @@ RESEARCH_DIR = Path(__file__).resolve().parent
 if str(RESEARCH_DIR) not in sys.path:
     sys.path.insert(0, str(RESEARCH_DIR))
 
-try:
-    from research import automation
-    from research.capabilities import PermissionDenied, ToolRequest
-    from research.desktop_control import DesktopControlError, DesktopController
-except ModuleNotFoundError:
+if __package__:
+    from . import automation
+    from .capabilities import PermissionDenied, ToolRequest
+    from .desktop_control import DesktopControlError, DesktopController
+else:
     import automation
     from capabilities import PermissionDenied, ToolRequest
     from desktop_control import DesktopControlError, DesktopController

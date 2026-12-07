@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import sys
@@ -128,7 +129,17 @@ class TestDesktopControlAndOrchestrator(unittest.TestCase):
         }
 
         orch = orch_mod.DesktopOrchestrator(controller=ctrl)
-        with patch.object(auto_mod, "open_telegram", return_value=(True, "Opened Telegram Desktop")):
+        with contextlib.ExitStack() as stack:
+            for mod in {
+                auto_mod,
+                getattr(orch_mod, "automation", None),
+                sys.modules.get("automation"),
+                sys.modules.get("research.automation"),
+            }:
+                if mod is not None:
+                    stack.enter_context(
+                        patch.object(mod, "open_telegram", return_value=(True, "Opened Telegram Desktop"))
+                    )
             prep = orch.prepare_messaging_send(app="telegram", recipient="Kasun", message="hello")
 
         self.assertTrue(prep.ok)
