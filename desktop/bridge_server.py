@@ -475,18 +475,65 @@ _STATIC_PREVIEW_LOCK = threading.Lock()
 _STATIC_PREVIEW_SERVERS: Dict[str, Dict[str, Any]] = {}
 
 
+def _resolve_static_preview_entry(root: Path) -> Optional[Path]:
+    """Find a safe HTML entry file inside root without following symlinks or exposing secrets."""
+    candidates = (
+        "index.html",
+        "dist/index.html",
+        "build/index.html",
+        "public/index.html",
+        "src/index.html",
+        "web/index.html",
+        "app/index.html",
+    )
+    for rel in candidates:
+        cand = root / rel
+        if cand.is_file() and not ingest._is_symlink_or_reparse(str(cand)):
+            try:
+                cand_res = cand.resolve()
+                if cand_res.is_relative_to(root) and not ingest.is_secret_file(cand_res.name):
+                    return cand_res
+            except Exception:
+                continue
+    try:
+        for item in sorted(root.iterdir(), key=lambda p: p.name.lower()):
+            if (
+                item.is_file()
+                and item.suffix.lower() in (".html", ".htm")
+                and not ingest._is_symlink_or_reparse(str(item))
+                and not ingest.is_secret_file(item.name)
+            ):
+                cand_res = item.resolve()
+                if cand_res.is_relative_to(root):
+                    return cand_res
+    except Exception:
+        pass
+    return None
+
+
 def _start_or_reuse_static_preview(project_dir: str) -> Dict[str, Any]:
     """Start a strictly contained localhost static preview server for a web workspace."""
     p_raw = (project_dir or "").strip()
     if not p_raw or not Path(p_raw).is_dir() or ingest._is_symlink_or_reparse(p_raw):
         return {"success": False, "error": "Valid project workspace directory is required."}
     root = Path(p_raw).resolve()
+    entry = _resolve_static_preview_entry(root)
+    if entry is None:
+        return {
+            "success": False,
+            "error": (
+                "No HTML entry page (index.html, dist/index.html, public/index.html, or *.html) "
+                "was found in this workspace. Start a dev server or generate a web page first."
+            ),
+        }
+    rel_entry = entry.relative_to(root).as_posix().lstrip("/")
     key = str(root).lower()
     with _STATIC_PREVIEW_LOCK:
         existing = _STATIC_PREVIEW_SERVERS.get(key)
-        if existing and existing.get("url"):
-            prev = terminal_executor.inspect_loopback_web_preview(existing["url"])
-            return {"success": True, "url": existing["url"], "preview": prev, "reused": True}
+        if existing and existing.get("port"):
+            reused_url = f"http://127.0.0.1:{int(existing['port'])}/{rel_entry}"
+            prev = terminal_executor.inspect_loopback_web_preview(reused_url)
+            return {"success": True, "url": reused_url, "entry_file": rel_entry, "preview": prev, "reused": True}
 
     class _SafeWorkspaceHandler(SimpleHTTPRequestHandler):
         def translate_path(self, req_path: str) -> str:
@@ -494,7 +541,7 @@ def _start_or_reuse_static_preview(project_dir: str) -> Dict[str, Any]:
             parts = [pt for pt in Path(rel).parts if pt not in ("", ".")]
             if any(pt == ".." or pt.startswith(".") for pt in parts):
                 return str(root / "__forbidden__")
-            cand = root.joinpath(*parts) if parts else (root / "index.html")
+            cand = root.joinpath(*parts) if parts else entry
             try:
                 cand_res = cand.resolve()
                 if not cand_res.is_relative_to(root) or ingest._is_symlink_or_reparse(str(cand)):
@@ -513,7 +560,7 @@ def _start_or_reuse_static_preview(project_dir: str) -> Dict[str, Any]:
     port = srv.server_address[1]
     t = threading.Thread(target=srv.serve_forever, name=f"HUGURPreview-{port}", daemon=True)
     t.start()
-    url = f"http://127.0.0.1:{port}/"
+    url = f"http://127.0.0.1:{port}/{rel_entry}"
     with _STATIC_PREVIEW_LOCK:
         if len(_STATIC_PREVIEW_SERVERS) >= 4:
             old_k = next(iter(_STATIC_PREVIEW_SERVERS))
@@ -521,11 +568,12 @@ def _start_or_reuse_static_preview(project_dir: str) -> Dict[str, Any]:
             if old_srv and old_srv.get("server"):
                 try:
                     old_srv["server"].shutdown()
+                    old_srv["server"].server_close()
                 except Exception:
                     pass
-        _STATIC_PREVIEW_SERVERS[key] = {"server": srv, "url": url, "root": str(root)}
+        _STATIC_PREVIEW_SERVERS[key] = {"server": srv, "port": port, "url": f"http://127.0.0.1:{port}/", "root": str(root)}
     prev = terminal_executor.inspect_loopback_web_preview(url)
-    return {"success": True, "url": url, "preview": prev, "reused": False}
+    return {"success": True, "url": url, "entry_file": rel_entry, "preview": prev, "reused": False}
 
 
 def _build_idle_office_state(registry: Optional[Any] = None) -> Dict[str, Any]:
@@ -4672,6 +4720,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             inspect_only = bool(body.get("inspect", True))
             target_url = ""
             preview_info: Dict[str, Any] = {}
+            entry_file = ""
             if req_url:
                 low_u = req_url.lower()
                 if not (low_u.startswith("http://127.0.0.1:") or low_u.startswith("http://localhost:")):
@@ -4691,6 +4740,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     self._send_json(st_res, status=400)
                     return
                 target_url = st_res["url"]
+                entry_file = str(st_res.get("entry_file") or "")
                 preview_info = st_res.get("preview") or {}
             else:
                 self._send_json({"success": False, "error": "Provide a loopback url or project_dir."}, status=400)
@@ -4701,9 +4751,20 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     opened = bool(webbrowser.open(target_url, new=2))
                 except Exception:
                     opened = False
+                if (
+                    not opened
+                    and sys.platform == "win32"
+                    and target_url.lower().startswith(("http://127.0.0.1:", "http://localhost:"))
+                ):
+                    try:
+                        os.startfile(target_url)  # type: ignore[attr-defined]
+                        opened = True
+                    except Exception:
+                        opened = False
             self._send_json({
                 "success": True,
                 "url": target_url,
+                "entry_file": entry_file,
                 "opened": opened,
                 "preview": preview_info,
             })

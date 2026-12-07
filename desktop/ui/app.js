@@ -4552,8 +4552,11 @@ function setupTeam() {
   const openWebPreviewFromUi = async (btnEl) => {
     const srvUrl = (_lastOfficeState && _lastOfficeState.preview_url) || "";
     if (!srvUrl && !activeProjectPath) {
-      showToast("Select or activate a web project folder first to preview in browser.", "info", "Web Preview");
-      return;
+      const picked = await browseAndActivateProjectFolder();
+      if (!picked || !activeProjectPath) {
+        showToast("Select or activate a web project folder first to preview in browser.", "info", "Web Preview");
+        return;
+      }
     }
     if (btnEl) btnEl.disabled = true;
     try {
@@ -4564,8 +4567,19 @@ function setupTeam() {
       });
       const d = await res.json();
       if (d.success && d.url) {
+        let browserOpened = Boolean(d.opened);
+        if (!browserOpened) {
+          try {
+            const win = window.open(d.url, "_blank", "noopener,noreferrer");
+            if (win) browserOpened = true;
+          } catch (_) {}
+        }
+        const entryNote = d.entry_file && d.entry_file !== "index.html" ? ` [${d.entry_file}]` : "";
         const titleNote = d.preview && d.preview.ok ? ` (${d.preview.title || "HTTP " + d.preview.status_code})` : "";
-        showToast(`Preview opened at ${d.url}${titleNote}`, "success", "Browser Preview");
+        const msg = browserOpened
+          ? `Preview opened at ${d.url}${entryNote}${titleNote}`
+          : `Preview server ready at ${d.url}${entryNote}${titleNote} (open URL in browser if it did not auto-focus)`;
+        showToast(msg, browserOpened ? "success" : "info", "Browser Preview");
       } else {
         showToast(d.error || "Could not launch web preview.", "warning", "Browser Preview");
       }

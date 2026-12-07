@@ -373,6 +373,85 @@ class TestVirtualOfficeAndScheduler(unittest.TestCase):
             ok_bad, _ = automation.execute_automation_task("rm -rf /", sub_action="auto", stream=io.StringIO())
             self.assertFalse(ok_bad)
 
+    def test_static_preview_entry_discovery_security_and_negative_controls(self):
+        import io
+        import json
+        import urllib.error
+        import urllib.request
+        import webbrowser
+        from unittest.mock import patch
+        from desktop import bridge_server
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            # 1. Negative control: empty/non-web directory returns explicit helpful error (no blind 404 server)
+            no_html = bridge_server._start_or_reuse_static_preview(str(root))
+            self.assertFalse(no_html["success"])
+            self.assertIn("No HTML entry page", no_html["error"])
+
+            # 2. Nested public/index.html + secret file guard
+            pub = root / "public"
+            pub.mkdir()
+            (pub / "index.html").write_text(
+                "<!doctype html><html><head><title>Preview App</title></head><body><h1>Hi</h1></body></html>",
+                encoding="utf-8",
+            )
+            (root / ".env").write_text("SECRET_KEY=topsecret\n", encoding="utf-8")
+
+            res = bridge_server._start_or_reuse_static_preview(str(root))
+            self.assertTrue(res["success"], res)
+            self.assertEqual(res["entry_file"], "public/index.html")
+            self.assertTrue(res["url"].endswith("/public/index.html"))
+            self.assertTrue(res["preview"]["ok"])
+            self.assertEqual(res["preview"]["title"], "Preview App")
+
+            base_url = res["url"].rsplit("public/index.html", 1)[0]
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(f"{base_url}.env", timeout=5)
+            self.assertEqual(ctx.exception.code, 404)
+            ctx.exception.close()
+
+            # 3. /api/desktop/open_preview rejects external SSRF URL & uses Win32 loopback startfile fallback cleanly
+            from http.server import ThreadingHTTPServer
+            import http.client
+            import threading
+
+            srv = ThreadingHTTPServer(("127.0.0.1", 0), bridge_server.PAIBridgeHandler)
+            port = srv.server_address[1]
+            th = threading.Thread(target=srv.serve_forever, daemon=True)
+            th.start()
+            try:
+                headers = {
+                    "X-PAI-Token": bridge_server.PAI_BRIDGE_TOKEN,
+                    "Content-Type": "application/json",
+                }
+
+                def post_preview(payload):
+                    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                    conn.request("POST", "/api/desktop/open_preview", body=json.dumps(payload).encode("utf-8"), headers=headers)
+                    resp = conn.getresponse()
+                    data = json.loads(resp.read().decode("utf-8"))
+                    conn.close()
+                    return resp.status, data
+
+                st_evil, d_evil = post_preview({"url": "https://evil.example.com/"})
+                self.assertEqual(st_evil, 403)
+                self.assertFalse(d_evil["success"])
+
+                started_urls = []
+                with patch.object(webbrowser, "open", return_value=False), \
+                     patch.object(bridge_server.sys, "platform", "win32"), \
+                     patch.object(bridge_server.os, "startfile", side_effect=lambda u: started_urls.append(u), create=True):
+                    st_ok, d_ok = post_preview({"project_dir": str(root), "open_browser": True, "inspect": True})
+                self.assertEqual(st_ok, 200)
+                self.assertTrue(d_ok["success"])
+                self.assertTrue(d_ok["opened"])
+                self.assertEqual(started_urls, [res["url"]])
+                self.assertEqual(d_ok["entry_file"], "public/index.html")
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()
