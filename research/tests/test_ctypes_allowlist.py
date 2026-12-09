@@ -12,6 +12,7 @@ Approved production modules:
 4. sandbox_win32.py       (Win32 AppContainer & Job Object restricted runner)
 5. shell.py               (Win32 console mode query and Virtual Terminal Processing enablement/restoration per Finding EY, ADR-014)
 6. credential_store.py    (Win32 DPAPI CryptProtectData/CryptUnprotectData + LocalFree per FINDING-11, ADR-011)
+7. hardware_deep_probe.py (System32-pinned Win32 kernel32/psapi & NVML GPU telemetry per T53, ADR-011)
 """
 
 import ast
@@ -22,6 +23,7 @@ ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 APPROVED_CTYPES_MODULES = {
     "hardware_telemetry.py",
+    "hardware_deep_probe.py",
     "memory_probe.py",
     "secure_buffer.py",
     "sandbox_win32.py",
@@ -163,6 +165,33 @@ class TestCtypesAllowlist(unittest.TestCase):
             [],
             f"Unauthorized ctypes/DPAPI usage detected in credential_store.py: {unauthorized}. "
             f"Allowed crypt32={sorted(ALLOWED_CRYPT32_FUNCS)}, kernel32={sorted(ALLOWED_KERNEL32_FUNCS)} per ADR-011."
+        )
+
+    def test_hardware_deep_probe_ctypes_usage_restricted_to_pinned_apis(self):
+        """T53: Ensures hardware_deep_probe.py never uses unpinned ctypes.windll and uses only reviewed ctypes APIs."""
+        probe_path = os.path.join(ROOT_DIR, "hardware_deep_probe.py")
+        self.assertTrue(os.path.isfile(probe_path), "hardware_deep_probe.py must exist in research root")
+
+        with open(probe_path, "r", encoding="utf-8") as f:
+            tree = ast.parse(f.read(), filename="hardware_deep_probe.py")
+
+        ALLOWED_CTYPES_ATTRS = {
+            "WinDLL", "CDLL", "Structure", "POINTER", "byref", "sizeof",
+            "create_string_buffer", "c_uint", "c_uint32", "c_int",
+            "c_size_t", "c_ulonglong", "c_void_p",
+        }
+        unauthorized = []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module and "wintypes" in node.module:
+                unauthorized.append(f"from {node.module}")
+            elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "ctypes":
+                if node.attr not in ALLOWED_CTYPES_ATTRS:
+                    unauthorized.append(f"ctypes.{node.attr}")
+
+        self.assertEqual(
+            unauthorized,
+            [],
+            f"Unauthorized ctypes usage in hardware_deep_probe.py: {unauthorized}",
         )
 
 
