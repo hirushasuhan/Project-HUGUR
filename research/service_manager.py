@@ -67,6 +67,9 @@ def get_service_environment() -> Dict[str, str]:
     for var in OLLAMA_NETWORK_VARS:
         clean_env.pop(var, None)
     clean_env["OLLAMA_HOST"] = "127.0.0.1:11434"
+    # Enable near-lossless q8_0 KV cache quantization & flash attention when unset (Plan 03)
+    clean_env.setdefault("OLLAMA_FLASH_ATTENTION", "1")
+    clean_env.setdefault("OLLAMA_KV_CACHE_TYPE", "q8_0")
     return clean_env
 
 

@@ -1505,3 +1505,90 @@ class SkillDistiller:
             "improved": best_score > baseline_score,
             "changelog": changelog,
         }
+
+    def optimize_skill_with_gepa_traces(
+        self,
+        skill_id: str,
+        trace_diagnostics: Sequence[Dict[str, Any]],
+        llm_fn: Callable[[str, str], Tuple[bool, str]],
+        scenarios: Optional[Sequence[str]] = None,
+        criteria: Optional[Sequence[str]] = None,
+        max_rounds: int = 3,
+        project_path: str = "",
+    ) -> Dict[str, Any]:
+        """GEPA-style reflective trace evolution feeding weakest-step trace diagnostics before mutation."""
+        diag_summary = "\n".join(
+            f"- trace={d.get('trace_id', '?')} weakest={d.get('weakest_step', '?')} reason={str(d.get('reason', ''))[:160]}"
+            for d in list(trace_diagnostics)[:6]
+            if isinstance(d, dict)
+        )
+        base_criteria = list(criteria or [])
+        if diag_summary and not base_criteria:
+            base_criteria = [
+                "Resolves recorded weakest-step failures cleanly without redundant tool loops",
+                "Enforces explicit output schema and handles edge cases concisely",
+            ]
+        extra_scenarios = list(scenarios or [])
+        if diag_summary and not extra_scenarios:
+            extra_scenarios = [
+                f"Reproduce & prevent these observed execution failures cleanly:\n{diag_summary}",
+            ]
+        res = self.optimize_skill_with_autoresearch(
+            skill_id=skill_id,
+            llm_fn=llm_fn,
+            scenarios=extra_scenarios or None,
+            criteria=base_criteria or None,
+            max_rounds=max_rounds,
+            project_path=project_path,
+        )
+        res["mode"] = "gepa_trace_reflective"
+        res["diagnostics_count"] = len(list(trace_diagnostics))
+        return res
+
+    def benchmark_skill_ab(
+        self,
+        skill_id: str,
+        prompt: str,
+        assertions: Sequence[str],
+        llm_fn: Callable[[str, str], Tuple[bool, str]],
+        *,
+        project_path: str = "",
+        runs: int = 2,
+    ) -> Dict[str, Any]:
+        """Runs blind A/B expectation grading (`with_skill` vs baseline) using SkillGrader."""
+        if __package__ == "research":
+            from research.skill_eval import SkillGrader
+        else:
+            from skill_eval import SkillGrader
+
+        existing = next(
+            (p for p in self.plugin_mgr.load_all_custom_plugins(project_path=project_path) if p.get("id") == skill_id),
+            None,
+        )
+        if not existing:
+            return {"success": False, "error": f"Skill '{skill_id}' not found."}
+        skill_body = str(existing.get("raw_skill_md") or existing.get("skill_prompt") or existing.get("description") or "").strip()
+        all_runs = []
+        last_with, last_base = "", ""
+        n_runs = max(1, min(3, int(runs)))
+        for idx in range(1, n_runs + 1):
+            t0 = time.perf_counter()
+            ok_w, out_w = llm_fn(f"Apply skill instructions strictly:\n{skill_body[:2400]}", prompt)
+            dt_w = (time.perf_counter() - t0) * 1000.0
+            t1 = time.perf_counter()
+            ok_b, out_b = llm_fn("Solve cleanly using standard engineering judgment.", prompt)
+            dt_b = (time.perf_counter() - t1) * 1000.0
+            last_with = out_w if ok_w else ""
+            last_base = out_b if ok_b else ""
+            all_runs.append(SkillGrader.grade_output(last_with, assertions, eval_id=1, configuration="with_skill", run_number=idx, duration_ms=dt_w, baseline_output=last_base))
+            all_runs.append(SkillGrader.grade_output(last_base, assertions, eval_id=1, configuration="without_skill", run_number=idx, duration_ms=dt_b))
+
+        summary = SkillGrader.aggregate_benchmark(all_runs)
+        blind = SkillGrader.blind_ab_compare(last_with, last_base, assertions)
+        return {
+            "success": True,
+            "skill_id": skill_id,
+            "summary": summary,
+            "blind_ab": blind,
+            "runs": [r.to_dict() for r in all_runs],
+        }

@@ -419,9 +419,9 @@ def format_cognitive_system_prompt(
         "<thinking_protocol>",
         "For complex, analytical, debugging, software engineering, mathematical, or puzzle queries, you MUST think carefully inside <think>...</think> tags before delivering your final answer.",
         "Your thinking trace is an internal scratchpad for rigorous multi-step reasoning:",
-        "1. Quoting Constraints & Decomposition: Quote every key constraint word-for-word, identify implicit failure modes, and break multi-step goals into concrete sub-goals before writing the final output.",
+        "1. Quoting Constraints & Scope Discipline: Internally lock `[Active Scope: current topic | Workspace Needed: Yes/No]`, quote every key constraint word-for-word, and verify you do NOT mix entities or files from unrelated earlier topics unless explicitly referenced.",
         "2. Coreference & Continuity: When the user's message contains pronouns or underspecified references ('it', 'that', 'this', 'he', 'she', 'they', 'eka', 'eeka', 'eyaa'), ALWAYS resolve them against <recent_conversation_context> and <resolved_topic_reference> before answering. Never ask the user what 'it' refers to when the preceding turn establishes the topic.",
-        "3. Deep Verification & Self-Critique: Before emitting code or fixes, verify edge cases, control bindings, imports, error handling, and whether every user objective (such as providing a runnable URL or verified artifact) is actually satisfied.",
+        "3. Deep Verification & Self-Critique: Before emitting code or fixes, verify edge cases, control bindings, imports, error handling, distinguish verified file/tool facts from assumptions, and ensure every user objective (such as providing a runnable URL or verified output) is satisfied.",
         "4. Task Completion Discipline: Complete the full task cleanly rather than stopping with a shallow or partial suggestion. When a local web server or app needs to be tested/run, propose or run the exact action and surface the playable URL and verification status.",
         "5. Digit-by-Digit & Temporal Rigor: Never estimate math or character counts; work digit by digit. Check temporal stability and cite verified sources when online.",
         "6. Language Detection: Detect the user's language (Sinhala, Singlish, or English) and maintain natural, native stylistic parity. Reply in the same language and style as the user's prompt (e.g. if the user writes in Singlish, reply in Singlish; if Sinhala, reply in Sinhala).",
@@ -827,9 +827,13 @@ _CONTINUATION_PHRASE_RE = re.compile(
 )
 
 _STANDALONE_TOPIC_RE = re.compile(
-    r"^\s*(?:who\s+(?:is|are|was|were)\b|what\s+(?:model|is|are|was|were)\b|"
-    r"which\s+(?:model|one|country|language)\b|where\s+(?:is|are|was)\b|"
-    r"when\s+(?:is|was|did|were)\b|define\s+|hi\b|hello\b|hey\b|thanks?\b)",
+    r"^\s*(?:who\s+(?:is|are|was|were|wrote|invented|discovered|created|built|founded|painted|directed|won)\b|"
+    r"what\s+(?:model|is|are|was|were|did|does)\b|"
+    r"which\s+(?:model|one|country|language|city|year)\b|where\s+(?:is|are|was|did)\b|"
+    r"when\s+(?:is|was|did|were)\b|why\s+(?:is|are|was|do|does|did)\b|"
+    r"how\s+(?:to\s+(?:fix|install|configure|make|build|flush|setup|boil|cook|learn)|do\s+i|does|is)\b|"
+    r"explain\s+|compare\s+|define\s+|write\s+a\s+|hi\b|hello\b|hey\b|thanks?\b)|"
+    r"\b(?:kiyanne\s+mokakda|kiyanna\s+mokakda|explain\s+karanna)\b",
     re.IGNORECASE,
 )
 

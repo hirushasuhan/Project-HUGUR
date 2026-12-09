@@ -1,0 +1,526 @@
+"""SEP-1865 MCP Apps Host, CSP Guard & Built-in Interactive Workstation Panes (Phase 4 / Plan 02 & 04).
+
+Implements:
+  - Strict SEP-1865 `ui://` resource contract (`text/html;profile=mcp-app`, 10 MiB hard cap).
+  - Fail-closed `_meta.ui.csp` builder rejecting unapproved `frameDomains` and external `connectDomains` (`T50`).
+  - App-only (`visibility: ["app"]`) tool dispatch with HITL confirmation enforcement on mutating actions.
+  - Three built-in Studio `aux_pane` resources:
+      1. `ui://hugur/thinking-graph-explorer` (Graphify + ThoughtGraph dual explorer)
+      2. `ui://hugur/desktop-autonomy-live` (Closed-loop PC control & Zoom/Delta telemetry)
+      3. `ui://hugur/skill-eval-viewer` (Blind A/B expectation grader review pane)
+"""
+
+from __future__ import annotations
+
+import html
+import json
+import re
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from urllib.parse import urlparse
+
+if __package__ == "research":
+    from research import ingest
+else:
+    import ingest
+
+
+MCP_APP_MIME = "text/html;profile=mcp-app"
+MAX_RESOURCE_BYTES = 10 * 1024 * 1024
+_UI_URI_RE = re.compile(r"^ui://[a-z0-9][a-z0-9\-_]*/[a-z0-9][a-z0-9\-_/.]*$", re.IGNORECASE)
+
+
+@dataclass
+class McpAppCspConfig:
+    connect_domains: List[str] = field(default_factory=list)
+    resource_domains: List[str] = field(default_factory=list)
+    frame_domains: List[str] = field(default_factory=list)
+
+    def to_meta(self) -> Dict[str, List[str]]:
+        return {
+            "connectDomains": list(self.connect_domains),
+            "resourceDomains": list(self.resource_domains),
+            "frameDomains": list(self.frame_domains),
+        }
+
+
+@dataclass
+class McpUiResource:
+    uri: str
+    title: str
+    entrypoint: str  # "aux_pane" | "inline"
+    html_content: str
+    mime_type: str = MCP_APP_MIME
+    csp: McpAppCspConfig = field(default_factory=McpAppCspConfig)
+
+    def to_descriptor(self) -> Dict[str, Any]:
+        return {
+            "uri": self.uri,
+            "title": self.title,
+            "entrypoint": self.entrypoint,
+            "mimeType": self.mime_type,
+            "bytes": len(self.html_content.encode("utf-8")),
+            "_meta": {"ui": {"csp": self.csp.to_meta()}},
+        }
+
+
+def validate_ui_resource(res: McpUiResource) -> Tuple[bool, str]:
+    """Validates URI, MIME, 10 MiB size cap, and strict CSP invariants (`T50`)."""
+    if not _UI_URI_RE.match(res.uri or ""):
+        return False, f"Invalid MCP App URI '{res.uri}' (must match ui://<namespace>/<path>)."
+    if res.mime_type != MCP_APP_MIME:
+        return False, f"Invalid MCP App mimeType '{res.mime_type}' (expected '{MCP_APP_MIME}')."
+    raw_bytes = len((res.html_content or "").encode("utf-8"))
+    if raw_bytes == 0 or raw_bytes > MAX_RESOURCE_BYTES:
+        return False, f"MCP App HTML size ({raw_bytes} bytes) violates (0, {MAX_RESOURCE_BYTES}] cap."
+    if res.csp.frame_domains:
+        return False, "Blocked CSP configuration: external frameDomains are not allowed in sandboxed MCP Apps."
+    for dom in res.csp.connect_domains + res.csp.resource_domains:
+        low = str(dom or "").strip().lower()
+        if not low:
+            continue
+        if "*" in low:
+            return False, f"Blocked wildcard CSP domain '{dom}'."
+        parsed = urlparse(low if "://" in low else f"https://{low}")
+        host = (parsed.hostname or "").lower()
+        if host not in ("127.0.0.1", "localhost"):
+            return False, f"Blocked external CSP domain '{dom}' outside local loopback allowlist (T50)."
+    return True, ""
+
+
+def build_csp_header(csp: McpAppCspConfig) -> str:
+    conn = " ".join(["'none'"] if not csp.connect_domains else csp.connect_domains)
+    res_d = " ".join(["'self' data:"] + list(csp.resource_domains))
+    return (
+        "default-src 'none'; "
+        f"script-src 'unsafe-inline'; "
+        f"style-src 'unsafe-inline'; "
+        f"img-src {res_d}; "
+        f"connect-src {conn}; "
+        "frame-src 'none';"
+    )
+
+
+def _thinking_graph_explorer_html() -> str:
+    return """<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Thinking Tree &amp; Graphify Explorer</title>
+<style>
+  :root {
+    --bg: var(--color-background-primary, #0f172a);
+    --card: var(--color-background-secondary, #1e293b);
+    --fg: var(--color-text-primary, #e2e8f0);
+    --muted: var(--color-text-secondary, #94a3b8);
+    --border: var(--color-border-primary, #334155);
+    --accent: #38bdf8;
+    --warn: #f59e0b;
+    --good: #22c55e;
+  }
+  body { margin: 0; padding: 14px; font-family: system-ui, sans-serif; background: var(--bg); color: var(--fg); font-size: 13px; }
+  .hdr { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border); padding-bottom: 8px; margin-bottom: 10px; }
+  .pill { padding: 2px 8px; border-radius: 999px; font-size: 11px; border: 1px solid var(--border); background: var(--card); }
+  .grid { display: grid; grid-template-columns: 1fr; gap: 10px; }
+  .panel { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 10px; }
+  .node { border-left: 3px solid var(--accent); padding: 6px 8px; margin-bottom: 6px; background: rgba(15,23,42,0.45); border-radius: 4px; cursor: pointer; }
+  .node.dead { border-left-color: var(--warn); }
+  .node.ok { border-left-color: var(--good); }
+  button { background: var(--accent); color: #09111f; border: none; border-radius: 6px; padding: 5px 10px; font-weight: 600; cursor: pointer; margin-right: 6px; }
+  button.sec { background: transparent; color: var(--fg); border: 1px solid var(--border); }
+  pre { white-space: pre-wrap; word-break: break-word; font-size: 12px; color: var(--muted); margin: 6px 0 0; }
+</style>
+</head>
+<body>
+  <div class="hdr">
+    <strong>Thinking Tree &amp; Graphify Explorer</strong>
+    <span class="pill" id="stats-pill">Awaiting tool payload</span>
+  </div>
+  <div class="grid">
+    <div class="panel">
+      <div><strong>Code Architecture &amp; Affected Clusters</strong></div>
+      <div id="graph-nodes" style="margin-top:8px;"><span style="color:var(--muted)">No graph nodes loaded yet.</span></div>
+    </div>
+    <div class="panel">
+      <div><strong>Thinking Tree Frontier &amp; Reflections</strong></div>
+      <div id="thought-nodes" style="margin-top:8px;"><span style="color:var(--muted)">No thinking frontier attached.</span></div>
+      <div style="margin-top:8px;">
+        <button id="btn-affected">Inspect Blast Radius</button>
+        <button class="sec" id="btn-flag-useful">Mark Useful</button>
+      </div>
+      <pre id="tool-log"></pre>
+    </div>
+  </div>
+<script>
+(function(){
+  let lastPayload = {};
+  function callHostTool(name, args, confirm) {
+    window.parent.postMessage({
+      jsonrpc: "2.0",
+      id: Date.now(),
+      method: "tools/call",
+      params: { name: name, arguments: args || {}, confirm: !!confirm }
+    }, "*");
+  }
+  function esc(s) {
+    return String(s || "").replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+  }
+  function render(data) {
+    lastPayload = data || {};
+    const nodes = data.god_nodes || data.nodes || [];
+    const thoughts = data.thoughts || [];
+    document.getElementById("stats-pill").textContent = (nodes.length) + " code nodes | " + thoughts.length + " thoughts";
+    const gEl = document.getElementById("graph-nodes");
+    gEl.innerHTML = nodes.length ? nodes.slice(0, 12).map(n =>
+      '<div class="node"><strong>' + esc(n.label || n.id) + '</strong> <span style="color:var(--muted)">' + esc(n.source_file || '') + ':' + esc(n.line || 1) + '</span></div>'
+    ).join("") : '<span style="color:var(--muted)">No graph nodes matched.</span>';
+    const tEl = document.getElementById("thought-nodes");
+    tEl.innerHTML = thoughts.length ? thoughts.slice(0, 12).map(t =>
+      '<div class="node ' + (t.verdict === 'CONFIRMED' ? 'ok' : (t.verdict === 'REFUTED' ? 'dead' : '')) + '"><strong>[' + esc(t.node_type) + ' · ' + esc(t.verdict) + ']</strong> ' + esc(t.content) + '</div>'
+    ).join("") : '<span style="color:var(--muted)">No active thinking tree nodes.</span>';
+  }
+  document.getElementById("btn-affected").onclick = function(){
+    callHostTool("graph_affected", { files: lastPayload.files_touched || [] }, false);
+  };
+  document.getElementById("btn-flag-useful").onclick = function(){
+    callHostTool("graph_reflect_annotate", { outcome: "useful", note: "Verified in Explorer", code_node_ids: lastPayload.seed_node_ids || [] }, true);
+  };
+  window.addEventListener("message", function(ev){
+    const msg = ev.data || {};
+    if (msg.method === "ui/notifications/tool-result" && msg.params) {
+      render(msg.params.structuredContent || msg.params);
+    } else if (msg.result && msg.result.structuredContent) {
+      document.getElementById("tool-log").textContent = JSON.stringify(msg.result.structuredContent, null, 2);
+    }
+  });
+})();
+</script>
+</body>
+</html>"""
+
+
+def _desktop_autonomy_live_html() -> str:
+    return """<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Autonomous PC &amp; Browser Telemetry</title>
+<style>
+  :root { --bg: #0f172a; --card: #1e293b; --fg: #e2e8f0; --border: #334155; --warn: #ef4444; --accent: #38bdf8; }
+  body { margin: 0; padding: 14px; font-family: system-ui, sans-serif; background: var(--bg); color: var(--fg); font-size: 13px; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 10px; margin-bottom: 10px; }
+  button { background: var(--warn); color: #fff; border: none; border-radius: 6px; padding: 6px 12px; font-weight: 600; cursor: pointer; }
+  img { max-width: 100%; border-radius: 6px; border: 1px solid var(--border); margin-top: 8px; }
+</style>
+</head>
+<body>
+  <div class="card" style="display:flex;justify-content:space-between;align-items:center;">
+    <div><strong>Autonomous Control Loop</strong><div id="cu-status" style="color:#94a3b8;font-size:12px;">Idle</div></div>
+    <button id="btn-abort">Abort &amp; Take Over</button>
+  </div>
+  <div class="card">
+    <div><strong>Latest Grounding &amp; Action Delta Log</strong></div>
+    <pre id="cu-steps" style="white-space:pre-wrap;font-size:12px;color:#cbd5e1;">No desktop steps yet.</pre>
+    <img id="cu-shot" style="display:none;" alt="Screen capture" />
+  </div>
+<script>
+(function(){
+  document.getElementById("btn-abort").onclick = function(){
+    window.parent.postMessage({ jsonrpc: "2.0", id: Date.now(), method: "tools/call", params: { name: "desktop_abort", arguments: {}, confirm: true } }, "*");
+  };
+  window.addEventListener("message", function(ev){
+    const msg = ev.data || {};
+    if (msg.method === "ui/notifications/tool-result" && msg.params) {
+      const d = msg.params.structuredContent || msg.params;
+      document.getElementById("cu-status").textContent = String(d.status || d.summary || "Updated");
+      document.getElementById("cu-steps").textContent = JSON.stringify(d.steps || [], null, 2);
+      if (d.screenshot_b64) {
+        const img = document.getElementById("cu-shot");
+        img.src = "data:image/png;base64," + d.screenshot_b64;
+        img.style.display = "block";
+      }
+    }
+  });
+})();
+</script>
+</body>
+</html>"""
+
+
+def _skill_eval_viewer_html() -> str:
+    return """<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Skill Eval Blind A/B Viewer</title>
+<style>
+  :root { --bg: #0f172a; --card: #1e293b; --fg: #e2e8f0; --border: #334155; --accent: #22c55e; }
+  body { margin: 0; padding: 14px; font-family: system-ui, sans-serif; background: var(--bg); color: var(--fg); font-size: 13px; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 10px; margin-bottom: 10px; }
+  textarea { width: 100%; box-sizing: border-box; background: #0b1120; color: var(--fg); border: 1px solid var(--border); border-radius: 6px; padding: 8px; }
+</style>
+</head>
+<body>
+  <div class="card">
+    <strong>Blind A/B Expectation Benchmark</strong>
+    <pre id="eval-summary" style="white-space:pre-wrap;font-size:12px;color:#cbd5e1;">Waiting for benchmark data...</pre>
+  </div>
+  <div class="card">
+    <strong>Qualitative Review Note (Saved on Blur)</strong>
+    <textarea id="eval-note" rows="3" placeholder="Enter qualitative critique for next iteration..."></textarea>
+    <div id="save-state" style="font-size:11px;color:#94a3b8;margin-top:4px;"></div>
+  </div>
+<script>
+(function(){
+  let curSkillId = "unknown";
+  const noteEl = document.getElementById("eval-note");
+  noteEl.onblur = function(){
+    if (!noteEl.value.trim()) return;
+    window.parent.postMessage({
+      jsonrpc: "2.0", id: Date.now(), method: "tools/call",
+      params: { name: "save_eval_feedback", arguments: { skill_id: curSkillId, note: noteEl.value.trim() }, confirm: true }
+    }, "*");
+    document.getElementById("save-state").textContent = "Dispatched eager save.";
+  };
+  window.addEventListener("message", function(ev){
+    const msg = ev.data || {};
+    if (msg.method === "ui/notifications/tool-result" && msg.params) {
+      const d = msg.params.structuredContent || msg.params;
+      curSkillId = d.skill_id || curSkillId;
+      document.getElementById("eval-summary").textContent = JSON.stringify({ summary: d.summary, blind_ab: d.blind_ab }, null, 2);
+    }
+  });
+})();
+</script>
+</body>
+</html>"""
+
+
+def _hardware_resource_inspector_html() -> str:
+    return """<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>HUGUR Deep Hardware &amp; Context Inspector</title>
+<style>
+  :root { --bg: #0f172a; --card: #1e293b; --fg: #e2e8f0; --muted: #94a3b8; --border: #334155; --accent: #38bdf8; --warn: #f59e0b; --good: #22c55e; }
+  body { margin: 0; padding: 14px; font-family: system-ui, sans-serif; background: var(--bg); color: var(--fg); font-size: 13px; }
+  .hdr { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border); padding-bottom: 8px; margin-bottom: 10px; }
+  .panel { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 10px; margin-bottom: 10px; }
+  .row { display: flex; justify-content: space-between; margin: 4px 0; font-size: 12px; }
+  .bar-wrap { height: 8px; background: #0b1220; border-radius: 4px; overflow: hidden; margin: 6px 0; }
+  .bar-fill { height: 100%; background: var(--accent); transition: width 0.2s; }
+  button { background: var(--accent); color: #09111f; border: none; border-radius: 6px; padding: 5px 10px; font-weight: 600; cursor: pointer; margin-right: 6px; }
+  button.sec { background: transparent; color: var(--fg); border: 1px solid var(--border); }
+  pre { white-space: pre-wrap; word-break: break-word; font-size: 11px; color: var(--muted); }
+</style>
+</head>
+<body>
+  <div class="hdr">
+    <strong>CPU / Memory / GPU &amp; KV Context Inspector</strong>
+    <span id="tier-pill" style="font-size:11px;color:var(--accent)">Telemetry Ready</span>
+  </div>
+  <div class="panel" id="hw-summary">
+    <div class="row"><span>CPU / ISA</span><span id="hw-cpu">-</span></div>
+    <div class="row"><span>RAM / Commit</span><span id="hw-ram">-</span></div>
+    <div class="bar-wrap"><div class="bar-fill" id="ram-bar" style="width:0%"></div></div>
+    <div class="row"><span>Primary GPU / VRAM</span><span id="hw-gpu">-</span></div>
+    <div class="bar-wrap"><div class="bar-fill" id="vram-bar" style="width:0%"></div></div>
+    <div id="hw-warn" style="color:var(--warn);font-size:11px;margin-top:4px;"></div>
+  </div>
+  <div class="panel">
+    <button id="btn-hw-refresh">Refresh Live Probes</button>
+    <button class="sec" id="btn-hw-reclaim">Reclaim Idle VRAM/RAM</button>
+    <pre id="hw-fit-log">Click Refresh Live Probes to inspect model KV-cache fit.</pre>
+  </div>
+<script>
+(function(){
+  function sendTool(name, args, confirm) {
+    window.parent.postMessage({
+      jsonrpc: "2.0",
+      id: Date.now(),
+      method: "tools/call",
+      params: { name: name, arguments: args || {}, confirm: !!confirm }
+    }, "*");
+  }
+  function renderHw(d) {
+    if (!d || typeof d !== "object") return;
+    const cpu = d.cpu || {};
+    const mem = d.memory || {};
+    const gpus = (d.gpu && d.gpu.gpus) || [];
+    const g0 = gpus[0] || {};
+    const budget = d.budget || {};
+    document.getElementById("tier-pill").textContent = (budget.compute_tier || "BALANCED") + (d.wddm_spillover_risk ? " | WDDM SPILL RISK" : "");
+    const isaOn = Object.keys(cpu.isa || {}).filter((k) => cpu.isa[k]).join(",");
+    document.getElementById("hw-cpu").textContent = (cpu.physical_cores || "?") + "C/" + (cpu.logical_cores || "?") + "T " + (cpu.load_pct ?? "n/a") + "% [" + (isaOn || "base") + "]";
+    document.getElementById("hw-ram").textContent = (mem.avail_phys_mb ?? "?") + " MB free / Commit " + (mem.commit_pct ?? "?") + "%";
+    document.getElementById("ram-bar").style.width = Math.min(100, Number(mem.memory_load_pct || 0)) + "%";
+    document.getElementById("hw-gpu").textContent = g0.name ? (g0.name + " (" + (g0.vram_free_mb ?? "?") + " / " + (g0.vram_total_mb ?? "?") + " MB free, " + (g0.temp_c ?? "?") + "C)") : "No dedicated GPU";
+    const vPct = (g0.vram_total_mb && g0.vram_used_mb != null) ? (Number(g0.vram_used_mb) * 100 / Number(g0.vram_total_mb)) : 0;
+    document.getElementById("vram-bar").style.width = Math.min(100, vPct) + "%";
+    document.getElementById("hw-warn").textContent = (d.advisories || []).join(" | ");
+    document.getElementById("hw-fit-log").textContent = JSON.stringify({ runtime_slots: d.sidecar_slots || [], fit_matrix: d.fit_matrix || [] }, null, 2);
+  }
+  document.getElementById("btn-hw-refresh").addEventListener("click", () => sendTool("refresh_hardware_deep_status", {}, false));
+  document.getElementById("btn-hw-reclaim").addEventListener("click", () => sendTool("reclaim_idle_memory", {}, true));
+  window.addEventListener("message", (ev) => {
+    const m = ev.data || {};
+    if (m.method === "ui/notifications/tool-result" && m.params && m.params.structuredContent) {
+      renderHw(m.params.structuredContent);
+    } else if (m.result && m.result.structuredContent) {
+      const sc = m.result.structuredContent;
+      if (sc.cpu && sc.memory) {
+        renderHw(sc);
+      } else {
+        document.getElementById("hw-fit-log").textContent = JSON.stringify(sc, null, 2);
+      }
+    } else if ((m.result && m.result.error) || m.error) {
+      document.getElementById("hw-warn").textContent = (m.result && m.result.error) || (m.error && m.error.message) || "Action failed";
+    }
+  });
+})();
+</script>
+</body>
+</html>"""
+
+
+def _eval_replay_matrix_html() -> str:
+    return """<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>HUGUR Eval, Trace &amp; Replay Matrix</title>
+<style>
+  :root { --bg: #0f172a; --card: #1e293b; --fg: #e2e8f0; --muted: #94a3b8; --border: #334155; }
+  body { margin: 0; padding: 14px; font-family: system-ui, sans-serif; background: var(--bg); color: var(--fg); font-size: 13px; }
+  .panel { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 10px; margin-bottom: 10px; }
+  pre { white-space: pre-wrap; word-break: break-word; font-size: 11px; color: var(--muted); }
+</style>
+</head>
+<body>
+  <div class="panel"><strong>Overmind Replay &amp; Trajectory Matrix</strong><pre id="eval-json">Awaiting trace/comparison data...</pre></div>
+<script>
+window.addEventListener("message", (ev) => {
+  const m = ev.data || {};
+  if (m.method === "ui/notifications/tool-result" && m.params && m.params.structuredContent) {
+    document.getElementById("eval-json").textContent = JSON.stringify(m.params.structuredContent, null, 2);
+  } else if (m.result && m.result.structuredContent) {
+    document.getElementById("eval-json").textContent = JSON.stringify(m.result.structuredContent, null, 2);
+  }
+});
+</script>
+</body>
+</html>"""
+
+
+class McpAppsHostManager:
+    """Registry and secure dispatcher for SEP-1865 `ui://` workstation panes."""
+
+    def __init__(self) -> None:
+        self._resources: Dict[str, McpUiResource] = {}
+        self._tool_handlers: Dict[str, Tuple[bool, Callable[[Dict[str, Any]], Dict[str, Any]]]] = {}
+        self._feedback_notes: List[Dict[str, Any]] = []
+        self._register_defaults()
+
+    def _register_defaults(self) -> None:
+        self.register_resource(
+            McpUiResource(
+                uri="ui://hugur/thinking-graph-explorer",
+                title="Thinking Tree & Graphify Explorer",
+                entrypoint="aux_pane",
+                html_content=_thinking_graph_explorer_html(),
+            )
+        )
+        self.register_resource(
+            McpUiResource(
+                uri="ui://hugur/desktop-autonomy-live",
+                title="Autonomous PC & Browser Telemetry",
+                entrypoint="aux_pane",
+                html_content=_desktop_autonomy_live_html(),
+            )
+        )
+        self.register_resource(
+            McpUiResource(
+                uri="ui://hugur/skill-eval-viewer",
+                title="Skill Eval Blind A/B Viewer",
+                entrypoint="inline",
+                html_content=_skill_eval_viewer_html(),
+            )
+        )
+        self.register_resource(
+            McpUiResource(
+                uri="ui://hugur/hardware-resource-inspector",
+                title="CPU / Memory / GPU & KV Context Inspector",
+                entrypoint="aux_pane",
+                html_content=_hardware_resource_inspector_html(),
+            )
+        )
+        self.register_resource(
+            McpUiResource(
+                uri="ui://hugur/eval-replay-matrix",
+                title="Trace, Replay & Paired Eval Matrix",
+                entrypoint="aux_pane",
+                html_content=_eval_replay_matrix_html(),
+            )
+        )
+
+        # Register safe app-only feedback default handler (bridge attaches live graph/abort hooks)
+        self.register_tool("save_eval_feedback", destructive=True, handler=self._default_save_eval_feedback)
+
+    def _default_save_eval_feedback(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        note = ingest.defang_envelope_markers(str(args.get("note") or "")[:600])
+        if ingest.scan_secret_content(note) is not None:
+            raise ValueError("Blocked secret-bearing eval note.")
+        entry = {"skill_id": str(args.get("skill_id") or "")[:64], "note": note}
+        self._feedback_notes.append(entry)
+        self._feedback_notes = self._feedback_notes[-50:]
+        return {"saved": True, "entry": entry}
+
+    def register_resource(self, res: McpUiResource) -> None:
+        ok, err = validate_ui_resource(res)
+        if not ok:
+            raise ValueError(err)
+        self._resources[res.uri] = res
+
+    def register_tool(self, name: str, *, destructive: bool, handler: Callable[[Dict[str, Any]], Dict[str, Any]]) -> None:
+        self._tool_handlers[str(name)] = (bool(destructive), handler)
+
+    def list_resources(self) -> List[Dict[str, Any]]:
+        return [r.to_descriptor() for r in self._resources.values()]
+
+    def get_resource_payload(self, uri: str) -> Optional[Dict[str, Any]]:
+        res = self._resources.get(uri)
+        if not res:
+            return None
+        ok, err = validate_ui_resource(res)
+        if not ok:
+            raise ValueError(err)
+        return {
+            **res.to_descriptor(),
+            "csp_header": build_csp_header(res.csp),
+            "html": res.html_content,
+        }
+
+    def dispatch_app_tool_call(
+        self,
+        tool_name: str,
+        arguments: Optional[Dict[str, Any]] = None,
+        *,
+        confirm: bool = False,
+    ) -> Dict[str, Any]:
+        """Executes an MCP App `callServerTool` request with HITL enforcement (`T50`)."""
+        if tool_name not in self._tool_handlers:
+            return {"ok": False, "error": f"Unknown MCP App tool '{tool_name}'."}
+        destructive, fn = self._tool_handlers[tool_name]
+        if destructive and not confirm:
+            return {
+                "ok": False,
+                "needs_confirmation": True,
+                "error": f"Destructive/mutating MCP App tool '{tool_name}' requires confirm=True.",
+            }
+        try:
+            res = fn(dict(arguments or {}))
+            return {"ok": True, "structuredContent": res}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}

@@ -32,9 +32,10 @@ except ModuleNotFoundError:
 
 
 _TOKEN_RE = re.compile(r"[a-zA-Z0-9_]{2,}")
-_VALID_VERDICTS = frozenset({"PENDING", "CONFIRMED", "REFUTED", "PRUNED"})
+_VALID_VERDICTS = frozenset({"PENDING", "CONFIRMED", "REFUTED", "PRUNED", "REVISED", "COLLAPSED_MILESTONE"})
 _VALID_NODE_TYPES = frozenset({
-    "root", "question", "thought", "branch", "critique", "evidence", "revision", "synthesis", "action", "stall"
+    "root", "question", "thought", "branch", "critique", "evidence",
+    "revision", "synthesis", "action", "stall", "milestone", "ticket",
 })
 _SECRET_SUBSTR_RE = re.compile(
     r"(?:sk-(?:proj-|ant-[a-z0-9-]+-)?[A-Za-z0-9_\-]{12,}|AIza[0-9A-Za-z\-_]{20,}|ghp_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9\-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)"
@@ -71,6 +72,13 @@ class ThoughtNode:
     citations: List[str] = field(default_factory=list)
     metadata: Dict[str, Any] = field(default_factory=dict)
     created_at: float = field(default_factory=time.time)
+    topic_id: str = "main"
+    code_node_ids: List[str] = field(default_factory=list)
+    community_ids: List[int] = field(default_factory=list)
+    edge_confidence: str = "INFERRED"
+    ticket_id: Optional[str] = None
+    milestone_collapsed: bool = False
+    artifact_hashes: Dict[str, str] = field(default_factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
         """Serializes the ThoughtNode to a JSON-compatible dictionary."""
@@ -102,6 +110,12 @@ class ThoughtGraph:
         citations: Optional[Sequence[str]] = None,
         metadata: Optional[Dict[str, Any]] = None,
         node_id: Optional[str] = None,
+        topic_id: str = "main",
+        code_node_ids: Optional[Sequence[str]] = None,
+        community_ids: Optional[Sequence[int]] = None,
+        edge_confidence: str = "INFERRED",
+        ticket_id: Optional[str] = None,
+        artifact_hashes: Optional[Dict[str, str]] = None,
     ) -> ThoughtNode:
         """Adds a sanitized node to the graph and links parent/child edges."""
         clean_content = _sanitize_text(content, f"node:{node_type}")
@@ -127,6 +141,12 @@ class ThoughtGraph:
                 verdict=vd,
                 citations=clean_cites,
                 metadata=dict(metadata or {}),
+                topic_id=_sanitize_text(topic_id, "topic")[:48] or "main",
+                code_node_ids=[_sanitize_text(c, "code_node")[:160] for c in (code_node_ids or ())][:16],
+                community_ids=[int(c) for c in (community_ids or ())][:8],
+                edge_confidence=edge_confidence if edge_confidence in ("EXTRACTED", "INFERRED", "AMBIGUOUS") else "INFERRED",
+                ticket_id=_sanitize_text(ticket_id, "ticket")[:48] if ticket_id else None,
+                artifact_hashes={str(k)[:160]: str(v)[:128] for k, v in (artifact_hashes or {}).items()},
             )
             self.nodes[nid] = node
             if self.root_id is None or nt == "root":
@@ -223,6 +243,68 @@ class ThoughtGraph:
                 used += len(snippet) + 1
             return "\n".join(lines)
 
+    def collapse_milestone(
+        self,
+        branch_id: str,
+        summary_text: str,
+        *,
+        code_node_ids: Optional[Sequence[str]] = None,
+        ticket_id: Optional[str] = None,
+        artifact_hashes: Optional[Dict[str, str]] = None,
+    ) -> ThoughtNode:
+        """Collapses finished branch steps into a compact milestone node without deleting raw history."""
+        with self._lock:
+            branch_nodes = [n for n in self.nodes.values() if n.branch_id == branch_id and n.node_type != "root"]
+            collected_codes: List[str] = list(code_node_ids or [])
+            for n in branch_nodes:
+                if n.verdict not in ("REFUTED", "PRUNED"):
+                    n.milestone_collapsed = True
+                    for cn in n.code_node_ids:
+                        if cn not in collected_codes:
+                            collected_codes.append(cn)
+            parent_ref = [branch_nodes[-1].node_id] if branch_nodes else ([self.root_id] if self.root_id else [])
+            return self.add_node(
+                content=f"[MILESTONE:{branch_id}] {summary_text}",
+                node_type="milestone",
+                role="milestone_rollup",
+                branch_id=branch_id,
+                parent_ids=parent_ref,
+                confidence=0.9,
+                verdict="COLLAPSED_MILESTONE",
+                code_node_ids=collected_codes[:16],
+                ticket_id=ticket_id,
+                artifact_hashes=artifact_hashes,
+            )
+
+    def serialize_active_frontier(self, max_active_nodes: int = 40, max_chars: int = 4500) -> str:
+        """Builds a compact working-memory snapshot for long-horizon task resume."""
+        with self._lock:
+            keep: List[ThoughtNode] = []
+            if self.root_id and self.root_id in self.nodes:
+                keep.append(self.nodes[self.root_id])
+            milestones = [n for n in self.nodes.values() if n.node_type == "milestone"]
+            active_tail = [
+                n
+                for n in self.nodes.values()
+                if n.node_type not in ("root", "milestone")
+                and not n.milestone_collapsed
+                and n.verdict not in ("PRUNED", "REFUTED")
+            ][-max(8, max_active_nodes - len(milestones) - 1) :]
+            for item in milestones[-8:] + active_tail:
+                if item not in keep:
+                    keep.append(item)
+
+            lines = [f"[THOUGHT TREE FRONTIER ({len(keep)}/{len(self.nodes)} nodes)]"]
+            used = len(lines[0])
+            for n in keep:
+                code_tag = f" code={','.join(n.code_node_ids[:3])}" if n.code_node_ids else ""
+                line = f"- [{n.node_id}|{n.node_type}|{n.verdict}|{n.confidence:.2f}{code_tag}] {n.content[:320]}"
+                if used + len(line) + 1 > max_chars:
+                    break
+                lines.append(line)
+                used += len(line) + 1
+            return "\n".join(lines)
+
     # ------------------------------------------------------------------ Serialization & Mermaid
     def to_dict(self) -> Dict[str, Any]:
         with self._lock:
@@ -277,6 +359,68 @@ class ThoughtGraph:
                 for cid in n.children_ids:
                     if cid in keep_ids:
                         lines.append(f"    {n.node_id} --> {cid}")
+            return "\n".join(lines)
+
+    def collapse_milestone(
+        self,
+        branch_id: str,
+        summary_text: str,
+        *,
+        code_node_ids: Optional[Sequence[str]] = None,
+        ticket_id: Optional[str] = None,
+        artifact_hashes: Optional[Dict[str, str]] = None,
+    ) -> ThoughtNode:
+        """Collapses finished branch steps into a compact milestone node without deleting raw history."""
+        with self._lock:
+            branch_nodes = [n for n in self.nodes.values() if n.branch_id == branch_id and n.node_type != "root"]
+            collected_codes: List[str] = list(code_node_ids or [])
+            for n in branch_nodes:
+                if n.verdict not in ("REFUTED", "PRUNED"):
+                    n.milestone_collapsed = True
+                    for cn in n.code_node_ids:
+                        if cn not in collected_codes:
+                            collected_codes.append(cn)
+            parent_ref = [branch_nodes[-1].node_id] if branch_nodes else ([self.root_id] if self.root_id else [])
+            return self.add_node(
+                content=f"[MILESTONE:{branch_id}] {summary_text}",
+                node_type="milestone",
+                role="milestone_rollup",
+                branch_id=branch_id,
+                parent_ids=parent_ref,
+                confidence=0.9,
+                verdict="COLLAPSED_MILESTONE",
+                code_node_ids=collected_codes[:16],
+                ticket_id=ticket_id,
+                artifact_hashes=artifact_hashes,
+            )
+
+    def serialize_active_frontier(self, max_active_nodes: int = 40, max_chars: int = 4500) -> str:
+        """Builds a compact working-memory snapshot for long-horizon task resume."""
+        with self._lock:
+            keep: List[ThoughtNode] = []
+            if self.root_id and self.root_id in self.nodes:
+                keep.append(self.nodes[self.root_id])
+            milestones = [n for n in self.nodes.values() if n.node_type == "milestone"]
+            active_tail = [
+                n
+                for n in self.nodes.values()
+                if n.node_type not in ("root", "milestone")
+                and not n.milestone_collapsed
+                and n.verdict not in ("PRUNED", "REFUTED")
+            ][-max(8, max_active_nodes - len(milestones) - 1) :]
+            for item in milestones[-8:] + active_tail:
+                if item not in keep:
+                    keep.append(item)
+
+            lines = [f"[THOUGHT TREE FRONTIER ({len(keep)}/{len(self.nodes)} nodes)]"]
+            used = len(lines[0])
+            for n in keep:
+                code_tag = f" code={','.join(n.code_node_ids[:3])}" if n.code_node_ids else ""
+                line = f"- [{n.node_id}|{n.node_type}|{n.verdict}|{n.confidence:.2f}{code_tag}] {n.content[:320]}"
+                if used + len(line) + 1 > max_chars:
+                    break
+                lines.append(line)
+                used += len(line) + 1
             return "\n".join(lines)
 
 

@@ -249,6 +249,21 @@ try:
     from research.sidecar_installer import provision_runtime_and_model
     from research import memory_optimizer
     from research.office_control_plane import BudgetPolicy, OfficeControlPlane, TicketBoard
+    from research.conversation_dag import ConversationDAG, extract_distilled_conclusion
+    from research.topic_router import SemanticTopicRouter, TopicRoutingDecision, should_attach_workspace
+    from research.graph_bridge import WorkspaceGraphBridge
+    from research.memory_reflector import ReflectionStore
+    from research.mcp_apps_host import McpAppsHostManager
+    from research.config import get_user_config_path, load_user_config, save_user_config
+    from research import (
+        agent_trace_otel,
+        ast_chassis_verifier,
+        hardware_deep_probe,
+        model_resource_manager,
+        replay_simulator,
+        trajectory_evals,
+        webapp_verifier,
+    )
 except ImportError:
     from thinking_engine import (
         assess_temporal_stability,
@@ -332,6 +347,19 @@ except ImportError:
     from sidecar_installer import provision_runtime_and_model
     import memory_optimizer
     from office_control_plane import BudgetPolicy, OfficeControlPlane, TicketBoard
+    from conversation_dag import ConversationDAG, extract_distilled_conclusion
+    from topic_router import SemanticTopicRouter, TopicRoutingDecision, should_attach_workspace
+    from graph_bridge import WorkspaceGraphBridge
+    from memory_reflector import ReflectionStore
+    from mcp_apps_host import McpAppsHostManager
+    from config import get_user_config_path, load_user_config, save_user_config
+    import agent_trace_otel
+    import ast_chassis_verifier
+    import hardware_deep_probe
+    import model_resource_manager
+    import replay_simulator
+    import trajectory_evals
+    import webapp_verifier
 
 # Desktop PC Control Governance & HITL Pending Actions
 _desktop_control_enabled: bool = False
@@ -784,6 +812,54 @@ class ChatJobManager:
                 data["title"] = clean_t or "Conversation"
 
             sess_file.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+
+            # Sync topic-scoped ConversationDAG (fail-closed on secrets per T48)
+            try:
+                dag = ConversationDAG.load(self.sessions_dir, session_id)
+                u_txt = str(user_record.get("text") or user_record.get("content") or "").strip()
+                a_txt = str(assistant_record.get("text") or assistant_record.get("content") or "").strip()
+                tid = str(assistant_record.get("topic_id") or "").strip()
+                if u_txt and a_txt:
+                    if not tid or tid not in dag.branches:
+                        dec, dag = SemanticTopicRouter().route(u_txt, dag=dag, has_project=bool(assistant_record.get("workspace_attached")))
+                        tid = dec.target_topic_id
+                    dag.append_turn(
+                        tid,
+                        "user",
+                        u_txt,
+                        uses_workspace=bool(assistant_record.get("workspace_attached")),
+                    )
+                    dag.append_turn(
+                        tid,
+                        "assistant",
+                        a_txt,
+                        distilled_conclusion=extract_distilled_conclusion(a_txt),
+                        uses_workspace=bool(assistant_record.get("workspace_attached")),
+                    )
+                    dag.save(self.sessions_dir)
+                    try:
+                        ids = agent_trace_otel.TraceCollector.new_ids()
+                        _trace_collector.record_span(
+                            agent_trace_otel.TraceSpan(
+                                trace_id=ids["trace_id"],
+                                span_id=ids["span_id"],
+                                name="chat.turn",
+                                span_type="entry_point",
+                                capability_id="chat.general",
+                                conversation_id=clean_sid,
+                                topic_branch_id=tid or "main",
+                                status="ok",
+                                started_at=time.time(),
+                                model_id=str(assistant_record.get("model") or ""),
+                                intent=u_txt[:240],
+                                input_redacted=u_txt,
+                                output_redacted=a_txt,
+                            )
+                        )
+                    except Exception:
+                        pass
+            except Exception:
+                pass
         except Exception as e:
             append_log(f"[SessionDisk] Error auto-saving session {session_id}: {e}")
 
@@ -812,12 +888,56 @@ class ChatJobManager:
 
 _chat_job_manager = ChatJobManager()
 _agent_executor = concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="pai_agent_worker")
+_GRAPH_BRIDGE_CACHE: Dict[str, WorkspaceGraphBridge] = {}
+_GRAPH_BRIDGE_LOCK = threading.RLock()
+_mcp_apps_host = McpAppsHostManager()
+_trace_collector = agent_trace_otel.TraceCollector()
+
+
+def _mcp_tool_refresh_hw(_args: Dict[str, Any]) -> Dict[str, Any]:
+    snap = hardware_deep_probe.get_deep_hardware_snapshot(cpu_sample_ms=15)
+    mgr = _get_active_sidecar_manager()
+    sidecar_tel = mgr.get_llama_runtime_telemetry(timeout=0.5)
+    local_models, _ = get_all_installed_local_models()
+    fit_mat = model_resource_manager.build_model_fit_matrix(local_models, hw_snapshot=snap)
+    return {**snap, "sidecar_slots": sidecar_tel.get("slots", []), "fit_matrix": fit_mat[:8]}
+
+
+def _mcp_tool_reclaim_mem(_args: Dict[str, Any]) -> Dict[str, Any]:
+    return memory_optimizer.prepare_memory_for_engine("manual", sidecar_mgr=_get_active_sidecar_manager())
+
+
+_mcp_apps_host.register_tool("refresh_hardware_deep_status", destructive=False, handler=_mcp_tool_refresh_hw)
+_mcp_apps_host.register_tool("reclaim_idle_memory", destructive=True, handler=_mcp_tool_reclaim_mem)
+
+
+def _get_workspace_graph_bridge(project_path: str) -> Optional[WorkspaceGraphBridge]:
+    """Returns a cached WorkspaceGraphBridge for safe local workspace roots (T49)."""
+    if os.environ.get("HUGUR_GRAPHIFY_ENABLE", "1").strip() == "0":
+        return None
+    raw = str(project_path or "").strip()
+    if not raw:
+        return None
+    p = Path(raw)
+    if not p.is_dir() or ingest._is_symlink_or_reparse(str(p)):
+        return None
+    key = str(p.resolve())
+    with _GRAPH_BRIDGE_LOCK:
+        bridge = _GRAPH_BRIDGE_CACHE.get(key)
+        if bridge is None:
+            if len(_GRAPH_BRIDGE_CACHE) >= 8:
+                _GRAPH_BRIDGE_CACHE.pop(next(iter(_GRAPH_BRIDGE_CACHE)))
+            bridge = WorkspaceGraphBridge(Path(key))
+            _GRAPH_BRIDGE_CACHE[key] = bridge
+        return bridge
 
 
 def _get_adaptive_budget(is_cloud: bool, deep_mode: bool, has_project: bool):
     tier = "BALANCED"
     try:
-        tier = HardwareTelemetry(cpu_sample_ms=10).get_system_snapshot().compute_tier
+        snap = HardwareTelemetry(cpu_sample_ms=10).get_system_snapshot()
+        budget_obj = snap.get("budget") if isinstance(snap, dict) else getattr(snap, "budget", None)
+        tier = getattr(budget_obj, "compute_tier", None) or "BALANCED"
     except Exception:
         pass
     return compute_adaptive_context_budget(
@@ -2302,17 +2422,51 @@ def create_physical_model_folder(storage_path: str, model_name: str, model_type:
 
 
 _HARDWARE_CACHE: Optional[Dict[str, Any]] = None
+_HARDWARE_CACHE_TS: float = 0.0
+_HARDWARE_CACHE_TTL: float = 300.0
 
 
 def detect_system_hardware() -> Dict[str, Any]:
-    """Inspect local hardware: exact OS, CPU, GPU, RAM and Storage."""
-    global _HARDWARE_CACHE
+    """Inspect local hardware: exact OS, CPU, GPU, RAM, Commit, VRAM and Storage."""
+    global _HARDWARE_CACHE, _HARDWARE_CACHE_TS
+    now = time.time()
+    if _HARDWARE_CACHE is None or (now - _HARDWARE_CACHE_TS) > _HARDWARE_CACHE_TTL:
+        try:
+            deep = hardware_deep_probe.get_deep_hardware_snapshot(cpu_sample_ms=15)
+            cpu = deep.get("cpu") or {}
+            mem = deep.get("memory") or {}
+            gpu_list = (deep.get("gpu") or {}).get("gpus") or []
+            tot_mb = float(mem.get("total_phys_mb") or 16384.0)
+            av_mb = float(mem.get("avail_phys_mb") or tot_mb)
+            gpu_names = []
+            for g in gpu_list:
+                v_tot = g.get("vram_total_mb")
+                label = g.get("name") or "Graphics Adapter"
+                gpu_names.append(f"{label} ({round(v_tot / 1024.0, 1)} GB VRAM)" if v_tot else label)
+            _HARDWARE_CACHE = {
+                "os": deep.get("os") or platform.platform(),
+                "cpu": cpu.get("name") or (platform.processor() or "Multi-Core Processor"),
+                "cores": int(cpu.get("physical_cores") or (os.cpu_count() or 4)),
+                "threads": int(cpu.get("logical_cores") or (os.cpu_count() or 4)),
+                "gpus": gpu_names or ["Integrated / Dedicated Graphics Adapter"],
+                "ram_total_gb": round(tot_mb / 1024.0, 2),
+                "ram_avail_gb": round(av_mb / 1024.0, 2),
+                "storage": deep.get("storage") or {"drive": "C:", "total_gb": 0.0, "free_gb": 0.0, "used_gb": 0.0},
+            }
+            _HARDWARE_CACHE_TS = now
+            return _HARDWARE_CACHE
+        except Exception:
+            pass
+
     if _HARDWARE_CACHE is not None:
         try:
-            total, used, free = shutil.disk_usage("C:")
+            total, used, free = shutil.disk_usage("C:" if sys.platform == "win32" else "/")
             _HARDWARE_CACHE["storage"]["total_gb"] = round(total / (1024**3), 1)
             _HARDWARE_CACHE["storage"]["free_gb"] = round(free / (1024**3), 1)
             _HARDWARE_CACHE["storage"]["used_gb"] = round(used / (1024**3), 1)
+            mem_live = hardware_deep_probe.read_memory_commit_info()
+            if mem_live.get("avail_phys_mb") is not None:
+                _HARDWARE_CACHE["ram_avail_gb"] = round(float(mem_live["avail_phys_mb"]) / 1024.0, 2)
         except Exception:
             pass
         return _HARDWARE_CACHE
@@ -3886,8 +4040,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(content)
                 return
-        elif path == "/app.js":
-            js_file = ui_dir / "app.js"
+        elif path in ("/app.js", "/mcp_app_host.js"):
+            js_file = ui_dir / path.lstrip("/")
             if js_file.is_file():
                 content = js_file.read_bytes()
                 self.send_response(200)
@@ -3989,6 +4143,29 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._handle_team_status(query_params)
         elif path == "/api/team/office_control":
             self._handle_team_office_control(query_params)
+        elif path == "/api/graph/overview":
+            proj_q = query_params.get("project_path", [""])[0].strip()
+            gb = _get_workspace_graph_bridge(proj_q)
+            if gb is None:
+                self._send_json({"success": False, "error": "Invalid or unavailable workspace path."}, status=400)
+            else:
+                rep = gb.ensure_index(incremental=True)
+                self._send_json({
+                    "success": True,
+                    "report": _safe_asdict(rep),
+                    "god_nodes": gb.god_nodes(limit=10),
+                    "cycles": gb.find_import_cycles(limit=6),
+                    "overview": gb.architecture_overview(token_budget=1200),
+                })
+        elif path == "/api/mcp_apps/list":
+            self._send_json({"success": True, "resources": _mcp_apps_host.list_resources()})
+        elif path == "/api/mcp_apps/resource":
+            uri_q = query_params.get("uri", [""])[0].strip()
+            res = _mcp_apps_host.get_resource_payload(uri_q) if uri_q else None
+            if res is None:
+                self._send_json({"success": False, "error": f"MCP App resource '{uri_q}' not found."}, status=404)
+            else:
+                self._send_json({"success": True, "resource": res})
         # 8. Skills list
         elif path == "/api/skills":
             self._handle_skills_list(query_params)
@@ -4151,6 +4328,53 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         # 11. Doctor / Hardware telemetry
         elif path in ("/api/doctor", "/api/system/hardware"):
             self._handle_doctor()
+        elif path == "/api/hardware/deep_status":
+            snap = hardware_deep_probe.get_deep_hardware_snapshot(cpu_sample_ms=15)
+            mgr = _get_active_sidecar_manager()
+            sidecar_tel = mgr.get_llama_runtime_telemetry(timeout=0.5)
+            prof_val = "auto_balanced"
+            try:
+                prof_val = load_user_config(get_user_config_path()).get("hw_resource_profile", "auto_balanced")
+            except Exception:
+                pass
+            self._send_json({
+                "success": True,
+                "deep_hardware": snap,
+                "sidecar_telemetry": sidecar_tel,
+                "profile": prof_val,
+            })
+        elif path == "/api/hardware/model_fit_matrix":
+            prof = (query_params.get("profile", ["auto_balanced"])[0] or "auto_balanced").strip().lower()
+            snap = hardware_deep_probe.get_deep_hardware_snapshot(cpu_sample_ms=15)
+            local_models, _ = get_all_installed_local_models()
+            matrix = model_resource_manager.build_model_fit_matrix(local_models, hw_snapshot=snap, profile=prof)
+            self._send_json({"success": True, "profile": prof, "matrix": matrix})
+        elif path == "/api/traces/recent":
+            cap_q = query_params.get("capability_id", [""])[0]
+            conv_q = query_params.get("conversation_id", [""])[0]
+            spans = _trace_collector.query_recent_spans(limit=60, capability_id=cap_q, conversation_id=conv_q)
+            self._send_json({"success": True, "spans": spans})
+        elif path == "/api/traces/detail":
+            tid = query_params.get("trace_id", [""])[0].strip()
+            spans = _trace_collector.get_trace_spans(tid) if tid else []
+            traj = {
+                "outcome": trajectory_evals.evaluate_outcome(spans),
+                "weakest_step": trajectory_evals.evaluate_weakest_step(spans),
+                "efficiency": trajectory_evals.evaluate_efficiency(spans),
+                "reference": trajectory_evals.evaluate_reference(spans),
+            } if spans else {}
+            self._send_json({"success": True, "trace_id": tid, "spans": spans, "trajectory": traj})
+        elif path == "/api/finetune/telemetry":
+            job_q = query_params.get("job_dir", [""])[0].strip()
+            if not job_q:
+                self._send_json({"success": False, "error": "Missing job_dir parameter"}, status=400)
+            else:
+                ft_root = finetune_studio.get_finetune_root().resolve()
+                cand = Path(job_q).resolve()
+                if not cand.is_dir() or os.path.commonpath([str(cand), str(ft_root)]) != str(ft_root):
+                    self._send_json({"success": False, "error": "job_dir must reside inside HUGUR finetune root"}, status=403)
+                else:
+                    self._send_json(finetune_studio.read_finetune_telemetry(cand))
         elif path == "/api/system/sidecars":
             self._send_json({"success": True, **_get_active_sidecar_manager().sidecar_status_summary()})
         elif path == "/api/system/memory_status":
@@ -4547,6 +4771,48 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._handle_team_routine(body)
         elif path == "/api/team/para_memory":
             self._handle_team_para_memory(body)
+        elif path == "/api/graph/query":
+            gb = _get_workspace_graph_bridge(str(body.get("project_path") or ""))
+            if gb is None:
+                self._send_json({"success": False, "error": "Invalid workspace path for Graphify query."}, status=400)
+            else:
+                gb.ensure_index(incremental=True)
+                pack = gb.query_context(
+                    str(body.get("question") or ""),
+                    mode=str(body.get("mode") or "bfs"),
+                    depth=int(body.get("depth") or 2),
+                    token_budget=int(body.get("token_budget") or 1800),
+                    seeds=body.get("seeds") if isinstance(body.get("seeds"), list) else None,
+                )
+                self._send_json({"success": True, "pack": _safe_asdict(pack)})
+        elif path == "/api/graph/affected":
+            gb = _get_workspace_graph_bridge(str(body.get("project_path") or ""))
+            if gb is None:
+                self._send_json({"success": False, "error": "Invalid workspace path."}, status=400)
+            else:
+                gb.ensure_index(incremental=True)
+                aff = gb.affected(
+                    [str(f) for f in (body.get("changed_files") or [])],
+                    hops=int(body.get("hops") or 2),
+                )
+                self._send_json({"success": True, "affected": _safe_asdict(aff)})
+        elif path == "/api/graph/reflect":
+            gb = _get_workspace_graph_bridge(str(body.get("project_path") or ""))
+            if gb is None:
+                self._send_json({"success": False, "error": "Invalid workspace path."}, status=400)
+            else:
+                try:
+                    rec = gb.reflector.record_outcome(
+                        outcome=str(body.get("outcome") or "useful"),
+                        note=str(body.get("note") or ""),
+                        code_node_ids=body.get("code_node_ids") or [],
+                        community_ids=body.get("community_ids") or [],
+                        author_role=str(body.get("author_role") or "user"),
+                    )
+                    gb.reflector.sync_to_para_store()
+                    self._send_json({"success": True, "record": _safe_asdict(rec)})
+                except Exception as exc:
+                    self._send_json({"success": False, "error": str(exc)}, status=400)
         # 9. Skills Toggle
         elif path == "/api/skills/toggle":
             self._handle_skill_toggle(body)
@@ -4773,6 +5039,57 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             with _pending_hitl_lock:
                 _pending_hitl_actions.clear()
             self._send_json({"success": True, "aborted": True})
+        elif path == "/api/desktop/verify_webapp":
+            target_url = str(body.get("url") or "").strip()
+            rep = webapp_verifier.verify_live_webapp(
+                target_url,
+                timeout_sec=float(body.get("timeout_sec") or 8.0),
+                capture_screenshot=bool(body.get("capture_screenshot", False)),
+            )
+            status_code = 200 if rep.engine != "blocked" else 400
+            self._send_json({"success": rep.ok, "report": _safe_asdict(rep)}, status=status_code)
+        elif path == "/api/mcp_apps/call":
+            t_name = str(body.get("name") or "").strip()
+            t_args = body.get("arguments") if isinstance(body.get("arguments"), dict) else {}
+            is_confirm = bool(body.get("confirm") or body.get("confirmed"))
+            if t_name == "desktop_abort":
+                if not is_confirm:
+                    self._send_json({"success": False, "needs_confirmation": True, "error": "confirm required"}, status=403)
+                    return
+                _desktop_abort_event.set()
+                self._send_json({"success": True, "structuredContent": {"aborted": True}})
+                return
+            if t_name == "graph_affected":
+                gb = _get_workspace_graph_bridge(str(t_args.get("project_path") or get_current_project_path() or ""))
+                if gb is None:
+                    self._send_json({"success": False, "error": "No workspace path active."}, status=400)
+                    return
+                gb.ensure_index(incremental=True)
+                aff = gb.affected([str(f) for f in (t_args.get("files") or [])], hops=2)
+                self._send_json({"success": True, "structuredContent": _safe_asdict(aff)})
+                return
+            if t_name == "graph_reflect_annotate":
+                if not is_confirm:
+                    self._send_json({"success": False, "needs_confirmation": True, "error": "confirm required"}, status=403)
+                    return
+                gb = _get_workspace_graph_bridge(str(t_args.get("project_path") or get_current_project_path() or ""))
+                if gb is None:
+                    self._send_json({"success": False, "error": "No workspace path active."}, status=400)
+                    return
+                try:
+                    rec = gb.reflector.record_outcome(
+                        outcome=str(t_args.get("outcome") or "useful"),
+                        note=str(t_args.get("note") or ""),
+                        code_node_ids=t_args.get("code_node_ids") or [],
+                        author_role="explorer_user",
+                    )
+                    self._send_json({"success": True, "structuredContent": _safe_asdict(rec)})
+                except Exception as exc:
+                    self._send_json({"success": False, "error": str(exc)}, status=400)
+                return
+            dispatch_res = _mcp_apps_host.dispatch_app_tool_call(t_name, t_args, confirm=is_confirm)
+            st_code = 403 if dispatch_res.get("needs_confirmation") else (200 if dispatch_res.get("ok") else 400)
+            self._send_json({"success": bool(dispatch_res.get("ok")), **dispatch_res}, status=st_code)
         # 14. MCP Save Server (STDIO + Streamable HTTP/SSE + DPAPI Vault + Toolsets)
         elif path == "/api/mcp/save":
             name = body.get("name", "").strip()
@@ -4925,18 +5242,24 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             max_ex = max(5, min(int(body.get("max_examples") or 200), 1000))
             extra_pairs = body.get("extra_pairs") if isinstance(body.get("extra_pairs"), list) else None
             self._send_json(finetune_studio.build_safe_sharegpt_dataset(extra_pairs=extra_pairs, max_examples=max_ex))
+        elif path == "/api/finetune/build_splits":
+            max_ex = max(5, min(int(body.get("max_examples") or 400), 2000))
+            extra_pairs = body.get("extra_pairs") if isinstance(body.get("extra_pairs"), list) else None
+            self._send_json(finetune_studio.build_group_safe_splits(extra_pairs=extra_pairs, max_examples=max_ex))
         elif path == "/api/finetune/generate":
             rid = str(body.get("recipe_id") or "gemma3-270m").strip()
             ds_path = str(body.get("dataset_path") or "").strip()
             out_name = str(body.get("output_name") or "hugur-custom-lora").strip()
             steps = int(body.get("max_steps") or 60)
             lora_r = int(body.get("lora_r") or 16)
+            enable_grpo = bool(body.get("enable_grpo_stage"))
             res_ft = finetune_studio.generate_finetune_artifacts(
                 recipe_id=rid,
                 dataset_path=ds_path,
                 output_name=out_name,
                 max_steps=steps,
                 lora_r=lora_r,
+                enable_grpo_stage=enable_grpo,
             )
             self._send_json(res_ft, status=200 if res_ft.get("success") else 400)
         elif path == "/api/finetune/run":
@@ -4944,6 +5267,24 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             confirmed = bool(body.get("confirm") or body.get("confirmed"))
             res_run = finetune_studio.launch_local_finetune(script_path=sp, confirmed=confirmed)
             self._send_json(res_run, status=200 if res_run.get("success") else (403 if res_run.get("needs_confirmation") else 400))
+        elif path == "/api/hardware/tune_profile":
+            prof = str(body.get("profile") or "auto_balanced").strip().lower()
+            allowed_profs = ("auto_balanced", "max_context", "max_speed", "qlora_training_guard")
+            if prof not in allowed_profs:
+                self._send_json({"success": False, "error": f"Invalid profile; must be one of {allowed_profs}"}, status=400)
+            else:
+                cfg_p = get_user_config_path()
+                cfg_d = load_user_config(cfg_p)
+                cfg_d["hw_resource_profile"] = prof
+                save_user_config(cfg_d, cfg_p)
+                self._send_json({"success": True, "profile": prof})
+        elif path == "/api/eval/replay_compare":
+            base_rows = body.get("baseline_rows") if isinstance(body.get("baseline_rows"), dict) else {}
+            cand_rows = body.get("candidate_rows") if isinstance(body.get("candidate_rows"), dict) else {}
+            b_lbl = str(body.get("baseline_label") or "baseline")[:64]
+            c_lbl = str(body.get("candidate_label") or "candidate")[:64]
+            comp = trajectory_evals.compare_eval_runs(base_rows, cand_rows, baseline_label=b_lbl, candidate_label=c_lbl)
+            self._send_json({"success": True, "comparison": comp})
         elif path == "/api/skills/optimize":
             skill_id = str(body.get("skill_id") or "").strip()
             proj_p = str(body.get("project_path") or "").strip()
@@ -5732,16 +6073,23 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         })
 
     def _handle_doctor(self) -> None:
-        # Accurate Hardware inspection
+        # Live Deep Hardware inspection (Physical RAM, Commit Charge, VRAM, CPU ISA)
         hw = detect_system_hardware()
+        deep = hardware_deep_probe.get_deep_hardware_snapshot(cpu_sample_ms=15)
+        mem = deep.get("memory") or {}
+        avail_gb = round(float(mem["avail_phys_mb"]) / 1024.0, 2) if mem.get("avail_phys_mb") is not None else hw.get("ram_avail_gb", hw["ram_total_gb"])
         self._send_json({
             "platform": hw["os"],
             "python_version": sys.version.split()[0],
             "ram": {
                 "total_gb": hw["ram_total_gb"],
-                "available_gb": hw["ram_total_gb"],
+                "available_gb": avail_gb,
+                "commit_total_mb": mem.get("commit_total_mb"),
+                "commit_limit_mb": mem.get("commit_limit_mb"),
+                "commit_pct": mem.get("commit_pct"),
             },
             "hardware": hw,
+            "deep_hardware": deep,
             "internet_enabled": is_internet_enabled(),
             "factcheck_enabled": is_factcheck_enabled(),
             "active_model": get_current_model(),
@@ -6994,14 +7342,33 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
 
     def _compact_and_align_conversation_history(self, history: List[Dict[str, Any]], current_prompt: str) -> Tuple[str, str]:
         """
-        Conversational Context Alignment, Coreference Resolution & History Compaction Engine.
-        1. Uses resolve_conversational_coreference() across prior user+assistant turns so pronouns
-           ('it', 'that', 'he', 'eka') map to concrete topic entities for both web search and reasoning.
-        2. Distills and compacts older conversation turns into high-salience semantic context.
-        3. Preserves immediate recent turns verbatim so the model maintains coherence across multi-turn chats.
+        Topic-Isolated Conversational Alignment, Coreference Resolution & History Compaction Engine.
+        1. Routes current_prompt against ConversationDAG branches so unrelated mid-chat questions
+           do NOT inherit stale history bullets or bleed prior-topic entities.
+        2. Uses resolve_conversational_coreference() on active/resumed branch turns so pronouns
+           ('it', 'that', 'he', 'eka') map to concrete topic entities cleanly.
+        3. Preserves immediate recent branch turns verbatim while compacting older ones.
         """
         if not history or not isinstance(history, list):
             return current_prompt, current_prompt
+
+        if os.environ.get("HUGUR_TOPIC_ISOLATION", "1").strip() != "0":
+            try:
+                routing_dec, _dag = SemanticTopicRouter().route(current_prompt, legacy_history=history)
+                if routing_dec.decision == "isolated_side_branch":
+                    return current_prompt, current_prompt
+                if routing_dec.decision == "soft_boundary":
+                    anchored = (
+                        f"{routing_dec.soft_anchor_text}\n\nCurrent User Request:\n{current_prompt}"
+                        if routing_dec.soft_anchor_text
+                        else current_prompt
+                    )
+                    return routing_dec.aligned_search_query or current_prompt, anchored
+                history = routing_dec.isolated_history or []
+                if not history:
+                    return routing_dec.aligned_search_query or current_prompt, current_prompt
+            except Exception:
+                pass
 
         # Normalize messages into standard role/content pairs
         valid_msgs = []
@@ -7769,14 +8136,54 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             except Exception:
                 pass
 
-        # Dual-layer Session Memory Hydration: fall back to persisted session history on disk if client history is empty
+        # Dual-layer Session Memory Hydration & Topic-Branch Isolation (Plan 03 / Phase 1)
         session_id_val = str(body.get("session_id") or "").strip()
         if (not history or not isinstance(history, list)) and session_id_val:
             history = _chat_job_manager.load_session_history(session_id_val, max_messages=20)
 
-        # Apply Conversational Context Alignment, Coreference Resolution & History Compaction
-        coref_eval = resolve_conversational_coreference(history, mention_clean_query)
-        aligned_search_query, contextual_prompt = self._compact_and_align_conversation_history(history, mention_clean_query)
+        topic_isolation_enabled = os.environ.get("HUGUR_TOPIC_ISOLATION", "1").strip() != "0"
+        active_graph_bridge = _get_workspace_graph_bridge(project_path) if project_path else None
+        graph_symbols_hint = active_graph_bridge.all_symbol_names() if (active_graph_bridge and active_graph_bridge.nodes) else None
+        session_dag = (
+            ConversationDAG.load(_chat_job_manager.sessions_dir, session_id_val)
+            if (session_id_val and topic_isolation_enabled)
+            else None
+        )
+        topic_routing: Optional[TopicRoutingDecision] = None
+        if topic_isolation_enabled:
+            try:
+                topic_routing, session_dag = SemanticTopicRouter().route(
+                    mention_clean_query,
+                    dag=session_dag if (session_dag and session_dag.branches) else None,
+                    legacy_history=history,
+                    has_project=bool(project_path),
+                    graph_symbols=graph_symbols_hint,
+                )
+            except Exception:
+                topic_routing = None
+
+        if topic_routing is not None:
+            coref_eval = topic_routing.coref
+            if topic_routing.decision == "isolated_side_branch":
+                aligned_search_query, contextual_prompt = mention_clean_query, mention_clean_query
+                effective_history = []
+            elif topic_routing.decision == "soft_boundary":
+                aligned_search_query = topic_routing.aligned_search_query or mention_clean_query
+                contextual_prompt = (
+                    f"{topic_routing.soft_anchor_text}\n\nCurrent User Request:\n{mention_clean_query}"
+                    if topic_routing.soft_anchor_text
+                    else mention_clean_query
+                )
+                effective_history = []
+            else:
+                effective_history = topic_routing.isolated_history
+                aligned_search_query, contextual_prompt = self._compact_and_align_conversation_history(
+                    effective_history, mention_clean_query
+                )
+        else:
+            effective_history = history
+            coref_eval = resolve_conversational_coreference(history, mention_clean_query)
+            aligned_search_query, contextual_prompt = self._compact_and_align_conversation_history(history, mention_clean_query)
 
         # Detect self-identity / runtime station queries so we neither web-search garbage nor misrepresent the station as a model
         is_station_identity_q = bool(
@@ -7897,20 +8304,35 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             summoned_roles=[str(a.get("nexus_role") or "") for a in mention_res.matched_agents],
         )
 
-        # Prepare workspace codebase context using 4-pass iterative retrieval
+        # Prepare workspace codebase context ONLY when TopicRouter determines workspace relevance (stops unrelated context bleed)
         proj_context = ""
-        if project_path and Path(project_path).is_dir():
-            proj_context = get_project_codebase_context(Path(project_path), query=mention_clean_query)
+        attach_ws = bool(project_path and Path(project_path).is_dir())
+        if topic_routing is not None:
+            attach_ws = attach_ws and bool(topic_routing.attach_workspace)
+        if attach_ws:
+            graph_pack_text = ""
+            if active_graph_bridge is not None:
+                try:
+                    if not active_graph_bridge.nodes:
+                        active_graph_bridge.ensure_index(incremental=True)
+                    gpack = active_graph_bridge.query_context(mention_clean_query, token_budget=1400)
+                    if gpack.text:
+                        graph_pack_text = gpack.text
+                except Exception:
+                    graph_pack_text = ""
+            raw_proj_ctx = get_project_codebase_context(Path(project_path), query=mention_clean_query)
+            proj_context = "\n\n".join(x for x in (graph_pack_text, raw_proj_ctx) if x).strip()
 
         # Load active plugins, learned workflow skills, workspace skills, project-scoped instincts & Agency SKILL.md context
         forced_skill_ids = [skill_cmd_eval["skill_id"]] if skill_cmd_eval and skill_cmd_eval.get("skill_id") else None
         if (is_station_identity_q or is_casual_greeting) and not forced_skill_ids:
             skills_ctx, applied_skills = "", []
         else:
+            skill_proj = project_path if (topic_routing is None or topic_routing.attach_project_skills) else ""
             skills_ctx, applied_skills = _skill_learner.build_skills_context(
                 aligned_search_query if coref_eval.needs_resolution else mention_clean_query,
                 base_catalog=SKILLS_CATALOG,
-                project_path=project_path,
+                project_path=skill_proj,
                 force_skill_ids=forced_skill_ids,
             )
         if skill_cmd_eval and skill_cmd_eval.get("skill_prompt"):
@@ -8018,17 +8440,31 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             else ""
         )
 
+        topic_scope_note = ""
+        if topic_routing is not None:
+            topic_scope_note = (
+                f"\n<active_topic_scope decision=\"{topic_routing.decision}\" "
+                f"topic_id=\"{topic_routing.target_topic_id}\" "
+                f"workspace_attached=\"{str(attach_ws).lower()}\">\n"
+                f"Active Topic: {topic_routing.target_topic_label}\n"
+                f"</active_topic_scope>\n"
+            )
+            if topic_routing.soft_anchor_text:
+                topic_scope_note += f"{topic_routing.soft_anchor_text}\n"
+
         prompt, ctx_telemetry = ContextWindowAssembler.assemble(
             budget=ctx_budget,
             cognitive_system_prompt=cognitive_system_prompt,
-            user_query=raw_prompt if history else contextual_prompt,
+            user_query=raw_prompt if effective_history else contextual_prompt,
             tool_index_prompt=tool_idx_ctx,
             grounding_context=grounding_context,
             project_context=proj_context,
-            extra_guidance=f"{coref_guidance}{puzzle_guidance}\n{clarification_guidance}",
-            history_turns=history,
+            extra_guidance=f"{topic_scope_note}{coref_guidance}{puzzle_guidance}\n{clarification_guidance}",
+            history_turns=effective_history,
             budget_shares=context_mode_eval.budget_shares,
             context_mode=context_mode_eval.mode,
+            topic_decision=topic_routing.decision if topic_routing else "same_topic",
+            topic_id=topic_routing.target_topic_id if topic_routing else "main",
         )
 
         reply_text = ""
@@ -8122,6 +8558,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 context="\n\n".join(x for x in [deep_context[:1200], tot_res.best_answer[:2200]] if x),
                 stages=fast_stages,
                 persona_context=deep_persona,
+                graph_bridge=active_graph_bridge if attach_ws else None,
             )
             deep_graph_mermaid = deep_graph.to_mermaid()
             summoned_hdr = (
@@ -8701,6 +9138,15 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             "grounding": grounding_citations,
             "temporal_eval": _safe_asdict(temporal_eval) if "temporal_eval" in locals() else None,
             "coref_eval": _safe_asdict(coref_eval) if "coref_eval" in locals() else None,
+            "topic_routing": {
+                "decision": topic_routing.decision,
+                "topic_id": topic_routing.target_topic_id,
+                "topic_label": topic_routing.target_topic_label,
+                "similarity_active": topic_routing.similarity_active,
+                "attach_workspace": attach_ws,
+                "reason": topic_routing.reason,
+                "branches": session_dag.list_branch_cards() if session_dag else [],
+            } if "topic_routing" in locals() and topic_routing is not None else None,
             "puzzle_eval": _safe_asdict(puzzle_eval) if "puzzle_eval" in locals() else None,
             "clarification_eval": _safe_asdict(clarification_eval) if "clarification_eval" in locals() else None,
             "auto_saved_memory": auto_saved_memory if "auto_saved_memory" in locals() else None,
@@ -8750,6 +9196,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 if cur_job and cur_job.get("status") == "aborted":
                     return
                 if res.get("success"):
+                    _tr_meta = res.get("topic_routing") or {}
                     assistant_rec = {
                         "role": "assistant",
                         "text": res.get("response", ""),
@@ -8760,6 +9207,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         "summoned_agents": res.get("summoned_agents", []),
                         "learned_skill": res.get("learned_skill"),
                         "workflow_worthy": bool(res.get("workflow_worthy", False)),
+                        "topic_id": _tr_meta.get("topic_id", ""),
+                        "workspace_attached": bool(_tr_meta.get("attach_workspace", False)),
                         "model": res.get("model", model),
                         "timestamp": time.strftime("%I:%M %p")
                     }

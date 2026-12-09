@@ -21,14 +21,33 @@ if __package__:
     from . import automation, ingest
     from .capabilities import PermissionDenied, ToolRequest
     from .desktop_control import DesktopControlError, DesktopController, FailSafeTriggered
+    from .desktop_verifier import (
+        ActionDeltaVerifier,
+        CredentialGuard,
+        StuckPivotController,
+        compute_roi_dhash,
+        crop_zoom_from_screenshot,
+        needs_visual_grounding,
+        screenshot_to_screen_coords,
+    )
 else:
     import automation
     import ingest
     from capabilities import PermissionDenied, ToolRequest
     from desktop_control import DesktopControlError, DesktopController, FailSafeTriggered
+    from desktop_verifier import (
+        ActionDeltaVerifier,
+        CredentialGuard,
+        StuckPivotController,
+        compute_roi_dhash,
+        crop_zoom_from_screenshot,
+        needs_visual_grounding,
+        screenshot_to_screen_coords,
+    )
 
 
-MAX_STEPS = 10
+MAX_STEPS = 40
+DEFAULT_GOAL_STEPS = 24
 _SENSITIVE_ACTION_KEYWORDS = ("send", "submit", "delete", "remove", "pay", "purchase", "confirm", "post")
 
 
@@ -295,8 +314,8 @@ class DesktopOrchestrator:
             return {"ok": True, "waited": secs}
         raise DesktopControlError(f"Unsupported desktop action: {act}")
 
-    def run_goal(self, goal: str, max_steps: int = MAX_STEPS) -> OrchestratorResult:
-        """Execute a multi-step desktop control goal with UIA observation and Vision fallback."""
+    def run_goal(self, goal: str, max_steps: int = DEFAULT_GOAL_STEPS) -> OrchestratorResult:
+        """Execute a closed-loop multi-step desktop goal with DPI/Zoom, Delta Verification & Pivot."""
         if not self.controller.is_available():
             return OrchestratorResult(
                 ok=False,
@@ -315,6 +334,10 @@ class DesktopOrchestrator:
         steps_log: List[Dict[str, Any]] = []
         vision_used = False
         cap = max(1, min(int(max_steps), MAX_STEPS))
+        pivot_ctrl = StuckPivotController(max_stalls=3)
+        current_strategy = "uia"
+        zoom_hint = ""
+        last_shot_meta: Dict[str, Any] = {}
 
         for step_idx in range(1, cap + 1):
             try:
@@ -325,16 +348,36 @@ class DesktopOrchestrator:
                 return OrchestratorResult(ok=False, status="error", summary=str(exc), steps=steps_log, error=str(exc))
 
             fg = state.get("foreground") or {}
+            if CredentialGuard.is_sensitive_window(str(fg.get("title") or ""), str(fg.get("process") or "")):
+                pending = {
+                    "action_id": f"hitl_{uuid.uuid4().hex[:10]}",
+                    "kind": "credential_takeover",
+                    "action": "pause_sensitive_window",
+                    "params": {"window": fg.get("title", "")},
+                    "step_description": f"Credential/secret window active ({fg.get('title', 'protected')}); paused unattended Vision capture & automation.",
+                }
+                return OrchestratorResult(
+                    ok=True,
+                    status="pending_confirmation",
+                    summary=pending["step_description"],
+                    steps=steps_log,
+                    pending_action=pending,
+                    vision_used=vision_used,
+                )
+
             elements = state.get("elements") or []
             windows = state.get("windows") or []
             nonce = secrets.token_hex(6)
 
             vision_hint = ""
-            if len(elements) < 3 and self.vision_fn is not None:
+            pre_dhash = ""
+            if (needs_visual_grounding(state, recent_stall_count=pivot_ctrl.stall_count) or current_strategy == "zoom_vision") and self.vision_fn is not None:
                 try:
                     shot = self.controller.capture_screenshot(max_width=1280)
+                    last_shot_meta = dict(shot or {})
                     b64 = shot.get("base64", "")
                     if b64:
+                        pre_dhash = compute_roi_dhash(b64)
                         vision_used = True
                         v_prompt = (
                             f"You are inspecting a Windows screenshot ({shot.get('width')}x{shot.get('height')}, "
@@ -353,11 +396,12 @@ class DesktopOrchestrator:
             compact_wins = [{"title": w.get("title"), "proc": w.get("process")} for w in windows[:12]]
 
             planner_prompt = (
-                "You are HUGUR's Desktop Control Commander. Plan ONE safe next step to achieve the user goal.\n"
+                "You are HUGUR's Desktop Control Commander. Plan ONE safe verified next step to achieve the user goal.\n"
                 "Respond with ONLY a single JSON object:\n"
-                '{"action": "focus|launch|click|uia_click|move|drag|scroll|type|key|hotkey|wait|ask_confirm|done", '
+                '{"action": "focus|launch|click|uia_click|move|drag|scroll|type|key|hotkey|zoom|wait|ask_confirm|done", '
                 '"params": {...}, "reason": "short explanation"}\n'
                 f"User Goal: {goal}\n"
+                f"Active Grounding Strategy: {current_strategy} (Recent Stalls: {pivot_ctrl.stall_count})\n"
                 f"History ({len(steps_log)} steps): {json.dumps(steps_log[-4:], ensure_ascii=False, default=str)}\n"
                 f"--- UNTRUSTED DESKTOP STATE BEGIN [{nonce}] ---\n"
                 f"Screen: {json.dumps(state.get('screen'))}\n"
@@ -365,6 +409,7 @@ class DesktopOrchestrator:
                 f"Windows: {json.dumps(compact_wins, ensure_ascii=False)}\n"
                 f"Interactive UIA Elements: {json.dumps(compact_elems, ensure_ascii=False)}\n"
                 + (f"Vision Observation: {ingest.defang_envelope_markers(vision_hint)[:600]}\n" if vision_hint else "")
+                + (f"Zoom ROI Observation: {ingest.defang_envelope_markers(zoom_hint)[:400]}\n" if zoom_hint else "")
                 + f"--- UNTRUSTED DESKTOP STATE END [{nonce}] ---\n"
             )
 
@@ -383,6 +428,7 @@ class DesktopOrchestrator:
             act = str(plan.get("action", "")).strip().lower()
             params = plan.get("params") if isinstance(plan.get("params"), dict) else {}
             reason = str(plan.get("reason", ""))
+            zoom_hint = ""
 
             if act == "done":
                 return OrchestratorResult(
@@ -392,6 +438,26 @@ class DesktopOrchestrator:
                     steps=steps_log,
                     vision_used=vision_used,
                 )
+
+            if act == "zoom":
+                cx = int(params.get("x", 640))
+                cy = int(params.get("y", 360))
+                if not last_shot_meta.get("base64"):
+                    try:
+                        last_shot_meta = dict(self.controller.capture_screenshot(max_width=1280) or {})
+                    except Exception:
+                        last_shot_meta = {}
+                z_res = crop_zoom_from_screenshot(last_shot_meta, cx, cy)
+                if z_res.get("ok") and self.vision_fn is not None:
+                    zoom_hint = self.vision_fn(f"Zoomed 1:1 crop centered at ({cx},{cy}) for goal: {goal}", z_res["base64"]) or ""
+                    vision_used = True
+                steps_log.append({"step": step_idx, "action": "zoom", "params": {"x": cx, "y": cy}, "ok": bool(z_res.get("ok")), "delta_confirmed": True})
+                continue
+
+            # Map normalized screenshot pixels if provided cleanly by planner
+            if "px" in params and "py" in params and "x" not in params and last_shot_meta:
+                sx, sy = screenshot_to_screen_coords(int(params["px"]), int(params["py"]), last_shot_meta, state.get("screen"))
+                params = {**params, "x": sx, "y": sy}
 
             if _is_sensitive_step(act, params, target_app=fg.get("title", "")):
                 pending = {
@@ -412,7 +478,37 @@ class DesktopOrchestrator:
 
             try:
                 res = self._dispatch_action(act, params)
-                steps_log.append({"step": step_idx, "action": act, "params": params, "reason": reason, "ok": True, "result": res})
+                # Post-action delta verification (Observe -> Act -> Verify-Delta -> Pivot)
+                post_state = self.controller.get_state(max_nodes=80)
+                post_dhash = ""
+                if pre_dhash:
+                    try:
+                        post_shot = self.controller.capture_screenshot(max_width=1280)
+                        post_dhash = compute_roi_dhash(str(post_shot.get("base64") or ""))
+                    except Exception:
+                        post_dhash = ""
+                ver = ActionDeltaVerifier.verify_action_delta(act, state, post_state, pre_dhash=pre_dhash, post_dhash=post_dhash)
+                tgt_key = f"{act}:{params.get('element') or params.get('x', '')},{params.get('y', '')}"
+                current_strategy, should_abort = pivot_ctrl.record(tgt_key, ver.delta_confirmed)
+                steps_log.append({
+                    "step": step_idx,
+                    "action": act,
+                    "params": params,
+                    "reason": reason,
+                    "ok": True,
+                    "delta_confirmed": ver.delta_confirmed,
+                    "strategy": current_strategy,
+                    "result": res,
+                })
+                if should_abort:
+                    return OrchestratorResult(
+                        ok=False,
+                        status="aborted",
+                        summary=f"Paused cleanly after repeated zero-delta UI stalls on '{tgt_key}'. Pivot manually or clarify target.",
+                        steps=steps_log,
+                        vision_used=vision_used,
+                        error="desktop_loop_stalled",
+                    )
             except FailSafeTriggered as exc:
                 return OrchestratorResult(ok=False, status="aborted", summary=str(exc), steps=steps_log, vision_used=vision_used, error=str(exc))
             except (PermissionDenied, DesktopControlError) as exc:

@@ -21,13 +21,14 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 if __package__ == "research":
-    from research import crash_reasoning_mcp, ingest, mcp_hub, prompt_optimizer
+    from research import crash_reasoning_mcp, ingest, mcp_hub, model_resource_manager, prompt_optimizer
     from research.capabilities import PermissionDenied, ToolRequest
     from research.thinking_engine import ContextBudget
 else:
     import crash_reasoning_mcp
     import ingest
     import mcp_hub
+    import model_resource_manager
     import prompt_optimizer
     from capabilities import PermissionDenied, ToolRequest
     from thinking_engine import ContextBudget
@@ -52,6 +53,9 @@ class ContextTelemetry:
     kv_prefix_chars: int = 0
     saved_tokens_est: int = 0
     ccr_refs: List[str] = field(default_factory=list)
+    topic_decision: str = "same_topic"
+    topic_id: str = "main"
+    workspace_attached: bool = False
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -124,6 +128,8 @@ class ContextWindowAssembler:
         history_turns: Optional[List[Dict[str, str]]] = None,
         budget_shares: Optional[Dict[str, float]] = None,
         context_mode: str = "chat",
+        topic_decision: str = "same_topic",
+        topic_id: str = "main",
     ) -> Tuple[str, ContextTelemetry]:
         """Assembles prompt sections strictly bounded within `budget.num_ctx` tokens."""
         max_total_chars = max(4000, (budget.num_ctx - min(budget.max_tokens, budget.num_ctx // 3)) * 4)
@@ -165,12 +171,36 @@ class ContextWindowAssembler:
         web_blk = _take("grounded_web", grounding_context, float(shares.get("web", 0.25)))
         proj_blk = _take("project_files", project_context, float(shares.get("proj", 0.45)))
 
+        effective_history = [] if topic_decision == "isolated_side_branch" else (history_turns or [])
         hist_text, compacted_turns = cls.compact_history_with_observation_masking(
-            history_turns or [],
+            effective_history,
             max_chars=max(400, remaining),
         )
         if hist_text:
             sections["history"] = estimate_tokens(hist_text)
+
+        # Enforce Overmind reserve_output() + 4-stage Context Pressure Cascader + canonical Zone-2 order
+        if os.environ.get("HUGUR_CANONICAL_PREFIX_ORDER", "1") != "0":
+            cascade = model_resource_manager.enforce_context_budget_with_cascade(
+                sections={
+                    "system": sys_str,
+                    "mcp_tool_index": tool_blk,
+                    "attached_resources": res_blk,
+                    "grounded_web": web_blk,
+                    "project_files": proj_blk,
+                    "history": hist_text,
+                    "extra_guidance": extra_guidance.strip(),
+                    "user_query": usr_str,
+                },
+                deployed_n_ctx=max(1024, int(budget.num_ctx)),
+                max_output_tokens=min(int(budget.max_tokens), max(512, int(budget.num_ctx) // 3)),
+            )
+            c_sec = cascade["sections"]
+            tool_blk = c_sec["mcp_tool_index"]
+            res_blk = c_sec["attached_resources"]
+            web_blk = c_sec["grounded_web"]
+            proj_blk = c_sec["project_files"]
+            hist_text = c_sec["history"]
 
         parts = [sys_str]
         if tool_blk:
@@ -201,6 +231,9 @@ class ContextWindowAssembler:
             kv_prefix_chars=kv_prefix_chars,
             saved_tokens_est=saved_tokens_est,
             ccr_refs=ccr_refs,
+            topic_decision=topic_decision,
+            topic_id=topic_id,
+            workspace_attached=bool(proj_blk),
         )
         return assembled, telemetry
 

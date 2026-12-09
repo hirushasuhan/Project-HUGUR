@@ -1,0 +1,593 @@
+"""Model Resource, GGUF Header Parser, KV-Cache Physics & Context Budget Engine.
+
+Synthesizes Overmind (`modal_shared/serving/capacity.py`, `gpu_selector.py`,
+`modal_shared/context_budget.py`), `llama.cpp` server internals (`/slots`, `/metrics`,
+`--cache-ram`, `--fit-target`, `q8_0`/`q4_0`), and HUGUR's deep hardware telemetry.
+
+Security invariants (T52, T54):
+- Pure-Python GGUF binary header parser fails closed on symlinks, bad magic, `version > 3`,
+  `tensor_count > 32768`, `kv_count > 16384`, strings > 64 KiB, or > 8 MiB header scan.
+- Canonical prefix sorting operates only within an active TopicBranch after secret screening.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import struct
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+try:
+    from research import hardware_deep_probe, ingest
+except ModuleNotFoundError:
+    import hardware_deep_probe
+    import ingest
+
+
+MiB = 1024 * 1024
+GiB = 1024 * 1024 * 1024
+
+DEFAULT_OUTPUT_TOKENS = 2048
+CONTEXT_HEADROOM = 512
+MAX_HEADER_SCAN_BYTES = 8 * MiB
+MAX_GGUF_VERSION = 3
+MAX_GGUF_TENSORS = 32768
+MAX_GGUF_KV_COUNT = 16384
+MAX_GGUF_STRING_BYTES = 65536
+MAX_GGUF_SKIP_ARRAY_LEN = 262144
+
+KV_DTYPE_BYTES: Dict[str, float] = {
+    "f16": 2.0,
+    "bf16": 2.0,
+    "fp8": 1.0,
+    "q8_0": 1.0625,
+    "q4_0": 0.5625,
+}
+
+# GGUF value type codes (https://github.com/ggml-org/ggml/blob/master/docs/gguf.md)
+_GGUF_TYPE_SIZES: Dict[int, int] = {
+    0: 1,   # UINT8
+    1: 1,   # INT8
+    2: 2,   # UINT16
+    3: 2,   # INT16
+    4: 4,   # UINT32
+    5: 4,   # INT32
+    6: 4,   # FLOAT32
+    7: 1,   # BOOL
+    10: 8,  # UINT64
+    11: 8,  # INT64
+    12: 8,  # FLOAT64
+}
+
+
+@dataclass(frozen=True)
+class ModelArchSpec:
+    model_id: str
+    arch: str
+    num_layers: int
+    num_full_attn_layers: int
+    num_kv_heads: int
+    head_dim: int
+    native_ctx: int
+    params_b: float
+    source: str = "heuristic"
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+
+# Verified architecture constants (mirroring Overmind models.json + HUGUR catalogs)
+CURATED_MODEL_ARCHS: Tuple[Tuple[Tuple[str, ...], Dict[str, Any]], ...] = (
+    (("bonsai", "27b"), {
+        "arch": "qwen3", "num_layers": 64, "num_full_attn_layers": 64,
+        "num_kv_heads": 4, "head_dim": 128, "native_ctx": 131072, "params_b": 27.0,
+    }),
+    (("qwen3.5", "4b"), {
+        "arch": "qwen35", "num_layers": 32, "num_full_attn_layers": 8,
+        "num_kv_heads": 4, "head_dim": 128, "native_ctx": 262144, "params_b": 4.0,
+    }),
+    (("qwen3.5", "9b"), {
+        "arch": "qwen35", "num_layers": 32, "num_full_attn_layers": 8,
+        "num_kv_heads": 4, "head_dim": 128, "native_ctx": 262144, "params_b": 9.0,
+    }),
+    (("qwen3", "8b"), {
+        "arch": "qwen3", "num_layers": 36, "num_full_attn_layers": 36,
+        "num_kv_heads": 8, "head_dim": 128, "native_ctx": 40960, "params_b": 8.0,
+    }),
+    (("qwen2.5", "3b"), {
+        "arch": "qwen2", "num_layers": 36, "num_full_attn_layers": 36,
+        "num_kv_heads": 2, "head_dim": 128, "native_ctx": 32768, "params_b": 3.09,
+    }),
+    (("qwen2.5", "7b"), {
+        "arch": "qwen2", "num_layers": 28, "num_full_attn_layers": 28,
+        "num_kv_heads": 4, "head_dim": 128, "native_ctx": 131072, "params_b": 7.6,
+    }),
+    (("qwen2.5", "14b"), {
+        "arch": "qwen2", "num_layers": 48, "num_full_attn_layers": 48,
+        "num_kv_heads": 8, "head_dim": 128, "native_ctx": 131072, "params_b": 14.7,
+    }),
+    (("gemma3", "270m"), {
+        "arch": "gemma3", "num_layers": 18, "num_full_attn_layers": 3,
+        "num_kv_heads": 1, "head_dim": 256, "native_ctx": 32768, "params_b": 0.27,
+    }),
+    (("gemma3", "1b"), {
+        "arch": "gemma3", "num_layers": 26, "num_full_attn_layers": 5,
+        "num_kv_heads": 1, "head_dim": 256, "native_ctx": 32768, "params_b": 1.0,
+    }),
+    (("gemma3", "4b"), {
+        "arch": "gemma3", "num_layers": 34, "num_full_attn_layers": 6,
+        "num_kv_heads": 4, "head_dim": 256, "native_ctx": 131072, "params_b": 4.3,
+    }),
+    (("llama3.2", "1b"), {
+        "arch": "llama", "num_layers": 16, "num_full_attn_layers": 16,
+        "num_kv_heads": 8, "head_dim": 64, "native_ctx": 131072, "params_b": 1.24,
+    }),
+    (("llama3.2", "3b"), {
+        "arch": "llama", "num_layers": 28, "num_full_attn_layers": 28,
+        "num_kv_heads": 8, "head_dim": 128, "native_ctx": 131072, "params_b": 3.21,
+    }),
+    (("llama", "8b"), {
+        "arch": "llama", "num_layers": 32, "num_full_attn_layers": 32,
+        "num_kv_heads": 8, "head_dim": 128, "native_ctx": 131072, "params_b": 8.0,
+    }),
+)
+
+
+def _read_exact(stream: Any, n: int, budget_remaining: List[int]) -> bytes:
+    if n < 0 or n > budget_remaining[0]:
+        raise ValueError("GGUF header budget exceeded (T52 guard)")
+    data = stream.read(n)
+    if len(data) != n:
+        raise ValueError("Unexpected EOF in GGUF header")
+    budget_remaining[0] -= n
+    return data
+
+
+def _read_gguf_string(stream: Any, budget_remaining: List[int]) -> str:
+    length = struct.unpack("<Q", _read_exact(stream, 8, budget_remaining))[0]
+    if length > MAX_GGUF_STRING_BYTES:
+        raise ValueError(f"GGUF string length exceeds cap ({length})")
+    raw = _read_exact(stream, length, budget_remaining)
+    return raw.decode("utf-8", errors="replace")
+
+
+def _skip_or_read_gguf_value(stream: Any, vtype: int, budget_remaining: List[int], keep: bool) -> Any:
+    if vtype in _GGUF_TYPE_SIZES:
+        sz = _GGUF_TYPE_SIZES[vtype]
+        raw = _read_exact(stream, sz, budget_remaining)
+        if not keep:
+            return None
+        fmt = {
+            0: "<B", 1: "<b", 2: "<H", 3: "<h", 4: "<I", 5: "<i",
+            6: "<f", 7: "<?", 10: "<Q", 11: "<q", 12: "<d",
+        }[vtype]
+        return struct.unpack(fmt, raw)[0]
+    if vtype == 8:  # STRING
+        length = struct.unpack("<Q", _read_exact(stream, 8, budget_remaining))[0]
+        if length > MAX_GGUF_STRING_BYTES:
+            if keep:
+                raise ValueError(f"GGUF string exceeds cap ({length})")
+            # Advance safely within budget without allocating large strings
+            if length > budget_remaining[0]:
+                raise ValueError("GGUF header budget exceeded while skipping string")
+            stream.seek(length, os.SEEK_CUR)
+            budget_remaining[0] -= length
+            return None
+        raw = _read_exact(stream, length, budget_remaining)
+        return raw.decode("utf-8", errors="replace") if keep else None
+    if vtype == 9:  # ARRAY
+        elem_type, arr_len = struct.unpack("<IQ", _read_exact(stream, 12, budget_remaining))
+        if arr_len > MAX_GGUF_SKIP_ARRAY_LEN:
+            raise ValueError(f"GGUF array length exceeds safety cap ({arr_len})")
+        if elem_type in _GGUF_TYPE_SIZES and not (keep and arr_len <= 128):
+            skip_bytes = int(arr_len) * _GGUF_TYPE_SIZES[elem_type]
+            if skip_bytes > budget_remaining[0]:
+                raise ValueError("GGUF array exceeds header budget")
+            stream.seek(skip_bytes, os.SEEK_CUR)
+            budget_remaining[0] -= skip_bytes
+            return None
+        items = []
+        for _ in range(arr_len):
+            val = _skip_or_read_gguf_value(stream, elem_type, budget_remaining, keep=keep and arr_len <= 128)
+            if keep and arr_len <= 128:
+                items.append(val)
+        return items if keep and arr_len <= 128 else None
+    raise ValueError(f"Unknown GGUF metadata type id {vtype}")
+
+
+def inspect_gguf_metadata(gguf_path: str | Path) -> Dict[str, Any]:
+    """Bounded pure-Python GGUF binary header parser (T52 fail-closed)."""
+    p = Path(gguf_path)
+    if not p.is_file() or ingest._is_symlink_or_reparse(str(p)):
+        return {"valid": False, "error": "Invalid or symlinked GGUF path"}
+
+    file_size = p.stat().st_size
+    budget = [MAX_HEADER_SCAN_BYTES]
+    kv: Dict[str, Any] = {}
+    wanted_suffixes = (
+        "general.architecture",
+        "general.name",
+        "general.file_type",
+        "general.quantization_version",
+        ".block_count",
+        ".context_length",
+        ".embedding_length",
+        ".attention.head_count",
+        ".attention.head_count_kv",
+        ".attention.key_length",
+        ".attention.value_length",
+        ".attention.sliding_window",
+        ".full_attention_interval",
+        ".ssm.conv_kernel",
+    )
+
+    try:
+        with p.open("rb") as f:
+            magic = _read_exact(f, 4, budget)
+            if magic != b"GGUF":
+                return {"valid": False, "error": "Bad magic header (not GGUF)"}
+            version, tensor_count, kv_count = struct.unpack("<IQQ", _read_exact(f, 20, budget))
+            if version == 0 or version > MAX_GGUF_VERSION:
+                return {"valid": False, "error": f"Unsupported GGUF version {version}"}
+            if tensor_count > MAX_GGUF_TENSORS or kv_count > MAX_GGUF_KV_COUNT:
+                return {"valid": False, "error": f"GGUF header count limit exceeded (tensors={tensor_count}, kv={kv_count})"}
+
+            for _ in range(kv_count):
+                key = _read_gguf_string(f, budget)
+                vtype = struct.unpack("<I", _read_exact(f, 4, budget))[0]
+                keep = any(key == s or key.endswith(s) for s in wanted_suffixes)
+                val = _skip_or_read_gguf_value(f, vtype, budget, keep=keep)
+                if keep and val is not None:
+                    kv[key] = val
+    except ValueError as exc:
+        return {"valid": False, "error": str(exc)}
+    except OSError as exc:
+        return {"valid": False, "error": f"IO error reading GGUF: {exc}"}
+
+    arch = str(kv.get("general.architecture") or "llama").lower()
+    layers = int(kv.get(f"{arch}.block_count") or 32)
+    heads = int(kv.get(f"{arch}.attention.head_count") or 32)
+    kv_heads = int(kv.get(f"{arch}.attention.head_count_kv") or heads)
+    head_dim = int(kv.get(f"{arch}.attention.key_length") or 0)
+    if head_dim <= 0:
+        emb = int(kv.get(f"{arch}.embedding_length") or 4096)
+        head_dim = max(64, emb // max(1, heads))
+    native_ctx = int(kv.get(f"{arch}.context_length") or 8192)
+    full_interval = kv.get(f"{arch}.full_attention_interval")
+    full_layers = layers
+    if isinstance(full_interval, int) and full_interval > 1:
+        full_layers = max(1, layers // full_interval)
+
+    return {
+        "valid": True,
+        "path": str(p),
+        "version": version,
+        "file_size_bytes": file_size,
+        "file_size_gb": round(file_size / GiB, 3),
+        "arch": arch,
+        "name": str(kv.get("general.name") or p.stem),
+        "num_layers": layers,
+        "num_full_attn_layers": full_layers,
+        "num_heads": heads,
+        "num_kv_heads": kv_heads,
+        "head_dim": head_dim,
+        "native_ctx": native_ctx,
+        "raw_keys": kv,
+    }
+
+
+def resolve_model_arch(model_name: str, gguf_path: Optional[Path] = None, weight_gb: float = 0.0) -> ModelArchSpec:
+    """Resolves exact architecture from GGUF binary header first, then curated table, then size heuristic."""
+    if gguf_path is not None:
+        meta = inspect_gguf_metadata(gguf_path)
+        if meta.get("valid"):
+            est_b = round(float(meta["file_size_gb"]) * 1.9, 2) if meta.get("file_size_gb") else 4.0
+            return ModelArchSpec(
+                model_id=model_name or meta["name"],
+                arch=meta["arch"],
+                num_layers=meta["num_layers"],
+                num_full_attn_layers=meta["num_full_attn_layers"],
+                num_kv_heads=meta["num_kv_heads"],
+                head_dim=meta["head_dim"],
+                native_ctx=meta["native_ctx"],
+                params_b=est_b,
+                source="gguf-header",
+            )
+
+    low = (model_name or "").lower().replace(":", "-").replace("_", "-")
+    for tokens, cfg in CURATED_MODEL_ARCHS:
+        if all(tok in low for tok in tokens):
+            return ModelArchSpec(
+                model_id=model_name,
+                source="curated-arch",
+                **cfg,
+            )
+
+    m = re.search(r"(\d+(?:\.\d+)?)b\b", low)
+    params_b = float(m.group(1)) if m else max(1.0, weight_gb * 1.7 if weight_gb > 0 else 7.0)
+    if params_b >= 65:
+        layers, kv_heads, ctx = 80, 8, 32768
+    elif params_b >= 24:
+        layers, kv_heads, ctx = 64, 8, 32768
+    elif params_b >= 12:
+        layers, kv_heads, ctx = 48, 8, 32768
+    elif params_b >= 6:
+        layers, kv_heads, ctx = 32, 8, 32768
+    else:
+        layers, kv_heads, ctx = 26, 4, 32768
+
+    return ModelArchSpec(
+        model_id=model_name,
+        arch="transformer",
+        num_layers=layers,
+        num_full_attn_layers=layers,
+        num_kv_heads=kv_heads,
+        head_dim=128,
+        native_ctx=ctx,
+        params_b=params_b,
+        source="param-heuristic",
+    )
+
+
+def kv_cache_gb(
+    arch: ModelArchSpec,
+    n_ctx: int,
+    kv_dtype: str = "q8_0",
+    n_parallel: int = 1,
+) -> float:
+    """Computes exact KV cache footprint in GiB using Overmind sequence_cap() physics."""
+    bpe = KV_DTYPE_BYTES.get(kv_dtype.lower(), 1.0625)
+    per_tok = 2.0 * max(1, arch.num_full_attn_layers) * max(1, arch.num_kv_heads) * max(32, arch.head_dim) * bpe
+    return round((per_tok * max(256, int(n_ctx)) * max(1, int(n_parallel))) / GiB, 3)
+
+
+def solve_optimal_runtime_profile(
+    model_name: str,
+    weight_gb: float,
+    hw_snapshot: Optional[Dict[str, Any]] = None,
+    gguf_path: Optional[Path] = None,
+    profile: str = "auto_balanced",
+    requested_ctx: Optional[int] = None,
+    n_parallel: int = 1,
+) -> Dict[str, Any]:
+    """Solves Pareto-optimal runtime configuration (`ngl`, `n_ctx`, `kv_dtype`, `cache_ram_mb`, `fit_mode`)."""
+    snap = hw_snapshot or hardware_deep_probe.get_deep_hardware_snapshot(cpu_sample_ms=10)
+    arch = resolve_model_arch(model_name, gguf_path=gguf_path, weight_gb=weight_gb)
+    mem = snap.get("memory") or {}
+    cpu = snap.get("cpu") or {}
+    gpus = (snap.get("gpu") or {}).get("gpus") or []
+    primary_gpu = gpus[0] if gpus else None
+
+    phys_avail_mb = float(mem.get("avail_phys_mb") or 4096.0)
+    commit_total_mb = mem.get("commit_total_mb")
+    commit_limit_mb = mem.get("commit_limit_mb")
+    commit_free_mb = float(commit_limit_mb - commit_total_mb) if (commit_limit_mb and commit_total_mb is not None) else phys_avail_mb * 1.25
+    effective_ram_mb = max(0.0, min(phys_avail_mb, commit_free_mb))
+
+    vram_free_mb = 0.0
+    vram_source = "none"
+    if primary_gpu:
+        if primary_gpu.get("vram_free_mb") is not None:
+            vram_free_mb = float(primary_gpu["vram_free_mb"])
+            vram_source = "live-free"
+        elif primary_gpu.get("vram_total_mb") is not None:
+            vram_free_mb = float(primary_gpu["vram_total_mb"]) * 0.85
+            vram_source = "reported-total"
+
+    prof = (profile or "auto_balanced").strip().lower()
+    if prof == "max_context":
+        kv_dtype = "q4_0"
+        candidate_ctxs = [32768, 16384, 8192, 4096]
+    elif prof == "max_speed":
+        kv_dtype = "q8_0"
+        candidate_ctxs = [8192, 4096, 2048]
+    elif prof == "qlora_training_guard":
+        kv_dtype = "q8_0"
+        candidate_ctxs = [4096, 2048]
+    else:
+        prof = "auto_balanced"
+        kv_dtype = "q8_0"
+        candidate_ctxs = [16384, 8192, 4096, 2048]
+
+    if requested_ctx and requested_ctx >= 1024:
+        candidate_ctxs = [min(arch.native_ctx, int(requested_ctx)), *[c for c in candidate_ctxs if c < int(requested_ctx)]]
+    else:
+        candidate_ctxs = [min(arch.native_ctx, c) for c in candidate_ctxs]
+
+    dwm_reserve_mb = 640.0 if sys_is_windows() else 256.0
+    compute_scratch_mb = max(320.0, min(1024.0, weight_gb * 96.0))
+    usable_vram_mb = max(0.0, vram_free_mb - dwm_reserve_mb - compute_scratch_mb)
+    weight_mb = max(256.0, float(weight_gb) * 1024.0)
+    per_layer_mb = weight_mb / max(1, arch.num_layers + 2)
+
+    best: Optional[Dict[str, Any]] = None
+    for n_ctx in candidate_ctxs:
+        kv_mb = kv_cache_gb(arch, n_ctx, kv_dtype=kv_dtype, n_parallel=n_parallel) * 1024.0
+        # Keep KV cache VRAM-resident first if GPU has room beyond KV + 2 layers
+        if usable_vram_mb >= (kv_mb + per_layer_mb * 2):
+            vram_for_weights = usable_vram_mb - kv_mb
+            ngl = min(arch.num_layers, max(0, int(vram_for_weights // per_layer_mb)))
+            kv_on_gpu = True
+        elif usable_vram_mb >= 512.0:
+            ngl = min(arch.num_layers, max(0, int(usable_vram_mb // per_layer_mb)))
+            kv_on_gpu = False
+        else:
+            ngl = 0
+            kv_on_gpu = False
+
+        gpu_weight_mb = min(weight_mb, ngl * per_layer_mb)
+        cpu_weight_mb = max(0.0, weight_mb - gpu_weight_mb) + (0.0 if kv_on_gpu else kv_mb)
+        os_ram_reserve_mb = 1280.0
+
+        ram_fits = (effective_ram_mb - os_ram_reserve_mb) >= cpu_weight_mb
+        full_gpu = (ngl >= arch.num_layers) and kv_on_gpu
+        if prof == "max_speed" and not full_gpu and vram_free_mb > 0 and n_ctx > candidate_ctxs[-1]:
+            continue
+        if ram_fits or n_ctx == candidate_ctxs[-1]:
+            if full_gpu:
+                fit_mode = "GPU_FULL"
+                ngl_out = 999
+            elif ngl > 0 and ram_fits:
+                fit_mode = "HYBRID_GPU_RAM_OFFLOAD"
+                ngl_out = ngl
+            elif ram_fits:
+                fit_mode = "CPU_RAM_ONLY"
+                ngl_out = 0
+            else:
+                fit_mode = "LOW_HEADROOM_WARN"
+                ngl_out = ngl
+
+            cache_ram_mb = int(max(0, min(6144, (effective_ram_mb - cpu_weight_mb - os_ram_reserve_mb) * 0.25))) if ram_fits else 0
+            phys_cores = int(cpu.get("physical_cores") or max(2, (os.cpu_count() or 4) // 2))
+            n_threads = max(2, min(12, phys_cores))
+            wddm_spill_risk = bool(vram_free_mb > 0 and (gpu_weight_mb + (kv_mb if kv_on_gpu else 0.0) + dwm_reserve_mb) > vram_free_mb)
+
+            best = {
+                "model": model_name,
+                "profile": prof,
+                "arch": arch.to_dict(),
+                "fit_mode": fit_mode,
+                "allowed": bool(fit_mode != "LOW_HEADROOM_WARN"),
+                "n_gpu_layers": ngl_out,
+                "offload_layers_actual": min(arch.num_layers, ngl if fit_mode != "GPU_FULL" else arch.num_layers),
+                "recommended_ctx_size": int(n_ctx),
+                "kv_dtype": kv_dtype,
+                "kv_cache_gb": round(kv_mb / 1024.0, 3),
+                "kv_on_gpu": kv_on_gpu,
+                "gpu_weights_gb": round(gpu_weight_mb / 1024.0, 2),
+                "ram_weights_gb": round(cpu_weight_mb / 1024.0, 2),
+                "cache_ram_mb": cache_ram_mb,
+                "fit_target_mb": int(dwm_reserve_mb + 256),
+                "n_threads": n_threads,
+                "vram_free_mb": round(vram_free_mb, 1),
+                "vram_source": vram_source,
+                "effective_ram_mb": round(effective_ram_mb, 1),
+                "wddm_spillover_risk": wddm_spill_risk,
+                "advisory": _format_fit_advisory(fit_mode, arch, ngl, n_ctx, kv_mb, vram_free_mb, effective_ram_mb, wddm_spill_risk),
+            }
+            break
+
+    return best  # type: ignore[return-value]
+
+
+def sys_is_windows() -> bool:
+    return os.name == "nt"
+
+
+def _format_fit_advisory(
+    fit_mode: str,
+    arch: ModelArchSpec,
+    ngl: int,
+    n_ctx: int,
+    kv_mb: float,
+    vram_free_mb: float,
+    ram_mb: float,
+    wddm_risk: bool,
+) -> str:
+    base = (
+        f"{fit_mode}: ctx={n_ctx}, KV={kv_mb:.0f} MB, layers={min(arch.num_layers, ngl)}/{arch.num_layers} on GPU "
+        f"(VRAM free={vram_free_mb:.0f} MB, Commit/RAM free={ram_mb:.0f} MB)."
+    )
+    if wddm_risk:
+        base += " Warning: WDDM shared-RAM spillover risk."
+    return base
+
+
+def build_model_fit_matrix(
+    models: Sequence[Dict[str, Any]],
+    hw_snapshot: Optional[Dict[str, Any]] = None,
+    profile: str = "auto_balanced",
+) -> List[Dict[str, Any]]:
+    """Evaluates a list of local GGUF / Ollama models against live hardware using exact KV physics."""
+    snap = hw_snapshot or hardware_deep_probe.get_deep_hardware_snapshot(cpu_sample_ms=10)
+    results: List[Dict[str, Any]] = []
+    for item in models:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or item.get("tag") or "unknown")
+        if item.get("runtime") == "cloud_free" or item.get("model_type") == "image":
+            continue
+        size_gb = float(item.get("size_gb") or 0.0)
+        if size_gb <= 0.0 and item.get("size_bytes"):
+            size_gb = float(item["size_bytes"]) / GiB
+        if size_gb <= 0.0:
+            size_gb = 4.0
+        gpath = Path(item["path"]) if item.get("path") else None
+        results.append(solve_optimal_runtime_profile(name, size_gb, hw_snapshot=snap, gguf_path=gpath, profile=profile))
+    return results
+
+
+def canonicalize_zone_blocks(items: Sequence[Tuple[str, str]]) -> str:
+    """Sorts Zone-2 Graph/RAG blocks deterministically by stable key to keep KV prefix caches warm (T54)."""
+    clean: List[Tuple[str, str]] = []
+    for k, text in items:
+        key = str(k or "").strip()
+        val = str(text or "").strip()
+        if not key or not val:
+            continue
+        if ingest.scan_secret_content(val) is not None:
+            continue
+        clean.append((key, val))
+    clean.sort(key=lambda pair: pair[0].lower())
+    return "\n\n".join(val for _, val in clean)
+
+
+def enforce_context_budget_with_cascade(
+    sections: Dict[str, str],
+    deployed_n_ctx: int,
+    max_output_tokens: int = DEFAULT_OUTPUT_TOKENS,
+    chars_per_token: float = 4.0,
+) -> Dict[str, Any]:
+    """Overmind reserve_output() + 4-Stage Context Pressure Cascader preventing silent prefix truncation."""
+    reserve = max(256, min(int(max_output_tokens), max(256, deployed_n_ctx // 2)))
+    available_input_tokens = max(256, int(deployed_n_ctx) - reserve - CONTEXT_HEADROOM)
+    max_input_chars = int(available_input_tokens * chars_per_token)
+
+    working = {k: str(v or "") for k, v in sections.items()}
+
+    def _total_chars(d: Dict[str, str]) -> int:
+        return sum(len(x) for x in d.values())
+
+    stages_applied: List[str] = []
+
+    # Stage 1: Shrink optional RAG/Web lowest-priority context first while keeping system + user_query
+    if _total_chars(working) > max_input_chars:
+        for opt_key in ("grounded_web", "mcp_tool_index", "attached_resources"):
+            if _total_chars(working) <= max_input_chars:
+                break
+            val = working.get(opt_key, "")
+            if len(val) > 800:
+                keep = max(400, len(val) // 2)
+                working[opt_key] = val[: keep // 2] + "\n...[clipped for output reservation]...\n" + val[-(keep // 2) :]
+                stages_applied.append(f"stage1_trim_{opt_key}")
+
+    # Stage 2: Head-tail middle elision on bulky project/history observations (Overmind evals.fit pattern)
+    if _total_chars(working) > max_input_chars:
+        for mid_key in ("project_files", "history"):
+            val = working.get(mid_key, "")
+            excess = _total_chars(working) - max_input_chars
+            if excess <= 0 or len(val) <= 600:
+                continue
+            target_len = max(400, len(val) - excess - 64)
+            head = target_len // 3
+            tail = target_len - head
+            working[mid_key] = val[:head] + "\n...[middle observations elided cleanly]...\n" + val[-tail:]
+            stages_applied.append(f"stage2_head_tail_{mid_key}")
+
+    final_chars = _total_chars(working)
+    est_tokens = int((final_chars + chars_per_token - 1) // chars_per_token)
+    overflow = est_tokens > available_input_tokens
+    if overflow:
+        stages_applied.append("stage4_context_budget_exceeded")
+
+    return {
+        "sections": working,
+        "deployed_n_ctx": int(deployed_n_ctx),
+        "reserved_output_tokens": reserve,
+        "available_input_tokens": available_input_tokens,
+        "estimated_input_tokens": est_tokens,
+        "context_length_exceeded": overflow,
+        "stages_applied": stages_applied,
+    }

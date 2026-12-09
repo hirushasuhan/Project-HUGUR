@@ -33,10 +33,12 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 try:
-    from research import hardware_telemetry, ingest, net_guard
+    from research import hardware_deep_probe, hardware_telemetry, ingest, model_resource_manager, net_guard
 except ModuleNotFoundError:
+    import hardware_deep_probe
     import hardware_telemetry
     import ingest
+    import model_resource_manager
     import net_guard
 
 
@@ -394,13 +396,45 @@ def check_runtime_admission(
     model_name: str,
     size_gb: float = 0.0,
     streaming_image: bool = False,
+    gguf_path: Optional[Path] = None,
+    profile: str = "auto_balanced",
 ) -> Dict[str, Any]:
-    """Gate 3: Live pre-load RAM/VRAM admission check right before launching heavy inference."""
+    """Gate 3: Live pre-load RAM/VRAM admission check using Overmind KV-cache & Commit physics."""
     est_gb = _estimate_model_size_gb(model_name, size_gb, streaming_image=streaming_image)
-    hw_fit = assess_model_hardware_fit(model_name, est_gb)
     snap = hardware_telemetry.HardwareTelemetry().get_system_snapshot()
-    avail_ram = float(snap.get("avail_ram_mb") or hw_fit.avail_ram_mb)
     tier = snap["budget"].compute_tier
+
+    if os.environ.get("HUGUR_KV_PHYSICS_ADMISSION", "1") != "0":
+        try:
+            deep_snap = hardware_deep_probe.get_deep_hardware_snapshot(cpu_sample_ms=10)
+            solved = model_resource_manager.solve_optimal_runtime_profile(
+                model_name=model_name,
+                weight_gb=est_gb,
+                hw_snapshot=deep_snap,
+                gguf_path=gguf_path,
+                profile=profile,
+            )
+            return {
+                "allowed": bool(solved["allowed"]),
+                "tier": tier,
+                "fit_mode": solved["fit_mode"],
+                "recommended_gpu_layers": int(solved["n_gpu_layers"]),
+                "recommended_ctx_size": int(solved["recommended_ctx_size"]),
+                "kv_dtype": solved["kv_dtype"],
+                "kv_cache_gb": solved["kv_cache_gb"],
+                "cache_ram_mb": solved["cache_ram_mb"],
+                "fit_target_mb": solved["fit_target_mb"],
+                "n_threads": solved["n_threads"],
+                "wddm_spillover_risk": solved["wddm_spillover_risk"],
+                "avail_ram_mb": solved["effective_ram_mb"],
+                "vram_mb": solved["vram_free_mb"] or _detect_nvidia_vram_mb(),
+                "reason": solved["advisory"],
+            }
+        except Exception:
+            pass
+
+    hw_fit = assess_model_hardware_fit(model_name, est_gb)
+    avail_ram = float(snap.get("avail_ram_mb") or hw_fit.avail_ram_mb)
 
     if avail_ram >= 9500.0:
         safe_ctx = 16384
@@ -412,7 +446,6 @@ def check_runtime_admission(
         safe_ctx = 3072
 
     combined_mb = avail_ram + float(hw_fit.vram_mb or 0)
-    # Require >= 1024 MB free OS RAM always, and for heavy models (>= 5GB) either >= 1.5 GB free RAM or >= 80% combined headroom
     allowed = True
     reason = hw_fit.advisory
     if avail_ram < 1024.0 or (est_gb >= 5.0 and avail_ram < 1500.0 and combined_mb < (est_gb * 1024.0 * 0.8)):
@@ -652,6 +685,43 @@ class SidecarRuntimeManager:
         except Exception:
             return False
 
+    def get_llama_runtime_telemetry(self, timeout: float = 0.8) -> Dict[str, Any]:
+        """Polls loopback llama-server `/slots` and `/metrics` for live KV-cache & slot state."""
+        out: Dict[str, Any] = {"running": False, "slots": [], "metrics_excerpt": {}}
+        if not self.is_llama_server_running(timeout=timeout):
+            return out
+        out["running"] = True
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        base = _validate_loopback_url(self.llama_endpoint)
+        try:
+            req = urllib.request.Request(f"{base}/slots", headers={"User-Agent": "PAI-Sidecar/1.0"})
+            with opener.open(req, timeout=timeout) as resp:
+                raw = json.loads(resp.read(512 * 1024).decode("utf-8", errors="replace"))
+                if isinstance(raw, list):
+                    out["slots"] = raw[:16]
+        except Exception:
+            pass
+        try:
+            req_m = urllib.request.Request(f"{base}/metrics", headers={"User-Agent": "PAI-Sidecar/1.0"})
+            with opener.open(req_m, timeout=timeout) as resp_m:
+                txt = resp_m.read(256 * 1024).decode("utf-8", errors="replace")
+                excerpt: Dict[str, float] = {}
+                for line in txt.splitlines():
+                    if not line or line.startswith("#"):
+                        continue
+                    for key in ("llamacpp:kv_cache_usage_ratio", "llamacpp:tokens_predicted_seconds_total", "llamacpp:requests_processing"):
+                        if line.startswith(key):
+                            parts = line.split()
+                            if len(parts) >= 2:
+                                try:
+                                    excerpt[key] = float(parts[-1])
+                                except ValueError:
+                                    pass
+                out["metrics_excerpt"] = excerpt
+        except Exception:
+            pass
+        return out
+
     def stop_llama_server(self) -> None:
         if self._llama_proc is not None and self._llama_proc.poll() is None:
             try:
@@ -791,11 +861,12 @@ class SidecarRuntimeManager:
         except Exception:
             pass
 
-        adm = check_runtime_admission(target_gguf.name, size_gb)
+        adm = check_runtime_admission(target_gguf.name, size_gb, gguf_path=target_gguf)
         if not adm["allowed"]:
             return False, adm["reason"]
 
-        phys_threads = max(2, min(8, (os.cpu_count() or 4) // 2))
+        kv_dtype = str(adm.get("kv_dtype") or "q8_0")
+        phys_threads = int(adm.get("n_threads") or max(2, min(8, (os.cpu_count() or 4) // 2)))
         cmd = [
             str(bin_path),
             "-m", str(target_gguf),
@@ -805,11 +876,15 @@ class SidecarRuntimeManager:
             "--min-p", "0.0",
             "-ngl", str(adm["recommended_gpu_layers"]),
             "--flash-attn", "on",
-            "--cache-type-k", "q8_0",
-            "--cache-type-v", "q8_0",
+            "--cache-type-k", kv_dtype,
+            "--cache-type-v", kv_dtype,
             "--threads", str(phys_threads),
             "--reasoning-budget", "512",
         ]
+        if adm.get("cache_ram_mb"):
+            cmd.extend(["--cache-ram", str(int(adm["cache_ram_mb"]))])
+        if adm.get("fit_target_mb"):
+            cmd.extend(["--fit-target", str(int(adm["fit_target_mb"]))])
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
         try:
             self._llama_proc = subprocess.Popen(

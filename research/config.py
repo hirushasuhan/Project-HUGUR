@@ -62,6 +62,7 @@ ALLOWED_USER_CONFIG_KEYS = {
     "spend_caps",
     "enabled_providers",
     "ollama_start_consent",
+    "hw_resource_profile",
 }
 
 FORBIDDEN_SECRET_SUBSTRINGS = ["key", "secret", "token", "password", "credential", "auth"]
@@ -166,6 +167,12 @@ def validate_user_config(data: Dict[str, Any]) -> Tuple[bool, str]:
         val = data["ollama_start_consent"]
         if val not in ("ask", "always", "never"):
             return False, f"'ollama_start_consent' must be one of 'ask', 'always', 'never' (got {val!r})"
+
+    # Validate hw_resource_profile (Plan 03)
+    if "hw_resource_profile" in data:
+        prof = data["hw_resource_profile"]
+        if prof not in ("auto_balanced", "max_context", "max_speed", "qlora_training_guard"):
+            return False, f"'hw_resource_profile' must be a valid profile (got {prof!r})"
 
     return True, "Valid"
 

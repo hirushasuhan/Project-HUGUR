@@ -931,9 +931,13 @@
             </div>
 
             <div class="flex-center-gap mb-3" style="flex-wrap: wrap;">
-              <button type="button" id="btn-ft-build-dataset" class="btn btn-secondary btn-sm">1. Build Secret-Scrubbed Dataset</button>
-              <button type="button" id="btn-ft-generate" class="btn btn-primary btn-sm">2. Generate QLoRA Script, Colab &amp; Modelfile</button>
+              <button type="button" id="btn-ft-build-dataset" class="btn btn-secondary btn-sm">1. Build Group-Safe Splits</button>
+              <button type="button" id="btn-ft-generate" class="btn btn-primary btn-sm">2. Generate QLoRA / GRPO &amp; Modelfile</button>
               <button type="button" id="btn-ft-run-local" class="btn btn-secondary btn-sm hidden">3. Launch Local GPU Train</button>
+              <label class="text-xs text-muted flex-center-gap" style="cursor:pointer;">
+                <input type="checkbox" id="ft-enable-grpo" />
+                <span>Include Stage-2 GRPO RL</span>
+              </label>
             </div>
 
             <div id="ft-status-box" class="text-xs text-muted p-2" style="background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: 8px;">
@@ -1539,7 +1543,7 @@
                 <div class="status-left flex-center-gap">
                   <span class="status-indicator-dot online" id="dot-update-status"></span>
                   <div>
-                    <strong id="update-status-title">HUGUR Studio is Up to Date (v1.5.3-beta.2)</strong>
+                    <strong id="update-status-title">HUGUR Studio is Up to Date (v1.5.3-beta.3)</strong>
                     <div class="text-xs text-muted" id="update-last-checked-time">Last checked: Not checked yet</div>
                   </div>
                 </div>
@@ -1651,10 +1655,15 @@
                 <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 12h-4l-3 9L9 3l-3 9H2"></path></svg>
                 <span>System Health & Hardware Diagnostics</span>
               </h3>
-              <button type="button" class="btn btn-secondary btn-sm" id="btn-refresh-diagnostics">
-                <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
-                <span>Refresh Diagnostics</span>
-              </button>
+              <div class="flex-center-gap">
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-open-hw-inspector" title="Open live CPU / Commit / VRAM / KV Cache MCP App">
+                  <span>Deep Hardware &amp; KV Inspector</span>
+                </button>
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-refresh-diagnostics">
+                  <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
+                  <span>Refresh Diagnostics</span>
+                </button>
+              </div>
             </div>
             <div id="doctor-telemetry-box" class="telemetry-grid">
               <div class="telemetry-item">
@@ -1670,8 +1679,12 @@
                 <span class="telemetry-val" id="doc-gpu">Detecting...</span>
               </div>
               <div class="telemetry-item">
-                <span class="telemetry-label">System RAM:</span>
+                <span class="telemetry-label">System RAM &amp; Commit:</span>
                 <span class="telemetry-val" id="doc-ram">Detecting...</span>
+              </div>
+              <div class="telemetry-item">
+                <span class="telemetry-label">GPU VRAM &amp; WDDM Headroom:</span>
+                <span class="telemetry-val" id="doc-vram">Detecting...</span>
               </div>
               <div class="telemetry-item">
                 <span class="telemetry-label">Storage Capacity:</span>
@@ -2894,6 +2907,7 @@
     </div>
   </div>
 
+  <script src="mcp_app_host.js?v=20261208"></script>
   <script src="app.js?v=20261206"></script>
 </body>
 </html>

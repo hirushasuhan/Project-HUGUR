@@ -9,8 +9,10 @@ Adapted from awesome-llm-apps `gemma3_finetuning` & `llama3.2_finetuning` recipe
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import random
 import re
 import subprocess
 import sys
@@ -19,10 +21,13 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 if __package__ == "research":
-    from research import hardware_telemetry, ingest
+    from research import hardware_deep_probe, hardware_telemetry, ingest, model_family_spec, model_resource_manager
 else:
+    import hardware_deep_probe
     import hardware_telemetry
     import ingest
+    import model_family_spec
+    import model_resource_manager
 
 
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
@@ -275,6 +280,163 @@ def assess_finetune_readiness(recipe_id: str = "gemma3-270m") -> Dict[str, Any]:
     }
 
 
+def representative_length_order(
+    lengths: Sequence[int],
+    *,
+    samples: int = 256,
+    batch_size: int = 8,
+    seed: int = 42,
+) -> Tuple[List[int], Dict[str, Any]]:
+    """Overmind runtime_profile heuristic: surfaces worst-case sequence lengths in step 1-5."""
+    ordered = sorted(range(len(lengths)), key=lambda i: (lengths[i], i))
+    count = min(samples, len(ordered))
+    if count <= 0:
+        return [], {"sampling": "empty", "source_rows": 0, "selected_rows": 0}
+    selected = [ordered[round(i * (len(ordered) - 1) / max(1, count - 1))] for i in range(count)]
+    blocks = [selected[i : i + max(1, batch_size)] for i in range(0, count, max(1, batch_size))]
+    random.Random(seed).shuffle(blocks)
+    prefix = [i for block in blocks for i in block]
+    retained = set(prefix)
+    final_order = prefix + [i for i in ordered if i not in retained]
+    return final_order, {
+        "sampling": "systematic_length_quantiles_with_shuffled_batches",
+        "source_rows": len(lengths),
+        "selected_rows": count,
+        "source_length_range": [min(lengths), max(lengths)],
+        "seed": seed,
+    }
+
+
+def build_group_safe_splits(
+    sessions_dir: Optional[Path] = None,
+    extra_pairs: Optional[Sequence[Dict[str, Any]]] = None,
+    max_examples: int = 400,
+    output_dir: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """Builds leakage-safe connected-group train/dev/holdout ShareGPT JSONLs with audit receipt."""
+    cfg_root = Path(os.environ.get("PAI_CONFIG_DIR") or (Path.home() / ".pai"))
+    sdir = sessions_dir or (cfg_root / "sessions")
+    out_base = output_dir or (get_finetune_root() / "datasets" / f"split_{int(time.time())}")
+    out_base.mkdir(parents=True, exist_ok=True)
+
+    grouped_items: List[Dict[str, Any]] = []
+    seen_prompt_hashes: set[str] = set()
+    skipped_reasons: Dict[str, int] = {}
+
+    def _collect_pair(u_raw: str, a_raw: str, group_id: str) -> None:
+        if len(grouped_items) >= max_examples:
+            return
+        u_clean = _scrub_training_text(u_raw)[:4000]
+        a_clean = _scrub_training_text(a_raw)[:6000]
+        ok, reason = _is_turn_safe_for_dataset(u_clean, a_clean)
+        if not ok:
+            skipped_reasons[reason] = skipped_reasons.get(reason, 0) + 1
+            return
+        p_norm = hashlib.sha256(re.sub(r"\s+", " ", u_clean.lower()).encode("utf-8")).hexdigest()[:16]
+        if p_norm in seen_prompt_hashes:
+            skipped_reasons["duplicate_prompt"] = skipped_reasons.get("duplicate_prompt", 0) + 1
+            return
+        seen_prompt_hashes.add(p_norm)
+        grouped_items.append({
+            "group_id": str(group_id or "default"),
+            "char_len": len(u_clean) + len(a_clean),
+            "conversations": [
+                {"from": "human", "value": u_clean},
+                {"from": "gpt", "value": a_clean},
+            ],
+        })
+
+    for pair in (extra_pairs or ()):
+        if isinstance(pair, dict):
+            gid = str(pair.get("group_id") or pair.get("conversation_id") or pair.get("topic_branch_id") or "manual")
+            _collect_pair(
+                pair.get("human") or pair.get("user") or "",
+                pair.get("gpt") or pair.get("assistant") or "",
+                gid,
+            )
+
+    if sdir.is_dir():
+        session_files = sorted(sdir.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
+        for sf in session_files[:50]:
+            if os.path.islink(sf):
+                continue
+            try:
+                sdata = json.loads(sf.read_text(encoding="utf-8", errors="replace"))
+            except Exception:
+                continue
+            msgs = sdata.get("messages") if isinstance(sdata, dict) else (sdata if isinstance(sdata, list) else [])
+            base_gid = sf.stem
+            pending_user: Optional[str] = None
+            pending_gid: str = base_gid
+            for msg in msgs:
+                if not isinstance(msg, dict):
+                    continue
+                role = str(msg.get("role") or ("user" if msg.get("is_user") else "assistant")).lower()
+                text = str(msg.get("content") or msg.get("text") or "").strip()
+                msg_gid = str(msg.get("topic_branch_id") or msg.get("conversation_id") or base_gid)
+                if role == "user":
+                    pending_user = text
+                    pending_gid = msg_gid
+                elif role == "assistant" and pending_user is not None:
+                    _collect_pair(pending_user, text, pending_gid)
+                    pending_user = None
+
+    splits: Dict[str, List[Dict[str, Any]]] = {"train": [], "dev": [], "holdout": []}
+    split_groups: Dict[str, set[str]] = {"train": set(), "dev": set(), "holdout": set()}
+    for item in grouped_items:
+        bucket = int(hashlib.sha256(item["group_id"].encode("utf-8")).hexdigest()[:8], 16) % 100
+        target = "train" if bucket < 75 else ("dev" if bucket < 90 else "holdout")
+        splits[target].append(item)
+        split_groups[target].add(item["group_id"])
+
+    # Guarantee non-empty train if small dataset placed all in dev/holdout
+    if not splits["train"] and grouped_items:
+        for src_name in ("dev", "holdout"):
+            if splits[src_name]:
+                moved_gid = next(iter(split_groups[src_name]))
+                kept_src = []
+                for it in splits[src_name]:
+                    if it["group_id"] == moved_gid:
+                        splits["train"].append(it)
+                    else:
+                        kept_src.append(it)
+                splits[src_name] = kept_src
+                split_groups[src_name].discard(moved_gid)
+                split_groups["train"].add(moved_gid)
+                break
+
+    # Apply Overmind representative length warmup order on train split
+    if len(splits["train"]) >= 4:
+        order, _ = representative_length_order([x["char_len"] for x in splits["train"]], samples=min(256, len(splits["train"])), batch_size=4)
+        splits["train"] = [splits["train"][i] for i in order]
+
+    paths: Dict[str, str] = {}
+    for split_name, rows in splits.items():
+        fpath = out_base / f"{split_name}.jsonl"
+        tmp = fpath.with_suffix(".tmp")
+        lines = [json.dumps({"conversations": r["conversations"], "group_id": r["group_id"]}, ensure_ascii=False) for r in rows]
+        tmp.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+        tmp.replace(fpath)
+        paths[split_name] = str(fpath)
+
+    overlap_td = split_groups["train"] & split_groups["dev"]
+    overlap_th = split_groups["train"] & split_groups["holdout"]
+    overlap_dh = split_groups["dev"] & split_groups["holdout"]
+
+    return {
+        "success": True,
+        "dataset_dir": str(out_base),
+        "dataset_path": paths["train"],
+        "splits": paths,
+        "counts": {k: len(v) for k, v in splits.items()},
+        "group_counts": {k: len(v) for k, v in split_groups.items()},
+        "zero_group_overlap": not (overlap_td or overlap_th or overlap_dh),
+        "kept_examples": len(grouped_items),
+        "skipped_count": sum(skipped_reasons.values()),
+        "skipped_reasons": skipped_reasons,
+    }
+
+
 def generate_finetune_artifacts(
     recipe_id: str,
     dataset_path: str,
@@ -282,8 +444,9 @@ def generate_finetune_artifacts(
     max_steps: int = 60,
     lora_r: int = 16,
     output_dir: Optional[Path] = None,
+    enable_grpo_stage: bool = False,
 ) -> Dict[str, Any]:
-    """Generates Unsloth 4-bit QLoRA training script, Google Colab notebook & Ollama Modelfile."""
+    """Generates FamilySpec-aware Unsloth 4-bit QLoRA script (+ optional Stage-2 GRPO RL), Colab & Modelfile."""
     recipe = CURATED_FINETUNE_RECIPES.get(recipe_id)
     if recipe is None:
         return {"success": False, "error": f"Unknown/unapproved base recipe '{recipe_id}'."}
@@ -300,29 +463,53 @@ def generate_finetune_artifacts(
 
     loader_cls = recipe["loader"]
     hf_model = recipe["hf_model"]
-    chat_tpl = recipe["chat_template"]
+    fam = model_family_spec.match_family_spec(hf_model)
+    chat_tpl = fam.chat_template or recipe["chat_template"]
     ds_escaped = str(dataset_path or "dataset.jsonl").replace("\\", "/")
 
+    # Compute local VRAM guard parameters before script generation
+    hw_profile = model_resource_manager.solve_optimal_runtime_profile(
+        hf_model,
+        weight_gb=max(1.0, float(recipe.get("min_vram_gb", 6.0)) * 0.65),
+        profile="qlora_training_guard",
+    )
+    max_seq = 2048 if hw_profile.get("vram_free_mb", 0) >= 6000 or not hw_profile.get("vram_free_mb") else 1024
+
     script_py = (
-        f'"""Auto-generated HUGUR Fine-Tune Lab Recipe ({recipe["title"]})."""\n'
+        f'"""Auto-generated HUGUR Fine-Tune Lab v2 Recipe ({recipe["title"]}) — FamilySpec: {fam.key}."""\n'
+        f"import json, time\n"
+        f"from pathlib import Path\n"
         f"import torch\n"
         f"from datasets import load_dataset\n"
         f"from unsloth import {loader_cls}\n"
-        f"from unsloth.chat_templates import get_chat_template, standardize_sharegpt\n"
-        f"from trl import SFTTrainer, SFTConfig\n\n"
+        f"from unsloth.chat_templates import get_chat_template, standardize_sharegpt, train_on_responses_only\n"
+        f"from trl import SFTTrainer, SFTConfig\n"
+        f"from transformers import TrainerCallback\n\n"
         f'MODEL_NAME = "{hf_model}"\n'
         f'DATASET_PATH = r"{ds_escaped}"\n'
         f'OUTPUT_NAME = "{clean_out}"\n'
-        f"MAX_SEQ_LEN = 2048\n\n"
+        f"MAX_SEQ_LEN = {max_seq}\n"
+        f"JOB_DIR = Path(__file__).resolve().parent\n\n"
+        f"def _write_stage(stage, **facts):\n"
+        f"    rec = {{'stage': stage, 'heartbeat_at': time.time(), **facts}}\n"
+        f"    (JOB_DIR / 'telemetry.json').write_text(json.dumps(rec, indent=2), encoding='utf-8')\n"
+        f"    with (JOB_DIR / 'stages.jsonl').open('a', encoding='utf-8') as f:\n"
+        f"        f.write(json.dumps(rec) + '\\n')\n\n"
+        f"class _TelemetryCallback(TrainerCallback):\n"
+        f"    def on_log(self, args, state, control, logs=None, **kwargs):\n"
+        f"        vram_mb = round(torch.cuda.max_memory_allocated() / (1024**2), 1) if torch.cuda.is_available() else None\n"
+        f"        _write_stage('training_step', completed=int(state.global_step), total=int(state.max_steps), unit='steps', loss=(logs or {{}}).get('loss'), vram_peak_mb=vram_mb)\n\n"
+        f"_write_stage('loading_model', model=MODEL_NAME, family='{fam.key}')\n"
         f"model, tokenizer = {loader_cls}.from_pretrained(\n"
         f"    model_name=MODEL_NAME,\n"
         f"    max_seq_length=MAX_SEQ_LEN,\n"
-        f"    load_in_4bit=True,\n"
+        f"    load_in_4bit={bool(fam.lora_load_in_4bit)},\n"
         f")\n"
         f"model = {loader_cls}.get_peft_model(\n"
         f"    model,\n"
         f"    r={rank_clamped},\n"
-        f"    target_modules=['q_proj', 'k_proj', 'v_proj', 'o_proj', 'gate_proj', 'up_proj', 'down_proj'],\n"
+        f"    target_modules={list(fam.lora_target_modules)},\n"
+        f"    use_gradient_checkpointing={repr(fam.use_gradient_checkpointing) if fam.use_gradient_checkpointing != 'False' else False},\n"
         f")\n"
         f'tokenizer = get_chat_template(tokenizer, chat_template="{chat_tpl}")\n'
         f'dataset = load_dataset("json", data_files=DATASET_PATH, split="train")\n'
@@ -332,12 +519,15 @@ def generate_finetune_artifacts(
         f"    batched=True,\n"
         f")\n"
         f"use_bf16 = torch.cuda.is_available() and torch.cuda.is_bf16_supported()\n"
+        f"_write_stage('initializing_trainer', examples=len(dataset))\n"
         f"trainer = SFTTrainer(\n"
         f"    model=model,\n"
         f"    tokenizer=tokenizer,\n"
         f"    train_dataset=dataset,\n"
         f'    dataset_text_field="text",\n'
         f"    max_seq_length=MAX_SEQ_LEN,\n"
+        f"    packing={bool(fam.packing)},\n"
+        f"    callbacks=[_TelemetryCallback()],\n"
         f"    args=SFTConfig(\n"
         f"        per_device_train_batch_size=2,\n"
         f"        gradient_accumulation_steps=4,\n"
@@ -350,9 +540,65 @@ def generate_finetune_artifacts(
         f'        output_dir=f"./outputs/{{OUTPUT_NAME}}",\n'
         f"    ),\n"
         f")\n"
+        f"# Assistant-only -100 supervision mask (Overmind FamilySpec)\n"
+        f"trainer = train_on_responses_only(\n"
+        f"    trainer,\n"
+        f"    instruction_part={fam.instruction_part!r},\n"
+        f"    response_part={fam.response_part!r},\n"
+        f")\n"
+        f"# Preflight verify non-empty supervised tokens so full truncation fails closed\n"
+        f"sample_labels = trainer.train_dataset[0].get('labels', []) if len(trainer.train_dataset) > 0 else []\n"
+        f"if sample_labels and not any(lbl != -100 for lbl in sample_labels):\n"
+        f"    raise ValueError('Assistant-only loss mask produced zero supervised tokens; increase MAX_SEQ_LEN or fix template.')\n"
         f"trainer.train()\n"
+        f"_write_stage('saving_gguf')\n"
         f"model.save_pretrained(f'./{{OUTPUT_NAME}}_lora')\n"
         f"model.save_pretrained_gguf(OUTPUT_NAME, tokenizer, quantization_method='q4_k_m')\n"
+        f"_write_stage('completed', status='succeeded')\n"
+    )
+
+    grpo_py = (
+        f'"""Stage-2 GRPO Trajectory RL Script ({recipe["title"]}) — OpenPipe/ART + Unsloth pattern."""\n'
+        f"import json\n"
+        f"import torch\n"
+        f"from datasets import load_dataset\n"
+        f"from unsloth import FastLanguageModel\n"
+        f"from trl import GRPOConfig, GRPOTrainer\n\n"
+        f'MODEL_NAME = "./{clean_out}_lora"\n'
+        f'DATASET_PATH = r"{ds_escaped}"\n\n'
+        f"def composite_trajectory_reward(completions, **kwargs):\n"
+        f"    # T54 composite reward: requires non-trivial length + valid structure, not single keyword\n"
+        f"    scores = []\n"
+        f"    for comp in completions:\n"
+        f"        txt = str(comp or '').strip()\n"
+        f"        r = 0.0\n"
+        f"        if len(txt) >= 24:\n"
+        f"            r += 0.25\n"
+        f"        if '{{' in txt and '}}' in txt:\n"
+        f"            try:\n"
+        f"                s, e = txt.find('{{'), txt.rfind('}}')\n"
+        f"                json.loads(txt[s:e+1])\n"
+        f"                r += 0.5\n"
+        f"            except Exception:\n"
+        f"                pass\n"
+        f"        if 'TODO' not in txt and 'placeholder' not in txt.lower():\n"
+        f"            r += 0.25\n"
+        f"        scores.append(r)\n"
+        f"    return scores\n\n"
+        f"model, tokenizer = FastLanguageModel.from_pretrained(MODEL_NAME, max_seq_length=2048, load_in_4bit=True)\n"
+        f"ds = load_dataset('json', data_files=DATASET_PATH, split='train')\n"
+        f"ds = ds.map(lambda ex: {{'prompt': ex['conversations'][0]['value'] if ex.get('conversations') else ''}})\n"
+        f"args = GRPOConfig(\n"
+        f"    output_dir='./outputs/{clean_out}_grpo',\n"
+        f"    learning_rate=5e-6,\n"
+        f"    per_device_train_batch_size=1,\n"
+        f"    gradient_accumulation_steps=4,\n"
+        f"    num_generations=4,\n"
+        f"    max_completion_length=512,\n"
+        f"    max_steps=40,\n"
+        f")\n"
+        f"GRPOTrainer(model=model, processing_class=tokenizer, reward_funcs=[composite_trajectory_reward], args=args, train_dataset=ds).train()\n"
+        f"model.save_pretrained_gguf('{clean_out}-grpo', tokenizer, quantization_method='q4_k_m')\n"
     )
 
     modelfile_txt = (
@@ -368,7 +614,7 @@ def generate_finetune_artifacts(
         "nbformat_minor": 0,
         "metadata": {"colab": {"provenance": [], "gpuType": "T4"}, "kernelspec": {"name": "python3", "display_name": "Python 3"}},
         "cells": [
-            {"cell_type": "markdown", "metadata": {}, "source": [f"# HUGUR Fine-Tune Lab — {recipe['title']}\nUpload your secret-scrubbed `{Path(ds_escaped).name}` dataset and run all cells."]},
+            {"cell_type": "markdown", "metadata": {}, "source": [f"# HUGUR Fine-Tune Lab v2 — {recipe['title']}\nUpload your secret-scrubbed `{Path(ds_escaped).name}` dataset and run all cells."]},
             {"cell_type": "code", "metadata": {}, "execution_count": None, "outputs": [], "source": ["!pip install -q unsloth trl transformers datasets peft accelerate bitsandbytes\n"]},
             {"cell_type": "code", "metadata": {}, "execution_count": None, "outputs": [], "source": [line + "\n" for line in script_py.splitlines()]},
             {"cell_type": "markdown", "metadata": {}, "source": [f"### Import into Local Ollama\n```bash\nollama create {clean_out} -f Modelfile\n```"]},
@@ -376,29 +622,84 @@ def generate_finetune_artifacts(
     }
 
     py_path = run_dir / f"train_{clean_out}.py"
+    grpo_path = run_dir / f"train_grpo_{clean_out}.py"
     nb_path = run_dir / f"train_{clean_out}.ipynb"
     mf_path = run_dir / "Modelfile"
     py_path.write_text(script_py, encoding="utf-8")
+    if enable_grpo_stage:
+        grpo_path.write_text(grpo_py, encoding="utf-8")
     nb_path.write_text(json.dumps(notebook_obj, indent=2), encoding="utf-8")
     mf_path.write_text(modelfile_txt, encoding="utf-8")
 
-    return {
+    out_obj: Dict[str, Any] = {
         "success": True,
         "recipe": recipe,
+        "family_spec": fam.to_dict(),
+        "hardware_guard": hw_profile,
         "output_name": clean_out,
         "output_dir": str(run_dir),
         "script_path": str(py_path),
         "notebook_path": str(nb_path),
         "modelfile_path": str(mf_path),
-        "ollama_import_cmd": f"ollama create {clean_out} -f \"{mf_path}\"",
+        "ollama_import_cmd": f'ollama create {clean_out} -f "{mf_path}"',
     }
+    if enable_grpo_stage:
+        out_obj["grpo_script_path"] = str(grpo_path)
+    return out_obj
+
+
+def classify_training_failure(log_path: str | Path) -> Dict[str, Any]:
+    """Classifies trailing 64 KiB of training logs cleanly (adapted from Overmind training_failure.py)."""
+    p = Path(log_path)
+    try:
+        with p.open("rb") as fh:
+            fh.seek(0, 2)
+            fh.seek(max(0, fh.tell() - 65536))
+            tail = fh.read().decode("utf-8", errors="replace")
+    except OSError:
+        return {"code": "log_unreadable", "message": "Training log file could not be read."}
+
+    if re.search(r"OutOfMemoryError|CUDA out of memory", tail, re.IGNORECASE):
+        return {
+            "code": "gpu_memory_exhausted",
+            "message": "Training exceeded GPU VRAM capacity. Reduce MAX_SEQ_LEN or micro-batch size.",
+        }
+    if re.search(r"zero supervised tokens", tail, re.IGNORECASE):
+        return {
+            "code": "zero_supervised_tokens",
+            "message": "Assistant-only loss mask found zero supervised tokens after truncation.",
+        }
+    return {
+        "code": "training_process_failed",
+        "message": "Training stopped with a worker error; check train.log for details.",
+    }
+
+
+def read_finetune_telemetry(job_dir: str | Path) -> Dict[str, Any]:
+    """Reads atomic telemetry.json + attempts/log failure classification for a fine-tune job."""
+    jd = Path(job_dir)
+    if not jd.is_dir() or ingest._is_symlink_or_reparse(str(jd)):
+        return {"success": False, "error": "Invalid job directory"}
+    res: Dict[str, Any] = {"success": True, "job_dir": str(jd), "telemetry": {}, "failure": None}
+    tel_p = jd / "telemetry.json"
+    if tel_p.is_file():
+        try:
+            res["telemetry"] = json.loads(tel_p.read_text(encoding="utf-8", errors="replace"))
+        except Exception:
+            pass
+    log_p = jd / "train.log"
+    if log_p.is_file() and res["telemetry"].get("status") != "succeeded":
+        tail_txt = log_p.read_text(encoding="utf-8", errors="replace")[-4000:]
+        if "Traceback" in tail_txt or "Error:" in tail_txt:
+            res["failure"] = classify_training_failure(log_p)
+    return res
 
 
 def launch_local_finetune(
     script_path: str,
     confirmed: bool = False,
 ) -> Dict[str, Any]:
-    """Runs an approved script strictly inside isolated `~/.pai/finetune_venv` (fail-closed otherwise)."""
+    """Runs an approved script strictly inside isolated `~/.pai/finetune_venv` with telemetry logging."""
     if not confirmed:
         return {"success": False, "needs_confirmation": True, "error": "Explicit HITL confirmation required before starting local fine-tuning."}
     venv_py = _get_isolated_venv_python()
@@ -408,8 +709,16 @@ def launch_local_finetune(
     ft_root = get_finetune_root().resolve()
     if not sp.is_file() or os.path.islink(sp) or os.path.commonpath([str(sp), str(ft_root)]) != str(ft_root):
         return {"success": False, "error": "Training script path must exist inside HUGUR finetune directory."}
-    kwargs: Dict[str, Any] = {"cwd": str(sp.parent)}
+    log_path = sp.parent / "train.log"
+    log_fh = log_path.open("ab")
+    kwargs: Dict[str, Any] = {"cwd": str(sp.parent), "stdin": subprocess.DEVNULL, "stdout": log_fh, "stderr": subprocess.STDOUT}
     if sys.platform == "win32":
         kwargs["creationflags"] = _NO_WINDOW
-    proc = subprocess.Popen([str(venv_py), str(sp)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **kwargs)
-    return {"success": True, "pid": proc.pid, "script_path": str(sp), "message": f"Started isolated QLoRA training job (PID {proc.pid})."}
+    proc = subprocess.Popen([str(venv_py), str(sp)], **kwargs)
+    return {
+        "success": True,
+        "pid": proc.pid,
+        "script_path": str(sp),
+        "log_path": str(log_path),
+        "message": f"Started isolated QLoRA training job (PID {proc.pid}).",
+    }

@@ -147,6 +147,8 @@ class ThinkToolsPipeline:
         parent_id: Optional[str] = None,
         branch_id: str = "thinktools",
         persona_context: str = "",
+        graph_bridge: Any = None,
+        touched_files: Optional[Sequence[str]] = None,
     ) -> ThinkToolsResult:
         """Executes all ThinkTools stages in order and records each as a ThoughtNode."""
         t0 = time.monotonic()
@@ -183,6 +185,21 @@ class ThinkToolsPipeline:
                 _, raw_reply = _default_offline_llm(stage_name + " " + sys_prompt, user_prompt)
 
             parsed = extract_structured_verdict(raw_reply)
+            extra_meta: Dict[str, Any] = {"stage": stage_name, "thinking": parsed["thinking"][:600]}
+            code_nodes_for_stage: List[str] = []
+            if stage_name == "ProofGuard" and graph_bridge is not None:
+                try:
+                    tfiles = list(touched_files or [])
+                    if not tfiles:
+                        tfiles = re.findall(r"\b[\w./\\-]+\.(?:py|js|ts|rs|html|css)\b", f"{goal}\n{parsed['response']}")[:6]
+                    if tfiles:
+                        aff = graph_bridge.affected(tfiles, hops=2)
+                        code_nodes_for_stage = list(aff.seeds[:12])
+                        extra_meta["blast_radius_files"] = aff.affected_files[:12]
+                        extra_meta["blast_radius_tests"] = aff.affected_tests[:8]
+                        extra_meta["import_cycles"] = aff.cycles_detected[:3]
+                except Exception:
+                    pass
             node_type = "critique" if stage_name in ("LaserLogic", "BrutalHonesty") else (
                 "synthesis" if stage_name == "ProofGuard" else "thought"
             )
@@ -195,7 +212,8 @@ class ThinkToolsPipeline:
                 confidence=parsed["confidence"],
                 verdict=parsed["verdict"],
                 citations=parsed["citations"],
-                metadata={"stage": stage_name, "thinking": parsed["thinking"][:600]},
+                metadata=extra_meta,
+                code_node_ids=code_nodes_for_stage,
             )
             if not first_id:
                 first_id = node.node_id

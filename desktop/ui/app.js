@@ -6960,16 +6960,17 @@ function setupFineTuneLab() {
   btnDataset?.addEventListener("click", async () => {
     btnDataset.disabled = true;
     try {
-      const res = await fetch(`${API_BASE}/api/finetune/dataset`, {
+      const res = await fetch(`${API_BASE}/api/finetune/build_splits`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ max_examples: 250 }),
+        body: JSON.stringify({ max_examples: 400 }),
       });
       const d = await res.json();
       if (d && d.success) {
         lastFtDatasetPath = d.dataset_path || "";
-        statusBox.innerHTML = `<strong>Dataset Ready:</strong> <code>${escapeHtml(d.dataset_name || "")}</code> &bull; Kept <strong>${Number(d.kept_examples || 0)}</strong> scrubbed turns (Skipped: ${Number(d.skipped_count || 0)} secrets/tainted/short).`;
-        showToast(`Built scrubbed ShareGPT dataset (${d.kept_examples} examples)`, "success");
+        const cnts = d.counts || {};
+        statusBox.innerHTML = `<strong>Group-Safe Splits Ready:</strong> Train=<strong>${Number(cnts.train || 0)}</strong>, Dev=<strong>${Number(cnts.dev || 0)}</strong>, Holdout=<strong>${Number(cnts.holdout || 0)}</strong> &bull; Zero group leakage: <code>${d.zero_group_overlap ? "yes" : "check"}</code> (Skipped: ${Number(d.skipped_count || 0)}).`;
+        showToast(`Built group-safe splits (${d.kept_examples} examples)`, "success");
       } else {
         showToast(d.error || "Failed to build dataset", "error");
       }
@@ -6982,6 +6983,7 @@ function setupFineTuneLab() {
 
   btnGen?.addEventListener("click", async () => {
     btnGen.disabled = true;
+    const grpoChk = document.getElementById("ft-enable-grpo");
     try {
       const res = await fetch(`${API_BASE}/api/finetune/generate`, {
         method: "POST",
@@ -6990,18 +6992,22 @@ function setupFineTuneLab() {
           recipe_id: recipeSel.value || "gemma3-270m",
           dataset_path: lastFtDatasetPath,
           output_name: (outNameInp?.value || "hugur-custom-lora").trim(),
+          enable_grpo_stage: !!(grpoChk && grpoChk.checked),
         }),
       });
       const d = await res.json();
       if (d && d.success) {
         lastFtScriptPath = d.script_path || "";
+        const famKey = (d.family_spec && d.family_spec.key) || "qwen3";
+        const grpoLine = d.grpo_script_path ? `<div>&bull; Stage-2 GRPO Script: <code>${escapeHtml(d.grpo_script_path)}</code></div>` : "";
         statusBox.innerHTML = `
-          <div><strong>Generated Unsloth QLoRA Artifacts:</strong></div>
-          <div>&bull; Python Script: <code>${escapeHtml(d.script_path)}</code></div>
+          <div><strong>Generated FamilySpec (${escapeHtml(famKey)}) Fine-Tune Artifacts:</strong></div>
+          <div>&bull; QLoRA SFT Script: <code>${escapeHtml(d.script_path)}</code></div>
+          ${grpoLine}
           <div>&bull; Colab Notebook: <code>${escapeHtml(d.notebook_path)}</code></div>
           <div>&bull; Ollama Command: <code>${escapeHtml(d.ollama_import_cmd)}</code></div>
         `;
-        showToast(`Generated script, Colab .ipynb & Modelfile for ${d.output_name}`, "success");
+        showToast(`Generated scripts, Colab .ipynb & Modelfile for ${d.output_name}`, "success");
       } else {
         showToast(d.error || "Failed to generate artifacts", "error");
       }
@@ -10578,8 +10584,13 @@ async function loadDoctorTelemetry() {
     if (elPlatform) elPlatform.textContent = hw.os || data.platform || "Windows 11";
 
     const elCpu = document.getElementById("doc-cpu");
+    const deep = data.deep_hardware || {};
+    const deepCpu = deep.cpu || {};
     if (elCpu) {
-      elCpu.textContent = hw.cpu ? `${hw.cpu} (${hw.cores} Cores, ${hw.threads} Threads)` : "Multi-Core CPU";
+      const isaOn = Object.keys(deepCpu.isa || {}).filter((k) => deepCpu.isa[k]).join(",");
+      elCpu.textContent = hw.cpu
+        ? `${hw.cpu} (${deepCpu.physical_cores || hw.cores}C/${deepCpu.logical_cores || hw.threads}T${isaOn ? ", " + isaOn.toUpperCase() : ""})`
+        : "Multi-Core CPU";
     }
 
     const elGpu = document.getElementById("doc-gpu");
@@ -10588,8 +10599,48 @@ async function loadDoctorTelemetry() {
     }
 
     const elRam = document.getElementById("doc-ram");
+    const ramObj = data.ram || {};
     if (elRam) {
-      elRam.textContent = hw.ram_total_gb ? `${hw.ram_total_gb} GB Physical RAM` : (data.ram ? `${data.ram.total_gb} GB` : "16 GB");
+      const avGb = ramObj.available_gb != null ? `${ramObj.available_gb} GB Free` : "";
+      const comPct = ramObj.commit_pct != null ? ` | Commit ${ramObj.commit_pct}%` : "";
+      elRam.textContent = hw.ram_total_gb ? `${hw.ram_total_gb} GB Total (${avGb}${comPct})` : (ramObj.total_gb ? `${ramObj.total_gb} GB` : "16 GB");
+    }
+
+    const elVram = document.getElementById("doc-vram");
+    if (elVram) {
+      const gpus = (deep.gpu && deep.gpu.gpus) || [];
+      const g0 = gpus[0] || {};
+      if (g0.vram_free_mb != null && g0.vram_total_mb != null) {
+        const tempStr = g0.temp_c != null ? `, ${g0.temp_c}°C` : "";
+        const spill = deep.wddm_spillover_risk ? " [WDDM Spill Risk]" : "";
+        elVram.textContent = `${g0.vram_free_mb} / ${g0.vram_total_mb} MB Free${tempStr}${spill}`;
+      } else {
+        elVram.textContent = g0.name ? `${g0.name} (Shared/Vulkan)` : "Shared Graphics";
+      }
+    }
+
+    const btnOpenHw = document.getElementById("btn-open-hw-inspector");
+    if (btnOpenHw && !btnOpenHw._boundHw) {
+      btnOpenHw._boundHw = true;
+      btnOpenHw.addEventListener("click", async () => {
+        window.__HUGUR_API_BASE__ = API_BASE;
+        if (window.HugurMcpAppHost && typeof window.HugurMcpAppHost.openPane === "function") {
+          try {
+            const deepRes = await fetch(`${API_BASE}/api/hardware/deep_status`);
+            const deepData = await deepRes.json();
+            const fitRes = await fetch(`${API_BASE}/api/hardware/model_fit_matrix`);
+            const fitData = await fitRes.json();
+            const payload = {
+              ...(deepData.deep_hardware || deep || {}),
+              sidecar_slots: (deepData.sidecar_telemetry && deepData.sidecar_telemetry.slots) || [],
+              fit_matrix: fitData.matrix || [],
+            };
+            await window.HugurMcpAppHost.openPane("ui://hugur/hardware-resource-inspector", payload);
+          } catch (err) {
+            showToast(`Hardware Inspector error: ${err.message}`, "error");
+          }
+        }
+      });
     }
 
     const elStorage = document.getElementById("doc-storage");
