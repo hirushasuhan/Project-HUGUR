@@ -110,14 +110,24 @@ def _thinking_graph_explorer_html() -> str:
 <title>Thinking Tree &amp; Graphify Explorer</title>
 <style>
   :root {
-    --bg: var(--color-background-primary, #0f172a);
-    --card: var(--color-background-secondary, #1e293b);
-    --fg: var(--color-text-primary, #e2e8f0);
-    --muted: var(--color-text-secondary, #94a3b8);
-    --border: var(--color-border-primary, #334155);
-    --accent: #38bdf8;
-    --warn: #f59e0b;
-    --good: #22c55e;
+    --bg: var(--color-background-primary, #ffffff);
+    --card: var(--color-background-secondary, #fafafa);
+    --fg: var(--color-text-primary, #000000);
+    --muted: var(--color-text-secondary, #525252);
+    --border: var(--color-border-primary, #e5e5e5);
+    --accent: #000000;
+    --warn: #ca8a04;
+    --good: #16a34a;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: var(--color-background-primary, #000000);
+      --card: var(--color-background-secondary, #0a0a0a);
+      --fg: var(--color-text-primary, #ffffff);
+      --muted: var(--color-text-secondary, #a3a3a3);
+      --border: var(--color-border-primary, #222222);
+      --accent: #ffffff;
+    }
   }
   body { margin: 0; padding: 14px; font-family: system-ui, sans-serif; background: var(--bg); color: var(--fg); font-size: 13px; }
   .hdr { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border); padding-bottom: 8px; margin-bottom: 10px; }
@@ -304,14 +314,15 @@ def _hardware_resource_inspector_html() -> str:
 <meta charset="utf-8" />
 <title>HUGUR Deep Hardware &amp; Context Inspector</title>
 <style>
-  :root { --bg: #0f172a; --card: #1e293b; --fg: #e2e8f0; --muted: #94a3b8; --border: #334155; --accent: #38bdf8; --warn: #f59e0b; --good: #22c55e; }
+  :root { --bg: #ffffff; --card: #fafafa; --fg: #000000; --muted: #525252; --border: #e5e5e5; --accent: #000000; --warn: #ca8a04; --good: #16a34a; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #000000; --card: #0a0a0a; --fg: #ffffff; --muted: #a3a3a3; --border: #222222; --accent: #ffffff; } }
   body { margin: 0; padding: 14px; font-family: system-ui, sans-serif; background: var(--bg); color: var(--fg); font-size: 13px; }
   .hdr { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border); padding-bottom: 8px; margin-bottom: 10px; }
   .panel { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 10px; margin-bottom: 10px; }
   .row { display: flex; justify-content: space-between; margin: 4px 0; font-size: 12px; }
-  .bar-wrap { height: 8px; background: #0b1220; border-radius: 4px; overflow: hidden; margin: 6px 0; }
+  .bar-wrap { height: 6px; background: var(--border); border-radius: 3px; overflow: hidden; margin: 6px 0; }
   .bar-fill { height: 100%; background: var(--accent); transition: width 0.2s; }
-  button { background: var(--accent); color: #09111f; border: none; border-radius: 6px; padding: 5px 10px; font-weight: 600; cursor: pointer; margin-right: 6px; }
+  button { background: var(--accent); color: var(--bg); border: none; border-radius: 6px; padding: 5px 10px; font-weight: 600; cursor: pointer; margin-right: 6px; }
   button.sec { background: transparent; color: var(--fg); border: 1px solid var(--border); }
   pre { white-space: pre-wrap; word-break: break-word; font-size: 11px; color: var(--muted); }
 </style>

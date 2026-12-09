@@ -318,6 +318,13 @@ class TestLeakageSafeFineTuneAndMcpApps(unittest.TestCase):
         self.assertIn("ui://hugur/hardware-resource-inspector", uris)
         self.assertIn("ui://hugur/eval-replay-matrix", uris)
 
+        # Ensure Studio MCP host uses monochrome theme tokens and textContent (no innerHTML sinks)
+        host_js = (_ROOT_DIR / "desktop" / "ui" / "mcp_app_host.js").read_text(encoding="utf-8")
+        self.assertNotIn("innerHTML", host_js)
+        self.assertNotIn("#0f172a", host_js)
+        self.assertIn("hugur-aux-drawer", host_js)
+        self.assertIn("sandbox", host_js)
+
 
 class TestLiveHttpBridgeEndpoints(unittest.TestCase):
     @classmethod

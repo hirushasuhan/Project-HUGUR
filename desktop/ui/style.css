@@ -6005,4 +6005,170 @@ body.light-theme .cid-option-btn.tone-decline { color: #dc2626; }
 .office-ticket-status.done { color: var(--accent-green); }
 .office-ticket-status.blocked { color: var(--accent-amber); border-color: var(--accent-amber); }
 
+/* ==========================================================================
+   SEP-1865 MCP Apps Aux Drawer & Deep Hardware / Context Inspector
+   ========================================================================== */
+.hugur-aux-drawer {
+  position: fixed;
+  top: 38px;
+  right: 0;
+  width: 460px;
+  max-width: 92vw;
+  bottom: 0;
+  z-index: 9000;
+  background: var(--bg-surface);
+  color: var(--text-main);
+  border-left: 1px solid var(--border-frost);
+  display: none;
+  flex-direction: column;
+  box-shadow: -8px 0 28px rgba(0, 0, 0, 0.18);
+}
+
+.hugur-aux-drawer-hdr {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 10px 14px;
+  background: var(--bg-card);
+  border-bottom: 1px solid var(--border-subtle);
+  gap: 10px;
+}
+
+.hugur-aux-drawer-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  font-family: var(--font-mono);
+  letter-spacing: 0.02em;
+  color: var(--text-main);
+}
+
+.hugur-aux-drawer-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  background: var(--bg-base);
+}
+
+.hugur-aux-iframe {
+  flex: 1;
+  width: 100%;
+  border: none;
+  background: var(--bg-base);
+}
+
+.hw-panel-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md, 8px);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.hw-panel-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+}
+
+.hw-panel-label {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  text-transform: uppercase;
+  color: var(--text-dim);
+}
+
+.hw-panel-val {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-main);
+  text-align: right;
+}
+
+.hw-meter-track {
+  width: 100%;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--border-subtle);
+  overflow: hidden;
+}
+
+.hw-meter-fill {
+  height: 100%;
+  background: var(--text-main);
+  transition: width 0.25s ease;
+}
+
+.hw-meter-fill.warn { background: var(--accent-amber); }
+.hw-meter-fill.danger { background: var(--accent-red); }
+
+.hw-advisory-banner {
+  font-size: 11.5px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm, 6px);
+  border: 1px solid var(--border-frost);
+  background: var(--bg-input);
+  color: var(--text-secondary);
+}
+
+.hw-advisory-banner.warn {
+  border-color: var(--accent-amber);
+  color: var(--accent-amber);
+}
+
+.hw-fit-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm, 6px);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-input);
+  font-size: 11.5px;
+}
+
+.hw-fit-row-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.hw-fit-meta {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.hw-inline-controls {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.hw-inline-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.hw-fit-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 8px;
+}
+
+
 

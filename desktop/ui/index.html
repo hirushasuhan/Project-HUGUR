@@ -1543,7 +1543,7 @@
                 <div class="status-left flex-center-gap">
                   <span class="status-indicator-dot online" id="dot-update-status"></span>
                   <div>
-                    <strong id="update-status-title">HUGUR Studio is Up to Date (v1.5.3-beta.4)</strong>
+                    <strong id="update-status-title">HUGUR Studio is Up to Date (v1.5.3-beta.5)</strong>
                     <div class="text-xs text-muted" id="update-last-checked-time">Last checked: Not checked yet</div>
                   </div>
                 </div>
@@ -1698,6 +1698,27 @@
                 <span class="telemetry-label">Python Runtime:</span>
                 <span class="telemetry-val" id="doc-python">Detecting...</span>
               </div>
+            </div>
+
+            <!-- Inline Hardware & Context Resource Manager -->
+            <div class="hw-inline-controls" id="hw-resource-inline-panel">
+              <div class="hw-inline-toolbar">
+                <div class="flex-center-gap" style="flex-wrap: wrap;">
+                  <span class="telemetry-label" style="margin-right: 4px;">KV &amp; Context Profile:</span>
+                  <select id="setting-hw-profile" class="select-field" style="min-width: 190px; padding: 5px 10px; font-size: 12px;">
+                    <option value="auto_balanced">Auto Balanced (Default)</option>
+                    <option value="max_context">Max Context Window (q8_0 KV)</option>
+                    <option value="max_speed">Max Decode Speed (GPU Priority)</option>
+                    <option value="qlora_training_guard">QLoRA Training Guard (Strict Headroom)</option>
+                  </select>
+                  <span class="badge badge-subtle" id="hw-compute-tier-badge">TIER: --</span>
+                </div>
+                <div class="flex-center-gap">
+                  <button type="button" class="btn btn-secondary btn-sm" id="btn-reclaim-hw-mem" title="Evict idle local models &amp; trim working set">Reclaim Idle VRAM / RAM</button>
+                </div>
+              </div>
+              <div id="hw-inline-advisory" class="hw-advisory-banner hidden"></div>
+              <div id="hw-fit-matrix-list" class="hw-fit-grid"></div>
             </div>
           </div>
         </section>
@@ -2907,7 +2928,7 @@
     </div>
   </div>
 
-  <script src="mcp_app_host.js?v=20261208"></script>
-  <script src="app.js?v=20261206"></script>
+  <script src="mcp_app_host.js?v=20261209b"></script>
+  <script src="app.js?v=20261209b"></script>
 </body>
 </html>

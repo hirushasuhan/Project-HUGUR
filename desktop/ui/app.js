@@ -76,6 +76,10 @@ async function initBridgeConfig() {
       if (cfg.token) PAI_BRIDGE_TOKEN = cfg.token;
     }
   } catch (_) {}
+
+  window.PAI_BRIDGE_TOKEN = PAI_BRIDGE_TOKEN;
+  window.__HUGUR_BRIDGE_TOKEN__ = PAI_BRIDGE_TOKEN;
+  window.__HUGUR_API_BASE__ = API_BASE;
 }
 
 // State
@@ -10623,15 +10627,22 @@ async function loadDoctorTelemetry() {
     if (btnOpenHw && !btnOpenHw._boundHw) {
       btnOpenHw._boundHw = true;
       btnOpenHw.addEventListener("click", async () => {
+        window.PAI_BRIDGE_TOKEN = PAI_BRIDGE_TOKEN;
+        window.__HUGUR_BRIDGE_TOKEN__ = PAI_BRIDGE_TOKEN;
         window.__HUGUR_API_BASE__ = API_BASE;
         if (window.HugurMcpAppHost && typeof window.HugurMcpAppHost.openPane === "function") {
           try {
-            const deepRes = await fetch(`${API_BASE}/api/hardware/deep_status`);
+            const profSelEl = document.getElementById("setting-hw-profile");
+            const activeProf = (profSelEl && profSelEl.value) || "auto_balanced";
+            const [deepRes, fitRes] = await Promise.all([
+              fetch(`${API_BASE}/api/hardware/deep_status`),
+              fetch(`${API_BASE}/api/hardware/model_fit_matrix?profile=${encodeURIComponent(activeProf)}`),
+            ]);
             const deepData = await deepRes.json();
-            const fitRes = await fetch(`${API_BASE}/api/hardware/model_fit_matrix`);
             const fitData = await fitRes.json();
             const payload = {
               ...(deepData.deep_hardware || deep || {}),
+              profile: deepData.profile || activeProf,
               sidecar_slots: (deepData.sidecar_telemetry && deepData.sidecar_telemetry.slots) || [],
               fit_matrix: fitData.matrix || [],
             };
@@ -10642,6 +10653,121 @@ async function loadDoctorTelemetry() {
         }
       });
     }
+
+    // Inline Hardware & Context Resource Manager Controls
+    const renderInlineFitMatrix = (matrixRows, deepSnap) => {
+      const tierBadge = document.getElementById("hw-compute-tier-badge");
+      const tier = (deepSnap.budget && deepSnap.budget.compute_tier) || "BALANCED";
+      if (tierBadge) {
+        tierBadge.textContent = `TIER: ${tier}${deepSnap.wddm_spillover_risk ? " | WDDM SPILL" : ""}`;
+        tierBadge.className = "badge " + (tier === "COMPRESSED" ? "badge-unverified" : "badge-info");
+      }
+      const advEl = document.getElementById("hw-inline-advisory");
+      if (advEl) {
+        const advs = Array.isArray(deepSnap.advisories) ? deepSnap.advisories : [];
+        if (advs.length > 0) {
+          advEl.textContent = advs.join(" | ");
+          advEl.classList.remove("hidden");
+          advEl.classList.add("warn");
+        } else {
+          advEl.classList.add("hidden");
+        }
+      }
+      const listEl = document.getElementById("hw-fit-matrix-list");
+      if (!listEl) return;
+      listEl.replaceChildren();
+      const rows = Array.isArray(matrixRows) ? matrixRows : [];
+      if (rows.length === 0) {
+        const emptyMsg = document.createElement("div");
+        emptyMsg.className = "hw-fit-meta";
+        emptyMsg.textContent = "No local GGUF/Ollama models found for KV-cache sizing.";
+        listEl.appendChild(emptyMsg);
+        return;
+      }
+      rows.slice(0, 6).forEach((m) => {
+        const row = document.createElement("div");
+        row.className = "hw-fit-row";
+        const top = document.createElement("div");
+        top.className = "hw-fit-row-top";
+        const titleEl = document.createElement("strong");
+        titleEl.textContent = m.model_id || m.name || "model";
+        const badgeEl = document.createElement("span");
+        badgeEl.className = "badge " + (m.fit_mode === "GPU_FULL" ? "badge-verified" : m.fit_mode === "LOW_HEADROOM_WARN" ? "badge-contradicted" : "badge-unverified");
+        badgeEl.textContent = m.fit_mode || "UNKNOWN";
+        top.appendChild(titleEl);
+        top.appendChild(badgeEl);
+        const metaEl = document.createElement("div");
+        metaEl.className = "hw-fit-meta";
+        metaEl.textContent = `ctx=${m.recommended_ctx_size ?? "?"} · kv=${m.kv_dtype || "q8_0"} (${m.kv_cache_gb ?? "?"} GB) · layers=${m.n_gpu_layers ?? "?"} · cache_ram=${m.cache_ram_mb ?? 0} MB`;
+        row.appendChild(top);
+        row.appendChild(metaEl);
+        listEl.appendChild(row);
+      });
+    };
+
+    const inlineProfSel = document.getElementById("setting-hw-profile");
+    const refreshInlineMatrix = async (profOverride) => {
+      try {
+        const prof = profOverride || (inlineProfSel && inlineProfSel.value) || "auto_balanced";
+        const [dRes, mRes] = await Promise.all([
+          fetch(`${API_BASE}/api/hardware/deep_status`),
+          fetch(`${API_BASE}/api/hardware/model_fit_matrix?profile=${encodeURIComponent(prof)}`),
+        ]);
+        const dJson = await dRes.json();
+        const mJson = await mRes.json();
+        if (inlineProfSel && !profOverride && dJson.profile) {
+          inlineProfSel.value = dJson.profile;
+        }
+        renderInlineFitMatrix(mJson.matrix || [], dJson.deep_hardware || deep || {});
+      } catch (_) {}
+    };
+
+    if (inlineProfSel && !inlineProfSel._boundHwProf) {
+      inlineProfSel._boundHwProf = true;
+      inlineProfSel.addEventListener("change", async () => {
+        const nextProf = inlineProfSel.value;
+        try {
+          const r = await fetch(`${API_BASE}/api/hardware/tune_profile`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ profile: nextProf }),
+          });
+          const j = await r.json();
+          if (!r.ok || !j.success) throw new Error(j.error || "Profile update failed");
+          await refreshInlineMatrix(nextProf);
+          showToast(`KV & Context Profile set to ${nextProf}`, "success");
+        } catch (err) {
+          showToast(`Could not save profile: ${err.message}`, "error");
+        }
+      });
+    }
+
+    const btnReclaimInline = document.getElementById("btn-reclaim-hw-mem");
+    if (btnReclaimInline && !btnReclaimInline._boundReclaim) {
+      btnReclaimInline._boundReclaim = true;
+      btnReclaimInline.addEventListener("click", async () => {
+        btnReclaimInline.disabled = true;
+        btnReclaimInline.textContent = "Reclaiming...";
+        try {
+          const r = await fetch(`${API_BASE}/api/mcp_apps/call`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ name: "reclaim_idle_memory", arguments: {}, confirm: true }),
+          });
+          const j = await r.json();
+          if (!r.ok || !j.success) throw new Error(j.error || "Reclaim failed");
+          showToast("Reclaimed idle local VRAM/RAM cleanly.", "success");
+          await loadDoctorTelemetry();
+        } catch (err) {
+          showToast(`Reclaim failed: ${err.message}`, "error");
+        } finally {
+          btnReclaimInline.disabled = false;
+          btnReclaimInline.textContent = "Reclaim Idle VRAM / RAM";
+        }
+      });
+    }
+
+    refreshInlineMatrix();
 
     const elStorage = document.getElementById("doc-storage");
     if (elStorage) {
