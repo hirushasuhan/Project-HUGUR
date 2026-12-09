@@ -3110,17 +3110,34 @@ def _parse_semver_tuple(v: str) -> Tuple[int, int, int, str]:
     return (int(maj), int(minr), int(pat), pre or "")
 
 
+def _semver_sort_key(v: str) -> Tuple[int, int, int, int, Tuple[Tuple[int, Any], ...]]:
+    """SemVer 2.0.0 comparison key handling numeric prerelease parts (beta.10 > beta.3)."""
+    maj, minr, pat, pre = _parse_semver_tuple(v)
+    is_stable = 1 if not pre else 0
+    pre_parts: List[Tuple[int, Any]] = []
+    if pre:
+        for tok in re.split(r"[.-]", pre):
+            if not tok:
+                continue
+            if tok.isdigit():
+                pre_parts.append((0, int(tok)))
+            else:
+                pre_parts.append((1, tok.lower()))
+    return (maj, minr, pat, is_stable, tuple(pre_parts))
+
+
 def _is_version_newer(remote_v: str, current_v: str) -> bool:
-    r_maj, r_min, r_pat, r_pre = _parse_semver_tuple(remote_v)
-    c_maj, c_min, c_pat, c_pre = _parse_semver_tuple(current_v)
-    if (r_maj, r_min, r_pat) > (c_maj, c_min, c_pat):
-        return True
-    if (r_maj, r_min, r_pat) == (c_maj, c_min, c_pat):
-        if c_pre and not r_pre:
-            return True
-        if c_pre and r_pre and r_pre > c_pre:
-            return True
-    return False
+    return _semver_sort_key(remote_v) > _semver_sort_key(current_v)
+
+
+def _defang_release_text(text: str) -> str:
+    try:
+        from research.ingest import defang_envelope_markers as _defang
+    except ImportError:
+        from ingest import defang_envelope_markers as _defang
+    defanged = _defang(str(text or ""))
+    cleaned = re.sub(r"<[^>]+>", " ", defanged)
+    return re.sub(r"\s+", " ", cleaned).strip()
 
 
 def get_pai_version() -> str:
@@ -3184,6 +3201,119 @@ class PAIUpdateManager:
                 "last_checked_time": self.last_checked_time,
             }
 
+    def _validate_update_url(self, target_url: str) -> None:
+        try:
+            from research.net_guard import validate_url as _ng_validate_url
+        except ImportError:
+            from net_guard import validate_url as _ng_validate_url
+        _ng_validate_url(target_url)
+
+    def _fetch_github_releases_atom_fallback(self, channel: str, max_bytes: int = 2 * 1024 * 1024) -> List[Dict[str, Any]]:
+        """Rate-limit-free fallback reading public GitHub Atom feed & expanded_assets HTML (T28 hardened)."""
+        import xml.etree.ElementTree as ET
+
+        atom_url = f"https://github.com/{self.owner}/{self.repo}/releases.atom"
+        self._validate_update_url(atom_url)
+        headers = {
+            "User-Agent": f"HUGUR-Studio-Updater/{self.current_version}",
+            "Accept": "application/atom+xml,application/xml,text/xml",
+        }
+        req = urllib.request.Request(atom_url, headers=headers)
+        with urllib.request.urlopen(req, timeout=8.0) as resp:
+            raw_xml = resp.read(max_bytes + 1)
+        if len(raw_xml) > max_bytes:
+            raise ValueError("GitHub Atom release feed exceeded 2 MiB safety limit.")
+        xml_txt = raw_xml.decode("utf-8", errors="replace")
+        if re.search(r"<!(?:DOCTYPE|ENTITY)\b", xml_txt, re.IGNORECASE):
+            raise ValueError("Blocked XML document with DOCTYPE/ENTITY declarations.")
+
+        root = ET.fromstring(xml_txt)
+        ns = {"a": "http://www.w3.org/2005/Atom"}
+        expected_dl_prefix = f"/{self.owner}/{self.repo}/releases/download/"
+        results: List[Dict[str, Any]] = []
+
+        for entry in root.findall("a:entry", ns)[:25]:
+            eid = entry.findtext("a:id", default="", namespaces=ns)
+            link_el = entry.find("a:link", ns)
+            html_url = (link_el.attrib.get("href", "") if link_el is not None else "").strip()
+            raw_tag = ""
+            if "/releases/tag/" in html_url:
+                raw_tag = html_url.rsplit("/releases/tag/", 1)[-1].split("?")[0].strip()
+            elif "/" in eid:
+                raw_tag = eid.rsplit("/", 1)[-1].strip()
+            if not raw_tag or not re.fullmatch(r"[A-Za-z0-9vV._-]+", raw_tag):
+                continue
+
+            ver_tag = raw_tag.lstrip("vV")
+            is_pre = bool(re.search(r"-(?:beta|alpha|rc|dev|preview)\b", ver_tag, re.IGNORECASE))
+            if channel == "stable" and is_pre:
+                continue
+
+            title = _defang_release_text(entry.findtext("a:title", default="", namespaces=ns))
+            updated = entry.findtext("a:updated", default="", namespaces=ns)
+            content_raw = entry.findtext("a:content", default="", namespaces=ns)
+            notes = _defang_release_text(content_raw)[:4000]
+            if not html_url.startswith(f"https://github.com/{self.owner}/{self.repo}/releases/"):
+                html_url = f"https://github.com/{self.owner}/{self.repo}/releases/tag/{raw_tag}"
+
+            results.append({
+                "tag_name": raw_tag,
+                "name": title or f"Release v{ver_tag}",
+                "body": notes or f"HUGUR Studio {raw_tag}",
+                "published_at": updated,
+                "html_url": html_url,
+                "prerelease": is_pre,
+                "draft": False,
+                "assets": [],
+                "_dl_prefix": expected_dl_prefix,
+            })
+
+        results.sort(key=lambda rel: _semver_sort_key(str(rel.get("tag_name", ""))), reverse=True)
+        # Fetch expanded_assets HTML only for the top matching release
+        if results:
+            top = results[0]
+            rtag = top["tag_name"]
+            assets_url = f"https://github.com/{self.owner}/{self.repo}/releases/expanded_assets/{urllib.parse.quote(rtag)}"
+            self._validate_update_url(assets_url)
+            try:
+                areq = urllib.request.Request(
+                    assets_url,
+                    headers={"User-Agent": f"HUGUR-Studio-Updater/{self.current_version}"},
+                )
+                with urllib.request.urlopen(areq, timeout=8.0) as aresp:
+                    raw_html = aresp.read(max_bytes + 1)
+                if len(raw_html) <= max_bytes:
+                    html_txt = raw_html.decode("utf-8", errors="replace")
+                    prefix = top.pop("_dl_prefix", expected_dl_prefix)
+                    seen_urls: Set[str] = set()
+                    extracted_assets: List[Dict[str, Any]] = []
+                    for href in re.findall(r'href="([^"]+)"', html_txt):
+                        clean_href = href.strip()
+                        if clean_href.startswith(prefix):
+                            full_dl = f"https://github.com{clean_href}"
+                        elif clean_href.startswith(f"https://github.com{prefix}"):
+                            full_dl = clean_href
+                        else:
+                            continue
+                        if full_dl in seen_urls:
+                            continue
+                        try:
+                            self._validate_update_url(full_dl)
+                        except Exception:
+                            continue
+                        seen_urls.add(full_dl)
+                        aname = urllib.parse.unquote(full_dl.rsplit("/", 1)[-1].split("?")[0])
+                        extracted_assets.append({
+                            "name": aname,
+                            "browser_download_url": full_dl,
+                            "size": 0,
+                        })
+                    top["assets"] = extracted_assets
+            except Exception as asset_exc:
+                append_log(f"[Updater] Atom expanded_assets fetch warning for {rtag}: {asset_exc}")
+            top.pop("_dl_prefix", None)
+        return results
+
     def check_for_updates(self, channel: str = "stable") -> Dict[str, Any]:
         self.current_version = get_pai_version()
         if not is_internet_enabled():
@@ -3210,11 +3340,7 @@ class PAIUpdateManager:
             }
         url = f"https://api.github.com/repos/{self.owner}/{self.repo}/releases"
         try:
-            try:
-                from research.net_guard import validate_url as _ng_validate_url
-            except ImportError:
-                from net_guard import validate_url as _ng_validate_url
-            _ng_validate_url(url)
+            self._validate_update_url(url)
         except Exception as url_err:
             with self.lock:
                 self.download_state["status"] = "idle"
@@ -3229,47 +3355,57 @@ class PAIUpdateManager:
             "Accept": "application/vnd.github.v3+json",
         }
 
+        data: Optional[List[Dict[str, Any]]] = None
+        source = "github_rest_api"
+        rate_limited_err: Optional[Exception] = None
+        other_err: Optional[Exception] = None
+
         try:
             req = urllib.request.Request(url, headers=headers)
             with urllib.request.urlopen(req, timeout=6.0) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
+                parsed_json = json.loads(resp.read(2 * 1024 * 1024).decode("utf-8"))
+                if isinstance(parsed_json, list):
+                    data = parsed_json
         except urllib.error.HTTPError as e:
             if e.code == 404:
                 data = []
             elif e.code in (403, 429):
-                append_log(f"[Updater] GitHub API rate limit hit: {e}")
-                with self.lock:
-                    self.download_state["status"] = "idle"
-                return {
-                    "success": True,
-                    "current_version": self.current_version,
-                    "latest_version": self.current_version,
-                    "update_available": False,
-                    "rate_limited": True,
-                    "channel": channel,
-                    "message": f"GitHub API rate limit reached. Current version v{self.current_version} is active.",
-                    "last_checked": time.strftime("%Y-%m-%d %H:%M:%S"),
-                }
+                append_log(f"[Updater] GitHub API rate limit hit ({e.code}); trying releases.atom fallback...")
+                rate_limited_err = e
             else:
-                append_log(f"[Updater] GitHub API error: {e}")
+                append_log(f"[Updater] GitHub API error: {e}; trying releases.atom fallback...")
+                other_err = e
+        except Exception as exc:
+            append_log(f"[Updater] Network error during REST check ({exc}); trying releases.atom fallback...")
+            other_err = exc
+
+        if data is None and (rate_limited_err is not None or other_err is not None):
+            try:
+                fallback_items = self._fetch_github_releases_atom_fallback(channel=channel)
+                data = fallback_items
+                source = "github_atom_fallback"
+            except Exception as fb_exc:
+                append_log(f"[Updater] Releases Atom fallback failed: {fb_exc}")
                 with self.lock:
                     self.download_state["status"] = "idle"
+                if rate_limited_err is not None:
+                    return {
+                        "success": False,
+                        "current_version": self.current_version,
+                        "latest_version": self.current_version,
+                        "update_available": False,
+                        "rate_limited": True,
+                        "channel": channel,
+                        "error": f"GitHub API rate limit reached ({rate_limited_err}) and Atom fallback failed.",
+                        "message": f"GitHub API rate limit reached; could not verify remote releases ({rate_limited_err}).",
+                        "last_checked": time.strftime("%Y-%m-%d %H:%M:%S"),
+                    }
                 return {
                     "success": False,
                     "current_version": self.current_version,
-                    "error": f"GitHub Releases check failed: {e}",
+                    "error": f"GitHub Releases check failed: {other_err or fb_exc}",
                     "last_checked": time.strftime("%Y-%m-%d %H:%M:%S"),
                 }
-        except Exception as exc:
-            append_log(f"[Updater] Network error during update check: {exc}")
-            with self.lock:
-                self.download_state["status"] = "idle"
-            return {
-                "success": False,
-                "current_version": self.current_version,
-                "error": f"Network error: {exc}",
-                "last_checked": time.strftime("%Y-%m-%d %H:%M:%S"),
-            }
 
         if not data or not isinstance(data, list):
             info = {
@@ -3278,9 +3414,10 @@ class PAIUpdateManager:
                 "latest_version": self.current_version,
                 "update_available": False,
                 "channel": channel,
+                "source": source,
                 "release_name": f"HUGUR Studio v{self.current_version}",
                 "release_notes": f"HUGUR Studio v{self.current_version} is running the latest verified release on the {channel} channel.",
-                "message": f"HUGUR Studio v{self.current_version} is up to date. No remote releases found.",
+                "message": f"HUGUR Studio v{self.current_version} is up to date. No remote releases found on {channel} channel.",
                 "last_checked": time.strftime("%Y-%m-%d %H:%M:%S"),
                 "releases_count": 0,
             }
@@ -3289,7 +3426,7 @@ class PAIUpdateManager:
                 self.download_state["status"] = "idle"
             return info
 
-        # Filter and locate applicable release
+        # Filter and locate highest-semver applicable release
         candidate_releases = []
         for r in data:
             if not isinstance(r, dict) or r.get("draft"):
@@ -3306,6 +3443,7 @@ class PAIUpdateManager:
                 "latest_version": self.current_version,
                 "update_available": False,
                 "channel": channel,
+                "source": source,
                 "release_name": f"HUGUR Studio v{self.current_version}",
                 "release_notes": f"HUGUR Studio v{self.current_version} is up to date on the {channel} channel.",
                 "message": f"HUGUR Studio v{self.current_version} is up to date on the {channel} channel.",
@@ -3316,7 +3454,7 @@ class PAIUpdateManager:
                 self.download_state["status"] = "idle"
             return info
 
-        # Find newest release
+        candidate_releases.sort(key=lambda r: _semver_sort_key(str(r.get("tag_name", ""))), reverse=True)
         target_release = candidate_releases[0]
         raw_tag = target_release.get("tag_name", "").strip()
         ver_tag = raw_tag.lstrip("vV")
@@ -3360,6 +3498,7 @@ class PAIUpdateManager:
             "target_version": ver_tag,
             "update_available": is_newer,
             "channel": channel,
+            "source": source,
             "release_name": target_release.get("name") or f"Release v{ver_tag}",
             "release_notes": target_release.get("body") or "No release notes provided.",
             "published_at": target_release.get("published_at"),

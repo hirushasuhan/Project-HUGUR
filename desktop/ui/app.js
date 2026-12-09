@@ -11198,7 +11198,7 @@ function setupUpdateSystem() {
   }
 
   if (selectChannel) {
-    const savedChannel = localStorage.getItem("pai_update_channel") || "stable";
+    const savedChannel = localStorage.getItem("pai_update_channel") || (/-(?:beta|alpha|rc|dev|preview)\b/i.test(window.__pai_active_version || "") ? "beta" : "stable");
     selectChannel.value = savedChannel;
     selectChannel.addEventListener("change", () => {
       localStorage.setItem("pai_update_channel", selectChannel.value);
@@ -11326,12 +11326,16 @@ function setupUpdateSystem() {
     }, 3500);
   }
 
-  // Immediately query status to synchronize version badge on startup
+  // Immediately query status to synchronize version badge & beta channel default on startup
   fetch(`${API_BASE}/api/status`)
     .then(r => r.json())
     .then(data => {
       if (data && data.version) {
         updateActiveVersionDisplay(data.version);
+        if (selectChannel && !localStorage.getItem("pai_update_channel") && /-(?:beta|alpha|rc|dev|preview)\b/i.test(data.version)) {
+          selectChannel.value = "beta";
+          syncTestFlowVisibility();
+        }
       }
     })
     .catch(() => {});
@@ -11346,7 +11350,11 @@ async function checkSoftwareUpdates(interactive = false) {
   const dotStatus = document.getElementById("dot-update-status");
   const callout = document.getElementById("update-available-callout");
   const selectChannel = document.getElementById("setting-update-channel");
-  const channel = selectChannel ? selectChannel.value : "stable";
+  const isPreVer = /-(?:beta|alpha|rc|dev|preview)\b/i.test(window.__pai_active_version || "");
+  if (selectChannel && !localStorage.getItem("pai_update_channel") && isPreVer && selectChannel.value === "stable") {
+    selectChannel.value = "beta";
+  }
+  const channel = selectChannel ? selectChannel.value : (localStorage.getItem("pai_update_channel") || (isPreVer ? "beta" : "stable"));
 
   if (toggleInternet && !toggleInternet.checked) {
     if (textCheckUpdate) textCheckUpdate.textContent = "Check for Updates";
@@ -11374,7 +11382,21 @@ async function checkSoftwareUpdates(interactive = false) {
     const activeVer = data.current_version || (data.update_available ? data.current_version : data.latest_version) || "1.5.0-beta.4";
     updateActiveVersionDisplay(activeVer);
 
-    if (data.update_available) {
+    if (data.success === false || data.rate_limited) {
+      if (dotStatus) {
+        dotStatus.className = "status-indicator-dot warning";
+      }
+      const errMsg = data.message || data.error || "Could not verify remote releases.";
+      if (statusTitle) {
+        statusTitle.textContent = data.rate_limited ? "Update Check Rate-Limited — Retry Later" : "Update Check Failed";
+      }
+      if (callout) {
+        callout.classList.add("hidden");
+      }
+      if (interactive) {
+        showToast(errMsg, "warning", "Update Check Unavailable");
+      }
+    } else if (data.update_available) {
       currentCachedUpdate = data;
       if (dotStatus) {
         dotStatus.className = "status-indicator-dot warning";
