@@ -26,6 +26,7 @@ READONLY_BUILTIN_TOOLS: Dict[str, Callable[[Dict[str, Any]], Any]] = {
         limit=max(1, min(25, int((args or {}).get("limit", 10) or 10)))
     ),
     "hugur_wifi_report": lambda _args: pc_diagnostics.get_wifi_full_report(),
+    "hugur_network_adapters_report": lambda _args: pc_diagnostics.get_network_interfaces_report(),
     "hugur_hardware_snapshot": lambda _args: hardware_deep_probe.get_deep_hardware_snapshot(),
 }
 
