@@ -367,6 +367,7 @@ Project-HUGUR/
 │
 ├── packaging/                       # Inno Setup installer, launcher.c & build_payload.py
 ├── tools/                           # check_pins.py, check_secrets.py, windows_parity_run.py
+├── website/                         # GitHub Pages SEO landing & interactive subsystem portal
 └── docs/                            # Specifications, Threat Models, ADRs (001-014) & Diagrams
 ```
 
@@ -387,6 +388,8 @@ Project-HUGUR/
 | [docs/PACKAGING_SPEC.md](docs/PACKAGING_SPEC.md) | Installer, native launcher verification & distribution specification |
 | [docs/adr/README.md](docs/adr/README.md) | Architecture Decision Records (ADR-001 through ADR-014) |
 | [docs/OPEN_SOURCE_LAUNCH.md](docs/OPEN_SOURCE_LAUNCH.md) | Repository SEO, GitHub Topics, social preview & community launch roadmap |
+| [docs/LAUNCH_KIT.md](docs/LAUNCH_KIT.md) | Ready-to-use Awesome-list PRs, starter good-first-issues & Show HN / Reddit drafts |
+| [website/index.html](website/index.html) | Static SEO showcase & interactive portal (deployed via `.github/workflows/pages.yml`) |
 
 ---
 

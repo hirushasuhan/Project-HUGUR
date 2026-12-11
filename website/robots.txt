@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://hirushasuhan.github.io/Project-HUGUR/sitemap.xml

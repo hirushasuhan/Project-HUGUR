@@ -1,0 +1,444 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>HUGUR AI — Local-First Agentic AI Workstation (Tauri 2.0, Rust &amp; GGUF KV Physics)</title>
+  <meta name="description" content="HUGUR AI is a hardware-aware, privacy-focused local AI agent workstation built with Tauri 2.0, Rust Policy Core, Python orchestration, Ollama/llama.cpp KV-cache physics, offline air-gap isolation, Generative UI (openui-lang), and SEP-1865 MCP Apps." />
+  <meta name="keywords" content="HUGUR AI, Project-HUGUR, local AI agent, local LLM workstation, Tauri 2.0, Rust policy core, Ollama, llama.cpp, GGUF KV cache, MCP Apps, SEP-1865, OpenUI, air-gapped AI, multi-agent orchestration, Windows desktop AI" />
+  <link rel="canonical" href="https://hirushasuhan.github.io/Project-HUGUR/" />
+  <link rel="icon" type="image/png" href="hugur-logo-512.png" />
+
+  <!-- Open Graph / Social Preview -->
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="HUGUR AI — Local-First Agentic AI Workstation" />
+  <meta property="og:description" content="Hardware-aware local AI workstation built with Tauri 2.0, Rust Policy Core, GGUF KV physics, Virtual Software Office (165 roles), Graphify AST, OpenUI &amp; Offline Air-Gap Mode." />
+  <meta property="og:url" content="https://hirushasuhan.github.io/Project-HUGUR/" />
+  <meta property="og:image" content="https://hirushasuhan.github.io/Project-HUGUR/hugur-social-preview.png" />
+
+  <!-- Twitter Card -->
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="HUGUR AI — Local-First Agentic AI Workstation" />
+  <meta name="twitter:description" content="Tauri 2.0 + Rust Policy Core + Python Agent Engine with GGUF KV-cache physics, Offline Air-Gap isolation, and SEP-1865 MCP Apps." />
+  <meta name="twitter:image" content="https://hirushasuhan.github.io/Project-HUGUR/hugur-social-preview.png" />
+
+  <!-- Structured Data for Search Engines -->
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "HUGUR AI",
+    "alternateName": ["HUGUR Studio", "Project-HUGUR"],
+    "applicationCategory": "DeveloperApplication",
+    "operatingSystem": "Windows, Linux",
+    "softwareVersion": "1.5.3-beta.6",
+    "license": "https://opensource.org/licenses/MIT",
+    "url": "https://github.com/hirushasuhan/Project-HUGUR",
+    "downloadUrl": "https://github.com/hirushasuhan/Project-HUGUR/releases",
+    "author": {
+      "@type": "Person",
+      "name": "Hirusha Suhan",
+      "url": "https://github.com/hirushasuhan"
+    },
+    "description": "Hardware-aware, privacy-focused local agentic AI workstation featuring a compiled Rust policy core, GGUF KV-cache physics, offline air-gap isolation, sandboxed code verification, Generative UI, and multi-agent Virtual Office orchestration."
+  }
+  </script>
+
+  <style>
+    :root {
+      --bg: #050505;
+      --surface: #0d0d0f;
+      --surface-2: #141417;
+      --border: #26262a;
+      --text: #fafafa;
+      --muted: #a1a1aa;
+      --accent: #ffffff;
+      --accent-text: #050505;
+      --code-bg: #0a0a0c;
+    }
+    html.light {
+      --bg: #ffffff;
+      --surface: #f7f7f8;
+      --surface-2: #efefef;
+      --border: #dcdce0;
+      --text: #09090b;
+      --muted: #52525b;
+      --accent: #09090b;
+      --accent-text: #ffffff;
+      --code-bg: #f3f3f5;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      line-height: 1.6;
+      transition: background 0.15s ease, color 0.15s ease;
+    }
+    code, pre {
+      font-family: "JetBrains Mono", Consolas, "Courier New", monospace;
+    }
+    a { color: inherit; text-decoration: none; }
+    .container { max-width: 1120px; margin: 0 auto; padding: 0 24px; }
+    header {
+      border-bottom: 1px solid var(--border);
+      position: sticky; top: 0; z-index: 20;
+      background: var(--bg);
+    }
+    .nav {
+      display: flex; align-items: center; justify-content: space-between;
+      height: 64px;
+    }
+    .brand { display: flex; align-items: center; gap: 12px; font-weight: 700; font-size: 17px; }
+    .brand img { width: 30px; height: 30px; border-radius: 6px; }
+    .nav-links { display: flex; align-items: center; gap: 22px; font-size: 14px; color: var(--muted); }
+    .nav-links a:hover { color: var(--text); }
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center;
+      padding: 10px 18px; border-radius: 8px; font-size: 14px; font-weight: 600;
+      border: 1px solid var(--border); background: var(--surface); color: var(--text);
+      cursor: pointer; transition: opacity 0.15s;
+    }
+    .btn:hover { opacity: 0.85; }
+    .btn-primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+    .btn-sm { padding: 6px 12px; font-size: 13px; }
+    .hero {
+      padding: 72px 0 56px;
+      text-align: center;
+      border-bottom: 1px solid var(--border);
+    }
+    .pill {
+      display: inline-block; padding: 5px 12px; border-radius: 999px;
+      border: 1px solid var(--border); background: var(--surface);
+      font-size: 12px; font-family: monospace; color: var(--muted); margin-bottom: 20px;
+    }
+    h1 {
+      font-size: clamp(34px, 5vw, 56px);
+      font-weight: 800; letter-spacing: -0.03em; line-height: 1.08;
+      margin-bottom: 18px;
+    }
+    .lead {
+      max-width: 760px; margin: 0 auto 30px;
+      font-size: 18px; color: var(--muted);
+    }
+    .cta-row { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; }
+    .metrics {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 14px; margin-top: 48px; text-align: left;
+    }
+    .card {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 10px; padding: 20px;
+    }
+    .card-kicker {
+      font-family: monospace; font-size: 11px; text-transform: uppercase;
+      letter-spacing: 0.08em; color: var(--muted); margin-bottom: 6px;
+    }
+    .card-val { font-size: 20px; font-weight: 700; }
+    section { padding: 60px 0; border-bottom: 1px solid var(--border); }
+    h2 { font-size: 28px; letter-spacing: -0.02em; margin-bottom: 10px; }
+    .sub { color: var(--muted); margin-bottom: 28px; max-width: 720px; }
+    .tabs { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 20px; }
+    .tab-btn {
+      padding: 8px 14px; border-radius: 7px; border: 1px solid var(--border);
+      background: var(--surface); color: var(--muted); cursor: pointer;
+      font-size: 13px; font-weight: 600;
+    }
+    .tab-btn.active { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+    .tab-panel { display: none; }
+    .tab-panel.active { display: block; }
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 18px; }
+    ul.clean { list-style: none; display: flex; flex-direction: column; gap: 10px; }
+    ul.clean li { padding-left: 16px; position: relative; color: var(--muted); font-size: 14px; }
+    ul.clean li::before { content: "-"; position: absolute; left: 0; color: var(--text); font-weight: 700; }
+    ul.clean strong { color: var(--text); }
+    pre.code-box {
+      background: var(--code-bg); border: 1px solid var(--border); border-radius: 8px;
+      padding: 18px; overflow-x: auto; font-size: 13px; line-height: 1.55;
+      position: relative;
+    }
+    .copy-bar {
+      display: flex; justify-content: space-between; align-items: center;
+      margin-bottom: 10px; font-size: 13px; color: var(--muted);
+    }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; }
+    th, td { border: 1px solid var(--border); padding: 12px 14px; text-align: left; }
+    th { background: var(--surface-2); font-weight: 600; }
+    footer { padding: 36px 0; font-size: 13px; color: var(--muted); }
+    .footer-flex { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 16px; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="container nav">
+      <a href="#top" class="brand">
+        <img src="hugur-logo-512.png" alt="HUGUR Logo" />
+        <span>HUGUR AI</span>
+      </a>
+      <nav class="nav-links">
+        <a href="#explorer">Subsystems</a>
+        <a href="#quickstart">Quickstart</a>
+        <a href="#security">Security</a>
+        <a href="https://github.com/hirushasuhan/Project-HUGUR/tree/master/docs">Docs</a>
+        <button id="theme-toggle" class="btn btn-sm" type="button">Light Mode</button>
+        <a class="btn btn-primary btn-sm" href="https://github.com/hirushasuhan/Project-HUGUR">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="top">
+    <section class="hero">
+      <div class="container">
+        <div class="pill">OPEN SOURCE &middot; MIT LICENSE &middot; v1.5.3-beta.6</div>
+        <h1>Local-First Agentic AI Workstation</h1>
+        <p class="lead">
+          HUGUR AI combines a lightweight <strong>Tauri 2.0</strong> desktop studio, a memory-safe <strong>Rust Policy Core</strong>, and bounded <strong>Python multi-agent orchestration</strong> with live GGUF KV-cache physics, offline air-gap isolation, Generative UI, and SEP-1865 MCP Apps.
+        </p>
+        <div class="cta-row">
+          <a class="btn btn-primary" href="https://github.com/hirushasuhan/Project-HUGUR/releases">Download Desktop Release</a>
+          <a class="btn" href="https://github.com/hirushasuhan/Project-HUGUR">View Repository</a>
+          <a class="btn" href="https://github.com/hirushasuhan/Project-HUGUR/blob/master/CONTRIBUTING.md">Contribute</a>
+        </div>
+
+        <div class="metrics">
+          <div class="card">
+            <div class="card-kicker">Architecture</div>
+            <div class="card-val">Tauri 2.0 + Rust + Python</div>
+          </div>
+          <div class="card">
+            <div class="card-kicker">Specialist Ecosystem</div>
+            <div class="card-val">165 Roles &middot; 334 Skills</div>
+          </div>
+          <div class="card">
+            <div class="card-kicker">Threat Register</div>
+            <div class="card-val">T1 - T55 Guarded</div>
+          </div>
+          <div class="card">
+            <div class="card-kicker">Verification Suites</div>
+            <div class="card-val">968 Python + 54 Rust Tests</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="explorer">
+      <div class="container">
+        <h2>Interactive Subsystem Explorer</h2>
+        <p class="sub">Inspect the core engineering layers inside HUGUR Studio and the <code>hugur</code> developer CLI.</p>
+
+        <div class="tabs" role="tablist">
+          <button class="tab-btn active" data-tab="office" type="button">Virtual Office &amp; Roles</button>
+          <button class="tab-btn" data-tab="hardware" type="button">GGUF KV Physics</button>
+          <button class="tab-btn" data-tab="ui" type="button">OpenUI &amp; MCP Apps</button>
+          <button class="tab-btn" data-tab="graph" type="button">Topic DAG &amp; Graphify</button>
+          <button class="tab-btn" data-tab="tools" type="button">Computer Use &amp; Tools</button>
+        </div>
+
+        <div id="tab-office" class="tab-panel active card">
+          <div class="grid-2">
+            <div>
+              <h3>Paperclip-Inspired Control Plane</h3>
+              <ul class="clean">
+                <li><strong>OrgRoster &amp; TicketBoard:</strong> Atomic single-owner task checkout (<code>409 Conflict</code> locking) and acyclic <code>blocked_by</code> dependency checks.</li>
+                <li><strong>Budget Circuit Breakers:</strong> Emits alerts at 80% spend and enforces automatic pause holds at 100% exhaustion.</li>
+                <li><strong>165 @Mention Agency Roles:</strong> Summon up to 5 specialists per turn backed by <code>334</code> ECC skills and <code>96</code> commands.</li>
+                <li><strong>PARA Memory &amp; mtime Routines:</strong> Scheduled jobs skip idle workspaces with zero inference overhead.</li>
+              </ul>
+            </div>
+            <div>
+              <h3>Source Modules</h3>
+              <pre class="code-box">research/office_control_plane.py
+research/multi_agent.py
+research/agency_registry.py
+research/skill_learner.py
+research/skill_eval.py</pre>
+            </div>
+          </div>
+        </div>
+
+        <div id="tab-hardware" class="tab-panel card">
+          <div class="grid-2">
+            <div>
+              <h3>Deep Hardware &amp; KV-Cache Admission</h3>
+              <ul class="clean">
+                <li><strong>System32-Pinned Telemetry:</strong> Reads CPU ISA, Commit Charge, NVML VRAM, and WDDM spillover via <code>LOAD_LIBRARY_SEARCH_SYSTEM32</code> without exposing process CLI args.</li>
+                <li><strong>Pure-Python GGUF Parser:</strong> Fail-closed binary header reader (<code>version &lt;= 3</code>, <code>8 MiB</code> cap) calculating <code>sequence_cap()</code> and <code>q8_0/q4_0</code> KV footprints.</li>
+                <li><strong>Loopback Inference Sidecars:</strong> Manages Ollama (<code>11434</code>), <code>llama-server</code>, and <code>sd-cli</code> (<code>11435</code>) with Gate 1/3 checks, 300s idle reaper, and Win32 <code>EmptyWorkingSet</code> trimming.</li>
+              </ul>
+            </div>
+            <div>
+              <h3>Source Modules</h3>
+              <pre class="code-box">research/hardware_deep_probe.py
+research/model_resource_manager.py
+research/model_family_spec.py
+research/local_sidecars.py
+research/memory_optimizer.py</pre>
+            </div>
+          </div>
+        </div>
+
+        <div id="tab-ui" class="tab-panel card">
+          <div class="grid-2">
+            <div>
+              <h3>Self-Hosted Generative UI &amp; SEP-1865 MCP</h3>
+              <ul class="clean">
+                <li><strong>Offline OpenUI Bundle:</strong> Streams charts, tables, KPIs, and forms inline via Zod v4 (<code>jitless: true</code>) while blocking scripts, SVG data URIs, and remote images.</li>
+                <li><strong>Query() &amp; Mutation() Dispatch:</strong> Read-only diagnostics run automatically with secret scrubbing; state changes require explicit HITL approval.</li>
+                <li><strong>SEP-1865 MCP Apps Host:</strong> Five native monochrome panes (<code>ui://hugur/*</code>) plus sandboxed external <code>&lt;iframe sandbox="allow-scripts"&gt;</code> isolation.</li>
+              </ul>
+            </div>
+            <div>
+              <h3>Source Modules</h3>
+              <pre class="code-box">desktop/openui_bundle/
+desktop/ui/openui_host.js
+desktop/ui/mcp_app_host.js
+research/openui_catalog.py
+research/openui_tools.py
+research/mcp_apps_host.py</pre>
+            </div>
+          </div>
+        </div>
+
+        <div id="tab-graph" class="tab-panel card">
+          <div class="grid-2">
+            <div>
+              <h3>Topic Isolation DAG &amp; Graphify Engine</h3>
+              <ul class="clean">
+                <li><strong>&lt;15ms Semantic Topic Router:</strong> Routes unrelated side questions into <code>isolated_side_branch</code> histories and gates open codebase injection.</li>
+                <li><strong>Incremental Graphify AST Index:</strong> Extracts Python, JS/TS, Rust, Go, C, and Markdown symbols with Leiden/Louvain clusters, <code>god_nodes()</code>, and <code>blast_radius()</code>.</li>
+                <li><strong>Time-Decayed Reflections &amp; TOON:</strong> 30-day exponential decay lessons plus TOON &amp; <code>SmartCrusher</code> token compression.</li>
+              </ul>
+            </div>
+            <div>
+              <h3>Source Modules</h3>
+              <pre class="code-box">research/topic_router.py
+research/conversation_dag.py
+research/graph_bridge.py
+research/memory_reflector.py
+research/prompt_optimizer.py</pre>
+            </div>
+          </div>
+        </div>
+
+        <div id="tab-tools" class="tab-panel card">
+          <div class="grid-2">
+            <div>
+              <h3>Computer Use, Terminal Dock &amp; Tools Hub</h3>
+              <ul class="clean">
+                <li><strong>Observe-Plan-Act-Verify:</strong> <code>CredentialGuard</code> pauses before password managers/<code>.env</code>; dHash delta checks &amp; DPI Zoom ROI prevent blind loops.</li>
+                <li><strong>Interactive Permission Dock:</strong> Stages PowerShell/CMD and GitHub PR/CI operations behind <code>Allow Once</code> / <code>Allow for Project</code> / <code>Decline</code>.</li>
+                <li><strong>Tools Hub v2.2:</strong> PyOD ECOD/COPOD/Cosine-KNN AI detector, deterministic SemanticGuard humanizer, grammar/plagiarism checks, and PDF/DOCX extraction.</li>
+              </ul>
+            </div>
+            <div>
+              <h3>Source Modules</h3>
+              <pre class="code-box">research/desktop_orchestrator.py
+research/desktop_verifier.py
+research/webapp_verifier.py
+research/terminal_executor.py
+research/github_tools.py
+research/humanizer_engine.py</pre>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="quickstart">
+      <div class="container">
+        <h2>30-Second Developer Quickstart</h2>
+        <p class="sub">Run HUGUR CLI and the Rust verification core locally on Windows or Linux.</p>
+        <div class="card">
+          <div class="copy-bar">
+            <span>Windows PowerShell Quickstart</span>
+            <button class="btn btn-sm" id="copy-qs" type="button">Copy Commands</button>
+          </div>
+          <pre class="code-box" id="qs-code">git clone https://github.com/hirushasuhan/Project-HUGUR.git
+cd Project-HUGUR
+.\install.bat
+
+hugur doctor --skip-smoke
+hugur analyze .\research
+hugur code "Write binary search in python"</pre>
+        </div>
+      </div>
+    </section>
+
+    <section id="security">
+      <div class="container">
+        <h2>Defense-in-Depth Security Architecture</h2>
+        <p class="sub">Every guarantee is tied to automated negative-control tests and tracked across boundaries B1–B8 in the Threat Model.</p>
+        <table>
+          <thead>
+            <tr>
+              <th>Boundary</th>
+              <th>Protection</th>
+              <th>Primary Modules</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>B1</code> Bridge &amp; WebView</td>
+              <td>Per-launch <code>X-HUGUR-Token</code>, strict Origin/Host echo, ephemeral port 0, strict Tauri CSP</td>
+              <td><code>desktop/bridge_server.py</code>, <code>tauri.conf.json</code></td>
+            </tr>
+            <tr>
+              <td><code>B2</code> Network &amp; Air-Gap</td>
+              <td>Canonical CIDR SSRF table (87 vectors), IP pinning, fail-closed <code>AIRGAP_OFFLINE</code> toggle</td>
+              <td><code>core/src/url_policy.rs</code>, <code>research/net_guard.py</code></td>
+            </tr>
+            <tr>
+              <td><code>B4 / B6</code> Policy &amp; Sandbox</td>
+              <td><code>#![deny(unsafe_code)]</code> Rust core, 10,000-case fuzzing, AppContainer / Bubblewrap + AST Guard</td>
+              <td><code>core/src/</code>, <code>research/verify_loop.py</code></td>
+            </tr>
+            <tr>
+              <td><code>B8</code> Signed Updates</td>
+              <td>Ed25519 manifests, pinned <code>CONSTITUTION.md</code> SHA-256, non-downgrade SemVer checks</td>
+              <td><code>research/updater.py</code>, <code>core/src/updater.rs</code></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container footer-flex">
+      <div><strong>HUGUR AI (Project-HUGUR)</strong> &middot; MIT License &middot; Created by <a href="https://github.com/hirushasuhan"><strong>@hirushasuhan</strong></a></div>
+      <div>
+        <a href="https://github.com/hirushasuhan/Project-HUGUR/blob/master/SECURITY.md">Security</a> &middot;
+        <a href="https://github.com/hirushasuhan/Project-HUGUR/blob/master/CONTRIBUTING.md">Contributing</a> &middot;
+        <a href="https://github.com/hirushasuhan/Project-HUGUR/blob/master/docs/FEATURES_AND_DIAGRAMS.md">Diagrams</a>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    const root = document.documentElement;
+    const toggleBtn = document.getElementById('theme-toggle');
+    toggleBtn.addEventListener('click', () => {
+      root.classList.toggle('light');
+      toggleBtn.textContent = root.classList.contains('light') ? 'Dark Mode' : 'Light Mode';
+    });
+
+    document.querySelectorAll('.tab-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('.tab-btn').forEach((b) => b.classList.remove('active'));
+        document.querySelectorAll('.tab-panel').forEach((p) => p.classList.remove('active'));
+        btn.classList.add('active');
+        document.getElementById('tab-' + btn.dataset.tab).classList.add('active');
+      });
+    });
+
+    document.getElementById('copy-qs').addEventListener('click', async (e) => {
+      const text = document.getElementById('qs-code').textContent;
+      try {
+        await navigator.clipboard.writeText(text);
+        e.target.textContent = 'Copied';
+        setTimeout(() => { e.target.textContent = 'Copy Commands'; }, 1800);
+      } catch (_) {}
+    });
+  </script>
+</body>
+</html>

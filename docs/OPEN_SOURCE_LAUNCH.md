@@ -12,8 +12,8 @@ Apply these directly in **GitHub Repository -> Gear Icon (About)** on `https://g
 > Local-first AI Agent Workstation (Tauri 2.0 + Rust Policy Core + Python). Runs Ollama & llama.cpp with GGUF KV-cache physics, offline air-gap mode, sandboxed code execution, Virtual Software Office (165 roles), Graphify AST maps, Generative UI (openui-lang), and SEP-1865 MCP Apps.
 
 ### Website Field
-Set to the release page or live docs index:
-`https://github.com/hirushasuhan/Project-HUGUR#interactive-feature-explorer`
+Set to the GitHub Pages portal (deployed by `.github/workflows/pages.yml` from `website/`):
+`https://hirushasuhan.github.io/Project-HUGUR/`
 
 ### Recommended GitHub Topics (Up to 20 tags)
 Copy and add these exact topics so GitHub internal search indexes HUGUR across all relevant ecosystems:
@@ -40,11 +40,10 @@ ai-agent, local-llm, tauri, rust, python, ollama, llama-cpp, mcp, model-context-
 GitHub links shared on X, Reddit, LinkedIn, Discord, and Hacker News use Open Graph metadata:
 
 1. **Social Preview Image (`Settings -> General -> Social preview`):**
-   - Upload a **1280 x 640 px** monochrome dark banner featuring:
-     - `public/hugur-logo-512.png`
-     - Crisp title: `HUGUR AI`
-     - Subtitle: `Local-First AI Workstation | Tauri 2.0 + Rust + GGUF KV Physics + Air-Gap Mode`
-2. **Demo GIF / Video Walkthrough (Recommended Addition to `README.md`):**
+   - Upload the generated **1280 x 640 px** monochrome banner at `public/hugur-social-preview.png` (featuring `public/hugur-logo-512.png`, `HUGUR AI`, runtime stack, GGUF KV physics, OpenUI + MCP Apps, and T1–T55 security callouts).
+2. **Copy-Paste Launch Assets (`docs/LAUNCH_KIT.md`):**
+   - Use [LAUNCH_KIT.md](LAUNCH_KIT.md) for pre-written Awesome-List PRs, 5 `good first issue` templates, and Show HN / Reddit launch posts.
+3. **Demo GIF / Video Walkthrough (Recommended Addition to `README.md`):**
    - Top-starred agent repos convert 2–4x higher when visitors see the software working within 5 seconds.
    - Record a crisp 20–30 second 1080p MP4/GIF (zero audio needed) showing:
      1. HUGUR Studio Monochrome UI + Hardware & KV Context Inspector (`v1.5.3-beta.5`)
