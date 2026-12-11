@@ -60,7 +60,9 @@ class TestTernaryBonsaiAndImageGeneration(unittest.TestCase):
         chosen = cloud_ai.resolve_local_virtual_model("auto:smart", installed)
         self.assertEqual(chosen, "ternary-bonsai-2.5-27b-q2_0")
 
-        with patch.object(multi_agent, "discover_available_models", return_value=installed):
+        with tempfile.TemporaryDirectory() as td, patch.dict(
+            os.environ, {"PAI_TEAM_CONFIG": str(Path(td) / "team_config.json")}
+        ), patch.object(multi_agent, "discover_available_models", return_value=installed):
             reg = multi_agent.TeamRoleModelRegistry()
             self.assertEqual(reg.role_models["senior_developer"], "ternary-bonsai-2.5-27b-q2_0")
             self.assertEqual(reg.role_models["debugger"], "ternary-bonsai-2.5-27b-q2_0")

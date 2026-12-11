@@ -1,5 +1,60 @@
 # Changelog
 
+## [1.5.3-beta.6] — 2026-12-12 — Self-Hosted Generative UI (`openui-lang`), Interactive OSS Docs & CI Fixes
+
+### Self-Hosted Generative UI (`openui-lang`)
+- **Offline Bundled OpenUI Runtime (`desktop/openui_bundle/`, `desktop/ui/openui_host.js`, `desktop/ui/openui_theme.css`)**: Added self-hosted offline OpenUI bundle (`desktop/ui/assets/openui/openui-bundle.min.js`) using Zod v4 with `jitless: true`, theme-synchronized monochrome styling, `ElementErrorBoundary` fallback, and custom `hugurSanitizeHref` / `hugurSanitizeImageSrc` sanitizers blocking `javascript:`, `data:image/svg+xml`, and external remote image URLs (`T55`).
+- **Tier-Aware OpenUI Prompting & Tool Dispatch (`research/openui_catalog.py`, `research/openui_tools.py`)**: Dynamically scales `openui-lang` system prompts (`off` | `tiny` | `micro` | `compact` | `full`) to hardware context tiers, strips `]]>openui:scripts` blocks, provides zero-prompt read-only workstation `Query()` tools (`hugur_disk_report`, `hugur_battery_report`, `hugur_processes_report`, `hugur_wifi_report`, `hugur_hardware_snapshot`) scrubbed via `_scrub_payload`, and enforces HITL `confirm: true` confirmation on mutating `Mutation()` tool calls via `/api/openui/tool_call` and token-authenticated SSE `/api/chat/stream`.
+
+## [1.5.3-beta.5] — 2026-12-09 — Monochrome Hardware & KV Context Inspector UI, Inline Settings & Tauri CSP
+
+### Desktop Inspector & Settings Controls
+- **Native Hardware & KV Context Inspector (`desktop/ui/mcp_app_host.js`, `desktop/ui/app.js`)**: Upgraded `ui://hugur/hardware-resource-inspector` and Settings controls (`#setting-hw-profile`, `#btn-reclaim-hw-mem`, `#hw-fit-matrix-list`) to render monochrome native Studio DOM with live GGUF fit matrices, VRAM/RAM Commit Charge readouts, and working-set memory reclamation.
+- **Tauri CSP Tightening**: Hardened `desktop/src-tauri/tauri.conf.json` Content Security Policy and updated `research/mcp_apps_host.py` contracts.
+
+## [1.5.3-beta.4] — 2026-12-09 — Updater Rate-Limit Resilience & CI Hardening
+
+### Auto-Updater & Hardware Probe CI
+- **GitHub `releases.atom` Rate-Limit Fallback (`desktop/bridge_server.py`)**: Added SSRF-screened Atom feed and `expanded_assets` fallback (2 MiB response ceiling, `<!DOCTYPE`/`<!ENTITY` rejection, strict download prefix validation, numeric SemVer pre-release ordering) for GitHub API `403`/`429` rate limits, plus auto-beta channel defaults for `-beta` builds.
+- **Pinned DLL CI Gate (`research/tests/test_ctypes_allowlist.py`)**: Approved `LOAD_LIBRARY_SEARCH_SYSTEM32`-pinned DLL resolution in `research/hardware_deep_probe.py` and deduplicated `ThoughtGraph` methods (`research/thought_graph.py`).
+
+## [1.5.3-beta.3] — 2026-12-09 — Deep Hardware Physics, Topic Isolation DAG, Graphify AST Engine, SEP-1865 MCP Apps & OTel Evals
+
+### Topic Router & Conversation DAG (`T48`)
+- **Semantic Topic Isolation (`research/topic_router.py`, `research/conversation_dag.py`)**: Replaced flat history windows with a `<15ms` `SemanticTopicRouter` (`same_topic`, `resume_topic`, `isolated_side_branch`, `soft_boundary`) and `TopicBranch` DAG persistence, gating open workspace context injection via `should_attach_workspace()`.
+
+### Graphify AST Engine & Time-Decayed Memory (`T49`)
+- **Workspace Graph Bridge (`research/graph_bridge.py`, `research/memory_reflector.py`)**: Added incremental SHA-256 cached AST extraction, Leiden/Louvain/label-prop community clustering, `god_nodes()`, `find_import_cycles()`, `blast_radius()`, sub-350 ms `WorkspaceGraphWatcher`, and 30-day half-life decayed `ReflectionStore` lessons (`FOLLOW_SYMLINKS=False`, `512 MiB` ceiling).
+
+### Deep Hardware Manager & GGUF KV Physics (`T52`, `T53`, `T54`)
+- **Deep Probe & KV Calculator (`research/hardware_deep_probe.py`, `research/model_resource_manager.py`, `research/model_family_spec.py`)**: Added System32-pinned NVML/DXGI/Commit Charge telemetry, pure-Python fail-closed `.gguf` header parser (`version <= 3`, `8 MiB` scan limit), Overmind `sequence_cap()` / `--cache-ram` / `--fit-target` KV-cache sizing, and 3-zone canonical prefix blocks.
+
+### SEP-1865 MCP Apps, Observability & Replay (`T50`, `T51`)
+- **MCP Apps Host (`research/mcp_apps_host.py`, `desktop/ui/mcp_app_host.js`)**: Implemented `ui://` resource contract (`text/html;profile=mcp-app`, 10 MiB cap), fail-closed `_meta.ui.csp`, `textContent`-only native Studio DOM panes (`thinking-graph-explorer`, `desktop-autonomy-live`, `skill-eval-viewer`, `hardware-resource-inspector`, `eval-replay-matrix`), and sandboxed `allow-scripts` external iframes.
+- **OTel Traces, Replay & Evaluations (`research/agent_trace_otel.py`, `research/replay_simulator.py`, `research/trajectory_evals.py`, `research/ast_chassis_verifier.py`)**: Added secret-scrubbed OTel-GenAI JSONL span collection, 3-tier side-effect-free replay simulation, AST-sandboxed trajectory evaluators, and live AST chassis anchor verification.
+- **Closed-Loop Autonomy & Skill Eval (`research/desktop_verifier.py`, `research/webapp_verifier.py`, `research/skill_eval.py`)**: Added `CredentialGuard`, DPI-calibrated zoom ROI, perceptual dHash `ActionDeltaVerifier`, `StuckPivotController`, Playwright loopback webapp verification, and Anthropic-style dual grader & 60/40 trigger optimization.
+
+## [1.5.3-beta.2] — 2026-12-07 — Virtual Software Office Control Plane, Terminal Dock, GitHub Tools & Fine-Tune Studio
+
+### Paperclip-Inspired Virtual Software Office (`T46`)
+- **Organizational Control Plane (`research/office_control_plane.py`, `research/multi_agent.py`)**: Added `OrgRoster`, atomic `SprintTicket` / `TicketBoard` (`409 Conflict` checkout lock & acyclic blocker checks), `BudgetPolicy` (80% alert / 100% auto-pause circuit breaker), workspace-mtime-gated scheduled routines, PARA organizational memory (`~/.pai/office/para/`), and peer escalation.
+
+### Terminal Executor, GitHub Tools & Token Compression (`T43`, `T45`)
+- **Tiered Terminal & GitHub Automation (`research/terminal_executor.py`, `research/github_tools.py`)**: Added fail-closed catastrophic command filtering, instant safe read-only commands, Interactive Permission Dock (`Allow Once` / `Allow for Project` / `Decline`), loopback static preview resolution, background dev-server control, and DPAPI-encrypted GitHub PR/CI operations.
+- **Token Optimizer & Fine-Tune Lab (`research/prompt_optimizer.py`, `research/finetune_studio.py`)**: Added TOON tabular encoding, `SmartCrusher` anomaly preservation, bounded `CCRCache`, and secret-screened ShareGPT/GRPO QLoRA training script/notebook generation.
+
+## [1.5.3-beta.1] — 2026-12-06 — Writing Tools Hub, AI Detector v2.2, Humanizer, Grammar & Plagiarism (`T44`)
+
+- **Tools Hub & Text Analysis (`research/humanizer_engine.py`, `desktop/bridge_server.py`, `desktop/ui/`)**: Delivered PyOD-inspired ECOD/COPOD/Cosine-KNN AI detection fused with local logprob predictability, deterministic humanization with `SemanticGuard` anchor/polarity preservation, grammar checking, air-gap-gated plagiarism search, and `10 MiB`-bounded PDF/DOCX extraction.
+
+## [1.5.2] — 2026-12-05 — Workstation Polish, Citation Filtering & Verified GitHub MCP Registry
+
+- **Grounding & Registry (`research/internet_service.py`, `research/mcp_hub.py`)**: Added `filter_relevant_citations` topical overlap gate, full HTML entity decoding, collapsible chat citations toggle, RYG progress indicators, and curated GitHub MCP server registry synchronization routed strictly through `_guarded_urlopen` and air-gap checks.
+
+## [1.5.2-beta.3] — 2026-12-05 — Startup Splash Gate, Scoped Agency Roles, ECC Catalog & PC Diagnostics (`T39`, `T41`, `T42`)
+
+- **Startup Splash & Agency/ECC Catalogs (`desktop/ui/splash.html`, `research/agency_registry.py`, `research/skill_learner.py`, `research/pc_diagnostics.py`)**: Added startup resource gate (`splash.html`), merged and scope-pruned **165** `@mention` Agency+ECC specialist roles (`agency_agents_catalog.json`), **334** ECC skills (`ecc_skills_catalog.json`), **96** ECC commands (`ecc_commands_catalog.json`), procedural `SkillDistiller` with project-isolated `instincts.json`, conversational coreference resolution (`research/thinking_engine.py`), and hardened read-only PC/Wi-Fi diagnostics (`/cmd`).
+
 ## [1.5.2-beta.2] — 2026-12-03 — HUGUR CLI Distribution, Final Copy Cleanup, Shortcut Refresh & Threat Model Sync
 
 ### CLI Distribution & Safe PATH Registration

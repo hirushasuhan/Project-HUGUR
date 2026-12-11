@@ -787,6 +787,12 @@ class TestSelfEvolvingSkillLearnerAndAgency(unittest.TestCase):
         self.assertIsNone(_extract_natural_image_prompt("how do I generate an image in Python?"))
         self.assertIsNone(_extract_natural_image_prompt("oyata mata image ekak hadanna suggetion tikak denna"))
         self.assertIsNone(_extract_natural_image_prompt("give me some image prompt suggestions"))
+        self.assertIsNone(
+            _extract_natural_image_prompt(
+                "Create an interactive project setup form asking for Project Name, Environment (dev, staging, prod dropdown), and Notes, with a Submit button."
+            )
+        )
+        self.assertIsNone(_extract_natural_image_prompt("Create a comparison chart of Python vs Rust"))
         self.assertEqual(
             _extract_llm_image_action_json('{"action": "generate_image", "prompt": "tropical sunset beach"}'),
             "tropical sunset beach",

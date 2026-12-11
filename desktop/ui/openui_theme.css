@@ -1,0 +1,247 @@
+/* ==========================================================================
+   HUGUR Studio <-> OpenUI Monochrome Theme Bridge
+   Maps @openuidev/react-ui CSS custom properties (--openui-*) to HUGUR's
+   architectural monochrome Dark (#000000) and Light (#FFFFFF) tokens.
+   ========================================================================== */
+
+.hugur-openui-slot {
+  margin: 8px 0 10px;
+  width: 100%;
+  max-width: 100%;
+  overflow: visible;
+}
+
+.msg-hybrid-content {
+  width: 100%;
+  min-width: min(560px, 76vw);
+  max-width: 100%;
+}
+
+.hugur-openui-root {
+  width: 100%;
+  font-family: var(--font-sans);
+  color: var(--text-primary);
+}
+
+.hugur-openui-img-blocked {
+  padding: 10px 12px;
+  border: 1px dashed var(--border-frost);
+  border-radius: var(--radius-sm, 4px);
+  background: var(--bg-input);
+  color: var(--text-muted);
+  font-size: 12px;
+  font-family: var(--font-mono);
+}
+
+.hugur-openui-source-details {
+  margin-top: 6px;
+}
+
+.hugur-openui-source-details summary {
+  cursor: pointer;
+  font-size: 11px;
+  color: var(--text-dim);
+  font-family: var(--font-mono);
+  user-select: none;
+}
+
+.hugur-openui-source-pre {
+  margin-top: 6px;
+  padding: 10px;
+  border-radius: var(--radius-sm, 4px);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-code);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-x: auto;
+}
+
+/* Override OpenUI defaults in Dark Mode (beats ThemeProvider wrapper tokens) */
+body.dark-theme .hugur-openui-root,
+body.dark-theme .hugur-openui-root > *,
+:root[data-theme="dark"] .hugur-openui-root,
+:root[data-theme="dark"] .hugur-openui-root > * {
+  --openui-background: #000000;
+  --openui-foreground: #0a0a0a;
+  --openui-popover-background: #121212;
+  --openui-sunk-light: rgba(255, 255, 255, 0.03);
+  --openui-sunk: rgba(255, 255, 255, 0.05);
+  --openui-sunk-deep: rgba(255, 255, 255, 0.09);
+  --openui-elevated-light: rgba(255, 255, 255, 0.05);
+  --openui-elevated: rgba(255, 255, 255, 0.09);
+  --openui-elevated-strong: rgba(255, 255, 255, 0.16);
+  --openui-elevated-intense: rgba(255, 255, 255, 0.28);
+  --openui-highlight-subtle: rgba(255, 255, 255, 0.04);
+  --openui-highlight: rgba(255, 255, 255, 0.08);
+  --openui-highlight-strong: rgba(255, 255, 255, 0.14);
+  --openui-inverted-background: #ffffff;
+
+  --openui-text-neutral-primary: #ffffff;
+  --openui-text-neutral-secondary: #a3a3a3;
+  --openui-text-neutral-tertiary: #737373;
+  --openui-text-neutral-link: #ffffff;
+  --openui-text-brand: #ffffff;
+  --openui-text-accent-primary: #000000;
+  --openui-text-accent-secondary: #262626;
+  --openui-text-accent-tertiary: #525252;
+
+  --openui-interactive-accent-default: #ffffff;
+  --openui-interactive-accent-hover: #e5e5e5;
+  --openui-interactive-accent-pressed: #d4d4d4;
+  --openui-interactive-accent-disabled: rgba(255, 255, 255, 0.3);
+
+  --openui-border-default: #222222;
+  --openui-border-interactive: #2e2e2e;
+  --openui-border-interactive-emphasis: #525252;
+  --openui-border-interactive-selected: #ffffff;
+  --openui-border-accent: rgba(255, 255, 255, 0.18);
+  --openui-border-accent-emphasis: rgba(255, 255, 255, 0.4);
+
+  --openui-info-background: rgba(255, 255, 255, 0.06);
+  --openui-success-background: rgba(34, 197, 94, 0.12);
+  --openui-alert-background: rgba(234, 179, 8, 0.12);
+  --openui-danger-background: rgba(239, 68, 68, 0.12);
+
+  --openui-text-info-primary: #e5e5e5;
+  --openui-text-success-primary: #4ade80;
+  --openui-text-alert-primary: #facc15;
+  --openui-text-danger-primary: #f87171;
+
+  --openui-font-body: var(--font-sans);
+  --openui-font-heading: var(--font-sans);
+  --openui-font-label: var(--font-sans);
+  --openui-font-code: var(--font-mono);
+  --openui-font-numbers: var(--font-mono);
+}
+
+/* Override OpenUI defaults in Light Mode (beats ThemeProvider wrapper tokens) */
+body.light-theme .hugur-openui-root,
+body.light-theme .hugur-openui-root > *,
+:root[data-theme="light"] .hugur-openui-root,
+:root[data-theme="light"] .hugur-openui-root > * {
+  --openui-background: #ffffff;
+  --openui-foreground: #fafafa;
+  --openui-popover-background: #ffffff;
+  --openui-sunk-light: rgba(0, 0, 0, 0.02);
+  --openui-sunk: rgba(0, 0, 0, 0.04);
+  --openui-sunk-deep: rgba(0, 0, 0, 0.08);
+  --openui-elevated-light: rgba(0, 0, 0, 0.04);
+  --openui-elevated: rgba(0, 0, 0, 0.08);
+  --openui-elevated-strong: rgba(0, 0, 0, 0.14);
+  --openui-elevated-intense: rgba(0, 0, 0, 0.25);
+  --openui-highlight-subtle: rgba(0, 0, 0, 0.03);
+  --openui-highlight: rgba(0, 0, 0, 0.06);
+  --openui-highlight-strong: rgba(0, 0, 0, 0.1);
+  --openui-inverted-background: #000000;
+
+  --openui-text-neutral-primary: #000000;
+  --openui-text-neutral-secondary: #525252;
+  --openui-text-neutral-tertiary: #737373;
+  --openui-text-neutral-link: #000000;
+  --openui-text-brand: #000000;
+  --openui-text-accent-primary: #ffffff;
+  --openui-text-accent-secondary: #e5e5e5;
+  --openui-text-accent-tertiary: #a3a3a3;
+
+  --openui-interactive-accent-default: #000000;
+  --openui-interactive-accent-hover: #262626;
+  --openui-interactive-accent-pressed: #404040;
+  --openui-interactive-accent-disabled: rgba(0, 0, 0, 0.3);
+
+  --openui-border-default: #e5e5e5;
+  --openui-border-interactive: #d4d4d4;
+  --openui-border-interactive-emphasis: #737373;
+  --openui-border-interactive-selected: #000000;
+  --openui-border-accent: rgba(0, 0, 0, 0.12);
+  --openui-border-accent-emphasis: rgba(0, 0, 0, 0.35);
+
+  --openui-info-background: rgba(0, 0, 0, 0.04);
+  --openui-success-background: rgba(22, 163, 74, 0.1);
+  --openui-alert-background: rgba(202, 138, 4, 0.12);
+  --openui-danger-background: rgba(220, 38, 38, 0.1);
+
+  --openui-text-info-primary: #262626;
+  --openui-text-success-primary: #15803d;
+  --openui-text-alert-primary: #a16207;
+  --openui-text-danger-primary: #b91c1c;
+
+  --openui-font-body: var(--font-sans);
+  --openui-font-heading: var(--font-sans);
+  --openui-font-label: var(--font-sans);
+  --openui-font-code: var(--font-mono);
+  --openui-font-numbers: var(--font-mono);
+}
+
+/* Architectural containment & spacious polish inside chat message bubbles */
+.hugur-openui-root .openui-card {
+  width: 100% !important;
+  max-width: 100% !important;
+  padding: 18px 20px !important;
+  gap: 16px !important;
+  border: 1px solid var(--border-subtle) !important;
+  background: var(--bg-card) !important;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.04) !important;
+  border-radius: 10px !important;
+  overflow: visible !important;
+}
+
+.hugur-openui-root .openui-card-header {
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--openui-border-default);
+}
+
+.hugur-openui-root .openui-bar-chart-container,
+.hugur-openui-root .openui-line-chart-container,
+.hugur-openui-root .openui-area-chart-container,
+.hugur-openui-root .openui-pie-chart-container,
+.hugur-openui-root .openui-radar-chart-container {
+  padding: 12px 14px;
+  border: 1px solid var(--openui-border-default);
+  border-radius: 8px;
+  background: var(--openui-sunk-light);
+  min-height: 220px;
+  box-sizing: border-box;
+  overflow: visible !important;
+}
+
+.hugur-openui-root .openui-table-container {
+  margin: 4px 0 !important;
+  border: 1px solid var(--openui-border-default) !important;
+  border-radius: 8px !important;
+  background: var(--openui-background);
+}
+
+.hugur-openui-root .openui-table-head {
+  background: var(--openui-sunk) !important;
+  font-weight: 600;
+}
+
+.hugur-openui-root .openui-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 14px 16px;
+  border: 1px solid var(--openui-border-default);
+  border-radius: 8px;
+  background: var(--openui-sunk-light);
+}
+
+.hugur-openui-root .openui-follow-up-block,
+.hugur-openui-root [class*="followup"] {
+  padding-top: 6px;
+}
+
+.hugur-openui-root svg {
+  max-width: none;
+  max-height: none;
+}
+
+.hugur-openui-root button,
+.hugur-openui-root input,
+.hugur-openui-root select,
+.hugur-openui-root textarea {
+  font-family: var(--font-sans);
+}

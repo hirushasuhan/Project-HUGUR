@@ -89,11 +89,21 @@ class TestDeepHardwareAndResourcePhysics(unittest.TestCase):
                 os.chdir(old_cwd)
 
     def test_deep_snapshot_and_memory_commit(self):
-        snap = hardware_deep_probe.get_deep_hardware_snapshot(cpu_sample_ms=10)
+        import ctypes
+        import gc
+
+        self.assertEqual(ctypes.sizeof(hardware_deep_probe._NvmlProcessInfo), 16)
+        self.assertEqual(ctypes.sizeof(hardware_deep_probe._NvmlProcessInfoV2), 24)
+        for _ in range(3):
+            snap = hardware_deep_probe.get_deep_hardware_snapshot(cpu_sample_ms=10)
+            gc.collect()
         self.assertEqual(snap["schema_version"], 2)
         self.assertIn("cpu", snap)
         self.assertIn("memory", snap)
         self.assertIn("gpu", snap)
+        for gpu in snap["gpu"].get("gpus") or []:
+            for proc in gpu.get("compute_processes") or []:
+                self.assertNotIn(proc.get("pid"), (0, 0xFFFFFFFF))
         self.assertIn(snap["budget"]["compute_tier"], ("HIGH", "BALANCED", "COMPRESSED"))
 
     def test_bridge_adaptive_budget_bugfix(self):

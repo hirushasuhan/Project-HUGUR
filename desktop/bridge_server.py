@@ -260,6 +260,8 @@ try:
         ast_chassis_verifier,
         hardware_deep_probe,
         model_resource_manager,
+        openui_catalog,
+        openui_tools,
         replay_simulator,
         trajectory_evals,
         webapp_verifier,
@@ -357,6 +359,8 @@ except ImportError:
     import ast_chassis_verifier
     import hardware_deep_probe
     import model_resource_manager
+    import openui_catalog
+    import openui_tools
     import replay_simulator
     import trajectory_evals
     import webapp_verifier
@@ -724,13 +728,14 @@ def _store_team_run_snapshot(run_id: str, patch: Dict[str, Any]) -> None:
 
 
 class ChatJobManager:
-    """Manages asynchronous background chat queries and session persistence.
+    """Manages asynchronous background chat queries, live SSE streams, and session persistence.
     Allows long-running thinking, web grounding, model council, and inference
     to execute uninterrupted in the background even if the UI window is closed to tray.
     """
     def __init__(self):
         self.jobs: Dict[str, Dict[str, Any]] = {}
         self.lock = threading.Lock()
+        self.cond = threading.Condition(self.lock)
         self.sessions_dir = Path.home() / ".pai" / "sessions"
         self.sessions_dir.mkdir(parents=True, exist_ok=True)
         self.executor = concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="pai_chat_worker")
@@ -746,6 +751,9 @@ class ChatJobManager:
                 "phase": "Grounding and reasoning in background...",
                 "created_at": time.time(),
                 "updated_at": time.time(),
+                "partial_text": "",
+                "partial_thinking": "",
+                "events": [],
                 "result": None,
                 "error": None,
                 "user_record": user_record or {
@@ -758,18 +766,45 @@ class ChatJobManager:
             if len(self.jobs) > 100:
                 oldest_key = min(self.jobs.keys(), key=lambda k: self.jobs[k]["created_at"])
                 del self.jobs[oldest_key]
-            return job
+            self.cond.notify_all()
+            return dict(job)
 
     def update_job(self, task_id: str, **kwargs) -> None:
         with self.lock:
             if task_id in self.jobs:
                 self.jobs[task_id].update(kwargs)
                 self.jobs[task_id]["updated_at"] = time.time()
+                if "phase" in kwargs and self.jobs[task_id].get("status") == "running":
+                    self.jobs[task_id]["events"].append({
+                        "type": "phase",
+                        "data": {"phase": str(kwargs["phase"])},
+                    })
+                self.cond.notify_all()
+
+    def emit_event(self, task_id: str, ev_type: str, data: Dict[str, Any]) -> None:
+        with self.lock:
+            job = self.jobs.get(task_id)
+            if not job:
+                return
+            if ev_type == "reset":
+                job["partial_text"] = ""
+                job["partial_thinking"] = ""
+            elif ev_type == "token":
+                job["partial_text"] = job.get("partial_text", "") + str(data.get("delta") or "")
+            elif ev_type == "think":
+                job["partial_thinking"] = job.get("partial_thinking", "") + str(data.get("delta") or "")
+            job.setdefault("events", []).append({"type": ev_type, "data": data})
+            job["updated_at"] = time.time()
+            self.cond.notify_all()
 
     def get_job(self, task_id: str) -> Optional[Dict[str, Any]]:
         with self.lock:
             job = self.jobs.get(task_id)
-            return dict(job) if job else None
+            if not job:
+                return None
+            out = dict(job)
+            out.pop("events", None)
+            return out
 
     def cancel_job(self, task_id: str) -> bool:
         with self.lock:
@@ -778,12 +813,22 @@ class ChatJobManager:
                 self.jobs[task_id]["phase"] = "Stopped by user"
                 self.jobs[task_id]["error"] = "Task stopped by user"
                 self.jobs[task_id]["updated_at"] = time.time()
+                self.jobs[task_id].setdefault("events", []).append({
+                    "type": "aborted",
+                    "data": {"error": "Task stopped by user"},
+                })
+                self.cond.notify_all()
                 return True
         return False
 
     def list_jobs(self) -> List[Dict[str, Any]]:
         with self.lock:
-            return [dict(j) for j in sorted(self.jobs.values(), key=lambda x: x["created_at"], reverse=True)]
+            out = []
+            for j in sorted(self.jobs.values(), key=lambda x: x["created_at"], reverse=True):
+                d = dict(j)
+                d.pop("events", None)
+                out.append(d)
+            return out
 
     def save_turn_to_session_disk(self, session_id: str, user_record: Dict[str, Any], assistant_record: Dict[str, Any]) -> None:
         try:
@@ -2965,6 +3010,8 @@ def _execute_local_ollama_query(
     images: Optional[List[str]] = None,
     num_ctx: int = 4096,
     timeout: float = 150.0,
+    on_token: Optional[Any] = None,
+    abort_fn: Optional[Any] = None,
 ) -> Tuple[bool, str]:
     """Execute inference against local Ollama server on 127.0.0.1:11434 or llama.cpp sidecar for Ternary Bonsai GGUF."""
     low_m = (model_name or "").strip().lower()
@@ -2977,6 +3024,8 @@ def _execute_local_ollama_query(
             max_tokens=min(1200, max(512, num_ctx // 2)),
             min_p=0.0,
             timeout=timeout,
+            on_token=on_token,
+            abort_fn=abort_fn,
         )
     # Pre-inference swapper: evict resident llama.cpp / unrelated Ollama models before booting new Ollama model
     try:
@@ -2990,10 +3039,11 @@ def _execute_local_ollama_query(
     num_ctx = min(num_ctx, int(adm["recommended_ctx_size"]))
     ensure_ollama_server(timeout=8.0)
     ollama_url = "http://127.0.0.1:11434/api/generate"
+    use_stream = callable(on_token)
     payload: Dict[str, Any] = {
         "model": model_name,
         "prompt": prompt,
-        "stream": False,
+        "stream": use_stream,
         "options": {
             "temperature": temperature,
             "num_ctx": num_ctx,
@@ -3012,6 +3062,31 @@ def _execute_local_ollama_query(
         )
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
+                if use_stream and hasattr(resp, "readline"):
+                    chunks: List[str] = []
+                    while True:
+                        if callable(abort_fn) and abort_fn():
+                            return False, "Generation cancelled by user"
+                        raw_ln = resp.readline()
+                        if not raw_ln:
+                            break
+                        ln = raw_ln.decode("utf-8", errors="replace").strip()
+                        if not ln:
+                            continue
+                        try:
+                            obj = json.loads(ln)
+                        except Exception:
+                            continue
+                        tok = obj.get("response") or ""
+                        if tok:
+                            chunks.append(tok)
+                            try:
+                                on_token(tok)
+                            except Exception:
+                                pass
+                        if obj.get("done"):
+                            break
+                    return True, "".join(chunks)
                 d = json.loads(resp.read().decode("utf-8"))
                 return True, d.get("response", "")
         except urllib.error.HTTPError as exc:
@@ -3036,6 +3111,130 @@ def _execute_local_ollama_query(
                 return False, f"Local model execution error ({model_name}): {exc}"
             time.sleep(1.0)
     return False, f"Local model ({model_name}) request failed after retries."
+
+
+def _is_headroom_or_sidecar_failure(msg: str) -> bool:
+    low = (msg or "").lower()
+    return any(
+        tok in low
+        for tok in (
+            "low_headroom_warn",
+            "admission blocked",
+            "not installed in ~/.pai/models/gguf",
+            "llama-server",
+            "insufficient memory",
+            "out of memory",
+            "exceed free ram/vram",
+        )
+    )
+
+
+def _rank_local_fallback_candidates(
+    primary_model: str,
+    installed_names: List[str],
+    has_images: bool = False,
+) -> List[str]:
+    """Order remaining local models from balanced to fast, skipping vision-only models unless needed."""
+    pri_low = (primary_model or "").strip().lower()
+    vision_or_img = ("llava", "moondream", "bakllava", "minicpm-v", "flux", "sdxl", "sd-")
+    remaining: List[str] = []
+    seen = {pri_low} if pri_low else set()
+    for name in installed_names or []:
+        low = (name or "").strip().lower()
+        if not low or low in seen:
+            continue
+        if not has_images and any(v in low for v in vision_or_img):
+            continue
+        seen.add(low)
+        remaining.append(name)
+
+    ordered: List[str] = []
+    pool = list(remaining)
+    while pool:
+        pick = resolve_local_virtual_model("auto", pool)
+        if pick in pool:
+            ordered.append(pick)
+            pool = [x for x in pool if x != pick]
+        else:
+            ordered.append(pool.pop(0))
+    return ordered
+
+
+def _execute_local_with_failover(
+    primary_model: str,
+    installed_names: List[str],
+    prompt: str,
+    *,
+    temperature: float = 0.3,
+    images: Optional[List[str]] = None,
+    num_ctx: int = 4096,
+    timeout: float = 150.0,
+    on_token: Optional[Any] = None,
+    on_reset: Optional[Any] = None,
+    abort_fn: Optional[Any] = None,
+    virtual_route: bool = True,
+) -> Tuple[bool, str, str]:
+    """Run local inference and seamlessly fail over to fitting models on RAM/VRAM headroom blocks."""
+    ok, res = _execute_local_ollama_query(
+        primary_model,
+        prompt,
+        temperature=temperature,
+        images=images,
+        num_ctx=num_ctx,
+        timeout=timeout,
+        on_token=on_token,
+        abort_fn=abort_fn,
+    )
+    if ok:
+        return True, res, primary_model
+    if callable(abort_fn) and abort_fn():
+        return False, res, primary_model
+
+    should_failover = bool(installed_names) and (virtual_route or _is_headroom_or_sidecar_failure(res))
+    if should_failover:
+        candidates = _rank_local_fallback_candidates(
+            primary_model,
+            installed_names,
+            has_images=bool(images),
+        )
+        for cand in candidates:
+            if callable(abort_fn) and abort_fn():
+                return False, "Generation cancelled by user", cand
+            try:
+                if cand.lower().startswith("ternary-bonsai"):
+                    adm_c = check_runtime_admission(cand, size_gb=0.0)
+                    if not adm_c.get("allowed", True):
+                        append_log(f"[Local Failover] Skipping '{cand}' ({str(adm_c.get('reason', 'low headroom'))[:90]}).")
+                        continue
+            except Exception:
+                pass
+            append_log(f"[Local Failover] '{primary_model}' unavailable ({str(res)[:100]}). Falling back to '{cand}'.")
+            if callable(on_reset):
+                try:
+                    on_reset()
+                except Exception:
+                    pass
+            ok_fb, res_fb = _execute_local_ollama_query(
+                cand,
+                prompt,
+                temperature=temperature,
+                images=images,
+                num_ctx=num_ctx,
+                timeout=timeout,
+                on_token=on_token,
+                abort_fn=abort_fn,
+            )
+            if ok_fb:
+                label = f"{cand} (headroom fallback from {primary_model})" if cand.lower() != (primary_model or "").lower() else cand
+                return True, res_fb, label
+            res = res_fb
+
+    if _is_headroom_or_sidecar_failure(res):
+        res = (
+            f"Not enough free RAM/VRAM right now to load `{primary_model}` ({res}). "
+            "Close heavy background apps, pick a smaller local model (such as `qwen3.5:4b` or `llama3.2:3b`), or enable Cloud AI."
+        )
+    return False, res, primary_model
 
 
 def run_local_model_fusion(
@@ -3932,6 +4131,9 @@ def _resolve_ui_dir(desktop_dir: Optional[Path] = None) -> Path:
 _IMAGE_NON_VISUAL_EXCLUSION_RE = re.compile(
     r"\b(?:website|web\s*app|webapp|html|css|javascript|typescript|react|next\.?js|vue|python|code|script|"
     r"api|endpoint|server|sql|database|unit\s*test|pytest|bug|error|traceback|function|class\s+|algorithm|"
+    r"form|dropdown|select|button|submit|input\s*field|survey|questionnaire|checklist|schedule|timeline|"
+    r"chart|bar\s*chart|line\s*chart|pie\s*chart|graph|table|dashboard|report|forecast|weather|analysis|analyze|"
+    r"compare|comparison|summary|plan|guide|tutorial|openui|interactive|workflow|calculator|tracker|"
     r"how\s+to\b|how\s+do\b|what\s+is\b|why\s+does\b|explain\b|summarize\b|translate\b|essay|email|article)\b",
     re.IGNORECASE,
 )
@@ -4165,8 +4367,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(content)
                 return
-        elif path == "/style.css":
-            css_file = ui_dir / "style.css"
+        elif path in ("/style.css", "/openui_theme.css"):
+            css_file = ui_dir / path.lstrip("/")
             if css_file.is_file():
                 content = css_file.read_bytes()
                 self.send_response(200)
@@ -4179,7 +4381,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(content)
                 return
-        elif path in ("/app.js", "/mcp_app_host.js"):
+        elif path in ("/app.js", "/mcp_app_host.js", "/openui_host.js"):
             js_file = ui_dir / path.lstrip("/")
             if js_file.is_file():
                 content = js_file.read_bytes()
@@ -4225,13 +4427,34 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 self.wfile.write(content)
                 return
         elif path.startswith("/assets/"):
-            fname = Path(path[len("/assets/"):]).name
-            asset_file = ui_dir / "assets" / fname
-            if not asset_file.is_file():
-                asset_file = desktop_dir / "assets" / fname
-            if asset_file.is_file():
+            rel_asset = path[len("/assets/"):].strip("/")
+            rel_parts = [p for p in rel_asset.split("/") if p]
+            if not rel_parts or any(p in (".", "..") or "\\" in p for p in rel_parts):
+                self._send_error_response(403, "Forbidden asset path")
+                return
+            asset_file = None
+            for base_assets in (ui_dir / "assets", desktop_dir / "assets"):
+                try:
+                    base_resolved = base_assets.resolve()
+                    cand = (base_assets.joinpath(*rel_parts)).resolve()
+                    if cand.is_relative_to(base_resolved) and cand.is_file():
+                        asset_file = cand
+                        break
+                except Exception:
+                    continue
+            if asset_file is not None:
                 content = asset_file.read_bytes()
-                ctype = "image/png" if fname.endswith(".png") else "image/x-icon"
+                low_name = asset_file.name.lower()
+                if low_name.endswith(".js"):
+                    ctype = "application/javascript; charset=utf-8"
+                elif low_name.endswith(".css"):
+                    ctype = "text/css; charset=utf-8"
+                elif low_name.endswith(".png"):
+                    ctype = "image/png"
+                elif low_name.endswith(".svg"):
+                    ctype = "image/svg+xml"
+                else:
+                    ctype = "image/x-icon"
                 self.send_response(200)
                 self.send_header("Content-Type", ctype)
                 self.send_header("Content-Length", str(len(content)))
@@ -4583,7 +4806,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 "success": True,
                 "profile": asdict(profile) if profile else None,
             })
-        # 14e. Chat Job Status & List
+        # 14e. Chat Job Status, SSE Stream & List
         elif path == "/api/chat/status":
             task_id = query_params.get("task_id", [""])[0]
             job = _chat_job_manager.get_job(task_id)
@@ -4591,6 +4814,13 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 self._send_json({"success": True, "task": job})
             else:
                 self._send_json({"success": False, "error": f"Job not found: {task_id}"}, status=404)
+        elif path == "/api/chat/stream":
+            task_id = query_params.get("task_id", [""])[0]
+            try:
+                offset = max(0, int(query_params.get("offset", ["0"])[0] or "0"))
+            except ValueError:
+                offset = 0
+            self._handle_chat_stream(task_id, offset=offset)
         elif path == "/api/chat/jobs":
             self._send_json({"success": True, "jobs": _chat_job_manager.list_jobs()})
         # 15. Software Updates
@@ -5229,6 +5459,17 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             dispatch_res = _mcp_apps_host.dispatch_app_tool_call(t_name, t_args, confirm=is_confirm)
             st_code = 403 if dispatch_res.get("needs_confirmation") else (200 if dispatch_res.get("ok") else 400)
             self._send_json({"success": bool(dispatch_res.get("ok")), **dispatch_res}, status=st_code)
+        elif path == "/api/openui/tool_call":
+            t_name = str(body.get("name") or "").strip()
+            t_args = body.get("arguments") if isinstance(body.get("arguments"), dict) else {}
+            is_confirm = bool(body.get("confirm") or body.get("confirmed"))
+            st_code, t_res = openui_tools.execute_openui_tool(
+                t_name,
+                t_args,
+                confirm=is_confirm,
+                mcp_hub=_mcp_hub,
+            )
+            self._send_json(t_res, status=st_code)
         # 14. MCP Save Server (STDIO + Streamable HTTP/SSE + DPAPI Vault + Toolsets)
         elif path == "/api/mcp/save":
             name = body.get("name", "").strip()
@@ -7545,8 +7786,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 aligned_search_query = f"{last_user_query} {current_prompt}".strip()
 
         # 2. History Compaction:
-        # If history is short (<= 3 messages), format directly
-        if len(valid_msgs) <= 3:
+        # If history is concise (<= 6 messages), preserve verbatim
+        if len(valid_msgs) <= 6:
             formatted = []
             for m in valid_msgs:
                 prefix = "User" if m["role"] == "user" else "Assistant"
@@ -7559,16 +7800,16 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 f"Current User Request:\n{current_prompt}"
             )
         else:
-            # Compact older turns into salient points and keep last 2 turns verbatim
-            older_turns = valid_msgs[:-2]
-            recent_turns = valid_msgs[-2:]
+            # Compact older turns into salient points and keep last 6 messages (3 exchanges) verbatim
+            older_turns = valid_msgs[:-6]
+            recent_turns = valid_msgs[-6:]
 
             bullets = []
             for m in older_turns:
                 label = "User asked" if m["role"] == "user" else "Assistant replied"
-                snippet = m["content"][:160].replace("\n", " ").strip()
+                snippet = m["content"][:220].replace("\n", " ").strip()
                 bullets.append(f"- {label}: \"{snippet}\"")
-            compact_summary = "\n".join(bullets[-6:])
+            compact_summary = "\n".join(bullets[-12:])
 
             recent_formatted = []
             for m in recent_turns:
@@ -7624,7 +7865,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
 
         return False, None, None
 
-    def _execute_chat_pipeline_sync(self, body: Dict[str, Any]) -> Dict[str, Any]:
+    def _execute_chat_pipeline_sync(self, body: Dict[str, Any], task_id: Optional[str] = None) -> Dict[str, Any]:
         """Execute chat completion, optionally ground in project files & fact-check."""
         raw_prompt = body.get("prompt", "").strip()
         model = body.get("model") or get_current_model()
@@ -8308,12 +8549,13 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 effective_history = []
             elif topic_routing.decision == "soft_boundary":
                 aligned_search_query = topic_routing.aligned_search_query or mention_clean_query
+                # Keep the most recent turns on soft topic drift instead of wiping immediate chat memory
+                effective_history = [m for m in (history or [])[-4:] if isinstance(m, dict)]
                 contextual_prompt = (
                     f"{topic_routing.soft_anchor_text}\n\nCurrent User Request:\n{mention_clean_query}"
                     if topic_routing.soft_anchor_text
                     else mention_clean_query
                 )
-                effective_history = []
             else:
                 effective_history = topic_routing.isolated_history
                 aligned_search_query, contextual_prompt = self._compact_and_align_conversation_history(
@@ -8564,14 +8806,32 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 f"Explain that you are running inside HUGUR AI Workstation and name the active underlying model above.\n"
                 f"</station_runtime_identity>\n"
             )
+        is_cloud_target = bool(is_cloud_model(model) and not is_direct_local)
         ctx_budget = _get_adaptive_budget(
-            is_cloud=(is_cloud_model(model) and not is_direct_local),
+            is_cloud=is_cloud_target,
             deep_mode=is_deep_think,
             has_project=bool(project_path),
         )
         ctx_size = ctx_budget.num_ctx
         temp_val = float(body.get("temperature", 0.3))
         deep_graph_mermaid = ""
+
+        ui_mode_req = str(body.get("ui_mode") or "auto").strip().lower()
+        client_surface_req = str(body.get("client_surface") or "desktop_studio").strip().lower()
+        openui_decision = openui_catalog.select_openui_profile(
+            mention_clean_query or raw_prompt,
+            ui_mode=ui_mode_req,
+            client_surface=client_surface_req,
+            context_tier=ctx_budget.tier,
+            num_ctx=ctx_size,
+            is_cloud=is_cloud_target or (is_virtual and can_use_cloud),
+            is_team_mode=is_team_mode,
+            is_council=bool(is_council or is_council_command),
+            is_station_identity=bool(is_station_identity_q),
+            is_casual_greeting=bool(is_casual_greeting),
+            tool_names=openui_tools.list_readonly_openui_tool_names() if bool(body.get("openui_enable_tools", False)) else None,
+        )
+        openui_guidance = f"\n{openui_decision.prompt_block}\n" if openui_decision.prompt_block else ""
 
         coref_guidance = (
             f"\n<resolved_topic_reference>\n{coref_eval.context_hint}\n</resolved_topic_reference>\n"
@@ -8598,7 +8858,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             tool_index_prompt=tool_idx_ctx,
             grounding_context=grounding_context,
             project_context=proj_context,
-            extra_guidance=f"{topic_scope_note}{coref_guidance}{puzzle_guidance}\n{clarification_guidance}",
+            extra_guidance=f"{topic_scope_note}{coref_guidance}{puzzle_guidance}\n{clarification_guidance}{openui_guidance}",
             history_turns=effective_history,
             budget_shares=context_mode_eval.budget_shares,
             context_mode=context_mode_eval.mode,
@@ -8612,34 +8872,122 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         tool_trace: List[Dict[str, Any]] = []
         pending_mcp_hitl = None
 
-        def _invoke_active_llm(sys_p: str, usr_p: str) -> Tuple[bool, str]:
+        _stream_state = {"in_think": False, "buf": ""}
+
+        def _on_stream_token(chunk: str) -> None:
+            if not task_id or not chunk:
+                return
+            _stream_state["buf"] += chunk
+            while _stream_state["buf"]:
+                buf = _stream_state["buf"]
+                if not _stream_state["in_think"]:
+                    idx = buf.find("<think>")
+                    if idx >= 0:
+                        if idx > 0:
+                            _chat_job_manager.emit_event(task_id, "token", {"delta": buf[:idx]})
+                        _stream_state["buf"] = buf[idx + 7 :]
+                        _stream_state["in_think"] = True
+                        continue
+                    # Hold trailing partial "<think>" prefix across chunk boundaries
+                    hold = 0
+                    for k in range(min(len(buf), 6), 0, -1):
+                        if "<think>".startswith(buf[-k:]):
+                            hold = k
+                            break
+                    emit_part = buf[: len(buf) - hold] if hold else buf
+                    if emit_part:
+                        _chat_job_manager.emit_event(task_id, "token", {"delta": emit_part})
+                    _stream_state["buf"] = buf[len(buf) - hold :] if hold else ""
+                    break
+                else:
+                    idx = buf.find("</think>")
+                    if idx >= 0:
+                        if idx > 0:
+                            _chat_job_manager.emit_event(task_id, "think", {"delta": buf[:idx]})
+                        _stream_state["buf"] = buf[idx + 8 :]
+                        _stream_state["in_think"] = False
+                        continue
+                    hold = 0
+                    for k in range(min(len(buf), 7), 0, -1):
+                        if "</think>".startswith(buf[-k:]):
+                            hold = k
+                            break
+                    emit_part = buf[: len(buf) - hold] if hold else buf
+                    if emit_part:
+                        _chat_job_manager.emit_event(task_id, "think", {"delta": emit_part})
+                    _stream_state["buf"] = buf[len(buf) - hold :] if hold else ""
+                    break
+
+        def _flush_stream_tail() -> None:
+            if not task_id or not _stream_state["buf"]:
+                return
+            rem = _stream_state["buf"]
+            _stream_state["buf"] = ""
+            ev_t = "think" if _stream_state["in_think"] else "token"
+            _chat_job_manager.emit_event(task_id, ev_t, {"delta": rem})
+
+        def _reset_stream_state() -> None:
+            _stream_state["in_think"] = False
+            _stream_state["buf"] = ""
+            if task_id:
+                _chat_job_manager.emit_event(task_id, "reset", {})
+
+        def _is_job_aborted() -> bool:
+            if _chat_abort_event.is_set():
+                return True
+            if task_id:
+                cur = _chat_job_manager.get_job(task_id)
+                if cur and cur.get("status") == "aborted":
+                    return True
+            return False
+
+        stream_cb = _on_stream_token if task_id else None
+        reset_cb = _reset_stream_state if task_id else None
+        abort_cb = _is_job_aborted if task_id else None
+
+        def _invoke_active_llm(sys_p: str, usr_p: str, allow_stream: bool = False) -> Tuple[bool, str]:
             combined_p = f"{sys_p}\n\n{usr_p}"
+            cb = stream_cb if allow_stream else None
+            rcb = reset_cb if allow_stream else None
             if is_direct_local:
-                return _execute_local_ollama_query(
+                ok_d, rep_d, _used_d = _execute_local_with_failover(
                     installed_map[req_model_lower],
+                    installed_names,
                     combined_p,
                     temperature=temp_val,
                     images=images_for_ollama,
                     num_ctx=ctx_size,
+                    on_token=cb,
+                    on_reset=rcb,
+                    abort_fn=abort_cb,
+                    virtual_route=False,
                 )
+                return ok_d, rep_d
             if can_use_cloud and (is_cloud_model(model) or is_virtual):
                 ok_c, rep_c = query_cloud_ai(
                     prompt=combined_p,
                     model=model,
                     temperature=temp_val,
                     max_tokens=ctx_budget.max_tokens,
+                    on_token=cb,
                 )
                 if ok_c and str(rep_c).strip():
                     return True, rep_c
             if installed_names:
                 tgt = installed_map.get(req_model_lower) or resolve_local_virtual_model(model, installed_names)
-                return _execute_local_ollama_query(
+                ok_v, rep_v, _used_v = _execute_local_with_failover(
                     tgt,
+                    installed_names,
                     combined_p,
                     temperature=temp_val,
                     images=images_for_ollama,
                     num_ctx=ctx_size,
+                    on_token=cb,
+                    on_reset=rcb,
+                    abort_fn=abort_cb,
+                    virtual_route=True,
                 )
+                return ok_v, rep_v
             return False, ""
 
         if is_deep_think and raw_prompt:
@@ -8744,8 +9092,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         elif _mcp_hub.get_live_clients() and (is_direct_local or installed_names or can_use_cloud):
             loop_turns = 8 if ctx_budget.tier == "HIGH" else (5 if ctx_budget.tier == "BALANCED" else 3)
             loop = AgentToolLoop(hub=_mcp_hub, llm_fn=_invoke_active_llm, max_turns=loop_turns)
+            loop_sys = f"{cognitive_system_prompt}\n\n{openui_guidance}".strip() if openui_guidance else cognitive_system_prompt
             loop_res = loop.run(
-                system_prompt=cognitive_system_prompt,
+                system_prompt=loop_sys,
                 user_prompt=prompt.split("User Query:\n", 1)[-1] if "User Query:\n" in prompt else contextual_prompt,
                 initial_tainted=bool(grounding_context),
                 confirm_fn=None,
@@ -8756,13 +9105,20 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             if installed_names and not (can_use_cloud and (is_cloud_model(model) or is_virtual)) and not is_direct_local:
                 actual_model_used = resolve_local_virtual_model(model, installed_names)
         elif is_direct_local:
-            # 1. Exact local Ollama model selected by user (e.g. deepseek-r1:7b, mistral:7b, llama3.2:1b)
-            # MUST ALWAYS run locally in Ollama, never routing to cloud!
+            # 1. Exact local Ollama/GGUF model selected by user (e.g. deepseek-r1:7b, mistral:7b, ternary-bonsai)
+            # Runs locally and seamlessly fails over to a fitting local model if RAM/VRAM headroom blocks loading.
             target_local = installed_map[req_model_lower]
-            actual_model_used = target_local
-            ok_l, res_l = _execute_local_ollama_query(
-                target_local, prompt, temperature=temp_val,
-                images=images_for_ollama, num_ctx=ctx_size
+            ok_l, res_l, actual_model_used = _execute_local_with_failover(
+                target_local,
+                installed_names,
+                prompt,
+                temperature=temp_val,
+                images=images_for_ollama,
+                num_ctx=ctx_size,
+                on_token=stream_cb,
+                on_reset=reset_cb,
+                abort_fn=abort_cb,
+                virtual_route=False,
             )
             if ok_l:
                 reply_text = res_l
@@ -8778,11 +9134,16 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     prompt=prompt,
                     model=model,
                     temperature=temp_val,
+                    on_token=stream_cb,
+                    on_reset=reset_cb,
+                    abort_fn=abort_cb,
                 )
                 if ok_cloud:
                     reply_text = res_cloud
                     used_cloud = True
                 else:
+                    if reset_cb:
+                        reset_cb()
                     append_log(f"[Hybrid Route] Cloud virtual route for '{model}' throttled/failed ({res_cloud}). Seamlessly engaging local model engine.")
 
             if not used_cloud and not reply_text:
@@ -8802,12 +9163,17 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                             error_msg = res_f
                     else:
                         local_target = resolve_local_virtual_model(model, installed_names)
-                        actual_model_used = local_target
-                        ok_l, res_l = _execute_local_ollama_query(
-                            local_target, prompt,
+                        ok_l, res_l, actual_model_used = _execute_local_with_failover(
+                            local_target,
+                            installed_names,
+                            prompt,
                             temperature=temp_val,
                             images=images_for_ollama,
-                            num_ctx=ctx_size
+                            num_ctx=ctx_size,
+                            on_token=stream_cb,
+                            on_reset=reset_cb,
+                            abort_fn=abort_cb,
+                            virtual_route=True,
                         )
                         if ok_l:
                             reply_text = res_l
@@ -8821,7 +9187,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         )
                     else:
                         # Neither cloud keys nor local models installed
-                        ok_cloud, res_cloud = query_cloud_ai(prompt=prompt, model=model, temperature=temp_val)
+                        ok_cloud, res_cloud = query_cloud_ai(prompt=prompt, model=model, temperature=temp_val, on_token=stream_cb)
                         if ok_cloud:
                             reply_text = res_cloud
                         else:
@@ -8837,18 +9203,24 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 append_log(f"[Cloud Route] Internet is disabled. Cloud model '{model}' blocked.")
                 if installed_names:
                     local_target = resolve_local_virtual_model(model, installed_names)
-                    actual_model_used = f"{local_target} (offline fallback)"
                     append_log(f"[Offline Fallback] Seamlessly engaging local model '{local_target}' because internet is disabled.")
-                    ok_l, res_l = _execute_local_ollama_query(
-                        local_target, prompt,
+                    ok_l, res_l, used_fb = _execute_local_with_failover(
+                        local_target,
+                        installed_names,
+                        prompt,
                         temperature=temp_val,
                         images=images_for_ollama,
-                        num_ctx=ctx_size
+                        num_ctx=ctx_size,
+                        on_token=stream_cb,
+                        on_reset=reset_cb,
+                        abort_fn=abort_cb,
+                        virtual_route=True,
                     )
+                    actual_model_used = f"{used_fb} (offline fallback)"
                     if ok_l:
                         reply_text = res_l
                     else:
-                        error_msg = f"Internet is disabled and local fallback '{local_target}' failed: {res_l}"
+                        error_msg = f"Internet is disabled and local fallback '{used_fb}' failed: {res_l}"
                 else:
                     error_msg = (
                         f"Internet access is disabled (Offline Mode active). Cloud model '{model}' cannot be reached.\n\n"
@@ -8859,25 +9231,36 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     prompt=prompt,
                     model=model,
                     temperature=temp_val,
+                    on_token=stream_cb,
+                    on_reset=reset_cb,
+                    abort_fn=abort_cb,
                 )
                 if ok_cloud:
                     reply_text = res_cloud
                     used_cloud = True
                 else:
+                    if reset_cb:
+                        reset_cb()
                     append_log(f"[Cloud Route] Cloud model '{model}' failed ({res_cloud}). Checking local fallback.")
 
                 # If cloud was unavailable or throttled, seamlessly fall back to local installed models!
                 if not used_cloud and not reply_text:
                     if installed_names:
                         local_target = resolve_local_virtual_model(model, installed_names)
-                        actual_model_used = f"{local_target} (local fallback)"
                         append_log(f"[Fallback Route] Seamlessly engaging local model '{local_target}' after cloud model failure.")
-                        ok_l, res_l = _execute_local_ollama_query(
-                            local_target, prompt,
+                        ok_l, res_l, used_fb = _execute_local_with_failover(
+                            local_target,
+                            installed_names,
+                            prompt,
                             temperature=temp_val,
                             images=images_for_ollama,
-                            num_ctx=ctx_size
+                            num_ctx=ctx_size,
+                            on_token=stream_cb,
+                            on_reset=reset_cb,
+                            abort_fn=abort_cb,
+                            virtual_route=True,
                         )
+                        actual_model_used = f"{used_fb} (local fallback)"
                         if ok_l:
                             reply_text = res_l
                         else:
@@ -8900,29 +9283,36 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             if installed_names and model not in installed_names:
                 model = resolve_local_virtual_model("auto", installed_names)
                 set_current_model(model)
-            actual_model_used = model
 
-            ok_l, res_l = _execute_local_ollama_query(
-                model, prompt,
+            ok_l, res_l, actual_model_used = _execute_local_with_failover(
+                model,
+                installed_names,
+                prompt,
                 temperature=temp_val,
                 images=images_for_ollama,
-                num_ctx=ctx_size
+                num_ctx=ctx_size,
+                on_token=stream_cb,
+                on_reset=reset_cb,
+                abort_fn=abort_cb,
+                virtual_route=False,
             )
             if ok_l:
                 reply_text = res_l
             else:
                 error_msg = res_l
 
+        _flush_stream_tail()
+
         if error_msg and not reply_text:
             return {"success": False, "error": error_msg}
 
-        # Extract <think> reasoning trace & enforce CommonMark compliance
+        # Extract <think> reasoning trace, sanitize OpenUI payloads & enforce CommonMark compliance
         clean_reply, think_trace = parse_thinking_response(reply_text)
         if think_trace and think_text:
             think_text = f"{think_text}\n\n---\n{think_trace}"
         elif think_trace:
             think_text = think_trace
-        reply_text = enforce_commonmark_compliance(clean_reply)
+        reply_text = openui_catalog.sanitize_openui_response(enforce_commonmark_compliance(clean_reply))
 
         # 2b. Conditional Evaluator-Optimizer Pass (bounded 1-shot self-repair on flagged code/security defects)
         evaluator_refined = False
@@ -8989,7 +9379,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         factcheck_score = 0.85 if grounding_citations else 0.78
         if is_internet_enabled() and is_factcheck_enabled() and not is_station_identity_q and not is_casual_greeting:
             try:
-                claims = verify_text_claims(reply_text, max_claims=3)
+                fc_prose = openui_catalog.strip_openui_blocks_for_prose(reply_text)
+                claims = verify_text_claims(fc_prose, max_claims=3) if fc_prose else []
                 if claims:
                     factcheck_claims = [
                         {
@@ -9273,6 +9664,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             "visual_data": visual_data_out,
             "pending_question": pending_question,
             "model": actual_model_used,
+            "openui_profile": openui_decision.profile,
             "project_path": project_path,
             "grounding": grounding_citations,
             "temporal_eval": _safe_asdict(temporal_eval) if "temporal_eval" in locals() else None,
@@ -9309,6 +9701,86 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         status = 200 if res.get("success", True) else 400
         self._send_json(res, status=status)
 
+    def _handle_chat_stream(self, task_id: str, offset: int = 0) -> None:
+        """Stream chat job events (phase, think, token, done, error, aborted) over SSE."""
+        if not task_id:
+            self._send_json({"success": False, "error": "task_id required"}, status=400)
+            return
+        with _chat_job_manager.lock:
+            if task_id not in _chat_job_manager.jobs:
+                self._send_json({"success": False, "error": f"Job not found: {task_id}"}, status=404)
+                return
+
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "close")
+        self._send_cors_headers()
+        self.end_headers()
+        self.close_connection = True
+
+        cursor = max(0, int(offset))
+        while True:
+            batch: List[Tuple[int, Dict[str, Any]]] = []
+            terminal = False
+            terminal_ev: Optional[Tuple[str, Dict[str, Any]]] = None
+            with _chat_job_manager.cond:
+                job = _chat_job_manager.jobs.get(task_id)
+                if not job:
+                    break
+                events = job.get("events") or []
+                while cursor < len(events):
+                    batch.append((cursor, events[cursor]))
+                    cursor += 1
+                st = job.get("status")
+                if not batch and st in ("completed", "error", "aborted"):
+                    terminal = True
+                    if st == "completed":
+                        terminal_ev = ("done", {"result": job.get("result") or {}})
+                    elif st == "aborted":
+                        terminal_ev = ("aborted", {"error": job.get("error") or "Task stopped by user"})
+                    else:
+                        terminal_ev = ("error", {"error": job.get("error") or "Execution failed"})
+                elif not batch:
+                    _chat_job_manager.cond.wait(timeout=15.0)
+                    events = job.get("events") or []
+                    while cursor < len(events):
+                        batch.append((cursor, events[cursor]))
+                        cursor += 1
+                    st = job.get("status")
+                    if not batch and st in ("completed", "error", "aborted"):
+                        terminal = True
+                        if st == "completed":
+                            terminal_ev = ("done", {"result": job.get("result") or {}})
+                        elif st == "aborted":
+                            terminal_ev = ("aborted", {"error": job.get("error") or "Task stopped by user"})
+                        else:
+                            terminal_ev = ("error", {"error": job.get("error") or "Execution failed"})
+
+            try:
+                if not batch and not terminal:
+                    self.wfile.write(b": keepalive\n\n")
+                    self.wfile.flush()
+                    continue
+
+                for idx, ev in batch:
+                    ev_type = str(ev.get("type") or "message")
+                    ev_data = json.dumps(ev.get("data") or {}, ensure_ascii=False)
+                    frame = f"id: {idx}\nevent: {ev_type}\ndata: {ev_data}\n\n".encode("utf-8")
+                    self.wfile.write(frame)
+                    self.wfile.flush()
+                    if ev_type in ("done", "error", "aborted"):
+                        return
+
+                if terminal and terminal_ev is not None:
+                    t_type, t_payload = terminal_ev
+                    frame = f"id: {cursor}\nevent: {t_type}\ndata: {json.dumps(t_payload, ensure_ascii=False)}\n\n".encode("utf-8")
+                    self.wfile.write(frame)
+                    self.wfile.flush()
+                    return
+            except Exception:
+                return
+
     def _handle_chat_submit(self, body: Dict[str, Any]) -> None:
         """Submit a background chat job and return task_id immediately."""
         task_id = f"chat_{uuid.uuid4().hex[:10]}"
@@ -9330,7 +9802,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 if cur_job and cur_job.get("status") == "aborted":
                     return
                 _chat_job_manager.update_job(task_id, phase="Gathering sources & reasoning in background...")
-                res = handler_self._execute_chat_pipeline_sync(body)
+                res = handler_self._execute_chat_pipeline_sync(body, task_id=task_id)
                 cur_job = _chat_job_manager.get_job(task_id)
                 if cur_job and cur_job.get("status") == "aborted":
                     return
@@ -9349,15 +9821,20 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         "topic_id": _tr_meta.get("topic_id", ""),
                         "workspace_attached": bool(_tr_meta.get("attach_workspace", False)),
                         "model": res.get("model", model),
+                        "openui_profile": res.get("openui_profile", "off"),
                         "timestamp": time.strftime("%I:%M %p")
                     }
                     _chat_job_manager.save_turn_to_session_disk(session_id, user_rec, assistant_rec)
                     _chat_job_manager.update_job(task_id, status="completed", phase="Done", result=res)
+                    _chat_job_manager.emit_event(task_id, "done", {"result": res})
                 else:
-                    _chat_job_manager.update_job(task_id, status="error", phase="Failed", error=res.get("error", "Execution failed"))
+                    err_txt = res.get("error", "Execution failed")
+                    _chat_job_manager.update_job(task_id, status="error", phase="Failed", error=err_txt)
+                    _chat_job_manager.emit_event(task_id, "error", {"error": err_txt})
             except Exception as exc:
                 append_log(f"[AsyncChatWorker] Job {task_id} failed: {exc}")
                 _chat_job_manager.update_job(task_id, status="error", phase="Failed", error=str(exc))
+                _chat_job_manager.emit_event(task_id, "error", {"error": str(exc)})
 
         _chat_job_manager.executor.submit(_async_worker)
         self._send_json({"success": True, "task_id": task_id, "session_id": session_id, "status": "running"})

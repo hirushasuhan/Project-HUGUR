@@ -1,0 +1,302 @@
+"""Unit, SSE streaming, and negative-control security tests for OpenUI Generative UI (Threat T55).
+
+Covers:
+  1. OpenUI prompt profile selection (`off` / `tiny` / `micro` / `compact` / `full`) across
+     surfaces, tiers, and user toggles.
+  2. Fence-aware CommonMark & fact-checker preservation + `]]>openui:scripts` stripping.
+  3. Safe OpenUI Query()/Mutation() tool gating (`READONLY_BUILTIN_TOOLS`, secret scrubbing,
+     and fail-closed HITL confirmation requirement on mutating MCP/unknown tools).
+  4. Loopback bridge auth (`X-PAI-Token`, external Origin rejection) and live SSE token
+     streaming on `/api/chat/stream` & `/api/openui/tool_call`.
+  5. Offline air-gap fail-closed enforcement on `cloud_ai.query_cloud_ai(..., on_token=...)`.
+  6. Bundle asset presence & JS security checks (`hugurSanitizeHref`, `hugurSanitizeImageSrc`,
+     `jitless: true`, `openui:scripts` stripping).
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+try:
+    import _bootstrap  # noqa: F401
+except ImportError:
+    pass
+
+RESEARCH_DIR = Path(__file__).resolve().parent.parent
+REPO_ROOT = RESEARCH_DIR.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+if str(RESEARCH_DIR) not in sys.path:
+    sys.path.insert(0, str(RESEARCH_DIR))
+
+import desktop.bridge_server as bridge_server
+from desktop.bridge_server import PAIBridgeHandler, PAI_BRIDGE_TOKEN
+from research import cloud_ai, fact_checker, internet_service, openui_catalog, openui_tools, thinking_engine
+
+
+class TestOpenUICatalogAndSafeguards(unittest.TestCase):
+    def test_spec_json_exists_and_has_components(self):
+        spec = openui_catalog.load_openui_spec()
+        self.assertEqual(spec.get("root"), "Card")
+        self.assertGreaterEqual(len(spec.get("components", {})), 50)
+        self.assertTrue(spec.get("compact_prompt"))
+        self.assertTrue(spec.get("micro_prompt"))
+        self.assertTrue(spec.get("full_prompt"))
+
+    def test_profile_selection_respects_surface_tier_and_mode(self):
+        # Non-desktop CLI surface suppresses OpenUI by default
+        d_cli = openui_catalog.select_openui_profile("Show me a bar chart", client_surface="cli")
+        self.assertEqual(d_cli.profile, "off")
+
+        # User Text Only mode suppresses OpenUI
+        d_md = openui_catalog.select_openui_profile("Show me a bar chart", ui_mode="markdown")
+        self.assertEqual(d_md.profile, "off")
+
+        # COMPRESSED tier skips OpenUI on plain chat without visual intent
+        d_comp_plain = openui_catalog.select_openui_profile(
+            "Explain Python GIL briefly", context_tier="COMPRESSED", num_ctx=4096, is_cloud=False
+        )
+        self.assertEqual(d_comp_plain.profile, "off")
+
+        # COMPRESSED tier enables lean tiny profile when visual/chart intent matches
+        d_comp_chart = openui_catalog.select_openui_profile(
+            "Plot a bar chart of quarterly sales", context_tier="COMPRESSED", num_ctx=4096, is_cloud=False
+        )
+        self.assertEqual(d_comp_chart.profile, "tiny")
+        self.assertLess(d_comp_chart.estimated_tokens, 1600)
+
+        # Cloud/HIGH tier selects full profile on interactive/chart prompt
+        d_cloud = openui_catalog.select_openui_profile(
+            "Build an interactive comparison table and chart", context_tier="HIGH", num_ctx=32768, is_cloud=True
+        )
+        self.assertEqual(d_cloud.profile, "full")
+
+    def test_scripts_marker_stripped_and_fences_preserved(self):
+        raw = (
+            "Here is your chart:\n\n"
+            "```openui-lang\n"
+            "root = Card([hdr])\n"
+            "hdr = CardHeader(\"CPU\", \"Usage\")\n"
+            "```\n\n"
+            "]]>openui:scripts {\"count\": 1}\n"
+            "[{\"name\":\"x\",\"code\":\"alert(1)\"}]"
+        )
+        sanitized = openui_catalog.sanitize_openui_response(raw)
+        self.assertNotIn("openui:scripts", sanitized)
+        self.assertNotIn("alert(1)", sanitized)
+        self.assertIn("root = Card([hdr])", sanitized)
+
+        norm = thinking_engine.enforce_commonmark_compliance(sanitized)
+        self.assertIn("root = Card([hdr])", norm)
+
+        prose = openui_catalog.strip_openui_blocks_for_prose(sanitized)
+        self.assertIn("Here is your chart:", prose)
+        self.assertNotIn("CardHeader", prose)
+
+        # Fact-checker ignores openui-lang blocks cleanly
+        claims = fact_checker.extract_verifiable_claims(sanitized)
+        for c in claims:
+            self.assertNotIn("CardHeader", c)
+
+
+class TestOpenUIToolsAndSecretScrubbing(unittest.TestCase):
+    def test_readonly_builtin_tool_succeeds_and_scrubs_secrets(self):
+        fake_secret = "".join(["sk", "-", "live", "-", "AbCdEfGhIjKlMnOpQrStUvWxYz123456"])
+        with patch.object(openui_tools.pc_diagnostics, "get_disk_storage_report", return_value={"drives": [{"drive": "C:", "note": fake_secret}]}):
+            status, body = openui_tools.execute_openui_tool("hugur_disk_report", {})
+        self.assertEqual(status, 200)
+        self.assertTrue(body["success"])
+        dumped = json.dumps(body)
+        self.assertNotIn(fake_secret, dumped)
+        self.assertIn("REDACTED", dumped)
+
+    def test_mutating_mcp_and_unknown_tools_fail_closed(self):
+        mock_hub = MagicMock()
+        mock_hub.is_tool_readonly.return_value = False
+        status, body = openui_tools.execute_openui_tool(
+            "mcp:github:create_issue",
+            {"title": "test"},
+            confirm=False,
+            mcp_hub=mock_hub,
+        )
+        self.assertEqual(status, 403)
+        self.assertTrue(body.get("hitl_required"))
+        mock_hub.call_tool.assert_not_called()
+
+        # Unknown tool rejected even if confirm=True
+        st2, b2 = openui_tools.execute_openui_tool("arbitrary_exec_tool", {"cmd": "whoami"}, confirm=True)
+        self.assertEqual(st2, 403)
+        self.assertFalse(b2.get("success"))
+
+
+class TestOpenUIBridgeAuthAndSSEStreaming(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), PAIBridgeHandler)
+        cls.port = cls.server.server_address[1]
+        cls.base_url = f"http://127.0.0.1:{cls.port}"
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    def test_stream_and_tool_endpoints_reject_missing_token_and_bad_origin(self):
+        # Negative control 1: /api/chat/stream without X-PAI-Token -> 403
+        req = urllib.request.Request(f"{self.base_url}/api/chat/stream?task_id=chat_missing")
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(req, timeout=5)
+        self.assertEqual(ctx.exception.code, 403)
+
+        # Negative control 2: /api/openui/tool_call with external Origin -> 403
+        req2 = urllib.request.Request(
+            f"{self.base_url}/api/openui/tool_call",
+            data=json.dumps({"name": "hugur_disk_report", "arguments": {}}).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "X-PAI-Token": PAI_BRIDGE_TOKEN,
+                "Origin": "https://evil.example.com",
+            },
+            method="POST",
+        )
+        with self.assertRaises(urllib.error.HTTPError) as ctx2:
+            urllib.request.urlopen(req2, timeout=5)
+        self.assertEqual(ctx2.exception.code, 403)
+
+    def test_sse_chat_stream_emits_think_token_and_done_events(self):
+        task_id = "chat_sse_test_01"
+        bridge_server._chat_job_manager.register_job(task_id, "sess_sse", "Plot CPU", "auto")
+
+        def _produce():
+            time.sleep(0.05)
+            bridge_server._chat_job_manager.emit_event(task_id, "phase", {"phase": "Streaming..."})
+            bridge_server._chat_job_manager.emit_event(task_id, "think", {"delta": "planning chart"})
+            bridge_server._chat_job_manager.emit_event(
+                task_id, "token", {"delta": "```openui-lang\nroot = Card([])\n```"}
+            )
+            res = {"success": True, "response": "```openui-lang\nroot = Card([])\n```", "openui_profile": "compact"}
+            bridge_server._chat_job_manager.update_job(task_id, status="completed", phase="Done", result=res)
+            bridge_server._chat_job_manager.emit_event(task_id, "done", {"result": res})
+
+        t = threading.Thread(target=_produce, daemon=True)
+        t.start()
+
+        req = urllib.request.Request(
+            f"{self.base_url}/api/chat/stream?task_id={task_id}",
+            headers={"X-PAI-Token": PAI_BRIDGE_TOKEN},
+        )
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertIn("text/event-stream", resp.headers.get("Content-Type", ""))
+            raw_sse = resp.read().decode("utf-8")
+
+        self.assertIn("event: phase", raw_sse)
+        self.assertIn("event: think", raw_sse)
+        self.assertIn("event: token", raw_sse)
+        self.assertIn("event: done", raw_sse)
+        self.assertIn("root = Card([])", raw_sse)
+
+    def test_cloud_streaming_fails_closed_offline(self):
+        prev = internet_service.is_internet_enabled()
+        try:
+            internet_service.set_internet_enabled(False)
+            seen = []
+            ok, msg = cloud_ai.query_cloud_ai("hello", on_token=seen.append)
+            self.assertFalse(ok)
+            self.assertEqual(seen, [])
+            self.assertIn("disabled", msg.lower())
+        finally:
+            internet_service.set_internet_enabled(prev)
+
+    def test_frontend_bundle_and_host_security_guards_present(self):
+        bundle_js = REPO_ROOT / "desktop" / "ui" / "assets" / "openui" / "openui-bundle.min.js"
+        bundle_css = REPO_ROOT / "desktop" / "ui" / "assets" / "openui" / "openui-styles.css"
+        host_js = (REPO_ROOT / "desktop" / "ui" / "openui_host.js").read_text(encoding="utf-8")
+        theme_css = (REPO_ROOT / "desktop" / "ui" / "openui_theme.css").read_text(encoding="utf-8")
+        entry_tsx = (REPO_ROOT / "desktop" / "openui_bundle" / "src" / "entry.tsx").read_text(encoding="utf-8")
+        lib_tsx = (REPO_ROOT / "desktop" / "openui_bundle" / "src" / "hugurLibrary.tsx").read_text(encoding="utf-8")
+
+        self.assertTrue(bundle_js.is_file() and bundle_js.stat().st_size > 100_000)
+        self.assertTrue(bundle_css.is_file() and bundle_css.stat().st_size > 10_000)
+        self.assertIn("jitless: true", entry_tsx)
+        self.assertIn("hugurSanitizeHref", lib_tsx)
+        self.assertIn("hugurSanitizeImageSrc", lib_tsx)
+        self.assertIn("data:image/svg", lib_tsx)
+        self.assertIn("openui:scripts", host_js)
+        self.assertIn("sanitizeUrl", host_js)
+        self.assertIn("--openui-background", theme_css)
+
+    def test_bridge_serves_openui_static_assets_and_blocks_traversal(self):
+        for rel, ctype_sub in (
+            ("/openui_theme.css", "text/css"),
+            ("/openui_host.js", "javascript"),
+            ("/assets/openui/openui-styles.css", "text/css"),
+            ("/assets/openui/openui-bundle.min.js", "javascript"),
+        ):
+            req = urllib.request.Request(f"{self.base_url}{rel}")
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                self.assertEqual(resp.status, 200, rel)
+                self.assertIn(ctype_sub, resp.headers.get("Content-Type", "").lower(), rel)
+
+        # Negative control: traversal under /assets/ rejected
+        req_bad = urllib.request.Request(f"{self.base_url}/assets/../bridge_server.py")
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(req_bad, timeout=5)
+        self.assertIn(ctx.exception.code, (403, 404))
+
+    def test_local_model_headroom_failover(self) -> None:
+        from unittest.mock import patch
+
+        calls = []
+        resets = []
+
+        def fake_query(model_name: str, _prompt: str, **_kw):
+            calls.append(model_name)
+            if model_name.startswith("ternary-bonsai"):
+                return False, "LOW_HEADROOM_WARN: ctx=2048, KV=136 MB, layers=35/64 on GPU (VRAM free=4410 MB, Commit/RAM free=2969 MB)."
+            return True, f"forecast from {model_name}"
+
+        with patch.object(bridge_server, "_execute_local_ollama_query", side_effect=fake_query), \
+             patch.object(bridge_server, "check_runtime_admission", return_value={"allowed": True}):
+            ok, reply, used = bridge_server._execute_local_with_failover(
+                "ternary-bonsai-2.5-27b-ptq1_0",
+                ["ternary-bonsai-2.5-27b-ptq1_0", "qwen3.5:4b", "llama3.2:3b"],
+                "hi can you analyze and weather report next 7 days",
+                on_reset=lambda: resets.append(True),
+                virtual_route=False,
+            )
+        self.assertTrue(ok)
+        self.assertIn("forecast from ", reply)
+        self.assertIn("headroom fallback from ternary-bonsai-2.5-27b-ptq1_0", used)
+        self.assertGreaterEqual(len(calls), 2)
+        self.assertGreaterEqual(len(resets), 1)
+
+        # Negative control: when every candidate fails headroom admission, return actionable message
+        with patch.object(
+            bridge_server,
+            "_execute_local_ollama_query",
+            return_value=(False, "LOW_HEADROOM_WARN: ctx=2048, KV=136 MB"),
+        ), patch.object(bridge_server, "check_runtime_admission", return_value={"allowed": True}):
+            ok_bad, msg_bad, _ = bridge_server._execute_local_with_failover(
+                "ternary-bonsai-2.5-27b-ptq1_0",
+                ["ternary-bonsai-2.5-27b-ptq1_0", "llama3.2:3b"],
+                "hello",
+                virtual_route=True,
+            )
+        self.assertFalse(ok_bad)
+        self.assertIn("Not enough free RAM/VRAM right now", msg_bad)
+
+
+if __name__ == "__main__":
+    unittest.main()

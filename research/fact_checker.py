@@ -86,8 +86,13 @@ def extract_verifiable_claims(text: str, max_claims: int = 3) -> List[str]:
     and questions, prioritizing statements containing numbers, dates,
     proper nouns, or factual assertions.
     """
-    clean_text = re.sub(r"```[\s\S]*?```", "", text)  # remove code blocks
+    clean_text = re.sub(r"```[\s\S]*?```", "", text)  # remove code blocks (including openui-lang)
     clean_text = re.sub(r"`[^`]+`", "", clean_text)  # remove inline code
+    # Strip bare un-fenced openui-lang assignments if model omitted fences
+    clean_text = "\n".join(
+        ln for ln in clean_text.splitlines()
+        if not re.match(r"^\s*(?:\$?[A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:Card|Stack|CardHeader|TextContent|Table|Col|BarChart|LineChart|PieChart|Form|FormControl|Input|Select|Buttons|Button|Series|Slice|\[|\{)", ln)
+    )
     lines = [ln.strip() for ln in clean_text.splitlines() if ln.strip()]
 
     candidate_sentences: List[str] = []

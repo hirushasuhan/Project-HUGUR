@@ -1077,9 +1077,57 @@ def parse_automation_intent(prompt: str, sub_action: Optional[str] = None) -> Op
             return {"kind": "unsupported", "prompt": raw}
         return None
 
-    # Weather queries ("mata ada wether eka hoyala denna", "ada weather", "what is the weather today", "kalagune")
+    # Weather queries: only launch Google Search in browser when explicitly asked
+    # (e.g., `/auto weather ...`, "google weather", "open browser weather", or Singlish "hoyala denna").
+    # Natural-language weather analysis, questions, and multi-day forecast prompts stay in HUGUR chat
+    # so live Open-Meteo grounding and interactive OpenUI charts/tables answer in-app.
     weather_keywords = ("weather", "wether", "kaalaguna", "kalagune", "kaalagunayak")
-    if any(k in lower for k in weather_keywords):
+    _weather_chat_or_analysis_guard = (
+        "analyze",
+        "analyse",
+        "analysis",
+        "forecast",
+        "report",
+        "next ",
+        "days",
+        "week",
+        "chart",
+        "table",
+        "graph",
+        "plot",
+        "compare",
+        "summary",
+        "summarize",
+        "what is",
+        "how is",
+        "will it",
+        "is it ",
+        "should i",
+        "why ",
+        "hi ",
+        "hello ",
+    )
+    is_weather_chat_or_code = any(guard in lower for guard in _CODE_OR_QUESTION_GUARD) or any(
+        guard in lower for guard in _weather_chat_or_analysis_guard
+    )
+    has_explicit_weather_browser = explicit_auto or any(
+        k in lower
+        for k in (
+            "google",
+            "browser",
+            "chrome",
+            "edge",
+            "firefox",
+            "brave",
+            "web eke",
+            "internet eke",
+            "hoyala denna",
+            "balala denna",
+        )
+    )
+    if any(k in lower for k in weather_keywords) and (
+        explicit_auto or (has_explicit_weather_browser and not is_weather_chat_or_code)
+    ):
         query = _extract_weather_query(raw)
         return {"kind": "web_search", "engine": "google", "query": query}
 

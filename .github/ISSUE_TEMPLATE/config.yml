@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a Security Vulnerability (Private Advisory)
+    url: https://github.com/hirushasuhan/Project-HUGUR/security/advisories/new
+    about: Privately disclose security vulnerabilities per SECURITY.md
+  - name: Architecture & Contribution Guide
+    url: https://github.com/hirushasuhan/Project-HUGUR/blob/master/CONTRIBUTING.md
+    about: Read local dev setup, conformance testing, and invariants before opening issues

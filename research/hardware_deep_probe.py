@@ -101,9 +101,22 @@ class _NvmlUtilization(ctypes.Structure):
 
 
 class _NvmlProcessInfo(ctypes.Structure):
+    """NVML nvmlProcessInfo_v1_t (16 bytes)."""
+
     _fields_ = [
         ("pid", ctypes.c_uint),
         ("usedGpuMemory", ctypes.c_ulonglong),
+    ]
+
+
+class _NvmlProcessInfoV2(ctypes.Structure):
+    """NVML nvmlProcessInfo_v2_t / _v3 (24 bytes, includes MIG instance IDs)."""
+
+    _fields_ = [
+        ("pid", ctypes.c_uint),
+        ("usedGpuMemory", ctypes.c_ulonglong),
+        ("gpuInstanceId", ctypes.c_uint),
+        ("computeInstanceId", ctypes.c_uint),
     ]
 
 
@@ -463,19 +476,25 @@ def _query_gpus_via_nvml() -> Optional[Dict[str, Any]]:
 
         # Compute PIDs holding VRAM (pid + safe basename + MB only, never command line)
         gpu_procs: List[Dict[str, Any]] = []
-        proc_fn = getattr(lib, "nvmlDeviceGetComputeRunningProcesses_v3", None) or getattr(
-            lib, "nvmlDeviceGetComputeRunningProcesses", None
-        )
+        proc_v3 = getattr(lib, "nvmlDeviceGetComputeRunningProcesses_v3", None)
+        proc_v2 = getattr(lib, "nvmlDeviceGetComputeRunningProcesses_v2", None)
+        proc_v1 = getattr(lib, "nvmlDeviceGetComputeRunningProcesses", None)
+        proc_fn = proc_v3 or proc_v2 or proc_v1
+        proc_struct = _NvmlProcessInfoV2 if (proc_v3 or proc_v2) else _NvmlProcessInfo
         if proc_fn is not None:
-            p_count = ctypes.c_uint(16)
-            p_arr = (_NvmlProcessInfo * 16)()
+            max_procs = 64
+            p_count = ctypes.c_uint(max_procs)
+            p_arr = (proc_struct * max_procs)()
             if proc_fn(handle, ctypes.byref(p_count), p_arr) == 0:
-                for p_i in range(min(int(p_count.value), 16)):
+                for p_i in range(min(int(p_count.value), max_procs)):
+                    raw_pid = int(p_arr[p_i].pid)
+                    if raw_pid == 0 or raw_pid == 0xFFFFFFFF:
+                        continue
                     raw_vram = int(p_arr[p_i].usedGpuMemory)
                     v_mb = round(raw_vram / MiB, 1) if raw_vram < (1 << 60) else None
-                    pname = _lookup_process_basename(int(p_arr[p_i].pid), lib)
+                    pname = _lookup_process_basename(raw_pid, lib)
                     gpu_procs.append({
-                        "pid": int(p_arr[p_i].pid),
+                        "pid": raw_pid,
                         "name": pname,
                         "vram_mb": v_mb,
                     })

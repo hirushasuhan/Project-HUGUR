@@ -11,7 +11,9 @@
   <link rel="manifest" href="/manifest.json" />
   <link rel="icon" type="image/x-icon" href="/favicon.ico" />
   <link rel="icon" type="image/png" sizes="32x32" href="/assets/hugur-logo-512.png" />
+  <link rel="stylesheet" href="assets/openui/openui-styles.css?v=20261210" />
   <link rel="stylesheet" href="style.css?v=20261206" />
+  <link rel="stylesheet" href="openui_theme.css?v=20261210" />
   <!-- FINDING-09: Removed external Google Fonts links; using system font stack in CSS -->
 </head>
 <body class="dark-theme font-jetbrains">
@@ -323,6 +325,17 @@
                     <span class="toggle-text">
                       <svg class="pill-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><line x1="2" y1="12" x2="22" y2="12"></line><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path></svg>
                       <span>Citations</span>
+                    </span>
+                  </label>
+                  <label class="toggle-pill" id="label-openui-mode" title="Control Generative Interactive UI (Charts, Forms, Tables via OpenUI)">
+                    <span class="toggle-text" style="gap:6px;">
+                      <svg class="pill-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"></rect><rect x="14" y="3" width="7" height="7" rx="1"></rect><rect x="14" y="14" width="7" height="7" rx="1"></rect><rect x="3" y="14" width="7" height="7" rx="1"></rect></svg>
+                      <span>UI:</span>
+                      <select id="select-openui-mode" class="nav-control-select" style="font-size:11px;padding:1px 4px;min-width:74px;">
+                        <option value="auto" selected>Auto</option>
+                        <option value="interactive">Interactive</option>
+                        <option value="markdown">Text Only</option>
+                      </select>
                     </span>
                   </label>
                   <button type="button" id="btn-distill-chat-session" class="btn-msg-action" title="Distill current multi-turn chat workflow into a reusable SKILL.md">
@@ -1543,7 +1556,7 @@
                 <div class="status-left flex-center-gap">
                   <span class="status-indicator-dot online" id="dot-update-status"></span>
                   <div>
-                    <strong id="update-status-title">HUGUR Studio is Up to Date (v1.5.3-beta.5)</strong>
+                    <strong id="update-status-title">HUGUR Studio is Up to Date (v1.5.3-beta.6)</strong>
                     <div class="text-xs text-muted" id="update-last-checked-time">Last checked: Not checked yet</div>
                   </div>
                 </div>
@@ -2928,6 +2941,8 @@
     </div>
   </div>
 
+  <script src="assets/openui/openui-bundle.min.js?v=20261210"></script>
+  <script src="openui_host.js?v=20261210"></script>
   <script src="mcp_app_host.js?v=20261209b"></script>
   <script src="app.js?v=20261209b"></script>
 </body>

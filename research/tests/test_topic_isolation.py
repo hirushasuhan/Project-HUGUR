@@ -202,6 +202,33 @@ class TestConversationDAGAndTopicIsolation(unittest.TestCase):
         accuracy = passed / total
         self.assertGreaterEqual(accuracy, 0.98, f"Topic isolation accuracy {accuracy:.2%} below 98% SLO")
 
+    def test_memory_recall_query_preserves_session_history_and_verbatim_turns(self) -> None:
+        """Explicit recall questions ('what did we talk about earlier', 'kalin katha karapu') keep multi-turn history."""
+        history = [
+            {"role": "user", "content": "My name is Kasun and I live in Kandy."},
+            {"role": "assistant", "content": "Nice to meet you, Kasun from Kandy."},
+            {"role": "user", "content": "Compare Python vs Rust concurrency."},
+            {"role": "assistant", "content": "Rust uses ownership for fearless concurrency; Python uses asyncio or multiprocessing."},
+            {"role": "user", "content": "Show a 7-day weather table for Colombo."},
+            {"role": "assistant", "content": "Here is the 7-day Colombo weather forecast."},
+        ]
+        router = topic_router.SemanticTopicRouter()
+        for q in ("what did we talk about earlier?", "kalin katha karapu ewa mathakada?"):
+            dec, _ = router.route(q, legacy_history=history)
+            self.assertEqual(dec.decision, "same_topic")
+            self.assertEqual(len(dec.isolated_history), 6)
+
+        budget = thinking_engine.ContextBudget(tier="BALANCED", num_ctx=8192, max_tokens=1024, reasoning_depth="standard")
+        prompt, _ = context_engine.ContextWindowAssembler.assemble(
+            budget=budget,
+            cognitive_system_prompt="<pai_cognitive_core><operational_parameters>test</operational_parameters>",
+            user_query="what did we talk about earlier?",
+            grounding_context="G" * 2000,
+            history_turns=history,
+        )
+        self.assertIn("Kasun from Kandy", prompt)
+        self.assertIn("ownership for fearless concurrency", prompt)
+
 
 if __name__ == "__main__":
     unittest.main()

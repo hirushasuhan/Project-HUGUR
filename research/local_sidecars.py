@@ -926,6 +926,9 @@ class SidecarRuntimeManager:
         max_tokens: int = 2400,
         min_p: float = 0.0,
         timeout: float = 45.0,
+        on_token: Optional[Any] = None,
+        on_reasoning: Optional[Any] = None,
+        abort_fn: Optional[Any] = None,
     ) -> Tuple[bool, str]:
         """Queries loopback llama.cpp via SSE streaming with per-token stall tolerance & 503/500 resilience."""
         endpoint = _validate_loopback_url(self.llama_endpoint) + "/v1/chat/completions"
@@ -969,6 +972,8 @@ class SidecarRuntimeManager:
                     ctype = str(hdrs.get("Content-Type") or "").lower()
                     if ("event-stream" in ctype or not ctype) and hasattr(resp, "readline"):
                         while True:
+                            if callable(abort_fn) and abort_fn():
+                                return False, "Generation cancelled by user"
                             raw_line = resp.readline()
                             if not raw_line:
                                 break
@@ -998,11 +1003,26 @@ class SidecarRuntimeManager:
                                 rtok = delta.get("reasoning_content") or ""
                                 if tok:
                                     pieces.append(tok)
+                                    if callable(on_token):
+                                        try:
+                                            on_token(tok)
+                                        except Exception:
+                                            pass
                                 if rtok:
                                     reasoning_pieces.append(rtok)
+                                    if callable(on_reasoning):
+                                        try:
+                                            on_reasoning(rtok)
+                                        except Exception:
+                                            pass
                                 msg_full = ch0.get("message", {}).get("content") or ""
                                 if msg_full and not pieces:
                                     pieces.append(msg_full)
+                                    if callable(on_token):
+                                        try:
+                                            on_token(msg_full)
+                                        except Exception:
+                                            pass
                             except Exception:
                                 pass
                     else:

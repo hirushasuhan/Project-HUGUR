@@ -45,6 +45,13 @@ _EXPLICIT_RESUME_RE = re.compile(
     re.IGNORECASE,
 )
 
+_MEMORY_RECALL_RE = re.compile(
+    r"(?:\b(remember|what did i|what did we|what have we|we talked|we discussed|earlier|previous(?:ly)?|before this|"
+    r"our chat|this chat|conversation history|so far|above|remind me|my name|i told you)\b|"
+    r"\b(kalin chat|kalin katha|kalin kiwwa|kalin ewa|mathakada|matakada|api katha karapu)\b)",
+    re.IGNORECASE,
+)
+
 _EXPLICIT_STANDALONE_SHIFT_RE = re.compile(
     r"^\s*(?:"
     r"(?:who|what|when|where|why|how|which)\s+(?:is|are|was|were|did|does|do|can|to|wrote|invented|won|founded)\b|"
@@ -383,7 +390,7 @@ class SemanticTopicRouter:
                 working_dag,
             )
 
-        active_hist = working_dag.get_branch_history(active.topic_id, max_turns=6)
+        active_hist = working_dag.get_branch_history(active.topic_id, max_turns=16)
         active_recent_text = " ".join(m["content"] for m in active_hist[-2:])
         sim_active = compute_topic_overlap(clean_q, active, recent_turns_text=active_recent_text)
 
@@ -391,7 +398,7 @@ class SemanticTopicRouter:
         best_dormant: Optional[TopicBranch] = None
         best_dormant_sim = 0.0
         for db in working_dag.get_dormant_branches():
-            d_hist = working_dag.get_branch_history(db.topic_id, max_turns=4)
+            d_hist = working_dag.get_branch_history(db.topic_id, max_turns=12)
             d_recent = " ".join(m["content"] for m in d_hist[-2:])
             s_d = compute_topic_overlap(clean_q, db, recent_turns_text=d_recent)
             if s_d > best_dormant_sim:
@@ -452,7 +459,37 @@ class SemanticTopicRouter:
                 working_dag,
             )
 
-        # 2. Same topic continuation (coreference match or sufficient semantic continuity)
+        # 2. Same topic continuation (coreference, explicit conversation recall, or semantic continuity)
+        is_memory_recall = bool(_MEMORY_RECALL_RE.search(clean_q))
+        if is_memory_recall:
+            recalled_hist: List[Dict[str, str]] = []
+            if legacy_history:
+                for item in legacy_history[-16:]:
+                    if isinstance(item, dict):
+                        r = item.get("role") or ("user" if item.get("is_user") else "assistant")
+                        c = (item.get("content") or item.get("text") or "").strip()
+                        if c and r in ("user", "assistant"):
+                            recalled_hist.append({"role": r, "content": c})
+            if not recalled_hist:
+                recalled_hist = active_hist
+            return (
+                TopicRoutingDecision(
+                    decision="same_topic",
+                    target_topic_id=active.topic_id,
+                    target_topic_label=active.label,
+                    similarity_active=max(sim_active, 0.5),
+                    best_dormant_id=best_dormant.topic_id if best_dormant else None,
+                    similarity_dormant=best_dormant_sim,
+                    attach_workspace=bool(active.uses_workspace or _EXPLICIT_WORKSPACE_RE.search(clean_q)),
+                    attach_project_skills=bool(active.uses_workspace),
+                    coref=coref_active,
+                    isolated_history=recalled_hist[-16:],
+                    aligned_search_query=clean_q,
+                    reason="Conversation memory recall detected; preserved recent session turns.",
+                ),
+                working_dag,
+            )
+
         if coref_active.needs_resolution or has_strong_pronoun or has_cont_phrase or (not standalone_shift and sim_active >= 0.34):
             uses_ws = should_attach_workspace(
                 clean_q,

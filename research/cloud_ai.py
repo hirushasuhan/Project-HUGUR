@@ -1633,6 +1633,8 @@ def _execute_single_cloud_request(
     max_tokens: int = 2048,
     timeout: float = 45.0,
     images: Optional[List[str]] = None,
+    on_token: Optional[Any] = None,
+    abort_fn: Optional[Any] = None,
 ) -> Tuple[bool, str, int]:
     """Execute raw HTTP request against one candidate provider endpoint."""
     prov = candidate["provider"]
@@ -1670,7 +1672,8 @@ def _execute_single_cloud_request(
             user_content = parts
 
     effective_max_tokens = max(int(max_tokens or 1), int(min_max_tokens or 1))
-    payload = {
+    use_stream = callable(on_token)
+    payload: Dict[str, Any] = {
         "model": model,
         "messages": [
             {"role": "system", "content": system_prompt},
@@ -1679,6 +1682,8 @@ def _execute_single_cloud_request(
         "temperature": temperature,
         "max_tokens": effective_max_tokens,
     }
+    if use_stream:
+        payload["stream"] = True
 
     req_headers = {
         "Content-Type": "application/json",
@@ -1709,6 +1714,54 @@ def _execute_single_cloud_request(
             allow_private=allow_private or _is_vetted_loopback_url(target_url),
             redirect_allow_private=False,
         ) as resp:
+            ctype = str(getattr(resp, "headers", {}).get("Content-Type") or "").lower()
+            if use_stream and "event-stream" in ctype and hasattr(resp, "readline"):
+                pieces: List[str] = []
+                total_bytes = 0
+                max_stream_bytes = 4 * 1024 * 1024
+                while True:
+                    if callable(abort_fn) and abort_fn():
+                        return False, "Generation cancelled by user", 499
+                    raw_line = resp.readline()
+                    if not raw_line:
+                        break
+                    total_bytes += len(raw_line)
+                    if total_bytes > max_stream_bytes:
+                        break
+                    line = raw_line.decode("utf-8", errors="replace").strip()
+                    if not line or not line.startswith("data:"):
+                        continue
+                    data_str = line[5:].strip()
+                    if data_str == "[DONE]":
+                        break
+                    try:
+                        ev = json.loads(data_str)
+                        choices_list = ev.get("choices")
+                        ch0 = choices_list[0] if (isinstance(choices_list, list) and choices_list and isinstance(choices_list[0], dict)) else {}
+                        delta = ch0.get("delta") if isinstance(ch0.get("delta"), dict) else {}
+                        tok = delta.get("content") or ""
+                        if tok:
+                            pieces.append(tok)
+                            try:
+                                on_token(tok)
+                            except Exception:
+                                pass
+                        elif not pieces:
+                            msg_obj = ch0.get("message") if isinstance(ch0.get("message"), dict) else {}
+                            msg_c = msg_obj.get("content") or ""
+                            if msg_c:
+                                pieces.append(msg_c)
+                                try:
+                                    on_token(msg_c)
+                                except Exception:
+                                    pass
+                    except Exception:
+                        pass
+                full_text = "".join(pieces).strip()
+                if full_text:
+                    return True, full_text, 200
+                return False, "Provider stream returned empty content.", 200
+
             raw_bytes, truncated = _read_bounded(resp, 4 * 1024 * 1024)
             if truncated:
                 return False, "Provider response exceeded maximum size limit.", 502
@@ -1719,6 +1772,11 @@ def _execute_single_cloud_request(
                 msg = first.get("message", {})
                 content = (msg.get("content") or "").strip()
                 if content:
+                    if use_stream:
+                        try:
+                            on_token(content)
+                        except Exception:
+                            pass
                     return True, content, 200
             return False, "Provider returned empty choices array.", 200
     except UrlRejected as exc:
@@ -1811,6 +1869,9 @@ def query_cloud_ai(
     max_tokens: int = 2048,
     timeout: float = 45.0,
     images: Optional[List[str]] = None,
+    on_token: Optional[Any] = None,
+    on_reset: Optional[Any] = None,
+    abort_fn: Optional[Any] = None,
 ) -> Tuple[bool, str]:
     """Execute a chat completion with 4D quota management, in-flight leases, and automatic failover."""
     if not is_internet_enabled():
@@ -1830,6 +1891,8 @@ def query_cloud_ai(
     attempt_errors: List[str] = []
 
     for attempt_idx, candidate in enumerate(candidates):
+        if callable(abort_fn) and abort_fn():
+            return False, "Generation cancelled by user"
         prov = candidate["provider"]
         m_name = candidate["model"]
         key = candidate.get("key") or ""
@@ -1842,6 +1905,14 @@ def query_cloud_ai(
             attempt_errors.append(f"{prov}/{m_name}: {reason}")
             continue
 
+        emitted_in_attempt = False
+
+        def _wrapped_on_token(tok: str) -> None:
+            nonlocal emitted_in_attempt
+            emitted_in_attempt = True
+            if callable(on_token):
+                on_token(tok)
+
         # In-flight lease
         lease_id = ledger.acquire_lease(prov, key, estimated_tokens=max_tokens // 2)
         try:
@@ -1853,12 +1924,19 @@ def query_cloud_ai(
                 max_tokens=max_tokens,
                 timeout=timeout,
                 images=images,
+                on_token=_wrapped_on_token if callable(on_token) else None,
+                abort_fn=abort_fn,
             )
             if ok:
                 est_toks = len(prompt.split()) + len(resp_text.split())
                 ledger.release_lease(lease_id, success=True, status_code=200, actual_tokens=est_toks)
                 return True, resp_text
             else:
+                if emitted_in_attempt and callable(on_reset):
+                    try:
+                        on_reset()
+                    except Exception:
+                        pass
                 # If 503 (model-specific capacity spike), release lease without key cooldown so other models can run
                 if status_code == 503:
                     ledger.release_lease(lease_id, success=False, status_code=200)
@@ -1866,6 +1944,11 @@ def query_cloud_ai(
                     ledger.release_lease(lease_id, success=False, status_code=status_code)
                 attempt_errors.append(f"{prov}/{m_name} (HTTP {status_code}): {resp_text}")
         except Exception as exc:
+            if emitted_in_attempt and callable(on_reset):
+                try:
+                    on_reset()
+                except Exception:
+                    pass
             ledger.release_lease(lease_id, success=False, status_code=200)
             attempt_errors.append(f"{prov}/{m_name}: {exc}")
 

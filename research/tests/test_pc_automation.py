@@ -202,6 +202,70 @@ class TestPCAutomation(unittest.TestCase):
             intent = auto_mod.parse_automation_intent(q)
             self.assertIsNone(intent, f"Technical query '{q}' was incorrectly hijacked as automation!")
 
+    def test_weather_chat_queries_stay_in_app_and_7day_forecast(self) -> None:
+        """Natural-language weather analysis/forecast queries stay in HUGUR chat instead of launching a browser."""
+        in_app_weather_prompts = [
+            "hi can you analyze and  weather report next 7 days",
+            "what is the weather today",
+            "weather forecast for Tokyo next 7 days",
+            "explain weather api design",
+            "show weather chart for Colombo",
+        ]
+        for q in in_app_weather_prompts:
+            self.assertIsNone(
+                auto_mod.parse_automation_intent(q),
+                f"Weather prompt '{q}' should stay in HUGUR chat instead of opening a browser!",
+            )
+
+        slash_weather = auto_mod.parse_automation_intent("/weather Colombo", sub_action="weather")
+        self.assertEqual(slash_weather, {"kind": "weather", "query": "Colombo"})
+
+        explicit_google = auto_mod.parse_automation_intent("google weather in Colombo")
+        self.assertIsNotNone(explicit_google)
+        self.assertEqual(explicit_google.get("kind"), "web_search")
+
+        # Negative control + 7-day Open-Meteo parsing check
+        import json as _json
+        try:
+            import internet_service as net_svc
+        except ImportError:
+            from research import internet_service as net_svc
+
+        fake_open_meteo = _json.dumps(
+            {
+                "current_weather": {"temperature": 29.4, "windspeed": 12.0, "weathercode": 2, "time": "2026-12-10T12:00", "is_day": 1},
+                "daily": {
+                    "time": ["2026-12-10", "2026-12-11"],
+                    "weathercode": [2, 61],
+                    "temperature_2m_max": [31.0, 29.5],
+                    "temperature_2m_min": [24.0, 23.5],
+                    "precipitation_sum": [0.2, 8.4],
+                    "precipitation_probability_max": [20, 80],
+                    "windspeed_10m_max": [14.0, 18.5],
+                },
+            }
+        ).encode("utf-8")
+
+        class _FakeResp:
+            status = 200
+            def read(self, _n: int = -1) -> bytes:
+                return fake_open_meteo
+            def __enter__(self):
+                return self
+            def __exit__(self, *_a):
+                return False
+
+        with patch.object(net_svc, "is_internet_enabled", return_value=True), \
+             patch.object(net_svc, "geocode_location", return_value=None) as mock_geo, \
+             patch.object(net_svc, "_guarded_urlopen", return_value=_FakeResp()):
+            ok_w, msg_w, data_w = net_svc.fetch_live_weather("hi can you analyze and  weather report next 7 days")
+            self.assertTrue(ok_w)
+            self.assertEqual(mock_geo.call_args[0][0], "")
+            self.assertEqual(data_w.get("location"), "Colombo, Sri Lanka")
+            self.assertIn("7-Day Daily Forecast", msg_w)
+            self.assertEqual(len(data_w.get("daily_forecast", [])), 2)
+            self.assertEqual(data_w["daily_forecast"][1]["precipitation_mm"], 8.4)
+
     # ------------------------------------------------------------------
     # 5. Desktop Bridge Server Integration
     # ------------------------------------------------------------------

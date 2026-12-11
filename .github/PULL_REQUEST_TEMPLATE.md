@@ -1,0 +1,30 @@
+## Summary
+
+Describe what this pull request changes and why. Reference any related issue (`Closes #...`).
+
+## Subsystem(s) Modified
+
+- [ ] Desktop Shell / UI (`desktop/`)
+- [ ] Rust Policy Core (`core/`)
+- [ ] Python Engine / Agents (`research/`)
+- [ ] Packaging / Installer / Tooling (`packaging/`, `tools/`)
+- [ ] Documentation / Threat Model (`docs/`)
+
+## Mandatory Engineering & Security Checklist (`AGENTS.md`)
+
+- [ ] Updated [docs/TRUST_BOUNDARY_DIAGRAM.md](docs/TRUST_BOUNDARY_DIAGRAM.md), [docs/STRIDE_THREAT_MODEL.md](docs/STRIDE_THREAT_MODEL.md), and [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) if any boundary, route, or capability changed.
+- [ ] Added negative-control unit test(s) for any new security guard, parser bound, or failure mode.
+- [ ] Updated both Python and Rust implementations + `research/conformance/*.json` if shared policy logic changed.
+- [ ] Confirmed no secrets, API keys, or machine-specific local paths (`C:\Users\...`) are included.
+- [ ] Kept documentation professional and free of emojis.
+
+## Verification Results
+
+Paste the commands executed after your final edit and their observed results:
+
+```powershell
+# python tools/check_secrets.py
+# python -m unittest discover -s research/tests -p "test_claims.py" -v
+# python -m unittest discover -s research/tests -v
+# cd core; cargo fmt --all --check; cargo clippy --all-targets -- -D warnings -A clippy::needless_bool; cargo test
+```

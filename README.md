@@ -1,261 +1,416 @@
-# HUGUR AI (formerly Personal Agentic AI / PAI)
+<div align="center">
 
-> **A Hardware-Aware, Privacy-Focused Local Agentic AI Workstation**
+<img src="public/hugur-logo-512.png" alt="HUGUR AI Architectural Logo" width="96" />
 
-<p align="left">
-  <img src="public/hugur-logo-512.png" alt="HUGUR AI Logo" width="84" />
+# HUGUR AI
+
+### Hardware-Aware, Privacy-Focused Local Agentic AI Workstation
+
+**Local-First Desktop AI Studio (Tauri 2.0 + Rust Policy Core + Python Agent Engine) with GGUF KV-Cache Physics, Offline Generative UI, SEP-1865 MCP Apps, Graphify AST Intelligence, and Complete Air-Gap Mode.**
+
+<p>
+  <a href="https://github.com/hirushasuhan/Project-HUGUR/releases">
+    <img src="https://img.shields.io/github/v/release/hirushasuhan/Project-HUGUR?include_prereleases&style=flat-square&label=Release&color=111111" alt="GitHub Release" />
+  </a>
+  <a href="https://github.com/hirushasuhan/Project-HUGUR/actions/workflows/windows-ci.yml">
+    <img src="https://img.shields.io/github/actions/workflow/status/hirushasuhan/Project-HUGUR/windows-ci.yml?branch=master&style=flat-square&label=Windows%20CI&color=1f2937" alt="Windows CI Status" />
+  </a>
+  <a href="https://github.com/hirushasuhan/Project-HUGUR/stargazers">
+    <img src="https://img.shields.io/github/stars/hirushasuhan/Project-HUGUR?style=flat-square&label=Stars&color=111111" alt="GitHub Stars" />
+  </a>
+  <a href="https://github.com/hirushasuhan/Project-HUGUR/network/members">
+    <img src="https://img.shields.io/github/forks/hirushasuhan/Project-HUGUR?style=flat-square&label=Forks&color=374151" alt="GitHub Forks" />
+  </a>
+  <a href="LICENSE">
+    <img src="https://img.shields.io/github/license/hirushasuhan/Project-HUGUR?style=flat-square&label=License&color=111111" alt="MIT License" />
+  </a>
 </p>
 
-**Status (2026-12-03):**
-- **Release v1.5.2-beta.1 / v1.5.2-beta.2 (HUGUR AI Rebrand, `hugur` CLI Launcher, Monochrome Studio & `Project-HUGUR` Updater):** Rebranded the workstation, CLI, and Rust policy core to **HUGUR AI** / **HUGUR Studio** (`com.hugur.studio`, `hugur-desktop.exe`, `hugur-core.exe`, native `bin/hugur.exe` with automatic User `PATH` registration and legacy `pai` compatibility shims), updated the auto-updater target to `hirushasuhan/Project-HUGUR`, shipped the monochrome architectural icon set (`HUGUR Studio.lnk`), and completed full UI/CLI copy synchronization.
-- **Release v1.5.1-beta.2 (Monochrome Studio UI & Responsive Snap Layout):** Standardized pure-polarity dark/light themes, collapsible sidebar rail (`Ctrl+B`), Windows 11 Snap Layouts with DWM native titlebar theme sync, and `known_storage_roots` model path self-healing.
-- **Release v1.5.1-beta.1 (Memory Optimizer, Local Sidecars, Keyless FLUX Fallback & MCP Hub):** Introduced active memory pressure monitoring and working set trimming via Win32 `EmptyWorkingSet`, isolated local inference sidecars (`llama-server`, `sd-cli`) on loopback `127.0.0.1:11435` with Gate 1 and Gate 3 admission controls, keyless FLUX fallback with PNG/JPEG magic byte verification, and multi-agent Model Context Protocol (MCP) hub with DPAPI credential encryption.
-- **Release v1.5.0 (Deep Reasoning, Stuck-Recovery Cowork, Offline Air-Gap Mode & PC Control):** Added tree-of-thought deep reasoning engine with thought graph visualization, automated stuck-recovery watchdog in `cowork.py`, native Windows UI Automation (UIA) desktop driver, complete offline air-gap mode with fail-closed socket guards, and hardened release updater verifying GitHub manifest digests and non-downgrade SemVer rules.
-- **Release v1.4.2 / v1.4.0 (Silent Startup, Background Update Applicator & Process Management):** Headless launcher without terminal console popups, atomic background update applicator (`apply_pending_update.py`), automatic cleanup of orphaned bridge server instances, and pause/resume download engine.
-- **Release v1.3.0 (Software Auto-Updater & Multi-Channel Desktop Release):** Native auto-update manager with cryptographic verification, GitHub Releases API integration, configurable Stable and Beta/Preview release channels, dynamic in-app update progress telemetry, and atomic restart.
-- **Release v1.2.0 (Tauri 2.0 Native Desktop Application):** Ultra-lightweight native desktop workstation for Windows (`desktop/`, `pai-desktop.exe`) featuring dual Clean Workstation Light and Deep Space Dark modes, headless native Windows folder picker dialogs, interactive Model Install modal with custom destination selection and real-time disk storage telemetry.
-- **Release N (`v1.0.0-rc1`, commit `8ce81cb`):** Memory-safe Rust policy core (`core/`, `pai-core`) is **default-on** for runtime operations, with authoritative Python fallback and strict kill switch (`PAI_RUST_FALLBACK_PYTHON=1`).
-- **N+1 Evaluation Window:** Operational shadow telemetry evaluation window is maintained with zero discrepancies across comparative runs.
-- **Packaging & Distribution:** Standalone native desktop binary (`pai-desktop.exe`), local Inno Setup payload integration, and PowerShell bootstrap are fully aligned.
+<p>
+  <img src="https://img.shields.io/badge/Desktop-Tauri%202.0-111111?style=flat-square" alt="Tauri 2.0" />
+  <img src="https://img.shields.io/badge/Policy%20Core-Rust%202021-1f2937?style=flat-square" alt="Rust 2021" />
+  <img src="https://img.shields.io/badge/Orchestrator-Python%203.12%2B-374151?style=flat-square" alt="Python 3.12+" />
+  <img src="https://img.shields.io/badge/Inference-Ollama%20%7C%20llama.cpp%20%7C%20sd.cpp-111111?style=flat-square" alt="Local Inference" />
+  <img src="https://img.shields.io/badge/Protocol-MCP%20%2B%20SEP--1865%20%2B%20OpenUI-1f2937?style=flat-square" alt="MCP + OpenUI" />
+</p>
 
-See [Roadmap](docs/ROADMAP.md) · [Packaging Spec](docs/PACKAGING_SPEC.md) · [Release Notes N](docs/RELEASE_NOTES_N.md) · [Project Review](docs/PROJECT_REVIEW.md) · [Threat Model](docs/THREAT_MODEL.md) · [Decisions (ADRs)](docs/adr/README.md).
+<p>
+  <a href="#30-second-quickstart">Quickstart</a>
+  &nbsp;&middot;&nbsp;
+  <a href="#system-architecture">Architecture</a>
+  &nbsp;&middot;&nbsp;
+  <a href="#interactive-feature-explorer">Features &amp; Diagrams</a>
+  &nbsp;&middot;&nbsp;
+  <a href="docs/FEATURES_AND_DIAGRAMS.md">Deep Diagrams</a>
+  &nbsp;&middot;&nbsp;
+  <a href="#security-and-defense-in-depth">Security</a>
+  &nbsp;&middot;&nbsp;
+  <a href="CONTRIBUTING.md">Contribute</a>
+  &nbsp;&middot;&nbsp;
+  <a href="https://github.com/hirushasuhan/Project-HUGUR/issues/new/choose">Report Issue</a>
+</p>
+
+</div>
 
 ---
 
-## Executive Summary
-
-**HUGUR AI** (named after the Icelandic word *Hugur*, meaning *mind / thought*; formerly **Personal Agentic AI / PAI**) is a local-first personal intelligence system and desktop workstation built from first principles. Designed around an **Agentic Reasoning Core**, HUGUR AI runs on user hardware with adaptive resource awareness, executing tasks while keeping user data private and protected, with backwards-compatible fallbacks for existing `pai` CLI commands, `~/.pai` state directories, and `pai-core` / `pai-desktop` binaries.
-
-The system is developed across a three-tier architecture:
-1. **Desktop Shell (`desktop/`, `hugur-desktop.exe` / `pai-desktop.exe`)**: Native Windows desktop application (**HUGUR Studio**) built with Tauri 2.0 (Rust) and a local Python bridge daemon on `127.0.0.1`.
-2. **Policy Core (`core/`, `hugur-core` / `pai-core`)**: Memory-safe Rust policy core enforcing resource tiers, URL validation, cryptographic verify-loop grading, and secret scanning.
-3. **Execution & Research Engine (`research/`)**: Dynamic agentic tool workflows, model routing, hardware telemetry probes, sandboxed verification loops, deep reasoning, and Model Context Protocol (MCP) integrations.
+> [!NOTE]
+> **Active Release Track (`v1.5.3-beta.6`):** HUGUR AI (named after the Icelandic word *Hugur*, meaning *mind / thought*; formerly Personal Agentic AI / PAI) ships both the native Windows desktop workstation (**HUGUR Studio**, `hugur-desktop.exe`) and the standalone developer CLI (`hugur` / `pai`) with backwards compatibility for existing `~/.pai` state directories.
 
 ---
 
-## Architectural Pillars
+## Why HUGUR AI?
 
-```text
-+-------------------------------------------------------------------------+
-|                            HUGUR AI System                              |
-+-------------------------------------------------------------------------+
-|  1. Local-First Agentic Workstation (Tauri 2.0 + Python Bridge)         |
-|     - Native standalone desktop application (Clean Light & Dark themes) |
-|     - Local inference via Ollama and C++ sidecars (llama-server, sd-cli)|
-|     - Complete offline air-gap mode with fail-closed socket guards      |
-+-------------------------------------------------------------------------+
-|  2. Hardware Self-Awareness & Memory Optimization (Win32 / Linux)       |
-|     - Real-time telemetry: CPU load, RAM pressure, VRAM availability    |
-|     - Dynamic compute tiers: HIGH, BALANCED, COMPRESSED context budget  |
-|     - Active working set trimming (EmptyWorkingSet) and idle reaping    |
-+-------------------------------------------------------------------------+
-|  3. Defense-in-Depth Security & Sandboxed Verification (Rust & Python)  |
-|     - Outbound URL policy (net_guard) blocking SSRF and private CIDRs   |
-|     - Cryptographic nonce framing (--- UNTRUSTED DATA BEGIN ---)        |
-|     - Isolated sandbox runners (AppContainer / Bubblewrap / AST guard)  |
-+-------------------------------------------------------------------------+
-|  4. Deep Reasoning & Extensible Tool Orchestration (MCP & Cowork)      |
-|     - Tree-of-thought deep reasoning engine with thought graph tracking |
-|     - Multi-agent cowork with stuck-recovery watchdog and auto-rollback |
-|     - Native Windows UI Automation (UIA) desktop control                |
-|     - Model Context Protocol (MCP) hub with DPAPI credential vault      |
-+-------------------------------------------------------------------------+
+Most AI wrappers treat your computer like a dumb terminal forwarding prompts to the cloud. **HUGUR AI** is engineered from first principles as a local-first workstation where a compiled **Rust Policy Core**, **Win32/System32 Hardware Telemetry**, and **Bounded Multi-Agent Orchestration** protect your RAM, privacy, and operating system before a single token is generated.
+
+| Capability | Typical Web / Electron Wrappers | HUGUR AI (`Project-HUGUR`) |
+| :--- | :--- | :--- |
+| **Desktop Shell & Footprint** | Heavy Chromium/Electron runtime | Lightweight **Tauri 2.0** (`hugur-desktop.exe`) + monochrome theme synced to Win32 `DwmSetWindowAttribute` |
+| **Memory & GPU Safety** | Blind model loading causes OOM freezes | **Deep Hardware Probe** + pure-Python **GGUF Parser** + Overmind `sequence_cap()` KV-cache sizing + `EmptyWorkingSet` trim |
+| **Offline Air-Gap Control** | Best-effort offline hints | Fail-closed **Air-Gap Mode** (`AIRGAP_OFFLINE`) blocking all non-loopback sockets, cloud APIs, and search |
+| **Code & Tool Sandboxing** | Unverified host execution or raw `eval` | Tier-1 **AST Guard** + Tier-2 **Win32 AppContainer / Linux Bubblewrap** + **ToolBroker** taint gating (`T1`–`T55`) |
+| **Streaming Interactive UI** | Static Markdown text walls | Self-hosted offline **`openui-lang`** Generative UI + **SEP-1865 `ui://` MCP Apps Host** |
+| **Multi-Agent Teams** | Unbounded runaway loops | Paperclip-inspired **Virtual Software Office** (`409` ticket lock, 80%/100% budget pause, **165 @mention roles**) |
+| **Session Hygiene** | Linear chat degrades on side-questions | `<15ms` **Semantic Topic Router + Conversation DAG** isolating unrelated side-branches |
+
+---
+
+## System Architecture
+
+HUGUR AI enforces strict separation between untrusted inputs, compiled Rust security policy, and local execution zones:
+
+```mermaid
+flowchart TB
+    USER(["User / Developer"])
+    USER -->|"Desktop UI"| TAURI["HUGUR Studio (Tauri 2.0 WebView2 + Strict CSP)"]
+    USER -->|"CLI / Scripts"| LAUNCHER["Native Launcher (hugur.exe / pai.exe, BCrypt SHA-256)"]
+
+    TAURI <-->|"127.0.0.1 HTTP/SSE + X-HUGUR-Token / X-PAI-Token"| BRIDGE["Local Loopback Bridge (desktop/bridge_server.py)"]
+    LAUNCHER -->|"Sanitized Env"| CLI["CLI & Shell (hugur.py / pai.py / shell.py)"]
+
+    BRIDGE & CLI <-->|"stdin/stdout JSON-RPC"| RUST["Rust Policy Core (core/: tier, url_policy, ingest, verify_loop, updater)"]
+
+    subgraph AGENTS["Agentic Orchestration & Context Engine (research/)"]
+        DAG["SemanticTopicRouter + ConversationDAG"]
+        GRAPH["Graphify AST Bridge + ReflectionStore"]
+        OFFICE["Virtual Office Control Plane (165 Roles + 334 ECC Skills)"]
+        OPENUI["OpenUI Catalog + Tools Hub (Humanizer / Detector v2.2)"]
+    end
+
+    BRIDGE --> AGENTS
+    CLI --> AGENTS
+
+    subgraph LOCAL_RUNTIME["Hardware Physics, Local Inference & Sandboxes"]
+        PROBE["Deep Hardware Probe (System32 NVML/DXGI) + GGUF KV Sizing"]
+        OLLAMA["Managed Ollama (127.0.0.1:11434)"]
+        SIDECARS["Loopback Sidecars (127.0.0.1:11435: llama-server, sd-cli)"]
+        SANDBOX["Verify Loop (AST Guard + AppContainer / Bubblewrap)"]
+        MCP["MCP Hub (DPAPI Vault) + SEP-1865 MCP Apps Host"]
+    end
+
+    AGENTS <--> PROBE
+    AGENTS <--> OLLAMA
+    AGENTS <--> SIDECARS
+    AGENTS --> SANDBOX
+    AGENTS --> MCP
 ```
 
-1. **Local-First Agentic Workstation**: Runs locally on host hardware using Ollama and local C++ inference sidecars (`llama-server`, `sd-cli`) with optional cloud providers and a complete offline air-gap toggle.
-2. **Hardware Self-Awareness & Memory Optimization**: Continuously monitors host CPU load, available RAM, and VRAM pressure via native Win32 `kernel32` APIs and memory probes to dynamically adjust compute tiers (`HIGH`, `BALANCED`, `COMPRESSED`) and trim working sets (`EmptyWorkingSet`).
-3. **Defense-in-Depth Security & Sandboxing**: Strict URL policies (`net_guard`), secret detection in ingested data, unforgeable cryptographic nonce envelopes, and isolated sandbox execution (Win32 AppContainer, Linux Bubblewrap, AST guard) for model-generated code in a bounded verification loop.
-4. **Deep Reasoning & Tool Orchestration**: Multi-agent cowork coordination with stuck-recovery watchdogs, tree-of-thought exploration, Windows UI Automation (UIA) desktop control, and Model Context Protocol (MCP) integrations with DPAPI encrypted credential vaulting.
-
-> **Security stance:** The project aims for *defense in depth*, not an absolute-security promise. Every guarantee is tied to a named test or a named residual risk in [THREAT_MODEL.md](docs/THREAT_MODEL.md).
+> Explore every subsystem architecture diagram in detail inside [docs/FEATURES_AND_DIAGRAMS.md](docs/FEATURES_AND_DIAGRAMS.md) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ---
 
-## Quickstart: Developer CLI (`hugur` / `pai`)
+## Interactive Feature Explorer
 
-If you are developing or running from a git checkout on Windows:
+Click any section below to expand architecture flows, implemented modules, and key capabilities:
+
+<details open>
+<summary><b>1. Virtual Software Office Control Plane, 165 @Mention Roles &amp; 334 ECC Skills</b></summary>
+
+* **Organizational Control Plane (`research/office_control_plane.py`, `research/multi_agent.py`):**
+  * **OrgRoster & Charters:** Structured reporting lines, per-role attached skills, custom specialist hiring, and independent pause holds.
+  * **Atomic Ticket Board:** Goal ancestry, single-assignee checkout locks returning `409 Conflict` on contention, and cycle-checked `blocked_by` dependencies.
+  * **Budget Circuit Breakers:** Per-sprint token/step ceilings triggering `warning_80` at 80% and automatic pause holds at 100%.
+  * **Activity-Gated Routines & PARA Memory:** Recurring tasks inspect workspace `mtime` so idle projects spend zero inference cycles; organizational lessons persist under PARA directories after secret screening (`T46`).
+* **165 Scope-Pruned @Mention Agency Roles & ECC Catalogs (`research/agency_registry.py`):**
+  * Invoke specialist roles directly in chat (e.g., `@frontend-developer`, `@backend-architect`, `@ai-code-security-auditor`) backed by `research/agency_agents_catalog.json` (165 roles), `research/ecc_skills_catalog.json` (334 skills), and `research/ecc_commands_catalog.json` (96 commands).
+
+```mermaid
+flowchart LR
+    P["@mention / Sprint Goal"] --> R["Agency Registry (165 roles)"]
+    R --> T["Atomic TicketBoard (409 Lock)"]
+    T --> B["BudgetPolicy (80% Warn / 100% Hold)"]
+    B --> M["MultiAgentTeam (RAM Sequential Guard)"]
+    M --> H["CWE Static Harness (CWE-798/95/89/78)"]
+```
+
+</details>
+
+<details>
+<summary><b>2. Deep Hardware Probe, GGUF Physics &amp; KV-Cache Resource Manager</b></summary>
+
+* **System32-Pinned Telemetry (`research/hardware_deep_probe.py`):** Queries CPU ISA/topology, OS Commit Charge (`CommitTotal`/`CommitLimit`), NVML GPU VRAM/temperature, and WDDM spillover risk while loading native DLLs exclusively via `LOAD_LIBRARY_SEARCH_SYSTEM32` (`T53`) without exposing process command-line arguments.
+* **GGUF Header Physics Engine (`research/model_resource_manager.py`, `research/model_family_spec.py`):** Pure-Python fail-closed binary parser (`version <= 3`, `tensor_count <= 32768`, `8 MiB` scan cap, `T52`) computing Overmind `sequence_cap()`, `q8_0`/`q4_0` KV-cache footprints, `--fit-target` offload margins, and 3-zone canonical prefix blocks.
+* **Native Inspector & Memory Optimizer (`research/memory_optimizer.py`, `desktop/ui/app.js`):** Interactive **Hardware & KV Context Inspector** (`ui://hugur/hardware-resource-inspector`) and inline Settings controls (`#setting-hw-profile`, `#btn-reclaim-hw-mem`, `#hw-fit-matrix-list`) with Win32 `EmptyWorkingSet` memory reclamation.
+
+</details>
+
+<details>
+<summary><b>3. Self-Hosted Generative UI (<code>openui-lang</code>) &amp; SEP-1865 MCP Apps Host</b></summary>
+
+* **Offline Streaming Generative UI (`desktop/openui_bundle/`, `research/openui_catalog.py`, `research/openui_tools.py`):**
+  * Renders live charts, structured comparison tables, tabs, KPIs, and interactive forms inline from streaming `openui-lang` blocks using a self-hosted offline Zod v4 (`jitless: true`) bundle.
+  * Neutralizes `]]>openui:scripts`, `javascript:`, `data:image/svg+xml`, and external image URLs (`T55`).
+  * Supports read-only `Query()` workstation diagnostics (`hugur_disk_report`, `hugur_battery_report`, `hugur_processes_report`, `hugur_wifi_report`, `hugur_hardware_snapshot`) and HITL-confirmed `Mutation()` tool calls via `/api/openui/tool_call`.
+* **SEP-1865 `ui://` MCP Apps (`research/mcp_apps_host.py`, `desktop/ui/mcp_app_host.js`):**
+  * Five native monochrome Studio panes rendered via `textContent`-only DOM (`thinking-graph-explorer`, `desktop-autonomy-live`, `skill-eval-viewer`, `hardware-resource-inspector`, `eval-replay-matrix`).
+  * External `ui://` apps isolated inside `<iframe sandbox="allow-scripts">` (no `allow-same-origin`) with fail-closed `_meta.ui.csp` checks (`T50`).
+
+</details>
+
+<details>
+<summary><b>4. Semantic Topic Router, Conversation DAG &amp; Graphify AST Engine</b></summary>
+
+* **Topic-Branched Conversation DAG (`research/topic_router.py`, `research/conversation_dag.py`):**
+  * Classifies incoming turns locally in `<15ms` into `same_topic`, `resume_topic`, `isolated_side_branch`, or `soft_boundary`, preventing unrelated side questions from polluting active engineering context (`T48`).
+  * Gates project file injection via `should_attach_workspace()`.
+* **Token Optimization (`research/prompt_optimizer.py`):** TOON tabular encoder (>= 15% savings threshold), `SmartCrusher` anomaly-preserving compression, and bounded `CCRCache`.
+* **Graphify Workspace AST Engine & Time-Decayed Memory (`research/graph_bridge.py`, `research/memory_reflector.py`):**
+  * Incremental SHA-256 cached AST extractor across Python, JS/TS, Rust, Go, C, and Markdown with community clustering, `god_nodes()`, `find_import_cycles()`, `blast_radius()`, sub-350 ms live watcher, and 30-day half-life `ReflectionStore` (`FOLLOW_SYMLINKS=False`, `T49`).
+
+</details>
+
+<details>
+<summary><b>5. Closed-Loop Computer Use, Terminal Permission Dock &amp; GitHub Automation</b></summary>
+
+* **Closed-Loop PC & Webapp Verification (`research/desktop_orchestrator.py`, `research/desktop_verifier.py`, `research/webapp_verifier.py`):**
+  * Replaces blind coordinate clicking with **Observe -> Plan -> Act -> Verify**: `CredentialGuard` pauses capture near password managers or `.env` windows, DPI zoom ROI disambiguates small UI controls, perceptual dHash `ActionDeltaVerifier` + `StuckPivotController` halt after 3 stalls, and Playwright/loopback verification inspects local dev servers (`T47`).
+* **Tiered PowerShell/CMD & GitHub Tools (`research/terminal_executor.py`, `research/github_tools.py`, `research/pc_diagnostics.py`):**
+  * Catastrophic & download-execute cradle commands are blocked fail-closed; safe read-only diagnostics run immediately; general `/ps` and `/cmd` commands stage an **Interactive Permission Dock** (`Allow Once` / `Allow for Project` / `Decline`); GitHub repo/PR/CI actions use DPAPI-encrypted PATs and HITL approval cards (`T42`, `T43`).
+
+</details>
+
+<details>
+<summary><b>6. Tools Hub (AI Detector v2.2 &amp; Humanizer), Skill Evolution &amp; OTel Evals</b></summary>
+
+* **Writing Tools Hub (`research/humanizer_engine.py`):** Fuses PyOD-inspired **ECOD**, **COPOD**, and **Cosine-KNN** statistical scoring with local token logprobs to detect synthetic phrasing, performs deterministic rewriting guarded by `SemanticGuard` (preventing polarity or factual drift), checks grammar, gates plagiarism search behind offline air-gap checks, and parses PDF/DOCX uploads within strict `10 MiB` bounds (`T44`).
+* **Self-Evolving Skills & Blind A/B Evals (`research/skill_learner.py`, `research/skill_eval.py`):** `SkillDistiller` distills validated engineering workflows into scanned `SKILL.md` bundles and project-isolated `instincts.json`, evaluated with Anthropic-style dual grading and 60/40 trigger optimization (`T39`, `T41`).
+* **Fine-Tune Studio & OTel Observability (`research/finetune_studio.py`, `research/agent_trace_otel.py`, `research/replay_simulator.py`, `research/trajectory_evals.py`, `research/ast_chassis_verifier.py`):** Secret-scrubbed ShareGPT & zero-overlap GRPO dataset builders (`T45`, `T54`), OTel-GenAI JSONL trace collection (`T51`), side-effect-free 3-tier replay simulation, and AST-sandboxed trajectory evaluators.
+
+</details>
+
+---
+
+## 30-Second Quickstart
+
+Choose how you want to run **HUGUR AI**:
+
+<details open>
+<summary><b>Option A — Windows Desktop Workstation (HUGUR Studio)</b></summary>
+
+1. Download the latest Windows installer (`PAI-Setup-<version>-win-x64.exe`) or portable zip from [GitHub Releases](https://github.com/hirushasuhan/Project-HUGUR/releases).
+2. Launch **HUGUR Studio** (`hugur-desktop.exe`). No administrator privileges are required.
+3. On first launch, HUGUR Studio verifies local prerequisites (Ollama / `llama-server` / `sd-cli`), detects available RAM/VRAM via System32 telemetry probes, and starts the authenticated loopback bridge on `127.0.0.1`.
+
+</details>
+
+<details open>
+<summary><b>Option B — Developer CLI from Source (<code>hugur</code> / <code>pai</code>)</b></summary>
+
+Requires Python `3.12+` (CI target; `3.8+` compatible, stdlib-first) and Git.
 
 ```powershell
-# 1. One-click setup: registers repository root in your User PATH (PowerShell/cmd.exe)
+# 1. Clone the repository
+git clone https://github.com/hirushasuhan/Project-HUGUR.git
+cd Project-HUGUR
+
+# 2. Register repository root in your Windows User PATH (PowerShell / cmd.exe)
 .\install.bat
 
-# 2. In any new terminal, run 'hugur' commands directly (legacy 'pai' alias also supported):
-hugur doctor --skip-smoke                  # System diagnosis, Rust bridge handshake & telemetry status
-hugur analyze <folder>                     # Read-only structural, secret, and policy analysis of a codebase
-hugur chat "Explain Rust ownership"        # Local assistant chat routed through Ollama
-hugur docs <file.md|txt|csv>               # Local document exploration and factual question answering
-hugur code "Write a binary search in py"   # Sandboxed code synthesis with automated test verification gate
-hugur forecast --series <data.csv>         # Local time-series analysis and forecasting
+# 3. Run HUGUR CLI commands (legacy 'pai' alias is also supported)
+hugur doctor --skip-smoke                  # System diagnostics, Rust bridge check & telemetry
+hugur analyze .\research                   # Read-only codebase, secret & dependency analysis
+hugur chat "Explain Rust ownership"        # Local assistant chat via loopback Ollama
+hugur docs README.md                       # Document ingestion & question answering
+hugur code "Write binary search in python" # Tier-1 AST + Tier-2 Sandbox verify loop
+hugur forecast --series data.csv           # Deterministic backtested time-series forecasting
 ```
 
-Alternatively, invoke `hugur.cmd` (or `pai.cmd`) from the repository root:
+Without modifying `PATH`, invoke directly from repo root:
 ```powershell
 .\hugur.cmd doctor --skip-smoke
 ```
 
----
+</details>
 
-## Quickstart: Running the Research Prototype Directly
+<details>
+<summary><b>Option C — Build the Rust Policy Core &amp; Run Differential Conformance</b></summary>
 
-Requires Python 3.8+ (standard library only; no external packages needed for core execution).
-
-```powershell
-cd research
-
-# Interactive prototype menu
-python main.py
-
-# Scriptable CLI options
-python main.py --telemetry                 # hardware snapshot (add --json for IPC message)
-python main.py --ask "Explain Rust ownership"
-python main.py --ask "Summarize" --topic "ශ්‍රී ලංකාව" --lang si   # Sinhala Wikipedia (--topic is explicit)
-python main.py --ask "Explain Rust ownership" --model-url http://127.0.0.1:11434/v1 --model llama3.2   # local model (loopback only)
-python main.py --ask "Explain Rust ownership" --offline --knowledge-dir ~/notes    # no network: answer from local files
-python main.py --ask "Explain Rust ownership" --show-outbound                      # print exactly what left this machine
-python main.py --benchmark                 # offline purge benchmark (add --online for network)
-python main.py --check-code patch.py       # Tier-1 AST guard on a Python file
-
-# Full test suite
-python -m unittest discover -s tests -v
-```
-
-The prototype demonstrates:
-* Real-time hardware telemetry (Windows `kernel32`, Linux `/proc`) driving an adaptive compute budget — no invented numbers when a source is unavailable.
-* Direct HTTP(S) ingestion with an outbound policy (no `file://`, no private/metadata IPs) and an experimental raw-socket transport.
-* Sanitisation, Unicode-aware quality scoring and prompt-injection screening.
-* The execution cycle: **Perceive → Ingest → Reason → Purge**, where the purge is *verified* (buffers read back as all-zero) and runs even when a step fails.
-* Privacy controls: domain allow-list, visible outbound log, offline mode, local-first knowledge.
-* Blast-radius limits for prompt injection: a capability broker with taint tracking; signed-release updater; Windows Sandbox policy-as-code.
-
----
-
-### Rust Core (`core/`)
-
-Requires a Rust toolchain (`rustup`; MSVC build tools or MinGW C linker on Windows).
+Requires a Rust toolchain (`rustup`; MSVC build tools or MinGW linker on Windows).
 
 ```powershell
 cd core
-cargo test                                           # unit tests
-cargo run -- --conformance ../research/conformance   # golden vectors (tier + URL)
+cargo fmt --all --check
+cargo clippy --all-targets -- -D warnings -A clippy::needless_bool
+cargo test
+cargo run -- --conformance ../research/conformance
+cargo build --release
 ```
 
-CI also runs `cargo fmt --check`, `cargo clippy -D warnings`, a vector drift check and a 10,000-case differential fuzz against the Python reference. The Rust core binaries (`hugur-core.exe` / `pai-core.exe`) provide memory-safe tier, URL, secret scanning, and release verification policies.
+Run the Python test suite (`70` test files) and differential fuzz check against Rust:
+```powershell
+cd research
+python conformance.py --fuzz 10000 --seed 42
+python -m unittest discover -s tests -v
+```
+
+</details>
+
+<details>
+<summary><b>Option D — Build the Tauri 2.0 Desktop Shell from Source</b></summary>
+
+```powershell
+cd desktop\src-tauri
+cargo build --release
+```
+
+</details>
 
 ---
 
-### Models and Local Inference
+## CLI Command & Shortcut Reference
 
-The core repository does **not** bundle model weights. Real inference requires a locally served open-weights model reached over loopback (e.g. via Ollama on `http://127.0.0.1:11434`). The `hugur` / `pai` local assistant routes commands to local models based on host RAM and hardware limits (ADR-008, ADR-010).
+<details>
+<summary><b>Click to view CLI Commands, Interactive Shell Directives &amp; Studio Shortcuts</b></summary>
+
+| Entrypoint / Shortcut | Purpose |
+| :--- | :--- |
+| `hugur doctor` | Verify host RAM/VRAM telemetry, Rust `hugur-core` handshake, and Ollama availability |
+| `hugur analyze <folder>` | Nonce-fenced, symlink-safe project structure and 35+ pattern secret scan |
+| `hugur code "<task>"` | Synthesize code -> AST Guard -> AppContainer/Bubblewrap sandbox -> HMAC verdict |
+| `hugur chat` / `shell.py` | Interactive local terminal assistant with `@agency-role` mentions and `/help`, `/clear`, `/exit` |
+| `Ctrl+B` (HUGUR Studio) | Toggle collapsible 64px monochrome sidebar rail |
+| `@role-slug` (Chat / Cowork) | Summon up to 5 scoped specialists from 165 Agency+ECC roles |
+| `/ps` / `/cmd` (Chat) | Stage PowerShell or CMD execution inside the Interactive Permission Dock |
+
+</details>
 
 ---
 
-## Packaging and Distribution
+## Security & Defense in Depth
 
-The packaging and distribution subsystem ([ADR-013](docs/adr/ADR-013-installer-and-distribution.md), [PACKAGING_SPEC.md](docs/PACKAGING_SPEC.md)) delivers standalone native executables, installers, and automated background update workflows:
+> [!IMPORTANT]
+> **Security Claims Policy:** HUGUR AI aims for verifiable *defense in depth* rather than unfalsifiable promises. Every control is tracked in the Threat Register (`T1`–`T55`) across [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md), [docs/STRIDE_THREAT_MODEL.md](docs/STRIDE_THREAT_MODEL.md), and [docs/TRUST_BOUNDARY_DIAGRAM.md](docs/TRUST_BOUNDARY_DIAGRAM.md), and audited by automated negative controls (`research/tests/test_claims.py`, `tools/check_secrets.py`).
 
-- **Windows Desktop Workstation (`v1.2.0` – `v1.5.2`):**
-  - **Standalone Application:** `hugur-desktop.exe` (with `pai-desktop.exe` compatibility alias; Tauri 2.0 + Rust shell for **HUGUR Studio**).
-  - **CLI Launchers:** Native `bin/hugur.exe` and `bin/pai.exe` compiled from `packaging/launcher/launcher.c` with BCrypt SHA-256 core verification and automatic User `PATH` registration.
-  - **Installer:** `PAI-Setup-<version>-win-x64.exe` (per-user Inno Setup installer, no administrator privileges required).
-  - **Prerequisites & Model Management:** Automatic detection and guided configuration of local Ollama server and sidecar runtimes (`llama-server`, `sd-cli`).
-  - **Hardware-Aware Model Selection:** Dynamically recommends verified open-weights models matching host RAM, VRAM, and storage headroom.
-  - **Software Auto-Updater:** Integrated update manager targeting `hirushasuhan/Project-HUGUR` with SHA-256 and manifest verification, background pending update applicator, and user-selectable Stable and Beta/Preview channels.
-- **Payload Builder:** `packaging/build_payload.py` extracts release assets from git tags via `git archive`, validates `core/` and `research/` tree integrity, enforces PE/ELF binary formats, and generates canonical ADR-005 manifests.
+| Layer | Security Control | Primary Files |
+| :--- | :--- | :--- |
+| **B1 Desktop Bridge** | Per-launch `X-HUGUR-Token` / `X-PAI-Token` (`hmac.compare_digest`), strict `Origin`/`Host` loopback checks, ephemeral `--port 0`, Tauri CSP | `desktop/bridge_server.py`, `desktop/src-tauri/tauri.conf.json` |
+| **B2 Network / Air-Gap** | Canonical CIDR SSRF blocklist (87 golden vectors), IP pinning (`raw_http.py`), visible egress log, fail-closed `AIRGAP_OFFLINE` | `research/net_guard.py`, `core/src/url_policy.rs`, `research/outbound_policy.py` |
+| **B3 File & Graph Ingest** | `is_secret_file`, `scan_secret_content`, `FOLLOW_SYMLINKS=False`, `is_relative_to()` containment, cryptographic nonce envelopes | `research/ingest.py`, `core/src/ingest.rs`, `research/graph_bridge.py` |
+| **B4 Native Core & CLI** | `#![deny(unsafe_code)]` outside `core/src/win32.rs`, BCrypt SHA-256 verification in `launcher.c`, clean Python env flags (`-E -s`) | `packaging/launcher/launcher.c`, `core/src/lib.rs`, `research/pai_core_bridge.py` |
+| **B5 Inference & Secrets** | DPAPI encryption (`CryptProtectData`), System32-pinned telemetry DLLs, bounded GGUF parser, allowlisted local endpoints | `research/credential_store.py`, `research/hardware_deep_probe.py`, `research/model_resource_manager.py` |
+| **B6 Tool & Code Sandbox** | Tier-1 AST Guard, Win32 AppContainer / Linux Bubblewrap, HMAC verdict frames, `ToolBroker` taint gating & HITL approval | `research/ast_guard.py`, `core/src/verify_loop.rs`, `research/capabilities.py` |
+| **B8 Updates & Trust Root** | Ed25519 manifest signatures, `CONSTITUTION.md` SHA-256 pinning, non-downgrade SemVer checks, zip-slip rejection | `research/updater.py`, `core/src/updater.rs`, `desktop/apply_pending_update.py` |
+
+See [SECURITY.md](SECURITY.md) for coordinated vulnerability reporting.
 
 ---
 
 ## Repository Structure
 
-```tree
-HUGUR/
+<details>
+<summary><b>Click to expand complete HUGUR AI codebase map (103 Python modules, 11 Rust core files, 70 test suites)</b></summary>
+
+```text
+Project-HUGUR/
+├── README.md                        # Project overview, interactive guides & quickstart
+├── CHANGELOG.md                     # Release history through v1.5.3-beta.6
+├── CONTRIBUTING.md                  # Contributor workflow, invariants, conformance & test guide
+├── SECURITY.md                      # Coordinated vulnerability disclosure policy & boundaries
+├── CODE_OF_CONDUCT.md               # Community standards (Contributor Covenant)
+├── AGENTS.md                        # Engineering rules & trust-model sync checklist
+├── LICENSE                          # MIT License
+├── VERSION                          # Current version pin (1.5.3-beta.6)
+├── hugur.cmd / pai.cmd              # Windows CLI wrappers
+├── install.bat                      # User PATH setup helper
 │
-├── README.md
-├── CHANGELOG.md                  # Detailed release and feature history
-├── hugur.cmd                     # Primary HUGUR AI CLI launcher
-├── pai.cmd                       # Legacy CLI compatibility launcher
-├── install.bat                   # One-click developer PATH registration
-│
-├── desktop/                      # Native desktop workstation (Tauri 2.0 + Rust)
-│   ├── src-tauri/                # Tauri backend (hugur-desktop.exe / com.hugur.studio)
-│   ├── ui/                       # HUGUR Studio frontend assets (HTML/CSS/JS + hugur-logo-512.png)
-│   ├── bridge_server.py          # Local loopback HTTP bridge (127.0.0.1)
-│   ├── apply_pending_update.py   # Atomic background update applicator
-│   └── bin/                      # Native helper tools (pai_folder_picker.cs, pai_ui_agent.cs)
-│
-├── packaging/                    # Release packaging and distribution
-│   ├── build_payload.py          # Reproducible payload builder (PE/ELF checks, git archive)
-│   ├── pai.iss                   # Inno Setup Windows installer script
-│   └── launcher/                 # Native C launcher (launcher.c -> hugur.exe / pai.exe)
-│
-├── docs/
-│   ├── ARCHITECTURE.md           # Architecture, IPC + telemetry schema v1, desktop workstation
-│   ├── ROADMAP.md                # Phases 1-5, release train, exit criteria, decision gates
-│   ├── PACKAGING_SPEC.md         # Packaging, installer, and model setup specification
-│   ├── RELEASE_NOTES_N.md        # Release N (v1.0.0-rc1) evaluated binary notes
-│   ├── RSI_SAFETY_SPEC.md        # Safety tiers & sandbox isolation (historical research)
-│   ├── PROTOTYPE_SPEC.md         # Python prototype specification
-│   ├── THREAT_MODEL.md           # Assets, trust boundaries, threat register T1-T40
-│   ├── STRIDE_THREAT_MODEL.md    # STRIDE evaluations and mitigations
-│   ├── TRUST_BOUNDARY_DIAGRAM.md # Mermaid trust boundary diagrams and inventory
-│   ├── PROJECT_REVIEW.md         # Review findings, strategic risks, remediation status
-│   ├── CONSTITUTION.md           # Safety Constitution v0.1 (hash pinned in updater trust root)
-│   ├── ALGORITHM.md              # Evidence-atom reasoning engine specification
-│   ├── NET_POLICY.md             # Outbound URL/IP policy shared by Python and Rust
-│   ├── LOCAL_ASSISTANT_SPEC.md   # Local assistant specification (ADR-008)
-│   ├── evidence/                 # Recorded gate evidence (sandbox smoke test, telemetry logs)
-│   └── adr/                      # Architecture Decision Records 001-014
-│
-├── core/                         # Rust core (hugur-core + pai-core binaries, default-on policy bridge)
+├── core/                            # Rust 2021 policy & verification core (hugur-core / pai-core)
 │   ├── Cargo.toml
-│   └── src/                      # Memory-safe tier, URL, secret, verify-loop, and release policies
+│   └── src/                         # tier, url_policy, ingest, verify_loop, updater, ed25519, win32, bridge
 │
-├── hardware/                     # Hardware telemetry charter (Phase 2 probe plan)
+├── desktop/                         # HUGUR Studio native Windows desktop workstation
+│   ├── src-tauri/                   # Tauri 2.0 shell (com.hugur.studio, CSP, DWM titlebar sync)
+│   ├── openui_bundle/               # Self-hosted offline OpenUI Zod v4/React bundle builder
+│   ├── ui/                          # Studio UI, splash.html, openui_host.js, mcp_app_host.js
+│   ├── bridge_server.py             # Authenticated local loopback HTTP/SSE daemon
+│   ├── apply_pending_update.py      # Atomic background update applicator
+│   └── bin/                         # C# helpers (pai_folder_picker.cs, pai_ui_agent.cs)
 │
-├── research/                     # Python reference implementation & testbeds
-│   ├── hugur.py                  # HUGUR CLI wrapper forwarding to pai.main(..., prog="hugur")
-│   ├── pai.py                    # Unified CLI command router (doctor, analyze, chat, etc.)
-│   ├── pai_core_bridge.py        # IPC bridge to Rust hugur-core / pai-core with graceful fallback
-│   ├── deep_reasoning.py         # Tree-of-thought exploration and reflection loops
-│   ├── cowork.py                 # Multi-step task execution and stuck-recovery watchdog
-│   ├── memory_optimizer.py       # Hardware-aware memory pressure and working set management
-│   ├── local_sidecars.py         # Loopback process manager for llama-server and sd-cli
-│   ├── mcp_hub.py                # Model Context Protocol multi-agent hub and vault
-│   ├── context_engine.py         # Semantic context compression and token budgeting
-│   ├── updater.py                # Signed-release updater (ADR-005, Ed25519)
-│   ├── trust.json                # Public trust root keys and Constitution hash
-│   ├── agent_core.py             # Perceive -> Ingest -> Reason -> Purge loop
-│   ├── capabilities.py           # Deny-by-default tool broker, taint tracking (ADR-006)
-│   ├── outbound_policy.py        # Domain allow-list, offline mode, visible outbound log (ADR-002)
-│   └── tests/                    # Comprehensive unit and integration test suite
+├── research/                        # Python orchestration, hardware physics, tools & test suites
+│   ├── hugur.py / pai.py / shell.py # Unified CLI & interactive terminal shell
+│   ├── office_control_plane.py      # Paperclip-inspired OrgRoster, TicketBoard, BudgetPolicy & PARA
+│   ├── multi_agent.py               # MultiAgentTeam, sequential RAM guard & static CWE harness
+│   ├── agency_registry.py           # 165 @mention specialist roles + 334 ECC skills + 96 commands
+│   ├── topic_router.py / conversation_dag.py  # <15ms semantic topic isolation & DAG memory
+│   ├── graph_bridge.py / memory_reflector.py  # Graphify AST clustering & 30-day decay memory
+│   ├── hardware_deep_probe.py       # System32-pinned NVML/DXGI/Commit Charge hardware probe
+│   ├── model_resource_manager.py    # Pure-Python GGUF parser & Overmind KV-cache physics
+│   ├── openui_catalog.py / openui_tools.py    # Tier-aware OpenUI prompts & HITL tool dispatch
+│   ├── mcp_hub.py / mcp_apps_host.py          # MCP hub, DPAPI vault & SEP-1865 ui:// host
+│   ├── humanizer_engine.py          # AI Detector v2.2 (ECOD/COPOD/KNN) + SemanticGuard Humanizer
+│   ├── desktop_orchestrator.py / desktop_verifier.py # Closed-loop UIA/Zoom PC automation
+│   ├── webapp_verifier.py / terminal_executor.py     # Loopback Playwright check & Terminal Dock
+│   ├── github_tools.py / pc_diagnostics.py           # DPAPI GitHub PR/CI & safe diagnostics
+│   ├── finetune_studio.py / skill_learner.py / skill_eval.py # QLoRA/GRPO & blind A/B evals
+│   ├── agent_trace_otel.py / replay_simulator.py / trajectory_evals.py # OTel & replay
+│   ├── conformance/                 # Golden vectors shared with Rust core
+│   └── tests/                       # 70 automated unit, integration, differential & security tests
 │
-└── tools/                        # Verification tools, workload drivers, and release tooling
-    ├── check_pins.py             # Tree hash and binary pin audit
-    ├── check_secrets.py          # Tracked-file secret leak scanner
-    ├── package_release.py        # Release distribution packaging script
-    └── windows_parity_run.py     # Windows parity regression test suite
+├── packaging/                       # Inno Setup installer, launcher.c & build_payload.py
+├── tools/                           # check_pins.py, check_secrets.py, windows_parity_run.py
+└── docs/                            # Specifications, Threat Models, ADRs (001-014) & Diagrams
 ```
 
----
-
-## In-Depth Documentation
-
-* [System Architecture & Memory Model](docs/ARCHITECTURE.md)
-* [Engineering Roadmap (Phases 1-5)](docs/ROADMAP.md)
-* [Packaging Specification](docs/PACKAGING_SPEC.md)
-* [Trust Boundary Diagrams](docs/TRUST_BOUNDARY_DIAGRAM.md)
-* [STRIDE Threat Model](docs/STRIDE_THREAT_MODEL.md)
-* [Threat Model](docs/THREAT_MODEL.md)
-* [Safety Specification (Historical Research Archive)](docs/RSI_SAFETY_SPEC.md)
-* [Python Research Prototype Specification](docs/PROTOTYPE_SPEC.md)
-* [Local Assistant Specification](docs/LOCAL_ASSISTANT_SPEC.md)
-* [Outbound Network Policy](docs/NET_POLICY.md)
-* [Reasoning Algorithm (experimental)](docs/ALGORITHM.md)
-* [Project Review & Open Decisions](docs/PROJECT_REVIEW.md)
+</details>
 
 ---
 
-## Terms of Use & Licensing
+## Documentation Hub
 
-- **License & Terms Status:** The licensing approach and acceptable-use terms are specified in [PACKAGING_SPEC.md §3](docs/PACKAGING_SPEC.md#3-agreement-and-acceptable-use-notice) (Decision D8, open proposal awaiting legal review).
-- **Acceptable Use Notice:** HUGUR AI (PAI) must not be used to break the law, harm or deceive other people, attack or gain unauthorised access to systems or data, create or spread malware, infringe the rights of others, or for any other wrongful purpose. Users are responsible for their use and outputs.
-- **Developer Credit:** HUGUR AI (formerly Personal Agentic AI / PAI) was originated and developed by **Hirusha Suhan** ([@hirushasuhan](https://github.com/hirushasuhan)).
+| Document | Focus |
+| :--- | :--- |
+| [docs/FEATURES_AND_DIAGRAMS.md](docs/FEATURES_AND_DIAGRAMS.md) | Visual Mermaid diagrams for Virtual Office, Topic DAG, Graphify, KV Physics, OpenUI & MCP Apps |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | End-to-end system specification, IPC schema v1, sidecars, memory optimizer & subsystems |
+| [docs/ROADMAP.md](docs/ROADMAP.md) | Phases 1–5, Track L, Workstation releases (`v1.2.0` – `v1.5.3`) & Risks `R1`–`R19` |
+| [docs/TRUST_BOUNDARY_DIAGRAM.md](docs/TRUST_BOUNDARY_DIAGRAM.md) | Trust boundaries `B1`–`B8` and data-flow isolation controls |
+| [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) | Threat Register `T1`–`T55`, mitigations, test coverage & honest residual risks |
+| [docs/STRIDE_THREAT_MODEL.md](docs/STRIDE_THREAT_MODEL.md) | Complete STRIDE security evaluation matrix |
+| [docs/PACKAGING_SPEC.md](docs/PACKAGING_SPEC.md) | Installer, native launcher verification & distribution specification |
+| [docs/adr/README.md](docs/adr/README.md) | Architecture Decision Records (ADR-001 through ADR-014) |
+| [docs/OPEN_SOURCE_LAUNCH.md](docs/OPEN_SOURCE_LAUNCH.md) | Repository SEO, GitHub Topics, social preview & community launch roadmap |
+
+---
+
+## Community, Growth & Open-Source Roadmap
+
+Contributions from systems programmers, security researchers, Rust/Tauri engineers, and local-AI builders are welcome.
+
+* Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening your first pull request (includes Rust conformance and claims-lint verification steps).
+* Report bugs or propose subsystems via [GitHub Issue Templates](https://github.com/hirushasuhan/Project-HUGUR/issues/new/choose).
+* Review our [Code of Conduct](CODE_OF_CONDUCT.md) and [Security Policy](SECURITY.md).
+
+<details>
+<summary><b>Live GitHub Star History</b></summary>
+
+<br />
+<a href="https://star-history.com/#hirushasuhan/Project-HUGUR&Date">
+  <img src="https://api.star-history.com/svg?repos=hirushasuhan/Project-HUGUR&type=Date" alt="Project-HUGUR Star History Chart" width="680" />
+</a>
+
+</details>
+
+---
+
+## License & Attribution
+
+* **License:** Distributed under the [MIT License](LICENSE). See also acceptable-use guidelines in [PACKAGING_SPEC.md §3](docs/PACKAGING_SPEC.md#3-agreement-and-acceptable-use-notice).
+* **Originator & Maintainer:** **Hirusha Suhan** ([@hirushasuhan](https://github.com/hirushasuhan))

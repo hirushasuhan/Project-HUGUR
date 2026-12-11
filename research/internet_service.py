@@ -186,22 +186,23 @@ def geocode_location(location_name: str, timeout: float = 5.0) -> Optional[Tuple
     except Exception:
         pass
     # Fallback to Colombo if lookup fails
-    return 6.9271, 79.8612, loc.title() or "Colombo", "Sri Lanka"
+    fallback_city = loc.title() if (loc and len(loc.split()) <= 3) else "Colombo"
+    return 6.9271, 79.8612, fallback_city, "Sri Lanka"
 
 
 def fetch_live_weather(query: str = "", timeout: float = 6.0) -> Tuple[bool, str, Dict[str, Any]]:
-    """Fetch live real-time weather from Open-Meteo API.
+    """Fetch live real-time weather and 7-day forecast from Open-Meteo API.
 
     Returns (success, formatted_message, raw_data_dict).
     """
     if not is_internet_enabled():
         return False, "Internet access is disabled in HUGUR settings (/internet on to enable).", {}
 
-    # Extract location from query if provided
+    # Extract location from query if provided (strip conversational, analysis, and time-window words)
     raw_loc = ""
     if query:
         cleaned = re.sub(
-            r"(?i)\b(mata|ada|today|eka|hoyala|balala|denna|kiyanna|how is|what is|the|report|forecast|wether|weather|kaalaguna|kalagune|kaalagunayak|in|for|of|please|pls)\b",
+            r"(?i)\b(hi|hello|hey|can|you|could|would|should|and|or|a|an|mata|ada|today|tomorrow|eka|hoyala|balala|denna|kiyanna|how|is|what|the|give|me|show|tell|get|fetch|check|make|build|create|analyze|analyse|analysis|compare|summarize|summary|chart|table|graph|plot|report|forecast|wether|weather|kaalaguna|kalagune|kaalagunayak|next|upcoming|coming|day|days|week|weeks|in|for|of|at|on|with|using|please|pls|\d+)\b",
             " ",
             query,
         )
@@ -216,6 +217,8 @@ def fetch_live_weather(query: str = "", timeout: float = 6.0) -> Tuple[bool, str
     url = (
         f"https://api.open-meteo.com/v1/forecast?latitude={lat:.4f}&longitude={lon:.4f}"
         "&current_weather=true&hourly=relativehumidity_2m"
+        "&daily=weathercode,temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max,windspeed_10m_max"
+        "&forecast_days=7&timezone=auto"
     )
 
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
@@ -240,15 +243,56 @@ def fetch_live_weather(query: str = "", timeout: float = 6.0) -> Tuple[bool, str
     desc_en, desc_si, emoji = _WEATHER_CODE_MAP.get(wcode, ("Cloudy", "වලාකුළු සහිත", "☁"))
     loc_display = f"{city}, {country}" if country else city
 
-    msg = (
-        f"{emoji} Live Weather Update for {loc_display}:\n"
-        f"  • Temperature (උෂ්ණත්වය) : {temp:.1f} °C\n"
-        f"  • Condition (තත්ත්වය)    : {desc_en} ({desc_si})\n"
-        f"  • Wind Speed (සුළඟ)       : {wind:.1f} km/h\n"
-        f"  • Day/Night (දිවා/රාත්‍රී) : {'Day' if is_day == 1 else 'Night'}\n"
-        f"  • Timestamp              : {time_str}\n"
-        f"Real-time data provided by Open-Meteo."
-    )
+    msg_lines = [
+        f"{emoji} Live Weather Update for {loc_display}:",
+        f"  • Temperature (උෂ්ණත්වය) : {temp:.1f} °C",
+        f"  • Condition (තත්ත්වය)    : {desc_en} ({desc_si})",
+        f"  • Wind Speed (සුළඟ)       : {wind:.1f} km/h",
+        f"  • Day/Night (දිවා/රාත්‍රී) : {'Day' if is_day == 1 else 'Night'}",
+        f"  • Timestamp              : {time_str}",
+    ]
+
+    daily = data.get("daily")
+    daily_rows: List[Dict[str, Any]] = []
+    if isinstance(daily, dict):
+        dates = daily.get("time") or []
+        tmax = daily.get("temperature_2m_max") or []
+        tmin = daily.get("temperature_2m_min") or []
+        dcodes = daily.get("weathercode") or []
+        precip = daily.get("precipitation_sum") or []
+        pprob = daily.get("precipitation_probability_max") or []
+        wmax = daily.get("windspeed_10m_max") or []
+        if isinstance(dates, list) and dates:
+            msg_lines.append("  • 7-Day Daily Forecast (Open-Meteo):")
+            for idx, day_str in enumerate(dates[:7]):
+                hi = float(tmax[idx]) if idx < len(tmax) and tmax[idx] is not None else None
+                lo = float(tmin[idx]) if idx < len(tmin) and tmin[idx] is not None else None
+                dc = int(dcodes[idx]) if idx < len(dcodes) and dcodes[idx] is not None else 0
+                pr = float(precip[idx]) if idx < len(precip) and precip[idx] is not None else None
+                pp = int(pprob[idx]) if idx < len(pprob) and pprob[idx] is not None else None
+                wm = float(wmax[idx]) if idx < len(wmax) and wmax[idx] is not None else None
+                d_desc, _d_si, _d_emoji = _WEATHER_CODE_MAP.get(dc, ("Cloudy", "වලාකුළු සහිත", "☁"))
+                temp_part = f"{lo:.1f}–{hi:.1f}°C" if (lo is not None and hi is not None) else "N/A"
+                rain_part = f"rain {pr:.1f}mm" if pr is not None else "rain N/A"
+                if pp is not None:
+                    rain_part += f" ({pp}%)"
+                wind_part = f", max wind {wm:.1f} km/h" if wm is not None else ""
+                msg_lines.append(f"    - {day_str}: {d_desc}, {temp_part}, {rain_part}{wind_part}")
+                daily_rows.append(
+                    {
+                        "date": str(day_str),
+                        "condition": d_desc,
+                        "weathercode": dc,
+                        "temp_min_c": lo,
+                        "temp_max_c": hi,
+                        "precipitation_mm": pr,
+                        "precipitation_probability_pct": pp,
+                        "windspeed_max_kmh": wm,
+                    }
+                )
+
+    msg_lines.append("Real-time data provided by Open-Meteo.")
+    msg = "\n".join(msg_lines)
 
     result_data = {
         "location": loc_display,
@@ -260,6 +304,8 @@ def fetch_live_weather(query: str = "", timeout: float = 6.0) -> Tuple[bool, str
         "is_day": is_day,
         "time": time_str,
     }
+    if daily_rows:
+        result_data["daily_forecast"] = daily_rows
     return True, msg, result_data
 
 

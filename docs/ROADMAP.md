@@ -2,7 +2,7 @@
 
 This roadmap outlines the systematic development of **HUGUR AI** (formerly **Personal Agentic AI / PAI**) from an agile Python research prototype to a high-performance, privacy-focused native intelligence engine and standalone desktop workstation.
 
-_Last reviewed: 2026-12-03. Phase 1 closed at `05c9739`; Phase 2 Slices 1-2 verified; Track L (Local Assistant M1-M7) complete; Packaging (Inno Setup, native `hugur.exe`/`pai.exe` launchers) complete; Desktop Workstation Track (Tauri 2.0 shell, dual themes, model management) delivered in v1.2.0; Auto-Updater delivered in v1.3.0 and hardened in v1.4.0/v1.4.2; Deep Reasoning, Stuck-Recovery Cowork, Offline Air-Gap Mode, and UIA PC Automation delivered in v1.5.0; Memory Optimizer, Local Sidecars (`llama-server`, `sd-cli`), Keyless FLUX Fallback, and MCP Hub delivered in v1.5.1-beta.1; Monochrome UI + Windows 11 Snap Layouts delivered in v1.5.1-beta.2; HUGUR AI / HUGUR Studio rebrand, `Project-HUGUR` updater target, monochrome icon set, and `hugur` CLI launcher PATH setup delivered in v1.5.2-beta.1 / v1.5.2-beta.2. Risks R1–R16 mitigated or closed — see [PROJECT_REVIEW.md](PROJECT_REVIEW.md), [THREAT_MODEL.md](THREAT_MODEL.md), and [STRIDE_THREAT_MODEL.md](STRIDE_THREAT_MODEL.md)._
+_Last reviewed: 2026-12-12. Phase 1 closed at `05c9739`; Phase 2 Slices 1-2 verified; Track L (Local Assistant M1-M7) complete; Packaging complete; Desktop Workstation (Tauri 2.0 shell, auto-updater, offline air-gap, deep reasoning, cowork, memory optimizer, sidecars, MCP hub) delivered through v1.5.1; HUGUR AI / HUGUR Studio rebrand, 165 @mention Agency roles, 334 ECC skills, and GitHub verified MCP registry delivered in v1.5.2; Tools Hub (AI Detector v2.2 & Humanizer), Paperclip Virtual Software Office Control Plane, Semantic Topic Router & Conversation DAG, Graphify AST Bridge, Deep Hardware Probe & KV-Cache Physics Engine, Self-Hosted OpenUI Generative UI, SEP-1865 MCP Apps, and monochrome Hardware/KV Context Inspector delivered in v1.5.3-beta.1 through v1.5.3-beta.5. Risks R1–R19 mitigated or closed — see [PROJECT_REVIEW.md](PROJECT_REVIEW.md), [THREAT_MODEL.md](THREAT_MODEL.md), and [STRIDE_THREAT_MODEL.md](STRIDE_THREAT_MODEL.md)._
 
 ---
 
@@ -30,11 +30,11 @@ gantt
     v1.2.0 Tauri 2.0 shell, dual themes, folder picker   :done, 2026-11-08, 2026-11-14
     v1.3.0 Auto-updater & multi-channel flow (done)      :done, 2026-11-15, 2026-11-22
     v1.4.0 / v1.4.2 Background updater & silent start    :done, 2026-11-22, 2026-11-23
-    section v1.5.0 & v1.5.2 Subsystems
+    section v1.5.0 - v1.5.3 Workstation Subsystems
     v1.5.0 Air-gap, Deep Reasoning, Cowork & UIA PC control :done, 2026-11-24, 2026-11-26
-    v1.5.1-beta.1 Memory optimizer, sidecars, MCP hub    :done, 2026-11-26, 2026-11-28
-    v1.5.1-beta.2 Monochrome UI & Win11 snap layout      :done, 2026-12-01, 2026-12-02
-    v1.5.2-beta.1/.2 HUGUR AI rebrand & CLI distribution :done, 2026-12-02, 2026-12-03
+    v1.5.1 Memory optimizer, sidecars, MCP hub, snap UI     :done, 2026-11-26, 2026-12-02
+    v1.5.2 HUGUR rebrand, 165 Agency roles, 334 ECC skills :done, 2026-12-02, 2026-12-05
+    v1.5.3 Tools Hub, Virtual Office, Graphify, KV & OpenUI:done, 2026-12-06, 2026-12-12
     section Phase 4: Sandboxed Code Verification
     Windows Sandbox & AppContainer runner (done)         :done, 2026-10-10, 2026-10-25
     Verify loop & tagged codec parity (done)             :done, 2026-10-13, 2026-10-14
@@ -197,13 +197,35 @@ Windows Sandbox (networking disabled, one writable output folder) is evaluated f
 - Keyless Pollinations FLUX and local image synthesis fallbacks in `research/cloud_ai.py`.
 - Hardened export endpoint (`/api/image/save_as`) with PNG/JPEG magic byte verification, directory escape prevention, and native folder picker integration.
 
-### G. Model Context Protocol (MCP) Hub & Plugin Manager (Delivered in v1.5.1-beta.1)
-- Multi-agent MCP client and hub (`research/mcp_hub.py`, `research/mcp_client.py`) supporting STDIO and Streamable HTTP/SSE transports.
+### G. Model Context Protocol (MCP) Hub & Plugin Manager (Delivered in v1.5.1-beta.1 / v1.5.2)
+- Multi-agent MCP client and hub (`research/mcp_hub.py`, `research/mcp_client.py`) supporting STDIO and Streamable HTTP/SSE transports, plus curated & air-gap-safe GitHub verified MCP registry sync.
 - DPAPI token encryption via `MCPVaultManager`, `PluginScanner` security validation, `ToolFirewall` redaction, and `ContextEngine` observation masking.
+
+### H. Agency Roles, ECC Skills & Self-Evolving Skill Distiller (Delivered in v1.5.2 – v1.5.3)
+- 165 scope-pruned `@mention` Agency+ECC roles (`research/agency_registry.py`), **334** curated ECC skills (`ecc_skills_catalog.json`), and **96** structured ECC slash commands (`ecc_commands_catalog.json`).
+- Procedural `SkillDistiller` (`research/skill_learner.py`), project-isolated `instincts.json`, and Anthropic-style dual grader & blind A/B trigger optimizer (`research/skill_eval.py`).
+
+### I. Tools Hub: Humanizer, AI Detector v2.2, Grammar & Plagiarism (Delivered in v1.5.3-beta.1)
+- PyOD-inspired ECOD/COPOD/Cosine-KNN statistical outlier detection + local logprob predictability fused with `SemanticGuard` meaning-preserving rewriting (`research/humanizer_engine.py`).
+- Grammar checking, air-gap-gated plagiarism search, and `10 MiB`-bounded PDF/DOCX extraction.
+
+### J. Virtual Software Office Control Plane, Terminal Dock & GitHub Automation (Delivered in v1.5.3-beta.2)
+- Paperclip-inspired `OrgRoster`, `TicketBoard` (atomic `409 Conflict` checkout & acyclic blockers), `BudgetPolicy` (80% alert / 100% auto-pause), workspace-mtime-gated routines, and PARA organizational memory (`research/office_control_plane.py`).
+- Tiered PowerShell/CMD terminal executor with Interactive Permission Dock (`research/terminal_executor.py`) and DPAPI-secured GitHub PR/CI automation (`research/github_tools.py`).
+
+### K. Topic Isolation DAG, Graphify AST Engine, Deep Hardware & KV Physics (Delivered in v1.5.3-beta.3 – beta.5)
+- `<15ms` `SemanticTopicRouter` (`research/topic_router.py`) and `ConversationDAG` (`research/conversation_dag.py`) preventing cross-topic bleed and unintended workspace context injection.
+- `WorkspaceGraphBridge` (`research/graph_bridge.py`) + 30-day decay `ReflectionStore` (`research/memory_reflector.py`) for offline AST clustering, `god_nodes()`, and `blast_radius()`.
+- `hardware_deep_probe.py` (System32-pinned NVML/WDDM telemetry) + `model_resource_manager.py` (GGUF parser, `sequence_cap()`, `--cache-ram`, 3-zone canonical prefix blocks) + native Hardware & KV Context Inspector UI (`v1.5.3-beta.5`).
+
+### L. Self-Hosted Generative UI (`openui-lang`), SEP-1865 MCP Apps & OTel Evals (Delivered in v1.5.3-beta.3 – beta.5)
+- Bundled offline `openui-lang` renderer (`desktop/openui_bundle/`, `openui_catalog.py`, `openui_tools.py`) with live streaming dashboards/charts/forms and HITL `Mutation()` gating.
+- SEP-1865 `ui://` MCP Apps Host (`research/mcp_apps_host.py`) with five native monochrome `ui://hugur/*` panes and CSP-sandboxed external iframes.
+- OTel-GenAI trace collector (`agent_trace_otel.py`), side-effect-free replay simulator (`replay_simulator.py`), trajectory evals (`trajectory_evals.py`), and Unsloth QLoRA/GRPO Fine-Tune Studio (`finetune_studio.py`).
 
 ---
 
-## Roadmap Risks (Current Status as of 2026-12-03)
+## Roadmap Risks (Current Status as of 2026-12-12)
 
 | ID | Risk | Status | Where handled |
 |----|------|--------|---------------|
@@ -221,5 +243,8 @@ Windows Sandbox (networking disabled, one writable output folder) is evaluated f
 | R12 | Model supply chain & licensing | **Mitigated**: Model cards, manifest SHA-256 validation, license verification | `research/catalog.json`, `tools/sign_catalog.py` |
 | R13 | Workflow inputs treated as instructions | **Mitigated**: Nonce fencing, strict untrusted data handling, ToolBroker taint gating | `research/capabilities.py`, `docs/CONSTITUTION.md` |
 | R14 | Image model license/provenance misuse | **Mitigated**: Manifest checks, explicit model allowlists, sidecar provenance recording | `research/local_sidecars.py`, `research/cloud_ai.py` |
-| R15 | Resource exhaustion from large models / sidecars | **Mitigated**: Gate 1 & 3 admission checks, memory optimizer, working set trimming, idle reaper | `research/memory_optimizer.py`, `research/local_sidecars.py` |
-| R16 | MCP tool privilege escalation & credential harvesting | **Mitigated**: DPAPI vault, PluginScanner, ToolFirewall, elicitation schema blocks | `research/mcp_hub.py`, `research/plugin_manager.py` |
+| R15 | Resource exhaustion from large models / sidecars / KV cache | **Mitigated**: Gate 1 & 3 checks, GGUF parser, `sequence_cap()` KV physics, Deep Hardware Probe, working set trimming | `research/model_resource_manager.py`, `research/hardware_deep_probe.py`, `research/memory_optimizer.py` |
+| R16 | MCP tool & skill privilege escalation / credential harvesting | **Mitigated**: DPAPI vault, PluginScanner, ToolFirewall, elicitation blocks, project-isolated instincts | `research/mcp_hub.py`, `research/plugin_manager.py`, `research/skill_learner.py` |
+| R17 | Cross-topic context bleed & Virtual Office budget runaway | **Mitigated**: `<15ms` `SemanticTopicRouter`, `ConversationDAG`, 80%/100% `BudgetPolicy`, atomic `409` ticket lock | `research/topic_router.py`, `research/conversation_dag.py`, `research/office_control_plane.py` |
+| R18 | Generative UI (`openui-lang`) & SEP-1865 `ui://` XSS/SSRF | **Mitigated**: Jitless Zod v4 bundle, URI/SVG sanitization, script-tag stripping, `textContent` native panes, sandboxed iframes | `research/openui_catalog.py`, `desktop/ui/openui_host.js`, `research/mcp_apps_host.py` |
+| R19 | Graph traversal / AST bombs & autonomous desktop credential exposure | **Mitigated**: `FOLLOW_SYMLINKS=False`, `512 MiB` graph ceiling, `CredentialGuard`, dHash `StuckPivotController` | `research/graph_bridge.py`, `research/desktop_verifier.py`, `research/webapp_verifier.py` |

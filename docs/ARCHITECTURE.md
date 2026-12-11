@@ -329,6 +329,99 @@ To protect user confidentiality during sensitive local operations:
 
 The update subsystem ensures cryptographically validated, non-disruptive software maintenance:
 
-* **Update Verification**: `desktop/bridge_server.py` and `desktop/apply_pending_update.py` verify release manifests, validate SHA-256 digests against GitHub release assets, and enforce strict non-downgrade SemVer rules.
-* **Background Staging**: Update archives are downloaded in the background with user controls (pause, resume, cancel) and staged under a dedicated update directory.
-* **Atomic Applicator**: Updates are applied on application shutdown or restart using atomic directory swaps and rollback safety mechanisms.
+* **Update Verification**: `desktop/bridge_server.py` and `desktop/apply_pending_update.py` verify release manifests, validate SHA-256 digests against GitHub release assets, enforces numeric SemVer non-downgrade rules, and falls back safely to `net_guard`-screened `releases.atom` / `expanded_assets` feeds on GitHub API `403`/`429` rate limits (`2 MiB` cap, `<!DOCTYPE` rejection).
+* **Background Staging**: Update archives are downloaded in the background with user controls (pause, resume, cancel) targeting `hirushasuhan/Project-HUGUR` across Stable and Beta channels.
+* **Atomic Applicator**: Updates are applied on application shutdown or restart using atomic directory swaps preserving root ADR-005 `manifest.json` integrity and validated HKCU User `PATH` registration for `bin/hugur.exe`.
+
+---
+
+## 16. Virtual Software Office Control Plane & Multi-Agent Orchestration (`v1.5.2` – `v1.5.3`)
+
+HUGUR AI includes an organizational control plane (`research/office_control_plane.py`, `research/multi_agent.py`, `research/agency_registry.py`) coordinating multi-role engineering sprints safely on local or hybrid hardware:
+
+```mermaid
+flowchart TB
+    USER["User Prompt / Sprint Goal (@role or /office)"] --> ROUTER["Role & @Mention Resolver (agency_registry.py, 165 roles)"]
+    ROUTER --> ROSTER["OrgRoster & Hiring Charters (office_control_plane.py)"]
+    ROSTER --> BOARD["Atomic SprintTicket Board (409 Conflict Locking + Acyclic Blockers)"]
+    BOARD --> BUDGET["BudgetPolicy (80% Warning / 100% Auto-Pause Circuit Breaker)"]
+    BUDGET --> EXEC["MultiAgentTeam Executor (Sequential RAM Guard + Peer Escalation)"]
+    EXEC --> HARNESS["Static & Verification Harness (CWE-798, CWE-95, CWE-89, CWE-78)"]
+    EXEC --> PARA["PARA Memory Store (Projects / Areas / Resources / Archives)"]
+    ROUTINE["Scheduled Routines"] -->|"Workspace mtime Gate (0 compute when idle)"| BOARD
+```
+
+* **165 Scope-Pruned @Mention Agency & ECC Roles (`research/agency_agents_catalog.json`)**: Supports structured specialist invocation (`@ai-code-security-auditor`, `@frontend-developer`, `@backend-architect`, etc., capped at 5 per turn) alongside **334 ECC Skills** and **96 ECC Commands** (`ecc_skills_catalog.json`, `ecc_commands_catalog.json`).
+* **Atomic Ticket Board & Budget Circuit Breakers**: Enforces single-assignee atomic checkout (`409 Conflict` on contention), acyclic dependency graphs (`blocked_by`), and automatic sprint pause holds at `100%` token/step budget exhaustion.
+* **Workspace-Gated Scheduled Routines & PARA Memory**: Recurring tasks check workspace `mtime` before consuming inference cycles, while project lessons persist under `~/.pai/office/para/` after secret scanning and envelope defanging (`T46`).
+
+---
+
+## 17. Semantic Topic Router, Conversation DAG & Token Optimization
+
+To prevent unrelated side questions from polluting engineering sessions or overflowing small local context windows:
+
+```mermaid
+flowchart LR
+    TURN["New Chat Turn"] --> ROUTER["SemanticTopicRouter (<15ms local classification)"]
+    ROUTER -->|"same_topic"| ACTIVE["Append to Active TopicBranch"]
+    ROUTER -->|"resume_topic"| RESUME["Reactivate Dormant TopicBranch"]
+    ROUTER -->|"isolated_side_branch"| ISO["Spawn Clean Branch (Zero Prior Bleed)"]
+    ROUTER -->|"soft_boundary"| SOFT["Attach 1-Line Anchor Only"]
+
+    ACTIVE & RESUME & ISO --> WORKSPACE{"should_attach_workspace()"}
+    WORKSPACE -->|"Code/Repo Intent"| CTX["ContextWindowAssembler (TOON + SmartCrusher + CCRCache)"]
+    WORKSPACE -->|"General Question"| CLEAN["Skip Repo Context Injection"]
+```
+
+* **Conversation DAG (`research/conversation_dag.py`, `research/topic_router.py`)**: Replaces fragile flat linear windows with topic-isolated branches and coreference resolution (`research/thinking_engine.py`). Persisted branches pass `ingest.scan_secret_content` and `defang_envelope_markers` (`T48`).
+* **Prompt & Token Optimization (`research/prompt_optimizer.py`)**: Compresses uniform tabular data into **TOON (Token-Oriented Object Notation)** when saving >= 15% tokens, applies **SmartCrusher** to retain middle error anomalies (`FATAL`/`ERROR`/`CWE-`), and provides bounded **CCRCache** (Compress-Cache-Retrieve) references.
+
+---
+
+## 18. Graphify Structural Workspace Engine & Time-Decayed Reflection Memory
+
+* **Incremental AST Knowledge Graph (`research/graph_bridge.py`)**: Builds an offline, SHA-256 cached dependency and symbol graph across Python (`ast`) and JS/TS/Rust/Go/C/Markdown files without external services. Computes community clusters, `god_nodes()`, `find_import_cycles()`, and `blast_radius()` impact sets while enforcing `FOLLOW_SYMLINKS=False`, `is_secret_file()` filtering, and a `512 MiB` hard cap (`T49`).
+* **Live File Watcher & Reflection Store (`research/memory_reflector.py`)**: `WorkspaceGraphWatcher` synchronizes edits under 350 ms; `ReflectionStore` anchors `useful`, `dead_end`, and `corrected` outcomes to graph node IDs with a 30-day exponential decay half-life and `[Preferred]` corroboration promotion.
+
+---
+
+## 19. Deep Hardware Probe, GGUF Physics & KV-Cache Resource Manager (`v1.5.3-beta.3` – `v1.5.3-beta.5`)
+
+* **Pinned System32 Hardware Telemetry (`research/hardware_deep_probe.py`)**: Reads CPU ISA/topology, OS Commit Charge (`CommitTotal`/`CommitLimit`), NVML GPU VRAM/temperature, and WDDM spillover metrics while loading DLLs exclusively via `LOAD_LIBRARY_SEARCH_SYSTEM32` (`T53`) and withholding CLI arguments from process listings.
+* **GGUF Header Inspector & KV-Cache Sizing (`research/model_resource_manager.py`)**: Pure-Python fail-closed `.gguf` parser (`version <= 3`, `tensor_count <= 32768`, `8 MiB` scan cap, `T52`) computing Overmind `sequence_cap()`, `q8_0`/`q4_0` KV-cache memory footprints, `--fit-target` offload margins, and 3-zone canonical prefix blocks (`T54`).
+* **Native Inspector UI (`v1.5.3-beta.5`)**: Exposed via `ui://hugur/hardware-resource-inspector` and inline monochrome Settings controls (`#setting-hw-profile`, `#btn-reclaim-hw-mem`, `#hw-fit-matrix-list`).
+
+---
+
+## 20. Generative UI (`openui-lang`) & SEP-1865 MCP Apps Host
+
+```mermaid
+flowchart LR
+    LLM["Model SSE Stream (/api/chat/stream)"] -->|"openui-lang fence"| SAN["openui_catalog.py (Strip scripts, tier-aware schema)"]
+    SAN --> BUNDLE["Self-Hosted OpenUI Bundle (Zod v4 jitless + hugurSanitizeHref/ImageSrc)"]
+    BUNDLE -->|"Read-Only Query()"| RO["READONLY_BUILTIN_TOOLS + _scrub_payload"]
+    BUNDLE -->|"Mutating Mutation()"| HITL["HITL Confirmation Dialog (confirm: true)"]
+    MCP_UI["SEP-1865 ui:// Resource"] --> HOST{"Built-in vs External"}
+    HOST -->|"ui://hugur/*"| DOM["Native Monochrome Studio DOM (textContent only)"]
+    HOST -->|"External ui://"| IFRAME["Sandboxed iframe (allow-scripts, no allow-same-origin, strict CSP)"]
+```
+
+* **Offline OpenUI Engine (`desktop/openui_bundle/`, `desktop/ui/openui_host.js`, `research/openui_catalog.py`, `research/openui_tools.py`)**: Renders interactive charts, comparison matrices, forms, tabs, and dashboards directly inside chat streams from a bundled, offline React/Zod runtime with XSS, SVG/data-URL, and script-tag neutralization (`T55`).
+* **SEP-1865 MCP Apps (`research/mcp_apps_host.py`, `desktop/ui/mcp_app_host.js`)**: Hosts five native monochrome panes (`thinking-graph-explorer`, `desktop-autonomy-live`, `skill-eval-viewer`, `hardware-resource-inspector`, `eval-replay-matrix`) alongside CSP-restricted sandboxed iframes for third-party `ui://` apps (`T50`).
+
+---
+
+## 21. Closed-Loop Computer Use, Terminal Dock & Writing Tools Hub
+
+* **Closed-Loop Autonomous PC & Web Verification (`research/desktop_orchestrator.py`, `research/desktop_verifier.py`, `research/webapp_verifier.py`)**: Upgrades raw UIA control into Observe -> Plan -> Act -> Verify with `CredentialGuard` (pausing before password managers or `.env` windows), DPI-calibrated ROI zoom cropping, perceptual dHash `ActionDeltaVerifier`, `StuckPivotController` (halting after 3 zero-delta stalls), and Playwright/loopback webapp verification (`T47`).
+* **Tiered PowerShell/CMD & GitHub Tools (`research/terminal_executor.py`, `research/github_tools.py`, `research/pc_diagnostics.py`)**: Enforces fail-closed catastrophic command filtering, instant safe read-only diagnostics, Interactive Permission Dock staging (`Allow Once` / `Allow for Project` / `Decline`), background dev-server tracking, and DPAPI-protected GitHub PR/CI operations (`T42`, `T43`).
+* **Tools Hub (`research/humanizer_engine.py`, `v1.5.3-beta.1`)**: Combines PyOD-inspired **ECOD / COPOD / Cosine-KNN** AI detection with deterministic text humanization (`SemanticGuard` entity/polarity preservation), grammar checking, air-gap-aware plagiarism verification, and `10 MiB`-bounded PDF/DOCX extraction (`T44`).
+
+---
+
+## 22. Skill Evolution, Fine-Tune Lab & OTel-GenAI Observability
+
+* **Self-Evolving Skills & Evaluation (`research/skill_learner.py`, `research/skill_eval.py`)**: `SkillDistiller` extracts reusable workflows from engineering sessions into scanned `SKILL.md` bundles (`~/.pai/plugins/learned_*`) and project-isolated `instincts.json`. `skill_eval.py` evaluates skills via blind A/B grading and 60/40 trigger optimization (`T39`, `T41`).
+* **Fine-Tune Studio (`research/finetune_studio.py`, `research/model_family_spec.py`)**: Builds secret-screened ShareGPT JSONL and zero-group-overlap splits (`T45`, `T54`) for curated Unsloth 4-bit QLoRA and Stage-2 GRPO training inside an isolated `~/.pai/finetune_venv/` or exportable Colab notebooks.
+* **Observability, Replay & Chassis Verification (`research/agent_trace_otel.py`, `research/replay_simulator.py`, `research/trajectory_evals.py`, `research/ast_chassis_verifier.py`)**: Records OTel-GenAI-aligned spans (secret-scrubbed at write time, `T51`), provides side-effect-free 3-tier tool replay simulation, runs AST-sandboxed trajectory checks, and validates capability anchors against live workspace AST symbols.

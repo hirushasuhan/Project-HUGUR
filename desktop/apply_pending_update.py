@@ -339,7 +339,17 @@ def check_and_apply_pending() -> bool:
                         _log_update(f"[WARN] Could not overwrite {member}: {locked_err}")
 
             # Sync extracted UI files to canonical UI directories (never overwrite root release manifest.json with PWA manifest.json)
-            for fname in ["index.html", "style.css", "app.js", "manifest.json", "VERSION"]:
+            for fname in [
+                "index.html",
+                "splash.html",
+                "style.css",
+                "app.js",
+                "manifest.json",
+                "mcp_app_host.js",
+                "openui_host.js",
+                "openui_theme.css",
+                "VERSION",
+            ]:
                 src_f = pai_dir / "ui" / fname
                 if fname != "manifest.json" and not src_f.is_file():
                     src_f = pai_dir / fname
@@ -367,7 +377,15 @@ def check_and_apply_pending() -> bool:
             if (pai_dir / "research").is_dir() and (pai_dir / "agent_core.py").is_file():
                 for py_f in (pai_dir / "research").glob("*.py"):
                     _copy_if_different(py_f, pai_dir / py_f.name)
-                for data_name in ("model_profiles.json", "catalog.json", "trust.json"):
+                for data_name in (
+                    "model_profiles.json",
+                    "catalog.json",
+                    "trust.json",
+                    "openui_spec.json",
+                    "agency_agents_catalog.json",
+                    "ecc_skills_catalog.json",
+                    "ecc_commands_catalog.json",
+                ):
                     src_data = pai_dir / "research" / data_name
                     if src_data.is_file():
                         _copy_if_different(src_data, pai_dir / data_name)

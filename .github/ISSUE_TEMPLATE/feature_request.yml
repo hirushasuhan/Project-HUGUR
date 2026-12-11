@@ -1,0 +1,27 @@
+name: Feature Request
+description: Propose a new capability, MCP App pane, model profile, or architectural enhancement
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem Statement
+      description: What workflow bottleneck, privacy gap, or developer task does this solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Describe the design, affected subsystems (`desktop/`, `core/`, `research/`), and expected user interaction.
+    validations:
+      required: true
+  - type: textarea
+    id: security_impact
+    attributes:
+      label: Trust Boundary & Offline Impact
+      description: Does this require outbound network access, new filesystem permissions, or updates to `TRUST_BOUNDARY_DIAGRAM.md` / `THREAT_MODEL.md`?
+      placeholder: "Runs strictly offline / requires HITL ToolBroker confirmation..."
+    validations:
+      required: false

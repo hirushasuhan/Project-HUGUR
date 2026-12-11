@@ -1555,9 +1555,12 @@ body.light-theme .message.user {
 }
 .btn-icon-sm { width: 13px; height: 13px; flex-shrink: 0; }
 
-/* Strict SVG constraints in message bodies */
-.message svg,
-.msg-body svg,
+/* Strict SVG constraints for Markdown icons (exclude OpenUI charts/diagrams & MCP apps) */
+.message .hugur-md-seg svg,
+.msg-body > p svg,
+.msg-body > ul svg,
+.msg-body > ol svg,
+.msg-body > details > summary svg,
 .grounding-label svg,
 .grounding-badge-list svg,
 .factcheck-box svg,
@@ -1599,19 +1602,19 @@ body.light-theme .message.user {
   margin: 10px 0;
   color: var(--text-secondary);
 }
-.msg-body table {
+.msg-body table:not(.openui-table) {
   border-collapse: collapse;
   width: 100%;
   margin: 10px 0;
   font-size: 13px;
 }
-.msg-body th,
-.msg-body td {
+.msg-body table:not(.openui-table) th,
+.msg-body table:not(.openui-table) td {
   border: 1px solid var(--border-subtle);
   padding: 7px 10px;
   text-align: left;
 }
-.msg-body th {
+.msg-body table:not(.openui-table) th {
   background: var(--bg-elevated);
   color: var(--text-main);
   font-weight: 600;

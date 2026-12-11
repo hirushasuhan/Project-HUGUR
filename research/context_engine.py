@@ -67,9 +67,9 @@ class ContextWindowAssembler:
     @staticmethod
     def compact_history_with_observation_masking(
         history_turns: List[Dict[str, str]],
-        max_chars: int = 3600,
-        recent_full_turns: int = 2,
-        bulky_threshold: int = 900,
+        max_chars: int = 5600,
+        recent_full_turns: int = 4,
+        bulky_threshold: int = 1100,
     ) -> Tuple[str, int]:
         """Compacts older verbose tool/code outputs and summarizes prior phases when turns grow long."""
         if not history_turns:
@@ -79,21 +79,23 @@ class ContextWindowAssembler:
         older_summaries: List[str] = []
         rendered: List[str] = []
 
-        # Strategic phase compaction: condense turns earlier than recent window when >= 5 total turns
+        # Strategic phase compaction: keep recent 4 messages (2 exchanges) verbatim; condense earlier turns up to 14 bullets
         use_phase_summary = total >= 5
         recent_cutoff = max(0, total - max(2, recent_full_turns))
+
+        mask_cutoff = max(0, total - min(2, recent_full_turns))
 
         for idx, turn in enumerate(history_turns):
             role = str(turn.get("role", "user")).capitalize()
             content = str(turn.get("content", "")).strip()
             is_older = idx < recent_cutoff
             if use_phase_summary and is_older:
-                snippet = re.sub(r"\s+", " ", content)[:130].strip()
+                snippet = re.sub(r"\s+", " ", content)[:240].strip()
                 if snippet:
                     older_summaries.append(f"- {role}: {snippet}")
                 compacted_count += 1
                 continue
-            if idx < max(0, total - recent_full_turns) and len(content) > bulky_threshold:
+            if idx < mask_cutoff and len(content) > bulky_threshold:
                 content, meta = prompt_optimizer.smart_crush_text(
                     content,
                     max_chars=max(560, bulky_threshold),
@@ -104,7 +106,7 @@ class ContextWindowAssembler:
 
         parts_out: List[str] = []
         if older_summaries:
-            summary_block = "<compacted_phase_summary>\n" + "\n".join(older_summaries[-6:]) + "\n</compacted_phase_summary>"
+            summary_block = "<compacted_phase_summary>\n" + "\n".join(older_summaries[-14:]) + "\n</compacted_phase_summary>"
             parts_out.append(summary_block)
         if rendered:
             parts_out.append("\n".join(rendered))
@@ -149,12 +151,17 @@ class ContextWindowAssembler:
         saved_tokens_est = 0
         ccr_refs: List[str] = []
 
+        effective_history = [] if topic_decision == "isolated_side_branch" else (history_turns or [])
+        # Reserve headroom for recent conversation history before RAG/tools consume the entire budget
+        history_reserve = min(int(remaining * 0.35), 2400) if effective_history else 0
+        allocatable = max(400, remaining - history_reserve)
+
         def _take(label: str, raw: str, share: float) -> str:
-            nonlocal remaining, saved_tokens_est
+            nonlocal allocatable, saved_tokens_est
             clean = (raw or "").strip()
-            if not clean or remaining <= 120:
+            if not clean or allocatable <= 120:
                 return ""
-            cap = min(remaining, max(300, int(remaining * share)))
+            cap = min(allocatable, max(300, int(allocatable * share)))
             if len(clean) > cap:
                 clipped, crush_meta = prompt_optimizer.smart_crush_text(clean, query=usr_str, max_chars=cap, label=label)
                 saved_tokens_est += int(crush_meta.get("saved_tokens_est", 0))
@@ -162,7 +169,7 @@ class ContextWindowAssembler:
                     ccr_refs.append(str(crush_meta["ccr_ref"]))
             else:
                 clipped = clean
-            remaining -= len(clipped)
+            allocatable -= len(clipped)
             sections[label] = estimate_tokens(clipped)
             return clipped
 
@@ -171,10 +178,10 @@ class ContextWindowAssembler:
         web_blk = _take("grounded_web", grounding_context, float(shares.get("web", 0.25)))
         proj_blk = _take("project_files", project_context, float(shares.get("proj", 0.45)))
 
-        effective_history = [] if topic_decision == "isolated_side_branch" else (history_turns or [])
+        hist_budget_chars = max(600, allocatable + history_reserve)
         hist_text, compacted_turns = cls.compact_history_with_observation_masking(
             effective_history,
-            max_chars=max(400, remaining),
+            max_chars=hist_budget_chars,
         )
         if hist_text:
             sections["history"] = estimate_tokens(hist_text)

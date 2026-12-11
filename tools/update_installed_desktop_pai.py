@@ -29,17 +29,19 @@ def update_pai_installation():
             flags = 0x08000000  # CREATE_NO_WINDOW
             subprocess.run("taskkill /F /IM hugur-desktop.exe", shell=True, creationflags=flags, capture_output=True)
             subprocess.run("taskkill /F /IM pai-desktop.exe", shell=True, creationflags=flags, capture_output=True)
-            out = subprocess.check_output("netstat -ano -p tcp", shell=True, creationflags=flags, text=True)
+            out = subprocess.check_output(
+                'powershell -NoProfile -NonInteractive -Command "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like \'*bridge_server.py*\' } | ForEach-Object { $_.ProcessId }"',
+                shell=True,
+                creationflags=flags,
+                text=True,
+            )
             pids = set()
             for line in out.splitlines():
-                parts = line.strip().split()
-                if len(parts) >= 5 and ":8765" in parts[1] and parts[3] == "LISTENING":
-                    try:
-                        pid = int(parts[4])
-                        if pid > 0 and pid != os.getpid():
-                            pids.add(pid)
-                    except ValueError:
-                        pass
+                line = line.strip()
+                if line.isdigit():
+                    pid = int(line)
+                    if pid > 0 and pid != os.getpid():
+                        pids.add(pid)
             for pid in pids:
                 subprocess.run(f"taskkill /F /PID {pid}", shell=True, creationflags=flags, capture_output=True)
             time.sleep(0.4)
@@ -76,7 +78,16 @@ def update_pai_installation():
 
     for dest in ui_destinations:
         dest.mkdir(parents=True, exist_ok=True)
-        for fname in ["index.html", "splash.html", "style.css", "app.js", "manifest.json"]:
+        for fname in [
+            "index.html",
+            "splash.html",
+            "style.css",
+            "app.js",
+            "manifest.json",
+            "mcp_app_host.js",
+            "openui_host.js",
+            "openui_theme.css",
+        ]:
             if fname == "manifest.json" and dest == target_pai:
                 # Preserve root release/launcher manifest.json (never overwrite with PWA web manifest)
                 continue
@@ -119,6 +130,7 @@ def update_pai_installation():
         "model_profiles.json",
         "catalog.json",
         "trust.json",
+        "openui_spec.json",
         "agency_agents_catalog.json",
         "ecc_skills_catalog.json",
         "ecc_commands_catalog.json",
