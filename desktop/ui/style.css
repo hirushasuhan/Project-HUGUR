@@ -6173,5 +6173,10 @@ body.light-theme .cid-option-btn.tone-decline { color: #dc2626; }
   gap: 8px;
 }
 
-
-
+/* Keyboard focus for Settings hardware controls in both monochrome themes. */
+#hw-resource-inline-panel :is(select, button):focus-visible,
+#btn-open-hw-inspector:focus-visible,
+#btn-refresh-diagnostics:focus-visible {
+  outline: 2px solid var(--text-main);
+  outline-offset: 3px;
+}
