@@ -7859,8 +7859,7 @@ async function loadModelStoragePath() {
 
 async function loadInstalledModels() {
   try {
-    const res = await fetch(`${API_BASE}/api/system/preflight`);
-    const data = await res.json();
+    const data = await fetchSystemPreflight();
     if (data.models) {
       availableModels = data.models.installed || [];
       renderInstalledModels(availableModels);
@@ -11295,6 +11294,18 @@ function initLiveEnvironmentTelemetry() {
 let preflightPollTimer = null;
 let preflightDismissed = false;
 let preflightPollInFlight = false;
+let preflightRequestInFlight = null;
+
+function fetchSystemPreflight() {
+  if (!preflightRequestInFlight) {
+    preflightRequestInFlight = fetch(`${API_BASE}/api/system/preflight`)
+      .then((res) => res.json())
+      .finally(() => {
+        preflightRequestInFlight = null;
+      });
+  }
+  return preflightRequestInFlight;
+}
 
 function stopPreflightPolling() {
   if (preflightPollTimer) {
@@ -11321,8 +11332,7 @@ function startPreflightPolling() {
     if (preflightPollInFlight) return;
     preflightPollInFlight = true;
     try {
-      const res = await fetch(`${API_BASE}/api/system/preflight`);
-      const data = await res.json();
+      const data = await fetchSystemPreflight();
       if (preflightDismissed || !preflightModal || preflightModal.classList.contains("hidden")) {
         stopPreflightPolling();
         return;
@@ -11342,8 +11352,7 @@ function startPreflightPolling() {
 // 10. Startup Preflight Check
 async function checkStartupPreflight(deferModal = false) {
   try {
-    const res = await fetch(`${API_BASE}/api/system/preflight`);
-    const data = await res.json();
+    const data = await fetchSystemPreflight();
     if (data.success && data.models) {
       if (!deferModal && !preflightDismissed && (!data.ready || (data.ollama && !data.ollama.running))) {
         showPreflightModal(data);
