@@ -1,0 +1,311 @@
+/**
+ * Shared Keyboard Navigation Helper for Composite Menus (WCAG 2.2 G202 / G90 / SCR39).
+ * Implements roving tabindex, ArrowDown/ArrowUp/Home/End navigation,
+ * ArrowRight/ArrowLeft flyout submenu traversal, Enter/Space activation,
+ * Escape close with focus restoration, and non-trapping Tab exit.
+ */
+(function (global) {
+  "use strict";
+
+  function createCompositeMenuController(options) {
+    const {
+      trigger,
+      menu,
+      itemSelector = '[role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"]',
+      submenuTriggerSelector = '[aria-haspopup="menu"]',
+      submenuContainerSelector = ".cmd-provider-item",
+      submenuSelector = '[role="menu"]',
+      onOpenMenu,
+      onCloseMenu,
+      onOpenSubmenu,
+      onCloseSubmenu,
+      onActivateItem,
+    } = options || {};
+
+    if (!trigger || !menu) {
+      return {
+        syncRovingTabindex: function () {},
+        focusFirstItem: function () {},
+        focusLastItem: function () {},
+        focusInitialItem: function () {},
+        destroy: function () {},
+      };
+    }
+
+    function isMenuOpen() {
+      return !menu.classList.contains("hidden") && !menu.hasAttribute("hidden");
+    }
+
+    function getTopLevelItems() {
+      const all = Array.from(menu.querySelectorAll(itemSelector));
+      return all.filter((el) => {
+        const closestMenu = el.closest('[role="menu"]');
+        return closestMenu === menu;
+      });
+    }
+
+    function getSubmenuItems(submenuEl) {
+      if (!submenuEl) return [];
+      const all = Array.from(submenuEl.querySelectorAll(itemSelector));
+      return all.filter((el) => el.closest('[role="menu"]') === submenuEl);
+    }
+
+    function getSubmenuForTrigger(triggerEl) {
+      if (!triggerEl) return null;
+      const controlsId = triggerEl.getAttribute("aria-controls");
+      if (controlsId) {
+        const controlled = document.getElementById(controlsId);
+        if (controlled) return controlled;
+      }
+      const container = triggerEl.closest(submenuContainerSelector);
+      return container ? container.querySelector(submenuSelector) : null;
+    }
+
+    function getParentTriggerForSubmenu(submenuEl) {
+      if (!submenuEl) return null;
+      if (submenuEl.id) {
+        const byControls = menu.querySelector(
+          `[aria-controls="${CSS.escape(submenuEl.id)}"]`
+        );
+        if (byControls) return byControls;
+      }
+      const container = submenuEl.closest(submenuContainerSelector);
+      return container ? container.querySelector(submenuTriggerSelector) : null;
+    }
+
+    function setRovingFocus(items, targetEl, shouldFocus) {
+      if (!items || items.length === 0) return null;
+      const target = items.includes(targetEl) ? targetEl : items[0];
+      items.forEach((el) => {
+        el.setAttribute("tabindex", el === target ? "0" : "-1");
+      });
+      if (shouldFocus && target) {
+        target.focus();
+      }
+      return target;
+    }
+
+    function findPreferredItem(items) {
+      if (!items || items.length === 0) return null;
+      const checked = items.find((el) => el.getAttribute("aria-checked") === "true");
+      if (checked) return checked;
+      const activeContainer = items.find((el) => {
+        const container = el.closest(submenuContainerSelector);
+        return container && container.classList.contains("has-active-child");
+      });
+      return activeContainer || items[0];
+    }
+
+    function syncRovingTabindex() {
+      const topItems = getTopLevelItems();
+      if (topItems.length > 0) {
+        const preferred = findPreferredItem(topItems);
+        setRovingFocus(topItems, preferred, false);
+      }
+      menu.querySelectorAll(submenuSelector).forEach((subEl) => {
+        if (subEl === menu) return;
+        const subItems = getSubmenuItems(subEl);
+        if (subItems.length > 0) {
+          const preferred = findPreferredItem(subItems);
+          setRovingFocus(subItems, preferred, false);
+        }
+      });
+    }
+
+    function focusInitialItem() {
+      const topItems = getTopLevelItems();
+      const preferred = findPreferredItem(topItems);
+      setRovingFocus(topItems, preferred, true);
+    }
+
+    function focusFirstItem() {
+      const topItems = getTopLevelItems();
+      if (topItems.length > 0) {
+        setRovingFocus(topItems, topItems[0], true);
+      }
+    }
+
+    function focusLastItem() {
+      const topItems = getTopLevelItems();
+      if (topItems.length > 0) {
+        setRovingFocus(topItems, topItems[topItems.length - 1], true);
+      }
+    }
+
+    function closeAllSubmenus() {
+      menu.querySelectorAll(submenuTriggerSelector).forEach((subTrigger) => {
+        if (typeof onCloseSubmenu === "function") {
+          onCloseSubmenu(subTrigger);
+        } else {
+          subTrigger.setAttribute("aria-expanded", "false");
+        }
+      });
+    }
+
+    function openSubmenuAndFocus(subTrigger) {
+      const submenuEl = getSubmenuForTrigger(subTrigger);
+      if (!submenuEl) return false;
+      if (typeof onOpenSubmenu === "function") {
+        onOpenSubmenu(subTrigger);
+      } else {
+        subTrigger.setAttribute("aria-expanded", "true");
+      }
+      const subItems = getSubmenuItems(submenuEl);
+      if (subItems.length > 0) {
+        const preferred = findPreferredItem(subItems);
+        setRovingFocus(subItems, preferred, true);
+      }
+      return true;
+    }
+
+    function handleTriggerKeydown(e) {
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        if (!isMenuOpen()) {
+          if (typeof onOpenMenu === "function") {
+            onOpenMenu({ focusMode: e.key === "ArrowUp" ? "last" : "first" });
+          }
+        } else if (e.key === "ArrowUp") {
+          focusLastItem();
+        } else {
+          focusFirstItem();
+        }
+      } else if (e.key === "Escape" && isMenuOpen()) {
+        e.preventDefault();
+        if (typeof onCloseMenu === "function") {
+          onCloseMenu({ restoreFocus: true });
+        }
+      }
+    }
+
+    function handleMenuKeydown(e) {
+      if (!isMenuOpen()) return;
+
+      const activeEl = document.activeElement;
+      const currentMenu = activeEl?.closest('[role="menu"]') || menu;
+      const isInSubmenu = currentMenu !== menu;
+      const items = isInSubmenu ? getSubmenuItems(currentMenu) : getTopLevelItems();
+
+      if (e.key === "Tab") {
+        // Close menu without trapping focus so Tab moves naturally to the next/prev control.
+        if (typeof onCloseMenu === "function") {
+          onCloseMenu({ restoreFocus: false });
+        }
+        return;
+      }
+
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        if (typeof onCloseMenu === "function") {
+          onCloseMenu({ restoreFocus: true });
+        }
+        return;
+      }
+
+      if (items.length === 0) return;
+
+      const currentIdx = items.indexOf(activeEl);
+
+      switch (e.key) {
+        case "ArrowDown": {
+          e.preventDefault();
+          const nextIdx = currentIdx < 0 ? 0 : (currentIdx + 1) % items.length;
+          if (!isInSubmenu) closeAllSubmenus();
+          setRovingFocus(items, items[nextIdx], true);
+          break;
+        }
+        case "ArrowUp": {
+          e.preventDefault();
+          const prevIdx =
+            currentIdx < 0
+              ? items.length - 1
+              : (currentIdx - 1 + items.length) % items.length;
+          if (!isInSubmenu) closeAllSubmenus();
+          setRovingFocus(items, items[prevIdx], true);
+          break;
+        }
+        case "Home": {
+          e.preventDefault();
+          if (!isInSubmenu) closeAllSubmenus();
+          setRovingFocus(items, items[0], true);
+          break;
+        }
+        case "End": {
+          e.preventDefault();
+          if (!isInSubmenu) closeAllSubmenus();
+          setRovingFocus(items, items[items.length - 1], true);
+          break;
+        }
+        case "ArrowRight": {
+          if (!isInSubmenu && activeEl && activeEl.matches(submenuTriggerSelector)) {
+            e.preventDefault();
+            openSubmenuAndFocus(activeEl);
+          }
+          break;
+        }
+        case "ArrowLeft": {
+          if (isInSubmenu) {
+            e.preventDefault();
+            const parentTrigger = getParentTriggerForSubmenu(currentMenu);
+            if (parentTrigger) {
+              if (typeof onCloseSubmenu === "function") {
+                onCloseSubmenu(parentTrigger);
+              } else {
+                parentTrigger.setAttribute("aria-expanded", "false");
+              }
+              const topItems = getTopLevelItems();
+              setRovingFocus(topItems, parentTrigger, true);
+            }
+          }
+          break;
+        }
+        case "Enter":
+        case " ": {
+          if (!activeEl || !items.includes(activeEl)) return;
+          e.preventDefault();
+          if (activeEl.matches(submenuTriggerSelector)) {
+            openSubmenuAndFocus(activeEl);
+          } else if (typeof onActivateItem === "function") {
+            onActivateItem(activeEl, e);
+          } else {
+            activeEl.click();
+          }
+          break;
+        }
+        default:
+          break;
+      }
+    }
+
+    function handleMenuFocusIn(e) {
+      const target = e.target;
+      if (!target || !target.matches(itemSelector)) return;
+      const currentMenu = target.closest('[role="menu"]');
+      if (!currentMenu) return;
+      const items =
+        currentMenu === menu ? getTopLevelItems() : getSubmenuItems(currentMenu);
+      setRovingFocus(items, target, false);
+    }
+
+    trigger.addEventListener("keydown", handleTriggerKeydown);
+    menu.addEventListener("keydown", handleMenuKeydown);
+    menu.addEventListener("focusin", handleMenuFocusIn);
+
+    return {
+      syncRovingTabindex,
+      focusFirstItem,
+      focusLastItem,
+      focusInitialItem,
+      destroy: function () {
+        trigger.removeEventListener("keydown", handleTriggerKeydown);
+        menu.removeEventListener("keydown", handleMenuKeydown);
+        menu.removeEventListener("focusin", handleMenuFocusIn);
+      },
+    };
+  }
+
+  global.HugurKeyboardMenu = {
+    createCompositeMenuController,
+  };
+})(window);
