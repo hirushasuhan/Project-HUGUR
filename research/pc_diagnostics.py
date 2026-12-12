@@ -13,6 +13,7 @@ Security invariants:
 from __future__ import annotations
 
 import datetime
+import json
 import os
 import platform
 import re
@@ -396,6 +397,102 @@ def get_battery_power_report() -> Dict[str, Any]:
     }
 
 
+def _read_text_file(path: str) -> str:
+    """Reads a local text file read-only, returning an empty string on any error."""
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as handle:
+            return handle.read()
+    except Exception:
+        return ""
+
+
+def _human_bytes(val: Any) -> str:
+    """Formats a byte counter as a compact human-readable string."""
+    try:
+        num = float(val)
+    except Exception:
+        return "-"
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if num < 1024.0 or unit == "TB":
+            return f"{int(num)} B" if unit == "B" else f"{num:.1f} {unit}"
+        num /= 1024.0
+    return "-"
+
+
+def _linux_network_interfaces() -> List[Dict[str, str]]:
+    """Read-only Linux fallback: /proc/net/dev counters plus optional `ip -j addr` (shell=False)."""
+    addr_info: Dict[str, Dict[str, str]] = {}
+    ok, out = _run_argv(["ip", "-j", "addr", "show"], timeout=4.0)
+    if ok and out:
+        try:
+            for iface in json.loads(out):
+                if not isinstance(iface, dict):
+                    continue
+                name = str(iface.get("ifname") or "")
+                if not name:
+                    continue
+                entry = addr_info.setdefault(name, {})
+                oper = str(iface.get("operstate") or "").strip().lower()
+                if oper:
+                    entry["status"] = oper
+                for ai in iface.get("addr_info") or []:
+                    if not isinstance(ai, dict):
+                        continue
+                    if str(ai.get("family") or "").lower() == "inet" and ai.get("local"):
+                        entry.setdefault("ipv4", str(ai.get("local")))
+        except Exception:
+            addr_info = {}
+
+    rows: List[Dict[str, str]] = []
+    for raw_line in _read_text_file("/proc/net/dev").splitlines():
+        if ":" not in raw_line:
+            continue
+        raw_name, rest = raw_line.split(":", 1)
+        name = _safe_str(raw_name)
+        if not name:
+            continue
+        fields = rest.split()
+        info = addr_info.get(name, {})
+        rows.append({
+            "name": name,
+            "status": _safe_str(info.get("status") or "unknown"),
+            "ipv4": _safe_str(info.get("ipv4") or "-"),
+            "rx": _human_bytes(fields[0]) if len(fields) >= 9 else "-",
+            "tx": _human_bytes(fields[8]) if len(fields) >= 9 else "-",
+        })
+    return rows
+
+
+def _proc_pid_list() -> List[int]:
+    """Lists numeric PIDs from /proc without following symlinks."""
+    try:
+        return sorted(int(n) for n in os.listdir("/proc") if str(n).isdigit())
+    except Exception:
+        return []
+
+
+def _linux_top_processes(limit: int) -> List[Dict[str, Any]]:
+    """Read-only Linux fallback: RSS (VmRSS) per /proc/<pid>/status, sorted descending."""
+    procs: List[Dict[str, Any]] = []
+    for pid in _proc_pid_list():
+        status = _read_text_file(f"/proc/{pid}/status")
+        if not status:
+            continue
+        name = ""
+        rss_kb = 0
+        for line in status.splitlines():
+            if line.startswith("Name:"):
+                name = line.split(":", 1)[1].strip()
+            elif line.startswith("VmRSS:"):
+                match = re.search(r"(\d+)", line)
+                if match:
+                    rss_kb = int(match.group(1))
+        if name and rss_kb > 0:
+            procs.append({"name": _safe_str(name), "pid": pid, "rss_mb": round(rss_kb / 1024.0, 1)})
+    procs.sort(key=lambda p: p["rss_mb"], reverse=True)
+    return procs[: max(0, int(limit))]
+
+
 def get_network_interfaces_report() -> Dict[str, Any]:
     """Collects active network interfaces, IPs, gateway, and DNS on Windows."""
     lines = ["### Network Adapters & IP Configuration Report\n"]
@@ -420,8 +517,19 @@ def get_network_interfaces_report() -> Dict[str, Any]:
                 lines.append(f"| `{parts[0]}` | {parts[1]} | `{parts[2]}` | `{parts[3]}` | {parts[5]} | `{parts[4]}` |")
         else:
             lines.append(f"- Hostname: `{socket.gethostname()}`")
+    elif sys.platform == "linux":
+        rows = _linux_network_interfaces()
+        if rows:
+            lines.append("| Adapter | Status | IPv4 Address | Rx | Tx |")
+            lines.append("|---|---|---|---|---|")
+            for row in rows:
+                lines.append(
+                    f"| `{row['name']}` | {row['status']} | `{row['ipv4']}` | {row['rx']} | {row['tx']} |"
+                )
+        else:
+            lines.append(f"- Hostname: `{_safe_str(socket.gethostname())}`")
     else:
-        lines.append(f"- Hostname: `{socket.gethostname()}`")
+        lines.append(f"- Hostname: `{_safe_str(socket.gethostname())}`")
 
     return {
         "success": True,
@@ -452,6 +560,15 @@ def get_top_processes_report(limit: int = 12) -> Dict[str, Any]:
                 parts = [_safe_str(x) for x in row.split("|")]
                 if len(parts) >= 4:
                     lines.append(f"| `{parts[0]}` | {parts[1]} | **{parts[2]} MB** | {parts[3]}s |")
+        else:
+            lines.append("- Could not query running processes.")
+    elif sys.platform == "linux":
+        procs = _linux_top_processes(limit)
+        if procs:
+            lines.append("| Process | PID | RAM (MB) |")
+            lines.append("|---|---|---|")
+            for proc in procs:
+                lines.append(f"| `{proc['name']}` | {proc['pid']} | **{proc['rss_mb']} MB** |")
         else:
             lines.append("- Could not query running processes.")
     else:
