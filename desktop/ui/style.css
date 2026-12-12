@@ -6180,3 +6180,84 @@ body.light-theme .cid-option-btn.tone-decline { color: #dc2626; }
   outline: 2px solid var(--text-main);
   outline-offset: 3px;
 }
+
+/* ==========================================================================
+   Reduced Motion Overrides (WCAG 2.2 SC 2.2.2, SC 2.3.3, C39, G4, G186)
+   ========================================================================== */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+
+  .pulse-indicator,
+  .dot-flashing,
+  .dot-flashing::before,
+  .dot-flashing::after,
+  .conn-dot.testing {
+    animation: none;
+    opacity: 1;
+    transform: none;
+  }
+
+  .chat-generating-spinner::before,
+  .spin,
+  .spinner-inline,
+  .spinner-small,
+  .toast,
+  .office-wire-active {
+    animation: none;
+  }
+
+  .office-desk-card.working {
+    animation: none;
+    border-color: var(--accent-green);
+    box-shadow: 0 0 0 2px rgba(34, 197, 94, 0.25);
+  }
+
+  .office-working-dots::after {
+    animation: none;
+    content: "...";
+  }
+}
+
+html[data-reduced-motion="true"] *,
+html[data-reduced-motion="true"] *::before,
+html[data-reduced-motion="true"] *::after {
+  animation: none !important;
+  transition: none !important;
+  scroll-behavior: auto !important;
+}
+
+html[data-reduced-motion="true"] .pulse-indicator,
+html[data-reduced-motion="true"] .dot-flashing,
+html[data-reduced-motion="true"] .dot-flashing::before,
+html[data-reduced-motion="true"] .dot-flashing::after,
+html[data-reduced-motion="true"] .conn-dot.testing {
+  animation: none;
+  opacity: 1;
+  transform: none;
+}
+
+html[data-reduced-motion="true"] .chat-generating-spinner::before,
+html[data-reduced-motion="true"] .spin,
+html[data-reduced-motion="true"] .spinner-inline,
+html[data-reduced-motion="true"] .spinner-small,
+html[data-reduced-motion="true"] .toast,
+html[data-reduced-motion="true"] .office-wire-active {
+  animation: none;
+}
+
+html[data-reduced-motion="true"] .office-desk-card.working {
+  animation: none;
+  border-color: var(--accent-green);
+  box-shadow: 0 0 0 2px rgba(34, 197, 94, 0.25);
+}
+
+html[data-reduced-motion="true"] .office-working-dots::after {
+  animation: none;
+  content: "...";
+}

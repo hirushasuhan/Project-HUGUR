@@ -166,6 +166,11 @@
     th { background: var(--surface-2); font-weight: 600; }
     footer { padding: 36px 0; font-size: 13px; color: var(--muted); }
     .footer-flex { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 16px; }
+    @media (prefers-reduced-motion: reduce) {
+      body, .btn {
+        transition: none;
+      }
+    }
   </style>
 </head>
 <body>
