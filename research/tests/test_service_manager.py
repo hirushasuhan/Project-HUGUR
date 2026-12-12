@@ -227,6 +227,61 @@ class TestServiceManagerADR014(unittest.TestCase):
             mgr_ext.stop_service()
             self.assertIsNone(mgr_ext.child_process)
 
+    def test_repeated_start_service_preserves_owned_child_and_leaves_external_untracked(self) -> None:
+        """
+        Calling start_service() twice on a HUGUR-owned live process preserves child_process
+        and child_pid so stop_service() terminates it. A pre-running external daemon stays
+        untracked, and an exited owned process clears stale handles when an external daemon runs.
+        """
+        fake_bin = Path(self.tmp_dir) / "ollama.exe"
+        fake_bin.write_bytes(b"MZ_MOCK_BINARY")
+        mgr = OllamaServiceManager(
+            config_dir=self.config_dir,
+            executable_path=fake_bin,
+            verify_authenticode=False,
+        )
+
+        mock_proc = MagicMock()
+        mock_proc.pid = 42424
+        mock_proc.poll.return_value = None
+
+        # First start spawns the child; second start sees is_running() == True
+        with patch.object(mgr, "is_running", side_effect=[False, True, True]):
+            with patch("subprocess.Popen", return_value=mock_proc) as mock_popen:
+                self.assertTrue(mgr.start_service())
+                self.assertIs(mgr.child_process, mock_proc)
+                self.assertEqual(mgr.child_pid, 42424)
+
+                # Repeated start_service() must preserve the live owned handle
+                self.assertTrue(mgr.start_service())
+                mock_popen.assert_called_once()
+                self.assertIs(mgr.child_process, mock_proc)
+                self.assertEqual(mgr.child_pid, 42424)
+
+        # Stopping now terminates the HUGUR-owned process
+        mgr.stop_service()
+        mock_proc.terminate.assert_called_once()
+        self.assertIsNone(mgr.child_process)
+        self.assertIsNone(mgr.child_pid)
+
+        # Stale exited owned handle + external running daemon -> handles cleared
+        exited_proc = MagicMock()
+        exited_proc.pid = 51515
+        exited_proc.poll.return_value = 0
+        mgr.child_process = exited_proc
+        mgr.child_pid = 51515
+        with patch.object(mgr, "is_running", return_value=True):
+            self.assertTrue(mgr.start_service())
+            self.assertIsNone(mgr.child_process)
+            self.assertIsNone(mgr.child_pid)
+
+        # Fresh manager with pre-running external daemon remains untracked
+        mgr_ext = OllamaServiceManager(config_dir=self.config_dir)
+        with patch.object(mgr_ext, "is_running", return_value=True):
+            self.assertTrue(mgr_ext.start_service())
+            self.assertIsNone(mgr_ext.child_process)
+            self.assertIsNone(mgr_ext.child_pid)
+
     @unittest.skipUnless(sys.platform == "win32", "Process tree kill test requires Windows taskkill")
     def test_real_process_tree_termination_windows(self) -> None:
         """
