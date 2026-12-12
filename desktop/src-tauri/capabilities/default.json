@@ -1,0 +1,9 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Explicit least-privilege core capabilities for HUGUR Studio main and splash windows",
+  "windows": ["main", "splash"],
+  "permissions": [
+    "core:default"
+  ]
+}

@@ -1,1 +1,1 @@
-{}
+{"default":{"identifier":"default","description":"Explicit least-privilege core capabilities for HUGUR Studio main and splash windows","local":true,"windows":["main","splash"],"permissions":["core:default"]}}

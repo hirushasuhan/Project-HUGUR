@@ -107,9 +107,9 @@ jobs:
 
       - name: Verify Unsafe Isolation (win32.rs only per ADR-009)
         run: |
-          $unsafe_matches = Get-ChildItem -Path core/src -Filter "*.rs" | Where-Object { $_.Name -ne "win32.rs" } | Select-String -Pattern "unsafe\s*(\{|fn|trait|impl)"
+          $unsafe_matches = Get-ChildItem -Path core/src, desktop/src-tauri/src -Recurse -Filter "*.rs" | Where-Object { $_.Name -ne "win32.rs" } | Select-String -Pattern "unsafe\s*(\{|fn|trait|impl)"
           if ($unsafe_matches) {
-            Write-Error "CRITICAL: Unsafe code detected outside win32.rs: $unsafe_matches"
+            Write-Error "CRITICAL: Unsafe code detected outside win32.rs (move Win32 FFI to core/src/win32.rs or desktop/src-tauri/src/win32.rs): $unsafe_matches"
             exit 1
           }
 
@@ -340,4 +340,110 @@ jobs:
                       sys.exit(f'FATAL: Linux differential test \'{test_case}\' skipped with unauthorized reason: {reason_str}')
               print(f'SUCCESS: All {result.testsRun} differential tests passed on Linux with PAI_USE_RUST_CORE={flag_val} ({len(result.skipped)} allowed skips).')
           "
+
+  desktop-studio:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Desktop Cargo dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            desktop/src-tauri/target/
+          key: ${{ runner.os }}-desktop-cargo-${{ hashFiles('desktop/src-tauri/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-desktop-cargo-
+
+      - name: Verify Desktop Unsafe Isolation (desktop/src-tauri/src/win32.rs only)
+        run: |
+          $unsafe_matches = Get-ChildItem -Path desktop/src-tauri/src -Recurse -Filter "*.rs" | Where-Object { $_.Name -ne "win32.rs" } | Select-String -Pattern "unsafe\s*(\{|fn|trait|impl)"
+          if ($unsafe_matches) {
+            Write-Error "CRITICAL: Unsafe code detected in desktop/src-tauri/src outside win32.rs. Move Win32 FFI into desktop/src-tauri/src/win32.rs: $unsafe_matches"
+            exit 1
+          }
+
+      - name: Desktop Rust Format Check
+        working-directory: desktop/src-tauri
+        run: |
+          cargo fmt --all --check
+
+      - name: Desktop Rust Clippy
+        working-directory: desktop/src-tauri
+        run: |
+          cargo clippy --all-targets -- -D warnings
+
+      - name: Desktop Rust Unit Tests
+        working-directory: desktop/src-tauri
+        run: |
+          cargo test
+
+      - name: Desktop Rust Build
+        working-directory: desktop/src-tauri
+        run: |
+          cargo build
+
+      - name: Compile Desktop Win32 C# Helpers (Fail-Closed)
+        run: |
+          $fw = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319"
+          $csc = "$fw\csc.exe"
+          $wpf = "$fw\WPF"
+          if (-not (Test-Path $csc)) {
+            Write-Error "FATAL: csc.exe not found at $csc"
+            exit 1
+          }
+          if (-not (Test-Path "desktop\bin\pai_folder_picker.cs")) {
+            Write-Error "FATAL: desktop\bin\pai_folder_picker.cs not found"
+            exit 1
+          }
+          if (-not (Test-Path "desktop\bin\pai_ui_agent.cs")) {
+            Write-Error "FATAL: desktop\bin\pai_ui_agent.cs not found"
+            exit 1
+          }
+          & $csc /nologo /target:winexe /out:desktop\bin\pai_folder_picker.exe /r:System.Windows.Forms.dll,System.Drawing.dll desktop\bin\pai_folder_picker.cs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $csc /nologo /target:exe /lib:$wpf /out:desktop\bin\pai_ui_agent.exe /r:UIAutomationClient.dll,UIAutomationTypes.dll,WindowsBase.dll,System.Drawing.dll,System.Windows.Forms.dll desktop\bin\pai_ui_agent.cs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Set up Node.js with npm cache
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: desktop/openui_bundle/package-lock.json
+
+      - name: Build OpenUI Bundle and Spec
+        working-directory: desktop/openui_bundle
+        run: |
+          npm ci
+          npm run build
+
+      - name: Verify OpenUI Spec Drift
+        run: |
+          git diff --exit-code -- research/openui_spec.json
+
+      - name: Check Desktop UI JavaScript Syntax
+        run: |
+          $jsFiles = Get-ChildItem -Path desktop/ui -Filter "*.js"
+          if (-not $jsFiles) {
+            Write-Error "FATAL: No JavaScript files found in desktop/ui"
+            exit 1
+          }
+          foreach ($file in $jsFiles) {
+            Write-Host "Checking $($file.FullName)..."
+            node --check $file.FullName
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
 

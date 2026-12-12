@@ -459,7 +459,99 @@ class TestUpdaterSecurity(unittest.TestCase):
 
 
 class TestUIAndCSPSecurity(unittest.TestCase):
-    """FINDING-09: Tauri CSP and URL sanitization."""
+    """FINDING-09: Tauri CSP, explicit capability manifests, and URL sanitization."""
+
+    @staticmethod
+    def _parse_csp_directives(csp: str) -> dict:
+        directives = {}
+        for raw_part in csp.split(";"):
+            part = raw_part.strip()
+            if not part:
+                continue
+            tokens = part.split()
+            directives[tokens[0].lower()] = tokens[1:]
+        return directives
+
+    @classmethod
+    def _validate_tauri_csp(cls, csp) -> list:
+        errors = []
+        if not isinstance(csp, str) or not csp.strip():
+            return ["CSP must be a non-empty string"]
+        directives = cls._parse_csp_directives(csp)
+        for required in ("default-src", "script-src", "connect-src"):
+            if required not in directives or not directives[required]:
+                errors.append(f"Missing required CSP directive: {required}")
+
+        for directive in ("default-src", "script-src", "connect-src", "object-src", "frame-src"):
+            for source in directives.get(directive, []):
+                low = source.lower()
+                if low in ("*", "http:", "https:", "ws:", "wss:"):
+                    errors.append(f"Wildcard or scheme-wide source '{source}' forbidden in {directive}")
+                if low.startswith(("http://", "https://", "ws://", "wss://")):
+                    if not (
+                        low.startswith("http://127.0.0.1")
+                        or low.startswith("ws://127.0.0.1")
+                        or low.startswith("http://localhost")
+                        or low.startswith("ws://localhost")
+                    ):
+                        errors.append(f"Non-loopback origin '{source}' forbidden in {directive}")
+                if directive == "script-src" and low.startswith("data:"):
+                    errors.append("data: URI forbidden in script-src")
+
+        if "'self'" not in directives.get("default-src", []):
+            errors.append("default-src must include 'self'")
+        if "'self'" not in directives.get("connect-src", []):
+            errors.append("connect-src must include 'self'")
+        return errors
+
+    @staticmethod
+    def _validate_tauri_capabilities(
+        capability_manifests: list,
+        generated_capabilities: dict,
+        configured_capability_ids: list,
+    ) -> list:
+        errors = []
+        if not capability_manifests:
+            errors.append("No Tauri capability manifest files found")
+        if not isinstance(generated_capabilities, dict) or not generated_capabilities:
+            errors.append("Generated gen/schemas/capabilities.json must not be empty")
+
+        declared_ids = set()
+        for manifest in capability_manifests:
+            ident = manifest.get("identifier")
+            windows = manifest.get("windows", [])
+            perms = manifest.get("permissions", [])
+            if not isinstance(ident, str) or not ident.strip():
+                errors.append("Capability manifest missing non-empty identifier")
+                continue
+            declared_ids.add(ident)
+            if not isinstance(windows, list) or not windows:
+                errors.append(f"Capability '{ident}' must target explicit window labels")
+            elif "*" in windows:
+                errors.append(f"Capability '{ident}' must not use wildcard '*' window scope")
+            if not isinstance(perms, list) or not perms:
+                errors.append(f"Capability '{ident}' must declare at least one permission")
+            if manifest.get("remote"):
+                errors.append(f"Capability '{ident}' must not enable remote URL access")
+
+        if isinstance(generated_capabilities, dict):
+            for ident in declared_ids:
+                gen_entry = generated_capabilities.get(ident)
+                if not isinstance(gen_entry, dict):
+                    errors.append(f"Generated capabilities.json missing identifier '{ident}'")
+                    continue
+                if not gen_entry.get("permissions"):
+                    errors.append(f"Generated capability '{ident}' has empty permissions")
+
+        if configured_capability_ids is not None:
+            if not isinstance(configured_capability_ids, list) or not configured_capability_ids:
+                errors.append("tauri.conf.json app.security.capabilities must be non-empty")
+            else:
+                for cid in configured_capability_ids:
+                    if isinstance(cid, str) and cid not in declared_ids:
+                        errors.append(f"Configured capability '{cid}' not found in capabilities/")
+
+        return errors
 
     def test_tauri_conf_has_strict_csp(self):
         tauri_conf_path = REPO_ROOT / "desktop" / "src-tauri" / "tauri.conf.json"
@@ -473,6 +565,64 @@ class TestUIAndCSPSecurity(unittest.TestCase):
         # Verify remote origin wildcard is blocked
         self.assertNotIn("connect-src *", csp)
         self.assertNotIn("default-src *", csp)
+        self.assertEqual(self._validate_tauri_csp(csp), [])
+
+    def test_tauri_csp_validator_negative_controls(self):
+        self.assertTrue(self._validate_tauri_csp(None))
+        self.assertTrue(self._validate_tauri_csp(""))
+        self.assertTrue(self._validate_tauri_csp("default-src *; script-src 'self'; connect-src 'self';"))
+        self.assertTrue(self._validate_tauri_csp("default-src 'self'; script-src 'self' https://evil.example; connect-src 'self';"))
+        self.assertTrue(self._validate_tauri_csp("default-src 'self'; script-src 'self' data:; connect-src 'self';"))
+        self.assertTrue(self._validate_tauri_csp("default-src 'self'; script-src 'self'; connect-src 'self' https:;"))
+
+    def test_tauri_capabilities_are_explicit_and_non_empty(self):
+        tauri_dir = REPO_ROOT / "desktop" / "src-tauri"
+        tauri_conf_path = tauri_dir / "tauri.conf.json"
+        cap_dir = tauri_dir / "capabilities"
+        gen_cap_path = tauri_dir / "gen" / "schemas" / "capabilities.json"
+
+        self.assertTrue(cap_dir.is_dir(), "desktop/src-tauri/capabilities/ directory must exist")
+        self.assertTrue(gen_cap_path.is_file(), "desktop/src-tauri/gen/schemas/capabilities.json must exist")
+
+        manifest_files = sorted(cap_dir.glob("*.json"))
+        manifests = [json.loads(p.read_text(encoding="utf-8")) for p in manifest_files]
+        generated = json.loads(gen_cap_path.read_text(encoding="utf-8"))
+        conf = json.loads(tauri_conf_path.read_text(encoding="utf-8"))
+        configured_caps = conf.get("app", {}).get("security", {}).get("capabilities")
+
+        errors = self._validate_tauri_capabilities(manifests, generated, configured_caps)
+        self.assertEqual(errors, [], f"Tauri capability validation failed: {errors}")
+
+        # Verify both main and splash windows are covered by explicit capabilities
+        covered_windows = {w for m in manifests for w in m.get("windows", [])}
+        self.assertIn("main", covered_windows)
+        self.assertIn("splash", covered_windows)
+
+    def test_tauri_capabilities_validator_negative_controls(self):
+        # Empty generated capabilities ({}) must fail
+        self.assertTrue(
+            self._validate_tauri_capabilities(
+                [{"identifier": "default", "windows": ["main"], "permissions": ["core:default"]}],
+                {},
+                ["default"],
+            )
+        )
+        # Empty permissions list must fail
+        self.assertTrue(
+            self._validate_tauri_capabilities(
+                [{"identifier": "default", "windows": ["main"], "permissions": []}],
+                {"default": {"identifier": "default", "permissions": []}},
+                ["default"],
+            )
+        )
+        # Wildcard window scope must fail
+        self.assertTrue(
+            self._validate_tauri_capabilities(
+                [{"identifier": "default", "windows": ["*"], "permissions": ["core:default"]}],
+                {"default": {"identifier": "default", "permissions": ["core:default"]}},
+                ["default"],
+            )
+        )
 
     def test_app_js_includes_url_sanitization(self):
         app_js_path = REPO_ROOT / "desktop" / "ui" / "app.js"
