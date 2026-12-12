@@ -21,8 +21,11 @@ import os
 import sys
 import time
 import ctypes
+import logging
 from dataclasses import dataclass, field, asdict
 from typing import Any, Dict, List, Optional, Tuple
+
+_log = logging.getLogger(__name__)
 
 SCHEMA_VERSION = 1  # IPC contract version (see docs/ARCHITECTURE.md, "Telemetry IPC schema")
 
@@ -334,5 +337,6 @@ def format_snapshot(snap: Dict[str, Any]) -> str:
 
 
 if __name__ == "__main__":
-    print("--- Hardware Telemetry Snapshot ---")
-    print(format_snapshot(HardwareTelemetry().get_system_snapshot()))
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
+    _log.info("--- Hardware Telemetry Snapshot ---")
+    _log.info("%s", format_snapshot(HardwareTelemetry().get_system_snapshot()))

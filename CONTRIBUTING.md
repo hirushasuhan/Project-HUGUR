@@ -91,3 +91,32 @@ Look for issues tagged `good first issue` or `help wanted`, or propose improveme
 2. Keep commits focused and descriptive using Conventional Commit prefixes (`feat:`, `fix:`, `docs:`, `security:`, `test:`).
 3. Verify all relevant Python, Rust, claims-lint, and secret checks pass locally.
 4. Open a Pull Request targeting `master` and complete every item in `.github/PULL_REQUEST_TEMPLATE.md`.
+
+---
+
+## Error Handling Conventions
+
+To keep caller expectations predictable across `research/` and `desktop/`, modules follow a per-category error signaling convention:
+
+1. **Security, Permission, and OS-Boundary Modules (`credential_store.py`, `sandbox_win32.py`, `net_guard.py`) — Raise on failure:**
+   Callers must handle failures explicitly; silent returns could mask security boundary violations.
+   ```python
+   # Example (credential_store.py)
+   secret = unprotect_secret(blob)  # raises CredentialStoreError on failure
+   ```
+
+2. **Utility and Classification Functions (`terminal_executor.assess_terminal_command`, `extract_permission_prefix`) — Return `Tuple[bool, str]` or `Tuple[str, str]`:**
+   Callers consume classification results inline without boilerplate `try/except` blocks.
+   ```python
+   # Example (terminal_executor.py)
+   tier, reason = assess_terminal_command("powershell", cmd, cwd=workspace)
+   ```
+
+3. **Tool-Result and JSON-Serializable Functions (`run_terminal_task`, `start_dev_server_task`, `stop_dev_server`) — Return `Dict[str, Any]` with `"success"` key:**
+   Results are serialized directly to HTTP/UI responses in a uniform structure.
+   ```python
+   # Example (terminal_executor.py)
+   result = start_dev_server_task("npm run dev", cwd=workspace)
+   if not result["success"]:
+       return result
+   ```

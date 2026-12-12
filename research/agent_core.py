@@ -12,12 +12,15 @@ Part of Personal Agentic AI (PAI) - The Pure Reasoning Engine.
 from __future__ import annotations
 
 import gc
+import logging
 import re
 import secrets
 import time
 import tracemalloc
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
+
+_log = logging.getLogger(__name__)
 
 from hardware_telemetry import HardwareTelemetry, HardwareBudget
 from memory_probe import rss_bytes
@@ -159,14 +162,15 @@ class StatelessAgentCore:
 
 
 if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
     core = StatelessAgentCore()
-    print("Testing StatelessAgentCore with live query...")
+    _log.info("Testing StatelessAgentCore with live query...")
     r = core.execute_task("Explain Rust programming language")
-    print(r.synthesized_output)
-    print("\n--- Execution Telemetry ---")
-    print(f"Status: {r.status} {r.ingestion_note or r.error}")
-    print(f"Hardware Tier: {r.hardware_tier} (RAM Load: {r.telemetry_summary.get('load_pct')}%)")
-    print(f"Sources: {r.ingested_sources}")
-    print(f"Peak Ephemeral RAM: {r.peak_ephemeral_bytes} Bytes")
-    print(f"Purge verified zeroed: {r.memory_purged_successfully} ({r.purge.bytes_wiped} B in {r.purge.buffers_wiped} buffers)")
-    print(f"Execution Latency: {r.execution_time_sec}s")
+    _log.info("%s", r.synthesized_output)
+    _log.info("\n--- Execution Telemetry ---")
+    _log.info("Status: %s %s", r.status, r.ingestion_note or r.error)
+    _log.info("Hardware Tier: %s (RAM Load: %s%%)", r.hardware_tier, r.telemetry_summary.get("load_pct"))
+    _log.info("Sources: %s", r.ingested_sources)
+    _log.info("Peak Ephemeral RAM: %s Bytes", r.peak_ephemeral_bytes)
+    _log.info("Purge verified zeroed: %s (%s B in %s buffers)", r.memory_purged_successfully, r.purge.bytes_wiped, r.purge.buffers_wiped)
+    _log.info("Execution Latency: %ss", r.execution_time_sec)

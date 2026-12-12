@@ -11,8 +11,11 @@ Scriptable:    python main.py --telemetry [--json]
 
 import argparse
 import json
+import logging
 import sys
 from dataclasses import asdict
+
+_log = logging.getLogger(__name__)
 
 # Ensure UTF-8 console output if supported (Windows consoles, Sinhala text)
 if hasattr(sys.stdout, "reconfigure"):
@@ -47,9 +50,9 @@ def show_hardware_status(telemetry: HardwareTelemetry, as_json: bool = False) ->
     if as_json:
         print(json.dumps(HardwareTelemetry.to_ipc_dict(snap), indent=2))
         return
-    print("\n--- [HARDWARE TELEMETRY SNAPSHOT] ---")
-    print(format_snapshot(snap))
-    print("-" * 55)
+    _log.info("\n--- [HARDWARE TELEMETRY SNAPSHOT] ---")
+    _log.info("%s", format_snapshot(snap))
+    _log.info("-" * 55)
 
 
 def run_task(agent: StatelessAgentCore, query: str, as_json: bool = False, topic: str = None) -> int:
@@ -71,14 +74,14 @@ def run_task(agent: StatelessAgentCore, query: str, as_json: bool = False, topic
 
 
 def run_benchmark(agent_factory, iterations: int, online: bool) -> int:
-    print("\n--- [STATELESS PURGE BENCHMARK] ---")
-    print(f"Mode: {'ONLINE (real network)' if online else 'OFFLINE (deterministic payloads)'} | iterations: {iterations}")
+    _log.info("\n--- [STATELESS PURGE BENCHMARK] ---")
+    _log.info("Mode: %s | iterations: %s", "ONLINE (real network)" if online else "OFFLINE (deterministic payloads)", iterations)
     rep = run_purge_benchmark(agent_factory(), iterations=iterations)
-    print(f"All purges verified zeroed : {rep.all_purges_verified}")
-    print(f"Retained Python allocations: {rep.retained_bytes_after_warmup} B (tolerance {rep.tolerance_bytes} B)")
-    print(f"Peak ephemeral per task    : {rep.peak_ephemeral_bytes} B")
-    print(f"Mean latency               : {sum(rep.per_iteration_ms) / max(1, len(rep.per_iteration_ms)):.1f} ms")
-    print("RESULT:", "PASS" if rep.passed else "FAIL")
+    _log.info("All purges verified zeroed : %s", rep.all_purges_verified)
+    _log.info("Retained Python allocations: %s B (tolerance %s B)", rep.retained_bytes_after_warmup, rep.tolerance_bytes)
+    _log.info("Peak ephemeral per task    : %s B", rep.peak_ephemeral_bytes)
+    _log.info("Mean latency               : %.1f ms", sum(rep.per_iteration_ms) / max(1, len(rep.per_iteration_ms)))
+    _log.info("RESULT: %s", "PASS" if rep.passed else "FAIL")
     return 0 if rep.passed else 1
 
 
@@ -129,6 +132,8 @@ def interactive(telemetry, agent_factory, lang, transport) -> None:
 
 
 def main(argv=None) -> int:
+    if not logging.getLogger().handlers:
+        logging.basicConfig(level=logging.INFO, format="%(message)s")
     ap = argparse.ArgumentParser(description="HUGUR AI research prototype")
     ap.add_argument("--telemetry", action="store_true", help="print hardware telemetry and exit")
     ap.add_argument("--ask", metavar="QUERY", help="run one stateless task and exit")

@@ -7,6 +7,14 @@ helpers for POSIX platforms.
 All Win32 ctypes usage in this module is strictly restricted to DPAPI and buffer
 management APIs governed by ADR-011 Addendum (FINDING-11) and verified by
 `research/tests/test_ctypes_allowlist.py`.
+
+DPAPI-encrypted blobs are machine-and-profile-bound and irrecoverable after
+migration; see `protect_secret` for details.
+
+Error handling convention: this module uses the raise convention — all public
+functions raise `CredentialStoreError` (or a subclass / `TypeError` for invalid
+input types) on failure. Callers must handle failures explicitly; silent
+return on error is never used.
 """
 
 from __future__ import annotations
@@ -136,9 +144,21 @@ def _dpapi_unprotect_bytes(cipher_bytes: bytes) -> bytes:
 def protect_secret(plaintext: str) -> str:
     """Protect a secret string for at-rest storage.
 
-    On Windows, encrypts with DPAPI and returns a `dpapi:<base64>` blob.
-    On non-Windows platforms without DPAPI, returns plaintext and relies on
-    `0o600` file permissions via `write_secret_file` / `harden_secret_file`.
+    On Windows, encrypts with DPAPI (CryptProtectData) and returns a
+    ``dpapi:<base64>`` blob.
+
+    **PORTABILITY WARNING — Windows DPAPI**: The encrypted blob is permanently
+    and irrevocably bound to the Windows user profile and machine that performed
+    the encryption. It CANNOT be decrypted:
+      - On a different machine, even with the same credentials.
+      - After a Windows OS reinstall or user-profile rebuild on the same machine.
+      - After an Active Directory domain migration that changes the master key.
+    There is no supported migration or export path for DPAPI-encrypted blobs.
+    If you need portable encrypted storage, use an application-level key
+    (e.g. AES-256-GCM with a key stored in a user-controlled keystore) instead.
+
+    On non-Windows platforms, returns plaintext and relies on ``0o600`` file
+    permissions via ``write_secret_file`` / ``harden_secret_file``.
     """
     if not isinstance(plaintext, str):
         raise TypeError("plaintext secret must be a str.")
@@ -152,7 +172,15 @@ def protect_secret(plaintext: str) -> str:
 
 
 def unprotect_secret(blob: str) -> str:
-    """Unprotect a stored secret string (DPAPI blob or legacy plaintext)."""
+    """Unprotect a stored secret string (DPAPI blob or legacy plaintext).
+
+    Raises ``CredentialStoreError`` if decryption fails.
+
+    **PORTABILITY NOTE**: DPAPI decryption will fail permanently if called
+    on a different machine, or after the encrypting user profile has been
+    destroyed or migrated. The exception message will describe the Win32
+    error code but cannot recover the plaintext.
+    """
     if not isinstance(blob, str):
         raise TypeError("stored secret blob must be a str.")
     if not blob:

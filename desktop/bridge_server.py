@@ -21,6 +21,7 @@ import concurrent.futures
 import hmac
 import io
 import json
+import logging
 import os
 import platform
 import re
@@ -43,6 +44,8 @@ from http.server import BaseHTTPRequestHandler, SimpleHTTPRequestHandler, Thread
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
+_log = logging.getLogger(__name__)
+
 def _safe_asdict(val: Any) -> Any:
     if val is None:
         return None
@@ -50,7 +53,7 @@ def _safe_asdict(val: Any) -> Any:
         if is_dataclass(val):
             return asdict(val)
     except Exception:
-        pass
+        _log.debug("_safe_asdict: dataclass conversion failed", exc_info=True)
     return None
 
 # Add app directory, research directory and repository root to sys.path
@@ -85,285 +88,210 @@ def append_log(msg: str) -> None:
         pass
 
 
-try:
-    from research.cloud_ai import (
-        CLOUD_PROVIDERS,
-        VIRTUAL_MODELS,
-        add_configured_model,
-        add_provider_key,
-        generate_image_cloud,
-        get_active_cloud_model,
-        get_active_cloud_provider,
-        get_configured_models,
-        get_provider_key,
-        get_provider_keys,
-        has_usable_cloud_keys,
-        is_cloud_model,
-        list_available_cloud_models,
-        load_cloud_config,
-        query_cloud_ai,
-        remove_configured_model,
-        remove_provider_key,
-        resolve_local_virtual_model,
-        run_model_fusion,
-        set_active_cloud_model,
-        set_custom_endpoint,
-        set_provider_key,
-        test_provider_connection,
-    )
-    from research.fact_checker import (
-        FactualClaim,
-        calculate_information_trust_score,
-        format_factcheck_report,
-        is_factcheck_enabled,
-        set_factcheck_enabled,
-        verify_text_claims,
-    )
-    from research.internet_service import (
-        fetch_live_weather,
-        filter_relevant_citations,
-        get_live_grounding_context,
-        is_internet_enabled,
-        search_web,
-        set_internet_enabled,
-    )
-    from research.humanizer_engine import AIDetector, GrammarChecker, OllamaLogprobScorer, PlagiarismChecker, TextHumanizer
-except ImportError:
-    from cloud_ai import (
-        CLOUD_PROVIDERS,
-        VIRTUAL_MODELS,
-        add_configured_model,
-        add_provider_key,
-        generate_image_cloud,
-        get_active_cloud_model,
-        get_active_cloud_provider,
-        get_configured_models,
-        get_provider_key,
-        get_provider_keys,
-        has_usable_cloud_keys,
-        is_cloud_model,
-        list_available_cloud_models,
-        load_cloud_config,
-        query_cloud_ai,
-        remove_configured_model,
-        remove_provider_key,
-        resolve_local_virtual_model,
-        run_model_fusion,
-        set_active_cloud_model,
-        set_custom_endpoint,
-        set_provider_key,
-        test_provider_connection,
-    )
-    from fact_checker import (
-        FactualClaim,
-        calculate_information_trust_score,
-        format_factcheck_report,
-        is_factcheck_enabled,
-        set_factcheck_enabled,
-        verify_text_claims,
-    )
-    from internet_service import (
-        fetch_live_weather,
-        filter_relevant_citations,
-        get_live_grounding_context,
-        is_internet_enabled,
-        search_web,
-        set_internet_enabled,
-    )
-    from humanizer_engine import AIDetector, GrammarChecker, OllamaLogprobScorer, PlagiarismChecker, TextHumanizer
+def _import_research_module(module_name: str) -> Any:
+    """Import ``research.<module_name>``, falling back to bare ``<module_name>``."""
+    import importlib
 
-try:
-    from research.thinking_engine import (
-        assess_temporal_stability,
-        classify_context_mode,
-        compute_adaptive_context_budget,
-        detect_puzzle_or_constraints,
-        enforce_commonmark_compliance,
-        extract_interactive_question,
-        extract_structured_verdict,
-        format_cognitive_system_prompt,
-        format_role_cognitive_prompt,
-        parse_thinking_response,
-        evaluate_clarification_vs_assumption,
-        quarantine_untrusted_input,
-        resolve_conversational_coreference,
-        score_query_complexity,
-    )
-    from research.auto_memory import AutoMemoryManager, detect_implicit_preferences, detect_memory_intent
-    from research.stylometry import StylometryAnalyzer
-    from research.cowork import ConnectedFoldersManager, CoworkOrchestrator, StuckDetectorWatchdog
-    from research.council import ModelCouncilRunner
-    from research.thought_graph import SubconsciousBlackboard, ThoughtGraph
-    from research.crash_reasoning_mcp import CRASHTracker
-    from research.reasoning_engine import RadialExplorer, ThinkToolsPipeline, TreeOfThoughtsEngine
-    from research.hardware_telemetry import HardwareTelemetry
-    from research.automation import (
-        parse_automation_intent,
-        execute_automation_task,
-        parse_telegram_intent,
-        parse_whatsapp_intent,
-    )
-    from research.desktop_control import DesktopController, find_ui_agent_binary
-    from research.desktop_orchestrator import DesktopOrchestrator
-    from research import ingest, mcp_client, net_guard
-    from research.mcp_hub import MCPHubManager, MCPVaultManager
-    from research.plugin_manager import (
-        PluginBundleManager,
-        PluginScanner,
-        load_ecc_commands_catalog,
-        load_ecc_skills_catalog,
-        resolve_ecc_slash_command,
-        resolve_skill_slash_command,
-        sanitize_skill_slug,
-    )
-    from research import finetune_studio, github_tools, pc_diagnostics, prompt_optimizer, terminal_executor
-    from research.skill_learner import (
-        AGENCY_SPECIALIST_SKILLS,
-        NEXUS_RUNBOOKS,
-        SkillDistiller,
-        assess_workflow_worthiness,
-        classify_nexus_runbook,
-    )
-    from research.agency_registry import (
-        activate_agent_as_skill,
-        get_agency_agent,
-        list_agency_divisions,
-        load_agency_catalog,
-        resolve_agent_mentions,
-        search_agency_agents,
-    )
-    from research.context_engine import AgentToolLoop, ContextWindowAssembler, iterative_retrieve_workspace_context
-    from research.local_sidecars import (
-        BONSAI_MODEL_CATALOG,
-        FREE_CLOUD_IMAGE_CATALOG,
-        LOCAL_IMAGE_MODEL_CATALOG,
-        SidecarRuntimeManager,
-        assess_install_and_run_readiness,
-        assess_model_hardware_fit,
-        check_runtime_admission,
-        find_sd_cpp_binary,
-        get_gguf_models_dir,
-        get_image_models_dir,
-        get_model_spec,
-    )
-    from research.sidecar_installer import provision_runtime_and_model
-    from research import memory_optimizer
-    from research.office_control_plane import BudgetPolicy, OfficeControlPlane, TicketBoard
-    from research.conversation_dag import ConversationDAG, extract_distilled_conclusion
-    from research.topic_router import SemanticTopicRouter, TopicRoutingDecision, should_attach_workspace
-    from research.graph_bridge import WorkspaceGraphBridge
-    from research.memory_reflector import ReflectionStore
-    from research.mcp_apps_host import McpAppsHostManager
-    from research.config import get_user_config_path, load_user_config, save_user_config
-    from research import (
-        agent_trace_otel,
-        ast_chassis_verifier,
-        hardware_deep_probe,
-        model_resource_manager,
-        openui_catalog,
-        openui_tools,
-        replay_simulator,
-        trajectory_evals,
-        webapp_verifier,
-    )
-except ImportError:
-    from thinking_engine import (
-        assess_temporal_stability,
-        classify_context_mode,
-        compute_adaptive_context_budget,
-        detect_puzzle_or_constraints,
-        enforce_commonmark_compliance,
-        extract_interactive_question,
-        extract_structured_verdict,
-        format_cognitive_system_prompt,
-        format_role_cognitive_prompt,
-        parse_thinking_response,
-        evaluate_clarification_vs_assumption,
-        quarantine_untrusted_input,
-        resolve_conversational_coreference,
-        score_query_complexity,
-    )
-    from auto_memory import AutoMemoryManager, detect_implicit_preferences, detect_memory_intent
-    from stylometry import StylometryAnalyzer
-    from cowork import ConnectedFoldersManager, CoworkOrchestrator, StuckDetectorWatchdog
-    from council import ModelCouncilRunner
-    from thought_graph import SubconsciousBlackboard, ThoughtGraph
-    from crash_reasoning_mcp import CRASHTracker
-    from reasoning_engine import RadialExplorer, ThinkToolsPipeline, TreeOfThoughtsEngine
-    from hardware_telemetry import HardwareTelemetry
-    from automation import (
-        parse_automation_intent,
-        execute_automation_task,
-        parse_telegram_intent,
-        parse_whatsapp_intent,
-    )
-    from desktop_control import DesktopController, find_ui_agent_binary
-    from desktop_orchestrator import DesktopOrchestrator
-    import ingest
-    import mcp_client
-    import net_guard
-    from mcp_hub import MCPHubManager, MCPVaultManager
-    from plugin_manager import (
-        PluginBundleManager,
-        PluginScanner,
-        load_ecc_commands_catalog,
-        load_ecc_skills_catalog,
-        resolve_ecc_slash_command,
-        resolve_skill_slash_command,
-        sanitize_skill_slug,
-    )
-    import finetune_studio
-    import github_tools
-    import pc_diagnostics
-    import prompt_optimizer
-    import terminal_executor
-    from skill_learner import (
-        AGENCY_SPECIALIST_SKILLS,
-        NEXUS_RUNBOOKS,
-        SkillDistiller,
-        assess_workflow_worthiness,
-        classify_nexus_runbook,
-    )
-    from agency_registry import (
-        activate_agent_as_skill,
-        get_agency_agent,
-        list_agency_divisions,
-        load_agency_catalog,
-        resolve_agent_mentions,
-        search_agency_agents,
-    )
-    from context_engine import AgentToolLoop, ContextWindowAssembler, iterative_retrieve_workspace_context
-    from local_sidecars import (
-        BONSAI_MODEL_CATALOG,
-        FREE_CLOUD_IMAGE_CATALOG,
-        LOCAL_IMAGE_MODEL_CATALOG,
-        SidecarRuntimeManager,
-        assess_install_and_run_readiness,
-        assess_model_hardware_fit,
-        check_runtime_admission,
-        find_sd_cpp_binary,
-        get_gguf_models_dir,
-        get_image_models_dir,
-        get_model_spec,
-    )
-    from sidecar_installer import provision_runtime_and_model
-    import memory_optimizer
-    from office_control_plane import BudgetPolicy, OfficeControlPlane, TicketBoard
-    from conversation_dag import ConversationDAG, extract_distilled_conclusion
-    from topic_router import SemanticTopicRouter, TopicRoutingDecision, should_attach_workspace
-    from graph_bridge import WorkspaceGraphBridge
-    from memory_reflector import ReflectionStore
-    from mcp_apps_host import McpAppsHostManager
-    from config import get_user_config_path, load_user_config, save_user_config
-    import agent_trace_otel
-    import ast_chassis_verifier
-    import hardware_deep_probe
-    import model_resource_manager
-    import openui_catalog
-    import openui_tools
-    import replay_simulator
-    import trajectory_evals
-    import webapp_verifier
+    try:
+        return importlib.import_module(f"research.{module_name}")
+    except ImportError:
+        return importlib.import_module(module_name)
+
+
+_cloud_ai_mod = _import_research_module("cloud_ai")
+CLOUD_PROVIDERS = _cloud_ai_mod.CLOUD_PROVIDERS
+VIRTUAL_MODELS = _cloud_ai_mod.VIRTUAL_MODELS
+add_configured_model = _cloud_ai_mod.add_configured_model
+add_provider_key = _cloud_ai_mod.add_provider_key
+generate_image_cloud = _cloud_ai_mod.generate_image_cloud
+get_active_cloud_model = _cloud_ai_mod.get_active_cloud_model
+get_active_cloud_provider = _cloud_ai_mod.get_active_cloud_provider
+get_configured_models = _cloud_ai_mod.get_configured_models
+get_provider_key = _cloud_ai_mod.get_provider_key
+get_provider_keys = _cloud_ai_mod.get_provider_keys
+has_usable_cloud_keys = _cloud_ai_mod.has_usable_cloud_keys
+is_cloud_model = _cloud_ai_mod.is_cloud_model
+list_available_cloud_models = _cloud_ai_mod.list_available_cloud_models
+load_cloud_config = _cloud_ai_mod.load_cloud_config
+query_cloud_ai = _cloud_ai_mod.query_cloud_ai
+remove_configured_model = _cloud_ai_mod.remove_configured_model
+remove_provider_key = _cloud_ai_mod.remove_provider_key
+resolve_local_virtual_model = _cloud_ai_mod.resolve_local_virtual_model
+run_model_fusion = _cloud_ai_mod.run_model_fusion
+set_active_cloud_model = _cloud_ai_mod.set_active_cloud_model
+set_custom_endpoint = _cloud_ai_mod.set_custom_endpoint
+set_provider_key = _cloud_ai_mod.set_provider_key
+test_provider_connection = _cloud_ai_mod.test_provider_connection
+
+_fact_checker_mod = _import_research_module("fact_checker")
+FactualClaim = _fact_checker_mod.FactualClaim
+calculate_information_trust_score = _fact_checker_mod.calculate_information_trust_score
+format_factcheck_report = _fact_checker_mod.format_factcheck_report
+is_factcheck_enabled = _fact_checker_mod.is_factcheck_enabled
+set_factcheck_enabled = _fact_checker_mod.set_factcheck_enabled
+verify_text_claims = _fact_checker_mod.verify_text_claims
+
+_internet_service_mod = _import_research_module("internet_service")
+fetch_live_weather = _internet_service_mod.fetch_live_weather
+filter_relevant_citations = _internet_service_mod.filter_relevant_citations
+get_live_grounding_context = _internet_service_mod.get_live_grounding_context
+is_internet_enabled = _internet_service_mod.is_internet_enabled
+search_web = _internet_service_mod.search_web
+set_internet_enabled = _internet_service_mod.set_internet_enabled
+
+_humanizer_engine_mod = _import_research_module("humanizer_engine")
+AIDetector = _humanizer_engine_mod.AIDetector
+GrammarChecker = _humanizer_engine_mod.GrammarChecker
+OllamaLogprobScorer = _humanizer_engine_mod.OllamaLogprobScorer
+PlagiarismChecker = _humanizer_engine_mod.PlagiarismChecker
+TextHumanizer = _humanizer_engine_mod.TextHumanizer
+
+_thinking_engine_mod = _import_research_module("thinking_engine")
+assess_temporal_stability = _thinking_engine_mod.assess_temporal_stability
+classify_context_mode = _thinking_engine_mod.classify_context_mode
+compute_adaptive_context_budget = _thinking_engine_mod.compute_adaptive_context_budget
+detect_puzzle_or_constraints = _thinking_engine_mod.detect_puzzle_or_constraints
+enforce_commonmark_compliance = _thinking_engine_mod.enforce_commonmark_compliance
+extract_interactive_question = _thinking_engine_mod.extract_interactive_question
+extract_structured_verdict = _thinking_engine_mod.extract_structured_verdict
+format_cognitive_system_prompt = _thinking_engine_mod.format_cognitive_system_prompt
+format_role_cognitive_prompt = _thinking_engine_mod.format_role_cognitive_prompt
+parse_thinking_response = _thinking_engine_mod.parse_thinking_response
+evaluate_clarification_vs_assumption = _thinking_engine_mod.evaluate_clarification_vs_assumption
+quarantine_untrusted_input = _thinking_engine_mod.quarantine_untrusted_input
+resolve_conversational_coreference = _thinking_engine_mod.resolve_conversational_coreference
+score_query_complexity = _thinking_engine_mod.score_query_complexity
+
+_auto_memory_mod = _import_research_module("auto_memory")
+AutoMemoryManager = _auto_memory_mod.AutoMemoryManager
+detect_implicit_preferences = _auto_memory_mod.detect_implicit_preferences
+detect_memory_intent = _auto_memory_mod.detect_memory_intent
+
+StylometryAnalyzer = _import_research_module("stylometry").StylometryAnalyzer
+
+_cowork_mod = _import_research_module("cowork")
+ConnectedFoldersManager = _cowork_mod.ConnectedFoldersManager
+CoworkOrchestrator = _cowork_mod.CoworkOrchestrator
+StuckDetectorWatchdog = _cowork_mod.StuckDetectorWatchdog
+
+ModelCouncilRunner = _import_research_module("council").ModelCouncilRunner
+
+_thought_graph_mod = _import_research_module("thought_graph")
+SubconsciousBlackboard = _thought_graph_mod.SubconsciousBlackboard
+ThoughtGraph = _thought_graph_mod.ThoughtGraph
+
+CRASHTracker = _import_research_module("crash_reasoning_mcp").CRASHTracker
+
+_reasoning_engine_mod = _import_research_module("reasoning_engine")
+RadialExplorer = _reasoning_engine_mod.RadialExplorer
+ThinkToolsPipeline = _reasoning_engine_mod.ThinkToolsPipeline
+TreeOfThoughtsEngine = _reasoning_engine_mod.TreeOfThoughtsEngine
+
+HardwareTelemetry = _import_research_module("hardware_telemetry").HardwareTelemetry
+
+_automation_mod = _import_research_module("automation")
+parse_automation_intent = _automation_mod.parse_automation_intent
+execute_automation_task = _automation_mod.execute_automation_task
+parse_telegram_intent = _automation_mod.parse_telegram_intent
+parse_whatsapp_intent = _automation_mod.parse_whatsapp_intent
+
+_desktop_control_mod = _import_research_module("desktop_control")
+DesktopController = _desktop_control_mod.DesktopController
+find_ui_agent_binary = _desktop_control_mod.find_ui_agent_binary
+
+DesktopOrchestrator = _import_research_module("desktop_orchestrator").DesktopOrchestrator
+
+ingest = _import_research_module("ingest")
+mcp_client = _import_research_module("mcp_client")
+net_guard = _import_research_module("net_guard")
+
+_mcp_hub_mod = _import_research_module("mcp_hub")
+MCPHubManager = _mcp_hub_mod.MCPHubManager
+MCPVaultManager = _mcp_hub_mod.MCPVaultManager
+
+_plugin_manager_mod = _import_research_module("plugin_manager")
+PluginBundleManager = _plugin_manager_mod.PluginBundleManager
+PluginScanner = _plugin_manager_mod.PluginScanner
+load_ecc_commands_catalog = _plugin_manager_mod.load_ecc_commands_catalog
+load_ecc_skills_catalog = _plugin_manager_mod.load_ecc_skills_catalog
+resolve_ecc_slash_command = _plugin_manager_mod.resolve_ecc_slash_command
+resolve_skill_slash_command = _plugin_manager_mod.resolve_skill_slash_command
+sanitize_skill_slug = _plugin_manager_mod.sanitize_skill_slug
+
+finetune_studio = _import_research_module("finetune_studio")
+github_tools = _import_research_module("github_tools")
+pc_diagnostics = _import_research_module("pc_diagnostics")
+prompt_optimizer = _import_research_module("prompt_optimizer")
+terminal_executor = _import_research_module("terminal_executor")
+
+_skill_learner_mod = _import_research_module("skill_learner")
+AGENCY_SPECIALIST_SKILLS = _skill_learner_mod.AGENCY_SPECIALIST_SKILLS
+NEXUS_RUNBOOKS = _skill_learner_mod.NEXUS_RUNBOOKS
+SkillDistiller = _skill_learner_mod.SkillDistiller
+assess_workflow_worthiness = _skill_learner_mod.assess_workflow_worthiness
+classify_nexus_runbook = _skill_learner_mod.classify_nexus_runbook
+
+_agency_registry_mod = _import_research_module("agency_registry")
+activate_agent_as_skill = _agency_registry_mod.activate_agent_as_skill
+get_agency_agent = _agency_registry_mod.get_agency_agent
+list_agency_divisions = _agency_registry_mod.list_agency_divisions
+load_agency_catalog = _agency_registry_mod.load_agency_catalog
+resolve_agent_mentions = _agency_registry_mod.resolve_agent_mentions
+search_agency_agents = _agency_registry_mod.search_agency_agents
+
+_context_engine_mod = _import_research_module("context_engine")
+AgentToolLoop = _context_engine_mod.AgentToolLoop
+ContextWindowAssembler = _context_engine_mod.ContextWindowAssembler
+iterative_retrieve_workspace_context = _context_engine_mod.iterative_retrieve_workspace_context
+
+_local_sidecars_mod = _import_research_module("local_sidecars")
+BONSAI_MODEL_CATALOG = _local_sidecars_mod.BONSAI_MODEL_CATALOG
+FREE_CLOUD_IMAGE_CATALOG = _local_sidecars_mod.FREE_CLOUD_IMAGE_CATALOG
+LOCAL_IMAGE_MODEL_CATALOG = _local_sidecars_mod.LOCAL_IMAGE_MODEL_CATALOG
+SidecarRuntimeManager = _local_sidecars_mod.SidecarRuntimeManager
+assess_install_and_run_readiness = _local_sidecars_mod.assess_install_and_run_readiness
+assess_model_hardware_fit = _local_sidecars_mod.assess_model_hardware_fit
+check_runtime_admission = _local_sidecars_mod.check_runtime_admission
+find_sd_cpp_binary = _local_sidecars_mod.find_sd_cpp_binary
+get_gguf_models_dir = _local_sidecars_mod.get_gguf_models_dir
+get_image_models_dir = _local_sidecars_mod.get_image_models_dir
+get_model_spec = _local_sidecars_mod.get_model_spec
+
+provision_runtime_and_model = _import_research_module("sidecar_installer").provision_runtime_and_model
+memory_optimizer = _import_research_module("memory_optimizer")
+
+_office_control_plane_mod = _import_research_module("office_control_plane")
+BudgetPolicy = _office_control_plane_mod.BudgetPolicy
+OfficeControlPlane = _office_control_plane_mod.OfficeControlPlane
+TicketBoard = _office_control_plane_mod.TicketBoard
+
+_conversation_dag_mod = _import_research_module("conversation_dag")
+ConversationDAG = _conversation_dag_mod.ConversationDAG
+extract_distilled_conclusion = _conversation_dag_mod.extract_distilled_conclusion
+
+_topic_router_mod = _import_research_module("topic_router")
+SemanticTopicRouter = _topic_router_mod.SemanticTopicRouter
+TopicRoutingDecision = _topic_router_mod.TopicRoutingDecision
+should_attach_workspace = _topic_router_mod.should_attach_workspace
+
+WorkspaceGraphBridge = _import_research_module("graph_bridge").WorkspaceGraphBridge
+ReflectionStore = _import_research_module("memory_reflector").ReflectionStore
+McpAppsHostManager = _import_research_module("mcp_apps_host").McpAppsHostManager
+
+_config_mod = _import_research_module("config")
+get_user_config_path = _config_mod.get_user_config_path
+load_user_config = _config_mod.load_user_config
+save_user_config = _config_mod.save_user_config
+
+agent_trace_otel = _import_research_module("agent_trace_otel")
+ast_chassis_verifier = _import_research_module("ast_chassis_verifier")
+hardware_deep_probe = _import_research_module("hardware_deep_probe")
+model_resource_manager = _import_research_module("model_resource_manager")
+openui_catalog = _import_research_module("openui_catalog")
+openui_tools = _import_research_module("openui_tools")
+replay_simulator = _import_research_module("replay_simulator")
+trajectory_evals = _import_research_module("trajectory_evals")
+webapp_verifier = _import_research_module("webapp_verifier")
 
 # Desktop PC Control Governance & HITL Pending Actions
 _desktop_control_enabled: bool = False
@@ -496,7 +424,7 @@ try:
     if os.environ.get("PAI_SKIP_PRESET_SEED") != "1":
         _skill_learner.ensure_agency_presets_seeded(enable_core=True)
 except Exception:
-    pass
+    _log.warning("Agency preset seeding failed at startup", exc_info=True)
 _sidecar_mgr = SidecarRuntimeManager()
 _chat_abort_event = threading.Event()
 _TEAM_RUNS_LOCK = threading.Lock()
@@ -526,6 +454,7 @@ def _resolve_static_preview_entry(root: Path) -> Optional[Path]:
                 if cand_res.is_relative_to(root) and not ingest.is_secret_file(cand_res.name):
                     return cand_res
             except Exception:
+                _log.debug("Static preview candidate resolution skipped", exc_info=True)
                 continue
     try:
         for item in sorted(root.iterdir(), key=lambda p: p.name.lower()):
@@ -539,7 +468,7 @@ def _resolve_static_preview_entry(root: Path) -> Optional[Path]:
                 if cand_res.is_relative_to(root):
                     return cand_res
     except Exception:
-        pass
+        _log.debug("Static preview iterdir failed", exc_info=True)
     return None
 
 
@@ -602,7 +531,7 @@ def _start_or_reuse_static_preview(project_dir: str) -> Dict[str, Any]:
                     old_srv["server"].shutdown()
                     old_srv["server"].server_close()
                 except Exception:
-                    pass
+                    _log.debug("Old static preview server shutdown error", exc_info=True)
         _STATIC_PREVIEW_SERVERS[key] = {"server": srv, "port": port, "url": f"http://127.0.0.1:{port}/", "root": str(root)}
     prev = terminal_executor.inspect_loopback_web_preview(url)
     return {"success": True, "url": url, "entry_file": rel_entry, "preview": prev, "reused": False}
@@ -622,6 +551,7 @@ def _build_idle_office_state(registry: Optional[Any] = None) -> Dict[str, Any]:
         ).snapshot()
         ctrl_snap = _office_control.snapshot()
     except Exception:
+        _log.warning("Office state load failed; using defaults", exc_info=True)
         org_roster = {}
         budget_snap = {}
         ctrl_snap = {}
@@ -681,6 +611,7 @@ def _build_idle_office_state(registry: Optional[Any] = None) -> Dict[str, Any]:
                 "active_ticket": "",
             }
     except Exception:
+        _log.warning("Team role build failed; using defaults", exc_info=True)
         policy = {"mode": "sequential_local", "reason": "Sequential RAM-safe default"}
         roles = {}
     return {
@@ -840,7 +771,7 @@ class ChatJobManager:
                 try:
                     data = json.loads(sess_file.read_text(encoding="utf-8"))
                 except Exception:
-                    pass
+                    _log.debug('ChatJobManager.save_turn_to_session_disk (line 848) suppressed exception', exc_info=True)
             
             data.setdefault("messages", [])
             msgs = data["messages"]
@@ -902,9 +833,9 @@ class ChatJobManager:
                             )
                         )
                     except Exception:
-                        pass
+                        _log.debug('ChatJobManager.save_turn_to_session_disk (line 910) suppressed exception', exc_info=True)
             except Exception:
-                pass
+                _log.debug('ChatJobManager.save_turn_to_session_disk (line 912) suppressed exception', exc_info=True)
         except Exception as e:
             append_log(f"[SessionDisk] Error auto-saving session {session_id}: {e}")
 
@@ -984,7 +915,7 @@ def _get_adaptive_budget(is_cloud: bool, deep_mode: bool, has_project: bool):
         budget_obj = snap.get("budget") if isinstance(snap, dict) else getattr(snap, "budget", None)
         tier = getattr(budget_obj, "compute_tier", None) or "BALANCED"
     except Exception:
-        pass
+        _log.debug('_get_adaptive_budget (line 992) suppressed exception', exc_info=True)
     return compute_adaptive_context_budget(
         tier=tier,
         is_cloud=is_cloud,
@@ -1013,7 +944,7 @@ def _run_cowork_step_llm(
             if ok and str(reply).strip():
                 return True, reply
         except Exception:
-            pass
+            _log.debug('_run_cowork_step_llm (line 1021) suppressed exception', exc_info=True)
     try:
         target_loc = active_m
         if not target_loc or target_loc.lower() in ("auto", "auto:smart", "auto:fast", "fusion") or is_cloud_model(target_loc):
@@ -1031,7 +962,7 @@ def _run_cowork_step_llm(
             if ok_loc and str(rep_loc).strip():
                 return True, rep_loc
     except Exception:
-        pass
+        _log.debug('_run_cowork_step_llm (line 1039) suppressed exception', exc_info=True)
     if use_cloud or (is_internet_enabled() and has_usable_cloud_keys()):
         try:
             ok_c, reply_c, _, _ = _call_cloud_chat_with_fallback(
@@ -1040,7 +971,7 @@ def _run_cowork_step_llm(
             if ok_c and str(reply_c).strip():
                 return True, reply_c
         except Exception:
-            pass
+            _log.debug('_run_cowork_step_llm (line 1048) suppressed exception', exc_info=True)
     return False, ""
 
 
@@ -1342,7 +1273,7 @@ def _run_cowork_background_loop(task_id: str, mode: str = "team") -> None:
             rep_p.write_text(rep_body, encoding="utf-8")
             deliv.append({"name": f"{task.task_id}_summary.md", "path": str(rep_p), "type": "markdown"})
         except Exception:
-            pass
+            _log.debug('_run_cowork_background_loop (line 1350) suppressed exception', exc_info=True)
 
     _cowork_orchestrator.complete_task(task_id, summary=final_summary, deliverables=deliv)
     try:
@@ -1353,7 +1284,7 @@ def _run_cowork_background_loop(task_id: str, mode: str = "team") -> None:
             workspace_dir=task.workspace_dir,
         )
     except Exception:
-        pass
+        _log.debug('_run_cowork_background_loop (line 1361) suppressed exception', exc_info=True)
     append_log(f"[CoworkDaemon] Task #{task_id} COMPLETED successfully.")
 
 # Active active model memory
@@ -1419,7 +1350,7 @@ def ensure_ollama_server(timeout: float = 8.0, custom_models_path: Optional[str]
                 if r.status == 200:
                     is_online = True
         except Exception:
-            pass
+            _log.debug("Ollama /api/tags probe failed", exc_info=True)
 
     # If custom_models_path is provided and different from the currently running daemon path, restart it
     if is_online:
@@ -1430,7 +1361,7 @@ def ensure_ollama_server(timeout: float = 8.0, custom_models_path: Optional[str]
                         flags = 0x08000000 if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
                         subprocess.run(["taskkill", "/F", "/IM", "ollama.exe"], capture_output=True, creationflags=flags, timeout=3.0)
                     except Exception:
-                        pass
+                        _log.debug('ensure_ollama_server (line 1438) suppressed exception', exc_info=True)
                     time.sleep(0.8)
                 is_online = False
         else:
@@ -1454,7 +1385,7 @@ def load_projects_data() -> Dict[str, Any]:
         try:
             return json.loads(cfg.read_text(encoding="utf-8"))
         except Exception:
-            pass
+            _log.debug('load_projects_data (line 1462) suppressed exception', exc_info=True)
     return {"active_project": "", "projects": []}
 
 
@@ -1557,7 +1488,7 @@ def get_installed_image_models() -> List[Dict[str, Any]]:
             if isinstance(data, list):
                 return data
         except Exception:
-            pass
+            _log.debug('get_installed_image_models (line 1565) suppressed exception', exc_info=True)
     return []
 
 
@@ -1589,7 +1520,7 @@ def set_installed_image_model(model_tag: str, is_installed: bool = True) -> None
     try:
         p.write_text(json.dumps(cur, indent=2), encoding="utf-8")
     except Exception:
-        pass
+        _log.debug('set_installed_image_model (line 1597) suppressed exception', exc_info=True)
 
 
 def is_vision_model_installed() -> bool:
@@ -1625,7 +1556,7 @@ def get_all_installed_local_models() -> Tuple[List[Dict[str, Any]], bool]:
                 }
             ollama_online = True
     except Exception:
-        pass
+        _log.debug('get_all_installed_local_models (line 1633) suppressed exception', exc_info=True)
 
     # 2. Disk manifest scanning across active configured directory + known persistent roots
     manifest_dirs = [Path(get_model_storage_path()) / "manifests"]
@@ -1676,9 +1607,9 @@ def get_all_installed_local_models() -> Tuple[List[Dict[str, Any]], bool]:
                                 "is_active": full_name == get_current_model(),
                             }
                     except Exception:
-                        pass
+                        _log.debug('get_all_installed_local_models (line 1684) suppressed exception', exc_info=True)
         except Exception:
-            pass
+            _log.debug('get_all_installed_local_models (line 1686) suppressed exception', exc_info=True)
 
     # 3. Merge locally installed image synthesis models (stable-diffusion.cpp GGUF/safetensors + free presets)
     active_sc = SidecarRuntimeManager(storage_root=get_model_storage_path(), extra_roots=get_known_storage_roots())
@@ -1760,7 +1691,7 @@ def delete_local_model(model_name: str) -> Tuple[bool, str]:
         with urllib.request.urlopen(req, timeout=15) as resp:
             pass
     except Exception:
-        pass
+        _log.debug('delete_local_model (line 1768) suppressed exception', exc_info=True)
 
     # 3. Purge disk manifests and unreferenced layer blobs from ALL storage directories
     storage_roots = [
@@ -1797,7 +1728,7 @@ def delete_local_model(model_name: str) -> Tuple[bool, str]:
                                (f"{f_model}:{f_tag}" == clean_target):
                                 matching_manifest_files.append(f)
                     except Exception:
-                        pass
+                        _log.debug('delete_local_model (line 1805) suppressed exception', exc_info=True)
 
             # B. Gather layer digests from matching manifests before deletion
             digests_to_check: Set[str] = set()
@@ -1821,7 +1752,7 @@ def delete_local_model(model_name: str) -> Tuple[bool, str]:
                         except OSError:
                             break
                 except Exception:
-                    pass
+                    _log.debug('delete_local_model (line 1829) suppressed exception', exc_info=True)
 
             # C. Check if any remaining manifest still references these digests
             if digests_to_check and blobs_dir.is_dir():
@@ -1837,7 +1768,7 @@ def delete_local_model(model_name: str) -> Tuple[bool, str]:
                                 if rem_lay.get("digest"):
                                     active_digests.add(rem_lay["digest"])
                         except Exception:
-                            pass
+                            _log.debug('delete_local_model (line 1845) suppressed exception', exc_info=True)
 
                 for d in digests_to_check:
                     if d not in active_digests:
@@ -1850,9 +1781,9 @@ def delete_local_model(model_name: str) -> Tuple[bool, str]:
                                 freed_bytes += b_size
                                 deleted_blobs += 1
                             except Exception:
-                                pass
+                                _log.debug('delete_local_model (line 1858) suppressed exception', exc_info=True)
         except Exception:
-            pass
+            _log.debug('delete_local_model (line 1860) suppressed exception', exc_info=True)
 
     # 4. Clean up any physical folders created by create_physical_model_folder
     try:
@@ -1866,7 +1797,7 @@ def delete_local_model(model_name: str) -> Tuple[bool, str]:
             if fc.is_dir() and fc != active_storage:
                 shutil.rmtree(fc, ignore_errors=True)
     except Exception:
-        pass
+        _log.debug('delete_local_model (line 1874) suppressed exception', exc_info=True)
 
     # 5. Clean up sidecar weights, manifests, and image model state if applicable
     spec = get_model_spec(clean_target)
@@ -1886,7 +1817,7 @@ def delete_local_model(model_name: str) -> Tuple[bool, str]:
                             wf.unlink(missing_ok=True)
                     man_f.unlink(missing_ok=True)
                 except Exception:
-                    pass
+                    _log.debug('delete_local_model (line 1894) suppressed exception', exc_info=True)
             elif spec and spec.get("filename"):
                 wf = base_d / str(spec["filename"])
                 if wf.is_file():
@@ -1894,7 +1825,7 @@ def delete_local_model(model_name: str) -> Tuple[bool, str]:
                         freed_bytes += wf.stat().st_size
                         wf.unlink(missing_ok=True)
                     except Exception:
-                        pass
+                        _log.debug('delete_local_model (line 1902) suppressed exception', exc_info=True)
     if clean_target in ("sd-turbo", "stable-diffusion-v1-5", "sdxl-turbo", "flux-1-schnell-q4", "pollinations-flux", "cloudflare-flux-schnell", "hf-flux-schnell"):
         set_installed_image_model(clean_target, is_installed=False)
 
@@ -1998,14 +1929,14 @@ def load_recommended_catalog(installed_names: Optional[set] = None) -> List[Dict
             if isinstance(data, list) and data:
                 catalog_list = data
         except Exception:
-            pass
+            _log.debug('load_recommended_catalog (line 2006) suppressed exception', exc_info=True)
 
     if not catalog_list:
         catalog_list = [dict(m) for m in DEFAULT_RECOMMENDED_MODELS]
         try:
             cfg_file.write_text(json.dumps(catalog_list, indent=2), encoding="utf-8")
         except Exception:
-            pass
+            _log.debug('load_recommended_catalog (line 2013) suppressed exception', exc_info=True)
 
     # Ensure all default recommended models exist in catalog_list
     existing_tags = {m.get("tag", "").lower() for m in catalog_list}
@@ -2035,7 +1966,7 @@ def load_recommended_catalog(installed_names: Optional[set] = None) -> List[Dict
             try:
                 entry["vram_fit"] = assess_model_hardware_fit(entry["name"], float(entry["size_gb"])).to_dict()
             except Exception:
-                pass
+                _log.debug('load_recommended_catalog (line 2043) suppressed exception', exc_info=True)
         results.append(entry)
     return results
 
@@ -2053,7 +1984,7 @@ def refresh_recommended_catalog() -> List[Dict[str, Any]]:
                     if "tag" in m:
                         existing[m["tag"].lower()] = m
         except Exception:
-            pass
+            _log.debug('refresh_recommended_catalog (line 2061) suppressed exception', exc_info=True)
 
     for def_m in DEFAULT_RECOMMENDED_MODELS:
         if def_m["tag"].lower() not in existing:
@@ -2063,7 +1994,7 @@ def refresh_recommended_catalog() -> List[Dict[str, Any]]:
     try:
         cfg_file.write_text(json.dumps(updated_list, indent=2), encoding="utf-8")
     except Exception:
-        pass
+        _log.debug('refresh_recommended_catalog (line 2071) suppressed exception', exc_info=True)
 
     return load_recommended_catalog()
 
@@ -2082,7 +2013,7 @@ def load_mcp_servers() -> List[Dict[str, Any]]:
             if isinstance(data, list):
                 return data
         except Exception:
-            pass
+            _log.debug('load_mcp_servers (line 2090) suppressed exception', exc_info=True)
     defaults = [
         {
             "name": "filesystem-mcp",
@@ -2109,7 +2040,7 @@ def load_mcp_servers() -> List[Dict[str, Any]]:
     try:
         p.write_text(json.dumps(defaults, indent=2), encoding="utf-8")
     except Exception:
-        pass
+        _log.debug('load_mcp_servers (line 2117) suppressed exception', exc_info=True)
     return defaults
 
 
@@ -2192,7 +2123,7 @@ def get_known_storage_roots() -> List[str]:
                     seen_norm.add(norm)
                     roots.append(r_s)
         except Exception:
-            pass
+            _log.debug('get_known_storage_roots (line 2200) suppressed exception', exc_info=True)
     return roots
 
 
@@ -2211,10 +2142,10 @@ def get_model_storage_path() -> str:
                 try:
                     p.write_text(json.dumps(d, indent=2), encoding="utf-8")
                 except Exception:
-                    pass
+                    _log.debug('get_model_storage_path (line 2219) suppressed exception', exc_info=True)
                 return recovered
         except Exception:
-            pass
+            _log.debug('get_model_storage_path (line 2222) suppressed exception', exc_info=True)
     env_models = os.environ.get("OLLAMA_MODELS", "").strip()
     if env_models and _is_valid_storage_dir(env_models) and not _is_ephemeral_temp_path(env_models):
         return env_models
@@ -2288,7 +2219,7 @@ def set_model_storage_path(new_path: str) -> bool:
                 ) as key:
                     winreg.SetValueEx(key, "OLLAMA_MODELS", 0, winreg.REG_EXPAND_SZ, str(p_dir))
             except Exception:
-                pass
+                _log.debug('set_model_storage_path (line 2296) suppressed exception', exc_info=True)
         return True
     except Exception:
         return False
@@ -2359,7 +2290,7 @@ def ensure_win32_user_path_dir(target_dir: str, reg_subkey: str = "Environment")
                         0xFFFF, 0x001A, 0, "Environment", 2, 2000, None
                     )
                 except Exception:
-                    pass
+                    _log.debug('ensure_win32_user_path_dir (line 2367) suppressed exception', exc_info=True)
         return True
     except Exception:
         return False
@@ -2419,7 +2350,7 @@ def ensure_hugur_cli_on_path() -> Optional[str]:
         if cli_dir is not None and ensure_win32_user_path_dir(str(cli_dir)):
             return str(cli_dir)
     except Exception:
-        pass
+        _log.debug('ensure_hugur_cli_on_path (line 2427) suppressed exception', exc_info=True)
     return None
 
 
@@ -2463,7 +2394,7 @@ def create_physical_model_folder(storage_path: str, model_name: str, model_type:
         if model_type == "image":
             pass
     except Exception:
-        pass
+        _log.debug('create_physical_model_folder (line 2471) suppressed exception', exc_info=True)
 
 
 _HARDWARE_CACHE: Optional[Dict[str, Any]] = None
@@ -2501,7 +2432,7 @@ def detect_system_hardware() -> Dict[str, Any]:
             _HARDWARE_CACHE_TS = now
             return _HARDWARE_CACHE
         except Exception:
-            pass
+            _log.debug('detect_system_hardware (line 2509) suppressed exception', exc_info=True)
 
     if _HARDWARE_CACHE is not None:
         try:
@@ -2513,7 +2444,7 @@ def detect_system_hardware() -> Dict[str, Any]:
             if mem_live.get("avail_phys_mb") is not None:
                 _HARDWARE_CACHE["ram_avail_gb"] = round(float(mem_live["avail_phys_mb"]) / 1024.0, 2)
         except Exception:
-            pass
+            _log.debug('detect_system_hardware (line 2521) suppressed exception', exc_info=True)
         return _HARDWARE_CACHE
 
     os_caption = platform.platform()
@@ -2566,14 +2497,14 @@ def detect_system_hardware() -> Dict[str, Any]:
                 if d.get("ram_bytes"):
                     ram_bytes = int(d["ram_bytes"])
         except Exception:
-            pass
+            _log.debug('detect_system_hardware (line 2574) suppressed exception', exc_info=True)
 
     # Storage telemetry
     total, used, free = 0, 0, 0
     try:
         total, used, free = shutil.disk_usage("C:")
     except Exception:
-        pass
+        _log.debug('detect_system_hardware (line 2581) suppressed exception', exc_info=True)
 
     ram_total_gb = round(ram_bytes / (1024**3), 1) if ram_bytes else 16.0
     if not gpus:
@@ -2639,7 +2570,7 @@ def open_native_folder_dialog(title: str = "Select Project Workspace Folder", in
                         try:
                             os.remove(out_txt)
                         except Exception:
-                            pass
+                            _log.debug('open_native_folder_dialog (line 2647) suppressed exception', exc_info=True)
                         if selected_path and os.path.isdir(selected_path):
                             return os.path.normpath(selected_path)
                 elif proc.returncode == 2:
@@ -2648,10 +2579,10 @@ def open_native_folder_dialog(title: str = "Select Project Workspace Folder", in
                         if os.path.isfile(out_txt):
                             os.remove(out_txt)
                     except Exception:
-                        pass
+                        _log.debug('open_native_folder_dialog (line 2656) suppressed exception', exc_info=True)
                     return None
         except Exception:
-            pass
+            _log.debug('open_native_folder_dialog (line 2659) suppressed exception', exc_info=True)
 
         # 2. Secondary Fallback: PowerShell FolderBrowserDialog using dedicated .ps1 file
         try:
@@ -2697,7 +2628,7 @@ if ($res -eq [System.Windows.Forms.DialogResult]::OK -and $f.SelectedPath) {
             try:
                 os.remove(ps1_file)
             except Exception:
-                pass
+                _log.debug('open_native_folder_dialog (line 2705) suppressed exception', exc_info=True)
 
             if ps_proc.returncode == 0 and os.path.isfile(out_txt):
                 with open(out_txt, "r", encoding="utf-8") as f:
@@ -2705,7 +2636,7 @@ if ($res -eq [System.Windows.Forms.DialogResult]::OK -and $f.SelectedPath) {
                 try:
                     os.remove(out_txt)
                 except Exception:
-                    pass
+                    _log.debug('open_native_folder_dialog (line 2713) suppressed exception', exc_info=True)
                 if selected_path and os.path.isdir(selected_path):
                     return os.path.normpath(selected_path)
             elif ps_proc.returncode == 2:
@@ -2714,10 +2645,10 @@ if ($res -eq [System.Windows.Forms.DialogResult]::OK -and $f.SelectedPath) {
                     if os.path.isfile(out_txt):
                         os.remove(out_txt)
                 except Exception:
-                    pass
+                    _log.debug('open_native_folder_dialog (line 2722) suppressed exception', exc_info=True)
                 return None
         except Exception:
-            pass
+            _log.debug('open_native_folder_dialog (line 2725) suppressed exception', exc_info=True)
 
         # 3. Tertiary Fallback: Tkinter with topmost window
         try:
@@ -2764,12 +2695,12 @@ if ($res -eq [System.Windows.Forms.DialogResult]::OK -and $f.SelectedPath) {
                 try:
                     os.remove(tmp_path)
                 except Exception:
-                    pass
+                    _log.debug('open_native_folder_dialog (line 2772) suppressed exception', exc_info=True)
 
             if selected_path and os.path.isdir(selected_path):
                 return os.path.normpath(selected_path)
         except Exception:
-            pass
+            _log.debug('open_native_folder_dialog (line 2777) suppressed exception', exc_info=True)
 
     return None
 
@@ -3031,7 +2962,7 @@ def _execute_local_ollama_query(
     try:
         memory_optimizer.prepare_memory_for_engine("ollama", sidecar_mgr=active_sc, target_model=model_name)
     except Exception:
-        pass
+        _log.debug('_execute_local_ollama_query (line 3039) suppressed exception', exc_info=True)
     # Gate 3: Pre-load RAM/VRAM resource admission check & safe ctx clamp for heavy local Ollama models
     adm = check_runtime_admission(model_name, size_gb=0.0)
     if not adm["allowed"]:
@@ -3083,7 +3014,7 @@ def _execute_local_ollama_query(
                             try:
                                 on_token(tok)
                             except Exception:
-                                pass
+                                _log.debug('_execute_local_ollama_query (line 3091) suppressed exception', exc_info=True)
                         if obj.get("done"):
                             break
                     return True, "".join(chunks)
@@ -3207,13 +3138,13 @@ def _execute_local_with_failover(
                         append_log(f"[Local Failover] Skipping '{cand}' ({str(adm_c.get('reason', 'low headroom'))[:90]}).")
                         continue
             except Exception:
-                pass
+                _log.debug('_execute_local_with_failover (line 3215) suppressed exception', exc_info=True)
             append_log(f"[Local Failover] '{primary_model}' unavailable ({str(res)[:100]}). Falling back to '{cand}'.")
             if callable(on_reset):
                 try:
                     on_reset()
                 except Exception:
-                    pass
+                    _log.debug('_execute_local_with_failover (line 3221) suppressed exception', exc_info=True)
             ok_fb, res_fb = _execute_local_ollama_query(
                 cand,
                 prompt,
@@ -3295,7 +3226,7 @@ try:
                 PAI_CURRENT_VERSION = _loaded_v
                 break
 except Exception:
-    pass
+    _log.debug('module (line 3303) suppressed exception', exc_info=True)
 GITHUB_REPO_OWNER = "hirushasuhan"
 GITHUB_REPO_NAME = "Project-HUGUR"
 
@@ -3354,7 +3285,7 @@ def get_pai_version() -> str:
                 if v:
                     return v
             except Exception:
-                pass
+                _log.debug('get_pai_version (line 3362) suppressed exception', exc_info=True)
     return PAI_CURRENT_VERSION
 
 
@@ -3800,7 +3731,7 @@ class PAIUpdateManager:
             try:
                 os.remove(pkg_path)
             except Exception:
-                pass
+                _log.debug('PAIUpdateManager.cancel_download (line 3808) suppressed exception', exc_info=True)
         return {"success": True, "status": "idle", "message": "Download cancelled successfully."}
 
     def start_download(
@@ -4004,7 +3935,7 @@ class PAIUpdateManager:
                                 try:
                                     os.remove(pkg_path)
                                 except Exception:
-                                    pass
+                                    _log.debug('PAIUpdateManager.start_download._worker (line 4012) suppressed exception', exc_info=True)
                             with self.lock:
                                 self.download_state["status"] = "idle"
                                 self.download_state["percentage"] = 0
@@ -4035,7 +3966,7 @@ class PAIUpdateManager:
                             try:
                                 os.remove(pkg_path)
                             except Exception:
-                                pass
+                                _log.debug('PAIUpdateManager.start_download._worker (line 4043) suppressed exception', exc_info=True)
                         append_log(f"[Updater] Upstream asset download/verification failed: {net_err}")
                         with self.lock:
                             self.download_state["status"] = "error"
@@ -4259,7 +4190,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             try:
                 sys.stderr.write("%s - - [%s] %s\n" % (self.address_string(), self.log_date_time_string(), format % args))
             except Exception:
-                pass
+                _log.debug('PAIBridgeHandler.log_message (line 4267) suppressed exception', exc_info=True)
 
     def _send_cors_headers(self) -> None:
         """FINDING-01: Echo validated Origin (never wildcard) with Vary: Origin."""
@@ -4336,7 +4267,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 raw = self.rfile.read(length).decode("utf-8")
                 return json.loads(raw)
         except Exception:
-            pass
+            _log.debug('PAIBridgeHandler._read_json_body (line 4344) suppressed exception', exc_info=True)
         return {}
 
     def do_GET(self) -> None:
@@ -4698,7 +4629,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             try:
                 prof_val = load_user_config(get_user_config_path()).get("hw_resource_profile", "auto_balanced")
             except Exception:
-                pass
+                _log.debug('PAIBridgeHandler.do_GET (line 4706) suppressed exception', exc_info=True)
             self._send_json({
                 "success": True,
                 "deep_hardware": snap,
@@ -4837,7 +4768,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 try:
                     sess_list.append(json.loads(f.read_text(encoding="utf-8")))
                 except Exception:
-                    pass
+                    _log.debug('PAIBridgeHandler.do_GET (line 4845) suppressed exception', exc_info=True)
             self._send_json({"success": True, "sessions": sess_list})
         else:
             self._send_json({"error": f"Unknown endpoint: {path}"}, status=404)
@@ -4975,7 +4906,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     if _up.hostname in ("127.0.0.1", "localhost", "::1") and _up.port in (11434, 3001):
                         key = "zero-key-open"
                 except Exception:
-                    pass
+                    _log.debug('PAIBridgeHandler.do_POST (line 4983) suppressed exception', exc_info=True)
             if m_name and p_url and key:
                 try:
                     saved = add_configured_model(m_name, p_url, key, m_type, prov)
@@ -5036,7 +4967,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         elif idx_num == -1:
                             key = keys_list[-1]
                     except Exception:
-                        pass
+                        _log.debug('PAIBridgeHandler.do_POST (line 5044) suppressed exception', exc_info=True)
                 if not key and keys_list:
                     key = keys_list[-1]
                 if key:
@@ -5561,7 +5492,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 try:
                     _mcp_hub.connect_server_config(target_cfg, confirm_fn=lambda _req: True, allow_unpinned=True)
                 except Exception:
-                    pass
+                    _log.debug('PAIBridgeHandler.do_POST (line 5569) suppressed exception', exc_info=True)
             self._send_json({"success": ok_t, "servers": servers})
         elif path == "/api/mcp/connect":
             name = body.get("name", "").strip()
@@ -5755,7 +5686,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                                 if ws_skill_dir.resolve().is_relative_to(ws_root):
                                     shutil.rmtree(ws_skill_dir, ignore_errors=True)
                             except Exception:
-                                pass
+                                _log.debug('PAIBridgeHandler.do_POST (line 5763) suppressed exception', exc_info=True)
                 self._send_json({"success": True, "plugins": load_plugins_list(project_path=proj_p)})
             except Exception as e:
                 self._send_json({"success": False, "error": str(e)}, status=500)
@@ -6136,7 +6067,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 if ok and str(reply).strip():
                     return True, reply
             except Exception:
-                pass
+                _log.debug('PAIBridgeHandler._run_humanizer_llm (line 6144) suppressed exception', exc_info=True)
         loc_m, ollama_ok = self._pick_humanizer_local_model()
         if ollama_ok and loc_m:
             try:
@@ -6150,7 +6081,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 if ok_loc and str(rep_loc).strip():
                     return True, rep_loc
             except Exception:
-                pass
+                _log.debug('PAIBridgeHandler._run_humanizer_llm (line 6158) suppressed exception', exc_info=True)
         if use_cloud or (is_internet_enabled() and has_usable_cloud_keys()):
             try:
                 ok_c, reply_c, _, _ = _call_cloud_chat_with_fallback(
@@ -6159,7 +6090,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 if ok_c and str(reply_c).strip():
                     return True, reply_c
             except Exception:
-                pass
+                _log.debug('PAIBridgeHandler._run_humanizer_llm (line 6167) suppressed exception', exc_info=True)
         return False, ""
 
     def _handle_tools_status(self) -> None:
@@ -6300,7 +6231,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         web_results.extend(res_w[:5])
                         web_checked = True
                 except Exception:
-                    pass
+                    _log.debug('PAIBridgeHandler._handle_tools_plagiarism (line 6308) suppressed exception', exc_info=True)
             if not web_checked:
                 status_note = "Live web search returned no snippets; checked local n-gram & paraphrase overlap."
         elif not is_internet_enabled():
@@ -6618,11 +6549,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         if len(files) >= max_files:
                             break
                     except Exception:
-                        pass
+                        _log.debug('PAIBridgeHandler._handle_project_files (line 6626) suppressed exception', exc_info=True)
                 if len(files) >= max_files:
                     break
         except Exception as exc:
-            pass
+            _log.debug('PAIBridgeHandler._handle_project_files (line 6630) suppressed exception', exc_info=True)
 
         self._send_json({"success": True, "path": str(base), "files": files, "count": len(files)})
 
@@ -7468,7 +7399,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         p["enabled"] = val
                 p_cfg.write_text(json.dumps(plist, indent=2), encoding="utf-8")
             except Exception:
-                pass
+                _log.debug('PAIBridgeHandler._handle_skill_toggle (line 7476) suppressed exception', exc_info=True)
         self._send_json({"success": True, "skill": s_id, "enabled": val})
 
     def _handle_pull_model(self, body: Dict[str, Any]) -> None:
@@ -7620,7 +7551,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 self.wfile.write(f"data: {err_data}\n\n".encode("utf-8"))
                 self.wfile.flush()
             except Exception:
-                pass
+                _log.debug('PAIBridgeHandler._handle_pull_model (line 7628) suppressed exception', exc_info=True)
 
     def _handle_select_folder(self, title: str = "Select Project Workspace Folder", initial_path: str = "") -> None:
         """Open native Windows folder picker dialog and return selected path."""
@@ -7748,7 +7679,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 if not history:
                     return routing_dec.aligned_search_query or current_prompt, current_prompt
             except Exception:
-                pass
+                _log.debug('PAIBridgeHandler._compact_and_align_conversation_history (line 7756) suppressed exception', exc_info=True)
 
         # Normalize messages into standard role/content pairs
         valid_msgs = []
@@ -8016,7 +7947,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     fpath.write_text(code, encoding="utf-8")
                     saved_files.append(fname)
                 except Exception:
-                    pass
+                    _log.debug('PAIBridgeHandler._execute_chat_pipeline_sync (line 8024) suppressed exception', exc_info=True)
 
             fipa_events = []
             for m in getattr(team, "conversation_log", []):
@@ -8514,7 +8445,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     for m_type, m_key, m_content in imp_prefs[1:]:
                         _auto_memory_mgr.save(mem_type=m_type, key=m_key, content=m_content, source="inferred")
             except Exception:
-                pass
+                _log.debug('PAIBridgeHandler._execute_chat_pipeline_sync (line 8522) suppressed exception', exc_info=True)
 
         # Dual-layer Session Memory Hydration & Topic-Branch Isolation (Plan 03 / Phase 1)
         session_id_val = str(body.get("session_id") or "").strip()
@@ -8647,7 +8578,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                             )
                             council_report = format_factcheck_report(c_claims, trust_score=council_score)
                     except Exception:
-                        pass
+                        _log.debug('PAIBridgeHandler._execute_chat_pipeline_sync (line 8655) suppressed exception', exc_info=True)
 
                 return {
                     "success": True,
@@ -8668,7 +8599,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     },
                 }
             except Exception:
-                pass
+                _log.debug('PAIBridgeHandler._execute_chat_pipeline_sync (line 8676) suppressed exception', exc_info=True)
 
         # Load active persistent memory context
         active_mem_ctx = _auto_memory_mgr.format_context_for_prompt()
@@ -9082,7 +9013,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     think_text = panel_res.get("thinking", "")
                     actual_model_used = f"{model} [Multi-Agent Panel: {len(mention_res.matched_agents)} roles]"
             except Exception:
-                pass
+                _log.debug('PAIBridgeHandler._execute_chat_pipeline_sync (line 9090) suppressed exception', exc_info=True)
             if not reply_text:
                 loop_fb_ok, loop_fb_txt = _invoke_active_llm(cognitive_system_prompt, prompt)
                 if loop_fb_ok:
@@ -9349,7 +9280,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                                     verification_rep = recheck
                                     evaluator_refined = True
             except Exception:
-                pass
+                _log.debug('PAIBridgeHandler._execute_chat_pipeline_sync (line 9357) suppressed exception', exc_info=True)
 
         # 3. Grounding, Identity Boilerplate Guard & Fact-Checking Hook
         if not is_station_identity_q and reply_text:
@@ -9399,7 +9330,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     )
                     factcheck_report = format_factcheck_report(claims, trust_score=factcheck_score)
             except Exception:
-                pass
+                _log.debug('PAIBridgeHandler._execute_chat_pipeline_sync (line 9407) suppressed exception', exc_info=True)
 
         # 4. Closed-Loop Truth Arbiter Algorithm (Factual Rectification)
         # If the query is temporally dynamic / unstable, and either:
@@ -9437,7 +9368,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     if ok_g and new_cites:
                         grounding_citations = new_cites
                 except Exception:
-                    pass
+                    _log.debug('PAIBridgeHandler._execute_chat_pipeline_sync (line 9445) suppressed exception', exc_info=True)
 
             for cite in grounding_citations:
                 snip = cite.get("snippet", "")
@@ -9541,7 +9472,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 if is_dataclass(val):
                     return asdict(val)
             except Exception:
-                pass
+                _log.debug('PAIBridgeHandler._execute_chat_pipeline_sync._safe_asdict (line 9549) suppressed exception', exc_info=True)
             return None
 
         # 4b. Post-LLM Safeguards: recover leaked `generate_image` JSON, proposed terminal permissions, & interactive questions
@@ -9595,7 +9526,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                                 c_clean, _ = parse_thinking_response(cont_txt)
                                 reply_text = f"{reply_text}\n\n{enforce_commonmark_compliance(c_clean)}".strip()
                         except Exception:
-                            pass
+                            _log.debug('PAIBridgeHandler._execute_chat_pipeline_sync (line 9603) suppressed exception', exc_info=True)
                     if auto_res.get("kind") == "terminal_dev_server":
                         visual_data_out = auto_res
                 else:
@@ -9633,7 +9564,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     history=history,
                 )
             except Exception:
-                pass
+                _log.debug('PAIBridgeHandler._execute_chat_pipeline_sync (line 9641) suppressed exception', exc_info=True)
             try:
                 distilled = _skill_learner.learn_from_chat_turn(
                     user_prompt=raw_prompt,
@@ -9645,7 +9576,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 if distilled is not None:
                     learned_skill_info = asdict(distilled)
             except Exception:
-                pass
+                _log.debug('PAIBridgeHandler._execute_chat_pipeline_sync (line 9653) suppressed exception', exc_info=True)
 
         return {
             "success": True,

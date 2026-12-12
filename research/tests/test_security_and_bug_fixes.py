@@ -1,0 +1,453 @@
+"""Exploration and preservation tests for BUG-1 through BUG-8 (security-and-bug-fixes spec)."""
+
+from __future__ import annotations
+
+import ast
+import importlib
+import importlib.util
+import io
+import logging
+import logging.handlers
+import os
+import random
+import sys
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+try:
+    import _bootstrap  # noqa: F401
+except ImportError:
+    import tests._bootstrap  # noqa: F401
+
+RESEARCH_DIR = Path(__file__).resolve().parent.parent
+REPO_ROOT = RESEARCH_DIR.parent
+
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+if str(RESEARCH_DIR) not in sys.path:
+    sys.path.insert(0, str(RESEARCH_DIR))
+
+
+def _ast_bare_except_pass_sites(file_path: Path) -> list[tuple[int, str]]:
+    """Return (lineno, type_name) for `except Exception: pass` or bare `except: pass` blocks."""
+    tree = ast.parse(file_path.read_text(encoding="utf-8"), filename=str(file_path))
+    sites: list[tuple[int, str]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ExceptHandler):
+            if len(node.body) == 1 and isinstance(node.body[0], ast.Pass):
+                if node.type is None or (isinstance(node.type, ast.Name) and node.type.id in ("Exception", "BaseException")):
+                    tname = ast.unparse(node.type) if node.type else "bare"
+                    sites.append((node.lineno, tname))
+    return sorted(sites)
+
+
+class TestBug1ShellInjection(unittest.TestCase):
+    """BUG-1: No shell=True subprocess calls in tools/update_installed_desktop_pai.py."""
+
+    TARGET = REPO_ROOT / "tools" / "update_installed_desktop_pai.py"
+
+    def test_exploration_no_shell_true_or_string_commands(self) -> None:
+        tree = ast.parse(self.TARGET.read_text(encoding="utf-8"), filename=str(self.TARGET))
+        offenders: list[tuple[int, str]] = []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+                if isinstance(node.func.value, ast.Name) and node.func.value.id == "subprocess":
+                    if node.func.attr in ("run", "check_output", "Popen", "call", "check_call"):
+                        has_shell_true = any(
+                            kw.arg == "shell" and isinstance(kw.value, ast.Constant) and kw.value.value is True
+                            for kw in node.keywords
+                        )
+                        is_str_cmd = bool(node.args) and isinstance(node.args[0], (ast.Constant, ast.JoinedStr)) and (
+                            not isinstance(node.args[0], ast.Constant) or isinstance(node.args[0].value, str)
+                        )
+                        if has_shell_true or is_str_cmd:
+                            offenders.append((node.lineno, ast.unparse(node)))
+        self.assertEqual(offenders, [], f"Found unsafe subprocess calls with shell=True or string arg: {offenders}")
+
+    def test_preservation_process_termination_outcome(self) -> None:
+        spec = importlib.util.spec_from_file_location("update_installed_desktop_pai_test", str(self.TARGET))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            local_app = Path(tmp)
+            target = local_app / "Programs" / "HUGUR"
+            target.mkdir(parents=True)
+            with patch.dict(os.environ, {"LOCALAPPDATA": str(local_app)}), \
+                 patch.object(sys, "platform", "win32"), \
+                 patch("subprocess.run") as mock_run, \
+                 patch("subprocess.check_output", return_value="1234\n5678\n") as mock_co, \
+                 patch("time.sleep"), \
+                 patch.dict(sys.modules, {
+                     "packaging.build_launcher": MagicMock(build_launcher=lambda p: p),
+                     "desktop.bridge_server": MagicMock(ensure_win32_user_path_dir=lambda _d: False),
+                     "create_desktop_shortcut": MagicMock(create_shortcuts=lambda: None),
+                 }), \
+                 patch.object(Path, "home", return_value=local_app):
+                ok = mod.update_pai_installation()
+            self.assertTrue(ok)
+            self.assertGreaterEqual(mock_run.call_count, 2)
+            mock_co.assert_called_once()
+            for call in mock_run.call_args_list:
+                self.assertFalse(call.kwargs.get("shell", False))
+                self.assertIsInstance(call.args[0], list)
+                for elem in call.args[0]:
+                    self.assertNotIn("&&", elem)
+                    self.assertNotIn(";", elem)
+
+
+class TestBug2TerminalAllowlistTOCTOU(unittest.TestCase):
+    """BUG-2: Atomic snapshot check in terminal_executor.is_session_allowed."""
+
+    def setUp(self) -> None:
+        import terminal_executor
+        self.te = terminal_executor
+        self.te.clear_session_allowlist()
+
+    def tearDown(self) -> None:
+        self.te.clear_session_allowlist()
+
+    def test_exploration_concurrent_allow_and_clear_consistent(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            errors: list[str] = []
+            stop = threading.Event()
+
+            def mutator() -> None:
+                for _ in range(150):
+                    self.te.allow_prefix_for_session(td, "npm run dev -- --port 3000")
+                    self.te.clear_session_allowlist(td)
+                stop.set()
+
+            def reader() -> None:
+                while not stop.is_set():
+                    res = self.te.is_session_allowed("powershell", "npm run dev -- --port 3000", cwd=td)
+                    if not isinstance(res, bool):
+                        errors.append(f"Unexpected non-bool result: {res!r}")
+
+            t_mut = threading.Thread(target=mutator)
+            t_read = threading.Thread(target=reader)
+            t_mut.start()
+            t_read.start()
+            t_mut.join(timeout=10)
+            stop.set()
+            t_read.join(timeout=10)
+            self.assertEqual(errors, [])
+
+            # Inspect source to confirm snapshot pattern (frozenset copy inside lock)
+            src = (RESEARCH_DIR / "terminal_executor.py").read_text(encoding="utf-8")
+            tree = ast.parse(src)
+            fn_node = next(
+                n for n in ast.walk(tree)
+                if isinstance(n, ast.FunctionDef) and n.name == "is_session_allowed"
+            )
+            fn_src = ast.get_source_segment(src, fn_node) or ""
+            self.assertIn("frozenset", fn_src, "is_session_allowed must copy allowlist to an immutable frozenset snapshot under lock")
+
+    def test_preservation_single_thread_allowlist_semantics(self) -> None:
+        rng = random.Random(42)
+        with tempfile.TemporaryDirectory() as td:
+            cmds = [
+                "npm run dev -- --port 3000",
+                "pytest -q",
+                "cargo test",
+                "git status",
+            ]
+            expected: set[str] = set()
+            for _ in range(60):
+                op = rng.choice(["allow", "check", "clear"])
+                cmd = rng.choice(cmds)
+                pref = self.te.extract_permission_prefix(cmd)
+                if op == "allow":
+                    res = self.te.allow_prefix_for_session(td, cmd)
+                    self.assertEqual(res, pref)
+                    expected.add(pref)
+                elif op == "clear":
+                    self.te.clear_session_allowlist(td)
+                    expected.clear()
+                else:
+                    got = self.te.is_session_allowed("powershell", cmd, cwd=td)
+                    self.assertEqual(got, pref in expected)
+
+
+class TestBug3SilentExceptLogging(unittest.TestCase):
+    """BUG-3: Bare except Exception: pass blocks replaced with structured logging."""
+
+    def test_exploration_no_unlogged_bare_except_pass(self) -> None:
+        # terminal_executor.py & sandbox_win32.py must have zero bare except Exception: pass
+        for rel in ("research/sandbox_win32.py", "research/terminal_executor.py"):
+            sites = _ast_bare_except_pass_sites(REPO_ROOT / rel)
+            self.assertEqual(sites, [], f"Bare except: pass still present in {rel}: {sites}")
+
+        # bridge_server.py may only keep the 3 pre-logging / logger-itself bootstrap handlers
+        bridge_sites = _ast_bare_except_pass_sites(REPO_ROOT / "desktop" / "bridge_server.py")
+        # Verify none remain outside the bootstrap stdio/append_log region (lines < 90 and not line 52 _safe_asdict)
+        non_bootstrap = [(ln, tn) for (ln, tn) in bridge_sites if ln >= 90 or ln < 60]
+        self.assertEqual(
+            non_bootstrap,
+            [],
+            f"Bare except: pass blocks still present in desktop/bridge_server.py: {non_bootstrap}",
+        )
+
+    def test_exploration_mock_exceptions_emit_log_records(self) -> None:
+        import terminal_executor
+
+        handler = logging.handlers.MemoryHandler(capacity=100)
+        te_logger = logging.getLogger("terminal_executor")
+        orig_level = te_logger.level
+        te_logger.setLevel(logging.DEBUG)
+        te_logger.addHandler(handler)
+        try:
+            with patch.object(terminal_executor, "_probe_tcp_open", side_effect=RuntimeError("boom")):
+                url = terminal_executor._detect_descendant_listening_url(
+                    0, "listening on port 5173", Path(".")
+                )
+            self.assertEqual(url, "")
+            self.assertTrue(
+                any(r.levelno >= logging.DEBUG and "descendant" in r.getMessage().lower() for r in handler.buffer),
+                f"Expected debug log record from terminal_executor, got: {handler.buffer}",
+            )
+        finally:
+            te_logger.removeHandler(handler)
+            te_logger.setLevel(orig_level)
+
+    def test_preservation_happy_path_produces_no_warnings(self) -> None:
+        import terminal_executor
+
+        handler = logging.handlers.MemoryHandler(capacity=100)
+        te_logger = logging.getLogger("terminal_executor")
+        te_logger.addHandler(handler)
+        try:
+            url = terminal_executor._detect_descendant_listening_url(0, "http://127.0.0.1:5173 ready", Path("."))
+            self.assertEqual(url, "http://127.0.0.1:5173")
+            warnings = [r for r in handler.buffer if r.levelno >= logging.WARNING]
+            self.assertEqual(warnings, [])
+        finally:
+            te_logger.removeHandler(handler)
+
+
+class TestBug4LoggingMigration(unittest.TestCase):
+    """BUG-4: Diagnostic print() calls migrated to logging."""
+
+    def test_exploration_no_diagnostic_print_calls(self) -> None:
+        targets = [
+            REPO_ROOT / "tools" / "update_installed_desktop_pai.py",
+            REPO_ROOT / "research" / "hardware_telemetry.py",
+            REPO_ROOT / "research" / "agent_core.py",
+        ]
+        for path in targets:
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            prints = [
+                n.lineno for n in ast.walk(tree)
+                if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "print"
+            ]
+            self.assertEqual(prints, [], f"Found remaining print() calls in {path.name}: lines {prints}")
+
+        # In eval_harness.py, only JSON stdout output (`json.dumps(...)`) may use print()
+        eh_path = REPO_ROOT / "research" / "eval_harness.py"
+        eh_src = eh_path.read_text(encoding="utf-8")
+        eh_tree = ast.parse(eh_src, filename=str(eh_path))
+        non_json_prints = []
+        for n in ast.walk(eh_tree):
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "print":
+                seg = ast.unparse(n)
+                if "json.dumps" not in seg:
+                    non_json_prints.append((n.lineno, seg))
+        self.assertEqual(non_json_prints, [], f"Non-JSON print() calls in eval_harness.py: {non_json_prints}")
+
+        # In main.py, diagnostic functions show_hardware_status (non-json) and run_benchmark use logging
+        main_path = REPO_ROOT / "research" / "main.py"
+        main_tree = ast.parse(main_path.read_text(encoding="utf-8"), filename=str(main_path))
+        for fn_name in ("show_hardware_status", "run_benchmark"):
+            fn_node = next(n for n in ast.walk(main_tree) if isinstance(n, ast.FunctionDef) and n.name == fn_name)
+            bad = [
+                (n.lineno, ast.unparse(n)) for n in ast.walk(fn_node)
+                if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "print"
+                and "json.dumps" not in ast.unparse(n)
+            ]
+            self.assertEqual(bad, [], f"Diagnostic print() calls remain in main.py:{fn_name}: {bad}")
+
+    def test_preservation_logging_records_emitted(self) -> None:
+        spec = importlib.util.spec_from_file_location(
+            "update_installed_desktop_pai_log_test",
+            str(REPO_ROOT / "tools" / "update_installed_desktop_pai.py"),
+        )
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        handler = logging.handlers.MemoryHandler(capacity=100)
+        logger = logging.getLogger(mod.__name__)
+        orig_level = logger.level
+        logger.setLevel(logging.INFO)
+        logger.addHandler(handler)
+        try:
+            with patch.dict(os.environ, {"LOCALAPPDATA": ""}, clear=False):
+                ok = mod.update_pai_installation()
+            self.assertFalse(ok)
+            self.assertTrue(
+                any(r.levelno == logging.ERROR and "LOCALAPPDATA" in r.getMessage() for r in handler.buffer),
+                f"Expected ERROR log record, got: {handler.buffer}",
+            )
+        finally:
+            logger.removeHandler(handler)
+            logger.setLevel(orig_level)
+
+
+class TestBug5SandboxMagicNumber(unittest.TestCase):
+    """BUG-5: Named constant _JOB_MEMORY_HEADROOM_MULTIPLIER in sandbox_win32.py."""
+
+    def test_exploration_no_bare_max_2_literal(self) -> None:
+        sb_path = REPO_ROOT / "research" / "sandbox_win32.py"
+        src = sb_path.read_text(encoding="utf-8")
+        self.assertNotIn("max(2,", src)
+        tree = ast.parse(src, filename=str(sb_path))
+        setup_fn = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "setup")
+        for node in ast.walk(setup_fn):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "max":
+                for arg in node.args:
+                    if isinstance(arg, ast.Constant) and arg.value == 2:
+                        self.fail("Bare literal 2 found inside max() in Win32Sandbox.setup")
+
+    def test_preservation_memory_limit_numeric_equivalence(self) -> None:
+        import sandbox_win32
+        self.assertEqual(sandbox_win32._JOB_MEMORY_HEADROOM_MULTIPLIER, 2)
+        rng = random.Random(99)
+        for _ in range(50):
+            mb = rng.randint(64, 2048)
+            procs = rng.randint(1, 16)
+            mem_bytes = int(mb * 1024 * 1024)
+            got = int(mem_bytes * max(sandbox_win32._JOB_MEMORY_HEADROOM_MULTIPLIER, procs))
+            expected = int(mem_bytes * max(2, procs))
+            self.assertEqual(got, expected)
+
+
+class TestBug6ErrorHandlingConventions(unittest.TestCase):
+    """BUG-6: Per-category error handling convention documented in modules and CONTRIBUTING.md."""
+
+    def test_exploration_conventions_documented(self) -> None:
+        for rel, needle in (
+            ("research/credential_store.py", "raise"),
+            ("research/terminal_executor.py", "Tuple"),
+            ("research/sandbox_win32.py", "raise"),
+        ):
+            doc = ast.get_docstring(ast.parse((REPO_ROOT / rel).read_text(encoding="utf-8"))) or ""
+            self.assertIn("Error handling convention", doc, f"Missing convention note in {rel}")
+            self.assertIn(needle, doc, f"Expected {needle!r} convention in {rel} docstring")
+
+        contrib = (REPO_ROOT / "CONTRIBUTING.md").read_text(encoding="utf-8")
+        self.assertIn("## Error Handling Conventions", contrib)
+
+    def test_preservation_runtime_error_types_unchanged(self) -> None:
+        import credential_store
+        import terminal_executor
+
+        with self.assertRaises(credential_store.CredentialStoreError):
+            credential_store.unprotect_secret("dpapi:not-valid-base64!!!")
+
+        tier, reason = terminal_executor.assess_terminal_command("powershell", "")
+        self.assertEqual(tier, "blocked")
+        self.assertIsInstance(reason, str)
+
+        res = terminal_executor.start_dev_server_task("format c: /fs:ntfs")
+        self.assertIsInstance(res, dict)
+        self.assertFalse(res["success"])
+
+
+class TestBug7DpapiPortabilityWarnings(unittest.TestCase):
+    """BUG-7: DPAPI machine/profile binding warnings documented in credential_store.py."""
+
+    def test_exploration_dpapi_warnings_present(self) -> None:
+        import credential_store
+
+        mod_doc = ast.get_docstring(ast.parse((RESEARCH_DIR / "credential_store.py").read_text(encoding="utf-8"))) or ""
+        self.assertIn("DPAPI", mod_doc)
+        self.assertIn("irrecoverable", mod_doc)
+
+        prot_doc = credential_store.protect_secret.__doc__ or ""
+        self.assertIn("PORTABILITY WARNING", prot_doc)
+        self.assertIn("machine", prot_doc.lower())
+        self.assertIn("profile", prot_doc.lower())
+
+        unprot_doc = credential_store.unprotect_secret.__doc__ or ""
+        self.assertIn("PORTABILITY NOTE", unprot_doc)
+        self.assertIn("different machine", unprot_doc.lower())
+
+    def test_preservation_dpapi_roundtrip_unchanged(self) -> None:
+        import credential_store
+        blob = credential_store.protect_secret("hello-hugur-secret")
+        if sys.platform == "win32":
+            self.assertTrue(blob.startswith("dpapi:"))
+        else:
+            self.assertEqual(blob, "hello-hugur-secret")
+        self.assertEqual(credential_store.unprotect_secret(blob), "hello-hugur-secret")
+
+
+class TestBug8BridgeServerImportConsolidation(unittest.TestCase):
+    """BUG-8: Consolidated research import helper in desktop/bridge_server.py."""
+
+    BRIDGE_PATH = REPO_ROOT / "desktop" / "bridge_server.py"
+
+    def test_exploration_no_duplicate_try_except_import_blocks(self) -> None:
+        src = self.BRIDGE_PATH.read_text(encoding="utf-8")
+        tree = ast.parse(src, filename=str(self.BRIDGE_PATH))
+        from_research_blocks = 0
+        bare_fallback_blocks = 0
+        for node in tree.body:
+            if isinstance(node, ast.Try):
+                has_research_from = any(
+                    isinstance(s, ast.ImportFrom) and s.module and s.module.startswith("research")
+                    for s in node.body
+                )
+                has_bare_from = any(
+                    isinstance(s, ast.ImportFrom) and s.module and not s.module.startswith("research")
+                    for h in node.handlers
+                    for s in h.body
+                )
+                if has_research_from and has_bare_from:
+                    from_research_blocks += 1
+                    bare_fallback_blocks += 1
+        self.assertEqual(from_research_blocks, 0, "Found duplicated top-level try/except research import blocks")
+        self.assertEqual(bare_fallback_blocks, 0)
+        self.assertIn("def _import_research_module", src)
+
+    def test_preservation_imports_resolve_in_both_modes(self) -> None:
+        expected_attrs = (
+            "CLOUD_PROVIDERS",
+            "query_cloud_ai",
+            "verify_text_claims",
+            "is_internet_enabled",
+            "AIDetector",
+            "parse_thinking_response",
+            "HardwareTelemetry",
+            "DesktopController",
+            "DesktopOrchestrator",
+            "ingest",
+            "terminal_executor",
+        )
+        # Mode 1: standard repo import (research.X available)
+        spec = importlib.util.spec_from_file_location("bridge_server_mode1_test", str(self.BRIDGE_PATH))
+        mod1 = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod1)
+        for attr in expected_attrs:
+            self.assertTrue(hasattr(mod1, attr), f"Mode 1 missing attribute {attr}")
+
+        # Mode 2: simulated flat-directory deployment where `research.<mod>` fails ImportError
+        orig_import = importlib.import_module
+
+        def fake_import(name: str, package: str | None = None):
+            if name.startswith("research."):
+                raise ImportError(f"Simulated flat deployment: {name}")
+            return orig_import(name, package)
+
+        spec2 = importlib.util.spec_from_file_location("bridge_server_mode2_test", str(self.BRIDGE_PATH))
+        mod2 = importlib.util.module_from_spec(spec2)
+        with patch("importlib.import_module", side_effect=fake_import):
+            spec2.loader.exec_module(mod2)
+        for attr in expected_attrs:
+            self.assertTrue(hasattr(mod2, attr), f"Mode 2 missing attribute {attr}")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -22,6 +22,7 @@ import hashlib
 import hmac
 import io
 import json
+import logging
 import os
 import secrets
 import shutil
@@ -32,6 +33,8 @@ import time
 import urllib.parse
 import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
+
+_log = logging.getLogger(__name__)
 
 # Project bootstrap
 _DIR = os.path.dirname(os.path.abspath(__file__))
@@ -1350,11 +1353,11 @@ def run_eval_suite(
         for r_idx in range(1, repeats + 1):
             if verbose:
                 mode_str = "gate-off baseline" if is_gate_off else "gated pipeline"
-                print(f"=== Starting Repeat {r_idx} / {repeats} (arm: {arm}, mode: {mode_str}, model: {model_name}) ===")
+                _log.info("=== Starting Repeat %s / %s (arm: %s, mode: %s, model: %s) ===", r_idx, repeats, arm, mode_str, model_name)
             for t_idx, task in enumerate(tasks, 1):
                 tid = task["id"]
                 if verbose:
-                    print(f"  [{t_idx}/{len(tasks)}] Evaluating {tid} ({task.get('name')})...", end="", flush=True)
+                    _log.info("  [%s/%s] Evaluating %s (%s)...", t_idx, len(tasks), tid, task.get("name"))
                 if is_gate_off:
                     rec = run_single_task_evaluation_gate_off(
                         task=task,
@@ -1383,7 +1386,7 @@ def run_eval_suite(
                     )
                 all_records.append(rec)
                 if verbose:
-                    print(f" {rec.pai_verdict} (hidden: {'PASS' if rec.hidden_test_result.passed else 'FAIL'}, {rec.wall_time_sec:.1f}s)")
+                    _log.info(" %s (hidden: %s, %.1fs)", rec.pai_verdict, "PASS" if rec.hidden_test_result.passed else "FAIL", rec.wall_time_sec)
 
                 if jsonl_file:
                     jsonl_file.write(json.dumps(rec.to_dict()) + "\n")
@@ -1416,7 +1419,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     if args.compute_metrics:
         if not os.path.exists(args.compute_metrics):
-            print(f"Error: JSONL file not found: {args.compute_metrics}", file=sys.stderr)
+            _log.error("Error: JSONL file not found: %s", args.compute_metrics)
             return 1
         metrics = compute_eval_metrics_from_jsonl(args.compute_metrics)
         print(json.dumps(metrics, indent=2))
@@ -1449,37 +1452,37 @@ def main(argv: Optional[List[str]] = None) -> int:
                 allow_unverified=args.allow_unverified,
             )
         except EvalSetIntegrityError as e:
-            print(f"FATAL: Frozen eval set integrity failure: {e}", file=sys.stderr)
+            _log.error("FATAL: Frozen eval set integrity failure: %s", e)
             return 1
         except Exception as e:
-            print(f"Error running evaluation suite: {e}", file=sys.stderr)
+            _log.error("Error running evaluation suite: %s", e)
             return 1
 
-        print("\n" + "=" * 60)
-        print(f"EVALUATION COMPLETE ({args.arm.upper()} ARM, {args.repeats} REPEATS)")
-        print(f"Raw data recorded: {out_jsonl}")
-        print("=" * 60)
+        _log.info("\n%s", "=" * 60)
+        _log.info("EVALUATION COMPLETE (%s ARM, %s REPEATS)", args.arm.upper(), args.repeats)
+        _log.info("Raw data recorded: %s", out_jsonl)
+        _log.info("=" * 60)
         if args.json:
             print(json.dumps(metrics, indent=2))
         else:
             if metrics.get("is_mixed"):
-                print(f"Mixed evaluation results across {metrics['total_groups']} groups.")
+                _log.info("Mixed evaluation results across %s groups.", metrics["total_groups"])
                 for grp, m in metrics["groups"].items():
-                    print(f"  Group {grp}: pass@1 (repair<=3): {m['mean_pass_at_1_repair3']*100:.1f}%, flips: {m['total_flipping_tasks']}")
+                    _log.info("  Group %s: pass@1 (repair<=3): %.1f%%, flips: %s", grp, m["mean_pass_at_1_repair3"] * 100, m["total_flipping_tasks"])
             else:
-                print(f"Total tasks evaluated : {metrics['num_tasks']}")
-                print(f"Total runs            : {metrics['total_runs']}")
-                print(f"Gate passed           : {metrics.get('gate_passed_count', 0)} / {metrics['total_runs']}")
-                print(f"Gate scope note       : {metrics.get('gate_scope_note', '')}")
-                print(f"Unverified staged     : {metrics.get('unverified_staged_count', 0)} / {metrics['total_runs']} (hidden pass: {metrics.get('unverified_hidden_pass_count', 0)})")
-                print(f"pass@1 (zero-shot)    : {metrics['mean_pass_at_1_zero_shot'] * 100:.1f}%")
-                print(f"pass@1 (repair<=3)    : {metrics['mean_pass_at_1_repair3'] * 100:.1f}%")
-                print(f"False-accept rate     : {metrics['mean_false_accept_rate'] * 100:.1f}%")
-                print(f"False-reject rate     : {metrics['mean_false_reject_rate'] * 100:.1f}%")
-                print(f"Infra failure rate    : {metrics.get('infra_failure_rate', 0.0) * 100:.1f}% ({metrics.get('total_infra_failures', 0)} runs)")
-                print(f"Pre-solution rejects  : {metrics.get('pre_solution_rejection_rate', 0.0) * 100:.1f}% ({metrics.get('pre_solution_rejection_count', 0)} runs)")
-                print(f"Flipping tasks count  : {metrics['total_flipping_tasks']}")
-                print(f"Significance note     : {metrics['significance_disclaimer']}")
+                _log.info("Total tasks evaluated : %s", metrics["num_tasks"])
+                _log.info("Total runs            : %s", metrics["total_runs"])
+                _log.info("Gate passed           : %s / %s", metrics.get("gate_passed_count", 0), metrics["total_runs"])
+                _log.info("Gate scope note       : %s", metrics.get("gate_scope_note", ""))
+                _log.info("Unverified staged     : %s / %s (hidden pass: %s)", metrics.get("unverified_staged_count", 0), metrics["total_runs"], metrics.get("unverified_hidden_pass_count", 0))
+                _log.info("pass@1 (zero-shot)    : %.1f%%", metrics["mean_pass_at_1_zero_shot"] * 100)
+                _log.info("pass@1 (repair<=3)    : %.1f%%", metrics["mean_pass_at_1_repair3"] * 100)
+                _log.info("False-accept rate     : %.1f%%", metrics["mean_false_accept_rate"] * 100)
+                _log.info("False-reject rate     : %.1f%%", metrics["mean_false_reject_rate"] * 100)
+                _log.info("Infra failure rate    : %.1f%% (%s runs)", metrics.get("infra_failure_rate", 0.0) * 100, metrics.get("total_infra_failures", 0))
+                _log.info("Pre-solution rejects  : %.1f%% (%s runs)", metrics.get("pre_solution_rejection_rate", 0.0) * 100, metrics.get("pre_solution_rejection_count", 0))
+                _log.info("Flipping tasks count  : %s", metrics["total_flipping_tasks"])
+                _log.info("Significance note     : %s", metrics["significance_disclaimer"])
         return 0
 
     parser.print_help()
@@ -1615,4 +1618,5 @@ def check_candidate_promotion_gate(
 
 
 if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
     sys.exit(main())

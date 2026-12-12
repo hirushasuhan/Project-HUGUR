@@ -1,5 +1,17 @@
 # Changelog
 
+## [Unreleased] — Security & Code Quality Hardening (`BUG-1`–`BUG-8`) & Community PRs
+
+### Security & Stability Hardening
+- **`tools/update_installed_desktop_pai.py` (`BUG-1`, `BUG-4`)**: Eliminated `shell=True` subprocess execution in desktop process termination (switched to `shell=False` fixed argv arrays) and migrated diagnostics to `logging`.
+- **`research/terminal_executor.py` (`BUG-2`, `BUG-3`)**: Eliminated TOCTOU race in `is_session_allowed()` using immutable `frozenset` snapshots under lock and replaced silent `except: pass` handlers with structured debug logging.
+- **`research/sandbox_win32.py`, `desktop/bridge_server.py`, `research/agent_core.py`, `research/hardware_telemetry.py`, `research/eval_harness.py`, `research/main.py` (`BUG-3`–`BUG-5`, `BUG-8`)**: Consolidated duplicate bridge import blocks into `_import_research_module`, named `_JOB_MEMORY_HEADROOM_MULTIPLIER`, and replaced silent `except: pass` and non-JSON `print()` calls with structured logging.
+- **Error Handling & DPAPI Portability Docs (`BUG-6`, `BUG-7`, `CONTRIBUTING.md`, `research/credential_store.py`)**: Documented per-module error-handling conventions and Windows DPAPI user/machine binding warnings, backed by `research/tests/test_security_and_bug_fixes.py` (17 tests).
+
+### Community Contributions
+- **PR #7**: Added theme-aware `:focus-visible` keyboard outlines across Settings hardware inspector controls (`desktop/ui/style.css`).
+- **PR #8**: Registered read-only `hugur_network_adapters_report` inside `READONLY_BUILTIN_TOOLS` (`research/openui_tools.py`, `research/tests/test_openui_integration.py`, `README.md`).
+
 ## [1.5.3-beta.6] — 2026-12-12 — Self-Hosted Generative UI (`openui-lang`), Interactive OSS Docs & CI Fixes
 
 ### Self-Hosted Generative UI (`openui-lang`)

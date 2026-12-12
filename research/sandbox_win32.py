@@ -7,12 +7,17 @@ Provides an OS-level security boundary on Windows:
 2. Job Objects: enforces hard limits on process memory (512 MB), process lifetime (kills all child
    processes if parent exits or closes handle), CPU time limits, and active process count (1 process max).
 3. Behavioural capability probe: conducts live canary tests on startup to verify containment fail-closed.
+
+Error handling convention: this module uses the raise convention —
+`Win32Sandbox.setup()` and `Win32Sandbox.execute()` raise on failure.
+Infrastructure and OS-boundary errors are always propagated to callers.
 """
 
 from __future__ import annotations
 
 import ctypes
 from ctypes import wintypes
+import logging
 import os
 import shutil
 import subprocess
@@ -22,6 +27,8 @@ import time
 import uuid
 from dataclasses import dataclass
 from typing import Any, Dict, Optional, Tuple
+
+_log = logging.getLogger(__name__)
 
 try:
     from research.subprocess_win32 import no_window_kwargs
@@ -151,6 +158,12 @@ INFINITE = 0xFFFFFFFF
 WAIT_TIMEOUT = 0x00000102
 ALL_APPLICATION_PACKAGES_SID = "S-1-15-2-1"
 
+# Minimum multiplier for JobMemoryLimit relative to ProcessMemoryLimit.
+# A value of 2 ensures the aggregate job ceiling is at least 2x the per-process
+# limit, giving the OS and Python runtime headroom to operate without
+# prematurely triggering the job limit when only one process is running.
+_JOB_MEMORY_HEADROOM_MULTIPLIER = 2
+
 
 @dataclass
 class SandboxResult:
@@ -190,7 +203,7 @@ def _get_pai_dir() -> str:
     dir_label = f"PAI_DIR ({target_dir})" if override else "~/.pai"
     try:
         os.makedirs(target_dir, exist_ok=True)
-        probe = os.path.join(target_dir, ".probe_test")
+        probe = os.path.join(target_dir, f".probe_test.{os.getpid()}.{uuid.uuid4().hex[:8]}")
         with open(probe, "w", encoding="utf-8") as f:
             f.write("ok")
         if os.path.exists(probe):
@@ -325,7 +338,7 @@ class Win32Sandbox:
         mem_bytes = int(self.memory_mb * 1024 * 1024)
         eli.ProcessMemoryLimit = mem_bytes
         # JobMemoryLimit bounds the aggregate memory across all active processes in the job
-        eli.JobMemoryLimit = int(mem_bytes * max(2, self.max_processes))
+        eli.JobMemoryLimit = int(mem_bytes * max(_JOB_MEMORY_HEADROOM_MULTIPLIER, self.max_processes))
 
         # SAFETY: Passing pointer to JOBOBJECT_EXTENDED_LIMIT_INFORMATION struct with correct size.
         ok = self.k32.SetInformationJobObject(
@@ -597,14 +610,14 @@ class Win32Sandbox:
                     if file_out:
                         stdout_str = (stdout_str + "\n" + file_out).strip() if stdout_str else file_out
             except Exception:
-                pass
+                _log.debug("sandbox: stdout file read failed", exc_info=True)
 
         if os.path.exists(err_file):
             try:
                 with open(err_file, "r", encoding="utf-8", errors="replace") as f:
                     stderr_str = f.read(65536)
             except Exception:
-                pass
+                _log.debug("sandbox: stderr file read failed", exc_info=True)
 
         # Determine status
         if timed_out:
@@ -823,9 +836,9 @@ with open('probe_report.txt', 'w', encoding='utf-8') as f:
             try:
                 os.remove(canary_file)
             except Exception:
-                pass
+                _log.debug("probe canary cleanup failed", exc_info=True)
         if os.path.exists(pos_control_dir):
             try:
                 shutil.rmtree(pos_control_dir)
             except Exception:
-                pass
+                _log.debug("probe positive-control directory cleanup failed", exc_info=True)

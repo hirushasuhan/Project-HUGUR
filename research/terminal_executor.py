@@ -7,11 +7,18 @@ Provides safe Windows / cross-platform terminal automation for CLI & Desktop:
 - Tier 2 (HITL-gated general terminal): general PowerShell (`/ps`) & CMD (`/cmd`)
   tasks staged with explicit Approve & Execute confirmation (or executed cleanly
   once approved), returning formatted stdout/stderr, exit code & graphical output.
+
+Error handling convention: assessment functions (`assess_terminal_command`,
+`extract_permission_prefix`, `is_session_allowed`) return `Tuple[bool, str]` or
+`Tuple[str, str]` (or `bool`); execution functions (`run_terminal_task`,
+`start_dev_server_task`, `stop_dev_server`) return `Dict[str, Any]` with a
+`'success'` key. Expected failure modes do not raise exceptions.
 """
 
 from __future__ import annotations
 
 import json
+import logging
 import re
 import socket
 import subprocess
@@ -22,6 +29,8 @@ import urllib.request
 import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+
+_log = logging.getLogger(__name__)
 
 if __package__ == "research":
     from research import ingest, net_guard
@@ -77,7 +86,7 @@ def _detect_descendant_listening_url(root_pid: int, raw_out: str, work_dir: Path
             if _probe_tcp_open(p_num):
                 return f"http://127.0.0.1:{p_num}"
         except Exception:
-            pass
+            _log.debug("descendant port hint check failed", exc_info=True)
 
     if sys.platform == "win32" and root_pid > 0:
         try:
@@ -105,7 +114,7 @@ def _detect_descendant_listening_url(root_pid: int, raw_out: str, work_dir: Path
                         if 1024 <= p_num <= 65535 and _probe_tcp_open(p_num):
                             return f"http://127.0.0.1:{p_num}"
         except Exception:
-            pass
+            _log.debug("descendant port detection failed", exc_info=True)
 
     return ""
 
@@ -217,6 +226,7 @@ def allow_prefix_for_session(cwd: Optional[str], command: str) -> Optional[str]:
     if not pref:
         return None
     key = _norm_cwd_key(cwd)
+    # Atomic under _SESSION_ALLOW_LOCK: single dict setdefault+add inside the lock.
     with _SESSION_ALLOW_LOCK:
         _SESSION_ALLOWED_PREFIXES.setdefault(key, set()).add(pref)
     return pref
@@ -230,11 +240,13 @@ def is_session_allowed(shell_kind: str, command: str, cwd: Optional[str] = None)
         return False
     key = _norm_cwd_key(cwd)
     with _SESSION_ALLOW_LOCK:
-        allowed = _SESSION_ALLOWED_PREFIXES.get(key) or set()
-        return pref in allowed
+        # Copy to an immutable frozenset snapshot inside the lock to prevent TOCTOU races.
+        snapshot: frozenset[str] = frozenset(_SESSION_ALLOWED_PREFIXES.get(key) or ())
+    return pref in snapshot
 
 
 def clear_session_allowlist(cwd: Optional[str] = None) -> None:
+    # Atomic under _SESSION_ALLOW_LOCK: entire clear/pop executes within the lock.
     with _SESSION_ALLOW_LOCK:
         if cwd is None:
             _SESSION_ALLOWED_PREFIXES.clear()
@@ -332,7 +344,7 @@ def start_dev_server_task(
                         if len(lines) >= 80:
                             break
             except Exception:
-                pass
+                _log.debug("dev server stdout reader error", exc_info=True)
             finally:
                 done_evt.set()
 

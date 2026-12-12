@@ -35,6 +35,7 @@ build/
 # IDE / Editor
 .vscode/
 .idea/
+.kiro/
 *.swp
 *.swo
 
