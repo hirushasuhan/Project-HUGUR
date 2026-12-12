@@ -55,6 +55,19 @@ function sanitizeUrl(rawUrl) {
   return "#";
 }
 
+// Strict validator for generated image data URLs and local image paths
+function sanitizeImageDataUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== "string") return "";
+  const trimmed = rawUrl.trim();
+  if (/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
+    return trimmed;
+  }
+  if (/^\/(?:generated_images|assets)\/[A-Za-z0-9._-]+$/i.test(trimmed) && !trimmed.includes("..")) {
+    return trimmed;
+  }
+  return "";
+}
+
 const _originalWindowOpen = window.open ? window.open.bind(window) : null;
 
 async function hugurOpenExternalUrl(rawUrl) {
@@ -4151,11 +4164,12 @@ function updateAssistantMessageImage(id, dataUrl, prompt, model, filename) {
   if (!msg) return;
   const body = msg.querySelector(".msg-body");
   body.classList.remove("loading-indicator");
+  const safeDataUrl = sanitizeImageDataUrl(dataUrl);
 
   body.innerHTML = `
     <div class="chat-image-card">
       <div class="image-preview-wrap">
-        <img src="${dataUrl}" alt="${escapeHtml(prompt)}" class="generated-chat-image" onclick="window.open('${dataUrl}', '_blank')" />
+        <img class="generated-chat-image" />
       </div>
       <div class="image-actions">
         <div class="image-info">
@@ -4176,9 +4190,24 @@ function updateAssistantMessageImage(id, dataUrl, prompt, model, filename) {
     </div>
   `;
 
+  const imgEl = body.querySelector(".generated-chat-image");
+  if (imgEl) {
+    imgEl.alt = String(prompt || "");
+    if (safeDataUrl) {
+      imgEl.src = safeDataUrl;
+      imgEl.addEventListener("click", () => {
+        window.open(safeDataUrl, "_blank");
+      });
+    }
+  }
+
   const btnSaveImg = body.querySelector(".btn-download-image");
   if (btnSaveImg) {
-    btnSaveImg.addEventListener("click", () => saveGeneratedImageAs(dataUrl, filename, btnSaveImg));
+    if (safeDataUrl) {
+      btnSaveImg.addEventListener("click", () => saveGeneratedImageAs(safeDataUrl, filename, btnSaveImg));
+    } else {
+      btnSaveImg.disabled = true;
+    }
   }
   const btnRegen = body.querySelector(".btn-regenerate-msg");
   if (btnRegen) {
@@ -8131,7 +8160,7 @@ function syncDownloadUI(pct, statusText, bytesText, isPaused = false) {
   }
 
   // 5. Card buttons live update
-  const activeCardBtn = document.querySelector(`.btn-download-rec[data-tag="${tag}"]`) ||
+  const activeCardBtn = Array.from(document.querySelectorAll(".btn-download-rec")).find((el) => el.getAttribute("data-tag") === tag) ||
                         document.querySelector(`.btn-download-rec.downloading-active`) ||
                         document.querySelector(`.btn-download-rec.downloading-paused`);
   if (activeCardBtn) {
@@ -9036,7 +9065,7 @@ function startModelDownload(modelInfo, targetPath = "") {
 
   if (btnPullModel) {
     btnPullModel.disabled = true;
-    btnPullModel.innerHTML = `<span class="spinner-inline"></span> <span>Downloading ${modelName}...</span>`;
+    btnPullModel.innerHTML = `<span class="spinner-inline"></span> <span>Downloading ${escapeHtml(modelName)}...</span>`;
   }
 
   if (latestRecommendedModels.length > 0) {
