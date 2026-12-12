@@ -3338,6 +3338,13 @@ class PAIUpdateManager:
             from net_guard import validate_url as _ng_validate_url
         _ng_validate_url(target_url)
 
+    def _build_update_opener(self) -> urllib.request.OpenerDirector:
+        try:
+            from research.net_guard import build_safe_opener as _ng_build_safe_opener
+        except ImportError:
+            from net_guard import build_safe_opener as _ng_build_safe_opener
+        return _ng_build_safe_opener(allow_private=False)
+
     def _fetch_github_releases_atom_fallback(self, channel: str, max_bytes: int = 2 * 1024 * 1024) -> List[Dict[str, Any]]:
         """Rate-limit-free fallback reading public GitHub Atom feed & expanded_assets HTML (T28 hardened)."""
         import xml.etree.ElementTree as ET
@@ -3349,7 +3356,7 @@ class PAIUpdateManager:
             "Accept": "application/atom+xml,application/xml,text/xml",
         }
         req = urllib.request.Request(atom_url, headers=headers)
-        with urllib.request.urlopen(req, timeout=8.0) as resp:
+        with self._build_update_opener().open(req, timeout=8.0) as resp:
             raw_xml = resp.read(max_bytes + 1)
         if len(raw_xml) > max_bytes:
             raise ValueError("GitHub Atom release feed exceeded 2 MiB safety limit.")
@@ -3410,7 +3417,7 @@ class PAIUpdateManager:
                     assets_url,
                     headers={"User-Agent": f"HUGUR-Studio-Updater/{self.current_version}"},
                 )
-                with urllib.request.urlopen(areq, timeout=8.0) as aresp:
+                with self._build_update_opener().open(areq, timeout=8.0) as aresp:
                     raw_html = aresp.read(max_bytes + 1)
                 if len(raw_html) <= max_bytes:
                     html_txt = raw_html.decode("utf-8", errors="replace")
@@ -3492,7 +3499,7 @@ class PAIUpdateManager:
 
         try:
             req = urllib.request.Request(url, headers=headers)
-            with urllib.request.urlopen(req, timeout=6.0) as resp:
+            with self._build_update_opener().open(req, timeout=6.0) as resp:
                 parsed_json = json.loads(resp.read(2 * 1024 * 1024).decode("utf-8"))
                 if isinstance(parsed_json, list):
                     data = parsed_json
@@ -3816,19 +3823,20 @@ class PAIUpdateManager:
                         self.download_state["staged_path"] = f"%LOCALAPPDATA%\\Programs\\PAI\\releases\\v{target_version}"
                     append_log(f"[Updater] Simulated update package v{target_version} staged.")
                 else:
-                    # Validate download URL cleanly before fetching
+                    # Validate download, manifest, and signature URLs before any outbound connection
                     parsed_dl = urllib.parse.urlparse(download_url)
                     if parsed_dl.scheme.lower() not in ("https", "http"):
                         raise ValueError(f"Unsupported update URL scheme: {parsed_dl.scheme}")
                     try:
-                        try:
-                            from research.net_guard import validate_url as _ng_validate_url
-                        except ImportError:
-                            from net_guard import validate_url as _ng_validate_url
-                        if parsed_dl.hostname not in ("127.0.0.1", "localhost", "::1"):
-                            _ng_validate_url(download_url)
+                        self._validate_update_url(download_url)
+                        if manifest_url:
+                            self._validate_update_url(str(manifest_url))
+                        if signature_url:
+                            self._validate_update_url(str(signature_url))
                     except Exception as url_err:
                         raise ValueError(f"Blocked unsafe update URL: {url_err}") from url_err
+
+                    safe_opener = self._build_update_opener()
 
                     # Real network stream download with resilient pause, cancel, and SHA-256 verification
                     temp_dir = tempfile.mkdtemp(prefix="pai_update_")
@@ -3840,12 +3848,12 @@ class PAIUpdateManager:
                     self._active_pkg_path = pkg_path
 
                     # Fetch optional manifest.json and manifest.sig first for integrity verification
-                    if manifest_url and str(manifest_url).startswith(("https://", "http://")):
+                    if manifest_url:
                         m_req = urllib.request.Request(
                             manifest_url,
                             headers={"User-Agent": f"HUGUR-Studio-Updater/{self.current_version}", "Accept": "application/json"},
                         )
-                        with urllib.request.urlopen(m_req, timeout=10.0) as m_resp:
+                        with safe_opener.open(m_req, timeout=10.0) as m_resp:
                             m_bytes = m_resp.read(1024 * 1024 + 1)
                             if len(m_bytes) > 1024 * 1024:
                                 raise ValueError("Update manifest exceeds 1 MiB limit")
@@ -3867,13 +3875,13 @@ class PAIUpdateManager:
                                     if isinstance(f_meta.get("size"), int) and f_meta["size"] > 0:
                                         expected_size = int(f_meta["size"])
 
-                    if signature_url and str(signature_url).startswith(("https://", "http://")):
+                    if signature_url:
                         try:
                             s_req = urllib.request.Request(
                                 signature_url,
                                 headers={"User-Agent": f"HUGUR-Studio-Updater/{self.current_version}"},
                             )
-                            with urllib.request.urlopen(s_req, timeout=10.0) as s_resp:
+                            with safe_opener.open(s_req, timeout=10.0) as s_resp:
                                 s_bytes = s_resp.read(8192)
                                 if s_bytes:
                                     sig_local_path = os.path.join(temp_dir, "manifest.sig")
@@ -3894,7 +3902,7 @@ class PAIUpdateManager:
                         max_zip_bytes = 250 * 1024 * 1024
                         sha_h = _hashlib.sha256()
 
-                        with urllib.request.urlopen(req, timeout=20.0) as resp, open(pkg_path, "wb") as out_f:
+                        with safe_opener.open(req, timeout=20.0) as resp, open(pkg_path, "wb") as out_f:
                             content_len = resp.headers.get("Content-Length")
                             t_bytes = int(content_len) if content_len and content_len.isdigit() and int(content_len) > 0 else (total_b if total_b > 0 else 2300998)
                             with self.lock:

@@ -569,7 +569,8 @@ class StreamableHttpMCPTransport(MCPTransport):
     def send_request(self, method: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         if not self.is_loopback and self.offline_check_fn is not None and not self.offline_check_fn():
             raise ConnectionError("Offline air-gap active: blocking outbound MCP HTTP call.")
-        net_guard.validate_url(self.url, allow_private=bool(self.allow_loopback and self.is_loopback))
+        allow_private = bool(self.allow_loopback and self.is_loopback)
+        net_guard.validate_url(self.url, allow_private=allow_private)
 
         with self._lock:
             self._req_id += 1
@@ -592,13 +593,19 @@ class StreamableHttpMCPTransport(MCPTransport):
                 req_headers["Mcp-Session-Id"] = self._session_id
 
             req = urllib.request.Request(self.url, data=body_bytes, headers=req_headers, method="POST")
+            opener = net_guard.build_safe_opener(
+                allow_private=allow_private,
+                allow_cross_origin=not allow_private,
+            )
             try:
-                with urllib.request.urlopen(req, timeout=self.timeout_sec) as resp:
+                with opener.open(req, timeout=self.timeout_sec) as resp:
                     sid = resp.headers.get("Mcp-Session-Id")
                     if sid:
                         self._session_id = sid
                     ctype = (resp.headers.get("Content-Type") or "").lower()
                     raw_text = resp.read(2 * 1024 * 1024).decode("utf-8", errors="replace")
+            except net_guard.UrlRejected:
+                raise
             except urllib.error.HTTPError as exc:
                 raise RuntimeError(f"MCP HTTP {exc.code} during '{method}'") from exc
             except Exception as exc:

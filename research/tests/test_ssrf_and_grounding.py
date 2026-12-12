@@ -516,5 +516,141 @@ class TestCloudAISSRFAndHeaders(unittest.TestCase, _TempEnvMixin):
             self.assertIsNone(spoof_req.get_header("X-goog-api-key"))
 
 
+class TestSharedGuardedHttpOpener(unittest.TestCase):
+    """Regression tests for shared net_guard.GuardedRedirectHandler and build_safe_opener."""
+
+    def test_guarded_redirect_handler_validates_target_and_strips_cross_origin_headers(self) -> None:
+        import net_guard
+
+        handler = net_guard.GuardedRedirectHandler(allow_private=False, max_redirections=3)
+        req = urllib.request.Request(
+            "https://api.github.com/user/repos",
+            headers={
+                "Authorization": "Bearer test-token-value",
+                "Cookie": "session=abc",
+                "Mcp-Session-Id": "mcp-sess-123",
+                "User-Agent": "HUGUR-Test/1.0",
+            },
+        )
+        # Private / metadata / loopback redirect targets must be rejected before connecting
+        for blocked_target in (
+            "http://169.254.169.254/latest/meta-data/",
+            "http://127.0.0.1:8765/api/status",
+            "http://[::1]:8080/internal",
+            "http://10.0.0.1/admin",
+        ):
+            with self.assertRaises(UrlRejected):
+                handler.redirect_request(req, None, 302, "Found", {}, blocked_target)
+
+        # Cross-origin redirect (host change) strips Authorization, Cookie, and Mcp-Session-Id
+        with patch.object(net_guard, "validate_url", return_value=(None, ["93.184.216.34"])):
+            cross_req = handler.redirect_request(
+                req,
+                None,
+                302,
+                "Found",
+                {"Location": "https://other.example/redirected"},
+                "https://other.example/redirected",
+            )
+            self.assertIsNotNone(cross_req)
+            hdrs = {k.lower() for k, _ in cross_req.header_items()}
+            self.assertNotIn("authorization", hdrs)
+            self.assertNotIn("cookie", hdrs)
+            self.assertNotIn("mcp-session-id", hdrs)
+            self.assertIn("user-agent", hdrs)
+
+            # Scheme change (https -> http) is also cross-origin and strips sensitive headers
+            scheme_req = handler.redirect_request(
+                req,
+                None,
+                302,
+                "Found",
+                {"Location": "http://api.github.com/user/repos"},
+                "http://api.github.com/user/repos",
+            )
+            self.assertIsNotNone(scheme_req)
+            scheme_hdrs = {k.lower() for k, _ in scheme_req.header_items()}
+            self.assertNotIn("authorization", scheme_hdrs)
+            self.assertNotIn("cookie", scheme_hdrs)
+            self.assertNotIn("mcp-session-id", scheme_hdrs)
+
+            # Same-origin redirect preserves headers
+            same_req = handler.redirect_request(
+                req,
+                None,
+                302,
+                "Found",
+                {"Location": "https://api.github.com/v2/user/repos"},
+                "https://api.github.com/v2/user/repos",
+            )
+            self.assertIsNotNone(same_req)
+            same_hdrs = {k.lower() for k, _ in same_req.header_items()}
+            self.assertIn("authorization", same_hdrs)
+            self.assertIn("cookie", same_hdrs)
+            self.assertIn("mcp-session-id", same_hdrs)
+
+    def test_build_safe_opener_blocks_live_redirect_to_private_and_enforces_cap(self) -> None:
+        import net_guard
+
+        class _RedirServerHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                if self.path == "/to-meta":
+                    self.send_response(302)
+                    self.send_header("Location", "http://169.254.169.254/latest/meta-data/")
+                    self.end_headers()
+                elif self.path.startswith("/loop"):
+                    n = int(self.path.split("/loop")[1] or "0")
+                    self.send_response(302)
+                    self.send_header("Location", f"/loop{n + 1}")
+                    self.end_headers()
+                else:
+                    self.send_response(200)
+                    self.end_headers()
+                    self.wfile.write(b"ok")
+
+        class _QuietServer(socketserver.ThreadingTCPServer):
+            allow_reuse_address = True
+
+        with _QuietServer(("127.0.0.1", 0), _RedirServerHandler) as srv:
+            port = srv.server_address[1]
+            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+            try:
+                opener = net_guard.build_safe_opener(allow_private=False, max_redirections=3)
+                with self.assertRaises(UrlRejected):
+                    opener.open(f"http://127.0.0.1:{port}/to-meta", timeout=3.0)
+
+                loop_opener = net_guard.build_safe_opener(allow_private=True, max_redirections=2)
+                with self.assertRaises(urllib.error.HTTPError):
+                    loop_opener.open(f"http://127.0.0.1:{port}/loop0", timeout=3.0)
+            finally:
+                srv.shutdown()
+
+    def test_github_api_request_uses_build_safe_opener_and_blocks_private_redirect(self) -> None:
+        import github_tools
+        import net_guard
+
+        class _FakeGitHubRedirectOpener:
+            def open(self, req, timeout=15):
+                handler = net_guard.GuardedRedirectHandler(allow_private=False)
+                handler.redirect_request(req, None, 302, "Found", {}, "http://127.0.0.1/internal")
+                raise AssertionError("Should have rejected private redirect")
+
+        with (
+            patch.object(github_tools.internet_service, "is_internet_enabled", return_value=True),
+            patch("socket.getaddrinfo", return_value=[(2, 1, 6, "", ("140.82.114.6", 443))]),
+            patch.object(github_tools, "_load_github_token", return_value="test-gh-token"),
+            patch.object(github_tools.net_guard, "build_safe_opener", return_value=_FakeGitHubRedirectOpener()) as mock_build,
+        ):
+            ok, data, err = github_tools._github_api_request("/user")
+            self.assertFalse(ok)
+            self.assertIsNone(data)
+            self.assertIn("non-public", err.lower())
+            mock_build.assert_called_once_with(allow_private=False)
+
+
 if __name__ == "__main__":
     unittest.main()

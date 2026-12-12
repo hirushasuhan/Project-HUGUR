@@ -400,13 +400,14 @@ class TestUpdaterSecurity(unittest.TestCase):
             t.start()
             try:
                 mgr = bridge_server.PAIUpdateManager(current_version="1.5.1-beta.2")
-                res = mgr.start_download(
-                    target_version="1.5.2",
-                    download_url=f"http://127.0.0.1:{port}/pai-payload-1.5.2-win-x64.zip",
-                    manifest_url=f"http://127.0.0.1:{port}/manifest.json",
-                )
-                self.assertTrue(res["success"])
-                mgr._download_thread.join(timeout=5.0)
+                with patch.object(mgr, "_validate_update_url", return_value=None):
+                    res = mgr.start_download(
+                        target_version="1.5.2",
+                        download_url=f"http://127.0.0.1:{port}/pai-payload-1.5.2-win-x64.zip",
+                        manifest_url=f"http://127.0.0.1:{port}/manifest.json",
+                    )
+                    self.assertTrue(res["success"])
+                    mgr._download_thread.join(timeout=5.0)
                 self.assertEqual(mgr.download_state["status"], "ready")
                 self.assertEqual(mgr.download_state["expected_sha256"], pkg_sha)
 
@@ -628,12 +629,19 @@ class TestUpdaterAtomFallbackAndSemver(unittest.TestCase):
                 return _FakeResp(assets_html)
             raise AssertionError(f"Unexpected URL: {url}")
 
+        class _StubOpener:
+            def __init__(self, fn):
+                self._fn = fn
+
+            def open(self, req, timeout=8.0):
+                return self._fn(req, timeout=timeout)
+
         mgr = bridge_server.PAIUpdateManager(current_version="1.5.3-beta.2")
         with (
             patch.object(bridge_server, "get_pai_version", return_value="1.5.3-beta.2"),
             patch.object(bridge_server, "is_internet_enabled", return_value=True),
             patch.object(mgr, "_validate_update_url", return_value=None),
-            patch("urllib.request.urlopen", side_effect=fake_urlopen),
+            patch.object(mgr, "_build_update_opener", return_value=_StubOpener(fake_urlopen)),
         ):
             res = mgr.check_for_updates(channel="beta")
 
@@ -659,12 +667,89 @@ class TestUpdaterAtomFallbackAndSemver(unittest.TestCase):
             patch.object(bridge_server, "get_pai_version", return_value="1.5.3-beta.2"),
             patch.object(bridge_server, "is_internet_enabled", return_value=True),
             patch.object(mgr, "_validate_update_url", return_value=None),
-            patch("urllib.request.urlopen", side_effect=fake_urlopen_xxe),
+            patch.object(mgr, "_build_update_opener", return_value=_StubOpener(fake_urlopen_xxe)),
         ):
             xxe_res = mgr.check_for_updates(channel="beta")
         self.assertFalse(xxe_res["success"])
         self.assertFalse(xxe_res["update_available"])
         self.assertTrue(xxe_res["rate_limited"])
+
+    def test_start_download_blocks_loopback_and_private_urls_with_zero_canary_hits(self):
+        from http.server import BaseHTTPRequestHandler
+
+        canary_hits = []
+
+        class _CanaryHandler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                canary_hits.append(self.path)
+                if self.path == "/dl":
+                    self.send_response(302)
+                    self.send_header("Location", "/second")
+                    self.end_headers()
+                else:
+                    self.send_response(200)
+                    self.end_headers()
+                    self.wfile.write(b"canary")
+
+            def log_message(self, format, *args):
+                pass
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), _CanaryHandler)
+        port = srv.server_address[1]
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            # 1. Loopback download_url, manifest_url, and signature_url all rejected before socket connect
+            mgr = bridge_server.PAIUpdateManager(current_version="1.5.3-beta.2")
+            with patch.object(bridge_server, "is_internet_enabled", return_value=True):
+                res = mgr.start_download(
+                    target_version="1.5.4",
+                    download_url=f"http://127.0.0.1:{port}/dl",
+                    manifest_url=f"http://127.0.0.1:{port}/manifest.json",
+                    signature_url=f"http://127.0.0.1:{port}/manifest.sig",
+                )
+                self.assertTrue(res["success"])
+                mgr._download_thread.join(timeout=3.0)
+            self.assertEqual(mgr.download_state["status"], "error")
+            self.assertIn("Blocked unsafe update URL", mgr.download_state["error_message"])
+            self.assertEqual(canary_hits, [])
+
+            # 2. Valid public-looking download_url with private manifest_url fails before any fetch
+            mgr2 = bridge_server.PAIUpdateManager(current_version="1.5.3-beta.2")
+            with (
+                patch.object(bridge_server, "is_internet_enabled", return_value=True),
+                patch("socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 443))]),
+            ):
+                res2 = mgr2.start_download(
+                    target_version="1.5.4",
+                    download_url="https://example.com/release.zip",
+                    manifest_url=f"http://127.0.0.1:{port}/manifest.json",
+                )
+                self.assertTrue(res2["success"])
+                mgr2._download_thread.join(timeout=3.0)
+            self.assertEqual(mgr2.download_state["status"], "error")
+            self.assertIn("Blocked unsafe update URL", mgr2.download_state["error_message"])
+            self.assertEqual(canary_hits, [])
+
+            # 3. Valid public-looking download_url with private signature_url fails before any fetch
+            mgr3 = bridge_server.PAIUpdateManager(current_version="1.5.3-beta.2")
+            with (
+                patch.object(bridge_server, "is_internet_enabled", return_value=True),
+                patch("socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 443))]),
+            ):
+                res3 = mgr3.start_download(
+                    target_version="1.5.4",
+                    download_url="https://example.com/release.zip",
+                    signature_url="http://169.254.169.254/latest/meta-data/sig",
+                )
+                self.assertTrue(res3["success"])
+                mgr3._download_thread.join(timeout=3.0)
+            self.assertEqual(mgr3.download_state["status"], "error")
+            self.assertIn("Blocked unsafe update URL", mgr3.download_state["error_message"])
+            self.assertEqual(canary_hits, [])
+        finally:
+            srv.shutdown()
+            srv.server_close()
 
 
 if __name__ == "__main__":
