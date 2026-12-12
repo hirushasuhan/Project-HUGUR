@@ -457,6 +457,236 @@ class TestUpdaterSecurity(unittest.TestCase):
             self.assertIn("bin/pai-core.exe", loaded_root.get("files", {}))
             self.assertIn("HUGUR Studio PWA", (pai_dir / "ui" / "manifest.json").read_text(encoding="utf-8"))
 
+    def test_tauri_main_defers_bridge_spawn_and_passes_host_metadata(self):
+        main_rs = (REPO_ROOT / "desktop" / "src-tauri" / "src" / "main.rs").read_text(encoding="utf-8")
+        self.assertIn('cmd.env("HUGUR_APP_PID", std::process::id().to_string())', main_rs)
+        self.assertIn('cmd.env("HUGUR_APP_EXE", exe)', main_rs)
+
+        main_fn_idx = main_rs.index("fn main()")
+        main_body = main_rs[main_fn_idx:]
+        single_inst_idx = main_body.index("tauri_plugin_single_instance::init(")
+        setup_idx = main_body.index(".setup(|app|")
+        spawn_call_idx = main_body.index("spawn_bridge_daemon()")
+
+        self.assertGreater(spawn_call_idx, single_inst_idx)
+        self.assertGreater(spawn_call_idx, setup_idx)
+        self.assertIn("bridge_child: Mutex::new(None)", main_body)
+        self.assertIn("bridge_port: Mutex::new(0)", main_body)
+        self.assertIn("bridge_token: Mutex::new(String::new())", main_body)
+
+    def test_update_manager_apply_update_records_process_metadata(self):
+        with tempfile.TemporaryDirectory() as td:
+            hugur_dir = Path(td) / "Programs" / "HUGUR"
+            hugur_dir.mkdir(parents=True, exist_ok=True)
+
+            mgr = bridge_server.PAIUpdateManager(current_version="1.5.3")
+            mgr.download_state.update({
+                "status": "ready",
+                "target_version": "1.5.4",
+                "staged_path": str(Path(td) / "pkg.zip"),
+                "manifest_path": None,
+                "signature_path": None,
+                "expected_sha256": "a" * 64,
+                "is_simulated": False,
+            })
+            fake_exe = str(hugur_dir / "hugur-desktop")
+            with patch.dict(
+                os.environ,
+                {
+                    "LOCALAPPDATA": td,
+                    "HUGUR_APP_PID": "42424",
+                    "HUGUR_APP_EXE": fake_exe,
+                },
+            ), patch.object(bridge_server, "PORT", 51234), patch.object(
+                bridge_server.subprocess, "Popen"
+            ) as mock_popen:
+                res = mgr.apply_update()
+
+            self.assertTrue(res["success"])
+            self.assertTrue(mock_popen.called)
+            payload = json.loads((hugur_dir / "pending_update.json").read_text(encoding="utf-8"))
+            self.assertEqual(payload["app_pid"], 42424)
+            self.assertEqual(payload["bridge_pid"], os.getpid())
+            self.assertEqual(payload["bridge_port"], 51234)
+            self.assertEqual(payload["launch_exe"], fake_exe)
+
+    def test_apply_pending_update_rolls_back_on_locked_file_permission_error(self):
+        import hashlib
+        import zipfile
+        import desktop.apply_pending_update as apu
+
+        with tempfile.TemporaryDirectory() as td:
+            pai_dir = Path(td) / "Programs" / "HUGUR"
+            (pai_dir / "ui").mkdir(parents=True, exist_ok=True)
+            (pai_dir / "releases").mkdir(parents=True, exist_ok=True)
+            (pai_dir / "VERSION").write_text("1.5.1-beta.1", encoding="utf-8")
+            (pai_dir / "ui" / "VERSION").write_text("1.5.1-beta.1", encoding="utf-8")
+            (pai_dir / "releases" / "current.json").write_text(
+                json.dumps({"version": "1.5.1-beta.1"}), encoding="utf-8"
+            )
+            (pai_dir / "ui" / "index.html").write_text("<html>old-index</html>", encoding="utf-8")
+            (pai_dir / "ui" / "app.js").write_text("// old-app", encoding="utf-8")
+
+            good_zip = Path(td) / "pai-payload-1.5.2-win-x64.zip"
+            with zipfile.ZipFile(good_zip, "w", zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr("ui/index.html", "<html>new-index</html>")
+                zf.writestr("ui/new_feature.js", "// brand-new-file")
+                zf.writestr("ui/app.js", "// new-app")
+            good_sha = hashlib.sha256(good_zip.read_bytes()).hexdigest()
+
+            pending_path = pai_dir / "pending_update.json"
+            pending_path.write_text(json.dumps({
+                "target_version": "1.5.2",
+                "staged_path": str(good_zip),
+                "expected_sha256": good_sha,
+            }), encoding="utf-8")
+
+            real_write = apu._write_with_lock_retry
+
+            def failing_write(src_stream, dst_path: Path) -> None:
+                if dst_path.name == "app.js":
+                    raise PermissionError("Simulated file lock on app.js")
+                return real_write(src_stream, dst_path)
+
+            with patch.dict(os.environ, {"LOCALAPPDATA": td}), patch.object(
+                apu, "_write_with_lock_retry", side_effect=failing_write
+            ):
+                self.assertFalse(apu.check_and_apply_pending())
+
+            # Previously overwritten file must be restored, newly created file removed, staging cleaned
+            self.assertEqual((pai_dir / "ui" / "index.html").read_text(encoding="utf-8"), "<html>old-index</html>")
+            self.assertEqual((pai_dir / "ui" / "app.js").read_text(encoding="utf-8"), "// old-app")
+            self.assertFalse((pai_dir / "ui" / "new_feature.js").exists())
+            self.assertEqual(list(pai_dir.glob(".pai_update_tx_*")), [])
+
+            # Version metadata and retry artifacts must remain intact
+            self.assertEqual((pai_dir / "VERSION").read_text(encoding="utf-8").strip(), "1.5.1-beta.1")
+            self.assertEqual((pai_dir / "ui" / "VERSION").read_text(encoding="utf-8").strip(), "1.5.1-beta.1")
+            curr_meta = json.loads((pai_dir / "releases" / "current.json").read_text(encoding="utf-8"))
+            self.assertEqual(curr_meta["version"], "1.5.1-beta.1")
+            self.assertTrue(pending_path.is_file())
+            self.assertTrue(good_zip.is_file())
+
+            # Retry succeeds once the file lock is cleared
+            with patch.dict(os.environ, {"LOCALAPPDATA": td}):
+                self.assertTrue(apu.check_and_apply_pending())
+            self.assertEqual((pai_dir / "ui" / "index.html").read_text(encoding="utf-8"), "<html>new-index</html>")
+            self.assertEqual((pai_dir / "ui" / "app.js").read_text(encoding="utf-8"), "// new-app")
+            self.assertTrue((pai_dir / "ui" / "new_feature.js").is_file())
+            self.assertEqual((pai_dir / "VERSION").read_text(encoding="utf-8").strip(), "1.5.2")
+            self.assertFalse(pending_path.exists())
+
+    def test_apply_and_restart_portable_teardown_windows_and_posix(self):
+        import signal
+        import desktop.apply_pending_update as apu
+
+        # 1. Windows teardown uses recorded app_pid, bridge_pid, and ephemeral bridge_port (not hardcoded :8765)
+        fake_netstat = (
+            "  TCP    127.0.0.1:8765         0.0.0.0:0              LISTENING       9999\n"
+            "  TCP    127.0.0.1:54321        0.0.0.0:0              LISTENING       7777\n"
+        )
+        with patch.object(apu.sys, "platform", "win32"), \
+             patch.object(apu.subprocess, "run") as mock_run, \
+             patch.object(apu.subprocess, "check_output", return_value=fake_netstat), \
+             patch.object(apu.time, "sleep"):
+            apu._terminate_processes(app_pid=1111, bridge_pid=2222, bridge_port=54321)
+
+        cmds = [call.args[0] for call in mock_run.call_args_list]
+        self.assertIn(["taskkill", "/F", "/PID", "1111"], cmds)
+        self.assertIn(["taskkill", "/F", "/PID", "2222"], cmds)
+        self.assertIn(["taskkill", "/F", "/PID", "7777"], cmds)
+        self.assertNotIn(["taskkill", "/F", "/PID", "9999"], cmds)
+
+        # 2. POSIX teardown sends SIGTERM and falls back to SIGKILL if process stays alive
+        kill_calls = []
+
+        def fake_kill_clean(pid, sig):
+            kill_calls.append((pid, sig))
+            if sig == 0:
+                raise ProcessLookupError()
+
+        with patch.object(apu.sys, "platform", "linux"), \
+             patch.object(apu.os, "kill", side_effect=fake_kill_clean), \
+             patch.object(apu.os, "waitpid", side_effect=ChildProcessError()), \
+             patch.object(apu.time, "sleep"):
+            apu._terminate_processes(app_pid=3333, bridge_pid=4444, bridge_port=54321)
+
+        self.assertIn((3333, signal.SIGTERM), kill_calls)
+        self.assertIn((4444, signal.SIGTERM), kill_calls)
+        sigkill = getattr(signal, "SIGKILL", signal.SIGTERM)
+        if sigkill != signal.SIGTERM:
+            self.assertNotIn((3333, sigkill), kill_calls)
+            self.assertNotIn((4444, sigkill), kill_calls)
+
+        # Stuck POSIX process triggers SIGKILL fallback after wait expires
+        stuck_calls = []
+        monotonic_vals = iter([0.0, 0.5, 5.0])
+
+        def fake_kill_stuck(pid, sig):
+            stuck_calls.append((pid, sig))
+            return None
+
+        with patch.object(apu.os, "kill", side_effect=fake_kill_stuck), \
+             patch.object(apu.os, "waitpid", side_effect=ChildProcessError()), \
+             patch.object(apu.time, "monotonic", side_effect=lambda: next(monotonic_vals, 10.0)), \
+             patch.object(apu.time, "sleep"):
+            apu._terminate_posix_pid(5555, wait_seconds=1.0)
+
+        self.assertIn((5555, signal.SIGTERM), stuck_calls)
+        self.assertIn((5555, sigkill), stuck_calls)
+
+    def test_apply_and_restart_portable_relaunch_priorities(self):
+        import desktop.apply_pending_update as apu
+
+        with tempfile.TemporaryDirectory() as td:
+            pai_dir = Path(td)
+            custom_exe = pai_dir / "custom-hugur-bin"
+            custom_exe.write_text("#!/bin/sh\n", encoding="utf-8")
+
+            # 1. Recorded launch_exe takes priority
+            with patch.object(apu.sys, "platform", "linux"), \
+                 patch.object(apu.subprocess, "Popen") as mock_popen:
+                self.assertTrue(apu._relaunch_application(pai_dir, str(custom_exe)))
+                self.assertEqual(mock_popen.call_args.args[0], [str(custom_exe)])
+                self.assertTrue(mock_popen.call_args.kwargs.get("start_new_session"))
+
+            # 2. macOS .app bundle fallback
+            app_bundle = pai_dir / "HUGUR Studio.app"
+            app_bundle.mkdir()
+            with patch.object(apu.sys, "platform", "darwin"), \
+                 patch.object(apu.subprocess, "Popen") as mock_popen:
+                self.assertTrue(apu._relaunch_application(pai_dir, None))
+                self.assertEqual(mock_popen.call_args.args[0], ["open", str(app_bundle)])
+
+            # 3. Linux hugur-desktop binary fallback
+            linux_bin = pai_dir / "hugur-desktop"
+            linux_bin.write_text("#!/bin/sh\n", encoding="utf-8")
+            with patch.object(apu.sys, "platform", "linux"), \
+                 patch.object(apu.subprocess, "Popen") as mock_popen:
+                self.assertTrue(apu._relaunch_application(pai_dir, None))
+                self.assertEqual(mock_popen.call_args.args[0], [str(linux_bin)])
+
+            # 4. Python desktop_launcher fallback when no native binary exists
+            linux_bin.unlink()
+            (pai_dir / "desktop").mkdir()
+            (pai_dir / "desktop" / "desktop_launcher.py").write_text("# launcher\n", encoding="utf-8")
+            with patch.object(apu.sys, "platform", "linux"), \
+                 patch.object(apu.subprocess, "Popen") as mock_popen:
+                self.assertTrue(apu._relaunch_application(pai_dir, None))
+                self.assertEqual(
+                    mock_popen.call_args.args[0],
+                    [sys.executable, "-m", "desktop.desktop_launcher"],
+                )
+
+            # 5. Windows .exe fallback
+            win_exe = pai_dir / "hugur-desktop.exe"
+            win_exe.write_bytes(b"MZ")
+            with patch.object(apu.sys, "platform", "win32"), \
+                 patch.object(apu.subprocess, "Popen") as mock_popen:
+                self.assertTrue(apu._relaunch_application(pai_dir, None))
+                self.assertEqual(mock_popen.call_args.args[0], [str(win_exe)])
+                self.assertEqual(mock_popen.call_args.kwargs.get("creationflags"), 0x08000000 | 0x00000200)
+
 
 class TestUIAndCSPSecurity(unittest.TestCase):
     """FINDING-09: Tauri CSP and URL sanitization."""

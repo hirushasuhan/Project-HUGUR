@@ -4009,6 +4009,18 @@ class PAIUpdateManager:
                 pai_dir = Path(__file__).resolve().parent.parent
             pai_dir.mkdir(parents=True, exist_ok=True)
             swap_file = pai_dir / "pending_update.json"
+            app_pid: Optional[int] = None
+            raw_app_pid = os.environ.get("HUGUR_APP_PID", "").strip()
+            if raw_app_pid:
+                try:
+                    parsed_pid = int(raw_app_pid)
+                    if parsed_pid > 0:
+                        app_pid = parsed_pid
+                except ValueError:
+                    app_pid = None
+            launch_exe = os.environ.get("HUGUR_APP_EXE", "").strip() or None
+            bridge_port = int(PORT) if isinstance(PORT, int) and PORT > 0 else None
+
             swap_file.write_text(
                 json.dumps({
                     "target_version": target_v,
@@ -4018,7 +4030,10 @@ class PAIUpdateManager:
                     "signature_path": sig_p,
                     "expected_sha256": exp_sha,
                     "is_simulated": is_sim,
+                    "app_pid": app_pid,
                     "bridge_pid": os.getpid(),
+                    "bridge_port": bridge_port,
+                    "launch_exe": launch_exe,
                     "ready": True,
                 }, indent=2),
                 encoding="utf-8",
@@ -4033,8 +4048,12 @@ class PAIUpdateManager:
             if not applicator.is_file():
                 applicator = Path(__file__).resolve().parent / "apply_pending_update.py"
 
-            flags = 0x08000000 | 0x00000200 if sys.platform == "win32" else 0
-            subprocess.Popen([str(py_bin), str(applicator), "--restart"], cwd=str(pai_dir), creationflags=flags)
+            popen_kwargs: Dict[str, Any] = {"cwd": str(pai_dir)}
+            if sys.platform == "win32":
+                popen_kwargs["creationflags"] = 0x08000000 | 0x00000200
+            else:
+                popen_kwargs["start_new_session"] = True
+            subprocess.Popen([str(py_bin), str(applicator), "--restart"], **popen_kwargs)
             append_log(f"[Updater] Launched background applicator for v{target_v}.")
         except Exception as exc:
             append_log(f"[Updater] Error launching update applicator: {exc}")
@@ -9868,6 +9887,7 @@ def run_bridge_server():
         return
 
     actual_port = server.server_address[1]
+    PORT = actual_port
     # FINDING-01: Readiness marker for Tauri/desktop_launcher port discovery (no token in stdout)
     print(f'PAI_BRIDGE_READY {{"port": {actual_port}}}', flush=True)
     threading.Thread(target=ensure_hugur_cli_on_path, daemon=True).start()
