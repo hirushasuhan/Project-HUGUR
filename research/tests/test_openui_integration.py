@@ -137,6 +137,64 @@ class TestOpenUIToolsAndSecretScrubbing(unittest.TestCase):
         self.assertEqual(st2, 403)
         self.assertFalse(b2.get("success"))
 
+    def test_network_adapters_report_schema_and_negative_controls(self):
+        # Schema & registration assertions
+        self.assertIn("hugur_network_adapters_report", openui_tools.READONLY_BUILTIN_TOOLS)
+        self.assertIn("hugur_network_adapters_report", openui_tools.list_readonly_openui_tool_names())
+
+        with patch.object(
+            openui_tools.pc_diagnostics,
+            "_run_argv",
+            return_value=(True, "Ethernet|Up|192.168.1.10|192.168.1.1|1.1.1.1|1 Gbps\n"),
+        ):
+            status, body = openui_tools.execute_openui_tool("hugur_network_adapters_report", {})
+
+        self.assertEqual(status, 200)
+        self.assertTrue(body.get("success"))
+        self.assertEqual(body.get("tool"), "hugur_network_adapters_report")
+        result = body.get("result")
+        self.assertIsInstance(result, dict)
+        self.assertTrue(result.get("success"))
+        self.assertEqual(result.get("kind"), "network")
+        self.assertEqual(result.get("title"), "Network Interfaces Report")
+        self.assertIsInstance(result.get("markdown"), str)
+        self.assertIn("Network Adapters", result["markdown"])
+        self.assertNotIn("key=clear", json.dumps(result).lower())
+
+        # Negative control 1: secret leakage in adapter report is scrubbed by _scrub_payload()
+        fake_secret = "".join(["sk", "-", "live", "-", "AbCdEfGhIjKlMnOpQrStUvWxYz123456"])
+        with patch.object(
+            openui_tools.pc_diagnostics,
+            "get_network_interfaces_report",
+            return_value={
+                "success": True,
+                "kind": "network",
+                "title": "Network Interfaces Report",
+                "markdown": f"Adapter note: {fake_secret}",
+            },
+        ):
+            st_scrub, body_scrub = openui_tools.execute_openui_tool("hugur_network_adapters_report", {})
+        self.assertEqual(st_scrub, 200)
+        dumped = json.dumps(body_scrub)
+        self.assertNotIn(fake_secret, dumped)
+        self.assertIn("REDACTED", dumped)
+
+        # Negative control 2: backend exception fails closed with 500
+        with patch.object(
+            openui_tools.pc_diagnostics,
+            "get_network_interfaces_report",
+            side_effect=RuntimeError("adapter query failed"),
+        ):
+            st_err, body_err = openui_tools.execute_openui_tool("hugur_network_adapters_report", {})
+        self.assertEqual(st_err, 500)
+        self.assertFalse(body_err.get("success"))
+        self.assertIn("adapter query failed", body_err.get("error", ""))
+
+        # Negative control 3: unallowlisted mutating network tool is rejected even with confirm=True
+        st_mut, body_mut = openui_tools.execute_openui_tool("hugur_network_adapters_reset", {}, confirm=True)
+        self.assertEqual(st_mut, 403)
+        self.assertFalse(body_mut.get("success"))
+
 
 class TestOpenUIBridgeAuthAndSSEStreaming(unittest.TestCase):
     @classmethod

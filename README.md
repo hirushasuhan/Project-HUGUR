@@ -160,7 +160,7 @@ flowchart LR
 * **Offline Streaming Generative UI (`desktop/openui_bundle/`, `research/openui_catalog.py`, `research/openui_tools.py`):**
   * Renders live charts, structured comparison tables, tabs, KPIs, and interactive forms inline from streaming `openui-lang` blocks using a self-hosted offline Zod v4 (`jitless: true`) bundle.
   * Neutralizes `]]>openui:scripts`, `javascript:`, `data:image/svg+xml`, and external image URLs (`T55`).
-  * Supports read-only `Query()` workstation diagnostics (`hugur_disk_report`, `hugur_battery_report`, `hugur_processes_report`, `hugur_wifi_report`, `hugur_hardware_snapshot`) and HITL-confirmed `Mutation()` tool calls via `/api/openui/tool_call`.
+  * Supports read-only `Query()` workstation diagnostics (`hugur_disk_report`, `hugur_battery_report`, `hugur_processes_report`, `hugur_wifi_report`, `hugur_network_adapters_report`, `hugur_hardware_snapshot`) and HITL-confirmed `Mutation()` tool calls via `/api/openui/tool_call`.
 * **SEP-1865 `ui://` MCP Apps (`research/mcp_apps_host.py`, `desktop/ui/mcp_app_host.js`):**
   * Five native monochrome Studio panes rendered via `textContent`-only DOM (`thinking-graph-explorer`, `desktop-autonomy-live`, `skill-eval-viewer`, `hardware-resource-inspector`, `eval-replay-matrix`).
   * External `ui://` apps isolated inside `<iframe sandbox="allow-scripts">` (no `allow-same-origin`) with fail-closed `_meta.ui.csp` checks (`T50`).
