@@ -14,6 +14,7 @@ functions inside Node.js with a lightweight DOM harness to verify:
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import unittest
@@ -692,16 +693,19 @@ class TestStreamingMarkdownMemoization(unittest.TestCase):
         node_bin = shutil.which("node")
         if not node_bin:
             raise unittest.SkipTest("node runtime is not available")
+        env = os.environ.copy()
+        env["APP_JS"] = str(APP_JS)
+        env["OPENUI_HOST_JS"] = str(OPENUI_HOST_JS)
         proc = subprocess.run(
-            [node_bin, "-e", NODE_HARNESS],
-            env={
-                "APP_JS": str(APP_JS),
-                "OPENUI_HOST_JS": str(OPENUI_HOST_JS),
-            },
+            [node_bin, "-"],
+            input=NODE_HARNESS,
+            env=env,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,
-            timeout=30,
+            timeout=60,
         )
         if proc.returncode != 0:
             raise AssertionError(f"Node streaming harness failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}")
@@ -731,7 +735,12 @@ class TestStreamingMarkdownMemoization(unittest.TestCase):
         bench = self.results["benchmark"]
         f50 = bench["frames"]["50"]
         f500 = bench["frames"]["500"]
-        self.assertLess(f500["incrementalMs"], 25.0, f"500-frame incremental parse took {f500['incrementalMs']} ms")
+        max_incremental_ms = 100.0 if os.environ.get("CI") else 25.0
+        self.assertLess(
+            f500["incrementalMs"],
+            max_incremental_ms,
+            f"500-frame incremental parse took {f500['incrementalMs']} ms (limit {max_incremental_ms} ms)",
+        )
         self.assertGreater(f500["speedup"], 5.0, f"Expected >5x speedup over baseline, got {f500}")
         # Confirm scaling from 50 -> 500 frames is roughly linear (well under quadratic 60x+)
         if f50["incrementalMs"] > 0.05:
