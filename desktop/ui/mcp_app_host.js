@@ -29,10 +29,6 @@
     _activeUri: null,
     _latestPayload: null,
 
-    _getToken() {
-      return global.PAI_BRIDGE_TOKEN || global.__HUGUR_BRIDGE_TOKEN__ || "";
-    },
-
     _getApiBase() {
       if (global.__HUGUR_API_BASE__) return String(global.__HUGUR_API_BASE__).replace(/\/+$/, "");
       if (typeof global.API_BASE === "string" && global.API_BASE) return global.API_BASE.replace(/\/+$/, "");
@@ -41,10 +37,8 @@
     },
 
     _headers(extra) {
-      const h = Object.assign({}, extra || {});
-      const tok = this._getToken();
-      if (tok) h["X-PAI-Token"] = tok;
-      return h;
+      // X-PAI-Token is injected automatically by app.js's private-scope window.fetch wrapper.
+      return Object.assign({}, extra || {});
     },
 
     async _callTool(name, args, confirm) {
