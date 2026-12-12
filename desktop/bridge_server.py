@@ -251,6 +251,7 @@ LOCAL_IMAGE_MODEL_CATALOG = _local_sidecars_mod.LOCAL_IMAGE_MODEL_CATALOG
 SidecarRuntimeManager = _local_sidecars_mod.SidecarRuntimeManager
 assess_install_and_run_readiness = _local_sidecars_mod.assess_install_and_run_readiness
 assess_model_hardware_fit = _local_sidecars_mod.assess_model_hardware_fit
+probe_hardware_fit_inputs = _local_sidecars_mod.probe_hardware_fit_inputs
 check_runtime_admission = _local_sidecars_mod.check_runtime_admission
 find_sd_cpp_binary = _local_sidecars_mod.find_sd_cpp_binary
 get_gguf_models_dir = _local_sidecars_mod.get_gguf_models_dir
@@ -1958,13 +1959,31 @@ def load_recommended_catalog(installed_names: Optional[set] = None) -> List[Dict
         local_models, _ = get_all_installed_local_models()
         installed_names = {m["name"].lower() for m in local_models}
 
+    sidecar_runtimes = ("llama.cpp", "llama.cpp-ternary", "stable-diffusion.cpp")
+    needs_hw_fit = any(
+        item.get("runtime") in sidecar_runtimes and item.get("size_gb")
+        for item in catalog_list
+    )
+    probed_hw: Optional[tuple] = None
+    if needs_hw_fit:
+        try:
+            probed_hw = probe_hardware_fit_inputs()
+        except Exception:
+            _log.debug('load_recommended_catalog hardware probe suppressed exception', exc_info=True)
+
     results = []
     for item in catalog_list:
         entry = dict(item)
         entry["is_installed"] = entry.get("tag", "").lower() in installed_names
-        if entry.get("runtime") in ("llama.cpp", "llama.cpp-ternary", "stable-diffusion.cpp") and entry.get("size_gb"):
+        if entry.get("runtime") in sidecar_runtimes and entry.get("size_gb") and probed_hw is not None:
             try:
-                entry["vram_fit"] = assess_model_hardware_fit(entry["name"], float(entry["size_gb"])).to_dict()
+                avail_ram_mb, vram_mb = probed_hw
+                entry["vram_fit"] = assess_model_hardware_fit(
+                    entry["name"],
+                    float(entry["size_gb"]),
+                    avail_ram_mb=avail_ram_mb,
+                    vram_mb=vram_mb,
+                ).to_dict()
             except Exception:
                 _log.debug('load_recommended_catalog (line 2043) suppressed exception', exc_info=True)
         results.append(entry)
