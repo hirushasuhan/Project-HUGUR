@@ -2607,20 +2607,160 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
   }
 }
 
+const _streamContainerStates = new WeakMap();
+const _hybridSlotStates = new WeakMap();
+
+function resetStreamingContainerState(containerEl) {
+  if (!containerEl) return;
+  _streamContainerStates.delete(containerEl);
+  _hybridSlotStates.delete(containerEl);
+  if (containerEl.children && containerEl.children.length) {
+    for (let i = 0; i < containerEl.children.length; i++) {
+      const child = containerEl.children[i];
+      _streamContainerStates.delete(child);
+      _hybridSlotStates.delete(child);
+    }
+  }
+}
+
+function _advanceMarkdownStreamBoundary(text, state) {
+  const len = text.length;
+  let pos = state.scanPos;
+
+  while (pos < len) {
+    const nlIdx = text.indexOf("\n", pos);
+    if (nlIdx === -1) {
+      break;
+    }
+    const rawEnd = nlIdx > pos && text.charCodeAt(nlIdx - 1) === 13 ? nlIdx - 1 : nlIdx;
+    const line = text.slice(pos, rawEnd);
+    const lineEnd = nlIdx + 1;
+
+    if (state.inFence) {
+      const closeIdx = line.indexOf("```");
+      if (closeIdx !== -1) {
+        state.inFence = false;
+        const afterClose = line.slice(closeIdx + 3);
+        if (/```[a-zA-Z0-9_\-]*$/.test(afterClose)) {
+          state.inFence = true;
+        } else if (!afterClose.trim()) {
+          state.committedEnd = lineEnd;
+        }
+      }
+    } else if (/```[a-zA-Z0-9_\-]*$/.test(line)) {
+      state.inFence = true;
+    } else if (!line.trim()) {
+      state.committedEnd = lineEnd;
+    }
+
+    pos = lineEnd;
+  }
+
+  state.scanPos = pos;
+  state.lastText = text;
+  return state.committedEnd;
+}
+
+function _appendHtmlBefore(containerEl, html, beforeNode) {
+  if (!html) return;
+  const tmp = document.createElement("div");
+  tmp.innerHTML = html;
+  if (typeof document.createDocumentFragment === "function") {
+    const frag = document.createDocumentFragment();
+    while (tmp.firstChild) {
+      frag.appendChild(tmp.firstChild);
+    }
+    containerEl.insertBefore(frag, beforeNode);
+  } else {
+    while (tmp.firstChild) {
+      containerEl.insertBefore(tmp.firstChild, beforeNode);
+    }
+  }
+}
+
+function _renderIncrementalMarkdown(containerEl, raw) {
+  let state = _streamContainerStates.get(containerEl);
+  const needsReset =
+    !state ||
+    state.mode !== "markdown" ||
+    !state.tailEl ||
+    state.tailEl.parentNode !== containerEl ||
+    !raw.startsWith(state.lastText);
+
+  if (needsReset) {
+    containerEl.innerHTML = "";
+    const tailEl = document.createElement("div");
+    tailEl.className = "stream-md-tail";
+    containerEl.appendChild(tailEl);
+    state = {
+      mode: "markdown",
+      committedEnd: 0,
+      scanPos: 0,
+      inFence: false,
+      lastText: "",
+      lastTailText: "",
+      tailEl,
+    };
+    _streamContainerStates.set(containerEl, state);
+  }
+
+  if (raw === state.lastText) {
+    return;
+  }
+
+  const prevCommittedEnd = state.committedEnd;
+  const nextCommittedEnd = _advanceMarkdownStreamBoundary(raw, state);
+  if (nextCommittedEnd > prevCommittedEnd) {
+    const newlyCommitted = raw.slice(prevCommittedEnd, nextCommittedEnd);
+    if (newlyCommitted.trim()) {
+      _appendHtmlBefore(containerEl, formatMarkdown(newlyCommitted), state.tailEl);
+    }
+  }
+
+  const tailText = raw.slice(nextCommittedEnd);
+  if (tailText !== state.lastTailText) {
+    state.tailEl.innerHTML = tailText ? formatMarkdown(tailText) : "";
+    state.lastTailText = tailText;
+  }
+}
+
 function renderHybridContentIntoContainer(containerEl, text, opts = {}) {
   if (!containerEl) return false;
   const raw = String(text || "");
   const host = window.HugurOpenUIHost;
   const isStreaming = !!opts.isStreaming;
+  let containerState = _streamContainerStates.get(containerEl);
 
   if (!host || !host.hasOpenUISegments(raw)) {
+    if (containerState && containerState.mode === "hybrid") {
+      if (host) host.unmountContainer(containerEl);
+      resetStreamingContainerState(containerEl);
+    }
+    if (isStreaming) {
+      _renderIncrementalMarkdown(containerEl, raw);
+      return false;
+    }
     if (host) host.unmountContainer(containerEl);
+    resetStreamingContainerState(containerEl);
     containerEl.innerHTML = formatMarkdown(raw);
     return false;
   }
 
-  const segments = host.parseHybridSegments(raw, isStreaming);
+  if (!containerState || containerState.mode !== "hybrid") {
+    if (containerState) {
+      resetStreamingContainerState(containerEl);
+      containerEl.innerHTML = "";
+    }
+    containerState = {
+      mode: "hybrid",
+      parseState: { committedOffset: 0, committedPrefix: "", committedSegments: [] },
+    };
+    _streamContainerStates.set(containerEl, containerState);
+  }
+
+  const segments = host.parseHybridSegments(raw, isStreaming, containerState.parseState);
   if (!segments.length) {
+    resetStreamingContainerState(containerEl);
     containerEl.innerHTML = formatMarkdown(raw);
     return false;
   }
@@ -2630,6 +2770,7 @@ function renderHybridContentIntoContainer(containerEl, text, opts = {}) {
     const last = containerEl.lastElementChild;
     if (last) {
       host.unmountContainer(last);
+      resetStreamingContainerState(last);
       containerEl.removeChild(last);
     }
   }
@@ -2659,6 +2800,7 @@ function renderHybridContentIntoContainer(containerEl, text, opts = {}) {
     let slot = containerEl.children[idx];
     if (slot && slot.getAttribute("data-seg-type") !== seg.type) {
       host.unmountContainer(slot);
+      resetStreamingContainerState(slot);
       const replacement = document.createElement("div");
       containerEl.replaceChild(replacement, slot);
       slot = replacement;
@@ -2670,16 +2812,19 @@ function renderHybridContentIntoContainer(containerEl, text, opts = {}) {
     slot.setAttribute("data-seg-idx", String(idx));
     slot.setAttribute("data-seg-type", seg.type);
 
+    const prevSlot = _hybridSlotStates.get(slot);
+
     if (seg.type === "openui") {
       hasOpenUI = true;
       slot.className = "hugur-openui-slot";
+      const segStreaming = isStreaming && !seg.complete;
       const segInitial =
         opts.initialState && typeof opts.initialState === "object" && Object.prototype.hasOwnProperty.call(opts.initialState, String(idx))
           ? opts.initialState[String(idx)]
           : (idx === 0 ? opts.initialState : undefined);
       host.mountOrUpdate(slot, {
         response: seg.content,
-        isStreaming: isStreaming && !seg.complete,
+        isStreaming: segStreaming,
         initialState: segInitial || undefined,
         onStateUpdate: typeof opts.onStateUpdate === "function"
           ? (nextState) => opts.onStateUpdate(idx, nextState)
@@ -2687,11 +2832,41 @@ function renderHybridContentIntoContainer(containerEl, text, opts = {}) {
         onContinueChat,
         onConfirmMutation,
       });
+      _hybridSlotStates.set(slot, {
+        type: "openui",
+        content: seg.content,
+        isStreaming: segStreaming,
+      });
     } else {
       slot.className = "hugur-md-seg";
-      slot.innerHTML = formatMarkdown(seg.content);
+      const isTrailingStreamingMd = isStreaming && idx === segments.length - 1;
+      if (prevSlot && prevSlot.type === "markdown" && prevSlot.content === seg.content) {
+        if (prevSlot.isStreaming !== isTrailingStreamingMd) {
+          _hybridSlotStates.set(slot, {
+            type: "markdown",
+            content: seg.content,
+            isStreaming: isTrailingStreamingMd,
+          });
+        }
+        return;
+      }
+      if (isTrailingStreamingMd) {
+        _renderIncrementalMarkdown(slot, seg.content);
+      } else {
+        resetStreamingContainerState(slot);
+        slot.innerHTML = formatMarkdown(seg.content);
+      }
+      _hybridSlotStates.set(slot, {
+        type: "markdown",
+        content: seg.content,
+        isStreaming: isTrailingStreamingMd,
+      });
     }
   });
+
+  if (!isStreaming) {
+    containerState.parseState = { committedOffset: 0, committedPrefix: "", committedSegments: [] };
+  }
 
   return hasOpenUI;
 }
@@ -2702,6 +2877,11 @@ function renderStreamingJobPreview(jobInfo) {
   if (!botMsgEl) return;
   const body = botMsgEl.querySelector(".msg-body");
   if (!body) return;
+
+  // Read scroll proximity strictly before any DOM writes to avoid forced synchronous layout
+  const shouldAutoScroll =
+    !!(jobInfo.streamText && messagesList) &&
+    (messagesList.scrollHeight - messagesList.scrollTop - messagesList.clientHeight) < 220;
 
   let statusLine = body.querySelector(".loading-status-line");
   if (statusLine && jobInfo.lastPhase) {
@@ -2733,11 +2913,8 @@ function renderStreamingJobPreview(jobInfo) {
       }
     }
     renderHybridContentIntoContainer(liveBox, jobInfo.streamText, { isStreaming: true });
-    if (messagesList) {
-      const distFromBottom = messagesList.scrollHeight - messagesList.scrollTop - messagesList.clientHeight;
-      if (distFromBottom < 220) {
-        messagesList.scrollTop = messagesList.scrollHeight;
-      }
+    if (shouldAutoScroll && messagesList) {
+      messagesList.scrollTop = 1e9;
     }
   }
 }
@@ -2881,6 +3058,7 @@ async function streamChatJobUntilComplete(taskId) {
         const liveBox = botMsgEl?.querySelector(".stream-live-content");
         if (liveBox) {
           window.HugurOpenUIHost?.unmountContainer(liveBox);
+          resetStreamingContainerState(liveBox);
           liveBox.innerHTML = "";
         }
         scheduleRender();
@@ -3520,6 +3698,10 @@ function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "",
   const body = msg.querySelector(".msg-body");
   if (window.HugurOpenUIHost && typeof window.HugurOpenUIHost.unmountContainer === "function") {
     window.HugurOpenUIHost.unmountContainer(body);
+  }
+  const existingLiveBox = body.querySelector(".stream-live-content");
+  if (existingLiveBox) {
+    resetStreamingContainerState(existingLiveBox);
   }
   body.classList.remove("loading-indicator");
 
