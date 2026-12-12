@@ -55,7 +55,7 @@
 ---
 
 > [!NOTE]
-> **Stable Release (`v1.5.3`):** HUGUR AI (named after the Icelandic word *Hugur*, meaning *mind / thought*; formerly Personal Agentic AI / PAI) ships both the native Windows desktop workstation (**HUGUR Studio**, `hugur-desktop.exe`) and the standalone developer CLI (`hugur` / `pai`) with backwards compatibility for existing `~/.pai` state directories.
+> **Release Tracks:** **Stable:** [`v1.5.3`](https://github.com/hirushasuhan/Project-HUGUR/releases/tag/v1.5.3) &middot; **Beta Preview:** `v1.5.4-beta.1`. HUGUR AI (named after the Icelandic word *Hugur*, meaning *mind / thought*; formerly Personal Agentic AI / PAI) ships both the native Windows desktop workstation (**HUGUR Studio**, `hugur-desktop.exe`) and the standalone developer CLI (`hugur` / `pai`) with backwards compatibility for existing `~/.pai` state directories.
 
 ---
 
@@ -323,13 +323,13 @@ See [SECURITY.md](SECURITY.md) for coordinated vulnerability reporting.
 ```text
 Project-HUGUR/
 ├── README.md                        # Project overview, interactive guides & quickstart
-├── CHANGELOG.md                     # Release history through v1.5.3
+├── CHANGELOG.md                     # Release history through v1.5.3 / v1.5.4-beta.1
 ├── CONTRIBUTING.md                  # Contributor workflow, invariants, conformance & test guide
 ├── SECURITY.md                      # Coordinated vulnerability disclosure policy & boundaries
 ├── CODE_OF_CONDUCT.md               # Community standards (Contributor Covenant)
 ├── AGENTS.md                        # Engineering rules & trust-model sync checklist
 ├── LICENSE                          # MIT License
-├── VERSION                          # Current version pin (1.5.3)
+├── VERSION                          # Current version pin (1.5.4-beta.1)
 ├── hugur.cmd / pai.cmd              # Windows CLI wrappers
 ├── install.bat                      # User PATH setup helper
 │

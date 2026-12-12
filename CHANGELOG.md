@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.5.4-beta.1] — 2026-12-12 — OpenUI Safe External Links & v1.5.4 Beta Cycle Kickoff
+
+### Enhancements Included in `v1.5.3` / `v1.5.4-beta.1` Track
+- **OpenUI External URL & CSP Source Card Hardening (`desktop/bridge_server.py`, `desktop/openui_bundle/src/hugurLibrary.tsx`, `desktop/ui/openui_host.js`, `research/tests/test_openui_integration.py`)**: Added authenticated loopback `POST /api/desktop/open_url` gated by `is_internet_enabled()`, `http://`/`https://` scheme allowlist, and `net_guard.validate_url(allow_private=False)`, plus `SafeCard` source sanitization (`CardSourceContext`) and CSP-safe `faviconUrl: ""`.
+
 ## [1.5.3] — 2026-12-12 — Stable Release (Generative UI, Virtual Office, Graphify, KV Physics & Security Hardening)
 
 ### Security & Stability Hardening (`BUG-1`–`BUG-8`)

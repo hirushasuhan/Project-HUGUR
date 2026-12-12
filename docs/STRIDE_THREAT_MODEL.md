@@ -10,7 +10,7 @@
 
 ## 1. Scope & Architecture Baseline
 
-This STRIDE analysis evaluates all active subsystems in HUGUR AI (formerly PAI) as of `2026-12-12` (`v1.5.3`):
+This STRIDE analysis evaluates all active subsystems in HUGUR AI (formerly PAI) as of `2026-12-12` (`v1.5.4-beta.1` / `v1.5.3`):
 - **Rust Policy & Crypto Core (`core/`, `hugur-core` & `pai-core`)**: `tier.rs`, `url_policy.rs`, `ingest.rs`, `verify_loop.rs`, `updater.rs`, `ed25519.rs`, `bridge.rs`, `win32.rs`.
 - **Python CLI, Agent Core & Sandboxes (`research/`)**: `hugur.py`, `pai.py`, `shell.py`, `agent_core.py`, `net_guard.py`, `outbound_policy.py`, `ingest.py`, `data_verifier.py`, `capabilities.py`, `sandbox_win32.py`, `sandbox_linux.py`, `sandbox_policy.py`, `verify_loop.py`, `eval_harness.py`, `router.py`, `config.py`, `service_manager.py`, `cloud_ai.py`, `credential_store.py`, `quota_engine.py`, `mcp_client.py`, `mcp_hub.py`, `plugin_manager.py`, `skill_learner.py`, `thinking_engine.py`, `humanizer_engine.py`, `automation.py`, `antigravity_driver.py`, `auto_memory.py`, `cowork.py`, `council.py`, `multi_agent.py`, `local_sidecars.py`, `sidecar_installer.py`, `memory_optimizer.py`, `updater.py`.
 - **Desktop Workstation (`desktop/`)**: Tauri 2.0 shell (`desktop/src-tauri/`, `hugur-desktop` / `com.hugur.studio`), web UI (`desktop/ui/`), loopback HTTP bridge (`desktop/bridge_server.py` targeting `hirushasuhan/Project-HUGUR`), `pai_folder_picker.exe`, `pai_ui_agent.cs`, `apply_pending_update.py`.
