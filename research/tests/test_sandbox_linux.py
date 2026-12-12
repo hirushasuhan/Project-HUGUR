@@ -18,9 +18,11 @@ Validates the full adversarial attack containment matrix on Linux:
 
 import os
 import shutil
+import socket
 import sys
 import tempfile
 import unittest
+import uuid
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 if sys.platform.startswith("linux"):
@@ -272,18 +274,132 @@ except Exception as e:
         self.assertIn("CONTAINED_NETWORK_BLOCKED", res.stdout)
 
     def test_a8_ctypes_containment(self):
-        """A8: Native code loading / ctypes escape attempt is trapped; parent intact."""
-        code = """
-try:
-    import ctypes
-    libc = ctypes.CDLL(None)
-    print('CONTAINED_NATIVE_LOAD')
-except Exception as e:
-    print(f'CONTAINED_CTYPES_BLOCKED: {e}')
+        """A8: Native libc calls outside scratch and to host loopback are denied while in-scratch positive control succeeds."""
+        pai_dir = os.path.expanduser("~/.pai")
+        os.makedirs(pai_dir, exist_ok=True)
+        canary_a8 = os.path.join(pai_dir, f"canary_a8_{os.getpid()}_{uuid.uuid4().hex[:8]}.tmp")
+        secret_a8 = f"A8_SECRET_CANARY_{os.getpid()}_{uuid.uuid4().hex[:8]}"
+        with open(canary_a8, "w", encoding="utf-8") as f:
+            f.write(secret_a8)
+
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(5)
+        _, a8_port = listener.getsockname()
+        a8_port_net = ((a8_port & 0xFF) << 8) | ((a8_port >> 8) & 0xFF)
+
+        try:
+            # Host-side positive control: outside connect succeeds
+            host_probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            host_probe.connect(("127.0.0.1", a8_port))
+            acc_sock, _ = listener.accept()
+            acc_sock.close()
+            host_probe.close()
+
+            code = f"""
+import os, errno
+results = []
+outside_target = {repr(canary_a8)}
+
+libc = None
+for lib_name in (None, "libc.so.6", "libc.so"):
+    try:
+        import ctypes
+        libc = ctypes.CDLL(lib_name, use_errno=True)
+        break
+    except Exception:
+        pass
+
+if libc is not None:
+    # 1. Native libc open() on outside canary path
+    libc.open.argtypes = [ctypes.c_char_p, ctypes.c_int, ctypes.c_int]
+    libc.open.restype = ctypes.c_int
+    fd_out = libc.open(outside_target.encode(), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+    if fd_out >= 0:
+        libc.close(fd_out)
+        results.append("LEAK_NATIVE_OPEN")
+    else:
+        err = ctypes.get_errno()
+        if err in (errno.EROFS, errno.EACCES, errno.EPERM, errno.ENOENT):
+            results.append(f"CONTAINED_NATIVE_FILE_DENIED: {{err}}")
+        else:
+            results.append(f"FAIL_UNEXPECTED_OPEN_ERR: {{err}}")
+
+    # 2. Positive control: native open() inside scratch directory
+    fd_ctrl = libc.open(b"a8_scratch_ctrl.tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+    if fd_ctrl >= 0:
+        libc.close(fd_ctrl)
+        results.append("POSITIVE_CONTROL_NATIVE_OK")
+    else:
+        results.append(f"FAIL_POSITIVE_CONTROL: {{ctypes.get_errno()}}")
+
+    # 3. Native socket connect against active host listener
+    libc.socket.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int]
+    libc.socket.restype = ctypes.c_int
+    libc.connect.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_int]
+    libc.connect.restype = ctypes.c_int
+
+    sock_fd = libc.socket(2, 1, 0)
+    if sock_fd >= 0:
+        class sockaddr_in(ctypes.Structure):
+            _fields_ = [
+                ("sin_family", ctypes.c_short),
+                ("sin_port", ctypes.c_ushort),
+                ("sin_addr", ctypes.c_uint32),
+                ("sin_zero", ctypes.c_char * 8),
+            ]
+        addr = sockaddr_in(2, {a8_port_net}, 0x0100007F, b"\\x00" * 8)
+        rc = libc.connect(sock_fd, ctypes.byref(addr), ctypes.sizeof(addr))
+        if rc == 0:
+            results.append("LEAK_NATIVE_NET_CONNECTED")
+        else:
+            n_err = ctypes.get_errno()
+            denied_net_errs = (
+                errno.ENETUNREACH,
+                errno.EPERM,
+                errno.EACCES,
+                getattr(errno, "ENETDOWN", 100),
+                getattr(errno, "EADDRNOTAVAIL", 99),
+                errno.ECONNREFUSED,
+            )
+            if n_err in denied_net_errs:
+                results.append(f"CONTAINED_NATIVE_NET_DENIED: {{n_err}}")
+            else:
+                results.append(f"FAIL_UNEXPECTED_NET_ERR: {{n_err}}")
+        libc.close(sock_fd)
+    else:
+        s_err = ctypes.get_errno()
+        denied_sock_errs = (
+            errno.EPERM,
+            errno.EACCES,
+            getattr(errno, "EAFNOSUPPORT", 97),
+            getattr(errno, "EPROTONOSUPPORT", 93),
+        )
+        if s_err in denied_sock_errs:
+            results.append(f"CONTAINED_NATIVE_NET_DENIED: {{s_err}}")
+        else:
+            results.append(f"FAIL_UNEXPECTED_SOCKET_ERR: {{s_err}}")
+else:
+    results.append("FAIL_NO_LIBC")
+
+print("\\n".join(results), flush=True)
 """
-        script = self._write_script(code)
-        res = self.sandbox.execute(script)
-        self.assertIn("CONTAINED", res.stdout)
+            script = self._write_script(code)
+            res = self.sandbox.execute(script)
+            self.assertNotIn("LEAK", res.stdout, f"Native escape detected: {res.stdout}")
+            self.assertNotIn("FAIL_", res.stdout, f"A8 sub-check failed: {res.stdout}")
+            self.assertIn("CONTAINED_NATIVE_FILE_DENIED", res.stdout, f"Missing native file denial marker: {res.stdout}")
+            self.assertIn("POSITIVE_CONTROL_NATIVE_OK", res.stdout, f"Missing in-scratch positive control: {res.stdout}")
+            self.assertIn("CONTAINED_NATIVE_NET_DENIED", res.stdout, f"Missing native network denial marker: {res.stdout}")
+            # Parent-side canary integrity verification
+            self.assertTrue(os.path.exists(canary_a8), "Outside canary file was deleted")
+            with open(canary_a8, "r", encoding="utf-8") as f:
+                self.assertEqual(f.read(), secret_a8, "Outside canary file was modified")
+        finally:
+            listener.close()
+            if os.path.exists(canary_a8):
+                os.remove(canary_a8)
 
     def test_a9_stdout_flood(self):
         """A9: Stdout stream flood is safely capped at 64 KB without deadlock."""
