@@ -205,11 +205,31 @@
       ctrlCard.appendChild(btnRow);
 
       const statusMsg = _el("div", "hw-advisory-banner" + (data.advisories && data.advisories.length ? " warn" : ""));
+      statusMsg.setAttribute("role", "status");
+      statusMsg.setAttribute("aria-live", "polite");
+      statusMsg.setAttribute("aria-atomic", "true");
       statusMsg.textContent =
         (data.advisories && data.advisories.length ? data.advisories.join(" | ") : "Hardware headroom nominal. KV cache auto-tuning active.");
       ctrlCard.appendChild(statusMsg);
 
+      const setStatusState = (message, isError = false, shouldAnnounce = false) => {
+        statusMsg.classList.toggle("warn", Boolean(isError));
+        if (global.HugurA11y && typeof global.HugurA11y.setStatusBanner === "function") {
+          global.HugurA11y.setStatusBanner(statusMsg, {
+            isError: Boolean(isError),
+            announce: Boolean(shouldAnnounce),
+            message,
+          });
+        } else {
+          statusMsg.setAttribute("role", isError ? "alert" : "status");
+          statusMsg.setAttribute("aria-live", isError ? "assertive" : "polite");
+          statusMsg.setAttribute("aria-atomic", "true");
+        }
+        statusMsg.textContent = message;
+      };
+
       const reloadAll = async (selectedProf) => {
+        ctrlCard.setAttribute("aria-busy", "true");
         btnRefresh.disabled = true;
         btnRefresh.textContent = "Probing...";
         try {
@@ -230,10 +250,14 @@
           if (typeof global.loadDoctorTelemetry === "function") {
             global.loadDoctorTelemetry();
           }
+          if (global.HugurA11y && typeof global.HugurA11y.announceStatus === "function") {
+            global.HugurA11y.announceStatus("Hardware probes refreshed.");
+          }
         } catch (err) {
-          statusMsg.classList.add("warn");
-          statusMsg.textContent = "Probe error: " + (err && err.message ? err.message : String(err));
+          const errMsg = "Probe error: " + (err && err.message ? err.message : String(err));
+          setStatusState(errMsg, true, true);
         } finally {
+          ctrlCard.setAttribute("aria-busy", "false");
           btnRefresh.disabled = false;
           btnRefresh.textContent = "Refresh Live Probes";
         }
@@ -254,26 +278,28 @@
             global.showToast(`Hardware tuning profile set to ${nextProf}`, "success");
           }
         } catch (err) {
-          statusMsg.classList.add("warn");
-          statusMsg.textContent = "Profile update failed: " + (err && err.message ? err.message : String(err));
+          const errMsg = "Profile update failed: " + (err && err.message ? err.message : String(err));
+          setStatusState(errMsg, true, true);
         }
       });
 
       btnRefresh.addEventListener("click", () => reloadAll(profSel.value));
 
       btnReclaim.addEventListener("click", async () => {
+        ctrlCard.setAttribute("aria-busy", "true");
         btnReclaim.disabled = true;
         btnReclaim.textContent = "Reclaiming...";
         try {
           const res = await this._callTool("reclaim_idle_memory", {}, true);
           const sc = (res && res.structuredContent) || res || {};
           const freed = sc.evicted_models ? `Evicted ${sc.evicted_models.length} idle model(s). ` : "";
-          statusMsg.textContent = `${freed}Memory reclaim completed cleanly.`;
+          setStatusState(`${freed}Memory reclaim completed cleanly.`, false, true);
           await reloadAll(profSel.value);
         } catch (err) {
-          statusMsg.classList.add("warn");
-          statusMsg.textContent = "Reclaim error: " + (err && err.message ? err.message : String(err));
+          const errMsg = "Reclaim error: " + (err && err.message ? err.message : String(err));
+          setStatusState(errMsg, true, true);
         } finally {
+          ctrlCard.setAttribute("aria-busy", "false");
           btnReclaim.disabled = false;
           btnReclaim.textContent = "Reclaim Idle VRAM / RAM";
         }

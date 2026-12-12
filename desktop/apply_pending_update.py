@@ -343,6 +343,7 @@ def check_and_apply_pending() -> bool:
                 "index.html",
                 "splash.html",
                 "style.css",
+                "a11y_live.js",
                 "app.js",
                 "manifest.json",
                 "mcp_app_host.js",

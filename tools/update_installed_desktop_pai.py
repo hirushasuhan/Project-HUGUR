@@ -92,6 +92,7 @@ def update_pai_installation():
             "index.html",
             "splash.html",
             "style.css",
+            "a11y_live.js",
             "app.js",
             "manifest.json",
             "mcp_app_host.js",

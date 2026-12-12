@@ -242,7 +242,11 @@
       { mode: _currentThemeMode() },
       React.createElement(
         "div",
-        { className: "hugur-openui-root" },
+        {
+          className: "hugur-openui-root",
+          "aria-live": "polite",
+          "aria-busy": !!isStreaming,
+        },
         React.createElement(Renderer, {
           response: stripScriptsMarker(response),
           library: hugurFullLibrary,
@@ -270,9 +274,14 @@
       const OUI = global.__HugurOpenUI;
       if (!this.isAvailable()) {
         // Fallback when bundle failed to load: render preformatted openui-lang source cleanly
-        containerEl.innerHTML = `<pre class="hugur-openui-source-pre"></pre>`;
+        containerEl.innerHTML = `<pre class="hugur-openui-source-pre" role="alert" aria-label="OpenUI interactive renderer failed to load; displaying raw OpenUI source"></pre>`;
         const pre = containerEl.querySelector("pre");
         if (pre) pre.textContent = stripScriptsMarker(opts.response || "");
+        if (global.HugurA11y && typeof global.HugurA11y.announceAlert === "function") {
+          global.HugurA11y.announceAlert(
+            "OpenUI interactive renderer failed to load. Displaying raw OpenUI source."
+          );
+        }
         return false;
       }
 
