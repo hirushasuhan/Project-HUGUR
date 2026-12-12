@@ -590,16 +590,18 @@ def _terminate_posix_pid(pid: int, wait_seconds: float = 3.0) -> None:
         _log_update(f"[WARN] Permission denied sending SIGTERM to PID {pid}: {exc}")
         return
 
+    wnohang = getattr(os, "WNOHANG", None)
     deadline = time.monotonic() + max(0.0, wait_seconds)
     while time.monotonic() < deadline:
-        try:
-            waited_pid, _ = os.waitpid(pid, os.WNOHANG)
-            if waited_pid == pid:
-                return
-        except ChildProcessError:
-            pass
-        except OSError:
-            pass
+        if wnohang is not None:
+            try:
+                waited_pid, _ = os.waitpid(pid, wnohang)
+                if waited_pid == pid:
+                    return
+            except ChildProcessError:
+                pass
+            except OSError:
+                pass
 
         try:
             os.kill(pid, 0)

@@ -635,6 +635,27 @@ class TestUpdaterSecurity(unittest.TestCase):
         self.assertIn((5555, signal.SIGTERM), stuck_calls)
         self.assertIn((5555, sigkill), stuck_calls)
 
+        # Missing os.WNOHANG (e.g. Windows test runners) must not raise AttributeError
+        import types
+
+        no_wnohang_calls = []
+
+        def fake_kill_no_wnohang(pid, sig):
+            no_wnohang_calls.append((pid, sig))
+            if sig == 0:
+                raise ProcessLookupError()
+
+        fake_os_no_wnohang = types.SimpleNamespace(
+            getpid=os.getpid,
+            kill=fake_kill_no_wnohang,
+            waitpid=MagicMock(side_effect=AssertionError("waitpid should not be called without WNOHANG")),
+        )
+        with patch.object(apu, "os", fake_os_no_wnohang), \
+             patch.object(apu.time, "sleep"):
+            apu._terminate_posix_pid(6666, wait_seconds=1.0)
+        self.assertIn((6666, signal.SIGTERM), no_wnohang_calls)
+        self.assertIn((6666, 0), no_wnohang_calls)
+
     def test_apply_and_restart_portable_relaunch_priorities(self):
         import desktop.apply_pending_update as apu
 
