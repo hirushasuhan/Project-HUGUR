@@ -11,6 +11,7 @@ Covers:
 
 from __future__ import annotations
 
+import ast
 import json
 import os
 import struct
@@ -322,6 +323,71 @@ class TestLeakageSafeFineTuneAndMcpApps(unittest.TestCase):
             fail = finetune_studio.classify_training_failure(log_p)
             self.assertEqual(fail["code"], "gpu_memory_exhausted")
 
+    def test_generate_finetune_artifacts_rejects_control_chars_and_encodes_literals(self):
+        def _extract_top_level_assigns(src: str) -> dict[str, list[ast.Assign]]:
+            tree = ast.parse(src)
+            found: dict[str, list[ast.Assign]] = {}
+            for node in tree.body:
+                if isinstance(node, ast.Assign):
+                    for tgt in node.targets:
+                        if isinstance(tgt, ast.Name):
+                            found.setdefault(tgt.id, []).append(node)
+            return found
+
+        with tempfile.TemporaryDirectory() as td:
+            # 1. Control characters (\n, \r, \x00) must fail closed before writing artifacts
+            bad_inputs = [
+                'dataset.jsonl"\nHUGUR_INJECTION_MARKER = "inert_marker"\n_tail = "',
+                "dataset.jsonl\n",
+                "dataset.jsonl\rtrain.jsonl",
+                "dataset.jsonl\x00.jsonl",
+            ]
+            for idx, bad_ds in enumerate(bad_inputs):
+                job_dir = Path(td) / f"bad_job_{idx}"
+                res = finetune_studio.generate_finetune_artifacts(
+                    "gemma3-270m",
+                    bad_ds,
+                    output_name=f"bad-case-{idx}",
+                    output_dir=job_dir,
+                    enable_grpo_stage=True,
+                )
+                self.assertFalse(res["success"])
+                self.assertFalse(job_dir.exists())
+
+            # 2. Valid edge-case paths (empty default, Windows backslashes/spaces/single quotes, POSIX double quotes)
+            cases = [
+                ("   ", "dataset.jsonl"),
+                (r"  C:\datasets\my 'quoted' dir\train.jsonl  ", r"C:\datasets\my 'quoted' dir\train.jsonl"),
+                ('/tmp/datasets/my "quoted" `md` train.jsonl', '/tmp/datasets/my "quoted" `md` train.jsonl'),
+            ]
+            for idx, (raw_ds, expected_ds) in enumerate(cases):
+                job_dir = Path(td) / f"ok_job_{idx}"
+                art = finetune_studio.generate_finetune_artifacts(
+                    "gemma3-270m",
+                    raw_ds,
+                    output_name=f"ok-case-{idx}",
+                    output_dir=job_dir,
+                    enable_grpo_stage=True,
+                )
+                self.assertTrue(art["success"], msg=f"Unexpected failure for {raw_ds!r}: {art}")
+
+                script_src = Path(art["script_path"]).read_text(encoding="utf-8")
+                grpo_src = Path(art["grpo_script_path"]).read_text(encoding="utf-8")
+                nb = json.loads(Path(art["notebook_path"]).read_text(encoding="utf-8"))
+                nb_code_src = "".join(nb["cells"][2]["source"])
+                nb_md_src = "".join(nb["cells"][0]["source"])
+
+                for src in (script_src, grpo_src, nb_code_src):
+                    assigns = _extract_top_level_assigns(src)
+                    self.assertEqual(len(assigns.get("DATASET_PATH", [])), 1)
+                    val_node = assigns["DATASET_PATH"][0].value
+                    self.assertIsInstance(val_node, ast.Constant)
+                    self.assertEqual(val_node.value, expected_ds)
+                    self.assertNotIn("HUGUR_INJECTION_MARKER", assigns)
+
+                # Markdown header cell must not contain raw backticks inside the inline code span
+                self.assertEqual(nb_md_src.count("`"), 2)
+
     def test_mcp_apps_host_includes_hardware_and_eval_panes(self):
         mgr = mcp_apps_host.McpAppsHostManager()
         uris = {r["uri"] for r in mgr.list_resources()}
@@ -447,6 +513,57 @@ class TestLiveHttpBridgeEndpoints(unittest.TestCase):
         c_call_mut, call_mut = self._req("/api/mcp_apps/call", method="POST", payload={"name": "reclaim_idle_memory", "confirm": False})
         self.assertEqual(c_call_mut, 403)
         self.assertTrue(call_mut["needs_confirmation"])
+
+    def test_finetune_generate_rejects_dataset_path_injection_and_encodes_quotes(self):
+        with tempfile.TemporaryDirectory() as td, mock.patch.dict(os.environ, {"PAI_CONFIG_DIR": td}):
+            dataset_input = 'dataset.jsonl"\nHUGUR_INJECTION_MARKER = "inert_marker"\n_tail = "'
+            code_inj, res_inj = self._req("/api/finetune/generate", method="POST", payload={
+                "recipe_id": "gemma3-270m",
+                "dataset_path": dataset_input,
+                "output_name": "inj-test-lora",
+                "enable_grpo_stage": True,
+            })
+            self.assertEqual(code_inj, 400)
+            self.assertFalse(res_inj["success"])
+
+            code_trail, res_trail = self._req("/api/finetune/generate", method="POST", payload={
+                "recipe_id": "gemma3-270m",
+                "dataset_path": "dataset.jsonl\n",
+                "output_name": "trail-nl-lora",
+                "enable_grpo_stage": True,
+            })
+            self.assertEqual(code_trail, 400)
+            self.assertFalse(res_trail["success"])
+
+            quoted_input = 'dataset.jsonl"; HUGUR_INJECTION_MARKER = "inert_marker"; _tail = "'
+            code_q, res_q = self._req("/api/finetune/generate", method="POST", payload={
+                "recipe_id": "gemma3-270m",
+                "dataset_path": quoted_input,
+                "output_name": "quoted-ds-lora",
+                "enable_grpo_stage": True,
+            })
+            self.assertEqual(code_q, 200)
+            self.assertTrue(res_q["success"])
+
+            nb = json.loads(Path(res_q["notebook_path"]).read_text(encoding="utf-8"))
+            sources = [
+                Path(res_q["script_path"]).read_text(encoding="utf-8"),
+                Path(res_q["grpo_script_path"]).read_text(encoding="utf-8"),
+                "".join(nb["cells"][2]["source"]),
+            ]
+            for src in sources:
+                tree = ast.parse(src)
+                assigns = [
+                    (tgt.id, node.value)
+                    for node in tree.body
+                    if isinstance(node, ast.Assign)
+                    for tgt in node.targets
+                    if isinstance(tgt, ast.Name)
+                ]
+                names = [n for n, _ in assigns]
+                self.assertNotIn("HUGUR_INJECTION_MARKER", names)
+                ds_vals = [v.value for n, v in assigns if n == "DATASET_PATH" and isinstance(v, ast.Constant)]
+                self.assertEqual(ds_vals, [quoted_input])
 
 
 if __name__ == "__main__":
