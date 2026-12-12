@@ -7,6 +7,30 @@ on:
     branches: [ master, main, build-stage ]
 
 jobs:
+  threat-model-sync:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'  # Pinned CI Python runtime (Finding DZ)
+
+      - name: Run Threat-Model Sync Gate Unit Tests
+        run: |
+          python tools/test_check_threat_model_sync.py -v
+
+      - name: Verify Threat-Model Synchronization for Boundary Changes
+        run: |
+          python tools/check_threat_model_sync.py \
+            --base "${{ github.event.pull_request.base.sha }}" \
+            --head "${{ github.event.pull_request.head.sha }}"
+
   python-research:
     runs-on: windows-latest
     steps:
