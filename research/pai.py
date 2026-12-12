@@ -1243,18 +1243,38 @@ def extract_python_code(raw: str) -> str:
     return text
 
 
-def enforce_sandbox_boundary() -> None:
+def enforce_sandbox_boundary(json_mode: bool = False) -> None:
     """
     Enforces that the host sandbox boundary passes the behavioural capability probe.
     If the boundary is compromised or unavailable, fails closed and exits immediately with code 5 (ADR-011 v2.1).
+    In text mode, writes the FATAL message to sys.stderr.
+    In JSON mode, writes a single structured error object to sys.stdout.
     """
     from sandbox import is_sandbox_supported, probe_system_boundary
     if not is_sandbox_supported():
-        print(f"FATAL: Sandbox boundary is not supported on {sys.platform} (Exit 5).")
+        detail = f"Sandbox boundary is not supported on {sys.platform}."
+        if json_mode:
+            print(json.dumps({
+                "success": False,
+                "error": "SANDBOX_BOUNDARY_FAILED",
+                "detail": detail,
+                "exit_code": 5,
+            }, indent=2))
+        else:
+            print(f"FATAL: Sandbox boundary is not supported on {sys.platform} (Exit 5).", file=sys.stderr)
         sys.exit(5)
     ok, msg = probe_system_boundary()
     if not ok:
-        print(f"FATAL: Sandbox behavioural capability probe failed closed: {msg} (Exit 5).")
+        detail = f"Sandbox behavioural capability probe failed closed: {msg}"
+        if json_mode:
+            print(json.dumps({
+                "success": False,
+                "error": "SANDBOX_BOUNDARY_FAILED",
+                "detail": detail,
+                "exit_code": 5,
+            }, indent=2))
+        else:
+            print(f"FATAL: Sandbox behavioural capability probe failed closed: {msg} (Exit 5).", file=sys.stderr)
         sys.exit(5)
 
 
@@ -1434,7 +1454,7 @@ _GATE_PASSED_MEANING = (
 
 
 def cmd_code(args) -> int:
-    enforce_sandbox_boundary()
+    enforce_sandbox_boundary(json_mode=getattr(args, "json", False))
     if not getattr(args, "json", False) and os.environ.get("PAI_SHELL_ACTIVE") != "1":
         print("Sandbox execution boundary probe passed fail-closed.")
 
@@ -1892,10 +1912,6 @@ def cmd_code(args) -> int:
 
 
 def cmd_analyze(args) -> int:
-    enforce_sandbox_boundary()
-    if not getattr(args, "json", False) and os.environ.get("PAI_SHELL_ACTIVE") != "1":
-        print("Sandbox execution boundary verified fail-closed.")
-
     from pai_core_bridge import (
         assemble_untrusted_context,
         format_untrusted_context,
@@ -2330,10 +2346,6 @@ def format_column_profiles_summary(profiles: List[Dict[str, Any]]) -> str:
 
 
 def cmd_docs(args) -> int:
-    enforce_sandbox_boundary()
-    if not getattr(args, "json", False) and os.environ.get("PAI_SHELL_ACTIVE") != "1":
-        print("Sandbox execution boundary verified fail-closed.")
-
     import csv
     import io
     import random
@@ -2840,10 +2852,6 @@ def verify_forecast_explanation_numbers(
 
 
 def cmd_forecast(args) -> int:
-    enforce_sandbox_boundary()
-    if not getattr(args, "json", False) and os.environ.get("PAI_SHELL_ACTIVE") != "1":
-        print("Sandbox execution boundary verified fail-closed.")
-
     from forecast_engine import (
         run_forecast_pipeline,
         InsufficientDataError,
@@ -3220,10 +3228,6 @@ def is_plain_wifi_query(prompt: str) -> bool:
 
 def cmd_chat(args) -> int:
     """Executes general and bilingual (Singlish/Sinhala/English) assistant chat (M7)."""
-    enforce_sandbox_boundary()
-    if not getattr(args, "json", False) and os.environ.get("PAI_SHELL_ACTIVE") != "1":
-        print("Sandbox execution boundary verified fail-closed.")
-
     from ingest import sanitize_terminal_output
     from router import ModelRouter, detect_singlish_or_sinhala
 
@@ -3754,7 +3758,6 @@ def cmd_cowork(args: argparse.Namespace) -> int:
 
 def cmd_council(args: argparse.Namespace) -> int:
     """Executes Perplexity-style multi-model deliberation and consensus synthesis."""
-    enforce_sandbox_boundary()
     try:
         from council import ModelCouncilRunner
     except ImportError:

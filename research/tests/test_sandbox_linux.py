@@ -390,3 +390,70 @@ except Exception as e:
             listener.close()
 
 
+@unittest.skipUnless(sys.platform.startswith("linux"), "Linux sandbox unit tests run only on Linux")
+class TestLinuxSandboxUnit(unittest.TestCase):
+    """Unit tests for LinuxSandbox setup, error handling, and rlimit parity (no bwrap required)."""
+
+    def test_execute_returns_structured_error_when_bwrap_missing(self):
+        """Missing bwrap must return SandboxResult(status='error', exit_code=-1) instead of raising RuntimeError."""
+        from unittest import mock
+
+        sb = LinuxSandbox(memory_mb=256.0, timeout_sec=3.0)
+        sb.setup()
+        try:
+            script = os.path.join(sb.scratch_dir, "noop.py")
+            with open(script, "w", encoding="utf-8") as f:
+                f.write("print('hi')\n")
+
+            with mock.patch("sandbox_linux.shutil.which", return_value=None):
+                res = sb.execute(script)
+
+            self.assertEqual(res.status, "error")
+            self.assertEqual(res.exit_code, -1)
+            self.assertEqual(res.stdout, "")
+            self.assertIn("bwrap binary not found in PATH", res.stderr)
+            self.assertGreaterEqual(res.wall_time_sec, 0.0)
+        finally:
+            sb.cleanup()
+
+    def test_get_sandbox_forwards_max_processes_and_launcher_applies_rlimit(self):
+        """get_sandbox(max_processes=8) forwards the limit to LinuxSandbox and _prepare_launcher emits (8, 8)."""
+        from sandbox import get_sandbox
+
+        sb = get_sandbox(max_processes=8)
+        self.assertIsInstance(sb, LinuxSandbox)
+        self.assertEqual(sb.max_processes, 8)
+        sb.setup()
+        try:
+            script = os.path.join(sb.scratch_dir, "worker.py")
+            with open(script, "w", encoding="utf-8") as f:
+                f.write("print('ok')\n")
+
+            launcher_path = sb._prepare_launcher(script)
+            with open(launcher_path, "r", encoding="utf-8") as f:
+                launcher_src = f.read()
+
+            self.assertIn("if os.getuid() != 0:", launcher_src)
+            self.assertIn("resource.setrlimit(resource.RLIMIT_NPROC, (8, 8))", launcher_src)
+        finally:
+            sb.cleanup()
+
+    def test_max_processes_default_and_clamping(self):
+        """LinuxSandbox defaults max_processes to 1 and clamps non-positive values to 1."""
+        sb_default = LinuxSandbox()
+        self.assertEqual(sb_default.max_processes, 1)
+        sb_default.cleanup()
+
+        for raw in (0, -5):
+            sb = LinuxSandbox(max_processes=raw)
+            self.assertEqual(sb.max_processes, 1)
+            sb.setup()
+            try:
+                launcher_path = sb._prepare_launcher(os.path.join(sb.scratch_dir, "w.py"))
+                with open(launcher_path, "r", encoding="utf-8") as f:
+                    self.assertIn("resource.setrlimit(resource.RLIMIT_NPROC, (1, 1))", f.read())
+            finally:
+                sb.cleanup()
+
+
+
