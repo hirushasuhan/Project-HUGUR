@@ -344,6 +344,7 @@ def check_and_apply_pending() -> bool:
                 "splash.html",
                 "style.css",
                 "app.js",
+                "modal_controller.js",
                 "manifest.json",
                 "mcp_app_host.js",
                 "openui_host.js",
