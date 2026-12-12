@@ -55,6 +55,65 @@ function sanitizeUrl(rawUrl) {
   return "#";
 }
 
+const _originalWindowOpen = window.open ? window.open.bind(window) : null;
+
+async function hugurOpenExternalUrl(rawUrl) {
+  const safe = sanitizeUrl(rawUrl);
+  if (!safe || safe === "#" || !/^https?:\/\//i.test(safe)) {
+    if (typeof showToast === "function") {
+      showToast("Blocked unsupported or unsafe URL.", "warning");
+    }
+    return false;
+  }
+  const isTauri = Boolean(window.__TAURI__ || window.__TAURI_INTERNALS__);
+  if (isTauri && API_BASE && PAI_BRIDGE_TOKEN) {
+    try {
+      const resp = await fetch(`${API_BASE}/api/desktop/open_url`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url: safe }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (resp.ok && data && data.opened) {
+        return true;
+      }
+      if (data && data.error && typeof showToast === "function") {
+        showToast(data.error, "warning");
+        return false;
+      }
+    } catch (_) {}
+  }
+  if (_originalWindowOpen) {
+    try {
+      _originalWindowOpen(safe, "_blank", "noopener,noreferrer");
+      return true;
+    } catch (_) {}
+  }
+  return false;
+}
+window.hugurOpenExternalUrl = hugurOpenExternalUrl;
+
+// Route window.open("https://...", "_blank") inside Tauri WebView2 to host default browser cleanly
+if (window.__TAURI__ || window.__TAURI_INTERNALS__) {
+  window.open = function (url, target, features) {
+    if (typeof url === "string" && /^https?:\/\//i.test(url.trim())) {
+      hugurOpenExternalUrl(url.trim());
+      return null;
+    }
+    return _originalWindowOpen ? _originalWindowOpen(url, target, features) : null;
+  };
+}
+
+document.addEventListener("click", (ev) => {
+  const anchor = ev.target && ev.target.closest ? ev.target.closest('a[target="_blank"][href]') : null;
+  if (!anchor) return;
+  const href = anchor.getAttribute("href") || "";
+  if (/^https?:\/\//i.test(href) && (window.__TAURI__ || window.__TAURI_INTERNALS__)) {
+    ev.preventDefault();
+    hugurOpenExternalUrl(href);
+  }
+});
+
 async function initBridgeConfig() {
   // 1. Try URL hash (used by browser app mode: #token=...&port=...)
   try {

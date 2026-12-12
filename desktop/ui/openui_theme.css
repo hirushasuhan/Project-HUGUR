@@ -234,6 +234,23 @@ body.light-theme .hugur-openui-root > *,
   padding-top: 6px;
 }
 
+.hugur-openui-root .openui-listed-source-item__logo,
+.hugur-openui-root .openui-citation-item__logo {
+  background: var(--openui-sunk);
+  color: var(--openui-text-neutral-secondary);
+}
+
+.hugur-openui-root .openui-listed-source-item__logo svg,
+.hugur-openui-root .openui-citation-item__logo svg {
+  width: 13px;
+  height: 13px;
+  display: block;
+}
+
+.hugur-openui-root .openui-source-favicon-image {
+  display: none !important;
+}
+
 .hugur-openui-root svg {
   max-width: none;
   max-height: none;

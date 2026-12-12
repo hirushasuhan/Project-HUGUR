@@ -290,10 +290,13 @@ class TestOpenUIBridgeAuthAndSSEStreaming(unittest.TestCase):
         self.assertIn("jitless: true", entry_tsx)
         self.assertIn("hugurSanitizeHref", lib_tsx)
         self.assertIn("hugurSanitizeImageSrc", lib_tsx)
+        self.assertIn("CardSourceContext", lib_tsx)
+        self.assertIn('faviconUrl: ""', lib_tsx)
         self.assertIn("data:image/svg", lib_tsx)
         self.assertIn("openui:scripts", host_js)
         self.assertIn("sanitizeUrl", host_js)
         self.assertIn("--openui-background", theme_css)
+        self.assertIn(".openui-source-favicon-image", theme_css)
 
     def test_bridge_serves_openui_static_assets_and_blocks_traversal(self):
         for rel, ctype_sub in (
@@ -354,6 +357,60 @@ class TestOpenUIBridgeAuthAndSSEStreaming(unittest.TestCase):
             )
         self.assertFalse(ok_bad)
         self.assertIn("Not enough free RAM/VRAM right now", msg_bad)
+
+    def test_desktop_open_url_endpoint_and_negative_controls(self):
+        import socket
+        from unittest.mock import patch
+
+        def _post(payload, token=PAI_BRIDGE_TOKEN):
+            headers = {"Content-Type": "application/json"}
+            if token:
+                headers["X-PAI-Token"] = token
+            req = urllib.request.Request(
+                f"{self.base_url}/api/desktop/open_url",
+                data=json.dumps(payload).encode("utf-8"),
+                headers=headers,
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=5) as resp:
+                    return resp.status, json.loads(resp.read().decode("utf-8"))
+            except urllib.error.HTTPError as err:
+                return err.code, json.loads(err.read().decode("utf-8"))
+
+        # Negative control 1: unauthenticated request -> 403
+        st_no_tok, _ = _post({"url": "https://example.com"}, token=None)
+        self.assertEqual(st_no_tok, 403)
+
+        # Negative control 2: unsafe schemes -> 403
+        for bad_url in ("javascript:alert(1)", "file:///C:/Windows/win.ini", "ms-settings:privacy"):
+            st_scheme, body_scheme = _post({"url": bad_url})
+            self.assertEqual(st_scheme, 403, bad_url)
+            self.assertFalse(body_scheme.get("success"))
+
+        # Negative control 3: private/metadata IP -> 403
+        st_priv, _ = _post({"url": "http://169.254.169.254/latest/meta-data/"})
+        self.assertEqual(st_priv, 403)
+
+        # Negative control 4: offline air-gap -> 400
+        prev_net = internet_service.is_internet_enabled()
+        try:
+            internet_service.set_internet_enabled(False)
+            st_off, body_off = _post({"url": "https://example.com"})
+            self.assertEqual(st_off, 400)
+            self.assertIn("Offline Mode", body_off.get("error", ""))
+        finally:
+            internet_service.set_internet_enabled(prev_net)
+
+        # Happy path: public https URL opens cleanly via webbrowser.open
+        opened = []
+        with patch.object(internet_service, "is_internet_enabled", return_value=True), \
+             patch.object(bridge_server.net_guard, "validate_url", return_value="93.184.216.34"), \
+             patch.object(bridge_server.webbrowser, "open", side_effect=lambda u, new=2: opened.append(u) or True):
+            st_ok, body_ok = _post({"url": "https://example.com/sigiriya"})
+        self.assertEqual(st_ok, 200)
+        self.assertTrue(body_ok.get("opened"))
+        self.assertEqual(opened, ["https://example.com/sigiriya"])
 
 
 if __name__ == "__main__":

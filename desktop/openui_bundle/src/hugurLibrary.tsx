@@ -1,6 +1,11 @@
 import React from "react";
 import { defineComponent } from "@openuidev/react-lang";
-import { openuiChatLibrary } from "@openuidev/react-ui/genui-lib";
+import {
+  Card as OpenUICard,
+  CardSourceContext,
+  openuiChatLibrary,
+  Sources as OpenUISources,
+} from "@openuidev/react-ui";
 import { MarkDownRenderer as OpenUIMarkDownRenderer } from "@openuidev/react-ui/MarkDownRenderer";
 import { Image as OpenUIImage } from "@openuidev/react-ui/Image";
 import { ImageBlock as OpenUIImageBlock } from "@openuidev/react-ui/ImageBlock";
@@ -172,9 +177,53 @@ const SafeVisualCardBlock = defineComponent({
   },
 });
 
+const SafeCard = defineComponent({
+  name: "Card",
+  props: origComps.Card.props as any,
+  description: origComps.Card.description,
+  component: ({ props, renderNode }) => {
+    const rawSources = Array.isArray(props.sources) ? props.sources : [];
+    const safeSources = rawSources.map((s: any) => {
+      const cleaned = s?.url ? hugurSanitizeHref(s.url) : "#";
+      const titleStr = String(s?.title ?? "").trim();
+      const sourceStr = String(s?.sourceName ?? "").trim();
+      const hasRawHttp = Boolean(s?.url && typeof s.url === "string" && /^https?:\/\//i.test(s.url.trim()));
+      let resolvedUrl: string | undefined =
+        cleaned && cleaned !== "#" ? cleaned : undefined;
+      if (!resolvedUrl && !hasRawHttp && !s?.url && (titleStr || sourceStr)) {
+        const q = `${sourceStr} ${titleStr}`.trim();
+        resolvedUrl = `https://www.google.com/search?q=${encodeURIComponent(q)}`;
+      }
+      return {
+        title: titleStr,
+        sourceName: sourceStr,
+        url: resolvedUrl,
+        // Omit external Google s2/favicons requests blocked by Tauri CSP so SourceFaviconImage renders the crisp globe SVG icon instead of a broken <img>
+        faviconUrl: "",
+      };
+    });
+    return (
+      <CardSourceContext.Provider value={safeSources}>
+        <OpenUICard
+          width="full"
+          style={{
+            display: "flex",
+            flexDirection: "column",
+            gap: "var(--openui-space-m)",
+          }}
+        >
+          {renderNode(props.children)}
+          <OpenUISources />
+        </OpenUICard>
+      </CardSourceContext.Provider>
+    );
+  },
+});
+
 export const hugurFullLibrary = openuiChatLibrary.extend({
   components: {
     override: [
+      SafeCard,
       SafeMarkDownRenderer,
       SafeImage,
       SafeImageBlock,

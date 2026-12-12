@@ -210,7 +210,11 @@
         const safe = typeof global.sanitizeUrl === "function" ? global.sanitizeUrl(rawUrl) : OUI.sanitizeHref(rawUrl);
         if (safe && safe !== "#") {
           try {
-            global.open(safe, "_blank", "noopener,noreferrer");
+            if (typeof global.hugurOpenExternalUrl === "function" && /^https?:\/\//i.test(safe)) {
+              global.hugurOpenExternalUrl(safe);
+            } else {
+              global.open(safe, "_blank", "noopener,noreferrer");
+            }
           } catch (_) {}
         } else if (typeof global.showToast === "function") {
           global.showToast("Blocked unsafe URL scheme in OpenUI action", "warning");

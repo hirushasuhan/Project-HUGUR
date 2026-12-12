@@ -1,6 +1,6 @@
 # HUGUR AI — Feature Architecture & System Diagrams Reference
 
-> Deep-dive visual architecture reference for every major subsystem in **HUGUR AI** (`v1.5.2` – `v1.5.3-beta.6`). All diagrams reflect implemented modules and verified boundaries in [ARCHITECTURE.md](ARCHITECTURE.md), [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md), and [THREAT_MODEL.md](THREAT_MODEL.md).
+> Deep-dive visual architecture reference for every major subsystem in **HUGUR AI** (`v1.5.2` – `v1.5.3`). All diagrams reflect implemented modules and verified boundaries in [ARCHITECTURE.md](ARCHITECTURE.md), [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md), and [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ---
 

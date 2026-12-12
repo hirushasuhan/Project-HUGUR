@@ -5334,6 +5334,35 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 "opened": opened,
                 "preview": preview_info,
             })
+        elif path == "/api/desktop/open_url":
+            raw_url = str(body.get("url") or "").strip()
+            if not raw_url or len(raw_url) > 2048:
+                self._send_json({"success": False, "error": "Provide a valid http(s) URL."}, status=400)
+                return
+            low_u = raw_url.lower()
+            if not (low_u.startswith("https://") or low_u.startswith("http://")):
+                self._send_json({"success": False, "error": "Only http:// and https:// URLs are permitted."}, status=403)
+                return
+            if not is_internet_enabled():
+                self._send_json({"success": False, "error": "External browser links are disabled while Offline Mode is active."}, status=400)
+                return
+            try:
+                net_guard.validate_url(raw_url, allow_private=False)
+            except Exception as exc:
+                self._send_json({"success": False, "error": f"Blocked unsafe URL: {exc}"}, status=403)
+                return
+            opened = False
+            try:
+                opened = bool(webbrowser.open(raw_url, new=2))
+            except Exception:
+                opened = False
+            if not opened and sys.platform == "win32":
+                try:
+                    os.startfile(raw_url)  # type: ignore[attr-defined]
+                    opened = True
+                except Exception:
+                    opened = False
+            self._send_json({"success": bool(opened), "url": raw_url, "opened": bool(opened)})
         elif path == "/api/desktop/abort":
             _desktop_abort_event.set()
             with _pending_hitl_lock:

@@ -1,6 +1,6 @@
 # HUGUR AI — Ready-to-Use Open-Source Launch Kit
 
-> Complete copy-paste assets, starter contributor issues, Awesome-List PR snippets, and technical community announcements for **Project-HUGUR** (`v1.5.3-beta.6`). Zero emojis, strictly verified specs.
+> Complete copy-paste assets, starter contributor issues, Awesome-List PR snippets, and technical community announcements for **Project-HUGUR** (`v1.5.3`). Zero emojis, strictly verified specs.
 
 ---
 
@@ -107,7 +107,7 @@ Create these labels under **Issues -> Labels -> New label** before opening start
 
 ### Reddit (`r/LocalLLaMA`)
 **Title:**
-`[Open Source] HUGUR AI v1.5.3-beta.6: Tauri + Rust local AI workstation with pure-Python GGUF KV-cache physics, offline OpenUI & true Air-Gap mode`
+`[Open Source] HUGUR AI v1.5.3: Tauri + Rust local AI workstation with pure-Python GGUF KV-cache physics, offline OpenUI & true Air-Gap mode`
 
 **Body Outline:**
 - Highlight problem: Windows RAM/WDDM shared-VRAM thrashing when loading GGUF weights, context bleed across side questions, and opaque cloud fallbacks.
