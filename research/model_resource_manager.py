@@ -360,10 +360,14 @@ def solve_optimal_runtime_profile(
     gpus = (snap.get("gpu") or {}).get("gpus") or []
     primary_gpu = gpus[0] if gpus else None
 
-    phys_avail_mb = float(mem.get("avail_phys_mb") or 4096.0)
+    raw_phys_avail = mem.get("avail_phys_mb")
+    phys_avail_mb = max(0.0, float(raw_phys_avail)) if raw_phys_avail is not None else 0.0
     commit_total_mb = mem.get("commit_total_mb")
     commit_limit_mb = mem.get("commit_limit_mb")
-    commit_free_mb = float(commit_limit_mb - commit_total_mb) if (commit_limit_mb and commit_total_mb is not None) else phys_avail_mb * 1.25
+    if commit_limit_mb is not None and commit_total_mb is not None:
+        commit_free_mb = max(0.0, float(commit_limit_mb) - float(commit_total_mb))
+    else:
+        commit_free_mb = phys_avail_mb * 1.25
     effective_ram_mb = max(0.0, min(phys_avail_mb, commit_free_mb))
 
     vram_free_mb = 0.0
@@ -426,7 +430,7 @@ def solve_optimal_runtime_profile(
         if prof == "max_speed" and not full_gpu and vram_free_mb > 0 and n_ctx > candidate_ctxs[-1]:
             continue
         if ram_fits or n_ctx == candidate_ctxs[-1]:
-            if full_gpu:
+            if full_gpu and ram_fits:
                 fit_mode = "GPU_FULL"
                 ngl_out = 999
             elif ngl > 0 and ram_fits:
