@@ -154,6 +154,33 @@ class TestBridgeTokenAuthAndNetworkSecurity(unittest.TestCase):
             urllib.request.urlopen(req, timeout=5)
         self.assertEqual(ctx.exception.code, 403)
 
+    def test_skills_api_sanitizes_malicious_workspace_skill_id(self):
+        import urllib.parse
+
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td)
+            skill_dir = ws / ".hugur" / "skills" / "canary-skill"
+            skill_dir.mkdir(parents=True)
+            (skill_dir / "pai-plugin.json").write_text(
+                json.dumps({"id": 'demo" data-canary="1', "name": "Canary Skill", "enabled": True}),
+                encoding="utf-8",
+            )
+            qs = urllib.parse.urlencode({"project_path": str(ws), "scan_external": "0"})
+            req = urllib.request.Request(
+                f"{self.base_url}/api/skills?{qs}",
+                headers={"X-PAI-Token": PAI_BRIDGE_TOKEN},
+            )
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                data = json.loads(resp.read().decode("utf-8"))
+            self.assertTrue(data.get("success"))
+            canary_skills = [s for s in data.get("skills", []) if s.get("name") == "Canary Skill"]
+            self.assertEqual(len(canary_skills), 1)
+            skill_id = canary_skills[0]["id"]
+            self.assertRegex(skill_id, r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$")
+            self.assertNotIn("data-canary", skill_id)
+            self.assertNotIn('"', skill_id)
+
 
 class TestNativeRegistryHardening(unittest.TestCase):
     """FINDING-02: Native winreg usage and rejection of control characters."""
@@ -506,6 +533,77 @@ class TestUIAndCSPSecurity(unittest.TestCase):
             self.assertIn(modal_id, index_html)
         self.assertIn("#pai-dialog-modal", style_css)
         self.assertIn("body.light-theme .slash-cmd-pill", style_css)
+
+    def test_render_skills_list_escapes_skill_id_and_blocks_attribute_injection(self):
+        import shutil
+        import subprocess
+
+        app_js = (REPO_ROOT / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
+        self.assertIn(
+            '<input type="checkbox" class="skill-toggle-input" data-id="${escapeHtml(skill.id)}"',
+            app_js,
+        )
+        self.assertNotIn('class="skill-toggle-input" data-id="${skill.id}"', app_js)
+
+        node_bin = shutil.which("node")
+        if not node_bin:
+            return
+
+        # Extract escapeHtml and renderSkillsList from app.js and verify rendered HTML directly in Node
+        js_harness = r"""
+const fs = require('fs');
+const src = fs.readFileSync(process.argv[1], 'utf8');
+const escMatch = src.match(/function escapeHtml\(text\)\s*\{[\s\S]*?\n\}/);
+const renderMatch = src.match(/function renderSkillsList\(skills\)\s*\{[\s\S]*?\n\}/);
+if (!escMatch || !renderMatch) {
+  throw new Error('Could not extract escapeHtml or renderSkillsList');
+}
+const cards = [];
+const skillsCatalogGrid = { innerHTML: '', appendChild(el) { cards.push(el); } };
+const document = {
+  getElementById() { return null; },
+  createElement() {
+    return {
+      className: '',
+      innerHTML: '',
+      querySelector() { return { addEventListener() {} }; },
+    };
+  },
+};
+const SVG_ICONS = { zap: '<svg></svg>', shield: '<svg></svg>' };
+const fn = new Function(
+  'skillsCatalogGrid', 'document', 'SVG_ICONS',
+  escMatch[0] + '\n' + renderMatch[0] + '\nreturn renderSkillsList;'
+);
+const renderSkillsList = fn(skillsCatalogGrid, document, SVG_ICONS);
+renderSkillsList([{
+  id: 'demo" data-canary="1',
+  name: 'Canary <img src=x onerror=alert(1)>',
+  category: 'Workspace "Cat"',
+  description: 'Desc <b>x</b>',
+  icon: 'toString',
+  enabled: true,
+  scope: 'project',
+  workspace_source: '.hugur/skills" onclick="evil()',
+  slash_command: '/canary" onmouseover="x',
+  trust_badge: 'VERIFIED" data-x="1',
+  trust_score: 100,
+}]);
+process.stdout.write(cards[0].innerHTML);
+"""
+        proc = subprocess.run(
+            [node_bin, "-e", js_harness, str(REPO_ROOT / "desktop" / "ui" / "app.js")],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=True,
+        )
+        rendered_html = proc.stdout
+        self.assertIn('data-id="demo&quot; data-canary=&quot;1"', rendered_html)
+        self.assertNotIn('data-id="demo" data-canary="1"', rendered_html)
+        self.assertNotIn('data-canary="1"', rendered_html)
+        self.assertNotIn("function toString", rendered_html)
+        self.assertNotIn("<img src=x", rendered_html)
 
 
 class TestOllamaLifecycleDelegation(unittest.TestCase):

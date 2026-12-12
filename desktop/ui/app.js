@@ -7176,7 +7176,9 @@ function renderSkillsList(skills) {
     const card = document.createElement("div");
     card.className = `skill-card ${skill.enabled ? "active" : ""}`;
 
-    const iconSvg = SVG_ICONS[skill.icon] || SVG_ICONS.zap || SVG_ICONS.shield;
+    const iconSvg = (typeof skill.icon === "string" && Object.prototype.hasOwnProperty.call(SVG_ICONS, skill.icon))
+      ? SVG_ICONS[skill.icon]
+      : (SVG_ICONS.zap || SVG_ICONS.shield);
     const isCore = ["internet", "factcheck", "ai_team", "project_workspace", "image_gen", "antigravity", "router"].includes(skill.id);
     const isCustom = !isCore;
     const deleteBtnHtml = isCustom ? `
@@ -7185,11 +7187,11 @@ function renderSkillsList(skills) {
       </button>
     ` : '';
 
-    const trustScore = typeof skill.trust_score === "number" ? skill.trust_score : 100;
+    const trustScore = Number.isFinite(skill.trust_score) ? skill.trust_score : 100;
     const trustBadge = skill.trust_badge || "CORE";
     const trustClass = trustBadge === "BLOCKED" ? "lockdown" : (trustBadge === "REVIEW" ? "vault" : "live");
     const isAutoLearned = !!(skill.auto_learned || String(skill.id || "").startsWith("learned_"));
-    const usageCount = typeof skill.usage_count === "number" ? skill.usage_count : 0;
+    const usageCount = Number.isFinite(skill.usage_count) ? skill.usage_count : 0;
     const slashCmd = skill.slash_command || (skill.slug ? `/${skill.slug}` : "");
     const scopePill = skill.scope === "project"
       ? `<span class="skill-scope-pill project">${escapeHtml(skill.workspace_source || ".hugur/skills")}</span>`
@@ -7215,7 +7217,7 @@ function renderSkillsList(skills) {
         </div>
         <div class="flex-center-gap">
           <label class="switch">
-            <input type="checkbox" class="skill-toggle-input" data-id="${skill.id}" ${skill.enabled ? "checked" : ""} />
+            <input type="checkbox" class="skill-toggle-input" data-id="${escapeHtml(skill.id)}" ${skill.enabled ? "checked" : ""} />
             <span class="slider"></span>
           </label>
           ${deleteBtnHtml}
