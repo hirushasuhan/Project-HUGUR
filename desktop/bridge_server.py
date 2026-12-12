@@ -2705,6 +2705,35 @@ if ($res -eq [System.Windows.Forms.DialogResult]::OK -and $f.SelectedPath) {
     return None
 
 
+def _read_zip_member_bounded(
+    z,
+    member_name: str,
+    max_bytes: int,
+    chunk_size: int = 65536,
+) -> bytes:
+    """Read a ZIP member via bounded chunked streaming so spoofed file_size headers cannot bypass caps."""
+    if max_bytes < 0:
+        raise ValueError(f"Uncompressed ZIP budget exhausted before reading '{member_name}'")
+    info = z.getinfo(member_name)
+    if info.file_size > max_bytes:
+        raise ValueError(f"Uncompressed ZIP entry '{member_name}' exceeds {max_bytes} byte cap")
+
+    chunks = []
+    total = 0
+    with z.open(member_name, "r") as src:
+        while True:
+            chunk = src.read(chunk_size)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise ValueError(
+                    f"Decompressed ZIP entry '{member_name}' exceeds {max_bytes} byte cap"
+                )
+            chunks.append(chunk)
+    return b"".join(chunks)
+
+
 def parse_uploaded_file_content(filename: str, raw_bytes: bytes, max_chars: int = 40000) -> Dict[str, Any]:
     """Extract readable text from txt, md, pdf, docx, xlsx, csv, and code files."""
     import io
@@ -2729,10 +2758,7 @@ def parse_uploaded_file_content(filename: str, raw_bytes: bytes, max_chars: int 
                 _MAX_DECOMP = 10 * 1024 * 1024
                 with zipfile.ZipFile(io.BytesIO(raw_bytes)) as z:
                     if "word/document.xml" in z.namelist():
-                        info = z.getinfo("word/document.xml")
-                        if info.file_size > _MAX_DECOMP:
-                            raise ValueError("Uncompressed docx entry exceeds 10 MiB cap")
-                        xml_bytes = z.read("word/document.xml")
+                        xml_bytes = _read_zip_member_bounded(z, "word/document.xml", _MAX_DECOMP)
                         tree = ET.fromstring(xml_bytes)
                         paras = []
                         for p in tree.iter():
@@ -2749,13 +2775,13 @@ def parse_uploaded_file_content(filename: str, raw_bytes: bytes, max_chars: int 
         elif ext in ("xlsx", "xls"):
             try:
                 _MAX_DECOMP = 10 * 1024 * 1024
+                remaining_budget = _MAX_DECOMP
                 with zipfile.ZipFile(io.BytesIO(raw_bytes)) as z:
                     shared_strings = []
                     if "xl/sharedStrings.xml" in z.namelist():
-                        info = z.getinfo("xl/sharedStrings.xml")
-                        if info.file_size > _MAX_DECOMP:
-                            raise ValueError("Uncompressed xlsx sharedStrings exceeds 10 MiB cap")
-                        stree = ET.fromstring(z.read("xl/sharedStrings.xml"))
+                        ss_bytes = _read_zip_member_bounded(z, "xl/sharedStrings.xml", remaining_budget)
+                        remaining_budget -= len(ss_bytes)
+                        stree = ET.fromstring(ss_bytes)
                         for si in stree.iter():
                             if si.tag.endswith("si"):
                                 item_text = "".join(t.text for t in si.iter() if t.tag.endswith("t") and t.text)
@@ -2764,10 +2790,9 @@ def parse_uploaded_file_content(filename: str, raw_bytes: bytes, max_chars: int 
                     sheets = [n for n in z.namelist() if n.startswith("xl/worksheets/sheet") and n.endswith(".xml")]
                     sheet_rows = []
                     for sheet_name in sheets[:3]:  # read up to 3 sheets
-                        info = z.getinfo(sheet_name)
-                        if info.file_size > _MAX_DECOMP:
-                            continue
-                        stree = ET.fromstring(z.read(sheet_name))
+                        sheet_bytes = _read_zip_member_bounded(z, sheet_name, remaining_budget)
+                        remaining_budget -= len(sheet_bytes)
+                        stree = ET.fromstring(sheet_bytes)
                         for row in stree.iter():
                             if row.tag.endswith("row"):
                                 cols = []
