@@ -140,10 +140,13 @@ def _verify_archive_digest(
     """Verifies downloaded zip integrity against expected_sha256 and/or release manifest.json."""
     actual_sha = _sha256_file(zip_path)
     actual_size = zip_path.stat().st_size
+    verified_digest = False
 
-    if expected_sha256:
-        if not hmac.compare_digest(actual_sha, str(expected_sha256).lower().strip()):
-            raise ValueError(f"Update archive SHA-256 mismatch ({actual_sha[:12]} != {str(expected_sha256)[:12]})")
+    cleaned_expected = str(expected_sha256 or "").lower().strip()
+    if cleaned_expected:
+        if not hmac.compare_digest(actual_sha, cleaned_expected):
+            raise ValueError(f"Update archive SHA-256 mismatch ({actual_sha[:12]} != {cleaned_expected[:12]})")
+        verified_digest = True
 
     if manifest_path and Path(manifest_path).is_file():
         m_doc = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
@@ -158,10 +161,15 @@ def _verify_archive_digest(
             if isinstance(matched_meta, dict):
                 m_sha = str(matched_meta.get("sha256", "")).lower().strip()
                 m_size = matched_meta.get("size")
-                if m_sha and not hmac.compare_digest(actual_sha, m_sha):
-                    raise ValueError(f"Manifest SHA-256 mismatch ({actual_sha[:12]} != {m_sha[:12]})")
+                if m_sha:
+                    if not hmac.compare_digest(actual_sha, m_sha):
+                        raise ValueError(f"Manifest SHA-256 mismatch ({actual_sha[:12]} != {m_sha[:12]})")
+                    verified_digest = True
                 if isinstance(m_size, int) and m_size > 0 and actual_size != m_size:
                     raise ValueError(f"Manifest file size mismatch ({actual_size} != {m_size})")
+
+    if not verified_digest:
+        raise ValueError("No valid SHA-256 digest found in pending metadata or manifest.json")
 
 
 def _copy_if_different(src: Path, dst: Path) -> None:
@@ -228,31 +236,46 @@ def check_and_apply_pending() -> bool:
         return False
 
     require_signed = os.environ.get("PAI_REQUIRE_SIGNED_UPDATE", "").strip() == "1"
+    allow_simulated = os.environ.get("PAI_ALLOW_SIMULATED_UPDATE", "").strip() == "1"
     trust_root = _find_trust_root(pai_dir)
 
-    # Reject missing staged zips unless this is explicitly a simulated developer flow
+    # Reject missing staged zips unless explicitly authorized for simulated test flows
     is_zip = bool(staged_path and os.path.isfile(staged_path) and str(staged_path).lower().endswith(".zip"))
     is_dir = bool(staged_path and os.path.isdir(staged_path))
     if not is_zip and not is_dir:
-        if not is_simulated:
-            _log_update(f"[REJECTED] Staged update archive missing or invalid: {staged_path}")
+        if not (is_simulated and allow_simulated):
+            if is_simulated:
+                _log_update(
+                    "[REJECTED] Simulated update blocked in production "
+                    "(set PAI_ALLOW_SIMULATED_UPDATE=1 for explicit test flows)."
+                )
+            else:
+                _log_update(f"[REJECTED] Staged update archive missing or invalid: {staged_path}")
             try:
                 pending_file.unlink()
             except Exception:
                 pass
             return False
-        # Simulated test flow
+        # Simulated test flow (explicitly opted in via PAI_ALLOW_SIMULATED_UPDATE=1)
         clean_v = target_version.lstrip("vV")
         _finalize_version_metadata(pai_dir, clean_v, pending_file, staged_path)
         _log_update(f"[SUCCESS] Simulated update applied cleanly for v{clean_v}.")
         return True
 
     # Cryptographic verification:
-    # - Always run full Ed25519 + Constitution check if manifest.sig exists (in staged package or signature_path)
-    #   or if PAI_REQUIRE_SIGNED_UPDATE=1.
-    # - For CI-built GitHub release archives without manifest.sig, enforce SHA-256 + manifest size + archive safety.
+    # - Staged directory updates (is_dir) ALWAYS require Ed25519 manifest.sig + trust.json
+    #   verification via Updater.verify_release (fail-closed, even when PAI_REQUIRE_SIGNED_UPDATE is unset).
+    # - Signed .zip archives or PAI_REQUIRE_SIGNED_UPDATE=1 also run full Ed25519 + Constitution verification.
+    # - Unsigned CI-built GitHub release .zip archives require valid SHA-256 digest verification + archive safety.
     has_signature = bool(signature_path and os.path.isfile(str(signature_path)))
-    if is_dir and (Path(staged_path) / "manifest.sig").is_file():
+    if is_dir:
+        if not (Path(staged_path) / "manifest.sig").is_file():
+            _log_update("[REJECTED] Staged directory update missing manifest.sig; unsigned directories are rejected.")
+            try:
+                pending_file.unlink()
+            except Exception:
+                pass
+            return False
         has_signature = True
     elif is_zip:
         try:
@@ -268,7 +291,8 @@ def check_and_apply_pending() -> bool:
                 pass
             return False
 
-    if require_signed or has_signature:
+    verified_signed = False
+    if require_signed or has_signature or is_dir:
         if not trust_root:
             _log_update("[REJECTED] Signed update required but trust.json trust root was not found.")
             try:
@@ -277,6 +301,9 @@ def check_and_apply_pending() -> bool:
                 pass
             return False
         try:
+            research_dir = Path(__file__).resolve().parent.parent / "research"
+            if research_dir.is_dir() and str(research_dir) not in sys.path:
+                sys.path.insert(0, str(research_dir))
             try:
                 from research.updater import Updater, UpdateRejected
             except ImportError:
@@ -294,6 +321,7 @@ def check_and_apply_pending() -> bool:
                     if manifest_path and os.path.isfile(str(manifest_path)) and not (Path(verify_tmp) / "manifest.json").is_file():
                         shutil.copy2(manifest_path, Path(verify_tmp) / "manifest.json")
                     updater.verify_release(verify_tmp, check_rollback=True)
+            verified_signed = True
         except Exception as verif_err:
             _log_update(f"[REJECTED] Signed update verification failed: {verif_err}")
             try:
@@ -319,6 +347,13 @@ def check_and_apply_pending() -> bool:
             except Exception:
                 pass
             return False
+    else:
+        _log_update("[REJECTED] Unsupported or unverified staged update payload.")
+        try:
+            pending_file.unlink()
+        except Exception:
+            pass
+        return False
 
     success = False
     if is_zip:
@@ -395,6 +430,13 @@ def check_and_apply_pending() -> bool:
         except Exception as exc:
             _log_update(f"[ERROR] Failed extracting update zip: {exc}")
     elif is_dir:
+        if not verified_signed:
+            _log_update("[REJECTED] Staged directory update was not cryptographically verified.")
+            try:
+                pending_file.unlink()
+            except Exception:
+                pass
+            return False
         success = True
 
     if success:

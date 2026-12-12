@@ -7,6 +7,47 @@ on:
     branches: [ master, main, build-stage ]
 
 jobs:
+  security-and-tools:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'  # Pinned CI Python runtime (Finding DZ)
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          if [ -f research/requirements.txt ]; then pip install -r research/requirements.txt; fi
+          pip install cryptography
+
+      - name: Scan Tracked Files for Secret Leaks
+        run: |
+          python tools/check_secrets.py
+
+      - name: Run Ed25519 Catalog Signing Tests
+        run: |
+          python -m unittest tools/test_sign_catalog.py -v
+
+      - name: Run E2E Security Harness Smoke Tests
+        run: |
+          python -m unittest tests/e2e_security/test_harness_smoke.py -v
+
+      - name: Run Pin Consistency Unit Tests
+        run: |
+          python -m unittest tools/test_check_pins.py -v
+
+      - name: Run Additional Tools Verification Suites
+        run: |
+          python -m unittest tools/test_docs_supported_exts.py -v
+          python -m unittest tools/test_make_catalog_input.py -v
+          python -m unittest tools/test_shadow_ba_gate.py -v
+
   python-research:
     runs-on: windows-latest
     steps:

@@ -31,8 +31,41 @@ permissions:
   contents: write
 
 jobs:
+  security-verification:
+    name: Pre-Packaging Security Verification
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          if [ -f research/requirements.txt ]; then pip install -r research/requirements.txt; fi
+          pip install cryptography
+
+      - name: Scan Tracked Files for Secret Leaks
+        run: |
+          python tools/check_secrets.py
+
+      - name: Run Ed25519 Catalog Signing Tests
+        run: |
+          python -m unittest tools/test_sign_catalog.py -v
+
+      - name: Run E2E Security Harness Smoke Tests
+        run: |
+          python -m unittest tests/e2e_security/test_harness_smoke.py -v
+
   build-and-release:
     name: Build & Publish Release
+    needs: [security-verification]
     runs-on: windows-latest
     env:
       PYTHONIOENCODING: utf-8

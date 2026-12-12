@@ -457,6 +457,230 @@ class TestUpdaterSecurity(unittest.TestCase):
             self.assertIn("bin/pai-core.exe", loaded_root.get("files", {}))
             self.assertIn("HUGUR Studio PWA", (pai_dir / "ui" / "manifest.json").read_text(encoding="utf-8"))
 
+    def _build_signed_staged_dir(
+        self,
+        parent: Path,
+        *,
+        version: str,
+        seed: bytes,
+        const_sha: str,
+        tamper_manifest: bool = False,
+        omit_signature: bool = False,
+    ) -> Path:
+        import ed25519_ref
+        from research.updater import MANIFEST, SIGNATURE, build_manifest
+
+        staged_dir = parent / f"staged-{version}"
+        (staged_dir / "ui").mkdir(parents=True, exist_ok=True)
+        (staged_dir / "ui" / "index.html").write_text(f"<html>HUGUR v{version}</html>", encoding="utf-8")
+        (staged_dir / "VERSION").write_text(version, encoding="utf-8")
+
+        manifest_bytes = build_manifest(str(staged_dir), "pai-desktop", version, const_sha)
+        sig_bytes = ed25519_ref.sign(seed, manifest_bytes)
+        if tamper_manifest:
+            tampered = json.loads(manifest_bytes.decode("utf-8"))
+            tampered["version"] = "9.9.9"
+            manifest_bytes = json.dumps(tampered, indent=2, sort_keys=True).encode("utf-8")
+        (staged_dir / MANIFEST).write_bytes(manifest_bytes)
+        if not omit_signature:
+            (staged_dir / SIGNATURE).write_bytes(sig_bytes)
+        return staged_dir
+
+    def test_apply_pending_update_rejects_unsigned_staged_directory(self):
+        """Unsigned staged directory must fail closed even when PAI_REQUIRE_SIGNED_UPDATE is unset."""
+        import hashlib
+        from desktop.apply_pending_update import check_and_apply_pending
+
+        const_sha = hashlib.sha256(b"test-constitution\n").hexdigest()
+        seed = bytes(range(32))
+
+        with tempfile.TemporaryDirectory() as td:
+            pai_dir = Path(td) / "Programs" / "HUGUR"
+            (pai_dir / "ui").mkdir(parents=True, exist_ok=True)
+            (pai_dir / "VERSION").write_text("1.5.1", encoding="utf-8")
+            (pai_dir / "ui" / "VERSION").write_text("1.5.1", encoding="utf-8")
+
+            unsigned_dir = self._build_signed_staged_dir(
+                Path(td),
+                version="1.5.4",
+                seed=seed,
+                const_sha=const_sha,
+                omit_signature=True,
+            )
+            pending = pai_dir / "pending_update.json"
+            pending.write_text(json.dumps({
+                "target_version": "1.5.4",
+                "staged_path": str(unsigned_dir),
+            }), encoding="utf-8")
+
+            env = {k: v for k, v in os.environ.items() if k != "PAI_REQUIRE_SIGNED_UPDATE"}
+            env["LOCALAPPDATA"] = td
+            with patch.dict(os.environ, env, clear=True):
+                self.assertFalse(check_and_apply_pending())
+
+            self.assertEqual((pai_dir / "VERSION").read_text(encoding="utf-8").strip(), "1.5.1")
+            self.assertEqual((pai_dir / "ui" / "VERSION").read_text(encoding="utf-8").strip(), "1.5.1")
+            self.assertFalse(pending.exists())
+
+    def test_apply_pending_update_ed25519_staged_directory_verification_and_negative_controls(self):
+        """Staged directories require valid Ed25519 Updater.verify_release against trust.json."""
+        import hashlib
+        import ed25519_ref
+        from desktop.apply_pending_update import check_and_apply_pending
+
+        const_sha = hashlib.sha256(b"test-constitution-v1\n").hexdigest()
+        trusted_seed = bytes(range(32))
+        trusted_pub = ed25519_ref.secret_to_public(trusted_seed)
+        untrusted_seed = bytes(range(10, 42))
+
+        def _write_trust(pai_dir: Path, *, revoked: bool = False) -> None:
+            trust_doc = {
+                "keys": [
+                    {"id": "rel-test-1", "public_hex": trusted_pub.hex(), "revoked": revoked},
+                ],
+                "constitution_sha256": const_sha,
+            }
+            (pai_dir / "trust.json").write_text(json.dumps(trust_doc, indent=2), encoding="utf-8")
+
+        with tempfile.TemporaryDirectory() as td:
+            pai_dir = Path(td) / "Programs" / "HUGUR"
+            (pai_dir / "ui").mkdir(parents=True, exist_ok=True)
+            (pai_dir / "VERSION").write_text("1.5.1", encoding="utf-8")
+            (pai_dir / "ui" / "VERSION").write_text("1.5.1", encoding="utf-8")
+            _write_trust(pai_dir, revoked=False)
+
+            base_env = {k: v for k, v in os.environ.items() if k != "PAI_REQUIRE_SIGNED_UPDATE"}
+            base_env["LOCALAPPDATA"] = td
+
+            # 1. Negative control: tampered manifest.json rejected fail-closed
+            tampered_dir = self._build_signed_staged_dir(
+                Path(td),
+                version="1.5.2",
+                seed=trusted_seed,
+                const_sha=const_sha,
+                tamper_manifest=True,
+            )
+            pending = pai_dir / "pending_update.json"
+            pending.write_text(json.dumps({
+                "target_version": "1.5.2",
+                "staged_path": str(tampered_dir),
+            }), encoding="utf-8")
+            with patch.dict(os.environ, base_env, clear=True):
+                self.assertFalse(check_and_apply_pending())
+            self.assertEqual((pai_dir / "VERSION").read_text(encoding="utf-8").strip(), "1.5.1")
+            self.assertFalse(pending.exists())
+
+            # 2. Negative control: untrusted Ed25519 key rejected fail-closed
+            untrusted_dir = self._build_signed_staged_dir(
+                Path(td),
+                version="1.5.3",
+                seed=untrusted_seed,
+                const_sha=const_sha,
+            )
+            pending.write_text(json.dumps({
+                "target_version": "1.5.3",
+                "staged_path": str(untrusted_dir),
+            }), encoding="utf-8")
+            with patch.dict(os.environ, base_env, clear=True):
+                self.assertFalse(check_and_apply_pending())
+            self.assertEqual((pai_dir / "VERSION").read_text(encoding="utf-8").strip(), "1.5.1")
+            self.assertFalse(pending.exists())
+
+            # 3. Negative control: revoked key in trust.json rejected fail-closed
+            _write_trust(pai_dir, revoked=True)
+            valid_dir = self._build_signed_staged_dir(
+                Path(td),
+                version="1.5.4",
+                seed=trusted_seed,
+                const_sha=const_sha,
+            )
+            pending.write_text(json.dumps({
+                "target_version": "1.5.4",
+                "staged_path": str(valid_dir),
+            }), encoding="utf-8")
+            with patch.dict(os.environ, base_env, clear=True):
+                self.assertFalse(check_and_apply_pending())
+            self.assertEqual((pai_dir / "VERSION").read_text(encoding="utf-8").strip(), "1.5.1")
+            self.assertFalse(pending.exists())
+
+            # 4. Positive control: valid Ed25519 manifest.sig + active key in trust.json succeeds
+            _write_trust(pai_dir, revoked=False)
+            pending.write_text(json.dumps({
+                "target_version": "1.5.4",
+                "staged_path": str(valid_dir),
+            }), encoding="utf-8")
+            with patch.dict(os.environ, base_env, clear=True):
+                self.assertTrue(check_and_apply_pending())
+            self.assertEqual((pai_dir / "VERSION").read_text(encoding="utf-8").strip(), "1.5.4")
+            self.assertEqual((pai_dir / "ui" / "VERSION").read_text(encoding="utf-8").strip(), "1.5.4")
+            self.assertFalse(pending.exists())
+
+    def test_apply_pending_update_rejects_zip_without_digest_or_signature_and_guards_simulated(self):
+        """Unsigned zips without valid SHA-256 digest and unflagged simulated updates fail closed."""
+        from desktop.apply_pending_update import check_and_apply_pending
+
+        with tempfile.TemporaryDirectory() as td:
+            pai_dir = Path(td) / "Programs" / "HUGUR"
+            (pai_dir / "ui").mkdir(parents=True, exist_ok=True)
+            (pai_dir / "VERSION").write_text("1.5.1", encoding="utf-8")
+
+            unsigned_zip = Path(td) / "pai-payload-1.5.5-win-x64.zip"
+            with zipfile.ZipFile(unsigned_zip, "w", zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr("ui/index.html", "<html>unsigned</html>")
+
+            # 1. Zip lacking both expected_sha256 and manifest_path is rejected
+            pending = pai_dir / "pending_update.json"
+            pending.write_text(json.dumps({
+                "target_version": "1.5.5",
+                "staged_path": str(unsigned_zip),
+            }), encoding="utf-8")
+            base_env = {
+                k: v
+                for k, v in os.environ.items()
+                if k not in ("PAI_REQUIRE_SIGNED_UPDATE", "PAI_ALLOW_SIMULATED_UPDATE")
+            }
+            base_env["LOCALAPPDATA"] = td
+            with patch.dict(os.environ, base_env, clear=True):
+                self.assertFalse(check_and_apply_pending())
+            self.assertEqual((pai_dir / "VERSION").read_text(encoding="utf-8").strip(), "1.5.1")
+            self.assertFalse(pending.exists())
+
+            # 2. Zip with empty/digest-less manifest.json is also rejected fail-closed
+            empty_manifest = Path(td) / "empty_manifest.json"
+            empty_manifest.write_text(json.dumps({"format": 1, "files": {}}), encoding="utf-8")
+            pending.write_text(json.dumps({
+                "target_version": "1.5.5",
+                "staged_path": str(unsigned_zip),
+                "manifest_path": str(empty_manifest),
+            }), encoding="utf-8")
+            with patch.dict(os.environ, base_env, clear=True):
+                self.assertFalse(check_and_apply_pending())
+            self.assertEqual((pai_dir / "VERSION").read_text(encoding="utf-8").strip(), "1.5.1")
+            self.assertFalse(pending.exists())
+
+            # 3. Simulated update rejected in production when PAI_ALLOW_SIMULATED_UPDATE is unset
+            pending.write_text(json.dumps({
+                "target_version": "1.5.6",
+                "staged_path": None,
+                "is_simulated": True,
+            }), encoding="utf-8")
+            with patch.dict(os.environ, base_env, clear=True):
+                self.assertFalse(check_and_apply_pending())
+            self.assertEqual((pai_dir / "VERSION").read_text(encoding="utf-8").strip(), "1.5.1")
+            self.assertFalse(pending.exists())
+
+            # 4. Simulated update permitted only with explicit PAI_ALLOW_SIMULATED_UPDATE=1
+            pending.write_text(json.dumps({
+                "target_version": "1.5.6",
+                "staged_path": None,
+                "is_simulated": True,
+            }), encoding="utf-8")
+            sim_env = dict(base_env, PAI_ALLOW_SIMULATED_UPDATE="1")
+            with patch.dict(os.environ, sim_env, clear=True):
+                self.assertTrue(check_and_apply_pending())
+            self.assertEqual((pai_dir / "VERSION").read_text(encoding="utf-8").strip(), "1.5.6")
+            self.assertFalse(pending.exists())
+
 
 class TestUIAndCSPSecurity(unittest.TestCase):
     """FINDING-09: Tauri CSP and URL sanitization."""
