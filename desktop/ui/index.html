@@ -33,14 +33,14 @@
       </div>
     </div>
     <div class="titlebar-window-controls" id="titlebar-window-controls">
-      <button type="button" class="titlebar-ctrl-btn btn-win-minimize" id="win-btn-minimize" title="Minimize">
-        <svg viewBox="0 0 12 12" width="10" height="10"><rect x="1" y="5.5" width="10" height="1" fill="currentColor"></rect></svg>
+      <button type="button" class="titlebar-ctrl-btn btn-win-minimize" id="win-btn-minimize" title="Minimize" aria-label="Minimize window">
+        <svg viewBox="0 0 12 12" width="10" height="10" aria-hidden="true"><rect x="1" y="5.5" width="10" height="1" fill="currentColor"></rect></svg>
       </button>
-      <button type="button" class="titlebar-ctrl-btn btn-win-maximize" id="win-btn-maximize" title="Maximize">
-        <svg viewBox="0 0 12 12" width="10" height="10"><rect x="1.5" y="1.5" width="9" height="9" fill="none" stroke="currentColor" stroke-width="1"></rect></svg>
+      <button type="button" class="titlebar-ctrl-btn btn-win-maximize" id="win-btn-maximize" title="Maximize" aria-label="Maximize window">
+        <svg viewBox="0 0 12 12" width="10" height="10" aria-hidden="true"><rect x="1.5" y="1.5" width="9" height="9" fill="none" stroke="currentColor" stroke-width="1"></rect></svg>
       </button>
-      <button type="button" class="titlebar-ctrl-btn btn-win-close" id="win-btn-close" title="Close">
-        <svg viewBox="0 0 12 12" width="10" height="10"><path d="M2 2 L10 10 M10 2 L2 10" stroke="currentColor" stroke-width="1.2"></path></svg>
+      <button type="button" class="titlebar-ctrl-btn btn-win-close" id="win-btn-close" title="Close" aria-label="Close window">
+        <svg viewBox="0 0 12 12" width="10" height="10" aria-hidden="true"><path d="M2 2 L10 10 M10 2 L2 10" stroke="currentColor" stroke-width="1.2"></path></svg>
       </button>
     </div>
   </div>
@@ -58,7 +58,7 @@
           <span class="brand-sub">LOCAL WORKSTATION</span>
         </div>
         <button type="button" id="btn-toggle-sidebar" class="btn-sidebar-toggle" title="Collapse / Expand Sidebar (Ctrl+B)" aria-label="Toggle Sidebar">
-          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <rect x="3" y="3" width="18" height="18" rx="2"></rect>
             <line x1="9" y1="3" x2="9" y2="21"></line>
           </svg>
@@ -142,9 +142,9 @@
           <div class="nav-controls-group">
             <!-- Model Selector (with Cascading Cloud Provider Flyout Submenus) -->
             <div class="nav-control-item" id="nav-model-picker-wrapper">
-              <svg class="box-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="2" width="20" height="8" rx="2" ry="2"></rect><rect x="2" y="14" width="20" height="8" rx="2" ry="2"></rect><line x1="6" y1="6" x2="6.01" y2="6"></line><line x1="6" y1="18" x2="6.01" y2="18"></line></svg>
-              <span class="nav-control-label">Model:</span>
-              <select id="header-model-select" class="nav-control-select hidden-accessible">
+              <svg class="box-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="2" y="2" width="20" height="8" rx="2" ry="2"></rect><rect x="2" y="14" width="20" height="8" rx="2" ry="2"></rect><line x1="6" y1="6" x2="6.01" y2="6"></line><line x1="6" y1="18" x2="6.01" y2="18"></line></svg>
+              <label id="label-header-model" for="header-model-select" class="nav-control-label">Model:</label>
+              <select id="header-model-select" class="nav-control-select hidden-accessible" aria-labelledby="label-header-model">
                 <option value="">Loading installed models...</option>
               </select>
               <div class="custom-model-dropdown" id="custom-model-dropdown">
@@ -160,13 +160,13 @@
 
             <!-- Project Selector Dropdown & Browse Action -->
             <div class="nav-control-item">
-              <svg class="box-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>
-              <span class="nav-control-label">Project:</span>
-              <select id="header-project-select" class="nav-control-select">
+              <svg class="box-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>
+              <label id="label-header-project" for="header-project-select" class="nav-control-label">Project:</label>
+              <select id="header-project-select" class="nav-control-select" aria-labelledby="label-header-project">
                 <option value="">No Active Project (Global)</option>
               </select>
-              <button type="button" class="btn-nav-browse" id="btn-header-browse-folder" title="Browse / Add project workspace folder">
-                <svg class="btn-icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path><line x1="12" y1="11" x2="12" y2="17"></line><line x1="9" y1="14" x2="15" y2="14"></line></svg>
+              <button type="button" class="btn-nav-browse" id="btn-header-browse-folder" title="Browse / Add project workspace folder" aria-label="Browse project workspace folder">
+                <svg class="btn-icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path><line x1="12" y1="11" x2="12" y2="17"></line><line x1="9" y1="14" x2="15" y2="14"></line></svg>
               </button>
             </div>
           </div>
@@ -353,7 +353,7 @@
                 <svg class="banner-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>
                 <span>Workspace: <strong id="chat-project-name">None</strong></span>
                 <span class="banner-path" id="chat-project-path"></span>
-                <button type="button" class="btn-clear-proj" id="btn-clear-chat-proj" title="Detach project">&times;</button>
+                <button type="button" class="btn-clear-proj" id="btn-clear-chat-proj" title="Detach project" aria-label="Detach active project"><span aria-hidden="true">&times;</span></button>
               </div>
 
               <div id="chat-drop-overlay" class="chat-drop-overlay hidden">
@@ -407,12 +407,13 @@
                     <span class="cid-badge" id="cid-badge">Question</span>
                     <span class="cid-title" id="cid-title">Please choose an option</span>
                   </div>
-                  <button type="button" class="cid-close-btn" id="cid-dismiss-btn" title="Dismiss (Esc)">&times;</button>
+                  <button type="button" class="cid-close-btn" id="cid-dismiss-btn" title="Dismiss (Esc)" aria-label="Dismiss prompt"><span aria-hidden="true">&times;</span></button>
                 </div>
                 <div class="cid-subtitle hidden" id="cid-subtitle"></div>
                 <pre class="cid-command-preview font-mono-target hidden" id="cid-command-preview"></pre>
                 <div class="cid-options-list" id="cid-options-list"></div>
                 <form id="cid-custom-form" class="cid-custom-row">
+                  <label class="hidden-accessible" for="cid-custom-input">Custom response</label>
                   <input type="text" id="cid-custom-input" class="form-input form-input-sm cid-custom-input" placeholder="Or enter your own custom answer..." autocomplete="off" />
                   <button type="submit" id="cid-custom-submit" class="btn btn-primary btn-xs">Send</button>
                 </form>
@@ -428,18 +429,20 @@
               </div>
 
               <form id="chat-form" class="chat-form">
-                <button type="button" id="btn-attach-file" class="btn-attach-file" title="Attach documents, spreadsheets, PDFs, or code files (.doc, .docx, .txt, .pdf, .xls, .xlsx, .csv, .md)">
-                  <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"></path></svg>
+                <button type="button" id="btn-attach-file" class="btn-attach-file" title="Attach documents, spreadsheets, PDFs, or code files (.doc, .docx, .txt, .pdf, .xls, .xlsx, .csv, .md)" aria-label="Attach files">
+                  <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"></path></svg>
                 </button>
+                <label class="hidden-accessible" for="chat-file-input">Attach files to chat</label>
                 <input type="file" id="chat-file-input" class="hidden" style="display: none !important; opacity: 0; position: absolute; pointer-events: none; width: 0; height: 0;" multiple accept=".txt,.md,.pdf,.doc,.docx,.xls,.xlsx,.csv,.json,.py,.js,.ts,.html,.css,.xml,.yaml,.yml,.log" />
+                <label class="hidden-accessible" for="chat-input">Chat message</label>
                 <textarea
                   id="chat-input"
                   class="chat-textarea"
                   placeholder="Ask anything, type @ for 280+ specialist agents, or / for commands (/mail, /team, /image, /help)..."
                   rows="1"
                 ></textarea>
-                <button type="submit" id="btn-send" class="btn-send" title="Send message">
-                  <svg class="send-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                <button type="submit" id="btn-send" class="btn-send" title="Send message" aria-label="Send message">
+                  <svg class="send-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <line x1="12" y1="19" x2="12" y2="5"></line>
                     <polyline points="5 12 12 5 19 12"></polyline>
                   </svg>
@@ -541,6 +544,7 @@
 
                   <!-- Code Content Textarea -->
                   <div class="code-editor-pane">
+                    <label class="hidden-accessible" for="code-editor-textarea">Code editor</label>
                     <textarea id="code-editor-textarea" class="code-editor-textarea font-mono-target" placeholder="File content will appear here when opened..." spellcheck="false" readonly></textarea>
                   </div>
                 </div>
@@ -608,11 +612,11 @@
             <form id="form-add-mcp" class="mcp-add-form mb-4">
               <div class="form-row-grid">
                 <div class="form-group">
-                  <label class="form-label">Server Name</label>
+                  <label for="mcp-name-input" class="form-label">Server Name</label>
                   <input type="text" id="mcp-name-input" class="form-input" placeholder="e.g. github-mcp, filesystem-tools" required />
                 </div>
                 <div class="form-group">
-                  <label class="form-label">Transport</label>
+                  <label for="mcp-transport-select" class="form-label">Transport</label>
                   <select id="mcp-transport-select" class="form-input">
                     <option value="stdio">STDIO (Local Subprocess)</option>
                     <option value="sse">Streamable HTTP / SSE (Remote)</option>
@@ -620,21 +624,21 @@
                 </div>
               </div>
               <div class="form-group mb-2">
-                <label class="form-label">Execution Command / Endpoint URL</label>
+                <label for="mcp-cmd-input" class="form-label">Execution Command / Endpoint URL</label>
                 <input type="text" id="mcp-cmd-input" class="form-input font-mono-target" placeholder="e.g. github-mcp-server stdio or https://api.githubcopilot.com/mcp/" required />
               </div>
               <div class="form-row-grid mb-2">
                 <div class="form-group">
-                  <label class="form-label">Toolsets (Optional, comma-separated)</label>
+                  <label for="mcp-toolsets-input" class="form-label">Toolsets (Optional, comma-separated)</label>
                   <input type="text" id="mcp-toolsets-input" class="form-input font-mono-target" placeholder="e.g. repos,issues,pull_requests" />
                 </div>
                 <div class="form-group">
-                  <label class="form-label">DPAPI Vault Token (Optional, encrypted at rest)</label>
+                  <label for="mcp-secret-input" class="form-label">DPAPI Vault Token (Optional, encrypted at rest)</label>
                   <input type="password" id="mcp-secret-input" class="form-input" placeholder="Token/PAT stored encrypted (never in mcp_servers.json)" />
                 </div>
               </div>
               <div class="form-group mb-2">
-                <label class="form-label">Description (Optional)</label>
+                <label for="mcp-desc-input" class="form-label">Description (Optional)</label>
                 <input type="text" id="mcp-desc-input" class="form-input" placeholder="e.g. Local workspace sandboxed file inspection" />
               </div>
               <div class="flex-between mb-3">
@@ -667,6 +671,7 @@
                   <p class="text-muted text-xs mb-0">Official &amp; community-verified GitHub MCP servers ready for 1-click sandboxed integration.</p>
                 </div>
                 <div class="flex-center-gap">
+                  <label class="hidden-accessible" for="mcp-registry-search">Filter MCP registry</label>
                   <input type="text" id="mcp-registry-search" class="form-input form-input-sm" placeholder="Filter MCP registry..." style="width: 190px;" />
                   <button type="button" id="btn-sync-github-mcp" class="btn btn-secondary btn-xs" title="Fetch live GitHub star counts">Sync GitHub Stars</button>
                 </div>
@@ -706,20 +711,20 @@
             <form id="form-add-plugin" class="plugin-add-form mb-4">
               <div class="form-row-grid">
                 <div class="form-group">
-                  <label class="form-label">Plugin Name</label>
+                  <label for="plugin-name-input" class="form-label">Plugin Name</label>
                   <input type="text" id="plugin-name-input" class="form-input" placeholder="e.g. NextJS Scaffold Engine" required />
                 </div>
                 <div class="form-group">
-                  <label class="form-label">Category</label>
+                  <label for="plugin-cat-input" class="form-label">Category</label>
                   <input type="text" id="plugin-cat-input" class="form-input" placeholder="e.g. Web Development" />
                 </div>
               </div>
               <div class="form-group mb-2">
-                <label class="form-label">Capability Description</label>
+                <label for="plugin-desc-input" class="form-label">Capability Description</label>
                 <input type="text" id="plugin-desc-input" class="form-input" placeholder="e.g. Generates React and Tailwind components with unit tests" required />
               </div>
               <div class="form-group mb-3">
-                <label class="form-label">SKILL.md Behavioral Instructions (Optional, injected safely on match)</label>
+                <label for="plugin-skill-input" class="form-label">SKILL.md Behavioral Instructions (Optional, injected safely on match)</label>
                 <textarea id="plugin-skill-input" class="form-input" rows="2" placeholder="e.g. Always include strict TypeScript types and Vitest unit specs."></textarea>
               </div>
               <button type="submit" class="btn btn-secondary btn-sm flex-center-gap">
@@ -746,6 +751,7 @@
               <span class="mcp-policy-pill live" id="ecc-skills-count-badge">Loading ECC skills...</span>
             </div>
             <div class="agency-browser-controls mb-3">
+              <label class="hidden-accessible" for="ecc-skills-search-input">Search ECC skills</label>
               <input type="text" id="ecc-skills-search-input" class="form-input" placeholder="Search 320+ ECC skills (e.g. security, python, react, tdd, docker, database)..." />
             </div>
             <div class="skills-grid agency-catalog-grid" id="ecc-skills-grid">
@@ -767,7 +773,9 @@
             </div>
 
             <div class="agency-browser-controls mb-3">
+              <label class="hidden-accessible" for="agency-search-input">Search Agency and ECC roles</label>
               <input type="text" id="agency-search-input" class="form-input" placeholder="Search curated Agency & ECC roles (e.g. tdd-guide, security-reviewer, frontend, devops, python)..." />
+              <label class="hidden-accessible" for="agency-division-filter">Filter roles by division</label>
               <select id="agency-division-filter" class="select-field" style="max-width: 240px;">
                 <option value="all">All Divisions</option>
               </select>
@@ -861,11 +869,11 @@
             <p class="text-muted mb-3">Pull any open-weight model from the Ollama library or HuggingFace (e.g. <code>deepseek-r1:1.5b</code>, <code>mistral:7b</code>, <code>phi3:mini</code>, <code>starcoder2</code>, <code>dolphin-llama3</code>) into your selected storage path.</p>
             <div class="custom-pull-form-grid mb-3">
               <div class="form-group mb-2">
-                <label class="form-label">Model Tag or Identifier</label>
+                <label for="pull-model-name" class="form-label">Model Tag or Identifier</label>
                 <input type="text" id="pull-model-name" class="form-input font-mono-target" placeholder="e.g. deepseek-r1:1.5b, mistral:7b, qwen2.5:3b" required />
               </div>
               <div class="form-group mb-2">
-                <label class="form-label">Target Download Directory</label>
+                <label for="pull-model-target-path" class="form-label">Target Download Directory</label>
                 <div class="input-with-button">
                   <input type="text" id="pull-model-target-path" class="form-input font-mono-target" placeholder="Uses active model storage folder" />
                   <button type="button" class="btn btn-secondary btn-sm" id="btn-browse-pull-path">Browse</button>
@@ -927,7 +935,7 @@
 
             <div class="form-row-grid mb-3">
               <div class="form-group mb-0">
-                <label class="form-label">Base Model Recipe</label>
+                <label for="ft-recipe-select" class="form-label">Base Model Recipe</label>
                 <select id="ft-recipe-select" class="form-input">
                   <option value="gemma3-270m">Gemma 3 270M Instruct (Ultra-Light QLoRA, >=4GB VRAM)</option>
                   <option value="gemma3-1b">Gemma 3 1B Instruct (Edge QLoRA, >=6GB VRAM)</option>
@@ -938,7 +946,7 @@
                 </select>
               </div>
               <div class="form-group mb-0">
-                <label class="form-label">Output Model Name (Ollama Tag)</label>
+                <label for="ft-output-name" class="form-label">Output Model Name (Ollama Tag)</label>
                 <input type="text" id="ft-output-name" class="form-input font-mono-target" value="hugur-custom-lora" placeholder="e.g. hugur-custom-lora" />
               </div>
             </div>
@@ -1039,8 +1047,8 @@
                 <label for="cfg-api-key" class="form-label">API Key</label>
                 <div class="input-pw-wrap">
                   <input type="password" id="cfg-api-key" class="input-text" placeholder="Enter API Key (or leave blank for Zero-Key / FreeLLMAPI local :3001)" />
-                  <button type="button" class="btn btn-secondary btn-pw-toggle" id="btn-toggle-key-visibility" title="Toggle visibility">
-                    <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
+                  <button type="button" class="btn btn-secondary btn-pw-toggle" id="btn-toggle-key-visibility" title="Toggle visibility" aria-label="Show API key" aria-pressed="false">
+                    <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
                   </button>
                 </div>
                 <span class="field-hint">Your secret key (optional for Zero-Key presets or FreeLLMAPI :3001). Saved strictly in ~/.pai/cloud_ai.json (Threat T22 compliant).</span>
@@ -1048,8 +1056,8 @@
 
               <!-- 4. Capability / Type -->
               <div class="form-group mb-3">
-                <label class="form-label">Model Capability</label>
-                <div class="radio-pill-group">
+                <span class="form-label" id="label-model-capability">Model Capability</span>
+                <div class="radio-pill-group" role="radiogroup" aria-labelledby="label-model-capability">
                   <label class="radio-pill">
                     <input type="radio" name="model-type" value="chat" checked />
                     <span>Text & Reasoning / Chat</span>
@@ -1091,6 +1099,7 @@
             </div>
             <p class="text-muted text-sm mb-3">Optional GitHub Personal Access Token (PAT) stored encrypted via Windows DPAPI. Public repos &amp; local Git remotes use your configured Git credentials automatically.</p>
             <div class="input-group">
+              <label class="hidden-accessible" for="github-token-input">GitHub personal access token</label>
               <input type="password" id="github-token-input" class="input-text" placeholder="Enter GitHub Personal Access Token (ghp_... or github_pat_...) to enable repo/PR creation..." />
               <button type="button" id="btn-save-github-token" class="btn btn-primary btn-sm">Save GitHub Token</button>
               <button type="button" id="btn-clear-github-token" class="btn btn-secondary btn-sm">Clear</button>
@@ -1183,6 +1192,7 @@
               <p class="text-muted text-sm mb-3">Query Wikipedia and real-time internet search results with live citations and ground truth extraction.</p>
               
               <div class="input-group mb-3">
+                <label class="hidden-accessible" for="tool-search-query">Web knowledge search query</label>
                 <input type="text" id="tool-search-query" class="input-text" placeholder="e.g. President of Sri Lanka, Latest AI model releases, Python 3.14 features..." />
                 <button id="btn-run-search" class="btn btn-primary">
                   <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
@@ -1265,6 +1275,7 @@
               </div>
               <details class="hm-voice-details mt-2">
                 <summary class="text-xs text-muted">Optional: Match My Writing Style (Voice Sample)</summary>
+                <label class="hidden-accessible" for="humanizer-voice-sample">Writing style voice sample</label>
                 <textarea id="humanizer-voice-sample" class="humanizer-textarea hm-voice-textarea mt-2" placeholder="Paste 1-2 paragraphs of your own natural writing here so Hybrid mode mirrors your sentence rhythm and tone (facts are never copied)."></textarea>
               </details>
             </div>
@@ -1334,12 +1345,14 @@
                     <span id="hm-source-risk-pill" class="hm-risk-pill hidden"></span>
                   </div>
                   <div class="hm-pane-actions">
+                    <label class="hidden-accessible" for="humanizer-file-input">Upload document for AI detection or humanization</label>
                     <input type="file" id="humanizer-file-input" accept=".pdf,.docx,.doc,.txt,.md,.csv,.log" class="hidden" />
                     <button type="button" id="btn-humanizer-upload" class="btn btn-secondary btn-xs" title="Extract text from PDF, DOCX, TXT, or Markdown">Upload PDF / DOCX / TXT</button>
                     <span class="text-muted text-xs font-mono" id="humanizer-input-counts">0 words · 0 sentences</span>
                   </div>
                 </div>
                 <div id="hm-loaded-file-pill" class="hm-file-pill hidden"></div>
+                <label class="hidden-accessible" for="humanizer-input-text">Source text to analyze or humanize</label>
                 <textarea id="humanizer-input-text" class="humanizer-textarea" placeholder="Paste text or drag & drop a PDF, DOCX, TXT, or MD file here to detect AI, check grammar/plagiarism, or humanize without altering meaning..."></textarea>
                 <div class="hm-source-footer mt-3">
                   <span class="text-muted text-xs" id="humanizer-status-tag">Ready</span>
@@ -1373,6 +1386,7 @@
                 </div>
 
                 <div id="hm-pane-output" class="hm-tab-pane">
+                  <label class="hidden-accessible" for="humanizer-output-text">Humanized output text</label>
                   <textarea id="humanizer-output-text" class="humanizer-textarea" readonly placeholder="Humanized text will appear here. All numbers, citations, protected terms, and negations are guarded against drift."></textarea>
                 </div>
                 <div id="hm-pane-heatmap" class="hm-tab-pane hidden">
@@ -1440,8 +1454,8 @@
             </div>
 
             <div class="form-group mb-4">
-              <label class="form-label">Color Mode</label>
-              <div class="radio-pill-group">
+              <span class="form-label" id="label-color-mode">Color Mode</span>
+              <div class="radio-pill-group" role="radiogroup" aria-labelledby="label-color-mode">
                 <label class="radio-pill flex-center-gap">
                   <input type="radio" name="setting-color-mode" value="dark" checked />
                   <svg class="pill-icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>
@@ -1487,8 +1501,8 @@
             </p>
 
             <div class="form-group mb-3">
-              <label class="form-label" style="font-weight: 600;">Window Close Action</label>
-              <div class="radio-pill-group" id="group-close-behavior">
+              <span class="form-label" id="label-close-behavior" style="font-weight: 600;">Window Close Action</span>
+              <div class="radio-pill-group" id="group-close-behavior" role="radiogroup" aria-labelledby="label-close-behavior">
                 <label class="radio-pill flex-center-gap">
                   <input type="radio" name="setting-close-behavior" value="tray" checked />
                   <span><strong>Run in Background (Minimize to System Tray)</strong> <em>(Recommended)</em></span>
@@ -1504,7 +1518,7 @@
             </div>
 
             <div class="form-group mb-3">
-              <label class="form-label" style="font-weight: 600;">Desktop Notifications</label>
+              <span class="form-label" style="font-weight: 600;">Desktop Notifications</span>
               <label class="checkbox-container" style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
                 <input type="checkbox" id="setting-notify-complete" checked />
                 <span style="font-size: 13px;">Show Windows Desktop Notification when a background task or Cowork sprint completes</span>
@@ -1539,7 +1553,7 @@
               </div>
 
               <div class="form-group">
-                <label class="form-label">Auto-Check on Startup</label>
+                <span class="form-label">Auto-Check on Startup</span>
                 <div style="margin-top: 10px;">
                   <label class="checkbox-container flex-center-gap" style="cursor: pointer;">
                     <input type="checkbox" id="setting-auto-check-update" checked />
@@ -1717,8 +1731,8 @@
             <div class="hw-inline-controls" id="hw-resource-inline-panel">
               <div class="hw-inline-toolbar">
                 <div class="flex-center-gap" style="flex-wrap: wrap;">
-                  <span class="telemetry-label" style="margin-right: 4px;">KV &amp; Context Profile:</span>
-                  <select id="setting-hw-profile" class="select-field" style="min-width: 190px; padding: 5px 10px; font-size: 12px;">
+                  <label id="label-setting-hw-profile" for="setting-hw-profile" class="telemetry-label" style="margin-right: 4px;">KV &amp; Context Profile:</label>
+                  <select id="setting-hw-profile" class="select-field" aria-labelledby="label-setting-hw-profile" style="min-width: 190px; padding: 5px 10px; font-size: 12px;">
                     <option value="auto_balanced">Auto Balanced (Default)</option>
                     <option value="max_context">Max Context Window (q8_0 KV)</option>
                     <option value="max_speed">Max Decode Speed (GPU Priority)</option>
@@ -1876,14 +1890,26 @@
               <!-- Inline Hire Specialist Drawer (Collapsed by default) -->
               <div class="office-hire-drawer hidden" id="office-hire-drawer">
                 <div class="office-hire-grid">
-                  <input type="text" id="hire-role-title" class="input-text" placeholder="Specialist Title (e.g. Audio & SFX Engineer)" />
-                  <select id="hire-reports-to" class="select-field">
-                    <option value="project_manager">Reports to: Project Manager</option>
-                    <option value="planner">Reports to: Architect</option>
-                    <option value="senior_developer">Reports to: Senior Dev</option>
-                  </select>
-                  <input type="text" id="hire-charter" class="input-text" placeholder="Short mission charter &amp; scope..." />
-                  <input type="text" id="hire-skills" class="input-text" placeholder="Skills comma-sep (e.g. web_audio,security)" />
+                  <div class="form-group mb-0">
+                    <label for="hire-role-title" class="form-label">Specialist Title</label>
+                    <input type="text" id="hire-role-title" class="input-text" placeholder="Specialist Title (e.g. Audio & SFX Engineer)" />
+                  </div>
+                  <div class="form-group mb-0">
+                    <label for="hire-reports-to" class="form-label">Reports To</label>
+                    <select id="hire-reports-to" class="select-field">
+                      <option value="project_manager">Reports to: Project Manager</option>
+                      <option value="planner">Reports to: Architect</option>
+                      <option value="senior_developer">Reports to: Senior Dev</option>
+                    </select>
+                  </div>
+                  <div class="form-group mb-0">
+                    <label for="hire-charter" class="form-label">Mission Charter</label>
+                    <input type="text" id="hire-charter" class="input-text" placeholder="Short mission charter &amp; scope..." />
+                  </div>
+                  <div class="form-group mb-0">
+                    <label for="hire-skills" class="form-label">Skills</label>
+                    <input type="text" id="hire-skills" class="input-text" placeholder="Skills comma-sep (e.g. web_audio,security)" />
+                  </div>
                   <div class="flex-center-gap">
                     <button type="button" class="btn btn-primary btn-xs" id="btn-confirm-hire-agent">Add to Org</button>
                     <button type="button" class="btn btn-secondary btn-xs" id="btn-cancel-hire-agent">Cancel</button>
@@ -1957,16 +1983,22 @@
               <!-- Pane 1: Tickets -->
               <div id="office-ctrl-pane-tickets" class="office-ctrl-pane">
                 <div class="office-inline-form mb-2">
-                  <input type="text" id="ticket-new-title" class="input-text" placeholder="Create backlog ticket (e.g. Fix WebGL resize handler)" />
-                  <select id="ticket-new-assignee" class="select-field" style="max-width: 170px;">
-                    <option value="senior_developer">Senior Dev</option>
-                    <option value="specialist_developer">Specialist Dev</option>
-                    <option value="planner">Architect</option>
-                    <option value="explorer">Codebase Scout</option>
-                    <option value="qa_engineer">QA Auditor</option>
-                    <option value="debugger">Debugger</option>
-                    <option value="project_manager">Project Manager</option>
-                  </select>
+                  <div class="form-group mb-0" style="flex: 1; min-width: 160px;">
+                    <label for="ticket-new-title" class="form-label">Ticket Title</label>
+                    <input type="text" id="ticket-new-title" class="input-text" placeholder="Create backlog ticket (e.g. Fix WebGL resize handler)" />
+                  </div>
+                  <div class="form-group mb-0" style="max-width: 170px;">
+                    <label for="ticket-new-assignee" class="form-label">Assignee</label>
+                    <select id="ticket-new-assignee" class="select-field" style="max-width: 170px;">
+                      <option value="senior_developer">Senior Dev</option>
+                      <option value="specialist_developer">Specialist Dev</option>
+                      <option value="planner">Architect</option>
+                      <option value="explorer">Codebase Scout</option>
+                      <option value="qa_engineer">QA Auditor</option>
+                      <option value="debugger">Debugger</option>
+                      <option value="project_manager">Project Manager</option>
+                    </select>
+                  </div>
                   <button type="button" class="btn btn-secondary btn-sm" id="btn-add-ticket">+ Add Ticket</button>
                 </div>
                 <div id="office-ticket-board" class="office-list-stack">
@@ -1977,13 +2009,19 @@
               <!-- Pane 2: Routines -->
               <div id="office-ctrl-pane-routines" class="office-ctrl-pane hidden">
                 <div class="office-inline-form mb-2">
-                  <input type="text" id="routine-new-title" class="input-text" placeholder="Recurring routine title (e.g. Hourly QA &amp; Smoke Check)" />
-                  <select id="routine-new-role" class="select-field" style="max-width: 165px;">
-                    <option value="qa_engineer">QA Auditor</option>
-                    <option value="explorer">Codebase Scout</option>
-                    <option value="debugger">Debugger</option>
-                    <option value="project_manager">Project Manager</option>
-                  </select>
+                  <div class="form-group mb-0" style="flex: 1; min-width: 160px;">
+                    <label for="routine-new-title" class="form-label">Routine Title</label>
+                    <input type="text" id="routine-new-title" class="input-text" placeholder="Recurring routine title (e.g. Hourly QA &amp; Smoke Check)" />
+                  </div>
+                  <div class="form-group mb-0" style="max-width: 165px;">
+                    <label for="routine-new-role" class="form-label">Assigned Role</label>
+                    <select id="routine-new-role" class="select-field" style="max-width: 165px;">
+                      <option value="qa_engineer">QA Auditor</option>
+                      <option value="explorer">Codebase Scout</option>
+                      <option value="debugger">Debugger</option>
+                      <option value="project_manager">Project Manager</option>
+                    </select>
+                  </div>
                   <button type="button" class="btn btn-secondary btn-sm" id="btn-add-routine">+ Add Routine</button>
                 </div>
                 <div id="office-routines-list" class="office-list-stack">
@@ -1994,14 +2032,23 @@
               <!-- Pane 3: PARA Organizational Memory -->
               <div id="office-ctrl-pane-para" class="office-ctrl-pane hidden">
                 <div class="office-inline-form mb-2">
-                  <select id="para-new-cat" class="select-field" style="max-width: 120px;">
-                    <option value="projects">Projects</option>
-                    <option value="areas">Areas</option>
-                    <option value="resources">Resources</option>
-                    <option value="daily">Daily Note</option>
-                  </select>
-                  <input type="text" id="para-new-name" class="input-text" style="max-width: 160px;" placeholder="Topic (e.g. architecture)" />
-                  <input type="text" id="para-new-content" class="input-text" placeholder="Save enduring team convention or architecture decision..." />
+                  <div class="form-group mb-0" style="max-width: 120px;">
+                    <label for="para-new-cat" class="form-label">Category</label>
+                    <select id="para-new-cat" class="select-field" style="max-width: 120px;">
+                      <option value="projects">Projects</option>
+                      <option value="areas">Areas</option>
+                      <option value="resources">Resources</option>
+                      <option value="daily">Daily Note</option>
+                    </select>
+                  </div>
+                  <div class="form-group mb-0" style="max-width: 160px;">
+                    <label for="para-new-name" class="form-label">Topic</label>
+                    <input type="text" id="para-new-name" class="input-text" style="max-width: 160px;" placeholder="Topic (e.g. architecture)" />
+                  </div>
+                  <div class="form-group mb-0" style="flex: 1; min-width: 160px;">
+                    <label for="para-new-content" class="form-label">Memory Entry</label>
+                    <input type="text" id="para-new-content" class="input-text" placeholder="Save enduring team convention or architecture decision..." />
+                  </div>
                   <button type="button" class="btn btn-secondary btn-sm" id="btn-add-para">+ Save Memory</button>
                 </div>
                 <div id="office-para-list" class="office-list-stack">
@@ -2058,9 +2105,12 @@
                 <span class="text-muted text-sm font-mono" id="ag-target-workspace-badge">Target: Active Project Workspace</span>
               </div>
 
-              <div class="task-form mb-3">
-                <input type="text" id="antigravity-task-input" class="input-text" placeholder="e.g. Build an interactive Three.js 3D solar system with orbital physics and controls" />
-                <button id="btn-run-antigravity" class="btn btn-accent">Run Autonomous Agent</button>
+              <div class="form-group mb-3">
+                <label for="antigravity-task-input" class="form-label">Autonomous Objective</label>
+                <div class="task-form">
+                  <input type="text" id="antigravity-task-input" class="input-text" placeholder="e.g. Build an interactive Three.js 3D solar system with orbital physics and controls" />
+                  <button id="btn-run-antigravity" class="btn btn-accent">Run Autonomous Agent</button>
+                </div>
               </div>
 
               <div class="console-box font-mono-target" id="antigravity-log">
@@ -2170,8 +2220,8 @@
           <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path></svg>
           <span>System Environment & Model Initialization</span>
         </h3>
-        <button type="button" class="btn-close-modal" id="btn-close-preflight" title="Close">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        <button type="button" class="btn-close-modal" id="btn-close-preflight" title="Close" aria-label="Close system initialization dialog">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
         </button>
       </div>
       <div class="modal-body">
@@ -2204,8 +2254,8 @@
           </svg>
           <span>Uninstall Local Model</span>
         </h3>
-        <button type="button" class="btn-close-modal" id="btn-close-delete-modal" title="Close">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        <button type="button" class="btn-close-modal" id="btn-close-delete-modal" title="Close" aria-label="Close uninstall model dialog">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
         </button>
       </div>
       <div class="modal-body">
@@ -2261,8 +2311,8 @@
           </svg>
           <span id="install-modal-title">Install AI Model</span>
         </h3>
-        <button type="button" class="btn-close-modal" id="btn-close-install-modal" title="Close">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        <button type="button" class="btn-close-modal" id="btn-close-install-modal" title="Close" aria-label="Close install model dialog">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
         </button>
       </div>
       <div class="modal-body">
@@ -2436,8 +2486,8 @@
           <button type="button" class="btn-floating-action btn-floating-restart hidden" id="btn-floating-update-restart" title="Restart to Install Update Now">
             <span>Restart ↻</span>
           </button>
-          <button type="button" class="btn-floating-action text-muted" id="btn-floating-update-close" title="Hide to background (progress continues)">
-            <span>&times;</span>
+          <button type="button" class="btn-floating-action text-muted" id="btn-floating-update-close" title="Hide to background (progress continues)" aria-label="Hide update progress to background">
+            <span aria-hidden="true">&times;</span>
           </button>
         </div>
       </div>
@@ -2462,8 +2512,8 @@
             <p class="text-xs text-muted" style="margin: 2px 0 0 0;">Autonomous multi-step execution with milestone decomposition</p>
           </div>
         </div>
-        <button type="button" class="btn-close-modal" id="btn-close-cowork-modal" title="Close">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        <button type="button" class="btn-close-modal" id="btn-close-cowork-modal" title="Close" aria-label="Close new cowork task dialog">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
         </button>
       </div>
       <form id="cowork-task-modal-form" class="modal-body pt-3">
@@ -2509,8 +2559,8 @@
 
         <!-- Execution Engine Mode Selection -->
         <div class="form-group mb-3">
-          <label class="form-label mb-1" style="font-weight: 600;">Execution Engine &amp; NEXUS Runbook</label>
-          <div class="cowork-mode-toggle-group mb-2">
+          <span class="form-label mb-1" id="label-cowork-exec-mode" style="font-weight: 600;">Execution Engine &amp; NEXUS Runbook</span>
+          <div class="cowork-mode-toggle-group mb-2" role="radiogroup" aria-labelledby="label-cowork-exec-mode">
             <label class="cowork-mode-card">
               <input type="radio" name="cowork-exec-mode" value="team" checked style="margin-top: 3px;" />
               <div>
@@ -2526,6 +2576,7 @@
               </div>
             </label>
           </div>
+          <label class="hidden-accessible" for="cowork-modal-runbook">NEXUS workflow runbook</label>
           <select id="cowork-modal-runbook" class="select-field">
             <option value="auto">Runbook: Auto-Detect NEXUS Pipeline</option>
             <option value="startup_mvp">NEXUS-Sprint: Startup MVP Build</option>
@@ -2573,8 +2624,8 @@
     <div class="modal-card" style="max-width: 600px;">
       <div class="modal-header flex-between">
         <h3 class="modal-title">Calibrate Author Writing Style & Tone</h3>
-        <button type="button" class="btn-close-modal" id="btn-close-style-modal" title="Close">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        <button type="button" class="btn-close-modal" id="btn-close-style-modal" title="Close" aria-label="Close writing style calibration dialog">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
         </button>
       </div>
       <form id="writing-style-modal-form" class="modal-body">
@@ -2595,7 +2646,7 @@
           </select>
         </div>
         <div class="form-group mb-4">
-          <label class="form-label">Cliché Filter</label>
+          <span class="form-label">Cliché Filter</span>
           <p class="text-xs text-muted">Automatically forbids generic AI fluff words: <code>delve</code>, <code>leverage</code>, <code>robust</code>, <code>seamless</code>, <code>streamline</code>, <code>ecosystem</code>, <code>tapestry</code>.</p>
         </div>
         <div class="modal-actions flex-between">
@@ -2623,8 +2674,8 @@
             <p class="text-xs text-muted" id="api-key-modal-subtitle" style="margin: 2px 0 0 0;">Add an API key to the provider pool</p>
           </div>
         </div>
-        <button type="button" class="btn-close-modal" id="btn-close-key-modal" title="Close">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        <button type="button" class="btn-close-modal" id="btn-close-key-modal" title="Close" aria-label="Close API key dialog">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
         </button>
       </div>
       <form id="api-key-modal-form" class="modal-body pt-3">
@@ -2633,8 +2684,8 @@
           <label for="key-modal-input" class="form-label" style="font-size: 12px; font-weight: 600;">API Key</label>
           <div style="position: relative; display: flex; align-items: center;">
             <input type="password" id="key-modal-input" class="form-input" placeholder="Paste your API key here..." required autocomplete="off" spellcheck="false" style="font-family: var(--font-mono); font-size: 13px; width: 100%; padding-right: 38px;" />
-            <button type="button" id="btn-toggle-key-visibility" title="Show/Hide Key" style="position: absolute; right: 8px; background: transparent; border: none; color: var(--text-muted); cursor: pointer; padding: 4px; display: flex; align-items: center;">
-              <svg id="icon-eye-key" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
+            <button type="button" id="btn-toggle-modal-key-visibility" title="Show/Hide Key" aria-label="Show API key" aria-pressed="false" style="position: absolute; right: 8px; background: transparent; border: none; color: var(--text-muted); cursor: pointer; padding: 4px; display: flex; align-items: center;">
+              <svg id="icon-eye-key" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
             </button>
           </div>
           <div id="key-modal-help" class="text-xs text-muted mt-2" style="line-height: 1.4;">
@@ -2660,8 +2711,8 @@
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
           <span>Remove API Key</span>
         </h3>
-        <button type="button" class="btn-close-modal" id="btn-close-remove-key-modal" title="Close">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        <button type="button" class="btn-close-modal" id="btn-close-remove-key-modal" title="Close" aria-label="Close remove API key dialog">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
         </button>
       </div>
       <div class="modal-body">
@@ -2689,8 +2740,8 @@
           </svg>
           <span>Enable Complete Offline Air-Gap?</span>
         </h3>
-        <button type="button" class="btn-close-modal" id="btn-close-offline-modal" title="Close">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        <button type="button" class="btn-close-modal" id="btn-close-offline-modal" title="Close" aria-label="Close offline air-gap confirmation dialog">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
         </button>
       </div>
       <div class="modal-body">
@@ -2743,11 +2794,11 @@
           <span id="update-modal-title-text">HUGUR Studio Software Update</span>
         </h3>
         <div class="flex-center-gap">
-          <button type="button" class="btn-minimize-modal" id="btn-minimize-update-modal" title="Minimize to background and keep downloading">
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+          <button type="button" class="btn-minimize-modal" id="btn-minimize-update-modal" title="Minimize to background and keep downloading" aria-label="Minimize update dialog to background">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="5" y1="12" x2="19" y2="12"></line></svg>
           </button>
-          <button type="button" class="btn-close-modal" id="btn-close-update-modal" title="Close">
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+          <button type="button" class="btn-close-modal" id="btn-close-update-modal" title="Close" aria-label="Close software update dialog">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
           </button>
         </div>
       </div>
@@ -2830,8 +2881,8 @@
           <span class="pai-dialog-badge hidden" id="pai-dialog-badge">Notice</span>
           <h3 class="modal-title" id="pai-dialog-title" style="margin: 0;">Confirm Action</h3>
         </div>
-        <button type="button" class="btn-close-modal" id="pai-dialog-close" title="Close">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        <button type="button" class="btn-close-modal" id="pai-dialog-close" title="Close" aria-label="Close dialog">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
         </button>
       </div>
       <div class="modal-body pai-dialog-body">
@@ -2839,6 +2890,7 @@
         <div id="pai-dialog-safety" class="pai-dialog-safety hidden"></div>
         <pre id="pai-dialog-code" class="pai-dialog-code hidden"></pre>
         <div id="pai-dialog-input-wrap" class="form-group hidden" style="margin-top: 12px; margin-bottom: 0;">
+          <label class="hidden-accessible" for="pai-dialog-input">Dialog input</label>
           <input type="text" id="pai-dialog-input" class="input-text" placeholder="" autocomplete="off" />
         </div>
       </div>
@@ -2857,8 +2909,8 @@
     <div class="modal-card" style="max-width: 520px;">
       <div class="modal-header flex-between">
         <h3 class="modal-title" id="mem-opt-title" style="margin: 0;">Pre-Inference RAM &amp; VRAM Optimizer</h3>
-        <button type="button" class="btn-close-modal" id="btn-close-mem-opt" title="Close">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        <button type="button" class="btn-close-modal" id="btn-close-mem-opt" title="Close" aria-label="Close memory optimizer dialog">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
         </button>
       </div>
       <div class="modal-body">
@@ -2884,8 +2936,8 @@
           <h3 class="modal-title" id="skill-distill-modal-title" style="margin: 0;">Save Workflow Skill</h3>
           <span class="mcp-policy-pill live" id="skill-draft-scan-badge">SCAN PENDING</span>
         </div>
-        <button type="button" class="btn-close-modal" id="btn-close-skill-modal" title="Close">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        <button type="button" class="btn-close-modal" id="btn-close-skill-modal" title="Close" aria-label="Close workflow skill dialog">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
         </button>
       </div>
       <form id="form-skill-distill">

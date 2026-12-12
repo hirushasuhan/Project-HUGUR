@@ -15,6 +15,57 @@
     return node;
   }
 
+  let _a11yIdSeq = 0;
+  function _nextAccessibleId(prefix) {
+    _a11yIdSeq += 1;
+    return `${prefix || "mcp-ctrl"}-${_a11yIdSeq}`;
+  }
+
+  function _createAccessibleIconButton(opts) {
+    const cfg = opts || {};
+    const label = String(cfg.label || "").trim();
+    if (!label) {
+      throw new Error("Accessible icon button requires a non-empty label");
+    }
+    const btn = _el("button", cfg.className || "");
+    btn.type = cfg.type || "button";
+    btn.setAttribute("aria-label", label);
+    btn.title = cfg.title || label;
+    if (cfg.iconText) {
+      const sym = _el("span", "", cfg.iconText);
+      sym.setAttribute("aria-hidden", "true");
+      btn.appendChild(sym);
+    }
+    if (typeof cfg.onClick === "function") {
+      btn.addEventListener("click", cfg.onClick);
+    }
+    return btn;
+  }
+
+  function _createLabeledSelect(opts) {
+    const cfg = opts || {};
+    const labelText = String(cfg.label || "").trim();
+    if (!labelText) {
+      throw new Error("Labeled select requires a non-empty label");
+    }
+    const id = String(cfg.id || "").trim() || _nextAccessibleId(cfg.idPrefix || "mcp-select");
+    const labelEl = _el("label", cfg.labelClass || "hw-panel-label", labelText);
+    labelEl.htmlFor = id;
+    const selectEl = _el("select", cfg.selectClass || "select-field");
+    selectEl.id = id;
+    if (cfg.style) {
+      selectEl.style.cssText = cfg.style;
+    }
+    (cfg.options || []).forEach(([val, lbl]) => {
+      const opt = document.createElement("option");
+      opt.value = val;
+      opt.textContent = lbl;
+      if (val === cfg.selectedValue) opt.selected = true;
+      selectEl.appendChild(opt);
+    });
+    return { labelEl, selectEl };
+  }
+
   function _row(label, value) {
     const r = _el("div", "hw-panel-row");
     r.appendChild(_el("span", "hw-panel-label", label));
@@ -177,21 +228,21 @@
       // Tuning Profile & Actions Card
       const ctrlCard = _el("div", "hw-panel-card");
       const profRow = _el("div", "hw-panel-row");
-      profRow.appendChild(_el("label", "hw-panel-label", "KV & Context Profile"));
-      const profSel = _el("select", "select-field");
-      profSel.style.cssText = "font-size:12px;padding:4px 8px;min-width:190px;";
-      [
-        ["auto_balanced", "Auto Balanced"],
-        ["max_context", "Max Context (q8_0 KV)"],
-        ["max_speed", "Max Decode Speed"],
-        ["qlora_training_guard", "QLoRA Training Guard"],
-      ].forEach(([val, lbl]) => {
-        const opt = document.createElement("option");
-        opt.value = val;
-        opt.textContent = lbl;
-        if (val === prof) opt.selected = true;
-        profSel.appendChild(opt);
+      const { labelEl: profLabel, selectEl: profSel } = _createLabeledSelect({
+        idPrefix: "mcp-hw-profile-select",
+        label: "KV & Context Profile",
+        labelClass: "hw-panel-label",
+        selectClass: "select-field",
+        style: "font-size:12px;padding:4px 8px;min-width:190px;",
+        selectedValue: prof,
+        options: [
+          ["auto_balanced", "Auto Balanced"],
+          ["max_context", "Max Context (q8_0 KV)"],
+          ["max_speed", "Max Decode Speed"],
+          ["qlora_training_guard", "QLoRA Training Guard"],
+        ],
       });
+      profRow.appendChild(profLabel);
       profRow.appendChild(profSel);
       ctrlCard.appendChild(profRow);
 
