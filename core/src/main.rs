@@ -24,6 +24,7 @@ fn print_help() {
     println!("                             (defaults to ../research/conformance if omitted)");
     println!("    --differential <FILE>    Run differential fuzz validation dataset from FILE");
     println!("    --bridge, --json-bridge  Run JSON-in/JSON-out IPC bridge reading stdin, writing stdout");
+    println!("    --bridge-stream          Run persistent NDJSON IPC worker reading stdin, writing stdout");
     println!("    --telemetry              Query and display host hardware telemetry (Win32)");
     println!("    --json                   Emit JSON output (used with --telemetry)");
     println!("    --help, -h               Print this help message and exit");
@@ -90,6 +91,7 @@ fn main() {
     let mut telemetry_mode = false;
     let mut json_output = false;
     let mut bridge_mode = false;
+    let mut bridge_stream_mode = false;
 
     while i < args.len() {
         match args[i].as_str() {
@@ -103,6 +105,9 @@ fn main() {
             }
             "--bridge" | "--json-bridge" => {
                 bridge_mode = true;
+            }
+            "--bridge-stream" => {
+                bridge_stream_mode = true;
             }
             "--telemetry" => {
                 telemetry_mode = true;
@@ -134,6 +139,14 @@ fn main() {
             }
         }
         i += 1;
+    }
+
+    if bridge_stream_mode {
+        if let Err(e) = pai_core::bridge::run_bridge_stream() {
+            eprintln!("Error running bridge stream: {}", e);
+            process::exit(1);
+        }
+        return;
     }
 
     if bridge_mode {
