@@ -235,6 +235,62 @@ class TestUpdaterSecurity(unittest.TestCase):
                 applied = check_and_apply_pending()
                 self.assertFalse(applied)
 
+    def _make_signed_desktop_release(
+        self,
+        td: str,
+        version: str,
+        files: dict,
+        trust_dir: Path,
+        zip_name: str = None,
+        embed_manifest: bool = True,
+    ):
+        """Helper: create a test Ed25519 trust.json + signed desktop release zip/manifest/sig."""
+        import hashlib
+        import zipfile
+        import ed25519_ref
+        from updater import MANIFEST, SIGNATURE, build_manifest
+
+        seed = bytes(range(32))  # TEST-ONLY key
+        pub = ed25519_ref.secret_to_public(seed)
+        const_sha = hashlib.sha256(b"test-constitution\n").hexdigest()
+        trust_dir.mkdir(parents=True, exist_ok=True)
+        (trust_dir / "trust.json").write_text(
+            json.dumps({
+                "keys": [{"id": "rel-test-1", "public_hex": pub.hex(), "revoked": False}],
+                "constitution_sha256": const_sha,
+            }),
+            encoding="utf-8",
+        )
+
+        stage = Path(td) / f"stage_{version}_{zip_name or 'pkg'}"
+        if stage.exists():
+            shutil.rmtree(stage)
+        stage.mkdir(parents=True, exist_ok=True)
+        for rel, content in files.items():
+            dst = stage / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            if isinstance(content, bytes):
+                dst.write_bytes(content)
+            else:
+                dst.write_text(content, encoding="utf-8")
+
+        manifest_bytes = build_manifest(str(stage), "pai-desktop", version, const_sha)
+        sig_bytes = ed25519_ref.sign(seed, manifest_bytes)
+
+        manifest_path = Path(td) / f"manifest_{version}.json"
+        sig_path = Path(td) / f"manifest_{version}.sig"
+        manifest_path.write_bytes(manifest_bytes)
+        sig_path.write_bytes(sig_bytes)
+
+        zip_path = Path(td) / (zip_name or f"pai-payload-{version}-win-x64.zip")
+        with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
+            for rel, content in files.items():
+                zf.writestr(rel, content)
+            if embed_manifest:
+                zf.writestr(MANIFEST, manifest_bytes)
+                zf.writestr(SIGNATURE, sig_bytes)
+        return zip_path, manifest_path, sig_path, manifest_bytes, sig_bytes
+
     def test_apply_pending_update_ci_manifest_sha256_and_negative_controls(self):
         import hashlib
         import zipfile
@@ -243,78 +299,80 @@ class TestUpdaterSecurity(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             pai_dir = Path(td) / "Programs" / "PAI"
             (pai_dir / "ui").mkdir(parents=True, exist_ok=True)
-            (pai_dir / "ui" / "VERSION").write_text("1.5.0-beta.1", encoding="utf-8")
-            (pai_dir / "VERSION").write_text("1.5.0-beta.1", encoding="utf-8")
+            (pai_dir / "ui" / "VERSION").write_text("1.5.0", encoding="utf-8")
+            (pai_dir / "VERSION").write_text("1.5.0", encoding="utf-8")
 
-            good_zip = Path(td) / "pai-payload-1.5.0-beta.4-win-x64.zip"
-            with zipfile.ZipFile(good_zip, "w", zipfile.ZIP_DEFLATED) as zf:
-                zf.writestr("ui/index.html", "<html>updated</html>")
-                zf.writestr("research/thought_graph.py", "# updated research module\n")
-                zf.writestr("bridge_server.py", 'PAI_CURRENT_VERSION = "1.5.0-beta.4"\n')
-
-            good_sha = hashlib.sha256(good_zip.read_bytes()).hexdigest()
-            manifest_path = Path(td) / "manifest.json"
-            manifest_path.write_text(json.dumps({
+            unsigned_zip = Path(td) / "pai-payload-1.5.2-win-x64.zip"
+            with zipfile.ZipFile(unsigned_zip, "w", zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr("ui/index.html", "<html>unsigned</html>")
+            unsigned_sha = hashlib.sha256(unsigned_zip.read_bytes()).hexdigest()
+            unsigned_manifest = Path(td) / "unsigned_manifest.json"
+            unsigned_manifest.write_text(json.dumps({
                 "format": 1,
                 "product": "pai-desktop",
-                "version": "1.5.0-beta.4",
+                "version": "1.5.2",
                 "files": {
-                    good_zip.name: {"sha256": good_sha, "size": good_zip.stat().st_size}
+                    unsigned_zip.name: {"sha256": unsigned_sha, "size": unsigned_zip.stat().st_size}
                 },
             }), encoding="utf-8")
 
-            # 1. Negative control: wrong SHA-256 rejected fail-closed
+            # 1. Negative control: unsigned zip is REJECTED by default (PAI_REQUIRE_SIGNED_UPDATE unset)
             (pai_dir / "pending_update.json").write_text(json.dumps({
-                "target_version": "1.5.0-beta.4",
-                "staged_path": str(good_zip),
-                "manifest_path": str(manifest_path),
-                "expected_sha256": "0" * 64,
+                "target_version": "1.5.2",
+                "staged_path": str(unsigned_zip),
+                "manifest_path": str(unsigned_manifest),
+                "expected_sha256": unsigned_sha,
             }), encoding="utf-8")
-            with patch.dict(os.environ, {"LOCALAPPDATA": td}):
+            clean_env = {"LOCALAPPDATA": td}
+            with patch.dict(os.environ, clean_env, clear=False):
+                os.environ.pop("PAI_REQUIRE_SIGNED_UPDATE", None)
+                os.environ.pop("PAI_ALLOW_UNSIGNED_DEV_UPDATE", None)
                 self.assertFalse(check_and_apply_pending())
-            self.assertEqual((pai_dir / "VERSION").read_text(encoding="utf-8").strip(), "1.5.0-beta.1")
+            self.assertEqual((pai_dir / "VERSION").read_text(encoding="utf-8").strip(), "1.5.0")
 
-            # 2. Negative control: strict PAI_REQUIRE_SIGNED_UPDATE=1 rejects unsigned zip
-            (pai_dir / "pending_update.json").write_text(json.dumps({
-                "target_version": "1.5.0-beta.4",
-                "staged_path": str(good_zip),
-                "manifest_path": str(manifest_path),
-                "expected_sha256": good_sha,
-            }), encoding="utf-8")
-            with patch.dict(os.environ, {"LOCALAPPDATA": td, "PAI_REQUIRE_SIGNED_UPDATE": "1"}):
-                self.assertFalse(check_and_apply_pending())
-
-            # 3. Negative control: zip with '..' traversal rejected fail-closed
+            # 2. Negative control: zip with '..' traversal rejected fail-closed
             evil_zip = Path(td) / "evil.zip"
             with zipfile.ZipFile(evil_zip, "w", zipfile.ZIP_DEFLATED) as zf:
                 zf.writestr("../escape.txt", "pwn")
             evil_sha = hashlib.sha256(evil_zip.read_bytes()).hexdigest()
             (pai_dir / "pending_update.json").write_text(json.dumps({
-                "target_version": "1.5.0-beta.4",
+                "target_version": "1.5.2",
                 "staged_path": str(evil_zip),
                 "expected_sha256": evil_sha,
             }), encoding="utf-8")
             with patch.dict(os.environ, {"LOCALAPPDATA": td}):
                 self.assertFalse(check_and_apply_pending())
 
-            # 4. Positive control: valid CI archive + matching manifest SHA-256 installs & updates VERSION
+            # 3. Positive control: valid Ed25519-signed release installs & updates VERSION
+            signed_zip, manifest_path, sig_path, _, _ = self._make_signed_desktop_release(
+                td,
+                version="1.5.2",
+                files={
+                    "ui/index.html": "<html>updated</html>",
+                    "research/thought_graph.py": "# updated research module\n",
+                    "bridge_server.py": 'PAI_CURRENT_VERSION = "1.5.2"\n',
+                },
+                trust_dir=pai_dir / "research",
+            )
             (pai_dir / "pending_update.json").write_text(json.dumps({
-                "target_version": "1.5.0-beta.4",
-                "staged_path": str(good_zip),
+                "target_version": "1.5.2",
+                "staged_path": str(signed_zip),
                 "manifest_path": str(manifest_path),
-                "expected_sha256": good_sha,
+                "signature_path": str(sig_path),
             }), encoding="utf-8")
             with patch.dict(os.environ, {"LOCALAPPDATA": td}):
+                os.environ.pop("PAI_REQUIRE_SIGNED_UPDATE", None)
                 self.assertTrue(check_and_apply_pending())
-            self.assertEqual((pai_dir / "VERSION").read_text(encoding="utf-8").strip(), "1.5.0-beta.4")
-            self.assertEqual((pai_dir / "ui" / "VERSION").read_text(encoding="utf-8").strip(), "1.5.0-beta.4")
+            self.assertEqual((pai_dir / "VERSION").read_text(encoding="utf-8").strip(), "1.5.2")
+            self.assertEqual((pai_dir / "ui" / "VERSION").read_text(encoding="utf-8").strip(), "1.5.2")
             self.assertTrue((pai_dir / "research" / "thought_graph.py").is_file())
 
-            # 5. Negative control: downgrade rollback rejected fail-closed after install
+            # 4. Negative control: downgrade rollback rejected fail-closed after install
             (pai_dir / "pending_update.json").write_text(json.dumps({
-                "target_version": "1.5.0-beta.1",
-                "staged_path": str(good_zip),
-                "expected_sha256": good_sha,
+                "target_version": "1.5.0",
+                "staged_path": str(signed_zip),
+                "manifest_path": str(manifest_path),
+                "signature_path": str(sig_path),
             }), encoding="utf-8")
             with patch.dict(os.environ, {"LOCALAPPDATA": td}):
                 self.assertFalse(check_and_apply_pending())
@@ -332,7 +390,7 @@ class TestUpdaterSecurity(unittest.TestCase):
         self.assertFalse(res["success"])
         self.assertIn("Blocked invalid GitHub repository", res["error"])
 
-        # Negative control 2: SSRF download URL (cloud metadata IP) fails closed via net_guard
+        # Negative control 2: SSRF download URL (cloud metadata IP) fails closed via trusted host / net_guard
         ssrf_mgr = bridge_server.PAIUpdateManager()
         dl_res = ssrf_mgr.start_download(
             target_version="9.9.9",
@@ -344,74 +402,75 @@ class TestUpdaterSecurity(unittest.TestCase):
         self.assertIn("Blocked unsafe update URL", ssrf_mgr.download_state["error_message"])
 
     def test_update_flow_download_stage_and_apply_to_hugur_dir(self):
-        import hashlib
-        import zipfile
-        from http.server import BaseHTTPRequestHandler
+        import io
         from desktop.apply_pending_update import check_and_apply_pending
 
         with tempfile.TemporaryDirectory() as td:
             hugur_dir = Path(td) / "Programs" / "HUGUR"
             (hugur_dir / "ui").mkdir(parents=True, exist_ok=True)
             (hugur_dir / "desktop" / "ui").mkdir(parents=True, exist_ok=True)
-            (hugur_dir / "ui" / "VERSION").write_text("1.5.1-beta.2", encoding="utf-8")
-            (hugur_dir / "VERSION").write_text("1.5.1-beta.2", encoding="utf-8")
+            (hugur_dir / "ui" / "VERSION").write_text("1.5.1", encoding="utf-8")
+            (hugur_dir / "VERSION").write_text("1.5.1", encoding="utf-8")
 
-            pkg_bytes_path = Path(td) / "pai-payload-1.5.2-win-x64.zip"
-            with zipfile.ZipFile(pkg_bytes_path, "w", zipfile.ZIP_DEFLATED) as zf:
-                zf.writestr("ui/index.html", "<html>HUGUR Studio v1.5.2</html>")
-                zf.writestr("ui/VERSION", "1.5.2")
-                zf.writestr("ui/assets/hugur-logo-512.png", b"\x89PNG\r\n\x1a\nfake")
-            pkg_bytes = pkg_bytes_path.read_bytes()
-            pkg_sha = hashlib.sha256(pkg_bytes).hexdigest()
-
-            manifest_bytes = json.dumps({
-                "format": 1,
-                "product": "pai-desktop",
-                "version": "1.5.2",
-                "files": {
-                    "pai-payload-1.5.2-win-x64.zip": {"sha256": pkg_sha, "size": len(pkg_bytes)}
+            pkg_path, _, _, manifest_bytes, sig_bytes = self._make_signed_desktop_release(
+                td,
+                version="1.5.2",
+                files={
+                    "ui/index.html": "<html>HUGUR Studio v1.5.2</html>",
+                    "ui/VERSION": "1.5.2",
+                    "ui/assets/hugur-logo-512.png": b"\x89PNG\r\n\x1a\nfake",
                 },
-            }).encode("utf-8")
+                trust_dir=hugur_dir / "research",
+                embed_manifest=False,
+            )
+            pkg_bytes = pkg_path.read_bytes()
 
-            class _MockUpdateHandler(BaseHTTPRequestHandler):
-                def do_GET(self):
-                    if self.path == "/manifest.json":
-                        self.send_response(200)
-                        self.send_header("Content-Type", "application/json")
-                        self.send_header("Content-Length", str(len(manifest_bytes)))
-                        self.end_headers()
-                        self.wfile.write(manifest_bytes)
-                    elif self.path == "/pai-payload-1.5.2-win-x64.zip":
-                        self.send_response(200)
-                        self.send_header("Content-Type", "application/zip")
-                        self.send_header("Content-Length", str(len(pkg_bytes)))
-                        self.end_headers()
-                        self.wfile.write(pkg_bytes)
-                    else:
-                        self.send_response(404)
-                        self.end_headers()
+            class _FakeResp:
+                def __init__(self, payload: bytes):
+                    self._bio = io.BytesIO(payload)
+                    self.headers = {"Content-Length": str(len(payload))}
 
-                def log_message(self, format, *args):
-                    pass
+                def read(self, n=-1):
+                    return self._bio.read(n)
 
-            srv = ThreadingHTTPServer(("127.0.0.1", 0), _MockUpdateHandler)
-            port = srv.server_address[1]
-            t = threading.Thread(target=srv.serve_forever, daemon=True)
-            t.start()
-            try:
-                mgr = bridge_server.PAIUpdateManager(current_version="1.5.1-beta.2")
-                res = mgr.start_download(
-                    target_version="1.5.2",
-                    download_url=f"http://127.0.0.1:{port}/pai-payload-1.5.2-win-x64.zip",
-                    manifest_url=f"http://127.0.0.1:{port}/manifest.json",
-                )
-                self.assertTrue(res["success"])
-                mgr._download_thread.join(timeout=5.0)
-                self.assertEqual(mgr.download_state["status"], "ready")
-                self.assertEqual(mgr.download_state["expected_sha256"], pkg_sha)
+                def __enter__(self):
+                    return self
 
-                with patch.dict(os.environ, {"LOCALAPPDATA": td}), \
-                     patch.object(bridge_server.subprocess, "Popen") as mock_popen:
+                def __exit__(self, *args):
+                    return False
+
+            dl_url = "https://github.com/hirushasuhan/Project-HUGUR/releases/download/v1.5.2/pai-payload-1.5.2-win-x64.zip"
+            m_url = "https://github.com/hirushasuhan/Project-HUGUR/releases/download/v1.5.2/manifest.json"
+            s_url = "https://github.com/hirushasuhan/Project-HUGUR/releases/download/v1.5.2/manifest.sig"
+
+            def _fake_open(req, timeout=10.0):
+                u = req.full_url
+                if u == m_url:
+                    return _FakeResp(manifest_bytes)
+                if u == s_url:
+                    return _FakeResp(sig_bytes)
+                if u == dl_url:
+                    return _FakeResp(pkg_bytes)
+                raise AssertionError(f"Unexpected URL opened: {u}")
+
+            with patch.dict(os.environ, {"LOCALAPPDATA": td}):
+                os.environ.pop("PAI_REQUIRE_SIGNED_UPDATE", None)
+                mgr = bridge_server.PAIUpdateManager(current_version="1.5.1")
+                with patch.object(mgr, "_validate_update_url", return_value=None), \
+                     patch.object(mgr, "_open_trusted_release_url", side_effect=_fake_open):
+                    res = mgr.start_download(
+                        target_version="1.5.2",
+                        download_url=dl_url,
+                        manifest_url=m_url,
+                        signature_url=s_url,
+                    )
+                    self.assertTrue(res["success"])
+                    mgr._download_thread.join(timeout=5.0)
+                    self.assertEqual(mgr.download_state["status"], "ready", mgr.download_state.get("error_message"))
+                    # manifest.json lists extracted files, not the zip itself, so expected_sha256 must NOT be self-blessed
+                    self.assertIsNone(mgr.download_state["expected_sha256"])
+
+                with patch.object(bridge_server.subprocess, "Popen") as mock_popen:
                     apply_res = mgr.apply_update()
                     self.assertTrue(apply_res["success"])
                     self.assertIn("HUGUR Studio", apply_res["message"])
@@ -423,39 +482,185 @@ class TestUpdaterSecurity(unittest.TestCase):
                     self.assertEqual((hugur_dir / "VERSION").read_text(encoding="utf-8").strip(), "1.5.2")
                     self.assertEqual((hugur_dir / "ui" / "VERSION").read_text(encoding="utf-8").strip(), "1.5.2")
                     self.assertTrue((hugur_dir / "desktop" / "ui" / "assets" / "hugur-logo-512.png").is_file())
-            finally:
-                srv.shutdown()
-                srv.server_close()
 
     def test_apply_pending_update_preserves_root_manifest_over_ui_manifest(self):
-        import hashlib
-        import zipfile
         from desktop.apply_pending_update import check_and_apply_pending
 
         with tempfile.TemporaryDirectory() as td:
             pai_dir = Path(td) / "Programs" / "PAI"
             (pai_dir / "ui").mkdir(parents=True, exist_ok=True)
-            (pai_dir / "VERSION").write_text("1.5.1-beta.1", encoding="utf-8")
+            (pai_dir / "VERSION").write_text("1.5.1", encoding="utf-8")
             (pai_dir / "index.html").write_text("<html>old flat</html>", encoding="utf-8")
             root_manifest = {"format": 1, "files": {"bin/pai-core.exe": {"sha256": "a" * 64, "size": 12}}}
             (pai_dir / "manifest.json").write_text(json.dumps(root_manifest), encoding="utf-8")
 
-            good_zip = Path(td) / "pai-desktop-1.5.2-win-x64.zip"
-            with zipfile.ZipFile(good_zip, "w", zipfile.ZIP_DEFLATED) as zf:
-                zf.writestr("ui/index.html", "<html>new</html>")
-                zf.writestr("ui/manifest.json", '{"name": "HUGUR Studio PWA"}')
-            good_sha = hashlib.sha256(good_zip.read_bytes()).hexdigest()
+            good_zip, manifest_path, sig_path, _, _ = self._make_signed_desktop_release(
+                td,
+                version="1.5.2",
+                files={
+                    "ui/index.html": "<html>new</html>",
+                    "ui/manifest.json": '{"name": "HUGUR Studio PWA"}',
+                },
+                trust_dir=pai_dir / "research",
+                zip_name="pai-desktop-1.5.2-win-x64.zip",
+                embed_manifest=False,
+            )
             (pai_dir / "pending_update.json").write_text(json.dumps({
                 "target_version": "1.5.2",
                 "staged_path": str(good_zip),
-                "expected_sha256": good_sha,
+                "manifest_path": str(manifest_path),
+                "signature_path": str(sig_path),
             }), encoding="utf-8")
             with patch.dict(os.environ, {"LOCALAPPDATA": td}):
+                os.environ.pop("PAI_REQUIRE_SIGNED_UPDATE", None)
                 self.assertTrue(check_and_apply_pending())
             # ui/manifest.json must stay in ui/, never overwrite root ADR-005 manifest.json
             loaded_root = json.loads((pai_dir / "manifest.json").read_text(encoding="utf-8"))
             self.assertIn("bin/pai-core.exe", loaded_root.get("files", {}))
             self.assertIn("HUGUR Studio PWA", (pai_dir / "ui" / "manifest.json").read_text(encoding="utf-8"))
+
+    def test_update_manager_rejects_unpinned_http_and_untrusted_hosts(self):
+        cases = [
+            ("http://127.0.0.1:8080/unsigned-update.zip", None, None),
+            ("http://localhost:8080/unsigned-update.zip", None, None),
+            ("http://github.com/hirushasuhan/Project-HUGUR/releases/download/v1.5.2/pkg.zip", None, None),
+            ("https://evil.example.com/pkg.zip", None, None),
+            (
+                "https://github.com/hirushasuhan/Project-HUGUR/releases/download/v1.5.2/pkg.zip",
+                "https://evil.example.com/manifest.json",
+                "https://github.com/hirushasuhan/Project-HUGUR/releases/download/v1.5.2/manifest.sig",
+            ),
+            (
+                "https://github.com/hirushasuhan/Project-HUGUR/releases/download/v1.5.2/pkg.zip",
+                "https://github.com/hirushasuhan/Project-HUGUR/releases/download/v1.5.2/manifest.json",
+                "http://127.0.0.1:8080/manifest.sig",
+            ),
+        ]
+        for dl_url, m_url, s_url in cases:
+            mgr = bridge_server.PAIUpdateManager()
+            with patch.object(mgr, "_validate_update_url", return_value=None):
+                res = mgr.start_download(
+                    target_version="9.9.9",
+                    download_url=dl_url,
+                    manifest_url=m_url,
+                    signature_url=s_url,
+                )
+                self.assertTrue(res["success"])
+                mgr._download_thread.join(timeout=3.0)
+                self.assertEqual(mgr.download_state["status"], "error", f"Expected error for {dl_url}")
+                self.assertIn("Blocked unsafe update URL", mgr.download_state["error_message"])
+
+    def test_update_manager_redirect_host_pinning(self):
+        mgr = bridge_server.PAIUpdateManager()
+        handler = bridge_server._PinnedReleaseRedirectHandler(mgr._validate_trusted_release_url)
+        orig_req = urllib.request.Request(
+            "https://github.com/hirushasuhan/Project-HUGUR/releases/download/v1.5.2/pkg.zip"
+        )
+        with patch.object(mgr, "_validate_update_url", return_value=None):
+            # Allowed GitHub CDN redirect targets
+            for good_target in (
+                "https://objects.githubusercontent.com/github-production-release-asset/123",
+                "https://release-assets.githubusercontent.com/github-production-release-asset/456",
+            ):
+                new_req = handler.redirect_request(orig_req, None, 302, "Found", {}, good_target)
+                self.assertEqual(new_req.full_url, good_target)
+
+            # Disallowed redirect targets (untrusted host, HTTP downgrade, loopback)
+            for bad_target in (
+                "https://evil.example.com/malicious.zip",
+                "http://objects.githubusercontent.com/downgrade.zip",
+                "http://127.0.0.1:8080/unsigned.zip",
+            ):
+                with self.assertRaises(ValueError):
+                    handler.redirect_request(orig_req, None, 302, "Found", {}, bad_target)
+
+    def test_update_manager_rejects_missing_manifest_sig_and_never_self_blesses_sha256(self):
+        import io
+        import zipfile
+
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("canary_update.txt", "unsigned payload")
+        unsigned_zip_bytes = buf.getvalue()
+
+        class _FakeResp:
+            def __init__(self, payload: bytes):
+                self._bio = io.BytesIO(payload)
+                self.headers = {"Content-Length": str(len(payload))}
+
+            def read(self, n=-1):
+                return self._bio.read(n)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        dl_url = "https://github.com/hirushasuhan/Project-HUGUR/releases/download/v9.9.9/unsigned.zip"
+        with tempfile.TemporaryDirectory() as td:
+            with patch.dict(os.environ, {"LOCALAPPDATA": td}):
+                mgr = bridge_server.PAIUpdateManager()
+                with patch.object(mgr, "_validate_update_url", return_value=None), \
+                     patch.object(mgr, "_open_trusted_release_url", return_value=_FakeResp(unsigned_zip_bytes)):
+                    res = mgr.start_download(target_version="9.9.9", download_url=dl_url)
+                    self.assertTrue(res["success"])
+                    mgr._download_thread.join(timeout=5.0)
+                self.assertEqual(mgr.download_state["status"], "error")
+                self.assertIsNone(mgr.download_state["expected_sha256"])
+                self.assertIsNone(mgr.download_state["staged_path"])
+                self.assertIn("missing manifest", mgr.download_state["error_message"].lower())
+
+    def test_update_manager_and_applicator_reject_invalid_target_version(self):
+        from desktop.apply_pending_update import check_and_apply_pending
+
+        bad_versions = [
+            "../evil",
+            "1.2.3\nINJECTED",
+            '1.2.3"; os.system("calc")',
+            "v1.2.3",
+            "",
+            "1.2.3-..",
+        ]
+        for bad_v in bad_versions:
+            mgr = bridge_server.PAIUpdateManager()
+            res = mgr.start_download(
+                target_version=bad_v,
+                download_url="https://github.com/hirushasuhan/Project-HUGUR/releases/download/v1.5.2/pkg.zip",
+            )
+            self.assertFalse(res["success"], f"Expected start_download to reject {bad_v!r}")
+            self.assertEqual(mgr.download_state["status"], "idle")
+            self.assertIsNone(mgr.download_state["target_version"])
+
+            with tempfile.TemporaryDirectory() as td:
+                pai_dir = Path(td) / "Programs" / "HUGUR"
+                pai_dir.mkdir(parents=True, exist_ok=True)
+                (pai_dir / "VERSION").write_text("1.5.1", encoding="utf-8")
+                (pai_dir / "pending_update.json").write_text(json.dumps({
+                    "target_version": bad_v,
+                    "is_simulated": True,
+                }), encoding="utf-8")
+                with patch.dict(os.environ, {"LOCALAPPDATA": td}):
+                    self.assertFalse(check_and_apply_pending(), f"Expected applicator to reject {bad_v!r}")
+                self.assertEqual((pai_dir / "VERSION").read_text(encoding="utf-8").strip(), "1.5.1")
+                self.assertFalse((pai_dir / "pending_update.json").exists())
+
+    def test_simulated_update_still_succeeds_with_valid_semver(self):
+        from desktop.apply_pending_update import check_and_apply_pending
+
+        with tempfile.TemporaryDirectory() as td:
+            hugur_dir = Path(td) / "Programs" / "HUGUR"
+            (hugur_dir / "ui").mkdir(parents=True, exist_ok=True)
+            (hugur_dir / "VERSION").write_text("1.5.1", encoding="utf-8")
+            (hugur_dir / "pending_update.json").write_text(json.dumps({
+                "target_version": "1.5.4",
+                "staged_path": str(hugur_dir / "releases" / "v1.5.4"),
+                "is_simulated": True,
+            }), encoding="utf-8")
+            with patch.dict(os.environ, {"LOCALAPPDATA": td}):
+                os.environ.pop("PAI_REQUIRE_SIGNED_UPDATE", None)
+                self.assertTrue(check_and_apply_pending())
+            self.assertEqual((hugur_dir / "VERSION").read_text(encoding="utf-8").strip(), "1.5.4")
 
 
 class TestUIAndCSPSecurity(unittest.TestCase):
