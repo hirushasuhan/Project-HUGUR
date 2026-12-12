@@ -79,6 +79,27 @@ class TestMcpAppHostAndSecurity(unittest.TestCase):
         ok_res = host.dispatch_app_tool_call("save_eval_feedback", {"skill_id": "s1", "note": "Strong assertion quality"}, confirm=True)
         self.assertTrue(ok_res["ok"])
 
+    def test_frontend_mcp_app_host_a11y_and_persistent_dom_guards(self) -> None:
+        host_js = (
+            Path(__file__).resolve().parent.parent.parent / "desktop" / "ui" / "mcp_app_host.js"
+        ).read_text(encoding="utf-8")
+        self.assertIn('setAttribute("sandbox", "allow-scripts")', host_js)
+        self.assertNotIn("allow-same-origin", host_js.split("frame.setAttribute")[1].split("\n")[0])
+        self.assertIn("frame.title =", host_js)
+        self.assertIn("this._iframeEl.title =", host_js)
+        self.assertIn('setAttribute("role", "meter")', host_js)
+        self.assertIn('setAttribute("aria-valuemin", "0")', host_js)
+        self.assertIn('setAttribute("aria-valuemax", "100")', host_js)
+        self.assertIn('setAttribute("aria-valuenow"', host_js)
+        self.assertIn('setAttribute("aria-valuetext"', host_js)
+        self.assertIn('setAttribute("aria-labelledby", "hugur-mcp-app-title")', host_js)
+        self.assertIn('_el("h2", "hugur-aux-drawer-title"', host_js)
+        self.assertIn('profLabel.htmlFor = "hugur-mcp-hw-profile-select"', host_js)
+        self.assertIn('setAttribute("role", "status")', host_js)
+        self.assertIn('setAttribute("aria-live", "polite")', host_js)
+        self.assertIn('ev.key === "Escape"', host_js)
+        self.assertIn("_viewCache", host_js)
+
 
 if __name__ == "__main__":
     unittest.main()
