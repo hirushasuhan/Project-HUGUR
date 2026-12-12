@@ -410,7 +410,13 @@ document.addEventListener("DOMContentLoaded", async () => {
     }
   }
 
-  setInterval(checkServerHealth, 5000);
+  if (_healthPoller) _healthPoller.stop();
+  _healthPoller = createManagedPoller({
+    name: "checkServerHealth",
+    intervalMs: 5000,
+    hiddenIntervalMs: null,
+    run: checkServerHealth,
+  });
 });
 
 // Tauri Window Management & Titlebar Control
@@ -2963,8 +2969,11 @@ function pollChatJobUntilComplete(taskId) {
       return;
     }
 
-    const interval = setInterval(async () => {
-      try {
+    const poller = createManagedPoller({
+      name: `chatJob:${taskId}`,
+      intervalMs: 1200,
+      hiddenIntervalMs: 5000,
+      run: async (ctx) => {
         const res = await fetch(`${API_BASE}/api/chat/status?task_id=${encodeURIComponent(taskId)}`);
         if (!res.ok) return;
 
@@ -2975,7 +2984,7 @@ function pollChatJobUntilComplete(taskId) {
         const status = task.status;
 
         if (!isGeneratingResponse && currentChatAbortController?.signal?.aborted) {
-          clearInterval(interval);
+          poller.stop();
           activeChatJobs.delete(taskId);
           renderGenerationStopped(jobInfo.botMsgId, jobInfo.promptToSend);
           resolve();
@@ -2983,7 +2992,7 @@ function pollChatJobUntilComplete(taskId) {
         }
 
         if (status === "aborted") {
-          clearInterval(interval);
+          poller.stop();
           activeChatJobs.delete(taskId);
           renderGenerationStopped(jobInfo.botMsgId, jobInfo.promptToSend);
           renderChatHistorySidebar();
@@ -3000,13 +3009,15 @@ function pollChatJobUntilComplete(taskId) {
           if (task.partial_thinking && task.partial_thinking.length > (jobInfo.streamThink || "").length) {
             jobInfo.streamThink = task.partial_thinking;
           }
-          renderStreamingJobPreview(jobInfo);
+          if (!ctx?.hidden) {
+            renderStreamingJobPreview(jobInfo);
+          }
         } else if (status === "completed") {
-          clearInterval(interval);
+          poller.stop();
           finalizeCompletedChatJob(taskId, jobInfo, task.result || {});
           resolve();
         } else if (status === "error") {
-          clearInterval(interval);
+          poller.stop();
           activeChatJobs.delete(taskId);
 
           const errText = task.error || "Execution error in background engine";
@@ -3032,10 +3043,11 @@ function pollChatJobUntilComplete(taskId) {
           renderChatHistorySidebar();
           resolve();
         }
-      } catch (e) {
+      },
+      onError: (e) => {
         console.warn("Poll status tick error:", e);
-      }
-    }, 1200);
+      },
+    });
   });
 }
 
@@ -5033,7 +5045,7 @@ function setupTeam() {
         });
         const data = await res.json().catch(() => ({}));
         if (_officePollTimer) {
-          clearInterval(_officePollTimer);
+          _officePollTimer.stop();
           _officePollTimer = null;
         }
         _activeOfficeRunId = "";
@@ -5746,7 +5758,7 @@ function renderVirtualOfficeStage(state) {
   requestAnimationFrame(() => renderOfficeWires(state.current_handoff || null));
 }
 
-async function fetchOfficeStatusOnce(runId = "", taskId = "", fromPoll = false) {
+async function fetchOfficeStatusOnce(runId = "", taskId = "", fromPoll = false, skipDom = false) {
   try {
     let url = `${API_BASE}/api/team/status`;
     if (runId) url += `?run_id=${encodeURIComponent(runId)}`;
@@ -5755,10 +5767,16 @@ async function fetchOfficeStatusOnce(runId = "", taskId = "", fromPoll = false) 
     if (!res.ok) return null;
     const data = await res.json();
     if (data && data.success) {
-      renderVirtualOfficeStage(data);
+      const st = String(data.status || "").toUpperCase();
+      const isTerminal = st === "COMPLETED" || st === "FAILED" || st === "CANCELLED";
+      if (!skipDom || isTerminal) {
+        renderVirtualOfficeStage(data);
+      }
       if (data.office_control) {
         _lastOfficeControlSnapshot = { ...(data.office_control || {}), budget: data.budget || (data.office_control || {}).budget };
-        renderOfficeControlPanes({ ...data.office_control, tickets: data.tickets });
+        if (!skipDom || isTerminal) {
+          renderOfficeControlPanes({ ...data.office_control, tickets: data.tickets });
+        }
       }
       if (!fromPoll && data.run_id && data.status === "RUNNING") {
         _activeOfficeRunId = data.run_id;
@@ -5774,41 +5792,50 @@ async function fetchOfficeStatusOnce(runId = "", taskId = "", fromPoll = false) 
 
 function ensureOfficePolling(runId = "", taskId = "", onComplete = null) {
   if (_officePollTimer) {
-    clearInterval(_officePollTimer);
+    _officePollTimer.stop();
     _officePollTimer = null;
   }
-  _officePollTimer = setInterval(async () => {
-    const snap = await fetchOfficeStatusOnce(runId, taskId, true);
-    if (!snap) return;
-    if (Array.isArray(snap.messages) && snap.messages.length > 0 && teamActivityFeed) {
-      renderTeamMessages(snap.messages);
-    }
-    if (snap.plan || snap.explorer_findings || snap.specialist_assets || snap.qa_verdict || (snap.code_updates && Object.keys(snap.code_updates).length > 0)) {
-      currentDeliverables = {
-        plan: snap.plan || currentDeliverables.plan || "",
-        specialist: snap.specialist_assets || currentDeliverables.specialist || "",
-        code: (snap.code_updates && Object.keys(snap.code_updates).length > 0) ? snap.code_updates : (currentDeliverables.code || {}),
-        qa: snap.qa_verdict || currentDeliverables.qa || "",
-        explorer_findings: snap.explorer_findings || currentDeliverables.explorer_findings || "",
-        citations: snap.citations || currentDeliverables.citations || [],
-        critical_files: snap.critical_files || currentDeliverables.critical_files || [],
-        debug_report: snap.debug_report || currentDeliverables.debug_report || {},
-      };
-    }
-    const st = String(snap.status || "").toUpperCase();
-    if (st === "COMPLETED" || st === "FAILED" || st === "CANCELLED") {
-      clearInterval(_officePollTimer);
-      _officePollTimer = null;
-      _activeOfficeRunId = "";
-      if (btnRunTeam) btnRunTeam.disabled = false;
-      if (st === "COMPLETED") {
-        if (typeof renderDeliverableTab === "function") renderDeliverableTab("plan");
-        if (activeProjectPath && typeof loadProjectFiles === "function") loadProjectFiles(activeProjectPath);
+  _officePollTimer = createManagedPoller({
+    name: `officePoll:${runId || taskId || "latest"}`,
+    intervalMs: 850,
+    hiddenIntervalMs: 5000,
+    run: async (ctx) => {
+      const isHidden = Boolean(ctx?.hidden);
+      const snap = await fetchOfficeStatusOnce(runId, taskId, true, isHidden);
+      if (!snap) return;
+      const st = String(snap.status || "").toUpperCase();
+      const isTerminal = st === "COMPLETED" || st === "FAILED" || st === "CANCELLED";
+      if ((!isHidden || isTerminal) && Array.isArray(snap.messages) && snap.messages.length > 0 && teamActivityFeed) {
+        renderTeamMessages(snap.messages);
       }
-      if (typeof loadCoworkData === "function") loadCoworkData();
-      if (typeof onComplete === "function") onComplete(snap);
-    }
-  }, 850);
+      if (snap.plan || snap.explorer_findings || snap.specialist_assets || snap.qa_verdict || (snap.code_updates && Object.keys(snap.code_updates).length > 0)) {
+        currentDeliverables = {
+          plan: snap.plan || currentDeliverables.plan || "",
+          specialist: snap.specialist_assets || currentDeliverables.specialist || "",
+          code: (snap.code_updates && Object.keys(snap.code_updates).length > 0) ? snap.code_updates : (currentDeliverables.code || {}),
+          qa: snap.qa_verdict || currentDeliverables.qa || "",
+          explorer_findings: snap.explorer_findings || currentDeliverables.explorer_findings || "",
+          citations: snap.citations || currentDeliverables.citations || [],
+          critical_files: snap.critical_files || currentDeliverables.critical_files || [],
+          debug_report: snap.debug_report || currentDeliverables.debug_report || {},
+        };
+      }
+      if (isTerminal) {
+        if (_officePollTimer) {
+          _officePollTimer.stop();
+          _officePollTimer = null;
+        }
+        _activeOfficeRunId = "";
+        if (btnRunTeam) btnRunTeam.disabled = false;
+        if (st === "COMPLETED") {
+          if (typeof renderDeliverableTab === "function") renderDeliverableTab("plan");
+          if (activeProjectPath && typeof loadProjectFiles === "function") loadProjectFiles(activeProjectPath);
+        }
+        if (typeof loadCoworkData === "function") loadCoworkData();
+        if (typeof onComplete === "function") onComplete(snap);
+      }
+    },
+  });
 }
 
 async function startAsyncOfficeAction(endpoint, payload, opts = {}) {
@@ -10826,15 +10853,20 @@ function setupHumanizerTool() {
         : "Humanizing text locally..."
     );
     const startMs = Date.now();
-    const tickInterval = setInterval(() => {
-      const sec = Math.max(1, Math.floor((Date.now() - startMs) / 1000));
-      if (btnHumanize) btnHumanize.textContent = `Humanizing... ${sec}s`;
-      if (statusEl) {
-        statusEl.textContent = mode === "hybrid"
-          ? `Running Adversarial Tournament (${sec}s)...`
-          : `Humanizing (${sec}s)...`;
-      }
-    }, 1000);
+    const tickPoller = createManagedPoller({
+      name: "humanizerElapsedTick",
+      intervalMs: 1000,
+      hiddenIntervalMs: null,
+      run: () => {
+        const sec = Math.max(1, Math.floor((Date.now() - startMs) / 1000));
+        if (btnHumanize) btnHumanize.textContent = `Humanizing... ${sec}s`;
+        if (statusEl) {
+          statusEl.textContent = mode === "hybrid"
+            ? `Running Adversarial Tournament (${sec}s)...`
+            : `Humanizing (${sec}s)...`;
+        }
+      },
+    });
     if (statusEl) statusEl.textContent = mode === "hybrid" ? "Running Adversarial Tournament..." : "Humanizing...";
     if (noteBar) {
       noteBar.textContent = mode === "hybrid"
@@ -10908,7 +10940,7 @@ function setupHumanizerTool() {
       if (noteBar) noteBar.textContent = `Error: ${msg}`;
       showToast(`Humanization failed: ${msg}`, "error");
     } finally {
-      clearInterval(tickInterval);
+      tickPoller.stop();
       clearTimeout(timeoutId);
       outputEl.setAttribute("placeholder", origOutputPlaceholder);
       setHumanizerBusy(false);
@@ -11244,6 +11276,9 @@ const WEATHER_SVGS = {
   </svg>`,
 };
 
+let _clockPoller = null;
+let _weatherPoller = null;
+
 function initLiveEnvironmentTelemetry() {
   const clockEl = document.getElementById("env-live-clock");
   const tempEl = document.getElementById("env-weather-temp");
@@ -11257,7 +11292,13 @@ function initLiveEnvironmentTelemetry() {
   }
 
   updateClock();
-  setInterval(updateClock, 1000);
+  if (_clockPoller) _clockPoller.stop();
+  _clockPoller = createManagedPoller({
+    name: "liveClock",
+    intervalMs: 1000,
+    hiddenIntervalMs: null,
+    run: updateClock,
+  });
 
   async function fetchLiveWeatherTelemetry() {
     try {
@@ -11289,16 +11330,21 @@ function initLiveEnvironmentTelemetry() {
   }
 
   fetchLiveWeatherTelemetry();
-  setInterval(fetchLiveWeatherTelemetry, 10 * 60 * 1000);
+  if (_weatherPoller) _weatherPoller.stop();
+  _weatherPoller = createManagedPoller({
+    name: "liveWeather",
+    intervalMs: 10 * 60 * 1000,
+    hiddenIntervalMs: null,
+    run: fetchLiveWeatherTelemetry,
+  });
 }
 
 let preflightPollTimer = null;
 let preflightDismissed = false;
-let preflightPollInFlight = false;
 
 function stopPreflightPolling() {
   if (preflightPollTimer) {
-    clearInterval(preflightPollTimer);
+    preflightPollTimer.stop();
     preflightPollTimer = null;
   }
 }
@@ -11313,30 +11359,31 @@ function dismissPreflightModal() {
 
 function startPreflightPolling() {
   if (preflightPollTimer || preflightDismissed) return;
-  preflightPollTimer = setInterval(async () => {
-    if (preflightDismissed || !preflightModal || preflightModal.classList.contains("hidden")) {
-      stopPreflightPolling();
-      return;
-    }
-    if (preflightPollInFlight) return;
-    preflightPollInFlight = true;
-    try {
-      const res = await fetch(`${API_BASE}/api/system/preflight`);
-      const data = await res.json();
+  preflightPollTimer = createManagedPoller({
+    name: "preflightStatus",
+    intervalMs: 1500,
+    hiddenIntervalMs: null,
+    run: async () => {
       if (preflightDismissed || !preflightModal || preflightModal.classList.contains("hidden")) {
         stopPreflightPolling();
         return;
       }
-      if (data && data.success) {
-        showPreflightModal(data);
-        if (data.ollama && data.ollama.running) {
+      try {
+        const res = await fetch(`${API_BASE}/api/system/preflight`);
+        const data = await res.json();
+        if (preflightDismissed || !preflightModal || preflightModal.classList.contains("hidden")) {
           stopPreflightPolling();
+          return;
         }
-      }
-    } catch (_) {} finally {
-      preflightPollInFlight = false;
-    }
-  }, 1500);
+        if (data && data.success) {
+          showPreflightModal(data);
+          if (data.ollama && data.ollama.running) {
+            stopPreflightPolling();
+          }
+        }
+      } catch (_) {}
+    },
+  });
 }
 
 // 10. Startup Preflight Check
@@ -11654,6 +11701,8 @@ function applyStoredSettings() {
 }
 
 // Server Health Heartbeat
+let _healthPoller = null;
+
 async function checkServerHealth() {
   try {
     const res = await fetch(`${API_BASE}/api/status`);
@@ -12168,7 +12217,7 @@ function updatePauseUI(isPaused) {
 async function cancelSoftwareUpdateDownload() {
   try {
     if (updatePollingTimer) {
-      clearInterval(updatePollingTimer);
+      updatePollingTimer.stop();
       updatePollingTimer = null;
     }
     await fetch(`${API_BASE}/api/update/cancel`, { method: "POST" });
@@ -12285,8 +12334,16 @@ async function startSoftwareUpdateDownload(options = {}) {
   }
 
   // Immediately kick off live polling
-  if (updatePollingTimer) clearInterval(updatePollingTimer);
-  updatePollingTimer = setInterval(pollSoftwareUpdateProgress, 350);
+  if (updatePollingTimer) {
+    updatePollingTimer.stop();
+    updatePollingTimer = null;
+  }
+  updatePollingTimer = createManagedPoller({
+    name: "softwareUpdateProgress",
+    intervalMs: 350,
+    hiddenIntervalMs: 5000,
+    run: pollSoftwareUpdateProgress,
+  });
 
   try {
     const payload = currentCachedUpdate || { is_simulated: true, target_version: "1.4.0-beta.1" };
@@ -12310,33 +12367,55 @@ async function startSoftwareUpdateDownload(options = {}) {
   }
 }
 
-async function pollSoftwareUpdateProgress() {
+let _updateProgressDomCache = null;
+
+function getUpdateProgressDom() {
+  if (_updateProgressDomCache) return _updateProgressDomCache;
+  _updateProgressDomCache = {
+    progressBar: document.getElementById("update-progress-bar"),
+    modalProgressBar: document.getElementById("modal-progress-bar"),
+    metricsLabel: document.getElementById("update-progress-metrics"),
+    modalMetrics: document.getElementById("modal-progress-metrics"),
+    progressLabel: document.getElementById("update-progress-label"),
+    modalProgressLabel: document.getElementById("modal-progress-label"),
+    floatingWidget: document.getElementById("floating-update-widget"),
+    floatingBar: document.getElementById("floating-update-bar-fill"),
+    floatingPct: document.getElementById("floating-update-pct"),
+    floatingBytes: document.getElementById("floating-update-bytes"),
+    floatingTitle: document.getElementById("floating-update-title"),
+    floatingRestartBtn: document.getElementById("btn-floating-update-restart"),
+    floatingPulse: document.getElementById("floating-update-pulse"),
+    headerPill: document.getElementById("header-update-pill"),
+    headerText: document.getElementById("header-update-text"),
+  };
+  return _updateProgressDomCache;
+}
+
+async function pollSoftwareUpdateProgress(ctx) {
   try {
     const res = await fetch(`${API_BASE}/api/update/status`);
     const data = await res.json();
     const state = data.download_state;
     if (!state) return;
 
-    // Elements
-    const progressBar = document.getElementById("update-progress-bar");
-    const modalProgressBar = document.getElementById("modal-progress-bar");
-    const metricsLabel = document.getElementById("update-progress-metrics");
-    const modalMetrics = document.getElementById("modal-progress-metrics");
-    const progressLabel = document.getElementById("update-progress-label");
-    const modalProgressLabel = document.getElementById("modal-progress-label");
-
-    // Floating widget elements
-    const floatingWidget = document.getElementById("floating-update-widget");
-    const floatingBar = document.getElementById("floating-update-bar-fill");
-    const floatingPct = document.getElementById("floating-update-pct");
-    const floatingBytes = document.getElementById("floating-update-bytes");
-    const floatingTitle = document.getElementById("floating-update-title");
-    const floatingRestartBtn = document.getElementById("btn-floating-update-restart");
-    const floatingPulse = document.getElementById("floating-update-pulse");
-
-    // Header pill
-    const headerPill = document.getElementById("header-update-pill");
-    const headerText = document.getElementById("header-update-text");
+    const isHidden = Boolean(ctx?.hidden);
+    const {
+      progressBar,
+      modalProgressBar,
+      metricsLabel,
+      modalMetrics,
+      progressLabel,
+      modalProgressLabel,
+      floatingWidget,
+      floatingBar,
+      floatingPct,
+      floatingBytes,
+      floatingTitle,
+      floatingRestartBtn,
+      floatingPulse,
+      headerPill,
+      headerText,
+    } = getUpdateProgressDom();
 
     const pct = state.percentage || 0;
     const mbDownloaded = (state.bytes_downloaded / (1024 * 1024)).toFixed(1);
@@ -12345,32 +12424,38 @@ async function pollSoftwareUpdateProgress() {
     const speed = state.speed_mbps ? `${state.speed_mbps} MB/s` : "Normal";
     const targetVer = state.target_version || (currentCachedUpdate?.latest_version) || "1.4.0-beta.1";
 
-    if (progressBar) progressBar.style.width = `${pct}%`;
-    if (modalProgressBar) modalProgressBar.style.width = `${pct}%`;
-    if (floatingBar) floatingBar.style.width = `${Math.max(pct, 2)}%`;
+    if (!isHidden) {
+      if (progressBar) progressBar.style.width = `${pct}%`;
+      if (modalProgressBar) modalProgressBar.style.width = `${pct}%`;
+      if (floatingBar) floatingBar.style.width = `${Math.max(pct, 2)}%`;
 
-    const metricsText = `${mbDownloaded} MB / ${dispTotal} MB (${pct}%) • ${speed}`;
-    if (metricsLabel) metricsLabel.textContent = metricsText;
-    if (modalMetrics) modalMetrics.textContent = `${pct}% (${mbDownloaded} MB / ${dispTotal} MB)`;
-    if (floatingPct) floatingPct.textContent = `${pct}%`;
-    if (floatingBytes) floatingBytes.textContent = `${mbDownloaded} / ${dispTotal} MB • ${speed}`;
+      const metricsText = `${mbDownloaded} MB / ${dispTotal} MB (${pct}%) • ${speed}`;
+      if (metricsLabel) metricsLabel.textContent = metricsText;
+      if (modalMetrics) modalMetrics.textContent = `${pct}% (${mbDownloaded} MB / ${dispTotal} MB)`;
+      if (floatingPct) floatingPct.textContent = `${pct}%`;
+      if (floatingBytes) floatingBytes.textContent = `${mbDownloaded} / ${dispTotal} MB • ${speed}`;
+    }
 
     if (state.status === "paused") {
       isSoftwareUpdatePaused = true;
-      updatePauseUI(true);
-      if (floatingTitle) floatingTitle.textContent = `⏸ Paused: HUGUR v${targetVer}`;
-      if (headerText) headerText.textContent = `⏸ HUGUR Update: ${pct}%`;
+      if (!isHidden) {
+        updatePauseUI(true);
+        if (floatingTitle) floatingTitle.textContent = `⏸ Paused: HUGUR v${targetVer}`;
+        if (headerText) headerText.textContent = `⏸ HUGUR Update: ${pct}%`;
+      }
       return;
     } else if (state.status === "downloading") {
       isSoftwareUpdatePaused = false;
-      updatePauseUI(false);
-      if (floatingTitle) floatingTitle.textContent = `Downloading HUGUR v${targetVer}...`;
-      if (headerText) headerText.textContent = `HUGUR Update: ${pct}%`;
-      if (headerPill) headerPill.classList.remove("hidden");
-      if (floatingWidget && !floatingWidget.dataset.dismissed) floatingWidget.classList.remove("hidden");
+      if (!isHidden) {
+        updatePauseUI(false);
+        if (floatingTitle) floatingTitle.textContent = `Downloading HUGUR v${targetVer}...`;
+        if (headerText) headerText.textContent = `HUGUR Update: ${pct}%`;
+        if (headerPill) headerPill.classList.remove("hidden");
+        if (floatingWidget && !floatingWidget.dataset.dismissed) floatingWidget.classList.remove("hidden");
+      }
     }
 
-    if (state.status === "verifying") {
+    if (state.status === "verifying" && !isHidden) {
       if (progressLabel) progressLabel.textContent = "Verifying cryptographic signatures (ADR-005)...";
       if (modalProgressLabel) modalProgressLabel.textContent = "Verifying ADR-005 signatures...";
       if (floatingTitle) floatingTitle.textContent = `Verifying HUGUR v${targetVer}...`;
@@ -12378,8 +12463,10 @@ async function pollSoftwareUpdateProgress() {
     }
 
     if (state.status === "ready") {
-      clearInterval(updatePollingTimer);
-      updatePollingTimer = null;
+      if (updatePollingTimer) {
+        updatePollingTimer.stop();
+        updatePollingTimer = null;
+      }
       isSoftwareUpdatePaused = false;
 
       // Update UI to Ready state
@@ -12428,8 +12515,10 @@ async function pollSoftwareUpdateProgress() {
 
       showToast(`HUGUR Studio update v${targetVer} is verified and ready! Restart to apply.`, "success", "Update Ready", 8000);
     } else if (state.status === "error") {
-      clearInterval(updatePollingTimer);
-      updatePollingTimer = null;
+      if (updatePollingTimer) {
+        updatePollingTimer.stop();
+        updatePollingTimer = null;
+      }
       isSoftwareUpdatePaused = false;
       showToast(`Update download failed: ${state.error_message}`, "error", "Download Failed");
       const btnDownloadUpdate = document.getElementById("btn-download-update");
@@ -13471,24 +13560,13 @@ function setupDesktopContextMenu() {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ task_id: taskId, mode: "solo" })
           }).then(() => {
-            ensureOfficePolling("", taskId);
-            const pollTask = setInterval(async () => {
-              try {
-                const tr = await fetch("http://127.0.0.1:8765/api/cowork/tasks");
-                const td = await tr.json();
-                if (td.success && td.tasks) {
-                  const curr = td.tasks.find(t => t.task_id === taskId);
-                  if (curr && (curr.status === "COMPLETED" || curr.status === "FAILED")) {
-                    clearInterval(pollTask);
-                    loadCoworkData();
-                    if (curr.status === "COMPLETED") {
-                      showToast(`Task #${taskId} completed!`, "success", "Cowork Complete");
-                      showSystemNotification("HUGUR Cowork: Task Completed", `Task #${taskId}: "${title}" finished successfully.`);
-                    }
-                  }
-                }
-              } catch (_) {}
-            }, 2000);
+            ensureOfficePolling("", taskId, (snap) => {
+              const st = String(snap?.status || "").toUpperCase();
+              if (st === "COMPLETED") {
+                showToast(`Task #${taskId} completed!`, "success", "Cowork Complete");
+                showSystemNotification("HUGUR Cowork: Task Completed", `Task #${taskId}: "${title}" finished successfully.`);
+              }
+            });
           }).catch(() => {});
         }
       } else {
@@ -14040,6 +14118,11 @@ function setupMemoryOptimizer() {
 
   refreshMemoryOptimizerPill(false);
   if (!_memOptTimer) {
-    _memOptTimer = setInterval(() => refreshMemoryOptimizerPill(false), 20000);
+    _memOptTimer = createManagedPoller({
+      name: "memoryOptimizerPill",
+      intervalMs: 20000,
+      hiddenIntervalMs: null,
+      run: () => refreshMemoryOptimizerPill(false),
+    });
   }
 }
