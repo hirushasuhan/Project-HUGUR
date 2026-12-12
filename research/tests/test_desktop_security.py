@@ -266,13 +266,14 @@ class TestUpdaterSecurity(unittest.TestCase):
         if stage.exists():
             shutil.rmtree(stage)
         stage.mkdir(parents=True, exist_ok=True)
-        for rel, content in files.items():
+        encoded_files = {
+            rel: (content if isinstance(content, bytes) else content.encode("utf-8"))
+            for rel, content in files.items()
+        }
+        for rel, raw in encoded_files.items():
             dst = stage / rel
             dst.parent.mkdir(parents=True, exist_ok=True)
-            if isinstance(content, bytes):
-                dst.write_bytes(content)
-            else:
-                dst.write_text(content, encoding="utf-8")
+            dst.write_bytes(raw)
 
         manifest_bytes = build_manifest(str(stage), "pai-desktop", version, const_sha)
         sig_bytes = ed25519_ref.sign(seed, manifest_bytes)
@@ -284,8 +285,8 @@ class TestUpdaterSecurity(unittest.TestCase):
 
         zip_path = Path(td) / (zip_name or f"pai-payload-{version}-win-x64.zip")
         with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
-            for rel, content in files.items():
-                zf.writestr(rel, content)
+            for rel, raw in encoded_files.items():
+                zf.writestr(rel, raw)
             if embed_manifest:
                 zf.writestr(MANIFEST, manifest_bytes)
                 zf.writestr(SIGNATURE, sig_bytes)
@@ -477,11 +478,11 @@ class TestUpdaterSecurity(unittest.TestCase):
                     self.assertTrue((hugur_dir / "pending_update.json").is_file())
                     self.assertTrue(mock_popen.called)
 
-                    applied = check_and_apply_pending()
-                    self.assertTrue(applied)
-                    self.assertEqual((hugur_dir / "VERSION").read_text(encoding="utf-8").strip(), "1.5.2")
-                    self.assertEqual((hugur_dir / "ui" / "VERSION").read_text(encoding="utf-8").strip(), "1.5.2")
-                    self.assertTrue((hugur_dir / "desktop" / "ui" / "assets" / "hugur-logo-512.png").is_file())
+                applied = check_and_apply_pending()
+                self.assertTrue(applied)
+                self.assertEqual((hugur_dir / "VERSION").read_text(encoding="utf-8").strip(), "1.5.2")
+                self.assertEqual((hugur_dir / "ui" / "VERSION").read_text(encoding="utf-8").strip(), "1.5.2")
+                self.assertTrue((hugur_dir / "desktop" / "ui" / "assets" / "hugur-logo-512.png").is_file())
 
     def test_apply_pending_update_preserves_root_manifest_over_ui_manifest(self):
         from desktop.apply_pending_update import check_and_apply_pending
