@@ -834,7 +834,7 @@ mod tests {
 
     #[test]
     fn test_conformance_ed25519_vectors_in_rust() {
-        let vectors_json = include_str!("../../research/conformance/ed25519_vectors.json");
+        let vectors_json = include_str!("../../../research/conformance/ed25519_vectors.json");
         let parsed: serde_json::Value =
             serde_json::from_str(vectors_json).expect("valid vectors JSON");
         let cases = parsed

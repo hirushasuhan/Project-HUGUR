@@ -1,7 +1,7 @@
 //! Personal Agentic AI - Core Library (Phase 2 VS2 & VS3)
 //! Stateless, hardware-aware reasoning engine foundations.
 
-#![deny(unsafe_code)]
+#![forbid(unsafe_code)]
 
 pub mod bridge;
 pub mod conformance;

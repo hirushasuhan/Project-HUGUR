@@ -1,5 +1,7 @@
 // Standalone build-time SHA-256 for binding compiled binary to repository conformance vector files
 // without adding external build-dependencies.
+#![forbid(unsafe_code)]
+
 use std::env;
 use std::fs;
 use std::path::Path;
@@ -153,7 +155,14 @@ fn normalize_crlf(bytes: &[u8]) -> Vec<u8> {
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     let manifest_dir = env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| ".".to_string());
-    let conformance_dir = Path::new(&manifest_dir).join("../research/conformance");
+    let conformance_dir = {
+        let workspace_rel = Path::new(&manifest_dir).join("../../research/conformance");
+        if workspace_rel.is_dir() {
+            workspace_rel
+        } else {
+            Path::new(&manifest_dir).join("../research/conformance")
+        }
+    };
 
     let vector_files = [
         "tier_policy_vectors.json",

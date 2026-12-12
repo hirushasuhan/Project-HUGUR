@@ -1,0 +1,25 @@
+[package]
+name = "pai-core"
+version = "0.1.0"
+edition = "2021"
+default-run = "hugur-core"
+description = "HUGUR AI (PAI) - Stateless Core Engine (Phase 2 VS2)"
+
+[[bin]]
+name = "hugur-core"
+path = "src/main.rs"
+
+[[bin]]
+name = "pai-core"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = { version = "1.0", features = ["arbitrary_precision"] }
+win32-telemetry = { path = "../win32-telemetry" }
+
+[dev-dependencies]
+serde_json = { version = "1.0", features = ["arbitrary_precision"] }
+
+[lints.rust]
+unsafe_code = "forbid"

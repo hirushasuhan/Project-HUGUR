@@ -44,8 +44,9 @@ HUGUR AI (PAI) uses a multi-tier architecture:
    - Do **not** write unfalsifiable claims in docs, code comments, or UI (such as `"100% secure"`, `"fully verified"`, `"cannot be hacked"`, or `"zero memory leak"` — see `BANNED` regex in `research/tests/test_claims.py`; lines quoting banned phrases must include `claims-lint: quote`). <!-- claims-lint: quote -->
    - Use *defense in depth* and tie every security claim to a named test or a named residual risk in [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md).
 2. **Rust `unsafe` Isolation (ADR-009)**:
-   - `core/src/lib.rs` and `core/src/main.rs` enforce `#![deny(unsafe_code)]`.
-   - `core/src/win32.rs` is the **only** file in `core/src/` permitted to contain `unsafe`. CI fails if `unsafe` appears in any other `.rs` file under `core/src/`.
+   - `core/` is a Cargo workspace split into the safe `core/pai-core` crate and the isolated `core/win32-telemetry` FFI crate.
+   - `core/pai-core/Cargo.toml` sets `[lints.rust] unsafe_code = "forbid"`, and `core/pai-core/src/lib.rs`, `core/pai-core/src/main.rs`, and `core/pai-core/build.rs` enforce `#![forbid(unsafe_code)]`.
+   - `core/win32-telemetry/src/` is the **only** location in `core/` permitted to contain `unsafe`. CI fails on both Windows and Linux (`tools/check_unsafe_isolation.py`) if `unsafe` or `allow(unsafe_code)` appears anywhere in `core/pai-core/`.
 3. **Cross-Language Conformance Parity (ADR-004)**:
    - Any logic shared between Python (`research/`) and Rust (`core/src/`) — `tier`, `url_policy`, `ingest`, `verify_loop`, `ed25519` — must update **both** implementations, regenerate/update `research/conformance/*.json`, and pass `conformance.py --fuzz 10000` and differential tests (`PAI_USE_RUST_CORE=0` and `1`).
 4. **Safety Constitution & Trust Root (`docs/CONSTITUTION.md`, `research/trust.json`)**:

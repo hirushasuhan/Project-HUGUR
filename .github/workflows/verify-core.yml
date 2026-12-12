@@ -1,0 +1,148 @@
+name: Verify Rust Core & Conformance
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  verify-core:
+    name: Verify Rust Core, Conformance & Unsafe Isolation
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Set up Python for conformance and verification
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+
+      - name: Install hash-pinned Python CI dependencies
+        working-directory: research
+        run: |
+          python -m pip install --require-hashes -r requirements-ci.txt
+
+      - name: Secret Leak Scan
+        run: |
+          python tools/check_secrets.py
+
+      - name: Security Claims Lint
+        working-directory: research
+        run: |
+          python -m unittest discover -s tests -p "test_claims.py" -v
+
+      - name: Release & Workflow Security Unit Tests
+        run: |
+          python -m unittest tools/test_resolve_release_vars.py tools/test_check_unsafe_isolation.py tools/test_workflows_security.py -v
+
+      - name: Conformance Drift Check
+        run: |
+          python research/conformance.py
+          git diff --exit-code research/conformance
+
+      - name: Rust Format Check
+        working-directory: core
+        run: |
+          cargo fmt --all --check
+
+      - name: Rust Clippy
+        working-directory: core
+        run: |
+          cargo clippy --workspace --all-targets -- -D warnings -A clippy::needless_bool
+
+      - name: Rust Test Suite
+        working-directory: core
+        run: |
+          cargo test --workspace
+
+      - name: Verify Unsafe Isolation (pai-core forbid / win32-telemetry only per ADR-009)
+        run: |
+          python tools/check_unsafe_isolation.py
+
+      - name: Conformance Vectors CLI Runner
+        working-directory: core
+        run: |
+          cargo run -p pai-core --bin hugur-core -- --conformance ../research/conformance
+
+      - name: Differential Fuzz Verification (10,000 cases)
+        working-directory: research
+        run: |
+          python conformance.py --fuzz 10000 --seed 42
+
+      - name: Rust Win32 Telemetry Check
+        working-directory: core
+        run: |
+          cargo build --workspace
+          cargo run -p pai-core --bin hugur-core -- --telemetry
+          cargo run -p pai-core --bin hugur-core -- --telemetry --json
+
+      - name: Telemetry Parity Check (Python vs Rust ±5% per ADR-009)
+        working-directory: research
+        env:
+          PAI_REQUIRE_RUST_CORE: "1"
+        run: |
+          python -m unittest tests/test_telemetry_parity.py
+
+      - name: Milestone M1 Unit Tests (Track L / ADR-008)
+        working-directory: research
+        run: |
+          python -m unittest tests/test_m1_code.py
+
+      - name: Build Release Rust Core Binary
+        working-directory: core
+        run: |
+          cargo build --workspace --release
+
+      - name: Differential Integration Test Suites (Rust Core vs Python Reference)
+        working-directory: research
+        run: |
+          python -c "
+          import sys, os, unittest
+          sys.path.insert(0, 'tests')
+          sys.path.insert(0, '.')
+
+          ALLOWED_SKIP_REASONS = [
+              'Directory junctions are Windows-specific',
+              'Symlinks require privilege on Windows',
+              'Symlinks not supported on this user/platform',
+              'mklink /J not permitted in current environment',
+              'mklink /J failed',
+          ]
+
+          for flag_val in ('0', '1'):
+              os.environ['PAI_USE_RUST_CORE'] = flag_val
+              print(f'=== RUNNING DIFFERENTIAL SUITES WITH PAI_USE_RUST_CORE={flag_val} ===')
+              loader = unittest.TestLoader()
+              suites = [
+                  loader.loadTestsFromName('test_bridge_differential'),
+                  loader.loadTestsFromName('test_ingest_differential'),
+                  loader.loadTestsFromName('test_updater_differential'),
+              ]
+              all_suite = unittest.TestSuite(suites)
+              runner = unittest.TextTestRunner(verbosity=2)
+              result = runner.run(all_suite)
+              if not result.wasSuccessful():
+                  sys.exit(f'FATAL: Differential tests failed with PAI_USE_RUST_CORE={flag_val} (failures={len(result.failures)}, errors={len(result.errors)})')
+              if result.testsRun < 45:
+                  sys.exit(f'FATAL: Expected at least 45 differential tests, but only {result.testsRun} were executed!')
+              for test_case, reason in result.skipped:
+                  reason_str = str(reason).strip()
+                  if not any(allowed in reason_str for allowed in ALLOWED_SKIP_REASONS):
+                      sys.exit(f'FATAL: Differential test \'{test_case}\' skipped with unauthorized reason: {reason_str}')
+              print(f'SUCCESS: All {result.testsRun} differential tests passed with PAI_USE_RUST_CORE={flag_val} ({len(result.skipped)} allowed skips).')
+          "
+
+      - name: Windows Real-Tree Parity Regression Gate (Adversarial Hazards & Shadow Verification)
+        run: |
+          python tools/windows_parity_run.py

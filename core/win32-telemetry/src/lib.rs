@@ -1,4 +1,4 @@
-//! Win32 Native Hardware Telemetry Module (VS3)
+//! Isolated Win32 Native Hardware Telemetry FFI Crate (ADR-009)
 //!
 //! Provides direct OS queries using Win32 API functions:
 //! - `GlobalMemoryStatusEx` for physical and virtual memory
@@ -6,32 +6,14 @@
 //! - `GetSystemPowerStatus` for battery and AC line status
 //!
 //! # Safety Invariant Policy (ADR-004 & ADR-009)
-//! This is the ONLY file in `core` permitted to contain `unsafe` code.
+//! This crate is the ONLY crate in `core/` permitted to contain `unsafe` code.
 //! Every `unsafe` block must state its safety justification in a `// SAFETY:` comment.
 
-#![allow(unsafe_code)]
-
-use serde::{Deserialize, Serialize};
-use std::time::{SystemTime, UNIX_EPOCH};
-
-use crate::tier::{calculate_budget, BatteryInfo, HardwareBudget};
-
-pub const SCHEMA_VERSION: u32 = 1;
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SystemSnapshot {
-    pub schema_version: u32,
-    pub timestamp: f64,
-    pub source: String,
-    pub platform: String,
-    pub cpu_cores: usize,
-    pub cpu_load_pct: Option<f64>,
-    pub total_ram_gb: Option<f64>,
-    pub avail_ram_gb: Option<f64>,
-    pub avail_ram_mb: Option<f64>,
-    pub memory_load_pct: Option<f64>,
-    pub battery: Option<BatteryInfo>,
-    pub budget: HardwareBudget,
+/// Raw battery telemetry fields read from Win32 `GetSystemPowerStatus`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RawBatteryInfo {
+    pub percent: Option<f64>,
+    pub on_ac: Option<bool>,
 }
 
 #[cfg(windows)]
@@ -44,11 +26,12 @@ mod imp {
     use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
     use windows_sys::Win32::System::Threading::GetSystemTimes;
 
-    use crate::tier::BatteryInfo;
+    use crate::RawBatteryInfo;
 
     /// Reads system memory stats via `GlobalMemoryStatusEx`.
     /// Returns `(total_bytes, avail_bytes, load_pct)` if successful, or `None` if failed.
     pub fn read_memory() -> Option<(u64, u64, u32)> {
+        // SAFETY: `MEMORYSTATUSEX` is a plain C struct of integer fields where all-zero is valid.
         let mut stat: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
         stat.dwLength = size_of::<MEMORYSTATUSEX>() as u32;
 
@@ -65,8 +48,11 @@ mod imp {
     /// Reads system cumulative CPU times via `GetSystemTimes`.
     /// Returns `(idle_time, total_time)` in 100-ns FILETIME ticks.
     pub fn read_cpu_times() -> Option<(u64, u64)> {
+        // SAFETY: `FILETIME` is a plain C struct of two `u32` fields where all-zero is valid.
         let mut idle: FILETIME = unsafe { std::mem::zeroed() };
+        // SAFETY: `FILETIME` is a plain C struct of two `u32` fields where all-zero is valid.
         let mut kernel: FILETIME = unsafe { std::mem::zeroed() };
+        // SAFETY: `FILETIME` is a plain C struct of two `u32` fields where all-zero is valid.
         let mut user: FILETIME = unsafe { std::mem::zeroed() };
 
         // SAFETY: Pointers passed to `GetSystemTimes` point to valid, aligned, zero-initialized
@@ -106,7 +92,8 @@ mod imp {
 
     /// Reads battery status via `GetSystemPowerStatus`.
     /// Returns `None` if battery is not present (desktop) or if API fails.
-    pub fn read_battery() -> Option<BatteryInfo> {
+    pub fn read_battery() -> Option<RawBatteryInfo> {
+        // SAFETY: `SYSTEM_POWER_STATUS` is a plain C struct of integer fields where all-zero is valid.
         let mut status: SYSTEM_POWER_STATUS = unsafe { std::mem::zeroed() };
 
         // SAFETY: `status` is a valid, aligned, zeroed `SYSTEM_POWER_STATUS` structure on the stack.
@@ -132,19 +119,18 @@ mod imp {
             Some(status.ACLineStatus == 1)
         };
 
-        Some(BatteryInfo { percent, on_ac })
+        Some(RawBatteryInfo { percent, on_ac })
     }
 }
 
 #[cfg(not(windows))]
 mod imp {
-    use crate::tier::BatteryInfo;
+    use crate::RawBatteryInfo;
 
     pub fn read_memory() -> Option<(u64, u64, u32)> {
         None
     }
 
-    #[allow(dead_code)]
     pub fn read_cpu_times() -> Option<(u64, u64)> {
         None
     }
@@ -153,72 +139,31 @@ mod imp {
         None
     }
 
-    pub fn read_battery() -> Option<BatteryInfo> {
+    pub fn read_battery() -> Option<RawBatteryInfo> {
         None
     }
 }
 
-/// Gathers a complete system hardware telemetry snapshot matching Schema v1.
-pub fn get_system_snapshot(cpu_sample_ms: u64) -> SystemSnapshot {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs_f64())
-        .unwrap_or(0.0);
+/// Reads system memory stats via `GlobalMemoryStatusEx` on Windows.
+/// Returns `(total_bytes, avail_bytes, load_pct)` if successful, or `None` on non-Windows/failure.
+pub fn read_memory() -> Option<(u64, u64, u32)> {
+    imp::read_memory()
+}
 
-    let cores = std::thread::available_parallelism()
-        .map(|p| p.get())
-        .unwrap_or(1);
+/// Reads system cumulative CPU times via `GetSystemTimes` on Windows.
+/// Returns `(idle_time, total_time)` in 100-ns FILETIME ticks, or `None` on non-Windows/failure.
+pub fn read_cpu_times() -> Option<(u64, u64)> {
+    imp::read_cpu_times()
+}
 
-    let mem_opt = imp::read_memory();
-    let cpu_load = imp::read_cpu_load(cpu_sample_ms);
-    let battery = imp::read_battery();
+/// Measures CPU load percentage by taking two samples `sample_ms` apart.
+pub fn read_cpu_load(sample_ms: u64) -> Option<f64> {
+    imp::read_cpu_load(sample_ms)
+}
 
-    let (total_ram_gb, avail_ram_gb, avail_ram_mb, memory_load_pct, source) = match mem_opt {
-        Some((tot_b, avail_b, load_pct)) => {
-            let tot_gb = ((tot_b as f64 / (1024.0 * 1024.0 * 1024.0)) * 100.0).round() / 100.0;
-            let av_gb = ((avail_b as f64 / (1024.0 * 1024.0 * 1024.0)) * 100.0).round() / 100.0;
-            let av_mb = ((avail_b as f64 / (1024.0 * 1024.0)) * 10.0).round() / 10.0;
-            (
-                Some(tot_gb),
-                Some(av_gb),
-                Some(av_mb),
-                Some(load_pct as f64),
-                if cfg!(windows) {
-                    "win32-kernel32".to_string()
-                } else {
-                    "unavailable".to_string()
-                },
-            )
-        }
-        None => (None, None, None, None, "unavailable".to_string()),
-    };
-
-    let budget = calculate_budget(
-        avail_ram_mb,
-        memory_load_pct,
-        cpu_load,
-        battery.clone(),
-        cores,
-    );
-
-    SystemSnapshot {
-        schema_version: SCHEMA_VERSION,
-        timestamp: now,
-        source,
-        platform: if cfg!(windows) {
-            "win32".to_string()
-        } else {
-            "other".to_string()
-        },
-        cpu_cores: cores,
-        cpu_load_pct: cpu_load,
-        total_ram_gb,
-        avail_ram_gb,
-        avail_ram_mb,
-        memory_load_pct,
-        battery,
-        budget,
-    }
+/// Reads battery status via `GetSystemPowerStatus` on Windows.
+pub fn read_battery() -> Option<RawBatteryInfo> {
+    imp::read_battery()
 }
 
 #[cfg(test)]
@@ -226,32 +171,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_snapshot_generation() {
-        let snapshot = get_system_snapshot(10);
-        assert_eq!(snapshot.schema_version, 1);
-        assert!(snapshot.cpu_cores >= 1);
-        assert!(snapshot.timestamp > 0.0);
-
-        #[cfg(windows)]
-        {
-            assert_eq!(snapshot.source, "win32-kernel32");
-            assert_eq!(snapshot.platform, "win32");
-            assert!(snapshot.total_ram_gb.is_some());
-            assert!(snapshot.avail_ram_mb.is_some());
-            assert!(snapshot.memory_load_pct.is_some());
-        }
-    }
-
-    #[test]
     fn test_memory_read_no_panic() {
         #[cfg(windows)]
         {
-            let mem = imp::read_memory();
+            let mem = read_memory();
             assert!(mem.is_some());
             let (tot, avail, load) = mem.unwrap();
             assert!(tot > 0);
             assert!(avail <= tot);
             assert!(load <= 100);
+        }
+        #[cfg(not(windows))]
+        {
+            assert!(read_memory().is_none());
         }
     }
 
@@ -259,10 +191,10 @@ mod tests {
     fn test_cpu_times_monotonic() {
         #[cfg(windows)]
         {
-            let t0 = imp::read_cpu_times();
+            let t0 = read_cpu_times();
             assert!(t0.is_some());
             std::thread::sleep(std::time::Duration::from_millis(15));
-            let t1 = imp::read_cpu_times();
+            let t1 = read_cpu_times();
             assert!(t1.is_some());
             let (i0, tot0) = t0.unwrap();
             let (i1, tot1) = t1.unwrap();
@@ -271,7 +203,7 @@ mod tests {
         }
         #[cfg(not(windows))]
         {
-            assert!(imp::read_cpu_times().is_none());
+            assert!(read_cpu_times().is_none());
         }
     }
 }

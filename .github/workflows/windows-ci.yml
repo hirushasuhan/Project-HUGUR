@@ -6,34 +6,35 @@ on:
   pull_request:
     branches: [ master, main, build-stage ]
 
+permissions:
+  contents: read
+
 jobs:
   python-research:
     runs-on: windows-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.12'  # Pinned CI Python runtime (Finding DZ)
 
       - name: Install dependencies
         working-directory: research
         run: |
-          python -m pip install --upgrade pip
-          if (Test-Path requirements.txt) { pip install -r requirements.txt }
-          pip install cryptography
+          python -m pip install --require-hashes -r requirements-ci.txt
 
       - name: Set up Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
       - name: Build Release Rust Core Binary
         working-directory: core
         run: |
-          cargo build --release
+          cargo build --workspace --release
 
       - name: Run Full Python Test Suite (All 37 Modules)
         working-directory: research
@@ -61,154 +62,27 @@ jobs:
           python main.py --ask "Summarize" --topic "Rust (programming language)" --transport raw
 
   rust-core:
-    runs-on: windows-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Set up Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-
-      - name: Set up Python for conformance drift check
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-
-      - name: Install Python dependencies
-        working-directory: research
-        run: |
-          python -m pip install --upgrade pip
-          if (Test-Path requirements.txt) { pip install -r requirements.txt }
-          pip install cryptography
-
-      - name: Conformance Drift Check
-        run: |
-          python research/conformance.py
-          git diff --exit-code research/conformance
-
-      - name: Rust Format Check
-        working-directory: core
-        run: |
-          cargo fmt --all --check
-
-      - name: Rust Clippy
-        working-directory: core
-        run: |
-          cargo clippy --all-targets -- -D warnings -A clippy::needless_bool
-
-      - name: Rust Test Suite
-        working-directory: core
-        run: |
-          cargo test
-
-      - name: Verify Unsafe Isolation (win32.rs only per ADR-009)
-        run: |
-          $unsafe_matches = Get-ChildItem -Path core/src -Filter "*.rs" | Where-Object { $_.Name -ne "win32.rs" } | Select-String -Pattern "unsafe\s*(\{|fn|trait|impl)"
-          if ($unsafe_matches) {
-            Write-Error "CRITICAL: Unsafe code detected outside win32.rs: $unsafe_matches"
-            exit 1
-          }
-
-      - name: Conformance Vectors CLI Runner
-        working-directory: core
-        run: |
-          cargo run -- --conformance ../research/conformance
-
-      - name: Differential Fuzz Verification (10,000 cases)
-        working-directory: research
-        run: |
-          python conformance.py --fuzz 10000 --seed 42
-
-      - name: Rust Win32 Telemetry Check
-        working-directory: core
-        run: |
-          cargo build
-          cargo run -- --telemetry
-          cargo run -- --telemetry --json
-
-      - name: Telemetry Parity Check (Python vs Rust ±5% per ADR-009)
-        working-directory: research
-        env:
-          PAI_REQUIRE_RUST_CORE: "1"
-        run: |
-          python -m unittest tests/test_telemetry_parity.py
-
-      - name: Milestone M1 Unit Tests (Track L / ADR-008)
-        working-directory: research
-        run: |
-          python -m unittest tests/test_m1_code.py
-
-      - name: Build Release Rust Core Binary
-        working-directory: core
-        run: |
-          cargo build --release
-
-      - name: Differential Integration Test Suites (Rust Core vs Python Reference)
-        working-directory: research
-        run: |
-          python -c "
-          import sys, os, unittest
-          sys.path.insert(0, 'tests')
-          sys.path.insert(0, '.')
-
-          ALLOWED_SKIP_REASONS = [
-              'Directory junctions are Windows-specific',
-              'Symlinks require privilege on Windows',
-              'Symlinks not supported on this user/platform',
-              'mklink /J not permitted in current environment',
-              'mklink /J failed',
-          ]
-
-          for flag_val in ('0', '1'):
-              os.environ['PAI_USE_RUST_CORE'] = flag_val
-              print(f'=== RUNNING DIFFERENTIAL SUITES WITH PAI_USE_RUST_CORE={flag_val} ===')
-              loader = unittest.TestLoader()
-              suites = [
-                  loader.loadTestsFromName('test_bridge_differential'),
-                  loader.loadTestsFromName('test_ingest_differential'),
-                  loader.loadTestsFromName('test_updater_differential'),
-              ]
-              all_suite = unittest.TestSuite(suites)
-              runner = unittest.TextTestRunner(verbosity=2)
-              result = runner.run(all_suite)
-              if not result.wasSuccessful():
-                  sys.exit(f'FATAL: Differential tests failed with PAI_USE_RUST_CORE={flag_val} (failures={len(result.failures)}, errors={len(result.errors)})')
-              if result.testsRun < 45:
-                  sys.exit(f'FATAL: Expected at least 45 differential tests, but only {result.testsRun} were executed!')
-              for test_case, reason in result.skipped:
-                  reason_str = str(reason).strip()
-                  if not any(allowed in reason_str for allowed in ALLOWED_SKIP_REASONS):
-                      sys.exit(f'FATAL: Differential test \'{test_case}\' skipped with unauthorized reason: {reason_str}')
-              print(f'SUCCESS: All {result.testsRun} differential tests passed with PAI_USE_RUST_CORE={flag_val} ({len(result.skipped)} allowed skips).')
-          "
-
-      - name: Windows Real-Tree Parity Regression Gate (Adversarial Hazards & Shadow Verification)
-        run: |
-          python tools/windows_parity_run.py
+    uses: ./.github/workflows/verify-core.yml
+    permissions:
+      contents: read
 
   linux-portability:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.12'  # Pinned CI Python runtime (Finding DZ)
 
       - name: Install dependencies
         working-directory: research
         run: |
-          python -m pip install --upgrade pip
-          if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
-          pip install cryptography
+          python -m pip install --require-hashes -r requirements-ci.txt
 
       - name: Install bubblewrap for M2 Linux sandbox
         run: |
@@ -263,7 +137,7 @@ jobs:
 
       - name: Upload Linux M2a Sandbox Evidence Artifact
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: linux-m2a-sandbox-evidence
           path: |
@@ -272,12 +146,24 @@ jobs:
           if-no-files-found: error
 
       - name: Set up Rust toolchain for Linux Differential Gate
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: clippy
+
+      - name: Verify Unsafe Isolation on Linux (ADR-009)
+        run: |
+          python tools/check_unsafe_isolation.py
+
+      - name: Rust Clippy & Test Suite on Linux
+        working-directory: core
+        run: |
+          cargo clippy --workspace --all-targets -- -D warnings -A clippy::needless_bool
+          cargo test --workspace
 
       - name: Build Release Rust Core Binary on Linux
         working-directory: core
         run: |
-          cargo build --release
+          cargo build --workspace --release
 
       - name: Run Full Test Suite on Linux (Procfs Telemetry & Bubblewrap Sandbox)
         working-directory: research
@@ -340,4 +226,3 @@ jobs:
                       sys.exit(f'FATAL: Linux differential test \'{test_case}\' skipped with unauthorized reason: {reason_str}')
               print(f'SUCCESS: All {result.testsRun} differential tests passed on Linux with PAI_USE_RUST_CORE={flag_val} ({len(result.skipped)} allowed skips).')
           "
-
