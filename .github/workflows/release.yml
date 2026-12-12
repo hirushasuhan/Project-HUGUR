@@ -107,6 +107,10 @@ jobs:
             }
           }
 
+      - name: Verify Trust Root Parity
+        run: |
+          python tools/check_trust_root.py
+
       - name: Package Desktop Standalone & Payload
         run: |
           python tools/package_release.py --version "${{ steps.vars.outputs.VERSION }}" --channel "${{ steps.vars.outputs.CHANNEL }}" --output-dir dist
