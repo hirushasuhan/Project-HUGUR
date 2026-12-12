@@ -74,7 +74,7 @@ pub fn apply_native_titlebar_theme(window: &tauri::WebviewWindow, dark: bool) {
     }
 
     if let Ok(hwnd) = window.hwnd() {
-        let raw_hwnd = hwnd.0 as *mut std::ffi::c_void;
+        let raw_hwnd = hwnd.0;
         let (dark_val, border_color, caption_color, text_color) = titlebar_colors_for_theme(dark);
 
         // SAFETY: `raw_hwnd` is a valid HWND obtained from Tauri's live WebviewWindow, and each
