@@ -3,7 +3,10 @@
 
 from __future__ import annotations
 
+import os
 import re
+import subprocess
+import sys
 import unittest
 from pathlib import Path
 
@@ -113,6 +116,26 @@ class TestWorkflowSecurity(unittest.TestCase):
         self.assertTrue(dep.is_file(), ".github/dependabot.yml must exist")
         text = dep.read_text(encoding="utf-8")
         self.assertIn("github-actions", text)
+
+    def test_check_secrets_runs_under_cp1252(self) -> None:
+        env = os.environ.copy()
+        env["PYTHONIOENCODING"] = "cp1252"
+        proc = subprocess.run(
+            [sys.executable, str(REPO_ROOT / "tools" / "check_secrets.py")],
+            cwd=str(REPO_ROOT),
+            env=env,
+            capture_output=True,
+            check=False,
+        )
+        self.assertEqual(
+            proc.returncode,
+            0,
+            msg=(
+                "tools/check_secrets.py failed under cp1252 encoding:\n"
+                f"stdout={proc.stdout.decode('cp1252', errors='replace')}\n"
+                f"stderr={proc.stderr.decode('cp1252', errors='replace')}"
+            ),
+        )
 
 
 if __name__ == "__main__":

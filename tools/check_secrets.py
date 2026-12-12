@@ -121,16 +121,16 @@ def main() -> int:
     passed, violations = audit_repository_secrets(repo_root)
 
     if not passed:
-        print("\n❌ CRITICAL: Secrets or forbidden credential files detected in git tree:")
+        print("\nFAIL (CRITICAL): Secrets or forbidden credential files detected in git tree:")
         for v in violations:
-            print(f"  • {v}")
+            print(f"  - {v}")
         print("\nAction Required:")
         print("  1. Remove sensitive files from git tracking: git rm --cached <file>")
         print("  2. Ensure credentials live in ~/.pai/cloud_ai.json or environment variables.")
         print("  3. Check .gitignore to confirm secret files are ignored.")
         return 1
 
-    print("\n✅ PASS: No API keys, credentials, or private keys detected in repository.")
+    print("\nPASS: No API keys, credentials, or private keys detected in repository.")
     print("   Security boundary verified: cloud_ai.json remains strictly untracked.\n")
     return 0
 
