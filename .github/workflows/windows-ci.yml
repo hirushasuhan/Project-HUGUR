@@ -341,3 +341,33 @@ jobs:
               print(f'SUCCESS: All {result.testsRun} differential tests passed on Linux with PAI_USE_RUST_CORE={flag_val} ({len(result.skipped)} allowed skips).')
           "
 
+  rust-core-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Rust Format Check
+        working-directory: core
+        run: |
+          cargo fmt --all --check
+
+      - name: Rust Clippy
+        working-directory: core
+        run: |
+          cargo clippy --all-targets -- -D warnings -A clippy::needless_bool
+
+      - name: Rust Test Suite
+        working-directory: core
+        run: |
+          cargo test
+
+      - name: Conformance Vectors CLI Runner
+        working-directory: core
+        run: |
+          cargo run -- --conformance ../research/conformance

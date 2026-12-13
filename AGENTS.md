@@ -72,7 +72,8 @@ python conformance.py --fuzz 10000 --seed 42                    # Cross-language
 ```
 
 ### Rust Core (`core/`)
-```powershell
+Run locally on Windows or Linux; CI runs format (`cargo fmt`), Clippy (`cargo clippy`), unit tests (`cargo test`), and conformance (`--conformance`) checks on both Windows (`rust-core`) and Linux (`rust-core-linux`).
+```sh
 cd core
 cargo fmt --all --check
 cargo clippy --all-targets -- -D warnings -A clippy::needless_bool
