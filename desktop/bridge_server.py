@@ -2396,8 +2396,8 @@ def import_external_gguf_path(raw_path: str) -> Tuple[int, Dict[str, Any]]:
                 "recommended_ctx_size": prof.get("recommended_ctx_size", meta.get("native_ctx", 8192)),
                 "advisory": prof.get("advisory", ""),
             }
-        except Exception:
-            pass
+        except Exception as exc:
+            append_log(f"[GGUFImport] Failed to compute runtime fit profile for {f_path.name}: {exc}")
         return {
             "name": f_path.stem.lower(),
             "filename": f_path.name,
@@ -2501,8 +2501,8 @@ def unlink_external_gguf_root(raw_path: str) -> Tuple[int, Dict[str, Any]]:
         active_gguf = getattr(_sidecar_mgr, "_active_gguf_path", None)
         if active_gguf is not None and Path(active_gguf).resolve().is_relative_to(Path(removed).resolve()):
             _sidecar_mgr.stop_llama_server()
-    except Exception:
-        pass
+    except Exception as exc:
+        append_log(f"[GGUFImport] Failed to stop active llama-server after unlinking {removed}: {exc}")
 
     return 200, {
         "success": True,
