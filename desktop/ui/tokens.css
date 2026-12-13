@@ -1,0 +1,142 @@
+/* ==========================================================================
+   HUGUR Studio — Shared Monochrome Architectural Design Tokens
+   Single source of truth for splash.html, index.html, style.css, and
+   openui_theme.css.
+   Dark Mode: Pure Black (#000000) & Crisp White Text (#FFFFFF)
+   Light Mode: Pure White (#FFFFFF) & Crisp Black Text (#000000)
+   ========================================================================== */
+
+@layer reset, openui, hugur, openui-bridge;
+
+:root,
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* Core Pure Monochrome Polarity — Dark Mode */
+  --bg-base: #000000;
+  --bg-sidebar: #050505;
+  --bg-nav: #000000;
+  --bg-surface: #0a0a0a;
+  --bg-surface-hover: #171717;
+  --bg-card: #0a0a0a;
+  --bg-card-hover: #121212;
+  --bg-elevated: #141414;
+  --bg-input: #080808;
+  --bg-code: #060606;
+
+  --text-main: #ffffff;
+  --text-primary: #ffffff;
+  --text-secondary: #d4d4d4;
+  --text-muted: #a3a3a3;
+  --text-dim: #737373;
+
+  /* Crisp Architectural Hairline Borders */
+  --border-subtle: #222222;
+  --border-frost: #2e2e2e;
+  --border-strong: #3f3f3f;
+  --border-glow: #ffffff;
+
+  /* Inverted High-Contrast Primary Controls */
+  --btn-primary-bg: #ffffff;
+  --btn-primary-fg: #000000;
+  --btn-primary-hover: #e5e5e5;
+
+  /* Monochrome Accent Mapping (Zero Neon / Zero AI Gradients) */
+  --accent: #ffffff;
+  --accent-cyan: #ffffff;
+  --accent-blue: #e5e5e5;
+  --accent-magenta: #a3a3a3;
+  --accent-gradient: #ffffff;
+
+  /* Restrained Functional Semantic States (Indicators Only) */
+  --accent-green: #22c55e;
+  --accent-amber: #eab308;
+  --accent-red: #ef4444;
+
+  --status-green-bg: rgba(34, 197, 94, 0.12);
+  --status-green-border: rgba(34, 197, 94, 0.42);
+  --status-green-text: #4ade80;
+
+  --status-amber-bg: rgba(234, 179, 8, 0.12);
+  --status-amber-border: rgba(234, 179, 8, 0.42);
+  --status-amber-text: #fbbf24;
+
+  --status-red-bg: rgba(239, 68, 68, 0.12);
+  --status-red-border: rgba(239, 68, 68, 0.42);
+  --status-red-text: #f87171;
+
+  /* Engineered Geometry */
+  --radius-xs: 2px;
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --radius-pill: 4px;
+  --radius-full: 9999px;
+
+  /* Typographic Scale */
+  --text-2xs: 10px;
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text-base: 14px;
+  --text-md: 16px;
+  --text-lg: 20px;
+  --text-xl: 24px;
+
+  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-main: var(--font-sans);
+  --font-mono: 'JetBrains Mono', 'Fira Code', 'Cascadia Code', Consolas, Monaco, monospace;
+  --trans-fast: 0.15s ease;
+}
+
+/* Pure Light Mode Polarity — Black Text on Pure White Background */
+:root[data-theme="light"] {
+  color-scheme: light;
+
+  --bg-base: #ffffff;
+  --bg-sidebar: #fafafa;
+  --bg-nav: #ffffff;
+  --bg-surface: #ffffff;
+  --bg-surface-hover: #f5f5f5;
+  --bg-card: #ffffff;
+  --bg-card-hover: #f5f5f5;
+  --bg-elevated: #ffffff;
+  --bg-input: #fafafa;
+  --bg-code: #fafafa;
+
+  --text-main: #000000;
+  --text-primary: #000000;
+  --text-secondary: #262626;
+  --text-muted: #525252;
+  --text-dim: #737373;
+
+  --border-subtle: #e5e5e5;
+  --border-frost: #d4d4d4;
+  --border-strong: #a3a3a3;
+  --border-glow: #000000;
+
+  --btn-primary-bg: #000000;
+  --btn-primary-fg: #ffffff;
+  --btn-primary-hover: #262626;
+
+  --accent: #000000;
+  --accent-cyan: #000000;
+  --accent-blue: #171717;
+  --accent-magenta: #525252;
+  --accent-gradient: #000000;
+
+  --accent-green: #16a34a;
+  --accent-amber: #ca8a04;
+  --accent-red: #dc2626;
+
+  --status-green-bg: rgba(22, 163, 74, 0.1);
+  --status-green-border: rgba(22, 163, 74, 0.35);
+  --status-green-text: #15803d;
+
+  --status-amber-bg: rgba(202, 138, 4, 0.12);
+  --status-amber-border: rgba(202, 138, 4, 0.35);
+  --status-amber-text: #a16207;
+
+  --status-red-bg: rgba(220, 38, 38, 0.1);
+  --status-red-border: rgba(220, 38, 38, 0.35);
+  --status-red-text: #b91c1c;
+}
