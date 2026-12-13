@@ -78,10 +78,6 @@ class CatalogSecurityError(SetupError):
     """Raised when catalog signature, integrity, freshness, or monotonic version check fails."""
 
 
-class FitRuleViolationError(SetupError):
-    """Raised when hard resource requirements cannot be met."""
-
-
 class OllamaVerificationError(SetupError):
     """Raised when Ollama installer verification fails."""
 

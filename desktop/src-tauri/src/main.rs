@@ -2,7 +2,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::io::{BufRead, BufReader, Read};
-use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -230,15 +229,6 @@ fn set_startup_progress(app: tauri::AppHandle, stage: String, percent: u8) {
 #[tauri::command]
 fn app_window_ready(app: tauri::AppHandle) {
     reveal_main_and_close_splash(&app);
-}
-
-#[allow(dead_code)]
-fn is_bridge_running_on_port(port: u16) -> bool {
-    TcpStream::connect_timeout(
-        &format!("127.0.0.1:{}", port).parse().unwrap(),
-        Duration::from_millis(400),
-    )
-    .is_ok()
 }
 
 fn resolve_python_path() -> PathBuf {

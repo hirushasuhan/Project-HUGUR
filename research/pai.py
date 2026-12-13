@@ -2217,14 +2217,6 @@ def is_formula_like_cell(raw_cell: Any) -> bool:
     return False
 
 
-def escape_formula_cell(raw_cell: Any) -> str:
-    """Safely escapes formula-like cell with leading single quote for CSV export."""
-    s = str(raw_cell) if raw_cell is not None else ""
-    if is_formula_like_cell(s):
-        return "'" + s
-    return s
-
-
 def compute_csv_column_profiles(rows: List[List[Any]]) -> List[Dict[str, Any]]:
     """
     Computes deterministic statistical profiles for CSV columns in Python:
