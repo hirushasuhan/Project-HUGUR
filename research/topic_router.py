@@ -357,16 +357,13 @@ class SemanticTopicRouter:
         graph_symbols: Optional[Sequence[str]] = None,
     ) -> Tuple[TopicRoutingDecision, ConversationDAG]:
         clean_q = (query or "").strip()
-        if dag is not None and dag.branches:
-            working_dag = dag
-        elif legacy_history:
-            working_dag = build_dag_from_legacy_history(legacy_history)
-            if dag is not None and dag.session_id:
-                working_dag.session_id = dag.session_id
-        elif dag is not None:
-            working_dag = dag
+        if dag is not None:
+            if dag.branches or not legacy_history:
+                working_dag = dag
+            else:
+                working_dag = build_dag_from_legacy_history(legacy_history, session_id=dag.session_id)
         else:
-            working_dag = build_dag_from_legacy_history([])
+            working_dag = build_dag_from_legacy_history(legacy_history or [])
 
         active = working_dag.get_active_branch()
         if active is None:
@@ -481,6 +478,13 @@ class SemanticTopicRouter:
                             recalled_hist.append({"role": r, "content": c})
             if not recalled_hist:
                 recalled_hist = active_hist
+            uses_ws = should_attach_workspace(
+                clean_q,
+                "same_topic",
+                has_project=has_project,
+                graph_symbols=graph_symbols,
+                branch_uses_workspace=active.uses_workspace,
+            )
             return (
                 TopicRoutingDecision(
                     decision="same_topic",
@@ -489,8 +493,8 @@ class SemanticTopicRouter:
                     similarity_active=max(sim_active, 0.5),
                     best_dormant_id=best_dormant.topic_id if best_dormant else None,
                     similarity_dormant=best_dormant_sim,
-                    attach_workspace=bool(active.uses_workspace or _EXPLICIT_WORKSPACE_RE.search(clean_q)),
-                    attach_project_skills=bool(active.uses_workspace),
+                    attach_workspace=uses_ws,
+                    attach_project_skills=uses_ws,
                     coref=coref_active,
                     isolated_history=recalled_hist[-16:],
                     aligned_search_query=clean_q,
