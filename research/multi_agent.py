@@ -434,20 +434,15 @@ def discover_available_models(base_url: str = "http://127.0.0.1:11434") -> List[
     except Exception:
         pass
     try:
-        target = base_url.rstrip("/") + "/api/tags"
-        req = urllib.request.Request(target)
-        with urllib.request.urlopen(req, timeout=2.5) as resp:
-            try:
-                raw = resp.read(_MAX_DISCOVERY_BYTES + 1)
-            except TypeError:
-                raw = resp.read()
-            if len(raw) > _MAX_DISCOVERY_BYTES:
-                return discovered
-            data = json.loads(raw.decode("utf-8"))
-            for m in data.get("models", []):
-                if m.get("name") and str(m.get("name")) not in discovered:
-                    discovered.append(str(m.get("name")))
-            return discovered
+        try:
+            from research.service_manager import fetch_ollama_tags
+        except ImportError:
+            from service_manager import fetch_ollama_tags
+        data = fetch_ollama_tags(base_url, timeout=2.5, max_bytes=_MAX_DISCOVERY_BYTES)
+        for m in data.get("models", []):
+            if m.get("name") and str(m.get("name")) not in discovered:
+                discovered.append(str(m.get("name")))
+        return discovered
     except Exception:
         return discovered
 
