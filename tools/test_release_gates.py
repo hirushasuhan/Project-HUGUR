@@ -187,7 +187,17 @@ class TestPackageReleaseGates(unittest.TestCase):
         desktop_bin.write_bytes(b"MZ-mock-desktop-binary")
         (root / "desktop" / "ui" / "index.html").write_text("<html></html>", encoding="utf-8")
         out_dir = root / "dist"
-        with mock.patch.object(package_release, "REPO_ROOT", root):
+
+        def _fake_build_launcher(out_path: Path) -> Path:
+            out_path = Path(out_path)
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_bytes(b"MZ-mock-launcher-binary")
+            return out_path
+
+        with (
+            mock.patch.object(package_release, "REPO_ROOT", root),
+            mock.patch("packaging.build_launcher.build_launcher", side_effect=_fake_build_launcher),
+        ):
             package_release.package_release(version, "beta", out_dir)
         return out_dir
 
