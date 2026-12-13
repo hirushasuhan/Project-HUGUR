@@ -422,8 +422,12 @@ jobs:
       - name: Ensure Inno Setup Compiler (ISCC.exe) is Available
         shell: pwsh
         run: |
-          python -c "from packaging.build_installer import find_iscc_compiler; print('ISCC:', find_iscc_compiler())" 2>$null
-          if ($LASTEXITCODE -ne 0) {
+          $prevEap = $ErrorActionPreference
+          $ErrorActionPreference = 'Continue'
+          python -c "from packaging.build_installer import find_iscc_compiler; print('ISCC:', find_iscc_compiler())"
+          $probeCode = $LASTEXITCODE
+          $ErrorActionPreference = $prevEap
+          if ($probeCode -ne 0) {
             Write-Host "ISCC.exe not found; installing Inno Setup via Chocolatey..."
             choco install innosetup -y --no-progress
             python -c "from packaging.build_installer import find_iscc_compiler; print('ISCC:', find_iscc_compiler())"

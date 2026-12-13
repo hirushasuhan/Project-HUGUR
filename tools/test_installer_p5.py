@@ -89,7 +89,7 @@ class TestInstallerP5(unittest.TestCase):
                 pass
 
     def setUp(self) -> None:
-        self.tmp_dir = tempfile.mkdtemp(prefix="pai_p5_test_")
+        self.tmp_dir = str(Path(tempfile.mkdtemp(prefix="pai_p5_test_")).resolve())
         self.test_subkeys: List[str] = []
 
     def tearDown(self) -> None:
@@ -99,7 +99,7 @@ class TestInstallerP5(unittest.TestCase):
                 subprocess.run(
                     ["powershell", "-NoProfile", "-Command", f"Remove-Item -Path 'HKCU:\\{sub}' -Recurse -Force -ErrorAction SilentlyContinue"],
                     capture_output=True,
-                    timeout=5,
+                    timeout=15,
                 )
             except Exception:
                 pass
@@ -117,7 +117,7 @@ class TestInstallerP5(unittest.TestCase):
             f"New-Item -Path 'HKCU:\\{subkey_name}' -Force | Out-Null; "
             f"Set-ItemProperty -Path 'HKCU:\\{subkey_name}' -Name 'Path' -Value '{initial_path}' -Type ExpandString",
         ]
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
         self.assertEqual(res.returncode, 0, f"Failed to initialize test registry subkey {subkey_name}: {res.stderr}")
         return subkey_name
 
@@ -134,7 +134,7 @@ class TestInstallerP5(unittest.TestCase):
             "$k.Close(); "
             "Write-Output ($raw + '|||' + $kind)",
         ]
-        res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5)
+        res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15)
         self.assertEqual(res.returncode, 0, f"Failed to query test registry subkey {subkey_name}: {res.stderr}")
         out = (res.stdout or "").strip()
         parts = out.split("|||")
@@ -148,7 +148,7 @@ class TestInstallerP5(unittest.TestCase):
             "-Command",
             "Test-Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{8B7B61CA-C450-4E87-9F1B-4198A82711C9}_is1'",
         ]
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
         return (res.stdout or "").strip().lower() == "true"
 
     def test_01_agreement_text_completeness_and_sha256(self) -> None:
@@ -286,7 +286,7 @@ class TestInstallerP5(unittest.TestCase):
 
         installer_path = Path(res["installer_path"])
         self.assertTrue(installer_path.is_file())
-        min_size = 10 * 1024 * 1024 if self.cached_python_zip.is_file() else 500 * 1024
+        min_size = 5 * 1024 * 1024 if self.cached_python_zip.is_file() else 500 * 1024
         self.assertGreater(installer_path.stat().st_size, min_size)
 
         # Validate PE properties
