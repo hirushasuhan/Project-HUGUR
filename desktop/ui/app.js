@@ -4,42 +4,57 @@
  */
 
 let API_BASE = "http://127.0.0.1:8765";
-let PAI_BRIDGE_TOKEN = "";
 
-// Wrap window.fetch to inject X-PAI-Token and rewrite API_BASE if bound port changes
-const _originalFetch = window.fetch;
-window.fetch = async function(resource, init = {}) {
-  let url = resource;
-  if (typeof resource === "string") {
-    if (resource.startsWith("http://127.0.0.1:8765")) {
-      url = resource.replace("http://127.0.0.1:8765", API_BASE);
-    }
-  } else if (resource instanceof Request) {
-    let reqUrl = resource.url;
-    if (reqUrl.startsWith("http://127.0.0.1:8765")) {
-      reqUrl = reqUrl.replace("http://127.0.0.1:8765", API_BASE);
-      resource = new Request(reqUrl, resource);
-    }
-  }
-  init = init || {};
-  init.headers = init.headers || {};
-  if (PAI_BRIDGE_TOKEN) {
-    if (init.headers instanceof Headers) {
-      if (!init.headers.has("X-PAI-Token")) {
-        init.headers.set("X-PAI-Token", PAI_BRIDGE_TOKEN);
+// Keep loopback bridge token in private IIFE closure scope (never exposed on window)
+// and wrap window.fetch to inject X-PAI-Token and rewrite API_BASE if bound port changes.
+const _bridgeAuth = (() => {
+  let _token = "";
+  const _originalFetch = window.fetch;
+
+  window.fetch = async function(resource, init = {}) {
+    let url = resource;
+    if (typeof resource === "string") {
+      if (resource.startsWith("http://127.0.0.1:8765")) {
+        url = resource.replace("http://127.0.0.1:8765", API_BASE);
       }
-    } else if (Array.isArray(init.headers)) {
-      if (!init.headers.some(([k]) => k.toLowerCase() === "x-pai-token")) {
-        init.headers.push(["X-PAI-Token", PAI_BRIDGE_TOKEN]);
-      }
-    } else {
-      if (!init.headers["X-PAI-Token"] && !init.headers["x-pai-token"]) {
-        init.headers["X-PAI-Token"] = PAI_BRIDGE_TOKEN;
+    } else if (resource instanceof Request) {
+      let reqUrl = resource.url;
+      if (reqUrl.startsWith("http://127.0.0.1:8765")) {
+        reqUrl = reqUrl.replace("http://127.0.0.1:8765", API_BASE);
+        resource = new Request(reqUrl, resource);
       }
     }
-  }
-  return _originalFetch.call(this, url, init);
-};
+    init = init || {};
+    init.headers = init.headers || {};
+    if (_token) {
+      if (init.headers instanceof Headers) {
+        if (!init.headers.has("X-PAI-Token")) {
+          init.headers.set("X-PAI-Token", _token);
+        }
+      } else if (Array.isArray(init.headers)) {
+        if (!init.headers.some(([k]) => k.toLowerCase() === "x-pai-token")) {
+          init.headers.push(["X-PAI-Token", _token]);
+        }
+      } else {
+        if (!init.headers["X-PAI-Token"] && !init.headers["x-pai-token"]) {
+          init.headers["X-PAI-Token"] = _token;
+        }
+      }
+    }
+    return _originalFetch.call(this, url, init);
+  };
+
+  return Object.freeze({
+    setToken(nextToken) {
+      if (typeof nextToken === "string" && nextToken) {
+        _token = nextToken;
+      }
+    },
+    hasToken() {
+      return Boolean(_token);
+    },
+  });
+})();
 
 // Sanitizes external URLs before inserting into anchor href attributes (FINDING-09)
 function sanitizeUrl(rawUrl) {
@@ -66,7 +81,7 @@ async function hugurOpenExternalUrl(rawUrl) {
     return false;
   }
   const isTauri = Boolean(window.__TAURI__ || window.__TAURI_INTERNALS__);
-  if (isTauri && API_BASE && PAI_BRIDGE_TOKEN) {
+  if (isTauri && API_BASE && _bridgeAuth.hasToken()) {
     try {
       const resp = await fetch(`${API_BASE}/api/desktop/open_url`, {
         method: "POST",
@@ -122,7 +137,7 @@ async function initBridgeConfig() {
       const params = new URLSearchParams(hash.replace(/^#/, ""));
       const hashToken = params.get("token");
       const hashPort = params.get("port");
-      if (hashToken) PAI_BRIDGE_TOKEN = hashToken;
+      if (hashToken) _bridgeAuth.setToken(hashToken);
       if (hashPort) API_BASE = `http://127.0.0.1:${hashPort}`;
     }
   } catch (_) {}
@@ -132,12 +147,10 @@ async function initBridgeConfig() {
     const cfg = await invokeTauri("get_bridge_config");
     if (cfg && typeof cfg === "object") {
       if (cfg.port) API_BASE = `http://127.0.0.1:${cfg.port}`;
-      if (cfg.token) PAI_BRIDGE_TOKEN = cfg.token;
+      if (cfg.token) _bridgeAuth.setToken(cfg.token);
     }
   } catch (_) {}
 
-  window.PAI_BRIDGE_TOKEN = PAI_BRIDGE_TOKEN;
-  window.__HUGUR_BRIDGE_TOKEN__ = PAI_BRIDGE_TOKEN;
   window.__HUGUR_API_BASE__ = API_BASE;
 }
 
@@ -1545,17 +1558,17 @@ function renderChatAttachmentsTray() {
       <svg class="att-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>
       <span class="att-name">${escapeHtml(att.name)}</span>
       <span class="att-size">${att.size_str}</span>
-      <button type="button" class="att-remove" onclick="removeChatAttachment(${idx})" title="Remove attachment">&times;</button>
+      <button type="button" class="att-remove" data-action="remove-chat-attachment" data-att-idx="${idx}" title="Remove attachment">&times;</button>
     </div>
   `).join("");
 }
 
-window.removeChatAttachment = function(idx) {
+function removeChatAttachment(idx) {
   if (idx >= 0 && idx < currentChatAttachments.length) {
     currentChatAttachments.splice(idx, 1);
     renderChatAttachmentsTray();
   }
-};
+}
 
 async function parseAndAddAttachment(file) {
   if (!file) return;
@@ -4816,7 +4829,7 @@ function updateAssistantTeamMessage(id, data, userPrompt = "") {
   if (data.saved_files && data.saved_files.length > 0) {
     filesHtml = `
       <div class="chat-team-files-list">
-        ${data.saved_files.map(f => `<span class="team-file-pill" onclick="switchTab('projects'); openProjectFile('${activeProjectPath}', '${escapeHtml(f)}');">${SVG_ICONS.file} ${escapeHtml(f)}</span>`).join("")}
+        ${data.saved_files.map(f => `<span class="team-file-pill" data-action="open-team-file" data-project-path="${escapeHtml(activeProjectPath)}" data-file-path="${escapeHtml(f)}">${SVG_ICONS.file} ${escapeHtml(f)}</span>`).join("")}
       </div>
     `;
   }
@@ -4928,7 +4941,7 @@ function updateAssistantMessageImage(id, dataUrl, prompt, model, filename) {
   body.innerHTML = `
     <div class="chat-image-card">
       <div class="image-preview-wrap">
-        <img src="${dataUrl}" alt="${escapeHtml(prompt)}" class="generated-chat-image" onclick="window.open('${dataUrl}', '_blank')" />
+        <img src="${escapeHtml(dataUrl)}" alt="${escapeHtml(prompt)}" class="generated-chat-image" data-action="open-generated-image" data-image-url="${escapeHtml(dataUrl)}" />
       </div>
       <div class="image-actions">
         <div class="image-info">
@@ -5617,7 +5630,7 @@ function renderFileTree(files, basePath) {
     fileTreeContainer.innerHTML = `
       <div class="file-tree-empty text-muted">
         <p class="mb-2">No code or text files found in project.</p>
-        <button type="button" class="btn btn-secondary btn-sm" onclick="btnNewFile.click()">Create First File</button>
+        <button type="button" class="btn btn-secondary btn-sm" data-action="create-first-file">Create First File</button>
       </div>
     `;
     return;
@@ -11820,8 +11833,6 @@ async function loadDoctorTelemetry() {
     if (btnOpenHw && !btnOpenHw._boundHw) {
       btnOpenHw._boundHw = true;
       btnOpenHw.addEventListener("click", async () => {
-        window.PAI_BRIDGE_TOKEN = PAI_BRIDGE_TOKEN;
-        window.__HUGUR_BRIDGE_TOKEN__ = PAI_BRIDGE_TOKEN;
         window.__HUGUR_API_BASE__ = API_BASE;
         if (window.HugurMcpAppHost && typeof window.HugurMcpAppHost.openPane === "function") {
           try {
@@ -13562,7 +13573,7 @@ function formatMarkdown(text) {
       <div class="code-block-wrapper">
         <div class="code-block-header">
           <span class="code-lang font-mono-target">${language}</span>
-          <button type="button" class="btn-copy-code" onclick="copyCodeBlock(this)" title="Copy code block">
+          <button type="button" class="btn-copy-code" data-action="copy-code-block" title="Copy code block">
             <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
             <span>Copy</span>
           </button>
@@ -13758,11 +13769,46 @@ function copyCodeBlock(btn) {
   copyToClipboard(text, btn);
 }
 
-// Delegated click handler for copy buttons under CSP
+// Delegated click handler for dynamic UI controls under strict script-src 'self' CSP
 document.addEventListener("click", (e) => {
-  const btn = e.target.closest(".btn-copy-code");
-  if (btn) {
-    copyCodeBlock(btn);
+  if (!e.target || typeof e.target.closest !== "function") return;
+
+  const copyBtn = e.target.closest(".btn-copy-code, [data-action='copy-code-block']");
+  if (copyBtn) {
+    copyCodeBlock(copyBtn);
+    return;
+  }
+
+  const removeAttBtn = e.target.closest("[data-action='remove-chat-attachment']");
+  if (removeAttBtn) {
+    const idx = Number(removeAttBtn.dataset.attIdx);
+    if (!Number.isNaN(idx)) {
+      removeChatAttachment(idx);
+    }
+    return;
+  }
+
+  const teamFilePill = e.target.closest("[data-action='open-team-file']");
+  if (teamFilePill) {
+    const projectPath = teamFilePill.dataset.projectPath || "";
+    const filePath = teamFilePill.dataset.filePath || "";
+    switchTab("projects");
+    openProjectFile(projectPath, filePath);
+    return;
+  }
+
+  const genImg = e.target.closest("[data-action='open-generated-image']");
+  if (genImg) {
+    const imgUrl = genImg.dataset.imageUrl || genImg.getAttribute("src") || "";
+    if (imgUrl) {
+      window.open(imgUrl, "_blank");
+    }
+    return;
+  }
+
+  const createFirstFileBtn = e.target.closest("[data-action='create-first-file']");
+  if (createFirstFileBtn) {
+    if (btnNewFile) btnNewFile.click();
   }
 });
 
