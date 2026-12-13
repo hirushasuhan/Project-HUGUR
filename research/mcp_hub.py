@@ -1040,6 +1040,7 @@ class MCPHubManager:
             except BaseException as exc:  # pragma: no cover - propagated below
                 err_box.append(exc)
 
+        worker: Optional[threading.Thread] = None
         try:
             worker = threading.Thread(target=_worker, daemon=True)
             worker.start()
@@ -1048,6 +1049,8 @@ class MCPHubManager:
                 raise TimeoutError(f"MCP probe timed out after {bounded_timeout:.0f}s.")
             if err_box:
                 raise err_box[0]
+            if "data" not in result_box:
+                raise RuntimeError("MCP probe completed without returning discovery data.")
             return result_box["data"]
         finally:
             try:
@@ -1057,6 +1060,8 @@ class MCPHubManager:
                     transport.close()
                 except Exception:
                     pass
+            if worker is not None and worker.is_alive():
+                worker.join(timeout=1.0)
 
     def connect_server_config(
         self,

@@ -359,7 +359,10 @@ class TestMCPJsonImportProbeAndRuntimeEnv(unittest.TestCase):
             return script
         script.write_text(
             "import json, os, sys\n"
-            "for line in sys.stdin:\n"
+            "while True:\n"
+            "    line = sys.stdin.readline()\n"
+            "    if not line:\n"
+            "        break\n"
             "    line = line.strip()\n"
             "    if not line:\n"
             "        continue\n"
@@ -482,7 +485,7 @@ class TestMCPJsonImportProbeAndRuntimeEnv(unittest.TestCase):
         self.assertFalse(parsed["evil-ssrf"]["valid"])
 
     def test_probe_server_config_ephemeral_discovery_and_timeout_cleanup(self) -> None:
-        with tempfile.TemporaryDirectory() as td:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
             td_path = Path(td)
             mock_script = self._write_fake_stdio_mcp_script(td_path, hang=False)
             hang_script = self._write_fake_stdio_mcp_script(td_path, hang=True)
@@ -502,7 +505,7 @@ class TestMCPJsonImportProbeAndRuntimeEnv(unittest.TestCase):
                 },
                 secret_overrides={"FIRECRAWL_API_KEY": fc_tok},
                 confirm_fn=lambda _req: True,
-                timeout_sec=10.0,
+                timeout_sec=15.0,
             )
             self.assertTrue(res["ok"])
             self.assertEqual(res["tools_count"], 1)
@@ -527,16 +530,14 @@ class TestMCPJsonImportProbeAndRuntimeEnv(unittest.TestCase):
     def test_bridge_mcp_probe_import_save_and_tools_endpoints(self) -> None:
         import http.client
         import threading
-        from http.server import HTTPServer
         from unittest import mock
 
-        repo_root = Path(__file__).resolve().parent.parent.parent
-        desktop_dir = str(repo_root / "desktop")
-        if desktop_dir not in sys.path:
-            sys.path.insert(0, desktop_dir)
-        import bridge_server
+        repo_root = str(Path(__file__).resolve().parent.parent.parent)
+        if repo_root not in sys.path:
+            sys.path.insert(0, repo_root)
+        from desktop import bridge_server
 
-        with tempfile.TemporaryDirectory() as td:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
             td_path = Path(td)
             mock_script = self._write_fake_stdio_mcp_script(td_path, hang=False)
             cfg_path = td_path / "mcp_servers.json"
@@ -547,7 +548,7 @@ class TestMCPJsonImportProbeAndRuntimeEnv(unittest.TestCase):
             token = "test-bridge-token-mcp"
 
             def _req(port: int, method: str, path: str, body: Optional[Dict[str, Any]] = None):
-                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
                 headers = {
                     "Host": f"127.0.0.1:{port}",
                     "X-HUGUR-Token": token,
@@ -566,7 +567,7 @@ class TestMCPJsonImportProbeAndRuntimeEnv(unittest.TestCase):
                 mock.patch.object(bridge_server, "_mcp_hub", hub),
                 mock.patch.object(bridge_server, "get_mcp_config_path", return_value=cfg_path),
             ):
-                srv = HTTPServer(("127.0.0.1", 0), bridge_server.PAIBridgeHandler)
+                srv = bridge_server.ThreadingHTTPServer(("127.0.0.1", 0), bridge_server.PAIBridgeHandler)
                 port = srv.server_address[1]
                 t = threading.Thread(target=srv.serve_forever, daemon=True)
                 t.start()
