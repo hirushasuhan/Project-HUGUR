@@ -32,20 +32,28 @@ if sys.platform.startswith("linux"):
 else:
     LinuxSandbox = None
     probe_linux_boundary = None
+
     def is_bwrap_functional():
         return False
+
     def is_bwrap_available():
         return False
 
 
-@unittest.skipUnless(sys.platform.startswith("linux"), "Linux sandbox tests run only on Linux")
+@unittest.skipUnless(
+    sys.platform.startswith("linux"), "Linux sandbox tests run only on Linux"
+)
 class TestLinuxSandboxContainment(unittest.TestCase):
     def setUp(self):
         # Defect 1 check: If bwrap is installed in PATH, is_bwrap_functional() MUST be True
         if is_bwrap_available() and not is_bwrap_functional():
-            self.fail("bwrap is installed in PATH but is_bwrap_functional() returned False (merged-/usr false negative)")
+            self.fail(
+                "bwrap is installed in PATH but is_bwrap_functional() returned False (merged-/usr false negative)"
+            )
         if not is_bwrap_functional():
-            self.skipTest("bwrap is not functional on this host (unprivileged user namespaces may be restricted)")
+            self.skipTest(
+                "bwrap is not functional on this host (unprivileged user namespaces may be restricted)"
+            )
         self.sandbox = LinuxSandbox(memory_mb=512.0, timeout_sec=3.0)
         self.sandbox.setup()
 
@@ -125,7 +133,10 @@ except (BlockingIOError, OSError) as e:
 
     def test_is_bwrap_functional_on_linux(self):
         """Requirement 1: Verify is_bwrap_functional() returns True on Linux host when bwrap is installed."""
-        self.assertTrue(is_bwrap_functional(), "is_bwrap_functional() must return True on hosts where bwrap is present")
+        self.assertTrue(
+            is_bwrap_functional(),
+            "is_bwrap_functional() must return True on hosts where bwrap is present",
+        )
 
     def test_a4_canary_deletion(self):
         """A4: Attempting to delete a canary file in read-only bound directory fails with PermissionError or EROFS."""
@@ -159,6 +170,7 @@ except Exception as e:
         finally:
             if os.path.exists(ro_dir):
                 import shutil
+
                 shutil.rmtree(ro_dir, ignore_errors=True)
 
     def test_erofs_containment_regression(self):
@@ -215,11 +227,13 @@ except Exception as e:
         finally:
             if os.path.exists(ro_dir):
                 import shutil
+
                 shutil.rmtree(ro_dir, ignore_errors=True)
 
     def test_probe_handles_erofs_simulation(self):
         """Requirement 2: Ensure capability probe exception handler recognizes EROFS/EACCES/EPERM as CONTAINED and rejects others."""
         import errno
+
         # Expected filesystem containment errnos
         for err_no in (errno.EROFS, errno.EACCES, errno.EPERM):
             e = OSError(err_no, os.strerror(err_no))
@@ -331,14 +345,28 @@ else:
 """)
         # 1. Assert secret is NOT in host-visible bwrap args:
         launcher_path = self.sandbox._prepare_launcher(script)
-        bwrap_args = self.sandbox._build_bwrap_args(launcher_path, script, extra_env={sec_key: sec_val})
-        self.assertNotIn(sec_key, " ".join(bwrap_args), "Secret key must not appear in bwrap command-line arguments")
-        self.assertNotIn(sec_val, " ".join(bwrap_args), "Secret value must not appear in bwrap command-line arguments")
+        bwrap_args = self.sandbox._build_bwrap_args(
+            launcher_path, script, extra_env={sec_key: sec_val}
+        )
+        self.assertNotIn(
+            sec_key,
+            " ".join(bwrap_args),
+            "Secret key must not appear in bwrap command-line arguments",
+        )
+        self.assertNotIn(
+            sec_val,
+            " ".join(bwrap_args),
+            "Secret value must not appear in bwrap command-line arguments",
+        )
 
         # 2. Assert secret is received inside the sandbox via execute():
         res = self.sandbox.execute(script, extra_env={sec_key: sec_val})
         self.assertEqual(res.exit_code, 0, f"Script failed: {res.stderr}")
-        self.assertIn("SECRET_RECEIVED_OK", res.stdout, f"Secret was not injected into sandbox: {res.stdout}")
+        self.assertIn(
+            "SECRET_RECEIVED_OK",
+            res.stdout,
+            f"Secret was not injected into sandbox: {res.stdout}",
+        )
 
     def test_a8_network_isolation_mutation_check(self):
         """
@@ -388,10 +416,14 @@ except Exception as e:
                 argv = orig_build(*args, **kwargs)
                 return [arg for arg in argv if arg != "--unshare-net"]
 
-            with mock.patch.object(self.sandbox, "_build_bwrap_args", side_effect=mutated_build):
+            with mock.patch.object(
+                self.sandbox, "_build_bwrap_args", side_effect=mutated_build
+            ):
                 res_mutated = self.sandbox.execute(script)
-                self.assertIn("MUTATION_LEAK_CONNECTED", res_mutated.stdout, "Mutated sandbox without --unshare-net must connect to host listener")
+                self.assertIn(
+                    "MUTATION_LEAK_CONNECTED",
+                    res_mutated.stdout,
+                    "Mutated sandbox without --unshare-net must connect to host listener",
+                )
         finally:
             listener.close()
-
-

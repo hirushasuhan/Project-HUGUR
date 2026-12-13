@@ -40,7 +40,9 @@ LLMCallable = Callable[[str, str], Tuple[bool, str]]
 
 def _default_offline_llm(system_prompt: str, user_prompt: str) -> Tuple[bool, str]:
     """Deterministic analytical fallback used when no live model caller is supplied."""
-    goal_snippet = sanitize_thought_text(user_prompt.strip().splitlines()[0] if user_prompt.strip() else "task")[:180]
+    goal_snippet = sanitize_thought_text(
+        user_prompt.strip().splitlines()[0] if user_prompt.strip() else "task"
+    )[:180]
     if "LaserLogic" in system_prompt or "deductive" in system_prompt.lower():
         reply = (
             "<thought>Checking deductive validity, preconditions, and edge cases against goal constraints.</thought>\n"
@@ -73,7 +75,11 @@ def _parse_score_from_reply(text: str, default: float = 0.65) -> float:
     parsed = extract_structured_verdict(text)
     if "<confidence>" in text.lower():
         return parsed["confidence"]
-    m = re.search(r"\b(?:score|rating|soundness)\s*[:=]\s*([0-9]+(?:\.[0-9]+)?)\s*(?:/\s*(10|5|100))?", text, re.IGNORECASE)
+    m = re.search(
+        r"\b(?:score|rating|soundness)\s*[:=]\s*([0-9]+(?:\.[0-9]+)?)\s*(?:/\s*(10|5|100))?",
+        text,
+        re.IGNORECASE,
+    )
     if m:
         raw = float(m.group(1))
         denom = float(m.group(2)) if m.group(2) else (1.0 if raw <= 1.0 else 10.0)
@@ -85,6 +91,7 @@ def _parse_score_from_reply(text: str, default: float = 0.65) -> float:
 @dataclass
 class ThinkToolsResult:
     """Structured output of a full ThinkToolsPipeline pass."""
+
     goal: str
     stages: List[Dict[str, Any]] = field(default_factory=list)
     final_synthesis: str = ""
@@ -163,21 +170,26 @@ class ThinkToolsPipeline:
         first_id = ""
         records: List[Dict[str, Any]] = []
         prior_summary = sanitize_thought_text(context)[:2500] if context else ""
-        persona_block = sanitize_thought_text(persona_context)[:2000] if persona_context else ""
+        persona_block = (
+            sanitize_thought_text(persona_context)[:2000] if persona_context else ""
+        )
 
         for stage_name, role, directive in stage_defs:
             sys_prompt = format_role_cognitive_prompt(
                 role=role,
                 objective=f"[{stage_name}] {directive}",
                 graph_context=prior_summary,
-                constraints=["Ground claims in observed facts", "Include <verdict> and <confidence> tags"],
+                constraints=[
+                    "Ground claims in observed facts",
+                    "Include <verdict> and <confidence> tags",
+                ],
             )
             if persona_block:
                 sys_prompt = f"{sys_prompt}\n\n<active_persona_and_skills>\n{persona_block}\n</active_persona_and_skills>"
-            user_prompt = (
-                f"Stage: {stage_name}\n"
-                f"Goal: {goal}\n"
-                + (f"\nPrior Reasoning Context:\n{prior_summary}\n" if prior_summary else "")
+            user_prompt = f"Stage: {stage_name}\nGoal: {goal}\n" + (
+                f"\nPrior Reasoning Context:\n{prior_summary}\n"
+                if prior_summary
+                else ""
             )
             try:
                 ok, raw_reply = self.llm_fn(stage_name + "\n" + sys_prompt, user_prompt)
@@ -185,16 +197,24 @@ class ThinkToolsPipeline:
                 ok, raw_reply = False, f"Stage invocation error: {exc}"
 
             if not ok or not str(raw_reply).strip():
-                _, raw_reply = _default_offline_llm(stage_name + " " + sys_prompt, user_prompt)
+                _, raw_reply = _default_offline_llm(
+                    stage_name + " " + sys_prompt, user_prompt
+                )
 
             parsed = extract_structured_verdict(raw_reply)
-            extra_meta: Dict[str, Any] = {"stage": stage_name, "thinking": parsed["thinking"][:600]}
+            extra_meta: Dict[str, Any] = {
+                "stage": stage_name,
+                "thinking": parsed["thinking"][:600],
+            }
             code_nodes_for_stage: List[str] = []
             if stage_name == "ProofGuard" and graph_bridge is not None:
                 try:
                     tfiles = list(touched_files or [])
                     if not tfiles:
-                        tfiles = re.findall(r"\b[\w./\\-]+\.(?:py|js|ts|rs|html|css)\b", f"{goal}\n{parsed['response']}")[:6]
+                        tfiles = re.findall(
+                            r"\b[\w./\\-]+\.(?:py|js|ts|rs|html|css)\b",
+                            f"{goal}\n{parsed['response']}",
+                        )[:6]
                     if tfiles:
                         aff = graph_bridge.affected(tfiles, hops=2)
                         code_nodes_for_stage = list(aff.seeds[:12])
@@ -203,8 +223,10 @@ class ThinkToolsPipeline:
                         extra_meta["import_cycles"] = aff.cycles_detected[:3]
                 except Exception:
                     pass
-            node_type = "critique" if stage_name in ("LaserLogic", "BrutalHonesty") else (
-                "synthesis" if stage_name == "ProofGuard" else "thought"
+            node_type = (
+                "critique"
+                if stage_name in ("LaserLogic", "BrutalHonesty")
+                else ("synthesis" if stage_name == "ProofGuard" else "thought")
             )
             node = self.graph.add_node(
                 content=f"[{stage_name}] {parsed['response']}",
@@ -222,20 +244,29 @@ class ThinkToolsPipeline:
                 first_id = node.node_id
             prev_id = node.node_id
 
-            records.append({
-                "stage": stage_name,
-                "node_id": node.node_id,
-                "response": parsed["response"],
-                "thinking": parsed["thinking"],
-                "confidence": parsed["confidence"],
-                "verdict": parsed["verdict"],
-                "citations": parsed["citations"],
-            })
-            prior_summary = (prior_summary + f"\n\n[{stage_name} ({node.confidence:.2f})]: {parsed['response'][:700]}").strip()[-4500:]
+            records.append(
+                {
+                    "stage": stage_name,
+                    "node_id": node.node_id,
+                    "response": parsed["response"],
+                    "thinking": parsed["thinking"],
+                    "confidence": parsed["confidence"],
+                    "verdict": parsed["verdict"],
+                    "citations": parsed["citations"],
+                }
+            )
+            prior_summary = (
+                prior_summary
+                + f"\n\n[{stage_name} ({node.confidence:.2f})]: {parsed['response'][:700]}"
+            ).strip()[-4500:]
 
         final_rec = records[-1] if records else {}
-        avg_conf = sum(r["confidence"] for r in records) / len(records) if records else 0.7
-        final_conf = round(0.5 * float(final_rec.get("confidence", 0.7)) + 0.5 * avg_conf, 3)
+        avg_conf = (
+            sum(r["confidence"] for r in records) / len(records) if records else 0.7
+        )
+        final_conf = round(
+            0.5 * float(final_rec.get("confidence", 0.7)) + 0.5 * avg_conf, 3
+        )
 
         return ThinkToolsResult(
             goal=goal,
@@ -253,6 +284,7 @@ class ThinkToolsPipeline:
 @dataclass
 class ToTResult:
     """Outcome of Tree-of-Thoughts exploration."""
+
     goal: str
     strategy: str
     best_path: List[ThoughtNode] = field(default_factory=list)
@@ -298,17 +330,21 @@ class TreeOfThoughtsEngine:
     ) -> List[ThoughtNode]:
         """Generates up to `k` distinct next-step reasoning branches from `parent_node`."""
         branch_count = k or self.breadth
-        persona_trim = sanitize_thought_text(persona_context)[:1800] if persona_context else ""
+        persona_trim = (
+            sanitize_thought_text(persona_context)[:1800] if persona_context else ""
+        )
         sys_prompt = (
             "You are a Tree-of-Thoughts Branch Generator. "
             f"Propose exactly {branch_count} distinct reasoning directions numbered 'Option 1:', 'Option 2:', etc. "
             "Each option should explore a non-overlapping hypothesis or implementation strategy."
-            + (f"\n\n<active_persona_and_skills>\n{persona_trim}\n</active_persona_and_skills>" if persona_trim else "")
+            + (
+                f"\n\n<active_persona_and_skills>\n{persona_trim}\n</active_persona_and_skills>"
+                if persona_trim
+                else ""
+            )
         )
-        user_prompt = (
-            f"Goal: {goal}\n"
-            f"Current State: {parent_node.content}\n"
-            + (f"Context:\n{context[:2000]}\n" if context else "")
+        user_prompt = f"Goal: {goal}\nCurrent State: {parent_node.content}\n" + (
+            f"Context:\n{context[:2000]}\n" if context else ""
         )
         try:
             ok, raw = self.llm_fn(sys_prompt, user_prompt)
@@ -326,7 +362,9 @@ class TreeOfThoughtsEngine:
 
         if not options:
             if ok and raw.strip():
-                parts = [p.strip() for p in re.split(r"\n{2,}", raw.strip()) if p.strip()]
+                parts = [
+                    p.strip() for p in re.split(r"\n{2,}", raw.strip()) if p.strip()
+                ]
                 options = parts[:branch_count]
             if not options:
                 options = [
@@ -336,7 +374,11 @@ class TreeOfThoughtsEngine:
 
         created: List[ThoughtNode] = []
         for idx, opt in enumerate(options[:branch_count]):
-            branch_tag = f"{parent_node.branch_id}.{idx + 1}" if parent_node.branch_id != "root" else f"b{idx + 1}"
+            branch_tag = (
+                f"{parent_node.branch_id}.{idx + 1}"
+                if parent_node.branch_id != "root"
+                else f"b{idx + 1}"
+            )
             node = self.graph.add_node(
                 content=opt,
                 node_type="thought",
@@ -350,14 +392,22 @@ class TreeOfThoughtsEngine:
             created.append(node)
         return created
 
-    def evaluate_node(self, goal: str, node: ThoughtNode, persona_context: str = "") -> Tuple[float, str]:
+    def evaluate_node(
+        self, goal: str, node: ThoughtNode, persona_context: str = ""
+    ) -> Tuple[float, str]:
         """Scores a reasoning node against `goal` in [0.0, 1.0] and updates its graph verdict."""
-        persona_trim = sanitize_thought_text(persona_context)[:1400] if persona_context else ""
+        persona_trim = (
+            sanitize_thought_text(persona_context)[:1400] if persona_context else ""
+        )
         sys_prompt = (
             "You are a Tree-of-Thoughts Value Evaluator. Score the candidate reasoning step from 0.0 to 1.0 "
             "for logical soundness, feasibility, and progress toward the goal. "
             "Emit <confidence>0.XX</confidence> and <verdict>CONFIRMED|REFUTED</verdict>."
-            + (f"\n\n<active_persona_and_skills>\n{persona_trim}\n</active_persona_and_skills>" if persona_trim else "")
+            + (
+                f"\n\n<active_persona_and_skills>\n{persona_trim}\n</active_persona_and_skills>"
+                if persona_trim
+                else ""
+            )
         )
         user_prompt = f"Goal: {goal}\nCandidate Reasoning Step:\n{node.content}"
         try:
@@ -420,15 +470,20 @@ class TreeOfThoughtsEngine:
 
         strat = strategy.strip().lower()
         if strat == "dfs":
+
             def dfs(node: ThoughtNode, depth: int) -> None:
                 nonlocal explored, pruned, best_leaf, best_score
                 if depth >= self.max_depth or best_score >= self.early_stop_score:
                     return
-                children = self.propose_branches(goal, node, context=context, persona_context=persona_context)
+                children = self.propose_branches(
+                    goal, node, context=context, persona_context=persona_context
+                )
                 scored: List[Tuple[float, ThoughtNode]] = []
                 for child in children:
                     explored += 1
-                    score, verdict = self.evaluate_node(goal, child, persona_context=persona_context)
+                    score, verdict = self.evaluate_node(
+                        goal, child, persona_context=persona_context
+                    )
                     if verdict == "PRUNED":
                         pruned += 1
                         continue
@@ -437,7 +492,7 @@ class TreeOfThoughtsEngine:
                         best_score = score
                         best_leaf = child
                 scored.sort(key=lambda item: item[0], reverse=True)
-                for _, child in scored[:self.beam_width]:
+                for _, child in scored[: self.beam_width]:
                     if best_score >= self.early_stop_score:
                         break
                     dfs(child, depth + 1)
@@ -448,10 +503,14 @@ class TreeOfThoughtsEngine:
             for _depth in range(self.max_depth):
                 candidates: List[Tuple[float, ThoughtNode]] = []
                 for parent in frontier:
-                    children = self.propose_branches(goal, parent, context=context, persona_context=persona_context)
+                    children = self.propose_branches(
+                        goal, parent, context=context, persona_context=persona_context
+                    )
                     for child in children:
                         explored += 1
-                        score, verdict = self.evaluate_node(goal, child, persona_context=persona_context)
+                        score, verdict = self.evaluate_node(
+                            goal, child, persona_context=persona_context
+                        )
                         if verdict == "PRUNED":
                             pruned += 1
                             continue
@@ -462,12 +521,13 @@ class TreeOfThoughtsEngine:
                 if not candidates or best_score >= self.early_stop_score:
                     break
                 candidates.sort(key=lambda item: item[0], reverse=True)
-                frontier = [node for _, node in candidates[:self.beam_width]]
+                frontier = [node for _, node in candidates[: self.beam_width]]
 
         best_path = self._trace_path(best_leaf)
         # Synthesize winning trajectory
         path_text = "\n\n".join(
-            f"Step {i + 1} ({n.confidence:.2f}): {n.content}" for i, n in enumerate(best_path)
+            f"Step {i + 1} ({n.confidence:.2f}): {n.content}"
+            for i, n in enumerate(best_path)
         )
         synth_node = self.graph.add_node(
             content=f"Selected highest-scoring trajectory ({len(best_path)} steps, score={best_score:.2f}):\n{best_leaf.content}",
@@ -530,13 +590,15 @@ class InferenceScaler:
                 confidence=score,
                 verdict=parsed["verdict"],
             )
-            candidates.append({
-                "index": idx,
-                "node_id": node.node_id,
-                "response": parsed["response"],
-                "score": score,
-                "verdict": parsed["verdict"],
-            })
+            candidates.append(
+                {
+                    "index": idx,
+                    "node_id": node.node_id,
+                    "response": parsed["response"],
+                    "score": score,
+                    "verdict": parsed["verdict"],
+                }
+            )
 
         candidates.sort(key=lambda c: c["score"], reverse=True)
         winner = candidates[0]
@@ -580,12 +642,20 @@ class InferenceScaler:
                 "BrutalHonesty Reviewer: Identify defects, missing edge cases, or weak logic in the draft. "
                 "Include <confidence>0.XX</confidence> and <verdict>CONFIRMED|REFUTED</verdict>."
             )
-            ok_c, crit_raw = self.llm_fn(crit_sys, f"Goal:\n{prompt}\n\nDraft:\n{current}")
+            ok_c, crit_raw = self.llm_fn(
+                crit_sys, f"Goal:\n{prompt}\n\nDraft:\n{current}"
+            )
             if not ok_c or not crit_raw.strip():
                 _, crit_raw = _default_offline_llm(crit_sys, current)
             crit_parsed = extract_structured_verdict(crit_raw)
             last_conf = crit_parsed["confidence"]
-            history.append({"round": r, "critique": crit_parsed["response"], "confidence": last_conf})
+            history.append(
+                {
+                    "round": r,
+                    "critique": crit_parsed["response"],
+                    "confidence": last_conf,
+                }
+            )
 
             if last_conf >= min_confidence and crit_parsed["verdict"] == "CONFIRMED":
                 break
@@ -665,7 +735,9 @@ class RadialExplorer:
         max_workers: Optional[int] = None,
     ) -> Dict[str, Any]:
         """Fans out across radial preset axes concurrently (bounded by HardwareTelemetry)."""
-        axes = custom_axes or self.PRESET_AXES.get(preset.lower(), self.PRESET_AXES["design"])
+        axes = custom_axes or self.PRESET_AXES.get(
+            preset.lower(), self.PRESET_AXES["design"]
+        )
         if not self.graph.goal:
             self.graph.goal = sanitize_thought_text(goal)
 
@@ -698,7 +770,9 @@ class RadialExplorer:
                     "End with <verdict>CONFIRMED|REFUTED</verdict> and <confidence>0.XX</confidence>",
                 ],
             )
-            user_prompt = f"Goal: {goal}\nAxis: {axis}\n" + (f"\nContext:\n{context[:2000]}" if context else "")
+            user_prompt = f"Goal: {goal}\nAxis: {axis}\n" + (
+                f"\nContext:\n{context[:2000]}" if context else ""
+            )
             try:
                 ok, raw = self.llm_fn(sys_prompt, user_prompt)
             except Exception as exc:
@@ -709,7 +783,9 @@ class RadialExplorer:
             verdict = parsed["verdict"]
             if verdict == "PENDING":
                 verdict = "CONFIRMED" if parsed["confidence"] >= 0.5 else "REFUTED"
-            citations = parsed["citations"] or [f"axis:{axis.lower().replace(' ', '_')}"]
+            citations = parsed["citations"] or [
+                f"axis:{axis.lower().replace(' ', '_')}"
+            ]
             return {
                 "idx": idx,
                 "axis": axis,
@@ -725,7 +801,10 @@ class RadialExplorer:
                 results_by_idx[idx] = _run_axis(idx, axis)
         else:
             with ThreadPoolExecutor(max_workers=workers) as pool:
-                futs = {pool.submit(_run_axis, idx, axis): idx for idx, axis in enumerate(axes)}
+                futs = {
+                    pool.submit(_run_axis, idx, axis): idx
+                    for idx, axis in enumerate(axes)
+                }
                 for fut in as_completed(futs):
                     res = fut.result()
                     results_by_idx[res["idx"]] = res
@@ -746,7 +825,9 @@ class RadialExplorer:
             )
             leaf_nodes.append(node)
 
-        gate_ok, incomplete_ids, gate_report = self.verify_zero_incomplete_leaves(self.graph)
+        gate_ok, incomplete_ids, gate_report = self.verify_zero_incomplete_leaves(
+            self.graph
+        )
         return {
             "preset": preset,
             "root_node_id": root.node_id,
@@ -758,14 +839,20 @@ class RadialExplorer:
         }
 
     @staticmethod
-    def verify_zero_incomplete_leaves(graph: ThoughtGraph) -> Tuple[bool, List[str], str]:
+    def verify_zero_incomplete_leaves(
+        graph: ThoughtGraph,
+    ) -> Tuple[bool, List[str], str]:
         """
         Zero-Incomplete-Leaves Completion Gate (cc-tree inspired).
         Every terminal leaf node in `graph` MUST have an explicit terminal verdict
         (CONFIRMED / REFUTED / PRUNED) and non-empty supporting citations/rationale.
         """
         if not graph.nodes:
-            return False, [], "ThoughtGraph has no nodes; cannot pass Zero-Incomplete-Leaves Gate."
+            return (
+                False,
+                [],
+                "ThoughtGraph has no nodes; cannot pass Zero-Incomplete-Leaves Gate.",
+            )
 
         incomplete: List[str] = []
         terminal_leaves: List[ThoughtNode] = [
@@ -776,7 +863,11 @@ class RadialExplorer:
 
         for leaf in terminal_leaves:
             verdict_ok = leaf.verdict in ("CONFIRMED", "REFUTED", "PRUNED")
-            evidence_ok = bool(leaf.citations) or leaf.verdict == "PRUNED" or len(leaf.content.strip()) >= 25
+            evidence_ok = (
+                bool(leaf.citations)
+                or leaf.verdict == "PRUNED"
+                or len(leaf.content.strip()) >= 25
+            )
             if not verdict_ok or not evidence_ok:
                 incomplete.append(leaf.node_id)
 

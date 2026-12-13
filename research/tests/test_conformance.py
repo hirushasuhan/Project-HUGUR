@@ -43,7 +43,9 @@ class Vectors(unittest.TestCase):
         for v in vectors:
             i, e = v["input"], v["expected"]
             t.cpu_count = i["cpu_cores"]
-            b = t._calculate_budget(i["avail_ram_mb"], i["memory_load_pct"], i["cpu_load_pct"], i["battery"])
+            b = t._calculate_budget(
+                i["avail_ram_mb"], i["memory_load_pct"], i["cpu_load_pct"], i["battery"]
+            )
             got = {
                 "compute_tier": b.compute_tier,
                 "max_context_bytes": b.max_context_bytes,
@@ -55,7 +57,9 @@ class Vectors(unittest.TestCase):
 
     def test_url_vectors_match_the_code(self):
         for v in load("url_policy_vectors.json"):
-            self.assertEqual(conformance.evaluate_url(v["url"]), v["expected"], v["url"])
+            self.assertEqual(
+                conformance.evaluate_url(v["url"]), v["expected"], v["url"]
+            )
 
     def test_ingest_vectors_match_the_code(self):
         vec = load("ingest_vectors.json")
@@ -78,10 +82,14 @@ class Vectors(unittest.TestCase):
                     f"Piecewise fragment in {c['id']} triggered secret scanner at rest: {part!r}",
                 )
         for c in vec["sanitize_terminal_cases"]:
-            self.assertEqual(sanitize_terminal_output(c["input"]), c["expected"], c["id"])
+            self.assertEqual(
+                sanitize_terminal_output(c["input"]), c["expected"], c["id"]
+            )
         for c in vec["sanitize_text_cases"]:
             self.assertEqual(
-                sanitize_text_content(c["raw_utf8"].encode("utf-8"), max_line_length=c["max_line_length"]),
+                sanitize_text_content(
+                    c["raw_utf8"].encode("utf-8"), max_line_length=c["max_line_length"]
+                ),
                 c["expected"],
                 c["id"],
             )
@@ -94,7 +102,9 @@ class Vectors(unittest.TestCase):
                 c["id"],
             )
             self.assertEqual(
-                wrap_untrusted_envelope(c["content"], header=c["header"], nonce=c["nonce"]),
+                wrap_untrusted_envelope(
+                    c["content"], header=c["header"], nonce=c["nonce"]
+                ),
                 c["expected_envelope"],
                 c["id"],
             )
@@ -103,7 +113,9 @@ class Vectors(unittest.TestCase):
         with open(os.path.join(DIR, "ingest_vectors.json"), encoding="utf-8") as f:
             raw_json = f.read()
         self.assertIsNone(
-            scan_secret_content(raw_json, file_path="research/conformance/ingest_vectors.json"),
+            scan_secret_content(
+                raw_json, file_path="research/conformance/ingest_vectors.json"
+            ),
             "ingest_vectors.json must not contain contiguous secret-shaped literals at rest",
         )
         with open(conformance.__file__, encoding="utf-8") as f:
@@ -134,7 +146,9 @@ class Vectors(unittest.TestCase):
         with open(test_ingest_path, encoding="utf-8") as f:
             raw_test_ingest = f.read()
         self.assertIsNone(
-            scan_secret_content(raw_test_ingest, file_path="research/tests/test_ingest.py"),
+            scan_secret_content(
+                raw_test_ingest, file_path="research/tests/test_ingest.py"
+            ),
             "test_ingest.py must not contain contiguous secret-shaped literals at rest",
         )
         test_diff_path = os.path.join(
@@ -144,7 +158,9 @@ class Vectors(unittest.TestCase):
         with open(test_diff_path, encoding="utf-8") as f:
             raw_test_diff = f.read()
         self.assertIsNone(
-            scan_secret_content(raw_test_diff, file_path="research/tests/test_ingest_differential.py"),
+            scan_secret_content(
+                raw_test_diff, file_path="research/tests/test_ingest_differential.py"
+            ),
             "test_ingest_differential.py must not contain contiguous secret-shaped literals at rest",
         )
 
@@ -175,18 +191,37 @@ class Vectors(unittest.TestCase):
             )
             self.assertEqual(got, c["expected"], c["id"])
         for c in vec["canonical_example_extraction_cases"]:
-            got_stmts = extract_example_assertions(c["prompt"], entry_point=c["entry_point"])
+            got_stmts = extract_example_assertions(
+                c["prompt"], entry_point=c["entry_point"]
+            )
             self.assertEqual(got_stmts, c["expected_statements"], c["id"])
 
     def test_checked_in_files_are_in_sync_with_generators(self):
         """If this fails the policy changed: run `python conformance.py` AND review the vector diff."""
-        self.assertEqual(load("tier_policy_vectors.json"), json.loads(json.dumps(conformance.tier_policy_vectors())))
-        self.assertEqual(load("url_policy_vectors.json"), conformance.url_policy_vectors())
-        self.assertEqual(load("ingest_vectors.json"), json.loads(json.dumps(conformance.ingest_vectors())))
-        self.assertEqual(load("verify_loop_vectors.json"), json.loads(json.dumps(conformance.verify_loop_vectors())))
+        self.assertEqual(
+            load("tier_policy_vectors.json"),
+            json.loads(json.dumps(conformance.tier_policy_vectors())),
+        )
+        self.assertEqual(
+            load("url_policy_vectors.json"), conformance.url_policy_vectors()
+        )
+        self.assertEqual(
+            load("ingest_vectors.json"),
+            json.loads(json.dumps(conformance.ingest_vectors())),
+        )
+        self.assertEqual(
+            load("verify_loop_vectors.json"),
+            json.loads(json.dumps(conformance.verify_loop_vectors())),
+        )
 
     def test_multicast_and_unspecified_addresses_are_rejected(self):
-        for url in ("http://224.0.0.1/", "http://239.255.255.250/", "http://[ff02::1]/", "http://0.0.0.0/", "http://240.0.0.1/"):
+        for url in (
+            "http://224.0.0.1/",
+            "http://239.255.255.250/",
+            "http://[ff02::1]/",
+            "http://0.0.0.0/",
+            "http://240.0.0.1/",
+        ):
             with self.assertRaises(UrlRejected, msg=url):
                 validate_url(url)
 

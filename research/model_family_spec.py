@@ -25,7 +25,13 @@ class FamilySpec:
     lora_load_in_4bit: bool = True
     natively_multimodal: bool = False
     lora_target_modules: Tuple[str, ...] = (
-        "q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"
+        "q_proj",
+        "k_proj",
+        "v_proj",
+        "o_proj",
+        "gate_proj",
+        "up_proj",
+        "down_proj",
     )
     force_mask_pairs: Tuple[Tuple[str, str], ...] = ()
     notes: str = ""

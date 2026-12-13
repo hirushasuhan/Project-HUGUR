@@ -37,7 +37,10 @@ def _ast_bare_except_pass_sites(file_path: Path) -> list[tuple[int, str]]:
     for node in ast.walk(tree):
         if isinstance(node, ast.ExceptHandler):
             if len(node.body) == 1 and isinstance(node.body[0], ast.Pass):
-                if node.type is None or (isinstance(node.type, ast.Name) and node.type.id in ("Exception", "BaseException")):
+                if node.type is None or (
+                    isinstance(node.type, ast.Name)
+                    and node.type.id in ("Exception", "BaseException")
+                ):
                     tname = ast.unparse(node.type) if node.type else "bare"
                     sites.append((node.lineno, tname))
     return sorted(sites)
@@ -49,25 +52,49 @@ class TestBug1ShellInjection(unittest.TestCase):
     TARGET = REPO_ROOT / "tools" / "update_installed_desktop_pai.py"
 
     def test_exploration_no_shell_true_or_string_commands(self) -> None:
-        tree = ast.parse(self.TARGET.read_text(encoding="utf-8"), filename=str(self.TARGET))
+        tree = ast.parse(
+            self.TARGET.read_text(encoding="utf-8"), filename=str(self.TARGET)
+        )
         offenders: list[tuple[int, str]] = []
         for node in ast.walk(tree):
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-                if isinstance(node.func.value, ast.Name) and node.func.value.id == "subprocess":
-                    if node.func.attr in ("run", "check_output", "Popen", "call", "check_call"):
+                if (
+                    isinstance(node.func.value, ast.Name)
+                    and node.func.value.id == "subprocess"
+                ):
+                    if node.func.attr in (
+                        "run",
+                        "check_output",
+                        "Popen",
+                        "call",
+                        "check_call",
+                    ):
                         has_shell_true = any(
-                            kw.arg == "shell" and isinstance(kw.value, ast.Constant) and kw.value.value is True
+                            kw.arg == "shell"
+                            and isinstance(kw.value, ast.Constant)
+                            and kw.value.value is True
                             for kw in node.keywords
                         )
-                        is_str_cmd = bool(node.args) and isinstance(node.args[0], (ast.Constant, ast.JoinedStr)) and (
-                            not isinstance(node.args[0], ast.Constant) or isinstance(node.args[0].value, str)
+                        is_str_cmd = (
+                            bool(node.args)
+                            and isinstance(node.args[0], (ast.Constant, ast.JoinedStr))
+                            and (
+                                not isinstance(node.args[0], ast.Constant)
+                                or isinstance(node.args[0].value, str)
+                            )
                         )
                         if has_shell_true or is_str_cmd:
                             offenders.append((node.lineno, ast.unparse(node)))
-        self.assertEqual(offenders, [], f"Found unsafe subprocess calls with shell=True or string arg: {offenders}")
+        self.assertEqual(
+            offenders,
+            [],
+            f"Found unsafe subprocess calls with shell=True or string arg: {offenders}",
+        )
 
     def test_preservation_process_termination_outcome(self) -> None:
-        spec = importlib.util.spec_from_file_location("update_installed_desktop_pai_test", str(self.TARGET))
+        spec = importlib.util.spec_from_file_location(
+            "update_installed_desktop_pai_test", str(self.TARGET)
+        )
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
 
@@ -75,17 +102,30 @@ class TestBug1ShellInjection(unittest.TestCase):
             local_app = Path(tmp)
             target = local_app / "Programs" / "HUGUR"
             target.mkdir(parents=True)
-            with patch.dict(os.environ, {"LOCALAPPDATA": str(local_app)}), \
-                 patch.object(sys, "platform", "win32"), \
-                 patch("subprocess.run") as mock_run, \
-                 patch("subprocess.check_output", return_value="1234\n5678\n") as mock_co, \
-                 patch("time.sleep"), \
-                 patch.dict(sys.modules, {
-                     "packaging.build_launcher": MagicMock(build_launcher=lambda p: p),
-                     "desktop.bridge_server": MagicMock(ensure_win32_user_path_dir=lambda _d: False),
-                     "create_desktop_shortcut": MagicMock(create_shortcuts=lambda: None),
-                 }), \
-                 patch.object(Path, "home", return_value=local_app):
+            with (
+                patch.dict(os.environ, {"LOCALAPPDATA": str(local_app)}),
+                patch.object(sys, "platform", "win32"),
+                patch("subprocess.run") as mock_run,
+                patch(
+                    "subprocess.check_output", return_value="1234\n5678\n"
+                ) as mock_co,
+                patch("time.sleep"),
+                patch.dict(
+                    sys.modules,
+                    {
+                        "packaging.build_launcher": MagicMock(
+                            build_launcher=lambda p: p
+                        ),
+                        "desktop.bridge_server": MagicMock(
+                            ensure_win32_user_path_dir=lambda _d: False
+                        ),
+                        "create_desktop_shortcut": MagicMock(
+                            create_shortcuts=lambda: None
+                        ),
+                    },
+                ),
+                patch.object(Path, "home", return_value=local_app),
+            ):
                 ok = mod.update_pai_installation()
             self.assertTrue(ok)
             self.assertGreaterEqual(mock_run.call_count, 2)
@@ -103,6 +143,7 @@ class TestBug2TerminalAllowlistTOCTOU(unittest.TestCase):
 
     def setUp(self) -> None:
         import terminal_executor
+
         self.te = terminal_executor
         self.te.clear_session_allowlist()
 
@@ -122,7 +163,9 @@ class TestBug2TerminalAllowlistTOCTOU(unittest.TestCase):
 
             def reader() -> None:
                 while not stop.is_set():
-                    res = self.te.is_session_allowed("powershell", "npm run dev -- --port 3000", cwd=td)
+                    res = self.te.is_session_allowed(
+                        "powershell", "npm run dev -- --port 3000", cwd=td
+                    )
                     if not isinstance(res, bool):
                         errors.append(f"Unexpected non-bool result: {res!r}")
 
@@ -139,11 +182,16 @@ class TestBug2TerminalAllowlistTOCTOU(unittest.TestCase):
             src = (RESEARCH_DIR / "terminal_executor.py").read_text(encoding="utf-8")
             tree = ast.parse(src)
             fn_node = next(
-                n for n in ast.walk(tree)
+                n
+                for n in ast.walk(tree)
                 if isinstance(n, ast.FunctionDef) and n.name == "is_session_allowed"
             )
             fn_src = ast.get_source_segment(src, fn_node) or ""
-            self.assertIn("frozenset", fn_src, "is_session_allowed must copy allowlist to an immutable frozenset snapshot under lock")
+            self.assertIn(
+                "frozenset",
+                fn_src,
+                "is_session_allowed must copy allowlist to an immutable frozenset snapshot under lock",
+            )
 
     def test_preservation_single_thread_allowlist_semantics(self) -> None:
         rng = random.Random(42)
@@ -178,10 +226,14 @@ class TestBug3SilentExceptLogging(unittest.TestCase):
         # terminal_executor.py & sandbox_win32.py must have zero bare except Exception: pass
         for rel in ("research/sandbox_win32.py", "research/terminal_executor.py"):
             sites = _ast_bare_except_pass_sites(REPO_ROOT / rel)
-            self.assertEqual(sites, [], f"Bare except: pass still present in {rel}: {sites}")
+            self.assertEqual(
+                sites, [], f"Bare except: pass still present in {rel}: {sites}"
+            )
 
         # bridge_server.py may only keep the 3 pre-logging / logger-itself bootstrap handlers
-        bridge_sites = _ast_bare_except_pass_sites(REPO_ROOT / "desktop" / "bridge_server.py")
+        bridge_sites = _ast_bare_except_pass_sites(
+            REPO_ROOT / "desktop" / "bridge_server.py"
+        )
         # Verify none remain outside the bootstrap stdio/append_log region (lines < 90 and not line 52 _safe_asdict)
         non_bootstrap = [(ln, tn) for (ln, tn) in bridge_sites if ln >= 90 or ln < 60]
         self.assertEqual(
@@ -199,13 +251,19 @@ class TestBug3SilentExceptLogging(unittest.TestCase):
         te_logger.setLevel(logging.DEBUG)
         te_logger.addHandler(handler)
         try:
-            with patch.object(terminal_executor, "_probe_tcp_open", side_effect=RuntimeError("boom")):
+            with patch.object(
+                terminal_executor, "_probe_tcp_open", side_effect=RuntimeError("boom")
+            ):
                 url = terminal_executor._detect_descendant_listening_url(
                     0, "listening on port 5173", Path(".")
                 )
             self.assertEqual(url, "")
             self.assertTrue(
-                any(r.levelno >= logging.DEBUG and "descendant" in r.getMessage().lower() for r in handler.buffer),
+                any(
+                    r.levelno >= logging.DEBUG
+                    and "descendant" in r.getMessage().lower()
+                    for r in handler.buffer
+                ),
                 f"Expected debug log record from terminal_executor, got: {handler.buffer}",
             )
         finally:
@@ -219,7 +277,9 @@ class TestBug3SilentExceptLogging(unittest.TestCase):
         te_logger = logging.getLogger("terminal_executor")
         te_logger.addHandler(handler)
         try:
-            url = terminal_executor._detect_descendant_listening_url(0, "http://127.0.0.1:5173 ready", Path("."))
+            url = terminal_executor._detect_descendant_listening_url(
+                0, "http://127.0.0.1:5173 ready", Path(".")
+            )
             self.assertEqual(url, "http://127.0.0.1:5173")
             warnings = [r for r in handler.buffer if r.levelno >= logging.WARNING]
             self.assertEqual(warnings, [])
@@ -239,10 +299,17 @@ class TestBug4LoggingMigration(unittest.TestCase):
         for path in targets:
             tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
             prints = [
-                n.lineno for n in ast.walk(tree)
-                if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "print"
+                n.lineno
+                for n in ast.walk(tree)
+                if isinstance(n, ast.Call)
+                and isinstance(n.func, ast.Name)
+                and n.func.id == "print"
             ]
-            self.assertEqual(prints, [], f"Found remaining print() calls in {path.name}: lines {prints}")
+            self.assertEqual(
+                prints,
+                [],
+                f"Found remaining print() calls in {path.name}: lines {prints}",
+            )
 
         # In eval_harness.py, only JSON stdout output (`json.dumps(...)`) may use print()
         eh_path = REPO_ROOT / "research" / "eval_harness.py"
@@ -250,23 +317,42 @@ class TestBug4LoggingMigration(unittest.TestCase):
         eh_tree = ast.parse(eh_src, filename=str(eh_path))
         non_json_prints = []
         for n in ast.walk(eh_tree):
-            if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "print":
+            if (
+                isinstance(n, ast.Call)
+                and isinstance(n.func, ast.Name)
+                and n.func.id == "print"
+            ):
                 seg = ast.unparse(n)
                 if "json.dumps" not in seg:
                     non_json_prints.append((n.lineno, seg))
-        self.assertEqual(non_json_prints, [], f"Non-JSON print() calls in eval_harness.py: {non_json_prints}")
+        self.assertEqual(
+            non_json_prints,
+            [],
+            f"Non-JSON print() calls in eval_harness.py: {non_json_prints}",
+        )
 
         # In main.py, diagnostic functions show_hardware_status (non-json) and run_benchmark use logging
         main_path = REPO_ROOT / "research" / "main.py"
-        main_tree = ast.parse(main_path.read_text(encoding="utf-8"), filename=str(main_path))
+        main_tree = ast.parse(
+            main_path.read_text(encoding="utf-8"), filename=str(main_path)
+        )
         for fn_name in ("show_hardware_status", "run_benchmark"):
-            fn_node = next(n for n in ast.walk(main_tree) if isinstance(n, ast.FunctionDef) and n.name == fn_name)
+            fn_node = next(
+                n
+                for n in ast.walk(main_tree)
+                if isinstance(n, ast.FunctionDef) and n.name == fn_name
+            )
             bad = [
-                (n.lineno, ast.unparse(n)) for n in ast.walk(fn_node)
-                if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "print"
+                (n.lineno, ast.unparse(n))
+                for n in ast.walk(fn_node)
+                if isinstance(n, ast.Call)
+                and isinstance(n.func, ast.Name)
+                and n.func.id == "print"
                 and "json.dumps" not in ast.unparse(n)
             ]
-            self.assertEqual(bad, [], f"Diagnostic print() calls remain in main.py:{fn_name}: {bad}")
+            self.assertEqual(
+                bad, [], f"Diagnostic print() calls remain in main.py:{fn_name}: {bad}"
+            )
 
     def test_preservation_logging_records_emitted(self) -> None:
         spec = importlib.util.spec_from_file_location(
@@ -286,7 +372,10 @@ class TestBug4LoggingMigration(unittest.TestCase):
                 ok = mod.update_pai_installation()
             self.assertFalse(ok)
             self.assertTrue(
-                any(r.levelno == logging.ERROR and "LOCALAPPDATA" in r.getMessage() for r in handler.buffer),
+                any(
+                    r.levelno == logging.ERROR and "LOCALAPPDATA" in r.getMessage()
+                    for r in handler.buffer
+                ),
                 f"Expected ERROR log record, got: {handler.buffer}",
             )
         finally:
@@ -302,22 +391,35 @@ class TestBug5SandboxMagicNumber(unittest.TestCase):
         src = sb_path.read_text(encoding="utf-8")
         self.assertNotIn("max(2,", src)
         tree = ast.parse(src, filename=str(sb_path))
-        setup_fn = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "setup")
+        setup_fn = next(
+            n
+            for n in ast.walk(tree)
+            if isinstance(n, ast.FunctionDef) and n.name == "setup"
+        )
         for node in ast.walk(setup_fn):
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "max":
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id == "max"
+            ):
                 for arg in node.args:
                     if isinstance(arg, ast.Constant) and arg.value == 2:
-                        self.fail("Bare literal 2 found inside max() in Win32Sandbox.setup")
+                        self.fail(
+                            "Bare literal 2 found inside max() in Win32Sandbox.setup"
+                        )
 
     def test_preservation_memory_limit_numeric_equivalence(self) -> None:
         import sandbox_win32
+
         self.assertEqual(sandbox_win32._JOB_MEMORY_HEADROOM_MULTIPLIER, 2)
         rng = random.Random(99)
         for _ in range(50):
             mb = rng.randint(64, 2048)
             procs = rng.randint(1, 16)
             mem_bytes = int(mb * 1024 * 1024)
-            got = int(mem_bytes * max(sandbox_win32._JOB_MEMORY_HEADROOM_MULTIPLIER, procs))
+            got = int(
+                mem_bytes * max(sandbox_win32._JOB_MEMORY_HEADROOM_MULTIPLIER, procs)
+            )
             expected = int(mem_bytes * max(2, procs))
             self.assertEqual(got, expected)
 
@@ -331,9 +433,18 @@ class TestBug6ErrorHandlingConventions(unittest.TestCase):
             ("research/terminal_executor.py", "Tuple"),
             ("research/sandbox_win32.py", "raise"),
         ):
-            doc = ast.get_docstring(ast.parse((REPO_ROOT / rel).read_text(encoding="utf-8"))) or ""
-            self.assertIn("Error handling convention", doc, f"Missing convention note in {rel}")
-            self.assertIn(needle, doc, f"Expected {needle!r} convention in {rel} docstring")
+            doc = (
+                ast.get_docstring(
+                    ast.parse((REPO_ROOT / rel).read_text(encoding="utf-8"))
+                )
+                or ""
+            )
+            self.assertIn(
+                "Error handling convention", doc, f"Missing convention note in {rel}"
+            )
+            self.assertIn(
+                needle, doc, f"Expected {needle!r} convention in {rel} docstring"
+            )
 
         contrib = (REPO_ROOT / "CONTRIBUTING.md").read_text(encoding="utf-8")
         self.assertIn("## Error Handling Conventions", contrib)
@@ -360,7 +471,14 @@ class TestBug7DpapiPortabilityWarnings(unittest.TestCase):
     def test_exploration_dpapi_warnings_present(self) -> None:
         import credential_store
 
-        mod_doc = ast.get_docstring(ast.parse((RESEARCH_DIR / "credential_store.py").read_text(encoding="utf-8"))) or ""
+        mod_doc = (
+            ast.get_docstring(
+                ast.parse(
+                    (RESEARCH_DIR / "credential_store.py").read_text(encoding="utf-8")
+                )
+            )
+            or ""
+        )
         self.assertIn("DPAPI", mod_doc)
         self.assertIn("irrecoverable", mod_doc)
 
@@ -375,6 +493,7 @@ class TestBug7DpapiPortabilityWarnings(unittest.TestCase):
 
     def test_preservation_dpapi_roundtrip_unchanged(self) -> None:
         import credential_store
+
         blob = credential_store.protect_secret("hello-hugur-secret")
         if sys.platform == "win32":
             self.assertTrue(blob.startswith("dpapi:"))
@@ -396,18 +515,26 @@ class TestBug8BridgeServerImportConsolidation(unittest.TestCase):
         for node in tree.body:
             if isinstance(node, ast.Try):
                 has_research_from = any(
-                    isinstance(s, ast.ImportFrom) and s.module and s.module.startswith("research")
+                    isinstance(s, ast.ImportFrom)
+                    and s.module
+                    and s.module.startswith("research")
                     for s in node.body
                 )
                 has_bare_from = any(
-                    isinstance(s, ast.ImportFrom) and s.module and not s.module.startswith("research")
+                    isinstance(s, ast.ImportFrom)
+                    and s.module
+                    and not s.module.startswith("research")
                     for h in node.handlers
                     for s in h.body
                 )
                 if has_research_from and has_bare_from:
                     from_research_blocks += 1
                     bare_fallback_blocks += 1
-        self.assertEqual(from_research_blocks, 0, "Found duplicated top-level try/except research import blocks")
+        self.assertEqual(
+            from_research_blocks,
+            0,
+            "Found duplicated top-level try/except research import blocks",
+        )
         self.assertEqual(bare_fallback_blocks, 0)
         self.assertIn("def _import_research_module", src)
 
@@ -426,7 +553,9 @@ class TestBug8BridgeServerImportConsolidation(unittest.TestCase):
             "terminal_executor",
         )
         # Mode 1: standard repo import (research.X available)
-        spec = importlib.util.spec_from_file_location("bridge_server_mode1_test", str(self.BRIDGE_PATH))
+        spec = importlib.util.spec_from_file_location(
+            "bridge_server_mode1_test", str(self.BRIDGE_PATH)
+        )
         mod1 = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod1)
         for attr in expected_attrs:
@@ -440,7 +569,9 @@ class TestBug8BridgeServerImportConsolidation(unittest.TestCase):
                 raise ImportError(f"Simulated flat deployment: {name}")
             return orig_import(name, package)
 
-        spec2 = importlib.util.spec_from_file_location("bridge_server_mode2_test", str(self.BRIDGE_PATH))
+        spec2 = importlib.util.spec_from_file_location(
+            "bridge_server_mode2_test", str(self.BRIDGE_PATH)
+        )
         mod2 = importlib.util.module_from_spec(spec2)
         with patch("importlib.import_module", side_effect=fake_import):
             spec2.loader.exec_module(mod2)

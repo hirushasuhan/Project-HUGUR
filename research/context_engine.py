@@ -112,14 +112,21 @@ class ContextWindowAssembler:
 
         parts_out: List[str] = []
         if older_summaries:
-            summary_block = "<compacted_phase_summary>\n" + "\n".join(older_summaries[-14:]) + "\n</compacted_phase_summary>"
+            summary_block = (
+                "<compacted_phase_summary>\n"
+                + "\n".join(older_summaries[-14:])
+                + "\n</compacted_phase_summary>"
+            )
             parts_out.append(summary_block)
         if rendered:
             parts_out.append("\n".join(rendered))
 
         joined = "\n\n".join(parts_out)
         if len(joined) > max_chars:
-            joined = "... [earlier turns truncated to fit context budget] ...\n" + joined[-(max_chars - 60) :]
+            joined = (
+                "... [earlier turns truncated to fit context budget] ...\n"
+                + joined[-(max_chars - 60) :]
+            )
         return joined, compacted_count
 
     @classmethod
@@ -140,7 +147,9 @@ class ContextWindowAssembler:
         topic_id: str = "main",
     ) -> Tuple[str, ContextTelemetry]:
         """Assembles prompt sections strictly bounded within `budget.num_ctx` tokens."""
-        max_total_chars = max(4000, (budget.num_ctx - min(budget.max_tokens, budget.num_ctx // 3)) * 4)
+        max_total_chars = max(
+            4000, (budget.num_ctx - min(budget.max_tokens, budget.num_ctx // 3)) * 4
+        )
         sys_str = cognitive_system_prompt.strip()
         usr_str = user_query.strip()
         remaining = max(1200, max_total_chars - len(sys_str) - len(usr_str) - 256)
@@ -157,7 +166,9 @@ class ContextWindowAssembler:
         saved_tokens_est = 0
         ccr_refs: List[str] = []
 
-        effective_history = [] if topic_decision == "isolated_side_branch" else (history_turns or [])
+        effective_history = (
+            [] if topic_decision == "isolated_side_branch" else (history_turns or [])
+        )
         # Reserve headroom for recent conversation history before RAG/tools consume the entire budget
         history_reserve = min(int(remaining * 0.35), 2400) if effective_history else 0
         allocatable = max(400, remaining - history_reserve)
@@ -169,7 +180,9 @@ class ContextWindowAssembler:
                 return ""
             cap = min(allocatable, max(300, int(allocatable * share)))
             if len(clean) > cap:
-                clipped, crush_meta = prompt_optimizer.smart_crush_text(clean, query=usr_str, max_chars=cap, label=label)
+                clipped, crush_meta = prompt_optimizer.smart_crush_text(
+                    clean, query=usr_str, max_chars=cap, label=label
+                )
                 saved_tokens_est += int(crush_meta.get("saved_tokens_est", 0))
                 if crush_meta.get("ccr_ref"):
                     ccr_refs.append(str(crush_meta["ccr_ref"]))
@@ -179,10 +192,18 @@ class ContextWindowAssembler:
             sections[label] = estimate_tokens(clipped)
             return clipped
 
-        tool_blk = _take("mcp_tool_index", tool_index_prompt, float(shares.get("tool", 0.18)))
-        res_blk = _take("attached_resources", attached_resources, float(shares.get("res", 0.22)))
-        web_blk = _take("grounded_web", grounding_context, float(shares.get("web", 0.25)))
-        proj_blk = _take("project_files", project_context, float(shares.get("proj", 0.45)))
+        tool_blk = _take(
+            "mcp_tool_index", tool_index_prompt, float(shares.get("tool", 0.18))
+        )
+        res_blk = _take(
+            "attached_resources", attached_resources, float(shares.get("res", 0.22))
+        )
+        web_blk = _take(
+            "grounded_web", grounding_context, float(shares.get("web", 0.25))
+        )
+        proj_blk = _take(
+            "project_files", project_context, float(shares.get("proj", 0.45))
+        )
 
         hist_budget_chars = max(600, allocatable + history_reserve)
         hist_text, compacted_turns = cls.compact_history_with_observation_masking(
@@ -206,7 +227,9 @@ class ContextWindowAssembler:
                     "user_query": usr_str,
                 },
                 deployed_n_ctx=max(1024, int(budget.num_ctx)),
-                max_output_tokens=min(int(budget.max_tokens), max(512, int(budget.num_ctx) // 3)),
+                max_output_tokens=min(
+                    int(budget.max_tokens), max(512, int(budget.num_ctx) // 3)
+                ),
             )
             c_sec = cascade["sections"]
             tool_blk = c_sec["mcp_tool_index"]
@@ -223,9 +246,13 @@ class ContextWindowAssembler:
         if web_blk:
             parts.append(f"<grounded_web_context>\n{web_blk}\n</grounded_web_context>")
         if proj_blk:
-            parts.append(f"<project_codebase_files>\n{proj_blk}\n</project_codebase_files>")
+            parts.append(
+                f"<project_codebase_files>\n{proj_blk}\n</project_codebase_files>"
+            )
         if hist_text:
-            parts.append(f"<recent_conversation_context>\n{hist_text}\n</recent_conversation_context>")
+            parts.append(
+                f"<recent_conversation_context>\n{hist_text}\n</recent_conversation_context>"
+            )
         if extra_guidance.strip():
             parts.append(extra_guidance.strip())
         parts.append(f"User Query:\n{usr_str}")
@@ -251,13 +278,45 @@ class ContextWindowAssembler:
         return assembled, telemetry
 
 
-_RETRIEVAL_EXCLUDED_DIRS = frozenset({
-    ".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build",
-    "target", ".pai", ".idea", ".vscode", "coverage", ".pytest_cache",
-})
-_RETRIEVAL_CODE_EXTS = frozenset({".py", ".js", ".ts", ".tsx", ".jsx", ".html", ".css", ".rs", ".sql", ".json", ".md"})
-_SYMBOL_DEF_RE = re.compile(r"^\s*(?:def|async\s+def|class|function|const|export\s+(?:default\s+)?(?:function|class|const)|fn|struct|impl)\s+([A-Za-z_][A-Za-z0-9_]*)", re.MULTILINE)
-_IMPORT_REF_RE = re.compile(r"(?:from\s+([A-Za-z0-9_.]+)\s+import|import\s+([A-Za-z0-9_.,\s]+)|from\s+['\"]\.\/([^'\"]+)['\"])")
+_RETRIEVAL_EXCLUDED_DIRS = frozenset(
+    {
+        ".git",
+        "node_modules",
+        "__pycache__",
+        ".venv",
+        "venv",
+        "dist",
+        "build",
+        "target",
+        ".pai",
+        ".idea",
+        ".vscode",
+        "coverage",
+        ".pytest_cache",
+    }
+)
+_RETRIEVAL_CODE_EXTS = frozenset(
+    {
+        ".py",
+        ".js",
+        ".ts",
+        ".tsx",
+        ".jsx",
+        ".html",
+        ".css",
+        ".rs",
+        ".sql",
+        ".json",
+        ".md",
+    }
+)
+_SYMBOL_DEF_RE = re.compile(
+    r"^\s*(?:def|async\s+def|class|function|const|export\s+(?:default\s+)?(?:function|class|const)|fn|struct|impl)\s+([A-Za-z_][A-Za-z0-9_]*)",
+    re.MULTILINE,
+)
+_IMPORT_REF_RE = re.compile(
+    r"(?:from\s+([A-Za-z0-9_.]+)\s+import|import\s+([A-Za-z0-9_.,\s]+)|from\s+['\"]\.\/([^'\"]+)['\"])"
+)
 
 
 def iterative_retrieve_workspace_context(
@@ -278,7 +337,8 @@ def iterative_retrieve_workspace_context(
     candidates: List[Dict[str, Any]] = []
     for root, dirs, files in os.walk(folder_path, followlinks=False):
         dirs[:] = [
-            d for d in sorted(dirs)
+            d
+            for d in sorted(dirs)
             if d.lower() not in _RETRIEVAL_EXCLUDED_DIRS
             and not d.startswith(".")
             and not ingest.is_junk_dir(d)
@@ -288,7 +348,12 @@ def iterative_retrieve_workspace_context(
             p = Path(root) / fname
             if ingest._is_symlink_or_reparse(str(p)):
                 continue
-            if ingest.is_secret_file(str(p)) or fname.lower() in (".env", "cloud_ai.json", "credentials.json", "tokens.json"):
+            if ingest.is_secret_file(str(p)) or fname.lower() in (
+                ".env",
+                "cloud_ai.json",
+                "credentials.json",
+                "tokens.json",
+            ):
                 continue
             if p.suffix.lower() not in _RETRIEVAL_CODE_EXTS or not p.is_file():
                 continue
@@ -305,16 +370,22 @@ def iterative_retrieve_workspace_context(
                 for im in _IMPORT_REF_RE.findall(text[:4000]):
                     for grp in im:
                         if grp:
-                            imports.extend(part.strip().split(".")[-1].lower() for part in grp.split(",") if part.strip())
-                candidates.append({
-                    "rel": rel_str,
-                    "stem": p.stem.lower(),
-                    "ext": p.suffix.lower(),
-                    "text": text,
-                    "symbols": symbols,
-                    "imports": list(dict.fromkeys(imports)),
-                    "score": 0.0,
-                })
+                            imports.extend(
+                                part.strip().split(".")[-1].lower()
+                                for part in grp.split(",")
+                                if part.strip()
+                            )
+                candidates.append(
+                    {
+                        "rel": rel_str,
+                        "stem": p.stem.lower(),
+                        "ext": p.suffix.lower(),
+                        "text": text,
+                        "symbols": symbols,
+                        "imports": list(dict.fromkeys(imports)),
+                        "score": 0.0,
+                    }
+                )
             except Exception:
                 continue
             if len(candidates) >= 120:
@@ -328,7 +399,20 @@ def iterative_retrieve_workspace_context(
     q_tokens = {
         tok.lower()
         for tok in re.findall(r"[a-zA-Z0-9_]{2,}", query or "")
-        if tok.lower() not in {"the", "and", "for", "with", "this", "that", "from", "into", "please", "build", "make"}
+        if tok.lower()
+        not in {
+            "the",
+            "and",
+            "for",
+            "with",
+            "this",
+            "that",
+            "from",
+            "into",
+            "please",
+            "build",
+            "make",
+        }
     }
 
     # Pass 2 & 3 (EVALUATE -> REFINE up to max_cycles): score relevance and follow local imports
@@ -341,7 +425,12 @@ def iterative_retrieve_workspace_context(
             head_low = cand["text"][:1500].lower()
             if not target_tokens:
                 # Default ranking favors key entrypoints & lean config files
-                cand["score"] = 1.0 if cand["stem"] in ("main", "app", "index", "server", "cli", "readme") else 0.4
+                cand["score"] = (
+                    1.0
+                    if cand["stem"]
+                    in ("main", "app", "index", "server", "cli", "readme")
+                    else 0.4
+                )
                 continue
             score = 0.0
             for t in target_tokens:
@@ -366,7 +455,9 @@ def iterative_retrieve_workspace_context(
     per_file_cap = 2800 if len(candidates) <= 6 else 2200
     for cand in candidates:
         snippet_text = cand["text"][:per_file_cap]
-        header = cand["rel"] + (f" (symbols: {', '.join(cand['symbols'][:6])})" if cand["symbols"] else "")
+        header = cand["rel"] + (
+            f" (symbols: {', '.join(cand['symbols'][:6])})" if cand["symbols"] else ""
+        )
         wrapped = ingest.wrap_untrusted_envelope(snippet_text, header=header)
         if used + len(wrapped) + 2 > max_chars:
             continue
@@ -378,7 +469,9 @@ def iterative_retrieve_workspace_context(
     return "\n\n".join(snippets)
 
 
-_TOOL_CALL_RE = re.compile(r"<tool_call>\s*(\{[\s\S]*?\})\s*</tool_call>", re.IGNORECASE)
+_TOOL_CALL_RE = re.compile(
+    r"<tool_call>\s*(\{[\s\S]*?\})\s*</tool_call>", re.IGNORECASE
+)
 _META_TOOL_PROTOCOL = """<mcp_meta_tool_protocol>
 You have Progressive Tool Discovery meta-tools connected via HUGUR's MCP Hub.
 When you need live external data or tool actions, emit EXACTLY ONE XML block and wait for its <tool_result>:
@@ -450,7 +543,11 @@ class AgentToolLoop:
         live_clients = self.hub.get_live_clients()
         if not live_clients:
             ok, reply = self.llm_fn(system_prompt, user_prompt)
-            return ToolLoopOutcome(final_reply=reply if ok else "", context_tainted=initial_tainted, turns_used=1)
+            return ToolLoopOutcome(
+                final_reply=reply if ok else "",
+                context_tainted=initial_tainted,
+                turns_used=1,
+            )
 
         tainted = bool(initial_tainted)
         trace: List[Dict[str, Any]] = []
@@ -461,7 +558,11 @@ class AgentToolLoop:
         for turn_idx in range(1, self.max_turns + 1):
             turn_user = user_prompt
             if scratch:
-                turn_user = f"{user_prompt}\n\n<tool_execution_history>\n" + "\n".join(scratch[-6:]) + "\n</tool_execution_history>"
+                turn_user = (
+                    f"{user_prompt}\n\n<tool_execution_history>\n"
+                    + "\n".join(scratch[-6:])
+                    + "\n</tool_execution_history>"
+                )
 
             ok, raw = self.llm_fn(augmented_sys, turn_user)
             if not ok:
@@ -479,7 +580,9 @@ class AgentToolLoop:
                 )
 
             meta_name = str(call_obj.get("tool", "")).strip()
-            args = call_obj.get("args") if isinstance(call_obj.get("args"), dict) else {}
+            args = (
+                call_obj.get("args") if isinstance(call_obj.get("args"), dict) else {}
+            )
             t0 = time.perf_counter()
 
             if meta_name == "pai_search_tools":
@@ -488,36 +591,84 @@ class AgentToolLoop:
                     server=args.get("server"),
                 )
                 obs = json.dumps(res_list, ensure_ascii=False)[:1800]
-                trace.append({"turn": turn_idx, "tool": meta_name, "args": args, "ok": True, "ms": round((time.perf_counter() - t0) * 1000, 1)})
-                scratch.append(f"<tool_result tool=\"{meta_name}\">{obs}</tool_result>")
+                trace.append(
+                    {
+                        "turn": turn_idx,
+                        "tool": meta_name,
+                        "args": args,
+                        "ok": True,
+                        "ms": round((time.perf_counter() - t0) * 1000, 1),
+                    }
+                )
+                scratch.append(f'<tool_result tool="{meta_name}">{obs}</tool_result>')
             elif meta_name == "pai_describe_tool":
                 srv = str(args.get("server", ""))
                 tname = str(args.get("tool_name") or args.get("tool") or "")
                 schema = self.hub.tool_index.describe_tool(srv, tname)
-                obs = json.dumps(schema, ensure_ascii=False)[:2200] if schema else f"Tool '{srv}:{tname}' not found."
-                trace.append({"turn": turn_idx, "tool": f"{srv}:{tname}", "args": args, "ok": bool(schema), "ms": round((time.perf_counter() - t0) * 1000, 1)})
-                scratch.append(f"<tool_result tool=\"{meta_name}\">{obs}</tool_result>")
+                obs = (
+                    json.dumps(schema, ensure_ascii=False)[:2200]
+                    if schema
+                    else f"Tool '{srv}:{tname}' not found."
+                )
+                trace.append(
+                    {
+                        "turn": turn_idx,
+                        "tool": f"{srv}:{tname}",
+                        "args": args,
+                        "ok": bool(schema),
+                        "ms": round((time.perf_counter() - t0) * 1000, 1),
+                    }
+                )
+                scratch.append(f'<tool_result tool="{meta_name}">{obs}</tool_result>')
             elif meta_name == "pai_read_resource":
                 srv = str(args.get("server", ""))
                 uri = str(args.get("uri", ""))
                 client = live_clients.get(srv)
                 if not client:
                     obs = f"Error: MCP server '{srv}' not connected."
-                    trace.append({"turn": turn_idx, "tool": meta_name, "args": args, "ok": False, "ms": 0.0})
+                    trace.append(
+                        {
+                            "turn": turn_idx,
+                            "tool": meta_name,
+                            "args": args,
+                            "ok": False,
+                            "ms": 0.0,
+                        }
+                    )
                 else:
                     try:
                         wrapped_res, redacted = client.read_resource(uri)
                         tainted = True
                         obs = wrapped_res[:2400]
-                        trace.append({"turn": turn_idx, "tool": f"{srv}:resource", "args": {"uri": uri, "redacted": redacted}, "ok": True, "ms": round((time.perf_counter() - t0) * 1000, 1)})
+                        trace.append(
+                            {
+                                "turn": turn_idx,
+                                "tool": f"{srv}:resource",
+                                "args": {"uri": uri, "redacted": redacted},
+                                "ok": True,
+                                "ms": round((time.perf_counter() - t0) * 1000, 1),
+                            }
+                        )
                     except Exception as exc:
                         obs = f"Resource error: {exc}"
-                        trace.append({"turn": turn_idx, "tool": meta_name, "args": args, "ok": False, "ms": 0.0})
-                scratch.append(f"<tool_result tool=\"{meta_name}\">{obs}</tool_result>")
+                        trace.append(
+                            {
+                                "turn": turn_idx,
+                                "tool": meta_name,
+                                "args": args,
+                                "ok": False,
+                                "ms": 0.0,
+                            }
+                        )
+                scratch.append(f'<tool_result tool="{meta_name}">{obs}</tool_result>')
             elif meta_name == "pai_call_tool":
                 srv = str(args.get("server", ""))
                 tname = str(args.get("tool_name") or args.get("tool") or "")
-                targs = args.get("arguments") if isinstance(args.get("arguments"), dict) else {}
+                targs = (
+                    args.get("arguments")
+                    if isinstance(args.get("arguments"), dict)
+                    else {}
+                )
                 try:
                     t_res = self.hub.execute_tool(
                         server=srv,
@@ -528,13 +679,37 @@ class AgentToolLoop:
                     )
                     tainted = tainted or t_res.tainted
                     obs = (t_res.sanitized_text or t_res.raw_text)[:2400]
-                    trace.append({"turn": turn_idx, "tool": f"{srv}:{tname}", "args": targs, "ok": not t_res.is_error, "redacted": t_res.secret_redacted, "ms": round((time.perf_counter() - t0) * 1000, 1)})
-                    scratch.append(f"<tool_result tool=\"{srv}:{tname}\">{obs}</tool_result>")
+                    trace.append(
+                        {
+                            "turn": turn_idx,
+                            "tool": f"{srv}:{tname}",
+                            "args": targs,
+                            "ok": not t_res.is_error,
+                            "redacted": t_res.secret_redacted,
+                            "ms": round((time.perf_counter() - t0) * 1000, 1),
+                        }
+                    )
+                    scratch.append(
+                        f'<tool_result tool="{srv}:{tname}">{obs}</tool_result>'
+                    )
                 except Exception as exc:
-                    if isinstance(exc, PermissionDenied) or type(exc).__name__ == "PermissionDenied":
-                        trace.append({"turn": turn_idx, "tool": f"{srv}:{tname}", "args": targs, "ok": False, "hitl_required": True, "error": str(exc)})
+                    if (
+                        isinstance(exc, PermissionDenied)
+                        or type(exc).__name__ == "PermissionDenied"
+                    ):
+                        trace.append(
+                            {
+                                "turn": turn_idx,
+                                "tool": f"{srv}:{tname}",
+                                "args": targs,
+                                "ok": False,
+                                "hitl_required": True,
+                                "error": str(exc),
+                            }
+                        )
                         return ToolLoopOutcome(
-                            final_reply=_TOOL_CALL_RE.sub("", raw).strip() or f"Action `{srv}:{tname}` paused for user confirmation.",
+                            final_reply=_TOOL_CALL_RE.sub("", raw).strip()
+                            or f"Action `{srv}:{tname}` paused for user confirmation.",
                             tool_trace=trace,
                             context_tainted=tainted,
                             pending_hitl=PendingHITLToolAction(
@@ -548,10 +723,22 @@ class AgentToolLoop:
                             turns_used=turn_idx,
                         )
                     obs = f"Tool error: {exc}"
-                    trace.append({"turn": turn_idx, "tool": f"{srv}:{tname}", "args": targs, "ok": False, "error": str(exc)})
-                    scratch.append(f"<tool_result tool=\"{srv}:{tname}\">{obs}</tool_result>")
+                    trace.append(
+                        {
+                            "turn": turn_idx,
+                            "tool": f"{srv}:{tname}",
+                            "args": targs,
+                            "ok": False,
+                            "error": str(exc),
+                        }
+                    )
+                    scratch.append(
+                        f'<tool_result tool="{srv}:{tname}">{obs}</tool_result>'
+                    )
             else:
-                scratch.append(f"<tool_result tool=\"{meta_name}\">Unknown meta-tool. Use pai_search_tools, pai_describe_tool, or pai_call_tool.</tool_result>")
+                scratch.append(
+                    f'<tool_result tool="{meta_name}">Unknown meta-tool. Use pai_search_tools, pai_describe_tool, or pai_call_tool.</tool_result>'
+                )
 
             if self.crash is not None:
                 self.crash.record_step(
@@ -563,7 +750,11 @@ class AgentToolLoop:
                 )
 
         # Max turns reached: request crisp final synthesis without further tool calls
-        synth_user = f"{user_prompt}\n\n<tool_execution_history>\n" + "\n".join(scratch[-6:]) + "\n</tool_execution_history>\nSynthesize your final response now with NO further tool_call tags."
+        synth_user = (
+            f"{user_prompt}\n\n<tool_execution_history>\n"
+            + "\n".join(scratch[-6:])
+            + "\n</tool_execution_history>\nSynthesize your final response now with NO further tool_call tags."
+        )
         ok_fin, fin_reply = self.llm_fn(system_prompt, synth_user)
         final_out = fin_reply if ok_fin else _TOOL_CALL_RE.sub("", last_reply).strip()
         return ToolLoopOutcome(

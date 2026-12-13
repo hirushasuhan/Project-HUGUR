@@ -22,9 +22,31 @@ _STEP_SLACK = 5
 INCOMPLETE_FINISH_REASONS = frozenset({"length", "max_tokens", "max_output_tokens"})
 
 _MUTATING_VERB_PREFIXES = (
-    "write", "edit", "save", "create", "delete", "remove", "unlink", "rmdir",
-    "exec", "run", "shell", "powershell", "click", "type", "press", "post", "put",
-    "patch", "commit", "push", "merge", "deploy", "install", "activate", "pull",
+    "write",
+    "edit",
+    "save",
+    "create",
+    "delete",
+    "remove",
+    "unlink",
+    "rmdir",
+    "exec",
+    "run",
+    "shell",
+    "powershell",
+    "click",
+    "type",
+    "press",
+    "post",
+    "put",
+    "patch",
+    "commit",
+    "push",
+    "merge",
+    "deploy",
+    "install",
+    "activate",
+    "pull",
 )
 
 
@@ -42,7 +64,9 @@ def is_state_changing_tool(tool_name: str) -> bool:
     return any(p.startswith(_MUTATING_VERB_PREFIXES) for p in parts if p)
 
 
-def resolve_max_steps(*, recorded_tool_calls: int = 0, override: Optional[int] = None) -> int:
+def resolve_max_steps(
+    *, recorded_tool_calls: int = 0, override: Optional[int] = None
+) -> int:
     if override is not None:
         try:
             ov = int(override)
@@ -57,7 +81,9 @@ def resolve_max_steps(*, recorded_tool_calls: int = 0, override: Optional[int] =
 
 
 def _args_equal(a: Any, b: Any) -> bool:
-    return json.dumps(a or {}, sort_keys=True, default=str) == json.dumps(b or {}, sort_keys=True, default=str)
+    return json.dumps(a or {}, sort_keys=True, default=str) == json.dumps(
+        b or {}, sort_keys=True, default=str
+    )
 
 
 def _args_subset(cand: Any, recorded: Any) -> bool:
@@ -71,7 +97,9 @@ class ToolResult:
     content: str
     error: str = ""
     matched: bool = True
-    match_tier: str = "exact"  # exact | idempotent_read | fuzzy_subset | fuzzy_name | miss
+    match_tier: str = (
+        "exact"  # exact | idempotent_read | fuzzy_subset | fuzzy_name | miss
+    )
 
 
 @dataclass
@@ -97,15 +125,23 @@ class ReplayToolProvider:
             if not isinstance(sp, dict):
                 continue
             tname = str(sp.get("tool_name") or "").strip()
-            if not tname or sp.get("span_type") not in ("tool", "retrieval", "desktop_action"):
+            if not tname or sp.get("span_type") not in (
+                "tool",
+                "retrieval",
+                "desktop_action",
+            ):
                 continue
-            recorded.append({
-                "name": sanitize_tool_name(tname),
-                "original_name": tname,
-                "arguments": sp.get("tool_args") if isinstance(sp.get("tool_args"), dict) else {},
-                "result": sp.get("tool_result") or sp.get("output_redacted") or "",
-                "error": "tool error" if sp.get("status") == "error" else "",
-            })
+            recorded.append(
+                {
+                    "name": sanitize_tool_name(tname),
+                    "original_name": tname,
+                    "arguments": sp.get("tool_args")
+                    if isinstance(sp.get("tool_args"), dict)
+                    else {},
+                    "result": sp.get("tool_result") or sp.get("output_redacted") or "",
+                    "error": "tool error" if sp.get("status") == "error" else "",
+                }
+            )
         return cls(recorded_calls=recorded, tool_defs=tool_defs or [])
 
     def original_name(self, advertised: str) -> str:
@@ -122,14 +158,23 @@ class ReplayToolProvider:
     def _name_matches(rec: Dict[str, Any], name: str) -> bool:
         if name in (rec.get("name"), rec.get("original_name")):
             return True
-        return sanitize_tool_name(str(rec.get("original_name") or rec.get("name") or "")) == name
+        return (
+            sanitize_tool_name(str(rec.get("original_name") or rec.get("name") or ""))
+            == name
+        )
 
-    def execute(self, name: str, arguments: Optional[Dict[str, Any]] = None) -> ToolResult:
+    def execute(
+        self, name: str, arguments: Optional[Dict[str, Any]] = None
+    ) -> ToolResult:
         args = arguments if isinstance(arguments, dict) else {}
 
         # Tier 1: exact unused (name + arguments)
         for i, rec in enumerate(self.recorded_calls):
-            if i not in self._used and self._name_matches(rec, name) and _args_equal(rec.get("arguments"), args):
+            if (
+                i not in self._used
+                and self._name_matches(rec, name)
+                and _args_equal(rec.get("arguments"), args)
+            ):
                 self._used.add(i)
                 self.exact_hits += 1
                 return self._serve(i, "exact")
@@ -137,13 +182,21 @@ class ReplayToolProvider:
         # Tier 2: already-consumed read-only identical call (idempotent read reuse)
         if not is_state_changing_tool(self.original_name(name)):
             for i, rec in enumerate(self.recorded_calls):
-                if i in self._used and self._name_matches(rec, name) and _args_equal(rec.get("arguments"), args):
+                if (
+                    i in self._used
+                    and self._name_matches(rec, name)
+                    and _args_equal(rec.get("arguments"), args)
+                ):
                     self.idempotent_hits += 1
                     return self._serve(i, "idempotent_read")
 
         # Tier 3a: fuzzy subset of recorded args
         for i, rec in enumerate(self.recorded_calls):
-            if i not in self._used and self._name_matches(rec, name) and _args_subset(args, rec.get("arguments")):
+            if (
+                i not in self._used
+                and self._name_matches(rec, name)
+                and _args_subset(args, rec.get("arguments"))
+            ):
                 self._used.add(i)
                 self.fuzzy_hits += 1
                 return self._serve(i, "fuzzy_subset")
@@ -156,13 +209,23 @@ class ReplayToolProvider:
                 return self._serve(i, "fuzzy_name")
 
         self.misses += 1
-        return ToolResult(content="", error=f"No recorded result for tool '{name}'", matched=False, match_tier="miss")
+        return ToolResult(
+            content="",
+            error=f"No recorded result for tool '{name}'",
+            matched=False,
+            match_tier="miss",
+        )
 
     def _serve(self, idx: int, tier: str) -> ToolResult:
         rec = self.recorded_calls[idx]
         raw = rec.get("result")
         content = raw if isinstance(raw, str) else json.dumps(raw, default=str)
-        return ToolResult(content=content, error=str(rec.get("error") or ""), matched=True, match_tier=tier)
+        return ToolResult(
+            content=content,
+            error=str(rec.get("error") or ""),
+            matched=True,
+            match_tier=tier,
+        )
 
 
 def run_replay_episode(
@@ -176,7 +239,9 @@ def run_replay_episode(
 ) -> Dict[str, Any]:
     """Runs one model evaluation episode against a `ReplayToolProvider` cleanly."""
     provider = ReplayToolProvider.from_trace_spans(spans, tool_defs=tool_defs)
-    max_steps = resolve_max_steps(recorded_tool_calls=len(provider.recorded_calls), override=max_steps_override)
+    max_steps = resolve_max_steps(
+        recorded_tool_calls=len(provider.recorded_calls), override=max_steps_override
+    )
     messages: List[Dict[str, Any]] = []
     if system_prompt.strip():
         messages.append({"role": "system", "content": system_prompt.strip()})
@@ -198,17 +263,23 @@ def run_replay_episode(
             final_output = content
             break
 
-        messages.append({"role": "assistant", "content": content, "tool_calls": tool_calls})
+        messages.append(
+            {"role": "assistant", "content": content, "tool_calls": tool_calls}
+        )
         for tc in tool_calls:
             tname = str(tc.get("name") or "")
             targs = tc.get("arguments") if isinstance(tc.get("arguments"), dict) else {}
             called_tools.append(provider.original_name(tname))
             res = provider.execute(tname, targs)
-            messages.append({
-                "role": "tool",
-                "name": tname,
-                "content": res.content if not res.error else f"ERROR: {res.error}\n{res.content}".strip(),
-            })
+            messages.append(
+                {
+                    "role": "tool",
+                    "name": tname,
+                    "content": res.content
+                    if not res.error
+                    else f"ERROR: {res.error}\n{res.content}".strip(),
+                }
+            )
     else:
         incomplete = True
 

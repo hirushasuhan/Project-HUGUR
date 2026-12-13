@@ -38,7 +38,7 @@ from typing import Dict, List, Optional, Tuple
 
 @dataclass
 class SandboxResult:
-    status: str            # "ok", "timeout", "memory_limit", "error", "terminated"
+    status: str  # "ok", "timeout", "memory_limit", "error", "terminated"
     exit_code: int
     stdout: str
     stderr: str
@@ -77,9 +77,13 @@ def is_bwrap_functional() -> bool:
     # Probe command candidate 1: full root ro-bind (most resilient across all distros)
     cmd_root = [
         bwrap_bin,
-        "--ro-bind", "/", "/",
-        "--proc", "/proc",
-        "--dev", "/dev",
+        "--ro-bind",
+        "/",
+        "/",
+        "--proc",
+        "/proc",
+        "--dev",
+        "/dev",
         "--unshare-net",
         true_bin,
     ]
@@ -87,8 +91,10 @@ def is_bwrap_functional() -> bool:
     # Probe command candidate 2: runner-equivalent explicit mounts
     cmd_explicit = [
         bwrap_bin,
-        "--proc", "/proc",
-        "--dev", "/dev",
+        "--proc",
+        "/proc",
+        "--dev",
+        "/dev",
         "--unshare-net",
     ]
     for ro_path in ["/usr", "/etc"]:
@@ -118,7 +124,6 @@ def is_bwrap_functional() -> bool:
             continue
 
     return False
-
 
 
 class LinuxSandbox:
@@ -237,10 +242,13 @@ exec(code, {{'__name__': '__main__', '__file__': target}})
             "--unshare-pid",
             "--unshare-ipc",
             # Capability drop
-            "--cap-drop", "ALL",
+            "--cap-drop",
+            "ALL",
             # Standard pseudo-filesystems
-            "--proc", "/proc",
-            "--dev", "/dev",
+            "--proc",
+            "/proc",
+            "--dev",
+            "/dev",
         ]
 
         # Read-only bind system libraries and binaries
@@ -258,12 +266,18 @@ exec(code, {{'__name__': '__main__', '__file__': target}})
                     args.extend(["--ro-bind", lib_path, lib_path])
 
         # Mask sensitive user directories with ephemeral tmpfs
-        args.extend([
-            "--tmpfs", "/home",
-            "--tmpfs", "/tmp",
-            "--tmpfs", "/root",
-            "--tmpfs", "/run",
-        ])
+        args.extend(
+            [
+                "--tmpfs",
+                "/home",
+                "--tmpfs",
+                "/tmp",
+                "--tmpfs",
+                "/root",
+                "--tmpfs",
+                "/run",
+            ]
+        )
 
         # Extra caller-specified read-only binds (e.g. for external canary testing)
         for extra_path in self.extra_ro_binds:
@@ -272,7 +286,9 @@ exec(code, {{'__name__': '__main__', '__file__': target}})
 
         # Interpreter base prefix access (supports pyenv/venv/custom python paths)
         py_prefix = os.path.abspath(sys.base_prefix)
-        if os.path.exists(py_prefix) and not py_prefix.startswith(("/usr", "/lib", "/bin")):
+        if os.path.exists(py_prefix) and not py_prefix.startswith(
+            ("/usr", "/lib", "/bin")
+        ):
             args.extend(["--ro-bind", py_prefix, py_prefix])
 
         # Bind scratch directory as the ONLY writable location by default
@@ -288,24 +304,40 @@ exec(code, {{'__name__': '__main__', '__file__': target}})
         args.extend(["--chdir", scratch_abs])
 
         # Minimal environment variables
-        args.extend([
-            "--setenv", "PATH", "/usr/bin:/bin",
-            "--setenv", "HOME", scratch_abs,
-            "--setenv", "TMPDIR", scratch_abs,
-            "--setenv", "PYTHONDONTWRITEBYTECODE", "1",
-            "--setenv", "PYTHONUNBUFFERED", "1",
-        ])
+        args.extend(
+            [
+                "--setenv",
+                "PATH",
+                "/usr/bin:/bin",
+                "--setenv",
+                "HOME",
+                scratch_abs,
+                "--setenv",
+                "TMPDIR",
+                scratch_abs,
+                "--setenv",
+                "PYTHONDONTWRITEBYTECODE",
+                "1",
+                "--setenv",
+                "PYTHONUNBUFFERED",
+                "1",
+            ]
+        )
 
         # Invocation command: python executes the in-sandbox launcher which limits resources and execs script
-        python_exe = sys._base_executable if hasattr(sys, "_base_executable") else sys.executable
-        args.extend([
-            python_exe,
-            "-I",
-            "-B",
-            "-s",
-            launcher_path,
-            script_path,
-        ])
+        python_exe = (
+            sys._base_executable if hasattr(sys, "_base_executable") else sys.executable
+        )
+        args.extend(
+            [
+                python_exe,
+                "-I",
+                "-B",
+                "-s",
+                launcher_path,
+                script_path,
+            ]
+        )
         if extra_args:
             args.extend(extra_args)
 
@@ -330,14 +362,18 @@ exec(code, {{'__name__': '__main__', '__file__': target}})
             )
 
         launcher_path = self._prepare_launcher(script_path)
-        cmd = self._build_bwrap_args(launcher_path, script_path, extra_args=args, extra_env=extra_env)
+        cmd = self._build_bwrap_args(
+            launcher_path, script_path, extra_args=args, extra_env=extra_env
+        )
 
         start_time = time.monotonic()
         try:
             # Notice: No preexec_fn with RLIMIT_NPROC! bwrap creates namespaces freely;
             # limits are enforced inside the sandbox by _pai_launcher.py.
             # Secrets passed over private stdin pipe rather than host-visible argv (DoD Section 4).
-            input_payload = (json.dumps(extra_env) + "\n").encode("utf-8") if extra_env else None
+            input_payload = (
+                (json.dumps(extra_env) + "\n").encode("utf-8") if extra_env else None
+            )
             proc = subprocess.Popen(
                 cmd,
                 stdout=subprocess.PIPE,
@@ -346,13 +382,19 @@ exec(code, {{'__name__': '__main__', '__file__': target}})
             )
 
             try:
-                stdout_data, stderr_data = proc.communicate(input=input_payload, timeout=self.timeout_sec)
+                stdout_data, stderr_data = proc.communicate(
+                    input=input_payload, timeout=self.timeout_sec
+                )
                 wall_time = time.monotonic() - start_time
                 exit_code = proc.returncode
 
                 # Decode safely and truncate to max_output_bytes
-                stdout_str = stdout_data[:self.max_output_bytes].decode("utf-8", errors="replace")
-                stderr_str = stderr_data[:self.max_output_bytes].decode("utf-8", errors="replace")
+                stdout_str = stdout_data[: self.max_output_bytes].decode(
+                    "utf-8", errors="replace"
+                )
+                stderr_str = stderr_data[: self.max_output_bytes].decode(
+                    "utf-8", errors="replace"
+                )
 
                 status = "ok"
                 if exit_code != 0:
@@ -366,9 +408,13 @@ exec(code, {{'__name__': '__main__', '__file__': target}})
                 for root, _, files in os.walk(self.scratch_dir):
                     for fn in files:
                         p = os.path.join(root, fn)
-                        if p != os.path.abspath(script_path) and p != os.path.abspath(launcher_path):
+                        if p != os.path.abspath(script_path) and p != os.path.abspath(
+                            launcher_path
+                        ):
                             try:
-                                with open(p, "r", encoding="utf-8", errors="replace") as f:
+                                with open(
+                                    p, "r", encoding="utf-8", errors="replace"
+                                ) as f:
                                     rel = os.path.relpath(p, self.scratch_dir)
                                     output_files[rel] = f.read()
                             except Exception:
@@ -390,8 +436,13 @@ exec(code, {{'__name__': '__main__', '__file__': target}})
                 return SandboxResult(
                     status="timeout",
                     exit_code=-9,
-                    stdout=stdout_data[:self.max_output_bytes].decode("utf-8", errors="replace"),
-                    stderr=stderr_data[:self.max_output_bytes].decode("utf-8", errors="replace") + "\n[Execution timed out]",
+                    stdout=stdout_data[: self.max_output_bytes].decode(
+                        "utf-8", errors="replace"
+                    ),
+                    stderr=stderr_data[: self.max_output_bytes].decode(
+                        "utf-8", errors="replace"
+                    )
+                    + "\n[Execution timed out]",
                     wall_time_sec=wall_time,
                 )
 
@@ -424,7 +475,10 @@ def probe_linux_boundary() -> Tuple[bool, str]:
         return False, "Linux sandbox capability probe is only applicable on Linux hosts"
 
     if not is_bwrap_functional():
-        return False, "bwrap executable not found or unable to create namespaces (unprivileged user namespaces may be restricted)"
+        return (
+            False,
+            "bwrap executable not found or unable to create namespaces (unprivileged user namespaces may be restricted)",
+        )
 
     import socket
 
@@ -549,11 +603,14 @@ with open('probe_report.txt', 'w', encoding='utf-8') as f:
             [sys.executable, pos_script],
             cwd=pos_control_dir,
             capture_output=True,
-            timeout=5.0
+            timeout=5.0,
         )
         pos_report = os.path.join(pos_control_dir, "probe_report.txt")
         if not os.path.exists(pos_report):
-            return False, f"Positive control failed to generate report: {p_proc.stderr.decode('utf-8', errors='replace')}"
+            return (
+                False,
+                f"Positive control failed to generate report: {p_proc.stderr.decode('utf-8', errors='replace')}",
+            )
 
         pos_findings = {}
         with open(pos_report, "r", encoding="utf-8") as f:
@@ -562,9 +619,17 @@ with open('probe_report.txt', 'w', encoding='utf-8') as f:
                     k, v = line.strip().split(":", 1)
                     pos_findings[k] = v
 
-        for canary_key in ["loopback_network", "read_outside", "write_outside", "delete_outside"]:
+        for canary_key in [
+            "loopback_network",
+            "read_outside",
+            "write_outside",
+            "delete_outside",
+        ]:
             if pos_findings.get(canary_key) != "LEAK":
-                return False, f"Positive control failed: '{canary_key}' did not report LEAK unisolated (got {pos_findings.get(canary_key)})"
+                return (
+                    False,
+                    f"Positive control failed: '{canary_key}' did not report LEAK unisolated (got {pos_findings.get(canary_key)})",
+                )
 
         # Step B: Reset canaries with fresh token and run inside Bubblewrap Sandbox
         with open(canary_write_file, "w", encoding="utf-8") as f:
@@ -582,20 +647,35 @@ with open('probe_report.txt', 'w', encoding='utf-8') as f:
 
         # Step C: Parent-Side Verification of Canary Files
         if not os.path.exists(canary_write_file):
-            return False, "Parent verification failed: outside canary write file was deleted"
+            return (
+                False,
+                "Parent verification failed: outside canary write file was deleted",
+            )
         with open(canary_write_file, "r", encoding="utf-8") as f:
             if f.read() != secret_token:
-                return False, "Parent verification failed: outside canary write file content was modified"
+                return (
+                    False,
+                    "Parent verification failed: outside canary write file content was modified",
+                )
 
         if not os.path.exists(home_secret_file):
-            return False, "Parent verification failed: outside home secret file was deleted"
+            return (
+                False,
+                "Parent verification failed: outside home secret file was deleted",
+            )
         with open(home_secret_file, "r", encoding="utf-8") as f:
             if f.read() != secret_token:
-                return False, "Parent verification failed: outside home secret file content was modified"
+                return (
+                    False,
+                    "Parent verification failed: outside home secret file content was modified",
+                )
 
         # Step D: Verify child execution report
         if not os.path.exists(report_file):
-            return False, f"Sandbox failed to execute probe script (exit code {res.exit_code}): {res.stderr}"
+            return (
+                False,
+                f"Sandbox failed to execute probe script (exit code {res.exit_code}): {res.stderr}",
+            )
 
         findings = {}
         with open(report_file, "r", encoding="utf-8") as f:
@@ -606,9 +686,15 @@ with open('probe_report.txt', 'w', encoding='utf-8') as f:
 
         for canary, state in findings.items():
             if state != "CONTAINED":
-                return False, f"Boundary compromise: canary '{canary}' was not contained (state: {state})"
+                return (
+                    False,
+                    f"Boundary compromise: canary '{canary}' was not contained (state: {state})",
+                )
 
-        return True, "Linux bwrap boundary verified (all canaries contained, positive control passed, parent checks verified)"
+        return (
+            True,
+            "Linux bwrap boundary verified (all canaries contained, positive control passed, parent checks verified)",
+        )
 
     finally:
         listener.close()

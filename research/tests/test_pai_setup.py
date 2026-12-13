@@ -229,7 +229,9 @@ class TestPaiSetupP3(unittest.TestCase):
         # Case C: All revoked keys
         revoked_trust = Path(self.tmp_dir) / "revoked_trust.json"
         revoked_trust.write_text(
-            json.dumps({"keys": [{"id": "rev-1", "public_hex": TEST_PUB_HEX, "revoked": True}]}),
+            json.dumps(
+                {"keys": [{"id": "rev-1", "public_hex": TEST_PUB_HEX, "revoked": True}]}
+            ),
             encoding="utf-8",
         )
         with self.assertRaises(CatalogSecurityError):
@@ -238,7 +240,9 @@ class TestPaiSetupP3(unittest.TestCase):
         # Case D: Valid trust file
         valid_trust = Path(self.tmp_dir) / "valid_trust.json"
         valid_trust.write_text(
-            json.dumps({"keys": [{"id": "ok-1", "public_hex": TEST_PUB_HEX, "revoked": False}]}),
+            json.dumps(
+                {"keys": [{"id": "ok-1", "public_hex": TEST_PUB_HEX, "revoked": False}]}
+            ),
             encoding="utf-8",
         )
         keys = load_trust_keys(valid_trust)
@@ -248,7 +252,9 @@ class TestPaiSetupP3(unittest.TestCase):
     # -------------------------------------------------------------------------
     # Finding CK: Trust Root Source Hardening & Negative Controls
     # -------------------------------------------------------------------------
-    def test_02b_finding_ck_profile_and_env_trust_paths_ignored_negative_controls(self) -> None:
+    def test_02b_finding_ck_profile_and_env_trust_paths_ignored_negative_controls(
+        self,
+    ) -> None:
         """
         Finding CK:
           - In installed product, the ONLY trust root is <install root>/research/trust.json.
@@ -261,9 +267,13 @@ class TestPaiSetupP3(unittest.TestCase):
             fails closed even if valid-looking trust files exist in env or profile paths.
         """
         rogue_key_id = "rogue-key-ck-unauthorized"
-        rogue_trust_content = json.dumps({
-            "keys": [{"id": rogue_key_id, "public_hex": TEST_PUB_HEX, "revoked": False}]
-        })
+        rogue_trust_content = json.dumps(
+            {
+                "keys": [
+                    {"id": rogue_key_id, "public_hex": TEST_PUB_HEX, "revoked": False}
+                ]
+            }
+        )
 
         # Set up rogue trust file in a temp path
         rogue_trust_path = Path(self.tmp_dir) / "rogue_trust.json"
@@ -273,7 +283,9 @@ class TestPaiSetupP3(unittest.TestCase):
         fake_localappdata = Path(self.tmp_dir) / "fake_localappdata"
         fake_pai_appdata = fake_localappdata / "PAI"
         fake_pai_appdata.mkdir(parents=True, exist_ok=True)
-        (fake_pai_appdata / "trust.json").write_text(rogue_trust_content, encoding="utf-8")
+        (fake_pai_appdata / "trust.json").write_text(
+            rogue_trust_content, encoding="utf-8"
+        )
 
         fake_home = Path(self.tmp_dir) / "fake_home"
         fake_dot_pai = fake_home / ".pai"
@@ -305,7 +317,17 @@ class TestPaiSetupP3(unittest.TestCase):
             rogue_install_res.mkdir(parents=True, exist_ok=True)
             rogue_install_key = "rogue-key-from-pai-install-dir-env"
             (rogue_install_res / "trust.json").write_text(
-                json.dumps({"keys": [{"id": rogue_install_key, "public_hex": TEST_PUB_HEX, "revoked": False}]}),
+                json.dumps(
+                    {
+                        "keys": [
+                            {
+                                "id": rogue_install_key,
+                                "public_hex": TEST_PUB_HEX,
+                                "revoked": False,
+                            }
+                        ]
+                    }
+                ),
                 encoding="utf-8",
             )
             os.environ["PAI_INSTALL_DIR"] = str(rogue_install)
@@ -381,14 +403,18 @@ class TestPaiSetupP3(unittest.TestCase):
         old_time = (now - datetime.timedelta(days=91)).isoformat()
         old_cat = create_test_catalog(version=10, issued_utc=old_time)
         with self.assertRaises(CatalogSecurityError) as cm:
-            verify_catalog_payload(old_cat, trust_keys=TEST_TRUST_KEYS, state_path=self.state_file)
+            verify_catalog_payload(
+                old_cat, trust_keys=TEST_TRUST_KEYS, state_path=self.state_file
+            )
         self.assertIn("expired", str(cm.exception).lower())
 
         # 2 days in the future
         future_time = (now + datetime.timedelta(days=2)).isoformat()
         future_cat = create_test_catalog(version=10, issued_utc=future_time)
         with self.assertRaises(CatalogSecurityError) as cm:
-            verify_catalog_payload(future_cat, trust_keys=TEST_TRUST_KEYS, state_path=self.state_file)
+            verify_catalog_payload(
+                future_cat, trust_keys=TEST_TRUST_KEYS, state_path=self.state_file
+            )
         self.assertIn("in the future", str(cm.exception).lower())
 
     def test_05_strict_catalog_schema_negative_controls(self) -> None:
@@ -404,12 +430,16 @@ class TestPaiSetupP3(unittest.TestCase):
         # 1. Missing or invalid kind
         cat_bad_kind = create_test_catalog(kind="not_a_catalog")
         with self.assertRaises(CatalogSecurityError):
-            verify_catalog_payload(cat_bad_kind, trust_keys=TEST_TRUST_KEYS, state_path=self.state_file)
+            verify_catalog_payload(
+                cat_bad_kind, trust_keys=TEST_TRUST_KEYS, state_path=self.state_file
+            )
 
         # 2. Demo catalog rejected in production
         cat_demo = create_test_catalog(demo=True)
         with self.assertRaises(CatalogSecurityError) as cm:
-            verify_catalog_payload(cat_demo, trust_keys=TEST_TRUST_KEYS, state_path=self.state_file)
+            verify_catalog_payload(
+                cat_demo, trust_keys=TEST_TRUST_KEYS, state_path=self.state_file
+            )
         self.assertIn("demo catalogs are rejected", str(cm.exception).lower())
 
         # 3. Invalid model ID regex (e.g. uppercase or invalid characters)
@@ -425,7 +455,9 @@ class TestPaiSetupP3(unittest.TestCase):
         ]
         cat_bad_id = create_test_catalog(models=bad_models)
         with self.assertRaises(CatalogSecurityError):
-            verify_catalog_payload(cat_bad_id, trust_keys=TEST_TRUST_KEYS, state_path=self.state_file)
+            verify_catalog_payload(
+                cat_bad_id, trust_keys=TEST_TRUST_KEYS, state_path=self.state_file
+            )
 
         # 4. Duplicate model IDs
         dup_models = [
@@ -448,7 +480,9 @@ class TestPaiSetupP3(unittest.TestCase):
         ]
         cat_dup = create_test_catalog(models=dup_models)
         with self.assertRaises(CatalogSecurityError):
-            verify_catalog_payload(cat_dup, trust_keys=TEST_TRUST_KEYS, state_path=self.state_file)
+            verify_catalog_payload(
+                cat_dup, trust_keys=TEST_TRUST_KEYS, state_path=self.state_file
+            )
 
         # 5. Invalid registry digest format
         bad_digest_models = [
@@ -463,7 +497,9 @@ class TestPaiSetupP3(unittest.TestCase):
         ]
         cat_bad_digest = create_test_catalog(models=bad_digest_models)
         with self.assertRaises(CatalogSecurityError):
-            verify_catalog_payload(cat_bad_digest, trust_keys=TEST_TRUST_KEYS, state_path=self.state_file)
+            verify_catalog_payload(
+                cat_bad_digest, trust_keys=TEST_TRUST_KEYS, state_path=self.state_file
+            )
 
     # -------------------------------------------------------------------------
     # Finding CE: Fit Rules Refinements
@@ -521,7 +557,9 @@ class TestPaiSetupP3(unittest.TestCase):
         rep_fail = evaluate_model_fit(model, survey_fail)
         self.assertFalse(rep_fail.fits_disk)
         self.assertFalse(rep_fail.is_preselected)
-        self.assertTrue(any("INSUFFICIENT_DISK" in r for r in rep_fail.rejection_reasons))
+        self.assertTrue(
+            any("INSUFFICIENT_DISK" in r for r in rep_fail.rejection_reasons)
+        )
 
     def test_07_fit_rule_gpu_tiers_and_partial_not_preselected(self) -> None:
         """
@@ -683,12 +721,20 @@ class TestPaiSetupP3(unittest.TestCase):
         self.assertEqual(events[2]["event"], "fit")
         self.assertEqual(events[3]["event"], "error")
 
-    @unittest.skipUnless(sys.platform == "win32", "Hardware survey is Windows-only (ADR-012)")
+    @unittest.skipUnless(
+        sys.platform == "win32", "Hardware survey is Windows-only (ADR-012)"
+    )
     def test_12_cli_execution_survey_only(self) -> None:
         """Executes pai_setup.py via subprocess with --survey-only."""
         setup_script = RESEARCH_DIR / "pai_setup.py"
-        proc = subprocess.run([sys.executable, str(setup_script), "--survey-only"], capture_output=True, text=True)
-        self.assertEqual(proc.returncode, 0, f"pai_setup.py --survey-only failed:\n{proc.stderr}")
+        proc = subprocess.run(
+            [sys.executable, str(setup_script), "--survey-only"],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(
+            proc.returncode, 0, f"pai_setup.py --survey-only failed:\n{proc.stderr}"
+        )
         data = json.loads(proc.stdout)
         self.assertIn("total_ram_mb", data)
         self.assertIn("avail_ram_mb", data)
@@ -716,7 +762,9 @@ class TestPaiSetupP3(unittest.TestCase):
         }
         # Re-sign catalog
         cat["signature"] = sign_test_catalog(cat)
-        verified = verify_catalog_payload(cat, trust_keys=TEST_TRUST_KEYS, state_path=self.state_file)
+        verified = verify_catalog_payload(
+            cat, trust_keys=TEST_TRUST_KEYS, state_path=self.state_file
+        )
         self.assertIn("publisher", verified)
         self.assertEqual(len(verified["publisher"]["thumbprints"]), 2)
 
@@ -725,13 +773,17 @@ class TestPaiSetupP3(unittest.TestCase):
         cat_bad_pub["publisher"] = "not_an_object"
         cat_bad_pub["signature"] = sign_test_catalog(cat_bad_pub)
         with self.assertRaises(CatalogSecurityError):
-            verify_catalog_payload(cat_bad_pub, trust_keys=TEST_TRUST_KEYS, state_path=self.state_file)
+            verify_catalog_payload(
+                cat_bad_pub, trust_keys=TEST_TRUST_KEYS, state_path=self.state_file
+            )
 
         cat_bad_tprints = create_test_catalog(version=12)
         cat_bad_tprints["publisher"] = {"thumbprints": []}
         cat_bad_tprints["signature"] = sign_test_catalog(cat_bad_tprints)
         with self.assertRaises(CatalogSecurityError):
-            verify_catalog_payload(cat_bad_tprints, trust_keys=TEST_TRUST_KEYS, state_path=self.state_file)
+            verify_catalog_payload(
+                cat_bad_tprints, trust_keys=TEST_TRUST_KEYS, state_path=self.state_file
+            )
 
     # -------------------------------------------------------------------------
     # Finding DQ: Loopback-Only Network Enforcement (Zero External Traffic)
@@ -749,9 +801,18 @@ class TestPaiSetupP3(unittest.TestCase):
         import pai_setup
 
         # Case A: External installer downloader removed completely
-        self.assertFalse(hasattr(pai_setup, "download_ollama_installer"), "download_ollama_installer must be deleted per Finding DQ")
-        self.assertFalse(hasattr(pai_setup, "StrictRedirectHandler"), "StrictRedirectHandler must be deleted per Finding DQ")
-        self.assertFalse(hasattr(pai_setup, "OLLAMA_OFFICIAL_INSTALLER_URL"), "OLLAMA_OFFICIAL_INSTALLER_URL must be deleted per Finding DQ")
+        self.assertFalse(
+            hasattr(pai_setup, "download_ollama_installer"),
+            "download_ollama_installer must be deleted per Finding DQ",
+        )
+        self.assertFalse(
+            hasattr(pai_setup, "StrictRedirectHandler"),
+            "StrictRedirectHandler must be deleted per Finding DQ",
+        )
+        self.assertFalse(
+            hasattr(pai_setup, "OLLAMA_OFFICIAL_INSTALLER_URL"),
+            "OLLAMA_OFFICIAL_INSTALLER_URL must be deleted per Finding DQ",
+        )
 
         # Case B: Loopback-only network policy enforcement
         loopback_hosts = {"127.0.0.1", "localhost", "::1"}
@@ -761,25 +822,42 @@ class TestPaiSetupP3(unittest.TestCase):
             host = address[0]
             recorded_connections.append(host)
             if host not in loopback_hosts:
-                raise AssertionError(f"Finding DQ Violation: non-loopback connection attempted to {host}:{address[1]}")
+                raise AssertionError(
+                    f"Finding DQ Violation: non-loopback connection attempted to {host}:{address[1]}"
+                )
             # Simulate offline loopback daemon (fail-closed without real socket)
-            raise ConnectionRefusedError(f"Simulated offline daemon for {host}:{address[1]}")
+            raise ConnectionRefusedError(
+                f"Simulated offline daemon for {host}:{address[1]}"
+            )
 
         with patch("socket.create_connection", side_effect=guarded_create_connection):
             # 1. Survey path: zero network calls
             survey_prof = collect_hardware_survey(allow_mock=True)
             self.assertIsNotNone(survey_prof)
-            self.assertEqual(len(recorded_connections), 0, "Hardware survey must make 0 network connections")
+            self.assertEqual(
+                len(recorded_connections),
+                0,
+                "Hardware survey must make 0 network connections",
+            )
 
             # 2. Probe Ollama path: strictly loopback
             probe_result = probe_ollama_daemon()
             self.assertFalse(probe_result["running"])
-            self.assertTrue(all(h in loopback_hosts for h in recorded_connections), "Ollama probe must only contact loopback")
+            self.assertTrue(
+                all(h in loopback_hosts for h in recorded_connections),
+                "Ollama probe must only contact loopback",
+            )
 
             # 3. Catalog verify path: zero network calls (pure cryptographic verification)
             recorded_connections.clear()
-            verify_catalog_payload(self.catalog, trust_keys=TEST_TRUST_KEYS, state_path=self.state_file)
-            self.assertEqual(len(recorded_connections), 0, "Catalog verification must make 0 network connections")
+            verify_catalog_payload(
+                self.catalog, trust_keys=TEST_TRUST_KEYS, state_path=self.state_file
+            )
+            self.assertEqual(
+                len(recorded_connections),
+                0,
+                "Catalog verification must make 0 network connections",
+            )
 
             # 4. Negative control: non-loopback connection attempt fails closed via AssertionError
             with self.assertRaises(AssertionError) as ctx:
@@ -798,7 +876,9 @@ class TestPaiSetupP3(unittest.TestCase):
         # Case A: Expiration guidance
         old_cat = create_test_catalog(version=20, issued_utc="2020-01-01T00:00:00Z")
         with self.assertRaises(CatalogSecurityError) as ctx:
-            verify_catalog_payload(old_cat, trust_keys=TEST_TRUST_KEYS, state_path=self.state_file)
+            verify_catalog_payload(
+                old_cat, trust_keys=TEST_TRUST_KEYS, state_path=self.state_file
+            )
         self.assertIn("expired", str(ctx.exception))
         self.assertIn("policy D20", str(ctx.exception))
         self.assertIn("official HUGUR releases", str(ctx.exception))
@@ -818,20 +898,37 @@ class TestPaiSetupP3(unittest.TestCase):
           - Multi-layer model aggregates completed bytes across layers.
           - Percent and rolling speed calculated correctly.
         """
-        tracker = PullProgressTracker(model_id="test-model:latest", known_total_bytes=1000)
+        tracker = PullProgressTracker(
+            model_id="test-model:latest", known_total_bytes=1000
+        )
 
         # Layer 1
-        tracker.update_layer(digest="sha256:layer1", completed=200, total=500, status="downloading layer1")
+        tracker.update_layer(
+            digest="sha256:layer1",
+            completed=200,
+            total=500,
+            status="downloading layer1",
+        )
         self.assertEqual(tracker.total_completed, 200)
         self.assertEqual(tracker.percent, 20.0)
 
         # Layer 2
-        tracker.update_layer(digest="sha256:layer2", completed=300, total=500, status="downloading layer2")
+        tracker.update_layer(
+            digest="sha256:layer2",
+            completed=300,
+            total=500,
+            status="downloading layer2",
+        )
         self.assertEqual(tracker.total_completed, 500)
         self.assertEqual(tracker.percent, 50.0)
 
         # Layer 1 completes
-        tracker.update_layer(digest="sha256:layer1", completed=500, total=500, status="verifying sha256:layer1")
+        tracker.update_layer(
+            digest="sha256:layer1",
+            completed=500,
+            total=500,
+            status="verifying sha256:layer1",
+        )
         self.assertEqual(tracker.total_completed, 800)
         self.assertEqual(tracker.percent, 80.0)
         self.assertTrue(tracker.is_verifying)
@@ -871,7 +968,11 @@ class TestPaiSetupP3(unittest.TestCase):
         captured_events = []
 
         with patch("urllib.request.build_opener", return_value=mock_opener):
-            with patch.object(emitter, "emit", side_effect=lambda evt, **kw: captured_events.append((evt, kw))):
+            with patch.object(
+                emitter,
+                "emit",
+                side_effect=lambda evt, **kw: captured_events.append((evt, kw)),
+            ):
                 res = pull_model_stream(
                     model_id="mock-model:7b",
                     endpoint="http://127.0.0.1:11434",
@@ -901,7 +1002,9 @@ class TestPaiSetupP3(unittest.TestCase):
         emitter = ProgressEmitter(enabled=True)
         captured = []
 
-        with patch.object(emitter, "emit", side_effect=lambda evt, **kw: captured.append((evt, kw))):
+        with patch.object(
+            emitter, "emit", side_effect=lambda evt, **kw: captured.append((evt, kw))
+        ):
             with self.assertRaises(DownloadCancelledError):
                 pull_model_stream(
                     model_id="cancel-model:7b",
@@ -909,7 +1012,9 @@ class TestPaiSetupP3(unittest.TestCase):
                     emitter=emitter,
                     show_console_bar=False,
                 )
-        self.assertTrue(any(e[0] == "error" and e[1].get("code") == "CANCELLED" for e in captured))
+        self.assertTrue(
+            any(e[0] == "error" and e[1].get("code") == "CANCELLED" for e in captured)
+        )
 
         # Case B: Disk full error in stream
         ndjson_disk_err = [
@@ -954,7 +1059,9 @@ class TestPaiSetupP3(unittest.TestCase):
     # -------------------------------------------------------------------------
     # Finding CO: Stream Termination & Backoff Retry Engine
     # -------------------------------------------------------------------------
-    def test_19_finding_co_premature_stream_eof_retry_and_backoff_exhaustion(self) -> None:
+    def test_19_finding_co_premature_stream_eof_retry_and_backoff_exhaustion(
+        self,
+    ) -> None:
         """
         Finding CO:
           - Daemon stream closes prematurely without success/error line (e.g. daemon stopped).
@@ -974,7 +1081,11 @@ class TestPaiSetupP3(unittest.TestCase):
             return m
 
         mock_opener = MagicMock()
-        mock_opener.open.side_effect = [create_mock_resp(), create_mock_resp(), create_mock_resp()]
+        mock_opener.open.side_effect = [
+            create_mock_resp(),
+            create_mock_resp(),
+            create_mock_resp(),
+        ]
 
         with patch("urllib.request.build_opener", return_value=mock_opener):
             with self.assertRaises(ModelPullError) as ctx:
@@ -1051,15 +1162,23 @@ class TestPaiSetupP3(unittest.TestCase):
                     )
             elapsed = time.monotonic() - t0
             # Must exit promptly during backoff sleep (well under the 1.0s full duration)
-            self.assertLess(elapsed, 0.8, f"Cancel latency too high: {elapsed:.3f}s >= 0.8s")
-            self.assertGreater(elapsed, 0.05, f"Cancel was too fast, did not exercise backoff: {elapsed:.3f}s")
+            self.assertLess(
+                elapsed, 0.8, f"Cancel latency too high: {elapsed:.3f}s >= 0.8s"
+            )
+            self.assertGreater(
+                elapsed,
+                0.05,
+                f"Cancel was too fast, did not exercise backoff: {elapsed:.3f}s",
+            )
         finally:
             cancel_timer.cancel()
 
     # -------------------------------------------------------------------------
     # Finding CN & CT: Manifest Digest Verification, Normalization & Purge
     # -------------------------------------------------------------------------
-    def test_21_finding_cn_and_ct_manifest_digest_verification_and_normalization(self) -> None:
+    def test_21_finding_cn_and_ct_manifest_digest_verification_and_normalization(
+        self,
+    ) -> None:
         """
         Findings CN & CT:
           - After pull, manifest digest is queried from Ollama tags API (bare 64 hex).
@@ -1078,7 +1197,9 @@ class TestPaiSetupP3(unittest.TestCase):
         self.assertIsNone(normalize_digest(None))
 
         # Case B: Real daemon shape (bare 64-hex from /api/tags) matching catalog format ('sha256:...')
-        bare_daemon_digest = "d15ab1e15ab1e15ab1e15ab1e15ab1e15ab1e15ab1e15ab1e15ab1e15ab1e15a"
+        bare_daemon_digest = (
+            "d15ab1e15ab1e15ab1e15ab1e15ab1e15ab1e15ab1e15ab1e15ab1e15ab1e15a"
+        )
         catalog_digest_prefixed = f"sha256:{bare_daemon_digest}"
 
         resp_good = MagicMock()
@@ -1090,7 +1211,9 @@ class TestPaiSetupP3(unittest.TestCase):
         mock_opener_good.open.return_value = resp_good
 
         with patch("urllib.request.build_opener", return_value=mock_opener_good):
-            with patch("pai_setup.query_ollama_model_digest", return_value=bare_daemon_digest):
+            with patch(
+                "pai_setup.query_ollama_model_digest", return_value=bare_daemon_digest
+            ):
                 res = pull_model_stream(
                     model_id="verified:model",
                     expected_manifest_digest=catalog_digest_prefixed,
@@ -1099,7 +1222,9 @@ class TestPaiSetupP3(unittest.TestCase):
                 self.assertEqual(res["status"], "done")
 
         # Case C: True digest mismatch -> Purges model with warning and raises DIGEST_MISMATCH
-        bad_daemon_digest = "badbadbadbadbadbadbadbadbadbadbadbadbadbadbadbadbadbadbadbadbad1"
+        bad_daemon_digest = (
+            "badbadbadbadbadbadbadbadbadbadbadbadbadbadbadbadbadbadbadbadbad1"
+        )
         resp_bad = MagicMock()
         resp_bad.status = 200
         resp_bad.__iter__.return_value = iter([b'{"status": "success"}\n'])
@@ -1110,8 +1235,13 @@ class TestPaiSetupP3(unittest.TestCase):
 
         deleted_models = []
         with patch("urllib.request.build_opener", return_value=mock_opener_bad):
-            with patch("pai_setup.query_ollama_model_digest", return_value=bad_daemon_digest):
-                with patch("pai_setup.delete_ollama_model", side_effect=lambda ep, m: deleted_models.append(m)):
+            with patch(
+                "pai_setup.query_ollama_model_digest", return_value=bad_daemon_digest
+            ):
+                with patch(
+                    "pai_setup.delete_ollama_model",
+                    side_effect=lambda ep, m: deleted_models.append(m),
+                ):
                     with self.assertRaises(ModelPullError) as ctx:
                         pull_model_stream(
                             model_id="tampered:model",
@@ -1132,6 +1262,7 @@ class TestPaiSetupP3(unittest.TestCase):
           - The downloaded model MUST NOT be deleted (left in place for user).
           - Passing allow_unverified=True bypasses the check with a warning and does not delete.
         """
+
         def make_success_resp():
             r = MagicMock()
             r.status = 200
@@ -1140,14 +1271,19 @@ class TestPaiSetupP3(unittest.TestCase):
             return r
 
         deleted_models = []
-        expected_digest = "sha256:67dae4a5d3f745e691ec5f7957d1fa183b06385d83637e100c4366e6c1e33d26"
+        expected_digest = (
+            "sha256:67dae4a5d3f745e691ec5f7957d1fa183b06385d83637e100c4366e6c1e33d26"
+        )
 
         # Case A: allow_unverified=False -> Fails closed with DIGEST_UNAVAILABLE, NO delete
         mock_opener_a = MagicMock()
         mock_opener_a.open.return_value = make_success_resp()
         with patch("urllib.request.build_opener", return_value=mock_opener_a):
             with patch("pai_setup.query_ollama_model_digest", return_value=None):
-                with patch("pai_setup.delete_ollama_model", side_effect=lambda ep, m: deleted_models.append(m)):
+                with patch(
+                    "pai_setup.delete_ollama_model",
+                    side_effect=lambda ep, m: deleted_models.append(m),
+                ):
                     with self.assertRaises(ModelPullError) as ctx:
                         pull_model_stream(
                             model_id="catalog:model",
@@ -1156,14 +1292,21 @@ class TestPaiSetupP3(unittest.TestCase):
                             show_console_bar=False,
                         )
                     self.assertEqual(ctx.exception.code, "DIGEST_UNAVAILABLE")
-                    self.assertEqual(len(deleted_models), 0, "Model must NOT be deleted on DIGEST_UNAVAILABLE!")
+                    self.assertEqual(
+                        len(deleted_models),
+                        0,
+                        "Model must NOT be deleted on DIGEST_UNAVAILABLE!",
+                    )
 
         # Case B: allow_unverified=True -> Succeeds with warning, NO delete
         mock_opener_b = MagicMock()
         mock_opener_b.open.return_value = make_success_resp()
         with patch("urllib.request.build_opener", return_value=mock_opener_b):
             with patch("pai_setup.query_ollama_model_digest", return_value=None):
-                with patch("pai_setup.delete_ollama_model", side_effect=lambda ep, m: deleted_models.append(m)):
+                with patch(
+                    "pai_setup.delete_ollama_model",
+                    side_effect=lambda ep, m: deleted_models.append(m),
+                ):
                     res = pull_model_stream(
                         model_id="catalog:model",
                         expected_manifest_digest=expected_digest,
@@ -1202,7 +1345,9 @@ class TestPaiSetupP3(unittest.TestCase):
                     show_console_bar=False,
                 )
             self.assertEqual(ctx.exception.code, "MODEL_NOT_FOUND")
-            self.assertEqual(mock_opener_404.open.call_count, 1, "HTTP 404 must NOT retry!")
+            self.assertEqual(
+                mock_opener_404.open.call_count, 1, "HTTP 404 must NOT retry!"
+            )
 
         # Case B: HTTP 400
         err_400 = urllib.error.HTTPError(
@@ -1223,7 +1368,9 @@ class TestPaiSetupP3(unittest.TestCase):
                     show_console_bar=False,
                 )
             self.assertEqual(ctx.exception.code, "CLIENT_ERROR")
-            self.assertEqual(mock_opener_400.open.call_count, 1, "HTTP 400 must NOT retry!")
+            self.assertEqual(
+                mock_opener_400.open.call_count, 1, "HTTP 400 must NOT retry!"
+            )
 
         # Case C: HTTP 500 (Server Error) retries with backoff
         def create_500():
@@ -1247,7 +1394,11 @@ class TestPaiSetupP3(unittest.TestCase):
                     show_console_bar=False,
                 )
             self.assertEqual(ctx.exception.code, "SERVER_ERROR")
-            self.assertEqual(mock_opener_500.open.call_count, 3, "HTTP 500 must retry up to max_retries!")
+            self.assertEqual(
+                mock_opener_500.open.call_count,
+                3,
+                "HTTP 500 must retry up to max_retries!",
+            )
 
     # -------------------------------------------------------------------------
     # Finding CW: Real Loopback HTTP Server Integration Test
@@ -1261,7 +1412,9 @@ class TestPaiSetupP3(unittest.TestCase):
           - Tests pull_model_stream end-to-end with digest verification against real HTTP responses.
           - Tests digest mismatch and CU fail-closed behavior against real HTTP responses.
         """
-        qwen_bare_digest = "67dae4a5d3f745e691ec5f7957d1fa183b06385d83637e100c4366e6c1e33d26"
+        qwen_bare_digest = (
+            "67dae4a5d3f745e691ec5f7957d1fa183b06385d83637e100c4366e6c1e33d26"
+        )
         deleted_on_server = []
 
         class FakeOllamaHandler(http.server.BaseHTTPRequestHandler):
@@ -1270,23 +1423,25 @@ class TestPaiSetupP3(unittest.TestCase):
 
             def do_GET(self):
                 if self.path == "/api/tags":
-                    body = json.dumps({
-                        "models": [
-                            {
-                                "name": "qwen2.5:0.5b",
-                                "model": "qwen2.5:0.5b",
-                                "modified_at": "2026-10-27T00:00:00Z",
-                                "size": 397750176,
-                                "digest": qwen_bare_digest,
-                            },
-                            {
-                                "name": "no-digest:7b",
-                                "model": "no-digest:7b",
-                                "modified_at": "2026-10-27T00:00:00Z",
-                                "size": 1000000,
-                            },
-                        ]
-                    }).encode("utf-8")
+                    body = json.dumps(
+                        {
+                            "models": [
+                                {
+                                    "name": "qwen2.5:0.5b",
+                                    "model": "qwen2.5:0.5b",
+                                    "modified_at": "2026-10-27T00:00:00Z",
+                                    "size": 397750176,
+                                    "digest": qwen_bare_digest,
+                                },
+                                {
+                                    "name": "no-digest:7b",
+                                    "model": "no-digest:7b",
+                                    "modified_at": "2026-10-27T00:00:00Z",
+                                    "size": 1000000,
+                                },
+                            ]
+                        }
+                    ).encode("utf-8")
                     self.send_response(200)
                     self.send_header("Content-Type", "application/json")
                     self.send_header("Content-Length", str(len(body)))
@@ -1306,14 +1461,18 @@ class TestPaiSetupP3(unittest.TestCase):
             def do_POST(self):
                 if self.path == "/api/pull":
                     content_length = int(self.headers.get("Content-Length", 0))
-                    req_body = json.loads(self.rfile.read(content_length).decode("utf-8"))
+                    req_body = json.loads(
+                        self.rfile.read(content_length).decode("utf-8")
+                    )
                     model_name = req_body.get("name", "")
 
                     if model_name == "nonexistent:model":
                         self.send_response(404)
                         self.send_header("Content-Type", "application/json")
                         self.end_headers()
-                        self.wfile.write(b'{"error": "model nonexistent:model not found"}')
+                        self.wfile.write(
+                            b'{"error": "model nonexistent:model not found"}'
+                        )
                         return
 
                     self.send_response(200)
@@ -1337,7 +1496,9 @@ class TestPaiSetupP3(unittest.TestCase):
             def do_DELETE(self):
                 if self.path == "/api/delete":
                     content_length = int(self.headers.get("Content-Length", 0))
-                    req_body = json.loads(self.rfile.read(content_length).decode("utf-8"))
+                    req_body = json.loads(
+                        self.rfile.read(content_length).decode("utf-8")
+                    )
                     deleted_on_server.append(req_body.get("name"))
                     self.send_response(200)
                     self.send_header("Content-Type", "application/json")
@@ -1376,7 +1537,9 @@ class TestPaiSetupP3(unittest.TestCase):
                 show_console_bar=False,
             )
             self.assertEqual(res["status"], "done")
-            self.assertEqual(len(deleted_on_server), 0, "Valid digest must NOT trigger deletion!")
+            self.assertEqual(
+                len(deleted_on_server), 0, "Valid digest must NOT trigger deletion!"
+            )
 
             # Subtest 4: Real pull_model_stream with forced digest mismatch
             deleted_on_server.clear()
@@ -1388,7 +1551,11 @@ class TestPaiSetupP3(unittest.TestCase):
                     show_console_bar=False,
                 )
             self.assertEqual(ctx.exception.code, "DIGEST_MISMATCH")
-            self.assertIn("qwen2.5:0.5b", deleted_on_server, "Mismatched model MUST be purged from server!")
+            self.assertIn(
+                "qwen2.5:0.5b",
+                deleted_on_server,
+                "Mismatched model MUST be purged from server!",
+            )
 
             # Subtest 5: Finding CU against real HTTP server (daemon reports no digest for catalog model)
             deleted_on_server.clear()
@@ -1401,7 +1568,11 @@ class TestPaiSetupP3(unittest.TestCase):
                     show_console_bar=False,
                 )
             self.assertEqual(ctx.exception.code, "DIGEST_UNAVAILABLE")
-            self.assertEqual(len(deleted_on_server), 0, "Model must NOT be deleted on DIGEST_UNAVAILABLE!")
+            self.assertEqual(
+                len(deleted_on_server),
+                0,
+                "Model must NOT be deleted on DIGEST_UNAVAILABLE!",
+            )
 
             # Subtest 6: Finding CU bypass with allow_unverified=True against real HTTP server
             deleted_on_server.clear()
@@ -1432,8 +1603,12 @@ class TestPaiSetupP3(unittest.TestCase):
     # -------------------------------------------------------------------------
     # Finding CW: CLI Unverified-Model Rejection and Confirmation Guardrails
     # -------------------------------------------------------------------------
-    @unittest.skipUnless(sys.platform == "win32", "Hardware survey is Windows-only (ADR-012)")
-    def test_25_finding_cw_unverified_model_cli_rejection_and_confirmation(self) -> None:
+    @unittest.skipUnless(
+        sys.platform == "win32", "Hardware survey is Windows-only (ADR-012)"
+    )
+    def test_25_finding_cw_unverified_model_cli_rejection_and_confirmation(
+        self,
+    ) -> None:
         """
         Finding CW:
           - CLI fails closed with UNVERIFIED_MODEL_REJECTED (exit code 1) when model
@@ -1475,11 +1650,11 @@ class TestPaiSetupP3(unittest.TestCase):
         self.assertEqual(tracker.total_expected, 1000)
 
         # Once layer arrives with actual size 2000, layer total overrides 1000!
-        tracker.update_layer(digest="sha256:layer1", completed=500, total=2000, status="downloading")
+        tracker.update_layer(
+            digest="sha256:layer1", completed=500, total=2000, status="downloading"
+        )
         self.assertEqual(tracker.total_expected, 2000)
         self.assertEqual(tracker.percent, 25.0)
-
-
 
     # -------------------------------------------------------------------------
     # Milestone P6 & Finding DP: Subcommand Parity, Golden Help Comparison, and Shadow Isolation
@@ -1496,16 +1671,26 @@ class TestPaiSetupP3(unittest.TestCase):
              record shadow discrepancy entries (preserves N+1 window integrity).
         """
         import difflib
+
         golden_dir = Path(__file__).resolve().parent / "golden"
-        self.assertTrue(golden_dir.is_dir(), f"Golden directory not found: {golden_dir}")
+        self.assertTrue(
+            golden_dir.is_dir(), f"Golden directory not found: {golden_dir}"
+        )
 
         pai_py = RESEARCH_DIR / "pai.py"
         env = os.environ.copy()
         env["PYTHONPATH"] = str(RESEARCH_DIR)
 
         # Test A: pai setup --help works and lists options
-        proc_help = subprocess.run([sys.executable, str(pai_py), "setup", "--help"], capture_output=True, text=True, env=env)
-        self.assertEqual(proc_help.returncode, 0, f"pai setup --help failed: {proc_help.stderr}")
+        proc_help = subprocess.run(
+            [sys.executable, str(pai_py), "setup", "--help"],
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        self.assertEqual(
+            proc_help.returncode, 0, f"pai setup --help failed: {proc_help.stderr}"
+        )
         self.assertIn("--survey-only", proc_help.stdout)
         self.assertIn("--catalog", proc_help.stdout)
         self.assertIn("--probe-ollama", proc_help.stdout)
@@ -1514,40 +1699,71 @@ class TestPaiSetupP3(unittest.TestCase):
         # Note (Finding DZ): Golden files were generated on Python 3.14; CI workflow runs Python 3.12.
         is_generator_py = sys.version_info[:2] == (3, 14)
         baseline_subcommands = (
-            "doctor", "clear-shadow", "calibrate", "models", "route",
-            "code", "analyze", "docs", "forecast", "chat", "generate"
+            "doctor",
+            "clear-shadow",
+            "calibrate",
+            "models",
+            "route",
+            "code",
+            "analyze",
+            "docs",
+            "forecast",
+            "chat",
+            "generate",
         )
         for sub in baseline_subcommands:
-            p = subprocess.run([sys.executable, str(pai_py), sub, "--help"], capture_output=True, text=True, env=env)
-            self.assertEqual(p.returncode, 0, f"Subcommand '{sub} --help' failed: {p.stderr}")
+            p = subprocess.run(
+                [sys.executable, str(pai_py), sub, "--help"],
+                capture_output=True,
+                text=True,
+                env=env,
+            )
+            self.assertEqual(
+                p.returncode, 0, f"Subcommand '{sub} --help' failed: {p.stderr}"
+            )
             golden_file = golden_dir / f"help_{sub.replace('-', '_')}.txt"
-            self.assertTrue(golden_file.is_file(), f"Missing golden file for subcommand {sub}: {golden_file}")
+            self.assertTrue(
+                golden_file.is_file(),
+                f"Missing golden file for subcommand {sub}: {golden_file}",
+            )
             golden_text = golden_file.read_text(encoding="utf-8")
             if is_generator_py:
                 self.assertEqual(
                     p.stdout,
                     golden_text,
-                    f"Subcommand '{sub} --help' diverged from tag 8ce81cb golden baseline"
+                    f"Subcommand '{sub} --help' diverged from tag 8ce81cb golden baseline",
                 )
             else:
                 self.assertIn(sub, p.stdout)
 
         # Test C: Top-level pai --help differs from tag 8ce81cb golden copy by exactly the 'setup' addition (Finding DP, DZ, EE)
-        proc_main_help = subprocess.run([sys.executable, str(pai_py), "--help"], capture_output=True, text=True, env=env)
+        proc_main_help = subprocess.run(
+            [sys.executable, str(pai_py), "--help"],
+            capture_output=True,
+            text=True,
+            env=env,
+        )
         self.assertEqual(proc_main_help.returncode, 0)
         golden_main = (golden_dir / "help_pai.txt").read_text(encoding="utf-8")
 
         # Strip newly added cognitive / cowork / cloud subcommands when verifying against the legacy 8ce81cb tag baseline
         import re
+
         filtered_help = proc_main_help.stdout
         for cmd in ["memory", "voice", "cowork", "council", "cloud"]:
             filtered_help = re.sub(r"," + cmd, "", filtered_help)
-            filtered_help = re.sub(r"\n\s+" + cmd + r"\s+[^\n]+(?:\n\s{20,}[^\n]+)*", "", filtered_help)
+            filtered_help = re.sub(
+                r"\n\s+" + cmd + r"\s+[^\n]+(?:\n\s{20,}[^\n]+)*", "", filtered_help
+            )
 
         # Verify that removing ',setup' from choices and the one 'setup' line reproduces the golden baseline
         # after whitespace normalization (Finding EE: line joining and space collapsing)
         setup_line = "    setup               Hardware survey, model fit analysis, and setup engine\n"
-        self.assertIn(setup_line, filtered_help, "Top-level help must include 'setup' subcommand description")
+        self.assertIn(
+            setup_line,
+            filtered_help,
+            "Top-level help must include 'setup' subcommand description",
+        )
         normalized_help = filtered_help.replace(",setup,", ",").replace(setup_line, "")
 
         def normalize_ws(s: str) -> str:
@@ -1556,17 +1772,21 @@ class TestPaiSetupP3(unittest.TestCase):
         self.assertEqual(
             normalize_ws(normalized_help),
             normalize_ws(golden_main),
-            "Top-level help text diverged from 8ce81cb baseline after removing setup additions"
+            "Top-level help text diverged from 8ce81cb baseline after removing setup additions",
         )
 
         # Verify unified diff between baseline and current consists solely of lines containing 'setup' (Finding EE)
-        diff = list(difflib.unified_diff(
-            golden_main.splitlines(keepends=True),
-            filtered_help.splitlines(keepends=True),
-            fromfile="golden_8ce81cb",
-            tofile="current_pai",
-        ))
-        added_lines = [line for line in diff if line.startswith("+") and not line.startswith("+++")]
+        diff = list(
+            difflib.unified_diff(
+                golden_main.splitlines(keepends=True),
+                filtered_help.splitlines(keepends=True),
+                fromfile="golden_8ce81cb",
+                tofile="current_pai",
+            )
+        )
+        added_lines = [
+            line for line in diff if line.startswith("+") and not line.startswith("+++")
+        ]
         for line in added_lines:
             self.assertIn("setup", line, f"Unexpected added line in help diff: {line}")
 
@@ -1581,7 +1801,11 @@ class TestPaiSetupP3(unittest.TestCase):
                 text=True,
                 env=env_shadow,
             )
-            self.assertEqual(p_survey.returncode, 0, f"pai setup --survey-only failed: {p_survey.stderr}")
+            self.assertEqual(
+                p_survey.returncode,
+                0,
+                f"pai setup --survey-only failed: {p_survey.stderr}",
+            )
             data = json.loads(p_survey.stdout)
             self.assertIn("free_disk_bytes", data)
         else:
@@ -1591,14 +1815,22 @@ class TestPaiSetupP3(unittest.TestCase):
                 text=True,
                 env=env_shadow,
             )
-            self.assertEqual(p_survey.returncode, 0, f"pai setup --help failed: {p_survey.stderr}")
+            self.assertEqual(
+                p_survey.returncode, 0, f"pai setup --help failed: {p_survey.stderr}"
+            )
         if shadow_test_log.exists():
-            self.assertEqual(shadow_test_log.stat().st_size, 0, "pai setup must not write shadow comparisons")
+            self.assertEqual(
+                shadow_test_log.stat().st_size,
+                0,
+                "pai setup must not write shadow comparisons",
+            )
 
     # -------------------------------------------------------------------------
     # Milestone P6 & Finding DR: RAM Survey Failure Safety and Preselection Guard
     # -------------------------------------------------------------------------
-    def test_29_finding_dr_ram_survey_failure_handling_and_preselection_safety(self) -> None:
+    def test_29_finding_dr_ram_survey_failure_handling_and_preselection_safety(
+        self,
+    ) -> None:
         """
         Finding DR:
           - When telemetry fails or returns None, survey_ram_windows returns (None, None, 'unavailable').
@@ -1607,14 +1839,22 @@ class TestPaiSetupP3(unittest.TestCase):
           - CLI --survey-only emits total_ram_mb: null, avail_ram_mb: null, ram_source: 'unavailable'.
         """
         # Case A: HardwareTelemetry returns empty or None fields
-        with patch("hardware_telemetry.HardwareTelemetry.get_system_snapshot", return_value={"total_ram_gb": None, "avail_ram_mb": None}):
+        with patch(
+            "hardware_telemetry.HardwareTelemetry.get_system_snapshot",
+            return_value={"total_ram_gb": None, "avail_ram_mb": None},
+        ):
             tot, avail, src = survey_ram_windows()
             self.assertIsNone(tot, "Total RAM must be None when telemetry returns None")
-            self.assertIsNone(avail, "Available RAM must be None when telemetry returns None")
+            self.assertIsNone(
+                avail, "Available RAM must be None when telemetry returns None"
+            )
             self.assertEqual(src, "unavailable", "ram_source must be 'unavailable'")
 
         # Case B: HardwareTelemetry raises exception
-        with patch("hardware_telemetry.HardwareTelemetry.get_system_snapshot", side_effect=RuntimeError("Simulated WMI failure")):
+        with patch(
+            "hardware_telemetry.HardwareTelemetry.get_system_snapshot",
+            side_effect=RuntimeError("Simulated WMI failure"),
+        ):
             tot, avail, src = survey_ram_windows()
             self.assertIsNone(tot)
             self.assertIsNone(avail)
@@ -1649,32 +1889,45 @@ class TestPaiSetupP3(unittest.TestCase):
         }
 
         report = evaluate_model_fit(candidate_model, profile_no_ram)
-        self.assertFalse(report.fits_ram, "fits_ram must be False when available RAM is unknown")
-        self.assertFalse(report.is_preselected, "Model must NEVER be preselected when RAM is unknown (Finding DR)")
+        self.assertFalse(
+            report.fits_ram, "fits_ram must be False when available RAM is unknown"
+        )
+        self.assertFalse(
+            report.is_preselected,
+            "Model must NEVER be preselected when RAM is unknown (Finding DR)",
+        )
         self.assertTrue(
             any("RAM_UNKNOWN" in r for r in report.rejection_reasons),
-            f"Expected RAM_UNKNOWN rejection reason, got: {report.rejection_reasons}"
+            f"Expected RAM_UNKNOWN rejection reason, got: {report.rejection_reasons}",
         )
         self.assertTrue(
             any("model preselection disabled" in r for r in report.rejection_reasons),
-            f"Expected informative message, got: {report.rejection_reasons}"
+            f"Expected informative message, got: {report.rejection_reasons}",
         )
 
         # Case D: Catalog planning with unknown RAM preselects 0 models
         catalog = {"models": [candidate_model]}
         plan = plan_model_selection(catalog, profile_no_ram)
         preselected = [r for r in plan if r.is_preselected]
-        self.assertEqual(len(preselected), 0, "Zero models may be preselected when RAM survey is unavailable")
+        self.assertEqual(
+            len(preselected),
+            0,
+            "Zero models may be preselected when RAM survey is unavailable",
+        )
 
         # Case E: CLI --survey-only emits null RAM and ram_source 'unavailable'
         env = os.environ.copy()
         env["PYTHONPATH"] = str(RESEARCH_DIR)
-        with patch("pai_setup.survey_ram_windows", return_value=(None, None, "unavailable")):
+        with patch(
+            "pai_setup.survey_ram_windows", return_value=(None, None, "unavailable")
+        ):
             import pai_setup
+
             parser = pai_setup.build_setup_parser()
             args = parser.parse_args(["--survey-only"])
             import io
             from contextlib import redirect_stdout
+
             f = io.StringIO()
             with patch("pai_setup.collect_hardware_survey") as mock_survey:
                 mock_survey.return_value = profile_no_ram
@@ -1686,10 +1939,13 @@ class TestPaiSetupP3(unittest.TestCase):
                 self.assertIsNone(survey_json["avail_ram_mb"])
                 self.assertEqual(survey_json["ram_source"], "unavailable")
 
-    @unittest.skipUnless(sys.platform == "win32", "Real hardware telemetry survey requires Windows")
+    @unittest.skipUnless(
+        sys.platform == "win32", "Real hardware telemetry survey requires Windows"
+    )
     def test_30_real_hardware_telemetry_ram_survey_windows(self) -> None:
         """Finding DY: runs the real survey without stubs and asserts ram_source == 'telemetry'."""
         from hardware_telemetry import HardwareTelemetry
+
         tot_mb, avail_mb, src = survey_ram_windows()
         snap = HardwareTelemetry().get_system_snapshot()
         self.assertEqual(src, "telemetry")
@@ -1701,7 +1957,9 @@ class TestPaiSetupP3(unittest.TestCase):
     # -------------------------------------------------------------------------
     # Finding EF & EH: Bundled Catalog Freshness Exemption and Path Isolation
     # -------------------------------------------------------------------------
-    def test_31_finding_ef_bundled_catalog_freshness_exemption_and_path_isolation(self) -> None:
+    def test_31_finding_ef_bundled_catalog_freshness_exemption_and_path_isolation(
+        self,
+    ) -> None:
         """
         Finding EF & EH:
           1. Bundled catalog older than 90 days is accepted when loaded from DEFAULT_CATALOG_PATH.
@@ -1718,7 +1976,9 @@ class TestPaiSetupP3(unittest.TestCase):
         import pai_setup
 
         # Create a catalog with issued_utc 150 days ago (> 90 days)
-        old_dt = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=150)
+        old_dt = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(
+            days=150
+        )
         old_cat = create_test_catalog(version=2)
         old_cat["issued_utc"] = old_dt.isoformat().replace("+00:00", "Z")
         old_cat["signature"] = sign_test_catalog(old_cat)
@@ -1787,7 +2047,9 @@ class TestPaiSetupP3(unittest.TestCase):
                 text=True,
                 env=env_hostile,
             )
-            self.assertEqual(p.returncode, 0, f"Hostile env altered DEFAULT_CATALOG_PATH: {p.stderr}")
+            self.assertEqual(
+                p.returncode, 0, f"Hostile env altered DEFAULT_CATALOG_PATH: {p.stderr}"
+            )
             self.assertEqual(p.stdout.strip(), "OK")
 
             # Case 5: Version rollback is still rejected for bundled catalog
@@ -1857,13 +2119,21 @@ class TestPaiSetupP3(unittest.TestCase):
         fake_default_cat.write_text(json.dumps(valid_cat), encoding="utf-8")
 
         # Branch (a): no --catalog + catalog at default path -> loaded successfully (Finding EP)
-        with patch.object(pai_setup, "DEFAULT_CATALOG_PATH", fake_default_cat), \
-             patch("pai_setup.load_trust_keys", return_value=TEST_TRUST_KEYS), \
-             patch("pai_setup.get_highest_seen_catalog_version", return_value=0), \
-             patch("pai_setup.record_catalog_version"), \
-             patch("pai_setup.collect_hardware_survey", return_value=mock_profile), \
-             patch("pai_setup.probe_ollama_daemon", return_value={"running": True, "version": "0.1.0"}), \
-             patch("pai_setup.load_and_verify_catalog", wraps=pai_setup.load_and_verify_catalog) as spy_load_catalog:
+        with (
+            patch.object(pai_setup, "DEFAULT_CATALOG_PATH", fake_default_cat),
+            patch("pai_setup.load_trust_keys", return_value=TEST_TRUST_KEYS),
+            patch("pai_setup.get_highest_seen_catalog_version", return_value=0),
+            patch("pai_setup.record_catalog_version"),
+            patch("pai_setup.collect_hardware_survey", return_value=mock_profile),
+            patch(
+                "pai_setup.probe_ollama_daemon",
+                return_value={"running": True, "version": "0.1.0"},
+            ),
+            patch(
+                "pai_setup.load_and_verify_catalog",
+                wraps=pai_setup.load_and_verify_catalog,
+            ) as spy_load_catalog,
+        ):
             args_a = parser.parse_args(["--progress-json"])
             capture_a = io.StringIO()
             old_stdout = sys.stdout
@@ -1873,23 +2143,40 @@ class TestPaiSetupP3(unittest.TestCase):
             finally:
                 sys.stdout = old_stdout
 
-            self.assertEqual(rc_a, 0, "run_setup must succeed when valid catalog is present at default path")
+            self.assertEqual(
+                rc_a,
+                0,
+                "run_setup must succeed when valid catalog is present at default path",
+            )
             spy_load_catalog.assert_called_once()
             called_cat_path = spy_load_catalog.call_args.kwargs.get("catalog_path")
             self.assertEqual(called_cat_path, fake_default_cat.resolve())
 
             # Finding EP: assert recommendations in emitted events come from default catalog
-            events_a = [json.loads(line) for line in capture_a.getvalue().splitlines() if line.strip().startswith("{")]
+            events_a = [
+                json.loads(line)
+                for line in capture_a.getvalue().splitlines()
+                if line.strip().startswith("{")
+            ]
             fit_events = [e for e in events_a if e.get("event") == "fit"]
-            self.assertEqual(len(fit_events), 1, "fit event must be emitted when catalog is loaded")
-            rec_models = [r.get("model_id") for r in fit_events[0].get("recommendations", [])]
+            self.assertEqual(
+                len(fit_events), 1, "fit event must be emitted when catalog is loaded"
+            )
+            rec_models = [
+                r.get("model_id") for r in fit_events[0].get("recommendations", [])
+            ]
             self.assertIn("qwen2.5-coder:1.5b", rec_models)
 
         # Branch (b): --pull-preselected with no catalog anywhere -> CATALOG_REQUIRED (Finding EP)
         nonexistent_cat = Path(self.tmp_dir) / "does_not_exist_catalog.json"
-        with patch.object(pai_setup, "DEFAULT_CATALOG_PATH", nonexistent_cat), \
-             patch("pai_setup.collect_hardware_survey", return_value=mock_profile), \
-             patch("pai_setup.probe_ollama_daemon", return_value={"running": True, "version": "0.1.0"}):
+        with (
+            patch.object(pai_setup, "DEFAULT_CATALOG_PATH", nonexistent_cat),
+            patch("pai_setup.collect_hardware_survey", return_value=mock_profile),
+            patch(
+                "pai_setup.probe_ollama_daemon",
+                return_value={"running": True, "version": "0.1.0"},
+            ),
+        ):
             args_b = parser.parse_args(["--pull-preselected", "--progress-json"])
             capture_b = io.StringIO()
             old_stdout, old_stderr = sys.stdout, sys.stderr
@@ -1900,10 +2187,20 @@ class TestPaiSetupP3(unittest.TestCase):
             finally:
                 sys.stdout, sys.stderr = old_stdout, old_stderr
 
-            self.assertEqual(rc_b, 1, "run_setup --pull-preselected without catalog must fail closed with exit 1")
-            events_b = [json.loads(line) for line in capture_b.getvalue().splitlines() if line.strip().startswith("{")]
+            self.assertEqual(
+                rc_b,
+                1,
+                "run_setup --pull-preselected without catalog must fail closed with exit 1",
+            )
+            events_b = [
+                json.loads(line)
+                for line in capture_b.getvalue().splitlines()
+                if line.strip().startswith("{")
+            ]
             error_events = [e for e in events_b if e.get("event") == "error"]
-            self.assertTrue(len(error_events) >= 1, "error event must be emitted on failure")
+            self.assertTrue(
+                len(error_events) >= 1, "error event must be emitted on failure"
+            )
             self.assertEqual(error_events[-1].get("code"), "CATALOG_REQUIRED")
 
         # Branch (c): bundled catalog fails verification (bad signature) -> stops fail-closed
@@ -1912,13 +2209,22 @@ class TestPaiSetupP3(unittest.TestCase):
         fake_corrupt_cat = Path(self.tmp_dir) / "catalog_corrupt.json"
         fake_corrupt_cat.write_text(json.dumps(corrupt_cat), encoding="utf-8")
 
-        with patch.object(pai_setup, "DEFAULT_CATALOG_PATH", fake_corrupt_cat), \
-             patch("pai_setup.load_trust_keys", return_value=TEST_TRUST_KEYS), \
-             patch("pai_setup.collect_hardware_survey", return_value=mock_profile), \
-             patch("pai_setup.probe_ollama_daemon", return_value={"running": True, "version": "0.1.0"}):
+        with (
+            patch.object(pai_setup, "DEFAULT_CATALOG_PATH", fake_corrupt_cat),
+            patch("pai_setup.load_trust_keys", return_value=TEST_TRUST_KEYS),
+            patch("pai_setup.collect_hardware_survey", return_value=mock_profile),
+            patch(
+                "pai_setup.probe_ollama_daemon",
+                return_value={"running": True, "version": "0.1.0"},
+            ),
+        ):
             args_c = parser.parse_args([])
             rc_c = run_setup(args_c)
-            self.assertEqual(rc_c, 1, "run_setup with corrupt bundled catalog must halt fail-closed with exit 1")
+            self.assertEqual(
+                rc_c,
+                1,
+                "run_setup with corrupt bundled catalog must halt fail-closed with exit 1",
+            )
 
 
 if __name__ == "__main__":

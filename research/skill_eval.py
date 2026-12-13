@@ -66,7 +66,9 @@ class SkillGrader:
     """Assertion-based grader with verbatim evidence enforcement and blind A/B swaps."""
 
     @staticmethod
-    def _match_assertion_deterministic(output_text: str, assertion: str) -> Tuple[bool, str]:
+    def _match_assertion_deterministic(
+        output_text: str, assertion: str
+    ) -> Tuple[bool, str]:
         out = str(output_text or "")
         low_out = out.lower()
         clean_a = str(assertion or "").strip()
@@ -81,17 +83,55 @@ class SkillGrader:
                 idx = low_out.find(hits[0].lower())
                 snippet = out[max(0, idx - 20) : idx + 100].replace("\n", " ").strip()
                 return True, snippet
-            return False, f"Missing expected literal token(s): {[q for q in quoted if q.lower() not in low_out]}"
+            return (
+                False,
+                f"Missing expected literal token(s): {[q for q in quoted if q.lower() not in low_out]}",
+            )
 
         # Keyword recall across non-stopword assertion terms (>=60% key terms required)
         stops = {
-            "the", "and", "for", "with", "that", "this", "from", "into", "must", "should",
-            "without", "output", "include", "includes", "including", "explain", "explains",
-            "mention", "mentions", "contain", "contains", "describe", "describes",
-            "show", "shows", "use", "uses", "using", "provide", "provides", "ensure",
-            "ensures", "check", "checks", "verify", "verifies", "answer", "response",
+            "the",
+            "and",
+            "for",
+            "with",
+            "that",
+            "this",
+            "from",
+            "into",
+            "must",
+            "should",
+            "without",
+            "output",
+            "include",
+            "includes",
+            "including",
+            "explain",
+            "explains",
+            "mention",
+            "mentions",
+            "contain",
+            "contains",
+            "describe",
+            "describes",
+            "show",
+            "shows",
+            "use",
+            "uses",
+            "using",
+            "provide",
+            "provides",
+            "ensure",
+            "ensures",
+            "check",
+            "checks",
+            "verify",
+            "verifies",
+            "answer",
+            "response",
         }
-        terms = [w for w in re.findall(r"[a-z0-9_]{3,}", clean_a.lower()) if w not in stops]
+        terms = [
+            w for w in re.findall(r"[a-z0-9_]{3,}", clean_a.lower()) if w not in stops
+        ]
         if not terms:
             return False, "Assertion contains no verifiable keywords."
         matched = [t for t in terms if t in low_out]
@@ -100,7 +140,10 @@ class SkillGrader:
             idx = low_out.find(matched[0])
             snippet = out[max(0, idx - 15) : idx + 110].replace("\n", " ").strip()
             return True, snippet
-        return False, f"Only {len(matched)}/{len(terms)} assertion terms substantiated ({matched})."
+        return (
+            False,
+            f"Only {len(matched)}/{len(terms)} assertion terms substantiated ({matched}).",
+        )
 
     @classmethod
     def grade_output(
@@ -125,13 +168,21 @@ class SkillGrader:
                 ev = "Rejected pass: empty verbatim evidence."
             disc = True
             if baseline_output is not None:
-                base_ok, _ = cls._match_assertion_deterministic(baseline_output, ast_text)
+                base_ok, _ = cls._match_assertion_deterministic(
+                    baseline_output, ast_text
+                )
                 if ok and base_ok:
                     disc = False
-                    critiques.append(f"Non-discriminating assertion passed identically in baseline: '{ast_text[:70]}'")
+                    critiques.append(
+                        f"Non-discriminating assertion passed identically in baseline: '{ast_text[:70]}'"
+                    )
             if ok:
                 passed_cnt += 1
-            results.append(ExpectationResult(text=ast_text, passed=ok, evidence=ev, discriminating=disc))
+            results.append(
+                ExpectationResult(
+                    text=ast_text, passed=ok, evidence=ev, discriminating=disc
+                )
+            )
 
         total = max(1, len(assertions))
         return SkillBenchmarkRun(
@@ -185,7 +236,10 @@ class SkillGrader:
 
     @staticmethod
     def aggregate_benchmark(runs: Sequence[SkillBenchmarkRun]) -> Dict[str, Any]:
-        grouped: Dict[str, List[SkillBenchmarkRun]] = {"with_skill": [], "without_skill": []}
+        grouped: Dict[str, List[SkillBenchmarkRun]] = {
+            "with_skill": [],
+            "without_skill": [],
+        }
         for r in runs:
             grouped.setdefault(r.configuration, []).append(r)
 
@@ -194,7 +248,11 @@ class SkillGrader:
                 return {"mean": 0.0, "stddev": 0.0, "n": 0}
             mean = sum(vals) / len(vals)
             var = sum((x - mean) ** 2 for x in vals) / max(1, len(vals))
-            return {"mean": round(mean, 4), "stddev": round(math.sqrt(var), 4), "n": len(vals)}
+            return {
+                "mean": round(mean, 4),
+                "stddev": round(math.sqrt(var), 4),
+                "n": len(vals),
+            }
 
         ws_stats = _stats([r.pass_rate for r in grouped["with_skill"]])
         bl_stats = _stats([r.pass_rate for r in grouped["without_skill"]])
@@ -252,16 +310,33 @@ class TriggerOptimizer:
         scan_res = (
             scanner_fn(description)
             if scanner_fn
-            else PluginScanner.scan({"id": skill_id, "name": skill_id, "description": description}, skill_text=description)
+            else PluginScanner.scan(
+                {"id": skill_id, "name": skill_id, "description": description},
+                skill_text=description,
+            )
         )
-        blocked = bool(scan_res.get("blocked") if isinstance(scan_res, dict) else getattr(scan_res, "blocked", False))
-        findings = scan_res.get("findings") if isinstance(scan_res, dict) else getattr(scan_res, "findings", ())
+        blocked = bool(
+            scan_res.get("blocked")
+            if isinstance(scan_res, dict)
+            else getattr(scan_res, "blocked", False)
+        )
+        findings = (
+            scan_res.get("findings")
+            if isinstance(scan_res, dict)
+            else getattr(scan_res, "findings", ())
+        )
         if blocked:
             raise ValueError(f"Blocked unsafe skill description: {findings}")
 
         # Extract negative disambiguation terms appearing in near-misses but absent in positives
-        pos_words = {w for q in positive_queries for w in re.findall(r"[a-z0-9_]{4,}", q.lower())}
-        neg_words = {w for q in negative_near_miss_queries for w in re.findall(r"[a-z0-9_]{4,}", q.lower())}
+        pos_words = {
+            w for q in positive_queries for w in re.findall(r"[a-z0-9_]{4,}", q.lower())
+        }
+        neg_words = {
+            w
+            for q in negative_near_miss_queries
+            for w in re.findall(r"[a-z0-9_]{4,}", q.lower())
+        }
         anti_terms = sorted(neg_words - pos_words)[:6]
 
         desc_tokens = {w for w in re.findall(r"[a-z0-9_]{4,}", description.lower())}
@@ -278,7 +353,9 @@ class TriggerOptimizer:
         held_pos = positive_queries[p_split:] or positive_queries
         held_neg = negative_near_miss_queries[n_split:] or negative_near_miss_queries
 
-        anti_clause = f" Do NOT trigger for: {', '.join(anti_terms)}." if anti_terms else ""
+        anti_clause = (
+            f" Do NOT trigger for: {', '.join(anti_terms)}." if anti_terms else ""
+        )
         refined = f"{description.strip()}{anti_clause}".strip()
         if ingest.scan_secret_content(refined) is not None:
             raise ValueError("Blocked secret-bearing refined description.")

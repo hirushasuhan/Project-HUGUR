@@ -33,7 +33,9 @@ SEMVER_REGEX = re.compile(
 )
 
 
-def run_cmd(cmd: list[str], cwd: Path = REPO_ROOT, check: bool = True) -> subprocess.CompletedProcess[str]:
+def run_cmd(
+    cmd: list[str], cwd: Path = REPO_ROOT, check: bool = True
+) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         cmd,
         cwd=str(cwd),
@@ -47,7 +49,9 @@ def run_cmd(cmd: list[str], cwd: Path = REPO_ROOT, check: bool = True) -> subpro
 def validate_version(ver_str: str) -> tuple[str, str, bool]:
     match = SEMVER_REGEX.match(ver_str.strip())
     if not match:
-        sys.exit(f"❌ Error: Invalid semantic version format '{ver_str}'. Expected format: X.Y.Z or X.Y.Z-beta.N")
+        sys.exit(
+            f"❌ Error: Invalid semantic version format '{ver_str}'. Expected format: X.Y.Z or X.Y.Z-beta.N"
+        )
 
     clean_ver = ver_str.strip().lstrip("vV")
     prerelease = match.group("prerelease")
@@ -111,11 +115,15 @@ def main() -> None:
     channel = args.channel or inferred_chan
 
     if channel == "stable" and is_prerelease:
-        print(f"⚠️ Warning: Version '{clean_ver}' contains a prerelease identifier but channel is set to 'stable'.")
+        print(
+            f"⚠️ Warning: Version '{clean_ver}' contains a prerelease identifier but channel is set to 'stable'."
+        )
     elif channel == "beta" and not is_prerelease:
         clean_ver = f"{clean_ver}-beta.1"
         is_prerelease = True
-        print(f"ℹ️ Notice: Appending pre-release suffix for Beta channel -> '{clean_ver}'")
+        print(
+            f"ℹ️ Notice: Appending pre-release suffix for Beta channel -> '{clean_ver}'"
+        )
 
     tag_name = f"v{clean_ver}"
     release_title = args.title or f"HUGUR Studio v{clean_ver} ({channel.capitalize()})"
@@ -136,7 +144,9 @@ def main() -> None:
     print("🚀 HUGUR AI - Release Publisher")
     print("=" * 68)
     print(f"  • Version:        v{clean_ver}")
-    print(f"  • Channel:        {channel.upper()} ({'Pre-release / Preview' if is_prerelease else 'Official Stable'})")
+    print(
+        f"  • Channel:        {channel.upper()} ({'Pre-release / Preview' if is_prerelease else 'Official Stable'})"
+    )
     print(f"  • Git Tag:        {tag_name}")
     print(f"  • Release Title:  {release_title}")
     print("=" * 68)
@@ -155,7 +165,9 @@ def main() -> None:
     check_tag = run_cmd(["git", "tag", "-l", tag_name], check=False)
     if tag_name in check_tag.stdout.split():
         print(f"⚠️ Local tag '{tag_name}' already exists.")
-        ans = input(f"Overwrite existing local tag '{tag_name}'? [y/N]: ").strip().lower()
+        ans = (
+            input(f"Overwrite existing local tag '{tag_name}'? [y/N]: ").strip().lower()
+        )
         if ans == "y":
             run_cmd(["git", "tag", "-d", tag_name])
         else:
@@ -172,15 +184,25 @@ def main() -> None:
         if push_res.returncode == 0:
             print(f"🎉 Successfully pushed '{tag_name}' to GitHub!")
             print("\n⚙️ GitHub Actions Workflow Triggered:")
-            print("  1. GitHub Actions runner (.github/workflows/release.yml) is now building:")
+            print(
+                "  1. GitHub Actions runner (.github/workflows/release.yml) is now building:"
+            )
             print("     - hugur-desktop.exe / pai-desktop.exe (Tauri 2.0 Rust Native)")
-            print("     - hugur-core.exe / pai-core.exe (Memory-Safe Stateless Reasoning Core)")
+            print(
+                "     - hugur-core.exe / pai-core.exe (Memory-Safe Stateless Reasoning Core)"
+            )
             print("     - UI assets & bridge server bundle")
-            print("  2. Payload packaging (pai-desktop-win-x64.zip, manifest.json, SHA256SUMS.txt)")
-            print(f"  3. Automatic publishing to GitHub Releases (prerelease={is_prerelease})")
+            print(
+                "  2. Payload packaging (pai-desktop-win-x64.zip, manifest.json, SHA256SUMS.txt)"
+            )
+            print(
+                f"  3. Automatic publishing to GitHub Releases (prerelease={is_prerelease})"
+            )
             print("\n🔗 Monitor release progress at:")
             print("   https://github.com/hirushasuhan/Project-HUGUR/actions")
-            print(f"   https://github.com/hirushasuhan/Project-HUGUR/releases/tag/{tag_name}")
+            print(
+                f"   https://github.com/hirushasuhan/Project-HUGUR/releases/tag/{tag_name}"
+            )
         else:
             print(f"❌ Error pushing tag: {push_res.stderr.strip()}")
             print("You can manually push the tag using:")
@@ -188,7 +210,9 @@ def main() -> None:
     else:
         print("\nℹ️ Tag created locally. To publish this release to GitHub, run:")
         print(f"   git push origin {tag_name}")
-        print("\nOnce pushed, GitHub Actions will automatically compile binaries, package artifacts, and create the release!")
+        print(
+            "\nOnce pushed, GitHub Actions will automatically compile binaries, package artifacts, and create the release!"
+        )
 
 
 if __name__ == "__main__":

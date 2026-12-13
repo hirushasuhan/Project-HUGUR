@@ -49,7 +49,9 @@ def get_sandbox(
 ):
     """Returns the platform-specific sandbox instance."""
     if PlatformSandbox is None:
-        raise NotImplementedError(f"No sandbox runner available for platform: {sys.platform}")
+        raise NotImplementedError(
+            f"No sandbox runner available for platform: {sys.platform}"
+        )
     if sys.platform == "win32":
         return PlatformSandbox(
             memory_mb=memory_mb,
@@ -74,7 +76,10 @@ def probe_system_boundary() -> Tuple[bool, str]:
     Returns (True, message) if boundary containment is verified, or (False, reason) if probe fails.
     """
     if _probe_boundary is None:
-        return False, f"Unsupported operating system for sandbox containment: {sys.platform}"
+        return (
+            False,
+            f"Unsupported operating system for sandbox containment: {sys.platform}",
+        )
     return _probe_boundary()
 
 

@@ -73,12 +73,16 @@ class TestOfflineAirGapDirect(unittest.TestCase):
         self.assertFalse(is_internet_enabled())
 
     def test_query_cloud_ai_fails_closed_when_offline(self):
-        ok, res = query_cloud_ai("What is the capital of France?", model="gemini-2.0-flash")
+        ok, res = query_cloud_ai(
+            "What is the capital of France?", model="gemini-2.0-flash"
+        )
         self.assertFalse(ok)
         self.assertIn("Internet access is disabled", res)
 
     def test_generate_image_cloud_fails_closed_when_offline(self):
-        ok, res, fpath, fname = generate_image_cloud("A blue ocean wave", model="imagen-3.0-generate-002")
+        ok, res, fpath, fname = generate_image_cloud(
+            "A blue ocean wave", model="imagen-3.0-generate-002"
+        )
         self.assertFalse(ok)
         self.assertIn("Internet access is disabled", res)
         self.assertIsNone(fpath)
@@ -112,7 +116,9 @@ class TestOfflineAirGapDirect(unittest.TestCase):
         self.assertIsNone(res)
 
     def test_get_live_grounding_context_fails_closed_when_offline(self):
-        has_ground, ctx, cites = get_live_grounding_context("Who won the 2024 election?")
+        has_ground, ctx, cites = get_live_grounding_context(
+            "Who won the 2024 election?"
+        )
         self.assertFalse(has_ground)
         self.assertEqual(ctx, "")
         self.assertEqual(cites, [])
@@ -184,7 +190,9 @@ class TestBridgeServerOfflineAirGap(unittest.TestCase):
 
     def test_toggle_internet_off_disables_factcheck_and_switches_cloud_model(self):
         set_current_model("gemini-2.0-flash")
-        status, body = self._post("/api/settings/toggle", {"feature": "internet", "value": False})
+        status, body = self._post(
+            "/api/settings/toggle", {"feature": "internet", "value": False}
+        )
         self.assertEqual(status, 200)
         self.assertTrue(body.get("success"))
         self.assertFalse(body.get("internet_enabled"))
@@ -194,14 +202,18 @@ class TestBridgeServerOfflineAirGap(unittest.TestCase):
 
     def test_factcheck_enable_rejected_when_offline(self):
         set_internet_enabled(False)
-        status, body = self._post("/api/settings/toggle", {"feature": "factcheck", "value": True})
+        status, body = self._post(
+            "/api/settings/toggle", {"feature": "factcheck", "value": True}
+        )
         self.assertEqual(status, 400)
         self.assertFalse(body.get("success"))
         self.assertIn("disabled", body.get("error", "").lower())
 
     def test_factcheck_route_fails_closed_when_offline(self):
         set_internet_enabled(False)
-        status, body = self._post("/api/factcheck", {"text": "Water boils at 100 degrees Celsius."})
+        status, body = self._post(
+            "/api/factcheck", {"text": "Water boils at 100 degrees Celsius."}
+        )
         self.assertEqual(status, 200)
         self.assertFalse(body.get("success"))
         self.assertEqual(body.get("claims"), [])
@@ -214,7 +226,9 @@ class TestBridgeServerOfflineAirGap(unittest.TestCase):
         self.assertTrue(check_res.get("offline"))
         self.assertIn("disabled", check_res.get("error", "").lower())
 
-        dl_res = _update_manager.start_download(download_url="https://example.com/file.zip")
+        dl_res = _update_manager.start_download(
+            download_url="https://example.com/file.zip"
+        )
         self.assertFalse(dl_res.get("success"))
         self.assertEqual(dl_res.get("status"), "error")
         self.assertIn("disabled", dl_res.get("error", "").lower())
@@ -244,7 +258,9 @@ class TestBridgeServerOfflineAirGap(unittest.TestCase):
 
     def test_image_generate_api_route_offline(self):
         set_internet_enabled(False)
-        status, body = self._post("/api/image/generate", {"prompt": "A sunset on a lake"})
+        status, body = self._post(
+            "/api/image/generate", {"prompt": "A sunset on a lake"}
+        )
         self.assertEqual(status, 400)
         self.assertFalse(body.get("success"))
         self.assertIn("disabled", body.get("error", "").lower())

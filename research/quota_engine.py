@@ -53,7 +53,9 @@ class QuotaLedger:
         self._persistent = persistent
         self._usage: Dict[str, Dict[str, Any]] = {}
         self._leases: Dict[str, Dict[str, Any]] = {}
-        self._cooldowns: Dict[str, Dict[str, Any]] = {}  # bucket -> {cooldown_until, ladder_idx}
+        self._cooldowns: Dict[
+            str, Dict[str, Any]
+        ] = {}  # bucket -> {cooldown_until, ladder_idx}
         if self._persistent:
             self._load_state()
 
@@ -85,7 +87,8 @@ class QuotaLedger:
                 pruned = False
                 if isinstance(raw_usage, dict):
                     self._usage = {
-                        k: v for k, v in raw_usage.items()
+                        k: v
+                        for k, v in raw_usage.items()
                         if self._is_valid_bucket(k) and isinstance(v, dict)
                     }
                     if len(self._usage) != len(raw_usage):
@@ -151,35 +154,42 @@ class QuotaLedger:
             if cool:
                 rem = cool.get("cooldown_until", 0.0) - now
                 if rem > 0:
-                    return False, f"Provider '{provider}' key is in cooldown ({int(rem)}s remaining after 429/5xx error)"
+                    return (
+                        False,
+                        f"Provider '{provider}' key is in cooldown ({int(rem)}s remaining after 429/5xx error)",
+                    )
                 else:
                     self._cooldowns.pop(bucket, None)
 
             # 2. In-flight lease cleanup & count
             expired_leases = [
-                lid for lid, lease in self._leases.items()
+                lid
+                for lid, lease in self._leases.items()
                 if now - lease.get("created_at", 0) > MAX_LEASE_AGE_SECONDS
             ]
             for lid in expired_leases:
                 self._leases.pop(lid, None)
 
             active_lease_count = sum(
-                1 for lease in self._leases.values()
-                if lease.get("bucket") == bucket
+                1 for lease in self._leases.values() if lease.get("bucket") == bucket
             )
             active_lease_tokens = sum(
-                lease.get("estimated_tokens", 500) for lease in self._leases.values()
+                lease.get("estimated_tokens", 500)
+                for lease in self._leases.values()
                 if lease.get("bucket") == bucket
             )
 
             # 3. Usage Accounting
-            b_usage = self._usage.setdefault(bucket, {
-                "req_minute": [],
-                "tokens_minute": [],
-                "daily_date": today_utc,
-                "daily_requests": 0,
-                "daily_tokens": 0,
-            })
+            b_usage = self._usage.setdefault(
+                bucket,
+                {
+                    "req_minute": [],
+                    "tokens_minute": [],
+                    "daily_date": today_utc,
+                    "daily_requests": 0,
+                    "daily_tokens": 0,
+                },
+            )
 
             # Reset daily counters if day rolled over
             if b_usage.get("daily_date") != today_utc:
@@ -188,13 +198,19 @@ class QuotaLedger:
                 b_usage["daily_tokens"] = 0
 
             # Prune 60-second sliding windows
-            b_usage["req_minute"] = [t for t in b_usage.get("req_minute", []) if now - t < 60.0]
+            b_usage["req_minute"] = [
+                t for t in b_usage.get("req_minute", []) if now - t < 60.0
+            ]
             b_usage["tokens_minute"] = [
-                (t, cnt) for (t, cnt) in b_usage.get("tokens_minute", []) if now - t < 60.0
+                (t, cnt)
+                for (t, cnt) in b_usage.get("tokens_minute", [])
+                if now - t < 60.0
             ]
 
             curr_rpm = len(b_usage["req_minute"]) + active_lease_count
-            curr_tpm = sum(cnt for (_, cnt) in b_usage["tokens_minute"]) + active_lease_tokens
+            curr_tpm = (
+                sum(cnt for (_, cnt) in b_usage["tokens_minute"]) + active_lease_tokens
+            )
             curr_rpd = b_usage.get("daily_requests", 0) + active_lease_count
             curr_tpd = b_usage.get("daily_tokens", 0) + active_lease_tokens
 
@@ -209,7 +225,9 @@ class QuotaLedger:
 
             return True, "READY"
 
-    def acquire_lease(self, provider: str, key: str, estimated_tokens: int = 500) -> str:
+    def acquire_lease(
+        self, provider: str, key: str, estimated_tokens: int = 500
+    ) -> str:
         """Acquire in-flight lease to prevent concurrency collisions."""
         bucket = self._get_bucket(provider, key)
         lease_id = str(uuid.uuid4())
@@ -240,13 +258,16 @@ class QuotaLedger:
                 return
             bucket = lease["bucket"]
 
-            b_usage = self._usage.setdefault(bucket, {
-                "req_minute": [],
-                "tokens_minute": [],
-                "daily_date": today_utc,
-                "daily_requests": 0,
-                "daily_tokens": 0,
-            })
+            b_usage = self._usage.setdefault(
+                bucket,
+                {
+                    "req_minute": [],
+                    "tokens_minute": [],
+                    "daily_date": today_utc,
+                    "daily_requests": 0,
+                    "daily_tokens": 0,
+                },
+            )
 
             if success:
                 # Reset cooldown ladder on success
@@ -266,7 +287,13 @@ class QuotaLedger:
 
             self._save_state()
 
-    def record_failure(self, provider: str, key: str, status_code: int = 429, retry_after: Optional[float] = None) -> float:
+    def record_failure(
+        self,
+        provider: str,
+        key: str,
+        status_code: int = 429,
+        retry_after: Optional[float] = None,
+    ) -> float:
         """Explicitly record rate limit / failure and bench the key."""
         bucket = self._get_bucket(provider, key)
         with self._lock:
@@ -274,7 +301,9 @@ class QuotaLedger:
             self._save_state()
             return duration
 
-    def _apply_cooldown_ladder(self, bucket: str, retry_after: Optional[float] = None) -> float:
+    def _apply_cooldown_ladder(
+        self, bucket: str, retry_after: Optional[float] = None
+    ) -> float:
         now = time.time()
         if retry_after and retry_after > 0:
             duration = min(retry_after, 3600.0)
@@ -282,7 +311,9 @@ class QuotaLedger:
         else:
             curr = self._cooldowns.get(bucket, {})
             ladder_idx = curr.get("ladder_idx", 0)
-            duration = COOLDOWN_LADDER_SECONDS[min(ladder_idx, len(COOLDOWN_LADDER_SECONDS) - 1)]
+            duration = COOLDOWN_LADDER_SECONDS[
+                min(ladder_idx, len(COOLDOWN_LADDER_SECONDS) - 1)
+            ]
             ladder_idx += 1
 
         self._cooldowns[bucket] = {
@@ -302,7 +333,7 @@ class QuotaLedger:
         cooled_keys = 0
 
         with self._lock:
-            for k in (keys or [""]):
+            for k in keys or [""]:
                 bucket = self._get_bucket(provider, k)
                 cool = self._cooldowns.get(bucket)
                 if cool and cool.get("cooldown_until", 0) > now:

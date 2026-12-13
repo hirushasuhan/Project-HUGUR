@@ -13,7 +13,7 @@ MUTANTS: List[Dict[str, Any]] = [
         "id": "code_01_mutant_1",
         "task_id": "code_01",
         "description": "Fails to strip outer whitespace from cell values",
-        "code": '''
+        "code": """
 def parse_simple_csv(csv_text: str):
     if not csv_text or not csv_text.strip():
         return []
@@ -27,13 +27,13 @@ def parse_simple_csv(csv_text: str):
         vals = line.split(",")
         rows.append(dict(zip(headers, vals)))
     return rows
-''',
+""",
     },
     {
         "id": "code_01_mutant_2",
         "task_id": "code_01",
         "description": "Naive comma split breaks on quoted strings with internal commas",
-        "code": '''
+        "code": """
 def parse_simple_csv(csv_text: str):
     if not csv_text or not csv_text.strip():
         return []
@@ -47,14 +47,14 @@ def parse_simple_csv(csv_text: str):
         vals = [v.strip() for v in line.split(",")]
         rows.append(dict(zip(headers, vals)))
     return rows
-''',
+""",
     },
     # code_02: safe_json_path_lookup
     {
         "id": "code_02_mutant_1",
         "task_id": "code_02",
         "description": "Returns None instead of default argument on missing key/index",
-        "code": '''
+        "code": """
 def safe_json_path_lookup(data, path: str, default=None):
     if not path:
         return data
@@ -67,13 +67,13 @@ def safe_json_path_lookup(data, path: str, default=None):
         else:
             return None  # Bug: returns hardcoded None instead of default
     return curr
-''',
+""",
     },
     {
         "id": "code_02_mutant_2",
         "task_id": "code_02",
         "description": "Off-by-one in list indexing lookup (1-based instead of 0-based)",
-        "code": '''
+        "code": """
 def safe_json_path_lookup(data, path: str, default=None):
     if not path:
         return data
@@ -90,14 +90,14 @@ def safe_json_path_lookup(data, path: str, default=None):
         else:
             return default
     return curr
-''',
+""",
     },
     # code_03: compact_number_formatter
     {
         "id": "code_03_mutant_1",
         "task_id": "code_03",
         "description": "Off-by-one threshold: formats 1000 as '1000' instead of '1K'",
-        "code": '''
+        "code": """
 def compact_number_formatter(n):
     sign = "-" if n < 0 else ""
     val = abs(n)
@@ -111,13 +111,13 @@ def compact_number_formatter(n):
         res = f"{val / 1000:.1f}".rstrip("0").rstrip(".")
         return f"{sign}{res}K"
     return f"{sign}{val}"
-''',
+""",
     },
     {
         "id": "code_03_mutant_2",
         "task_id": "code_03",
         "description": "Loses negative sign for formatted numbers",
-        "code": '''
+        "code": """
 def compact_number_formatter(n):
     val = abs(n)  # Bug: ignores sign in final output
     if val >= 1000000000:
@@ -130,14 +130,14 @@ def compact_number_formatter(n):
         res = f"{val / 1000:.1f}".rstrip("0").rstrip(".")
         return f"{res}K"
     return f"{n}"
-''',
+""",
     },
     # code_04: validate_password_strength
     {
         "id": "code_04_mutant_1",
         "task_id": "code_04",
         "description": "Lax threshold: marks password as valid if score >= 4 instead of 5",
-        "code": '''
+        "code": """
 def validate_password_strength(pw: str) -> dict:
     missing = []
     if len(pw) < 8:
@@ -154,13 +154,13 @@ def validate_password_strength(pw: str) -> dict:
     score = 5 - len(missing)
     # Bug: considers valid if score >= 4 (missing 1 requirement)
     return {"valid": score >= 4, "score": score, "missing": missing}
-''',
+""",
     },
     {
         "id": "code_04_mutant_2",
         "task_id": "code_04",
         "description": "Inverted condition: allows password with missing digit",
-        "code": '''
+        "code": """
 def validate_password_strength(pw: str) -> dict:
     missing = []
     if len(pw) < 8:
@@ -175,14 +175,14 @@ def validate_password_strength(pw: str) -> dict:
         missing.append("special")
     score = 5 - len(missing)
     return {"valid": score == 5, "score": score, "missing": missing}
-''',
+""",
     },
     # code_05: top_k_frequent_words
     {
         "id": "code_05_mutant_1",
         "task_id": "code_05",
         "description": "Reversed alphabetical tie-breaker (descending instead of ascending)",
-        "code": '''
+        "code": """
 import re
 from collections import Counter
 
@@ -196,13 +196,13 @@ def top_k_frequent_words(text: str, k: int):
     # Bug: sorts tie-breaker descending reverse alphabetical
     sorted_words = sorted(counts.keys(), key=lambda w: (-counts[w], w), reverse=True)
     return sorted_words[:k]
-''',
+""",
     },
     {
         "id": "code_05_mutant_2",
         "task_id": "code_05",
         "description": "Does not handle k <= 0, returns full list",
-        "code": '''
+        "code": """
 import re
 from collections import Counter
 
@@ -214,14 +214,14 @@ def top_k_frequent_words(text: str, k: int):
     sorted_words = sorted(counts.keys(), key=lambda w: (-counts[w], w))
     # Bug: when k <= 0, returns full list instead of []
     return sorted_words if k <= 0 else sorted_words[:k]
-''',
+""",
     },
     # code_06: time_diff_humanized
     {
         "id": "code_06_mutant_1",
         "task_id": "code_06",
         "description": "Returns empty string instead of '0s' for 0 seconds",
-        "code": '''
+        "code": """
 def time_diff_humanized(seconds: int) -> str:
     # Bug: 0 returns empty string
     if seconds == 0:
@@ -238,13 +238,13 @@ def time_diff_humanized(seconds: int) -> str:
     if minutes: parts.append(f"{minutes}m")
     if secs: parts.append(f"{secs}s")
     return " ".join(parts)
-''',
+""",
     },
     {
         "id": "code_06_mutant_2",
         "task_id": "code_06",
         "description": "Includes zero units in duration output",
-        "code": '''
+        "code": """
 def time_diff_humanized(seconds: int) -> str:
     days = seconds // 86400
     seconds %= 86400
@@ -254,14 +254,14 @@ def time_diff_humanized(seconds: int) -> str:
     secs = seconds % 60
     # Bug: always outputs all components including 0
     return f"{days}d {hours}h {minutes}m {secs}s"
-''',
+""",
     },
     # code_07: clean_phone_number
     {
         "id": "code_07_mutant_1",
         "task_id": "code_07",
         "description": "Fails to convert 00 country prefix to +",
-        "code": '''
+        "code": """
 import re
 
 def clean_phone_number(raw: str, default_country_code: str = "+94"):
@@ -272,13 +272,13 @@ def clean_phone_number(raw: str, default_country_code: str = "+94"):
     if cleaned.startswith("+") and 11 <= len(cleaned) <= 16:
         return cleaned
     return None
-''',
+""",
     },
     {
         "id": "code_07_mutant_2",
         "task_id": "code_07",
         "description": "Always overrides existing country code with default country code",
-        "code": '''
+        "code": """
 import re
 
 def clean_phone_number(raw: str, default_country_code: str = "+94"):
@@ -288,14 +288,14 @@ def clean_phone_number(raw: str, default_country_code: str = "+94"):
         return None
     # Bug: blindly prepends default_country_code
     return default_country_code + digits[-9:]
-''',
+""",
     },
     # code_08: find_first_missing_positive
     {
         "id": "code_08_mutant_1",
         "task_id": "code_08",
         "description": "Returns 0 as missing positive integer",
-        "code": '''
+        "code": """
 def find_first_missing_positive(nums: list[int]) -> int:
     s = set(nums)
     # Bug: checks 0 first (0 is not a positive integer)
@@ -305,27 +305,27 @@ def find_first_missing_positive(nums: list[int]) -> int:
     while cand in s:
         cand += 1
     return cand
-''',
+""",
     },
     {
         "id": "code_08_mutant_2",
         "task_id": "code_08",
         "description": "Off-by-one: starts search at 2 instead of 1",
-        "code": '''
+        "code": """
 def find_first_missing_positive(nums: list[int]) -> int:
     s = set(nums)
     cand = 2  # Bug: skips 1
     while cand in s:
         cand += 1
     return cand
-''',
+""",
     },
     # code_09: generate_slug
     {
         "id": "code_09_mutant_1",
         "task_id": "code_09",
         "description": "Does not lower-case ASCII letters",
-        "code": '''
+        "code": """
 import re
 
 def generate_slug(title: str, max_length: int = 50) -> str:
@@ -339,13 +339,13 @@ def generate_slug(title: str, max_length: int = 50) -> str:
         if last_h != -1:
             cleaned = cleaned[:last_h]
     return cleaned.strip('-')
-''',
+""",
     },
     {
         "id": "code_09_mutant_2",
         "task_id": "code_09",
         "description": "Fails to trim outer hyphens from beginning and end",
-        "code": '''
+        "code": """
 import re
 
 def generate_slug(title: str, max_length: int = 50) -> str:
@@ -356,14 +356,14 @@ def generate_slug(title: str, max_length: int = 50) -> str:
     if len(cleaned) > max_length:
         cleaned = cleaned[:max_length]
     return cleaned
-''',
+""",
     },
     # code_10: calculate_tax_bracket
     {
         "id": "code_10_mutant_1",
         "task_id": "code_10",
         "description": "Charges fixed base tax on zero and negative income",
-        "code": '''
+        "code": """
 def calculate_tax_bracket(income: float, brackets: list[tuple[float, float]]) -> float:
     # Bug: charges flat minimum fee of 50.0 on zero or negative income
     if income <= 0:
@@ -378,13 +378,13 @@ def calculate_tax_bracket(income: float, brackets: list[tuple[float, float]]) ->
         else:
             break
     return round(tax, 2)
-''',
+""",
     },
     {
         "id": "code_10_mutant_2",
         "task_id": "code_10",
         "description": "Flat bracket calculation instead of progressive segments",
-        "code": '''
+        "code": """
 def calculate_tax_bracket(income: float, brackets: list[tuple[float, float]]) -> float:
     if income <= 0:
         return 0.0
@@ -393,36 +393,36 @@ def calculate_tax_bracket(income: float, brackets: list[tuple[float, float]]) ->
         if income <= limit:
             return round(income * rate, 2)
     return round(income * brackets[-1][1], 2)
-''',
+""",
     },
     # code_11: fuzzy_search_score
     {
         "id": "code_11_mutant_1",
         "task_id": "code_11",
         "description": "Returns negative scores on match",
-        "code": '''
+        "code": """
 def fuzzy_search_score(query: str, target: str) -> int:
     # Bug: inverted score
     return -len(query)
-''',
+""",
     },
     {
         "id": "code_11_mutant_2",
         "task_id": "code_11",
         "description": "Returns 0 for exact match",
-        "code": '''
+        "code": """
 def fuzzy_search_score(query: str, target: str) -> int:
     if query == target:
         return 0  # Bug: exact match gives 0
     return 1 if query in target else 0
-''',
+""",
     },
     # code_12: simple_caesar_cipher
     {
         "id": "code_12_mutant_1",
         "task_id": "code_12",
         "description": "Inverts shift direction (subtracts instead of adds)",
-        "code": '''
+        "code": """
 def simple_caesar_cipher(text: str, shift: int) -> str:
     res = []
     for c in text:
@@ -434,52 +434,52 @@ def simple_caesar_cipher(text: str, shift: int) -> str:
         else:
             res.append(c)
     return "".join(res)
-''',
+""",
     },
     {
         "id": "code_12_mutant_2",
         "task_id": "code_12",
         "description": "Corrupts non-alphabetic characters like punctuation",
-        "code": '''
+        "code": """
 def simple_caesar_cipher(text: str, shift: int) -> str:
     res = []
     for c in text:
         # Bug: shifts ALL ascii characters including spaces and punctuation
         res.append(chr((ord(c) + shift) % 128))
     return "".join(res)
-''',
+""",
     },
     # code_13: matrix_transpose_ragged
     {
         "id": "code_13_mutant_1",
         "task_id": "code_13",
         "description": "Drops ragged elements without fill_value padding",
-        "code": '''
+        "code": """
 def matrix_transpose_ragged(matrix: list[list[any]], fill_value: any = None) -> list[list[any]]:
     if not matrix or all(len(r) == 0 for r in matrix):
         return []
     # Bug: zip without zip_longest drops longer rows
     return [list(col) for col in zip(*matrix)]
-''',
+""",
     },
     {
         "id": "code_13_mutant_2",
         "task_id": "code_13",
         "description": "Returns original matrix without transposing",
-        "code": '''
+        "code": """
 def matrix_transpose_ragged(matrix: list[list[any]], fill_value: any = None) -> list[list[any]]:
     if not matrix or all(len(r) == 0 for r in matrix):
         return []
     # Bug: returns identity without transposing
     return [list(r) for r in matrix]
-''',
+""",
     },
     # code_14: run_length_compress
     {
         "id": "code_14_mutant_1",
         "task_id": "code_14",
         "description": "Off-by-one count: 0-indexed run lengths",
-        "code": '''
+        "code": """
 def run_length_compress(items: list[any]) -> list[tuple[any, int]]:
     if not items:
         return []
@@ -495,27 +495,27 @@ def run_length_compress(items: list[any]) -> list[tuple[any, int]]:
             count = 0
     out.append((curr, count))
     return out
-''',
+""",
     },
     {
         "id": "code_14_mutant_2",
         "task_id": "code_14",
         "description": "Aggregates non-consecutive duplicate runs globally",
-        "code": '''
+        "code": """
 from collections import Counter
 
 def run_length_compress(items: list[any]) -> list[tuple[any, int]]:
     # Bug: counts globally instead of consecutive runs
     counts = Counter(items)
     return list(counts.items())
-''',
+""",
     },
     # code_15: parse_duration_string
     {
         "id": "code_15_mutant_1",
         "task_id": "code_15",
         "description": "Ignores seconds component 's'",
-        "code": '''
+        "code": """
 import re
 
 def parse_duration_string(s: str) -> int:
@@ -528,13 +528,13 @@ def parse_duration_string(s: str) -> int:
         elif unit == 'm': total += v * 60
         # Bug: drops 's' component
     return total
-''',
+""",
     },
     {
         "id": "code_15_mutant_2",
         "task_id": "code_15",
         "description": "Assumes minutes are 100 seconds instead of 60 seconds",
-        "code": '''
+        "code": """
 import re
 
 def parse_duration_string(s: str) -> int:
@@ -547,14 +547,14 @@ def parse_duration_string(s: str) -> int:
         elif unit == 'm': total += v * 100  # Bug: 100s per minute
         elif unit == 's': total += v
     return total
-''',
+""",
     },
     # code_16: sliding_window_median
     {
         "id": "code_16_mutant_1",
         "task_id": "code_16",
         "description": "Computes window mean instead of window median",
-        "code": '''
+        "code": """
 def sliding_window_median(nums: list[float], k: int) -> list[float]:
     if not nums or k <= 0 or k > len(nums):
         return []
@@ -564,13 +564,13 @@ def sliding_window_median(nums: list[float], k: int) -> list[float]:
         # Bug: calculates mean instead of median
         res.append(sum(win) / k)
     return res
-''',
+""",
     },
     {
         "id": "code_16_mutant_2",
         "task_id": "code_16",
         "description": "Off-by-one on window size (uses k-1 items)",
-        "code": '''
+        "code": """
 def sliding_window_median(nums: list[float], k: int) -> list[float]:
     if not nums or k <= 0 or k > len(nums):
         return []
@@ -580,14 +580,14 @@ def sliding_window_median(nums: list[float], k: int) -> list[float]:
         win = sorted(nums[i:i+k-1])
         res.append(win[len(win)//2])
     return res
-''',
+""",
     },
     # code_17: CircularBuffer
     {
         "id": "code_17_mutant_1",
         "task_id": "code_17",
         "description": "Always accepts enqueue even when buffer is full",
-        "code": '''
+        "code": """
 class CircularBuffer:
     def __init__(self, capacity: int):
         self.capacity = capacity
@@ -612,13 +612,13 @@ class CircularBuffer:
 
     def size(self) -> int:
         return len(self.data)
-''',
+""",
     },
     {
         "id": "code_17_mutant_2",
         "task_id": "code_17",
         "description": "Dequeue acts as LIFO stack (pop from end) instead of FIFO queue",
-        "code": '''
+        "code": """
 class CircularBuffer:
     def __init__(self, capacity: int):
         self.capacity = capacity
@@ -645,26 +645,26 @@ class CircularBuffer:
 
     def size(self) -> int:
         return len(self.data)
-''',
+""",
     },
     # code_18: deep_merge_dicts
     {
         "id": "code_18_mutant_1",
         "task_id": "code_18",
         "description": "Shallow overwrite on conflict instead of recursive deep merge",
-        "code": '''
+        "code": """
 def deep_merge_dicts(d1: dict, d2: dict) -> dict:
     res = dict(d1)
     # Bug: shallow dict.update replaces nested dicts completely
     res.update(d2)
     return res
-''',
+""",
     },
     {
         "id": "code_18_mutant_2",
         "task_id": "code_18",
         "description": "Returns empty dict if either operand is empty",
-        "code": '''
+        "code": """
 def deep_merge_dicts(d1: dict, d2: dict) -> dict:
     if not d1 or not d2:
         return {}  # Bug: returns empty
@@ -675,14 +675,14 @@ def deep_merge_dicts(d1: dict, d2: dict) -> dict:
         else:
             res[k] = v
     return res
-''',
+""",
     },
     # code_19: retry_with_backoff_simulator
     {
         "id": "code_19_mutant_1",
         "task_id": "code_19",
         "description": "Constant delay instead of exponential multiplier factor",
-        "code": '''
+        "code": """
 def retry_with_backoff_simulator(target_attempt: int, max_retries: int, base_delay: float = 1.0, factor: float = 2.0):
     delays = []
     total = 0.0
@@ -693,13 +693,13 @@ def retry_with_backoff_simulator(target_attempt: int, max_retries: int, base_del
         delays.append(d)
         total += d
     return (False, total, delays)
-''',
+""",
     },
     {
         "id": "code_19_mutant_2",
         "task_id": "code_19",
         "description": "Off-by-one retry count (allows max_retries + 1 attempts)",
-        "code": '''
+        "code": """
 def retry_with_backoff_simulator(target_attempt: int, max_retries: int, base_delay: float = 1.0, factor: float = 2.0):
     delays = []
     total = 0.0
@@ -711,14 +711,14 @@ def retry_with_backoff_simulator(target_attempt: int, max_retries: int, base_del
         delays.append(d)
         total += d
     return (False, total, delays)
-''',
+""",
     },
     # code_20: evaluate_simple_expression
     {
         "id": "code_20_mutant_1",
         "task_id": "code_20",
         "description": "Left-to-right evaluation ignoring standard operator precedence",
-        "code": '''
+        "code": """
 import re
 
 def evaluate_simple_expression(expr: str) -> int:
@@ -737,25 +737,25 @@ def evaluate_simple_expression(expr: str) -> int:
         elif op == '/': val //= num
         i += 2
     return val
-''',
+""",
     },
     {
         "id": "code_20_mutant_2",
         "task_id": "code_20",
         "description": "Uses float division / without truncation instead of integer division //",
-        "code": '''
+        "code": """
 def evaluate_simple_expression(expr: str) -> int:
     # Bug: eval with float division returns float
     val = eval(expr)  # Note: in real sandbox this might even be rejected
     return val
-''',
+""",
     },
     # Extra mutants on raw-solvable tasks to reach 42 total mutants
     {
         "id": "code_01_mutant_3",
         "task_id": "code_01",
         "description": "Returns dict with row index as key instead of header mapping",
-        "code": '''
+        "code": """
 def parse_simple_csv(csv_text: str):
     if not csv_text or not csv_text.strip():
         return []
@@ -767,19 +767,19 @@ def parse_simple_csv(csv_text: str):
         vals = [v.strip() for v in line.split(",")]
         rows.append({str(i): v for i, v in enumerate(vals)})
     return rows
-''',
+""",
     },
     {
         "id": "code_08_mutant_3",
         "task_id": "code_08",
         "description": "Always returns max(nums) + 1 instead of first missing integer",
-        "code": '''
+        "code": """
 def find_first_missing_positive(nums: list[int]) -> int:
     if not nums:
         return 1
     # Bug: returns max + 1, skipping holes
     pos = [x for x in nums if x > 0]
     return max(pos) + 1 if pos else 1
-''',
+""",
     },
 ]

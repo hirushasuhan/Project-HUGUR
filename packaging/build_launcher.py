@@ -113,7 +113,11 @@ def get_toolchain_info(compiler: Optional[str] = None) -> Dict[str, str]:
     rc_ver = "none"
     if rc_exec:
         try:
-            cmd = [rc_exec, "--version"] if "rc" not in Path(rc_exec).stem.lower() else [rc_exec, "/?"]
+            cmd = (
+                [rc_exec, "--version"]
+                if "rc" not in Path(rc_exec).stem.lower()
+                else [rc_exec, "/?"]
+            )
             p = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
             lines = (p.stdout or p.stderr).strip().splitlines()
             if lines:
@@ -133,7 +137,9 @@ def get_toolchain_info(compiler: Optional[str] = None) -> Dict[str, str]:
 def verify_launcher_pe(binary_path: Path) -> None:
     """Verifies that the compiled binary is a valid Windows PE file."""
     if not binary_path.is_file():
-        raise LauncherBuildError(f"Compiled launcher binary does not exist at {binary_path}")
+        raise LauncherBuildError(
+            f"Compiled launcher binary does not exist at {binary_path}"
+        )
 
     size = binary_path.stat().st_size
     if size < 512:
@@ -167,7 +173,9 @@ def build_launcher(
     if compiler:
         comp_exec = shutil.which(compiler)
         if not comp_exec:
-            raise CompilerNotFoundError(f"Specified compiler '{compiler}' not found on PATH.")
+            raise CompilerNotFoundError(
+                f"Specified compiler '{compiler}' not found on PATH."
+            )
         comp_type = compiler.lower()
         if "cl" in comp_type:
             flags = HARDENING_FLAGS_MSVC
@@ -195,6 +203,7 @@ def build_launcher(
     if icon_path and Path(icon_path).is_file():
         ico_resolved = Path(icon_path).resolve()
         import tempfile
+
         temp_dir_ctx = tempfile.TemporaryDirectory(prefix="pai_launcher_rc_")
         tmp_rc_dir = Path(temp_dir_ctx.name)
         rc_file = tmp_rc_dir / "launcher.rc"
@@ -204,14 +213,20 @@ def build_launcher(
             windres = shutil.which("windres")
             if windres:
                 out_res = tmp_rc_dir / "launcher_res.o"
-                p_rc = subprocess.run([windres, "-i", str(rc_file), "-o", str(out_res)], capture_output=True, text=True)
+                p_rc = subprocess.run(
+                    [windres, "-i", str(rc_file), "-o", str(out_res)],
+                    capture_output=True,
+                    text=True,
+                )
                 if p_rc.returncode == 0 and out_res.is_file():
                     res_obj = out_res
         elif comp_type == "cl":
             rc = shutil.which("rc")
             if rc:
                 out_res = tmp_rc_dir / "launcher.res"
-                p_rc = subprocess.run([rc, f"/fo{out_res}", str(rc_file)], capture_output=True, text=True)
+                p_rc = subprocess.run(
+                    [rc, f"/fo{out_res}", str(rc_file)], capture_output=True, text=True
+                )
                 if p_rc.returncode == 0 and out_res.is_file():
                     res_obj = out_res
 
@@ -241,7 +256,11 @@ def build_launcher(
                 pass
 
     verify_launcher_pe(target)
-    logger.info("Native launcher successfully compiled to %s (%d bytes)", target, target.stat().st_size)
+    logger.info(
+        "Native launcher successfully compiled to %s (%d bytes)",
+        target,
+        target.stat().st_size,
+    )
     return target
 
 

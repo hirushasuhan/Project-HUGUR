@@ -40,7 +40,9 @@ class TierPolicy(unittest.TestCase):
             self.assertEqual(b.max_context_bytes, 2 * MiB)
 
     def test_boundaries(self):
-        self.assertEqual(self.tier(512, 10).compute_tier, "BALANCED")    # 512 is not < 512
+        self.assertEqual(
+            self.tier(512, 10).compute_tier, "BALANCED"
+        )  # 512 is not < 512
         self.assertEqual(self.tier(2048, 10).compute_tier, "HIGH")
         self.assertEqual(self.tier(8000, 74).compute_tier, "HIGH")
         self.assertEqual(self.tier(8000, 75).compute_tier, "BALANCED")
@@ -52,7 +54,10 @@ class TierPolicy(unittest.TestCase):
         self.assertIn("low-battery", b.reasons)
 
     def test_battery_on_ac_is_ignored(self):
-        self.assertEqual(self.tier(8000, 40, battery={"percent": 5, "on_ac": True}).compute_tier, "HIGH")
+        self.assertEqual(
+            self.tier(8000, 40, battery={"percent": 5, "on_ac": True}).compute_tier,
+            "HIGH",
+        )
 
     def test_saturated_cpu_halves_threads(self):
         b = self.tier(8000, 40, cpu=97)
@@ -68,9 +73,17 @@ class TierPolicy(unittest.TestCase):
 class Snapshot(unittest.TestCase):
     def test_snapshot_shape_and_ipc_json(self):
         import json
+
         t = HardwareTelemetry(cpu_sample_ms=0)
         snap = t.get_system_snapshot()
-        for k in ("schema_version", "source", "cpu_cores", "memory_load_pct", "battery", "budget"):
+        for k in (
+            "schema_version",
+            "source",
+            "cpu_cores",
+            "memory_load_pct",
+            "battery",
+            "budget",
+        ):
             self.assertIn(k, snap)
         json.dumps(HardwareTelemetry.to_ipc_dict(snap))  # must be serialisable
 

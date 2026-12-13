@@ -53,16 +53,24 @@ def trim_own_and_sidecar_working_sets() -> int:
 def list_loaded_ollama_models(timeout: float = 1.2) -> List[str]:
     """Queries loopback Ollama `/api/ps` for currently VRAM/RAM-resident models."""
     try:
-        req = urllib.request.Request("http://127.0.0.1:11434/api/ps", headers={"User-Agent": "PAI-MemOpt/1.0"})
+        req = urllib.request.Request(
+            "http://127.0.0.1:11434/api/ps", headers={"User-Agent": "PAI-MemOpt/1.0"}
+        )
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         with opener.open(req, timeout=timeout) as resp:
             data = json.loads(resp.read(1024 * 1024).decode("utf-8", errors="replace"))
-        return [str(m.get("name") or m.get("model") or "").strip() for m in data.get("models", []) if m]
+        return [
+            str(m.get("name") or m.get("model") or "").strip()
+            for m in data.get("models", [])
+            if m
+        ]
     except Exception:
         return []
 
 
-def evict_ollama_loaded_models(except_model: Optional[str] = None, timeout: float = 2.0) -> List[str]:
+def evict_ollama_loaded_models(
+    except_model: Optional[str] = None, timeout: float = 2.0
+) -> List[str]:
     """Evicts resident Ollama models from VRAM/RAM immediately using keep_alive=0."""
     loaded = list_loaded_ollama_models(timeout=1.0)
     evicted: List[str] = []
@@ -73,11 +81,16 @@ def evict_ollama_loaded_models(except_model: Optional[str] = None, timeout: floa
         if except_low and m_name.lower() == except_low:
             continue
         try:
-            payload = json.dumps({"model": m_name, "keep_alive": 0, "prompt": "", "stream": False}).encode("utf-8")
+            payload = json.dumps(
+                {"model": m_name, "keep_alive": 0, "prompt": "", "stream": False}
+            ).encode("utf-8")
             req = urllib.request.Request(
                 "http://127.0.0.1:11434/api/generate",
                 data=payload,
-                headers={"Content-Type": "application/json", "User-Agent": "PAI-MemOpt/1.0"},
+                headers={
+                    "Content-Type": "application/json",
+                    "User-Agent": "PAI-MemOpt/1.0",
+                },
                 method="POST",
             )
             with opener.open(req, timeout=timeout):
@@ -131,8 +144,16 @@ def prepare_memory_for_engine(
     mgr = sidecar_mgr or local_sidecars.SidecarRuntimeManager()
 
     # 1. Mutual-exclusion swap between llama.cpp, stable-diffusion.cpp, and Ollama
-    if stop_all_sidecars or target_engine in ("sd.cpp", "stable-diffusion.cpp", "ollama", "manual"):
-        if mgr.is_llama_server_running(timeout=0.4) or getattr(mgr, "_llama_proc", None) is not None:
+    if stop_all_sidecars or target_engine in (
+        "sd.cpp",
+        "stable-diffusion.cpp",
+        "ollama",
+        "manual",
+    ):
+        if (
+            mgr.is_llama_server_running(timeout=0.4)
+            or getattr(mgr, "_llama_proc", None) is not None
+        ):
             mgr.stop_llama_server()
             actions.append("Stopped idle llama.cpp sidecar server")
 
@@ -197,6 +218,8 @@ def get_memory_optimizer_status(
         "llama_running": llama_up,
         "ollama_loaded_models": ollama_loaded,
         "active_engines": active_engines,
-        "top_external_apps": get_top_external_memory_consumers(limit=4) if include_top_apps else [],
+        "top_external_apps": get_top_external_memory_consumers(limit=4)
+        if include_top_apps
+        else [],
     }
     return res

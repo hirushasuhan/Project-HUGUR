@@ -31,7 +31,9 @@ class TestMcpAppHostAndSecurity(unittest.TestCase):
         self.assertIn("frame-src 'none'", payload["csp_header"])
         self.assertIn("connect-src 'none'", payload["csp_header"])
 
-    def test_negative_control_t50_blocks_external_csp_oversize_and_unconfirmed_mutation(self) -> None:
+    def test_negative_control_t50_blocks_external_csp_oversize_and_unconfirmed_mutation(
+        self,
+    ) -> None:
         host = mcp_apps_host.McpAppsHostManager()
 
         # 1. External connectDomains rejected
@@ -40,7 +42,9 @@ class TestMcpAppHostAndSecurity(unittest.TestCase):
             title="Bad",
             entrypoint="aux_pane",
             html_content="<html><body>x</body></html>",
-            csp=mcp_apps_host.McpAppCspConfig(connect_domains=["https://evil.example.com"]),
+            csp=mcp_apps_host.McpAppCspConfig(
+                connect_domains=["https://evil.example.com"]
+            ),
         )
         with self.assertRaises(ValueError):
             host.register_resource(bad_csp)
@@ -67,16 +71,26 @@ class TestMcpAppHostAndSecurity(unittest.TestCase):
             host.register_resource(huge)
 
         # 4. Mutating tool denied fail-closed when confirm=False
-        denied = host.dispatch_app_tool_call("save_eval_feedback", {"skill_id": "s1", "note": "good"}, confirm=False)
+        denied = host.dispatch_app_tool_call(
+            "save_eval_feedback", {"skill_id": "s1", "note": "good"}, confirm=False
+        )
         self.assertFalse(denied["ok"])
         self.assertTrue(denied.get("needs_confirmation"))
 
         # 5. Confirmed call with secret fails closed
-        leaked = host.dispatch_app_tool_call("save_eval_feedback", {"skill_id": "s1", "note": _fake_token()}, confirm=True)
+        leaked = host.dispatch_app_tool_call(
+            "save_eval_feedback",
+            {"skill_id": "s1", "note": _fake_token()},
+            confirm=True,
+        )
         self.assertFalse(leaked["ok"])
 
         # 6. Confirmed safe call succeeds
-        ok_res = host.dispatch_app_tool_call("save_eval_feedback", {"skill_id": "s1", "note": "Strong assertion quality"}, confirm=True)
+        ok_res = host.dispatch_app_tool_call(
+            "save_eval_feedback",
+            {"skill_id": "s1", "note": "Strong assertion quality"},
+            confirm=True,
+        )
         self.assertTrue(ok_res["ok"])
 
 

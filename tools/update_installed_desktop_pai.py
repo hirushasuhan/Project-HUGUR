@@ -1,4 +1,5 @@
 """Update the Desktop-installed PAI Studio installation with latest code and UI."""
+
 import logging
 import os
 import shutil
@@ -30,9 +31,20 @@ def update_pai_installation():
         try:
             import subprocess
             import time
+
             flags = 0x08000000  # CREATE_NO_WINDOW
-            subprocess.run(["taskkill", "/F", "/IM", "hugur-desktop.exe"], shell=False, creationflags=flags, capture_output=True)
-            subprocess.run(["taskkill", "/F", "/IM", "pai-desktop.exe"], shell=False, creationflags=flags, capture_output=True)
+            subprocess.run(
+                ["taskkill", "/F", "/IM", "hugur-desktop.exe"],
+                shell=False,
+                creationflags=flags,
+                capture_output=True,
+            )
+            subprocess.run(
+                ["taskkill", "/F", "/IM", "pai-desktop.exe"],
+                shell=False,
+                creationflags=flags,
+                capture_output=True,
+            )
             out = subprocess.check_output(
                 [
                     "powershell.exe",
@@ -53,21 +65,39 @@ def update_pai_installation():
                     if pid > 0 and pid != os.getpid():
                         pids.add(pid)
             for pid in pids:
-                subprocess.run(["taskkill", "/F", "/PID", str(pid)], shell=False, creationflags=flags, capture_output=True)
+                subprocess.run(
+                    ["taskkill", "/F", "/PID", str(pid)],
+                    shell=False,
+                    creationflags=flags,
+                    capture_output=True,
+                )
             time.sleep(0.4)
         except Exception as e:
             _log.warning("Could not stop running PAI processes: %s", e)
 
     # 1. Update native binary
-    release_exe = repo_root / "desktop" / "src-tauri" / "target" / "release" / "hugur-desktop.exe"
+    release_exe = (
+        repo_root / "desktop" / "src-tauri" / "target" / "release" / "hugur-desktop.exe"
+    )
     if not release_exe.is_file():
-        release_exe = repo_root / "desktop" / "src-tauri" / "target" / "release" / "pai-desktop.exe"
+        release_exe = (
+            repo_root
+            / "desktop"
+            / "src-tauri"
+            / "target"
+            / "release"
+            / "pai-desktop.exe"
+        )
     if release_exe.is_file():
         for exe_name in ("hugur-desktop.exe", "pai-desktop.exe"):
             dest_exe = target_pai / exe_name
             try:
                 shutil.copy2(release_exe, dest_exe)
-                _log.info("Updated native binary: %s (%d bytes)", dest_exe, release_exe.stat().st_size)
+                _log.info(
+                    "Updated native binary: %s (%d bytes)",
+                    dest_exe,
+                    release_exe.stat().st_size,
+                )
             except Exception as e:
                 _log.warning("Could not copy %s: %s", dest_exe, e)
             repo_desktop_exe = repo_root / "desktop" / exe_name
@@ -80,8 +110,8 @@ def update_pai_installation():
     # 2. Update UI files across canonical locations
     ui_src = repo_root / "desktop" / "ui"
     ui_destinations = [
-        target_pai / "ui",                             # flat ui/
-        target_pai / "desktop" / "ui",                 # canonical desktop/ui/
+        target_pai / "ui",  # flat ui/
+        target_pai / "desktop" / "ui",  # canonical desktop/ui/
     ]
     if (target_pai / "index.html").is_file() or (target_pai / "app.js").is_file():
         ui_destinations.append(target_pai)
@@ -126,16 +156,29 @@ def update_pai_installation():
         ("desktop/desktop_launcher.py", target_pai / "desktop_launcher.py"),
         ("desktop/desktop_launcher.py", target_pai / "desktop" / "desktop_launcher.py"),
         ("desktop/apply_pending_update.py", target_pai / "apply_pending_update.py"),
-        ("desktop/apply_pending_update.py", target_pai / "desktop" / "apply_pending_update.py"),
-        ("desktop/bin/pai_folder_picker.exe", target_pai / "bin" / "pai_folder_picker.exe"),
-        ("desktop/bin/pai_folder_picker.exe", target_pai / "desktop" / "bin" / "pai_folder_picker.exe"),
+        (
+            "desktop/apply_pending_update.py",
+            target_pai / "desktop" / "apply_pending_update.py",
+        ),
+        (
+            "desktop/bin/pai_folder_picker.exe",
+            target_pai / "bin" / "pai_folder_picker.exe",
+        ),
+        (
+            "desktop/bin/pai_folder_picker.exe",
+            target_pai / "desktop" / "bin" / "pai_folder_picker.exe",
+        ),
     ]
 
     # Also sync core research modules & data files (do not let research/ shims overwrite canonical root files)
     for py_file in (repo_root / "research").glob("*.py"):
         if py_file.name not in {"desktop_launcher.py", "apply_pending_update.py"}:
-            backend_files.append((f"research/{py_file.name}", target_pai / py_file.name))
-        backend_files.append((f"research/{py_file.name}", target_pai / "research" / py_file.name))
+            backend_files.append(
+                (f"research/{py_file.name}", target_pai / py_file.name)
+            )
+        backend_files.append(
+            (f"research/{py_file.name}", target_pai / "research" / py_file.name)
+        )
     for data_name in (
         "model_profiles.json",
         "catalog.json",
@@ -146,7 +189,9 @@ def update_pai_installation():
         "ecc_commands_catalog.json",
     ):
         if (repo_root / "research" / data_name).is_file():
-            backend_files.append((f"research/{data_name}", target_pai / "research" / data_name))
+            backend_files.append(
+                (f"research/{data_name}", target_pai / "research" / data_name)
+            )
             backend_files.append((f"research/{data_name}", target_pai / data_name))
             backend_files.append((f"research/{data_name}", target_pai / data_name))
             if (target_pai / "router.py").is_file():
@@ -176,15 +221,26 @@ def update_pai_installation():
     try:
         sys.path.insert(0, str(repo_root))
         from packaging.build_launcher import build_launcher
+
         built_pai = build_launcher(bin_dir / "pai.exe")
         shutil.copy2(built_pai, bin_dir / "hugur.exe")
         stale_cmd = bin_dir / "hugur.cmd"
         if stale_cmd.is_file():
             stale_cmd.unlink()
-        _log.info("Built and installed CLI launchers: %s & %s", bin_dir / "hugur.exe", bin_dir / "pai.exe")
+        _log.info(
+            "Built and installed CLI launchers: %s & %s",
+            bin_dir / "hugur.exe",
+            bin_dir / "pai.exe",
+        )
     except Exception as e:
-        _log.warning("Could not build native CLI launcher (%s); installing hugur.cmd fallback", e)
-        py_rel = "..\\python\\python.exe" if (target_pai / "python" / "python.exe").is_file() else "python"
+        _log.warning(
+            "Could not build native CLI launcher (%s); installing hugur.cmd fallback", e
+        )
+        py_rel = (
+            "..\\python\\python.exe"
+            if (target_pai / "python" / "python.exe").is_file()
+            else "python"
+        )
         (bin_dir / "hugur.cmd").write_text(
             f'@echo off\r\nsetlocal\r\n"%~dp0{py_rel}" -B "%~dp0..\\research\\hugur.py" %*\r\n',
             encoding="utf-8",
@@ -195,6 +251,7 @@ def update_pai_installation():
     if pai_core_dest.is_file():
         import hashlib
         import json
+
         ver_str = "1.5.2-beta.2"
         if v_src.is_file():
             ver_str = v_src.read_text(encoding="utf-8").strip() or ver_str
@@ -212,12 +269,18 @@ def update_pai_installation():
                 }
             },
         }
-        (target_pai / "manifest.json").write_text(json.dumps(root_manifest, indent=2), encoding="utf-8")
-        _log.info("Updated root launcher manifest.json (bin/pai-core.exe sha256=%s...)", core_sha[:12])
+        (target_pai / "manifest.json").write_text(
+            json.dumps(root_manifest, indent=2), encoding="utf-8"
+        )
+        _log.info(
+            "Updated root launcher manifest.json (bin/pai-core.exe sha256=%s...)",
+            core_sha[:12],
+        )
 
     # Ensure bin_dir is registered in HKCU User PATH
     try:
         from desktop.bridge_server import ensure_win32_user_path_dir
+
         if ensure_win32_user_path_dir(str(bin_dir)):
             _log.info("Verified User PATH includes: %s", bin_dir)
     except Exception as e:
@@ -232,12 +295,14 @@ def update_pai_installation():
     sys.path.insert(0, str(repo_root / "tools"))
     try:
         import create_desktop_shortcut
+
         create_desktop_shortcut.create_shortcuts()
     except Exception as e:
         _log.warning("Could not refresh shortcut: %s", e)
 
     _log.info("Desktop HUGUR Studio software successfully updated!")
     return True
+
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")

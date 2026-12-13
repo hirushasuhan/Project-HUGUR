@@ -57,7 +57,13 @@ class TestCheckNPlus1(unittest.TestCase):
         if binary_bytes is None:
             # Create a file whose SHA-256 matches PINNED_BINARY_SHA256 if possible,
             # or copy from real core binary
-            real_bin = REPO_ROOT / "core" / "target" / "release" / ("pai-core.exe" if sys.platform == "win32" else "pai-core")
+            real_bin = (
+                REPO_ROOT
+                / "core"
+                / "target"
+                / "release"
+                / ("pai-core.exe" if sys.platform == "win32" else "pai-core")
+            )
             if real_bin.exists():
                 shutil.copy2(real_bin, core_exe)
             else:
@@ -84,7 +90,9 @@ class TestCheckNPlus1(unittest.TestCase):
 
     def test_verify_installed_copy_tampered_core_tree(self) -> None:
         """Asserts that a tampered core tree hash is detected and rejected."""
-        install_dir = self._create_mock_installed_dir(core_tree="0000000000000000000000000000000000000000")
+        install_dir = self._create_mock_installed_dir(
+            core_tree="0000000000000000000000000000000000000000"
+        )
         ok, res = verify_installed_copy(install_dir)
         self.assertFalse(ok)
         self.assertFalse(res["core_tree_match"])
@@ -92,14 +100,18 @@ class TestCheckNPlus1(unittest.TestCase):
 
     def test_verify_installed_copy_tampered_research_tree(self) -> None:
         """Asserts that a tampered research tree hash is detected and rejected."""
-        install_dir = self._create_mock_installed_dir(research_tree="ffffffffffffffffffffffffffffffffffffffff")
+        install_dir = self._create_mock_installed_dir(
+            research_tree="ffffffffffffffffffffffffffffffffffffffff"
+        )
         ok, res = verify_installed_copy(install_dir)
         self.assertFalse(ok)
         self.assertFalse(res["research_tree_match"])
 
     def test_verify_installed_copy_tampered_binary(self) -> None:
         """Asserts that an unpinned or tampered core binary hash is rejected."""
-        install_dir = self._create_mock_installed_dir(binary_bytes=b"tampered_binary_bytes")
+        install_dir = self._create_mock_installed_dir(
+            binary_bytes=b"tampered_binary_bytes"
+        )
         ok, res = verify_installed_copy(install_dir)
         self.assertFalse(ok)
         self.assertFalse(res["binary_match"])

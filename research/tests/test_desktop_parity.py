@@ -95,7 +95,9 @@ class TestCanonicalLayout(unittest.TestCase):
             match = stale_pattern.search(text)
             self.assertIsNone(
                 match,
-                f"Stale reference {match.group(0)!r} found in {fpath.relative_to(REPO_ROOT)}" if match else "",
+                f"Stale reference {match.group(0)!r} found in {fpath.relative_to(REPO_ROOT)}"
+                if match
+                else "",
             )
 
 
@@ -108,18 +110,29 @@ class TestForwardingShims(unittest.TestCase):
             self.assertTrue(shim_path.is_file(), f"Missing shim: {shim_path}")
             source = shim_path.read_text(encoding="utf-8")
             lines = source.splitlines()
-            self.assertLessEqual(len(lines), 60, f"Shim {shim_name} exceeded 60 lines ({len(lines)})")
+            self.assertLessEqual(
+                len(lines), 60, f"Shim {shim_name} exceeded 60 lines ({len(lines)})"
+            )
 
             tree = ast.parse(source, filename=shim_name)
             defs = [
-                n for n in ast.walk(tree)
+                n
+                for n in ast.walk(tree)
                 if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
             ]
-            self.assertEqual(defs, [], f"Shim {shim_name} must not duplicate function/class definitions")
+            self.assertEqual(
+                defs,
+                [],
+                f"Shim {shim_name} must not duplicate function/class definitions",
+            )
             for forbidden in ("ctypes", "ThreadingHTTPServer", "zipfile", "taskkill"):
-                self.assertNotIn(forbidden, source, f"Shim {shim_name} contains {forbidden!r}")
+                self.assertNotIn(
+                    forbidden, source, f"Shim {shim_name} contains {forbidden!r}"
+                )
 
-    def _run_py(self, code: str, cwd: Path, env_overrides: dict | None = None) -> subprocess.CompletedProcess:
+    def _run_py(
+        self, code: str, cwd: Path, env_overrides: dict | None = None
+    ) -> subprocess.CompletedProcess:
         env = os.environ.copy()
         env.pop("PYTHONPATH", None)
         if env_overrides:
@@ -189,7 +202,9 @@ class TestForwardingShims(unittest.TestCase):
             root = Path(tmp)
             res_dir = root / "research"
             res_dir.mkdir(parents=True)
-            shutil.copy2(RESEARCH_DIR / "desktop_launcher.py", res_dir / "desktop_launcher.py")
+            shutil.copy2(
+                RESEARCH_DIR / "desktop_launcher.py", res_dir / "desktop_launcher.py"
+            )
 
             # Negative control: without desktop/ or flat desktop_launcher.py, import must fail
             env = os.environ.copy()
@@ -216,7 +231,11 @@ class TestForwardingShims(unittest.TestCase):
                 encoding="utf-8",
             )
             pos = subprocess.run(
-                [sys.executable, "-c", "import desktop_launcher; ok, m = desktop_launcher.launch_desktop_app(); assert ok and m == 'flat-ok'; print('FLAT_OK')"],
+                [
+                    sys.executable,
+                    "-c",
+                    "import desktop_launcher; ok, m = desktop_launcher.launch_desktop_app(); assert ok and m == 'flat-ok'; print('FLAT_OK')",
+                ],
                 cwd=str(res_dir),
                 env=env,
                 capture_output=True,
@@ -268,23 +287,41 @@ class TestBridgeStaticUIResolution(unittest.TestCase):
         # 1. Canonical repo ui/ serving
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=5) as resp:
             self.assertEqual(resp.status, 200)
-            self.assertEqual(resp.read(), (REPO_ROOT / "desktop" / "ui" / "index.html").read_bytes())
+            self.assertEqual(
+                resp.read(), (REPO_ROOT / "desktop" / "ui" / "index.html").read_bytes()
+            )
 
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/app.js", timeout=5) as resp:
+        with urllib.request.urlopen(
+            f"http://127.0.0.1:{port}/app.js", timeout=5
+        ) as resp:
             self.assertEqual(resp.status, 200)
-            self.assertEqual(resp.read(), (REPO_ROOT / "desktop" / "ui" / "app.js").read_bytes())
+            self.assertEqual(
+                resp.read(), (REPO_ROOT / "desktop" / "ui" / "app.js").read_bytes()
+            )
 
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/manifest.json", timeout=5) as resp:
+        with urllib.request.urlopen(
+            f"http://127.0.0.1:{port}/manifest.json", timeout=5
+        ) as resp:
             self.assertEqual(resp.status, 200)
-            self.assertEqual(resp.read(), (REPO_ROOT / "desktop" / "ui" / "manifest.json").read_bytes())
+            self.assertEqual(
+                resp.read(),
+                (REPO_ROOT / "desktop" / "ui" / "manifest.json").read_bytes(),
+            )
 
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/favicon.ico", timeout=5) as resp:
+        with urllib.request.urlopen(
+            f"http://127.0.0.1:{port}/favicon.ico", timeout=5
+        ) as resp:
             self.assertEqual(resp.status, 200)
-            self.assertEqual(resp.read(), (REPO_ROOT / "desktop" / "ui" / "assets" / "hugur.ico").read_bytes())
+            self.assertEqual(
+                resp.read(),
+                (REPO_ROOT / "desktop" / "ui" / "assets" / "hugur.ico").read_bytes(),
+            )
 
         # Negative control: nonexistent static asset must return 404
         with self.assertRaises(urllib.error.HTTPError) as ctx:
-            urllib.request.urlopen(f"http://127.0.0.1:{port}/assets/does_not_exist.png", timeout=5)
+            urllib.request.urlopen(
+                f"http://127.0.0.1:{port}/assets/does_not_exist.png", timeout=5
+            )
         self.assertEqual(ctx.exception.code, 404)
         ctx.exception.close()
 
@@ -298,19 +335,31 @@ class TestBridgeStaticUIResolution(unittest.TestCase):
             (flat_dir / "assets").mkdir()
             (flat_dir / "assets" / "pai.ico").write_bytes(b"ICO_FLAT")
 
-            with patch.object(bridge_server, "__file__", str(flat_dir / "bridge_server.py")):
-                with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=5) as resp:
+            with patch.object(
+                bridge_server, "__file__", str(flat_dir / "bridge_server.py")
+            ):
+                with urllib.request.urlopen(
+                    f"http://127.0.0.1:{port}/", timeout=5
+                ) as resp:
                     self.assertEqual(resp.status, 200)
                     self.assertEqual(resp.read(), b"FLAT_INDEX")
-                with urllib.request.urlopen(f"http://127.0.0.1:{port}/app.js", timeout=5) as resp:
+                with urllib.request.urlopen(
+                    f"http://127.0.0.1:{port}/app.js", timeout=5
+                ) as resp:
                     self.assertEqual(resp.status, 200)
                     self.assertEqual(resp.read(), b"// FLAT_JS")
-                with urllib.request.urlopen(f"http://127.0.0.1:{port}/favicon.ico", timeout=5) as resp:
+                with urllib.request.urlopen(
+                    f"http://127.0.0.1:{port}/favicon.ico", timeout=5
+                ) as resp:
                     self.assertEqual(resp.status, 200)
                     self.assertEqual(resp.read(), b"ICO_FLAT")
 
     def test_get_pai_version_reads_ui_version(self):
-        expected_v = (REPO_ROOT / "desktop" / "ui" / "VERSION").read_text(encoding="utf-8").strip()
+        expected_v = (
+            (REPO_ROOT / "desktop" / "ui" / "VERSION")
+            .read_text(encoding="utf-8")
+            .strip()
+        )
         with patch.dict(os.environ, {"LOCALAPPDATA": ""}):
             self.assertEqual(get_pai_version(), expected_v)
 
@@ -320,7 +369,9 @@ class TestBridgeStaticUIResolution(unittest.TestCase):
             (tmp_dir / "ui").mkdir()
             (tmp_dir / "ui" / "VERSION").write_text("9.1.0-ui", encoding="utf-8")
             with patch.dict(os.environ, {"LOCALAPPDATA": ""}):
-                with patch.object(bridge_server, "__file__", str(tmp_dir / "bridge_server.py")):
+                with patch.object(
+                    bridge_server, "__file__", str(tmp_dir / "bridge_server.py")
+                ):
                     self.assertEqual(get_pai_version(), "9.1.0-ui")
 
 
@@ -328,13 +379,21 @@ class TestAntigravityRunSymbol(unittest.TestCase):
     """Verify FINDING-17 fix in _handle_antigravity_run."""
 
     def test_bridge_does_not_reference_broken_symbol(self):
-        bridge_text = (REPO_ROOT / "desktop" / "bridge_server.py").read_text(encoding="utf-8")
+        bridge_text = (REPO_ROOT / "desktop" / "bridge_server.py").read_text(
+            encoding="utf-8"
+        )
         self.assertNotIn("run_antigravity_continuous_agent", bridge_text)
         self.assertIn("run_antigravity_continuous_task", bridge_text)
 
     def test_negative_broken_symbol_absent_in_driver(self):
-        self.assertFalse(hasattr(antigravity_driver, "run_antigravity_continuous_agent"))
-        self.assertTrue(callable(getattr(antigravity_driver, "run_antigravity_continuous_task", None)))
+        self.assertFalse(
+            hasattr(antigravity_driver, "run_antigravity_continuous_agent")
+        )
+        self.assertTrue(
+            callable(
+                getattr(antigravity_driver, "run_antigravity_continuous_task", None)
+            )
+        )
 
     def test_handle_antigravity_run_non_team_calls_continuous_task(self):
         handler = PAIBridgeHandler.__new__(PAIBridgeHandler)
@@ -344,7 +403,9 @@ class TestAntigravityRunSymbol(unittest.TestCase):
         handler._send_json = lambda data, status=200: sent.append((status, data))
 
         # Negative control: empty task returns 400 and does not call driver
-        with patch("research.antigravity_driver.run_antigravity_continuous_task") as mock_neg:
+        with patch(
+            "research.antigravity_driver.run_antigravity_continuous_task"
+        ) as mock_neg:
             handler._handle_antigravity_run({"task": "   ", "use_team": False})
             self.assertEqual(len(sent), 1)
             self.assertEqual(sent[0][0], 400)
@@ -357,11 +418,21 @@ class TestAntigravityRunSymbol(unittest.TestCase):
             called.set()
             return (True, "ok")
 
-        with patch("desktop.bridge_server.ensure_ollama_server"), \
-             patch("desktop.bridge_server.append_log"), \
-             patch("research.antigravity_driver.run_antigravity_continuous_task", side_effect=_fake_task) as mock_task:
-            handler._handle_antigravity_run({"task": "Build a demo app", "use_team": False})
-            self.assertTrue(called.wait(timeout=3.0), "Background task did not invoke run_antigravity_continuous_task")
+        with (
+            patch("desktop.bridge_server.ensure_ollama_server"),
+            patch("desktop.bridge_server.append_log"),
+            patch(
+                "research.antigravity_driver.run_antigravity_continuous_task",
+                side_effect=_fake_task,
+            ) as mock_task,
+        ):
+            handler._handle_antigravity_run(
+                {"task": "Build a demo app", "use_team": False}
+            )
+            self.assertTrue(
+                called.wait(timeout=3.0),
+                "Background task did not invoke run_antigravity_continuous_task",
+            )
 
         mock_task.assert_called_once_with(
             "Build a demo app",

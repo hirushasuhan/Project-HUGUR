@@ -64,10 +64,14 @@ def sanitize_zip_path(arcname: str) -> str:
         raise ZipSecurityError(f"Absolute path detected in archive entry: {arcname}")
     norm = clean.strip("/")
     if ":" in norm:
-        raise ZipSecurityError(f"Drive or protocol path detected in archive entry: {arcname}")
+        raise ZipSecurityError(
+            f"Drive or protocol path detected in archive entry: {arcname}"
+        )
     parts = norm.split("/")
     if any(p in ("..", ".", "") for p in parts):
-        raise ZipSecurityError(f"Unsafe path traversal detected in archive entry: {arcname}")
+        raise ZipSecurityError(
+            f"Unsafe path traversal detected in archive entry: {arcname}"
+        )
     return norm
 
 
@@ -97,13 +101,19 @@ def create_deterministic_zip(source_dir: Path, out_zip: Path) -> Tuple[Path, str
     if tmp_zip.exists():
         tmp_zip.unlink()
 
-    with zipfile.ZipFile(tmp_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+    with zipfile.ZipFile(
+        tmp_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9
+    ) as zf:
         for arcname, file_path in all_files:
             data = file_path.read_bytes()
             zinfo = zipfile.ZipInfo(arcname, date_time=FIXED_ZIP_DATETIME)
             zinfo.compress_type = zipfile.ZIP_DEFLATED
             # Standard file permissions (0o644 / 0o755)
-            is_exec = arcname.endswith(".exe") or arcname.endswith(".bat") or arcname.endswith(".sh")
+            is_exec = (
+                arcname.endswith(".exe")
+                or arcname.endswith(".bat")
+                or arcname.endswith(".sh")
+            )
             zinfo.external_attr = (0o755 if is_exec else 0o644) << 16
             zf.writestr(zinfo, data)
 
@@ -140,7 +150,9 @@ def verify_portable_zip(zip_path: Path) -> Dict[str, Any]:
                 sanitize_zip_path(info.filename)
                 # Check for symlinks in external attributes
                 if (info.external_attr >> 16) & 0o170000 == 0o120000:
-                    raise ZipSecurityError(f"Symlink entry prohibited in zip: {info.filename}")
+                    raise ZipSecurityError(
+                        f"Symlink entry prohibited in zip: {info.filename}"
+                    )
             zf.extractall(temp_dir)
 
         manifest_path = temp_dir / "manifest.json"
@@ -175,21 +187,31 @@ def verify_portable_zip(zip_path: Path) -> Dict[str, Any]:
                 full_p = Path(root) / file
                 rel_p = full_p.relative_to(temp_dir).as_posix()
                 if rel_p not in files_map and rel_p != "manifest.json":
-                    raise PortableZipError(f"Unlisted file found in archive extraction: {rel_p}")
+                    raise PortableZipError(
+                        f"Unlisted file found in archive extraction: {rel_p}"
+                    )
 
         # Check required components
         plat = manifest.get("platform", "win-x64")
         if plat == "win-x64":
             if "bin/pai.exe" not in files_map:
-                raise PortableZipError("Required bin/pai.exe launcher missing from win-x64 archive")
+                raise PortableZipError(
+                    "Required bin/pai.exe launcher missing from win-x64 archive"
+                )
             if "bin/pai-core.exe" not in files_map:
-                raise PortableZipError("Required bin/pai-core.exe core missing from win-x64 archive")
+                raise PortableZipError(
+                    "Required bin/pai-core.exe core missing from win-x64 archive"
+                )
             verify_binary_format(temp_dir / "bin" / "pai.exe", platform="win-x64")
             verify_binary_format(temp_dir / "bin" / "pai-core.exe", platform="win-x64")
             if "install.bat" not in files_map:
-                raise PortableZipError("Required install.bat missing from win-x64 archive")
+                raise PortableZipError(
+                    "Required install.bat missing from win-x64 archive"
+                )
             if "uninstall.bat" not in files_map:
-                raise PortableZipError("Required uninstall.bat missing from win-x64 archive")
+                raise PortableZipError(
+                    "Required uninstall.bat missing from win-x64 archive"
+                )
 
         return {
             "valid": True,
@@ -315,14 +337,45 @@ def build_portable_zip(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Build PAI portable distribution zip.")
-    parser.add_argument("--tag", default=DEFAULT_TAG, help=f"Git tag to package (default: {DEFAULT_TAG})")
-    parser.add_argument("--out", default=None, help="Output zip file path (default: dist/PAI-Portable-<version>-<platform>.zip)")
-    parser.add_argument("--platform", default=DEFAULT_PLATFORM, choices=SUPPORTED_PLATFORMS, help=f"Target platform (default: {DEFAULT_PLATFORM})")
-    parser.add_argument("--binary", default=None, help="Path to evaluated pai-core executable")
-    parser.add_argument("--embed-python", default=None, help="Path to embedded Python runtime folder (dev only, requires --allow-unpinned-python)")
-    parser.add_argument("--allow-unpinned-python", action="store_true", help="Allow unpinned local Python directory (developer only)")
-    parser.add_argument("--embed-python-zip", default=None, help="Path to official embeddable Python zip")
-    parser.add_argument("--expected-python-sha256", default=PINNED_PYTHON_ZIP_SHA256, help="Expected Python zip SHA-256")
+    parser.add_argument(
+        "--tag",
+        default=DEFAULT_TAG,
+        help=f"Git tag to package (default: {DEFAULT_TAG})",
+    )
+    parser.add_argument(
+        "--out",
+        default=None,
+        help="Output zip file path (default: dist/PAI-Portable-<version>-<platform>.zip)",
+    )
+    parser.add_argument(
+        "--platform",
+        default=DEFAULT_PLATFORM,
+        choices=SUPPORTED_PLATFORMS,
+        help=f"Target platform (default: {DEFAULT_PLATFORM})",
+    )
+    parser.add_argument(
+        "--binary", default=None, help="Path to evaluated pai-core executable"
+    )
+    parser.add_argument(
+        "--embed-python",
+        default=None,
+        help="Path to embedded Python runtime folder (dev only, requires --allow-unpinned-python)",
+    )
+    parser.add_argument(
+        "--allow-unpinned-python",
+        action="store_true",
+        help="Allow unpinned local Python directory (developer only)",
+    )
+    parser.add_argument(
+        "--embed-python-zip",
+        default=None,
+        help="Path to official embeddable Python zip",
+    )
+    parser.add_argument(
+        "--expected-python-sha256",
+        default=PINNED_PYTHON_ZIP_SHA256,
+        help="Expected Python zip SHA-256",
+    )
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(message)s")

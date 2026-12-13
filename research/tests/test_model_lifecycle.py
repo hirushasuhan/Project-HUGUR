@@ -23,7 +23,9 @@ class TestModelLifecycle(unittest.TestCase):
     def setUp(self):
         self.temp_dir = tempfile.mkdtemp()
         self.models_root = Path(self.temp_dir) / "models"
-        self.manifests_dir = self.models_root / "manifests" / "registry.ollama.ai" / "library"
+        self.manifests_dir = (
+            self.models_root / "manifests" / "registry.ollama.ai" / "library"
+        )
         self.blobs_dir = self.models_root / "blobs"
         self.manifests_dir.mkdir(parents=True, exist_ok=True)
         self.blobs_dir.mkdir(parents=True, exist_ok=True)
@@ -43,28 +45,42 @@ class TestModelLifecycle(unittest.TestCase):
         m1_file = m1_dir / "1b"
 
         # Two layers: blob_unique and blob_shared
-        d_unique = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
-        d_shared = "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+        d_unique = (
+            "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+        )
+        d_shared = (
+            "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+        )
 
-        m1_file.write_text(json.dumps({
-            "schemaVersion": 2,
-            "config": {"digest": "sha256:cfg111"},
-            "layers": [
-                {"digest": d_unique, "size": 1048576}, # 1MB
-                {"digest": d_shared, "size": 2097152}, # 2MB
-            ]
-        }), encoding="utf-8")
+        m1_file.write_text(
+            json.dumps(
+                {
+                    "schemaVersion": 2,
+                    "config": {"digest": "sha256:cfg111"},
+                    "layers": [
+                        {"digest": d_unique, "size": 1048576},  # 1MB
+                        {"digest": d_shared, "size": 2097152},  # 2MB
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
 
         # Create another model (othermodel:2b) that shares d_shared
         m2_dir = self.manifests_dir / "othermodel"
         m2_dir.mkdir(parents=True, exist_ok=True)
         m2_file = m2_dir / "2b"
-        m2_file.write_text(json.dumps({
-            "schemaVersion": 2,
-            "layers": [
-                {"digest": d_shared, "size": 2097152},
-            ]
-        }), encoding="utf-8")
+        m2_file.write_text(
+            json.dumps(
+                {
+                    "schemaVersion": 2,
+                    "layers": [
+                        {"digest": d_shared, "size": 2097152},
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
 
         # Create the blob files on disk
         b_unique = self.blobs_dir / d_unique.replace(":", "-")
@@ -79,7 +95,10 @@ class TestModelLifecycle(unittest.TestCase):
         self.assertTrue(b_unique.is_file())
         self.assertTrue(b_shared.is_file())
 
-        with patch("desktop.bridge_server.get_model_storage_path", return_value=str(self.models_root)):
+        with patch(
+            "desktop.bridge_server.get_model_storage_path",
+            return_value=str(self.models_root),
+        ):
             with patch("desktop.bridge_server.ensure_ollama_server"):
                 ok, msg = delete_local_model("testmodel:1b")
 
@@ -98,9 +117,15 @@ class TestModelLifecycle(unittest.TestCase):
         set_current_model("deleteme:latest")
         self.assertEqual(get_current_model(), "deleteme:latest")
 
-        with patch("desktop.bridge_server.get_model_storage_path", return_value=str(self.models_root)):
+        with patch(
+            "desktop.bridge_server.get_model_storage_path",
+            return_value=str(self.models_root),
+        ):
             with patch("desktop.bridge_server.ensure_ollama_server"):
-                with patch("desktop.bridge_server.get_all_installed_local_models", return_value=([{"name": "fallback:3b"}], True)):
+                with patch(
+                    "desktop.bridge_server.get_all_installed_local_models",
+                    return_value=([{"name": "fallback:3b"}], True),
+                ):
                     ok, msg = delete_local_model("deleteme:latest")
 
         self.assertTrue(ok)

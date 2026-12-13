@@ -48,7 +48,10 @@ class MockModelServer:
                 if outer.handler_fn:
                     status_code, resp_payload = outer.handler_fn(data)
                 else:
-                    status_code, resp_payload = 200, {"response": "def add(a, b): return a + b"}
+                    status_code, resp_payload = (
+                        200,
+                        {"response": "def add(a, b): return a + b"},
+                    )
 
                 self.send_response(status_code)
                 self.send_header("Content-Type", "application/json")
@@ -86,6 +89,7 @@ class TestPaiCodeEndToEnd(unittest.TestCase):
 
     def test_zero_shot_pass(self):
         """Scenario 1: Model generates test and correct solution zero-shot (exit 0)."""
+
         def handle(req):
             prompt = req.get("prompt", "")
             if "Write a Python test suite" in prompt:
@@ -102,12 +106,7 @@ class TestPaiCodeEndToEnd(unittest.TestCase):
                 }
             elif "Write a Python solution" in prompt:
                 return 200, {
-                    "response": (
-                        "```python\n"
-                        "def add(a, b):\n"
-                        "    return a + b\n"
-                        "```"
-                    )
+                    "response": ("```python\ndef add(a, b):\n    return a + b\n```")
                 }
             return 200, {"response": ""}
 
@@ -115,8 +114,10 @@ class TestPaiCodeEndToEnd(unittest.TestCase):
         argv = [
             "code",
             "Implement add(a, b)",
-            "--out", self.tmp_dir,
-            "--model", "test-model",
+            "--out",
+            self.tmp_dir,
+            "--model",
+            "test-model",
             "--json",
         ]
         ret = pai.main(argv)
@@ -161,10 +162,7 @@ class TestPaiCodeEndToEnd(unittest.TestCase):
                 repair_calls += 1
                 return 200, {
                     "response": (
-                        "```python\n"
-                        "def add(a, b):\n"
-                        "    return a + b  # Corrected\n"
-                        "```"
+                        "```python\ndef add(a, b):\n    return a + b  # Corrected\n```"
                     )
                 }
             return 200, {"response": ""}
@@ -173,8 +171,10 @@ class TestPaiCodeEndToEnd(unittest.TestCase):
         argv = [
             "code",
             "Implement add(a, b)",
-            "--out", self.tmp_dir,
-            "--model", "test-model",
+            "--out",
+            self.tmp_dir,
+            "--model",
+            "test-model",
             "--json",
         ]
         ret = pai.main(argv)
@@ -188,6 +188,7 @@ class TestPaiCodeEndToEnd(unittest.TestCase):
 
     def test_exhausted_repairs_exit_2(self):
         """Scenario 3: Model fails across all repair iterations (exit 2, not staged)."""
+
         def handle(req):
             prompt = req.get("prompt", "")
             if "Write a Python test suite" in prompt:
@@ -203,10 +204,7 @@ class TestPaiCodeEndToEnd(unittest.TestCase):
             # Solution and repairs always buggy
             return 200, {
                 "response": (
-                    "```python\n"
-                    "def add(a, b):\n"
-                    "    return 0  # Persistent bug\n"
-                    "```"
+                    "```python\ndef add(a, b):\n    return 0  # Persistent bug\n```"
                 )
             }
 
@@ -214,19 +212,25 @@ class TestPaiCodeEndToEnd(unittest.TestCase):
         argv = [
             "code",
             "Implement add(a, b)",
-            "--out", self.tmp_dir,
-            "--model", "test-model",
-            "--max-repairs", "2",
+            "--out",
+            self.tmp_dir,
+            "--model",
+            "test-model",
+            "--max-repairs",
+            "2",
             "--json",
         ]
         ret = pai.main(argv)
         self.assertEqual(ret, 2, "Exhausted repairs must return exit 2")
 
         sol_file = os.path.join(self.tmp_dir, "solution.py")
-        self.assertFalse(os.path.exists(sol_file), "Failed runs must NOT stage artifacts")
+        self.assertFalse(
+            os.path.exists(sol_file), "Failed runs must NOT stage artifacts"
+        )
 
     def test_collision_exit_4(self):
         """Scenario 4: Collision without --overwrite returns exit 4; with --overwrite passes (exit 0)."""
+
         def handle(req):
             prompt = req.get("prompt", "")
             if "Write a Python test suite" in prompt:
@@ -240,12 +244,7 @@ class TestPaiCodeEndToEnd(unittest.TestCase):
                     )
                 }
             return 200, {
-                "response": (
-                    "```python\n"
-                    "def add(a, b):\n"
-                    "    return a + b\n"
-                    "```"
-                )
+                "response": ("```python\ndef add(a, b):\n    return a + b\n```")
             }
 
         self.mock_server.handler_fn = handle
@@ -259,8 +258,10 @@ class TestPaiCodeEndToEnd(unittest.TestCase):
         argv = [
             "code",
             "Implement add(a, b)",
-            "--out", self.tmp_dir,
-            "--model", "test-model",
+            "--out",
+            self.tmp_dir,
+            "--model",
+            "test-model",
             "--json",
         ]
         ret = pai.main(argv)
@@ -270,8 +271,10 @@ class TestPaiCodeEndToEnd(unittest.TestCase):
         argv_overwrite = [
             "code",
             "Implement add(a, b)",
-            "--out", self.tmp_dir,
-            "--model", "test-model",
+            "--out",
+            self.tmp_dir,
+            "--model",
+            "test-model",
             "--overwrite",
             "--json",
         ]
@@ -283,14 +286,29 @@ class TestPaiCodeEndToEnd(unittest.TestCase):
     def test_probe_refusal_exit_5(self):
         """Scenario 5: Sandbox capability probe failure or router refusal returns exit 5."""
         # 5a. Sandbox behavioural probe refusal
-        with mock.patch("sandbox.probe_system_boundary", return_value=(False, "Mock boundary compromise")):
+        with mock.patch(
+            "sandbox.probe_system_boundary",
+            return_value=(False, "Mock boundary compromise"),
+        ):
             with self.assertRaises(SystemExit) as ctx:
-                pai.main(["code", "Implement add", "--out", self.tmp_dir, "--model", "test-model"])
-            self.assertEqual(ctx.exception.code, 5, "Probe refusal must trigger SystemExit(5)")
+                pai.main(
+                    [
+                        "code",
+                        "Implement add",
+                        "--out",
+                        self.tmp_dir,
+                        "--model",
+                        "test-model",
+                    ]
+                )
+            self.assertEqual(
+                ctx.exception.code, 5, "Probe refusal must trigger SystemExit(5)"
+            )
 
         # 5b. Router refusal when no --model override is provided and RAM insufficient
         with mock.patch.object(pai.ModelRouter, "route") as mock_route:
             from router import RouteDecision
+
             mock_route.return_value = RouteDecision(
                 selected_model=None,
                 kind="local",
@@ -307,6 +325,7 @@ class TestPaiCodeEndToEnd(unittest.TestCase):
 
     def test_vacuous_tests_exit_1(self):
         """Scenario 6: Vacuous test suite generated by model rejected by stub probe (exit 1)."""
+
         def handle(req):
             prompt = req.get("prompt", "")
             if "Write a Python test suite" in prompt:
@@ -326,8 +345,10 @@ class TestPaiCodeEndToEnd(unittest.TestCase):
         argv = [
             "code",
             "Implement add(a, b)",
-            "--out", self.tmp_dir,
-            "--model", "test-model",
+            "--out",
+            self.tmp_dir,
+            "--model",
+            "test-model",
             "--json",
         ]
         ret = pai.main(argv)
@@ -338,6 +359,7 @@ class TestPaiCodeEndToEnd(unittest.TestCase):
 
     def test_generator_error_exit_2(self):
         """Scenario 7: Generator error during repair records GENERATOR_ERROR and returns exit 2."""
+
         def handle(req):
             prompt = req.get("prompt", "")
             if "Write a Python test suite" in prompt:
@@ -353,10 +375,7 @@ class TestPaiCodeEndToEnd(unittest.TestCase):
             elif "Write a Python solution" in prompt:
                 return 200, {
                     "response": (
-                        "```python\n"
-                        "def add(a, b):\n"
-                        "    return 0  # Buggy initial\n"
-                        "```"
+                        "```python\ndef add(a, b):\n    return 0  # Buggy initial\n```"
                     )
                 }
             elif "Fix the Python solution" in prompt:
@@ -368,8 +387,10 @@ class TestPaiCodeEndToEnd(unittest.TestCase):
         argv = [
             "code",
             "Implement add(a, b)",
-            "--out", self.tmp_dir,
-            "--model", "test-model",
+            "--out",
+            self.tmp_dir,
+            "--model",
+            "test-model",
             "--json",
         ]
         ret = pai.main(argv)
@@ -390,6 +411,7 @@ class TestPaiCodeEndToEnd(unittest.TestCase):
 
     def test_ast_guard_rejection_exit_1(self):
         """Validates that solutions violating AST static guard are rejected (exit 1)."""
+
         def handle(req):
             prompt = req.get("prompt", "")
             if "Write a Python test suite" in prompt:
@@ -418,8 +440,10 @@ class TestPaiCodeEndToEnd(unittest.TestCase):
         argv = [
             "code",
             "Implement add(a, b)",
-            "--out", self.tmp_dir,
-            "--model", "test-model",
+            "--out",
+            self.tmp_dir,
+            "--model",
+            "test-model",
             "--json",
         ]
         ret = pai.main(argv)

@@ -139,7 +139,9 @@ def analyze_cross_check(
                 else:
                     row["root_cause_category"] = f"GATE_REJECTION_OTHER_{gt_stage}"
             else:
-                failure_msgs = " ".join(f.get("message", "") for f in (test_res.failures or []))
+                failure_msgs = " ".join(
+                    f.get("message", "") for f in (test_res.failures or [])
+                )
                 detail_str = test_res.detail or test_res.stderr or ""
                 all_text = detail_str + " " + failure_msgs
                 row["cross_check_status"] = "FAILED_TESTS"
@@ -189,20 +191,38 @@ def analyze_cross_check(
 def format_markdown_table(summary: Dict[str, Any]) -> str:
     lines = []
     lines.append(f"### Gate Recall Step 0 Diagnostic: {summary['arm'].upper()} Arm\n")
-    lines.append(f"- **Raw Solvable (Gate-Off)**: {summary['raw_solvable_count']} / {summary['total_tasks']} tasks")
-    lines.append(f"- **Gated Accepted (`pai code`)**: {summary['gated_accepted_count']} / {summary['total_tasks']} tasks")
-    lines.append(f"- **Gate Recall Drop**: {summary['rejected_raw_solvable_count']} tasks dropped\n")
+    lines.append(
+        f"- **Raw Solvable (Gate-Off)**: {summary['raw_solvable_count']} / {summary['total_tasks']} tasks"
+    )
+    lines.append(
+        f"- **Gated Accepted (`pai code`)**: {summary['gated_accepted_count']} / {summary['total_tasks']} tasks"
+    )
+    lines.append(
+        f"- **Gate Recall Drop**: {summary['rejected_raw_solvable_count']} tasks dropped\n"
+    )
 
     b = summary["breakdown_among_rejected"]
     lines.append("#### Root Cause Breakdown (Dropped Raw-Solvable Tasks):")
-    lines.append(f"- **Test-Wrongness** (Model wrote invalid/impossible tests): **{b['test_wrongness']}**")
-    lines.append(f"- **Verifier Codec Limitation (H5)** (EqualityHijackError on tuple/set/bytes): **{b['verifier_codec_limitation_h5']}**")
-    lines.append(f"- **Stub Probe Overstrict (H3)** (Valid tests rejected by stub probe): **{b['stub_probe_overstrict_h3']}**")
-    lines.append(f"- **Repair Loop Failure** (Valid tests, but candidate drifted/exhausted): **{b['repair_loop_failure']}**")
+    lines.append(
+        f"- **Test-Wrongness** (Model wrote invalid/impossible tests): **{b['test_wrongness']}**"
+    )
+    lines.append(
+        f"- **Verifier Codec Limitation (H5)** (EqualityHijackError on tuple/set/bytes): **{b['verifier_codec_limitation_h5']}**"
+    )
+    lines.append(
+        f"- **Stub Probe Overstrict (H3)** (Valid tests rejected by stub probe): **{b['stub_probe_overstrict_h3']}**"
+    )
+    lines.append(
+        f"- **Repair Loop Failure** (Valid tests, but candidate drifted/exhausted): **{b['repair_loop_failure']}**"
+    )
     lines.append(f"- **AST Guard False Positive**: **{b['ast_guard_false_positive']}**")
-    lines.append(f"- **No Tests Generated** (Model timeout): **{b['no_tests_generated']}**\n")
+    lines.append(
+        f"- **No Tests Generated** (Model timeout): **{b['no_tests_generated']}**\n"
+    )
 
-    lines.append("| Task ID | Task Name | Raw Solvable? | Gated Accepted? | Stage | Failing Stub | Cross-Check Status | Root Cause Category |")
+    lines.append(
+        "| Task ID | Task Name | Raw Solvable? | Gated Accepted? | Stage | Failing Stub | Cross-Check Status | Root Cause Category |"
+    )
     lines.append("|---|---|:---:|:---:|---|---|---|---|")
     for r in summary["rows"]:
         raw_s = "Yes" if r["raw_solvable"] else "No"
@@ -211,17 +231,23 @@ def format_markdown_table(summary: Dict[str, Any]) -> str:
         stage = r["termination_stage"] or "-"
         cc = r["cross_check_status"] or "-"
         cat = r["root_cause_category"] or "-"
-        lines.append(f"| `{r['task_id']}` | {r['task_name']} | {raw_s} | {g_acc} | `{stage}` | `{stub}` | {cc} | **{cat}** |")
+        lines.append(
+            f"| `{r['task_id']}` | {r['task_name']} | {raw_s} | {g_acc} | `{stage}` | `{stub}` | {cc} | **{cat}** |"
+        )
 
     return "\n".join(lines)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Gate Recall Diagnostics")
-    parser.add_argument("--gate-off", type=str, required=True, help="Path to gate-off JSONL")
+    parser.add_argument(
+        "--gate-off", type=str, required=True, help="Path to gate-off JSONL"
+    )
     parser.add_argument("--gated", type=str, required=True, help="Path to gated JSONL")
     parser.add_argument("--arm", type=str, default="english", help="Arm name")
-    parser.add_argument("--json", action="store_true", help="Output summary in JSON format")
+    parser.add_argument(
+        "--json", action="store_true", help="Output summary in JSON format"
+    )
 
     args = parser.parse_args()
     summary = analyze_cross_check(args.gate_off, args.gated, args.arm)

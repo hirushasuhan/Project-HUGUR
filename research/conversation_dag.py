@@ -45,7 +45,9 @@ def _sanitize_text_for_dag(text: str, max_len: int = 8000) -> str:
     clipped = raw[:max_len]
     secret_hit = ingest.scan_secret_content(clipped)
     if secret_hit:
-        raise ValueError(f"Blocked secret-bearing text from DAG persistence ({secret_hit}).")
+        raise ValueError(
+            f"Blocked secret-bearing text from DAG persistence ({secret_hit})."
+        )
     safe = ingest.defang_envelope_markers(clipped)
     safe = _OVERRIDE_TAG_RE.sub(
         lambda m: f"[DEFANGED:{(m.group(1) or m.group(2) or '').strip()}]",
@@ -104,7 +106,10 @@ class ConversationDAG:
     """Topic-scoped conversation tree isolating distinct discussion branches inside one chat."""
 
     def __init__(self, session_id: str = "default") -> None:
-        clean_sid = re.sub(r"[^a-zA-Z0-9_\-]", "_", (session_id or "default").strip()) or "default"
+        clean_sid = (
+            re.sub(r"[^a-zA-Z0-9_\-]", "_", (session_id or "default").strip())
+            or "default"
+        )
         self.session_id: str = clean_sid
         self.active_topic_id: Optional[str] = None
         self.branches: Dict[str, TopicBranch] = {}
@@ -131,7 +136,10 @@ class ConversationDAG:
         centroid_terms: Optional[Sequence[str]] = None,
         activate: bool = True,
     ) -> TopicBranch:
-        safe_label = _sanitize_text_for_dag(label or "General Topic", max_len=120) or "General Topic"
+        safe_label = (
+            _sanitize_text_for_dag(label or "General Topic", max_len=120)
+            or "General Topic"
+        )
         if self.active_topic_id and self.active_topic_id in self.branches and activate:
             self.branches[self.active_topic_id].status = "dormant"
         tid = f"topic_{uuid.uuid4().hex[:8]}"
@@ -141,7 +149,9 @@ class ConversationDAG:
             status="active" if activate else "dormant",
             parent_topic_id=parent_topic_id or self.active_topic_id,
             domain=domain or "general_knowledge",
-            centroid_terms=list(dict.fromkeys([str(t) for t in (centroid_terms or ()) if t]))[:12],
+            centroid_terms=list(
+                dict.fromkeys([str(t) for t in (centroid_terms or ()) if t])
+            )[:12],
             uses_workspace=bool(uses_workspace),
             last_active_at=time.time(),
         )
@@ -176,7 +186,11 @@ class ConversationDAG:
         safe_conclusion = (
             _sanitize_text_for_dag(distilled_conclusion, max_len=450)
             if distilled_conclusion
-            else (extract_distilled_conclusion(safe_content) if role_norm == "assistant" else "")
+            else (
+                extract_distilled_conclusion(safe_content)
+                if role_norm == "assistant"
+                else ""
+            )
         )
         branch = self.branches.get(topic_id)
         if branch is None:
@@ -184,7 +198,11 @@ class ConversationDAG:
             topic_id = branch.topic_id
 
         parent_id = branch.turn_ids[-1] if branch.turn_ids else None
-        entities = list(key_entities) if key_entities else _extract_topic_salience_terms(safe_content, max_terms=6)
+        entities = (
+            list(key_entities)
+            if key_entities
+            else _extract_topic_salience_terms(safe_content, max_terms=6)
+        )
         turn = ChatTurnNode(
             turn_id=f"turn_{uuid.uuid4().hex[:10]}",
             parent_turn_id=parent_id,
@@ -215,7 +233,9 @@ class ConversationDAG:
             branch.branch_summary = safe_content[:220]
         return turn
 
-    def get_branch_history(self, topic_id: Optional[str] = None, max_turns: int = 16) -> List[Dict[str, str]]:
+    def get_branch_history(
+        self, topic_id: Optional[str] = None, max_turns: int = 16
+    ) -> List[Dict[str, str]]:
         tid = topic_id or self.active_topic_id
         if not tid or tid not in self.branches:
             return []
@@ -229,17 +249,21 @@ class ConversationDAG:
 
     def list_branch_cards(self) -> List[Dict[str, Any]]:
         cards: List[Dict[str, Any]] = []
-        for tid, b in sorted(self.branches.items(), key=lambda kv: kv[1].last_active_at, reverse=True):
-            cards.append({
-                "topic_id": tid,
-                "label": b.label,
-                "status": b.status,
-                "domain": b.domain,
-                "turn_count": len(b.turn_ids),
-                "uses_workspace": b.uses_workspace,
-                "centroid_terms": b.centroid_terms[:6],
-                "summary": b.branch_summary[:180],
-            })
+        for tid, b in sorted(
+            self.branches.items(), key=lambda kv: kv[1].last_active_at, reverse=True
+        ):
+            cards.append(
+                {
+                    "topic_id": tid,
+                    "label": b.label,
+                    "status": b.status,
+                    "domain": b.domain,
+                    "turn_count": len(b.turn_ids),
+                    "uses_workspace": b.uses_workspace,
+                    "centroid_terms": b.centroid_terms[:6],
+                    "summary": b.branch_summary[:180],
+                }
+            )
         return cards
 
     def to_dict(self) -> Dict[str, Any]:
@@ -252,7 +276,9 @@ class ConversationDAG:
         }
 
     @classmethod
-    def from_dict(cls, payload: Dict[str, Any], session_id: str = "default") -> "ConversationDAG":
+    def from_dict(
+        cls, payload: Dict[str, Any], session_id: str = "default"
+    ) -> "ConversationDAG":
         dag = cls(session_id=str(payload.get("session_id") or session_id))
         dag.active_topic_id = payload.get("active_topic_id")
         for tid, raw_b in (payload.get("branches") or {}).items():
@@ -290,7 +316,9 @@ class ConversationDAG:
         base = Path(sessions_dir).resolve()
         base.mkdir(parents=True, exist_ok=True)
         target = (base / f"{self.session_id}_dag.json").resolve()
-        if not target.is_relative_to(base) or ingest._is_symlink_or_reparse(str(target)):
+        if not target.is_relative_to(base) or ingest._is_symlink_or_reparse(
+            str(target)
+        ):
             raise ValueError("Unsafe DAG session path rejected.")
         payload = self.to_dict()
         # Re-screen serialized snapshot fail-closed before touching disk (T48)
@@ -306,10 +334,17 @@ class ConversationDAG:
 
     @classmethod
     def load(cls, sessions_dir: Path, session_id: str) -> "ConversationDAG":
-        clean_sid = re.sub(r"[^a-zA-Z0-9_\-]", "_", (session_id or "default").strip()) or "default"
+        clean_sid = (
+            re.sub(r"[^a-zA-Z0-9_\-]", "_", (session_id or "default").strip())
+            or "default"
+        )
         base = Path(sessions_dir).resolve()
         target = (base / f"{clean_sid}_dag.json").resolve()
-        if not target.is_relative_to(base) or ingest._is_symlink_or_reparse(str(target)) or not target.is_file():
+        if (
+            not target.is_relative_to(base)
+            or ingest._is_symlink_or_reparse(str(target))
+            or not target.is_file()
+        ):
             return cls(session_id=clean_sid)
         try:
             payload = json.loads(target.read_text(encoding="utf-8"))

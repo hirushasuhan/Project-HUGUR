@@ -34,7 +34,14 @@ TEST_CONSTITUTION = b"1. Privacy first.\n"
 TEST_CONST_SHA = hashlib.sha256(TEST_CONSTITUTION).hexdigest()
 
 
-def make_test_release(base_dir, version="0.3.0", files=None, seed=TEST_SEED, const_sha=TEST_CONST_SHA, mutate=None):
+def make_test_release(
+    base_dir,
+    version="0.3.0",
+    files=None,
+    seed=TEST_SEED,
+    const_sha=TEST_CONST_SHA,
+    mutate=None,
+):
     d = tempfile.mkdtemp(dir=base_dir)
     payload_files = files or {
         "pai_core.bin": b"engine v" + version.encode("utf-8"),
@@ -65,11 +72,15 @@ class TestEd25519Differential(unittest.TestCase):
             bin_path = pai_core_bridge.find_core_binary()
             pai_core_bridge.check_handshake(bin_path)
         except Exception as exc:
-            raise unittest.SkipTest(f"pai-core binary not available or incompatible for platform: {exc}")
+            raise unittest.SkipTest(
+                f"pai-core binary not available or incompatible for platform: {exc}"
+            )
 
     def test_conformance_ed25519_vectors_parity(self):
         """Validates all 173 vectors in ed25519_vectors.json against both Python ref and Rust bridge."""
-        vec_path = os.path.join(os.path.dirname(__file__), "..", "conformance", "ed25519_vectors.json")
+        vec_path = os.path.join(
+            os.path.dirname(__file__), "..", "conformance", "ed25519_vectors.json"
+        )
         with open(vec_path, "r", encoding="utf-8") as f:
             data = json.load(f)
         for c in data["cases"]:
@@ -98,12 +109,16 @@ class TestEd25519Differential(unittest.TestCase):
         except ImportError:
             raise unittest.SkipTest("cryptography package not installed")
 
-        vec_path = os.path.join(os.path.dirname(__file__), "..", "conformance", "ed25519_vectors.json")
+        vec_path = os.path.join(
+            os.path.dirname(__file__), "..", "conformance", "ed25519_vectors.json"
+        )
         with open(vec_path, "r", encoding="utf-8") as f:
             data = json.load(f)
 
         for c in data["cases"]:
-            if not (c["id"].startswith("known_answer") or c["id"].startswith("rfc8032")):
+            if not (
+                c["id"].startswith("known_answer") or c["id"].startswith("rfc8032")
+            ):
                 continue
             pk = bytes.fromhex(c["public_key_hex"])
             msg = bytes.fromhex(c["message_hex"])
@@ -122,12 +137,20 @@ class TestEd25519Differential(unittest.TestCase):
                 message_hex=c["message_hex"],
                 signature_hex=c["signature_hex"],
             )
-            self.assertEqual(crypto_ok, c["expected"], f"cryptography mismatch on {c['id']}")
-            self.assertEqual(rust_ok, crypto_ok, f"Rust vs cryptography mismatch on {c['id']}")
+            self.assertEqual(
+                crypto_ok, c["expected"], f"cryptography mismatch on {c['id']}"
+            )
+            self.assertEqual(
+                rust_ok, crypto_ok, f"Rust vs cryptography mismatch on {c['id']}"
+            )
 
     def test_rfc8032_test_vector_1(self):
-        pk = bytes.fromhex("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")
-        sig = bytes.fromhex("e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b")
+        pk = bytes.fromhex(
+            "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+        )
+        sig = bytes.fromhex(
+            "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"
+        )
         msg = b""
 
         py_ok = ed25519_ref.verify(pk, msg, sig)
@@ -143,18 +166,20 @@ class TestEd25519Differential(unittest.TestCase):
         # Tampered message
         tampered_msg = b"x"
         self.assertFalse(ed25519_ref.verify(pk, tampered_msg, sig))
-        self.assertFalse(pai_core_bridge.call_core_bridge(
-            "verify_ed25519",
-            public_key_hex=pk.hex(),
-            message_hex=tampered_msg.hex(),
-            signature_hex=sig.hex(),
-        ))
+        self.assertFalse(
+            pai_core_bridge.call_core_bridge(
+                "verify_ed25519",
+                public_key_hex=pk.hex(),
+                message_hex=tampered_msg.hex(),
+                signature_hex=sig.hex(),
+            )
+        )
 
     def test_malleated_signature_rejected_both(self):
         msg = b"test message"
         sig = ed25519_ref.sign(TEST_SEED, msg)
         s = int.from_bytes(sig[32:], "little") + ed25519_ref.q
-        malleated_sig = sig[:32] + (s % (2 ** 256)).to_bytes(32, "little")
+        malleated_sig = sig[:32] + (s % (2**256)).to_bytes(32, "little")
 
         py_ok = ed25519_ref.verify(TEST_PUB, msg, malleated_sig)
         rust_ok = pai_core_bridge.call_core_bridge(
@@ -169,21 +194,25 @@ class TestEd25519Differential(unittest.TestCase):
     def test_invalid_lengths_rejected_both(self):
         for bad_pk in (b"", b"short", b"\x00" * 31, b"\x00" * 33):
             self.assertFalse(ed25519_ref.verify(bad_pk, b"m", b"\x00" * 64))
-            self.assertFalse(pai_core_bridge.call_core_bridge(
-                "verify_ed25519",
-                public_key_hex=bad_pk.hex(),
-                message_hex=b"m".hex(),
-                signature_hex=(b"\x00" * 64).hex(),
-            ))
+            self.assertFalse(
+                pai_core_bridge.call_core_bridge(
+                    "verify_ed25519",
+                    public_key_hex=bad_pk.hex(),
+                    message_hex=b"m".hex(),
+                    signature_hex=(b"\x00" * 64).hex(),
+                )
+            )
 
         for bad_sig in (b"", b"short", b"\x00" * 63, b"\x00" * 65):
             self.assertFalse(ed25519_ref.verify(TEST_PUB, b"m", bad_sig))
-            self.assertFalse(pai_core_bridge.call_core_bridge(
-                "verify_ed25519",
-                public_key_hex=TEST_PUB.hex(),
-                message_hex=b"m".hex(),
-                signature_hex=bad_sig.hex(),
-            ))
+            self.assertFalse(
+                pai_core_bridge.call_core_bridge(
+                    "verify_ed25519",
+                    public_key_hex=TEST_PUB.hex(),
+                    message_hex=b"m".hex(),
+                    signature_hex=bad_sig.hex(),
+                )
+            )
 
     def test_differential_mutation_fuzzing(self):
         """Runs 300 randomized mutations verifying 100% agreement between Python and Rust."""
@@ -193,26 +222,28 @@ class TestEd25519Differential(unittest.TestCase):
             msg = bytes(rng.getrandbits(8) for _ in range(msg_len))
             sig = ed25519_ref.sign(TEST_SEED, msg)
 
-            mut_type = rng.choice(["none", "flip_sig", "flip_pk", "flip_msg", "malleate_s", "random_sig"])
+            mut_type = rng.choice(
+                ["none", "flip_sig", "flip_pk", "flip_msg", "malleate_s", "random_sig"]
+            )
             mut_pk = bytearray(TEST_PUB)
             mut_sig = bytearray(sig)
             mut_msg = bytearray(msg)
 
             if mut_type == "flip_sig":
                 idx = rng.randint(0, len(mut_sig) - 1)
-                mut_sig[idx] ^= (1 << rng.randint(0, 7))
+                mut_sig[idx] ^= 1 << rng.randint(0, 7)
             elif mut_type == "flip_pk":
                 idx = rng.randint(0, len(mut_pk) - 1)
-                mut_pk[idx] ^= (1 << rng.randint(0, 7))
+                mut_pk[idx] ^= 1 << rng.randint(0, 7)
             elif mut_type == "flip_msg":
                 if len(mut_msg) > 0:
                     idx = rng.randint(0, len(mut_msg) - 1)
-                    mut_msg[idx] ^= (1 << rng.randint(0, 7))
+                    mut_msg[idx] ^= 1 << rng.randint(0, 7)
                 else:
                     mut_msg = bytearray(b"x")
             elif mut_type == "malleate_s":
                 s_val = int.from_bytes(mut_sig[32:], "little") + ed25519_ref.q
-                mut_sig[32:] = (s_val % (2 ** 256)).to_bytes(32, "little")
+                mut_sig[32:] = (s_val % (2**256)).to_bytes(32, "little")
             elif mut_type == "random_sig":
                 mut_sig = bytearray(rng.getrandbits(8) for _ in range(64))
 
@@ -235,7 +266,9 @@ class TestUpdaterDifferential(unittest.TestCase):
             bin_path = pai_core_bridge.find_core_binary()
             pai_core_bridge.check_handshake(bin_path)
         except Exception as exc:
-            raise unittest.SkipTest(f"pai-core binary not available or incompatible for platform: {exc}")
+            raise unittest.SkipTest(
+                f"pai-core binary not available or incompatible for platform: {exc}"
+            )
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="pai_updater_diff_")
@@ -253,7 +286,9 @@ class TestUpdaterDifferential(unittest.TestCase):
             "keys": [{"id": "rel-1", "public_hex": TEST_PUB.hex(), "revoked": revoked}],
             "constitution_sha256": const_sha,
         }
-        with open(os.path.join(self.trust_dir, "trust.json"), "w", encoding="utf-8") as f:
+        with open(
+            os.path.join(self.trust_dir, "trust.json"), "w", encoding="utf-8"
+        ) as f:
             json.dump(self.trust_cfg, f)
 
     def test_valid_release_differential(self):
@@ -370,6 +405,7 @@ class TestUpdaterDifferential(unittest.TestCase):
 
     def test_path_traversal_rejected_both(self):
         for evil in ("../evil.bin", "/abs/evil.bin", "a\\..\\b", "a/../../b", "C:evil"):
+
             def mutate(m, evil=evil):
                 doc = json.loads(m)
                 doc["files"][evil] = {"sha256": "0" * 64, "size": 1}
@@ -409,7 +445,7 @@ class TestUpdaterDifferential(unittest.TestCase):
         with open(spath, "rb") as f:
             raw = f.read()
         hex_str = raw.hex()
-        spaced = " ".join(hex_str[i:i+2] for i in range(0, len(hex_str), 2))
+        spaced = " ".join(hex_str[i : i + 2] for i in range(0, len(hex_str), 2))
         with open(spath, "w", encoding="ascii") as f:
             f.write(spaced + "\n")
 
@@ -596,7 +632,9 @@ class TestUpdaterDifferential(unittest.TestCase):
             "keys": [{"id": "bad-1", "public_hex": "zz" * 32, "revoked": False}],
             "constitution_sha256": TEST_CONST_SHA,
         }
-        with open(os.path.join(self.trust_dir, "trust.json"), "w", encoding="utf-8") as f:
+        with open(
+            os.path.join(self.trust_dir, "trust.json"), "w", encoding="utf-8"
+        ) as f:
             json.dump(invalid_trust, f)
 
         # Python Updater constructor raises ValueError (hard error)
@@ -654,7 +692,9 @@ class TestUpdaterDifferential(unittest.TestCase):
 
     def test_streaming_hash_large_payload_parity(self):
         large_data = b"PAI_STREAM_CHUNK" * (128 * 1024)  # 2 MiB
-        rel_dir = make_test_release(self.src_dir, version="0.3.0", files={"large.bin": large_data})
+        rel_dir = make_test_release(
+            self.src_dir, version="0.3.0", files={"large.bin": large_data}
+        )
         u = Updater(self.trust_dir, self.install_dir)
         py_res = u.verify_release(rel_dir)
         rust_res = pai_core_bridge.call_core_bridge(
@@ -699,10 +739,22 @@ class TestUpdaterDifferential(unittest.TestCase):
         """Small-order trust keys (identity, order 2, order 4) must be rejected on both sides."""
         rel_dir = make_test_release(self.src_dir, version="0.3.0")
         small_order_keys = [
-            ("identity", "0100000000000000000000000000000000000000000000000000000000000000"),
-            ("order_2", "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f"),
-            ("order_4_a", "0000000000000000000000000000000000000000000000000000000000000000"),
-            ("order_4_b", "0000000000000000000000000000000000000000000000000000000000000080"),
+            (
+                "identity",
+                "0100000000000000000000000000000000000000000000000000000000000000",
+            ),
+            (
+                "order_2",
+                "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+            ),
+            (
+                "order_4_a",
+                "0000000000000000000000000000000000000000000000000000000000000000",
+            ),
+            (
+                "order_4_b",
+                "0000000000000000000000000000000000000000000000000000000000000080",
+            ),
         ]
         for name, key_hex in small_order_keys:
             bad_cfg = {
@@ -793,6 +845,7 @@ class TestUpdaterDifferential(unittest.TestCase):
         4. Real pai-core binary verifies valid ed25519 signatures and rejects tampered signatures.
         """
         from unittest import mock
+
         orig_core = pai_core_bridge.PAI_USE_RUST_CORE
         orig_shadow = pai_core_bridge.PAI_SHADOW_COMPARE
         orig_fallback = pai_core_bridge.PAI_RUST_FALLBACK_PYTHON
@@ -804,10 +857,16 @@ class TestUpdaterDifferential(unittest.TestCase):
             r_valid = make_test_release(self.src_dir, version="0.3.0")
 
             def _py_ref_called(*args, **kwargs):
-                raise AssertionError("Python reference must not be called when PAI_SHADOW_COMPARE=0")
+                raise AssertionError(
+                    "Python reference must not be called when PAI_SHADOW_COMPARE=0"
+                )
 
-            with mock.patch.object(Updater, "_verify_release_py", side_effect=_py_ref_called):
-                with mock.patch.object(ed25519_ref, "verify", side_effect=_py_ref_called):
+            with mock.patch.object(
+                Updater, "_verify_release_py", side_effect=_py_ref_called
+            ):
+                with mock.patch.object(
+                    ed25519_ref, "verify", side_effect=_py_ref_called
+                ):
                     # Valid release verified authoritatively by real Rust core binary
                     rel = u.verify_release(r_valid, check_rollback=True)
                     self.assertEqual(rel.version, "0.3.0")
@@ -827,7 +886,9 @@ class TestUpdaterDifferential(unittest.TestCase):
                     self.assertTrue(pai_core_bridge.verify_ed25519(TEST_PUB, msg, sig))
                     bad_sig = bytearray(sig)
                     bad_sig[0] ^= 0xFF
-                    self.assertFalse(pai_core_bridge.verify_ed25519(TEST_PUB, msg, bytes(bad_sig)))
+                    self.assertFalse(
+                        pai_core_bridge.verify_ed25519(TEST_PUB, msg, bytes(bad_sig))
+                    )
         finally:
             pai_core_bridge.PAI_USE_RUST_CORE = orig_core
             pai_core_bridge.PAI_SHADOW_COMPARE = orig_shadow
@@ -841,6 +902,7 @@ class TestUpdaterDifferential(unittest.TestCase):
         2. Operations safely fall back to Python reference implementations.
         """
         from unittest import mock
+
         orig_core = pai_core_bridge.PAI_USE_RUST_CORE
         orig_fallback = pai_core_bridge.PAI_RUST_FALLBACK_PYTHON
         pai_core_bridge.PAI_USE_RUST_CORE = True
@@ -850,10 +912,16 @@ class TestUpdaterDifferential(unittest.TestCase):
             r_valid = make_test_release(self.src_dir, version="0.3.0")
 
             def _rust_called(*args, **kwargs):
-                raise AssertionError("Rust core binary must not be invoked when PAI_RUST_FALLBACK_PYTHON=1")
+                raise AssertionError(
+                    "Rust core binary must not be invoked when PAI_RUST_FALLBACK_PYTHON=1"
+                )
 
-            with mock.patch("pai_core_bridge.find_core_binary", side_effect=_rust_called):
-                with mock.patch("pai_core_bridge.call_core_bridge", side_effect=_rust_called):
+            with mock.patch(
+                "pai_core_bridge.find_core_binary", side_effect=_rust_called
+            ):
+                with mock.patch(
+                    "pai_core_bridge.call_core_bridge", side_effect=_rust_called
+                ):
                     rel = u.verify_release(r_valid, check_rollback=True)
                     self.assertEqual(rel.version, "0.3.0")
 
@@ -867,4 +935,3 @@ class TestUpdaterDifferential(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-

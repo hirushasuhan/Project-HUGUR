@@ -72,7 +72,12 @@ class IngestTreeGenerator:
         ("pem_key", "-----BEGIN " + "RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA0\n"),
         ("github_pat", "token = '" + "ghp_" + ("xY9Z" * 9) + "'\n"),
         ("api_key", "OPENAI_API_KEY = '" + "sk-proj-" + ("AbCd" * 8) + "'\n"),
-        ("db_url", "DATABASE_URL = 'postgresql://admin:" + "superSecretPass123" + "@localhost:5432/mydb'\n"),
+        (
+            "db_url",
+            "DATABASE_URL = 'postgresql://admin:"
+            + "superSecretPass123"
+            + "@localhost:5432/mydb'\n",
+        ),
         ("inline_cred", "password = '" + "MyS3cr3tP@ssw0rd99" + "'\n"),
     ]
 
@@ -92,7 +97,9 @@ class IngestTreeGenerator:
     def __init__(self, seed: int):
         self.rng = random.Random(seed)
 
-    def populate_tree(self, root_dir: str, num_files: int = 40, max_nesting: int = 5) -> List[str]:
+    def populate_tree(
+        self, root_dir: str, num_files: int = 40, max_nesting: int = 5
+    ) -> List[str]:
         created_paths: List[str] = []
 
         # 1. Create a set of subdirectories with varied nesting
@@ -104,7 +111,9 @@ class IngestTreeGenerator:
             subdirs.append(new_sub)
 
         # 2. Add some junk directories
-        for junk in self.rng.sample(self.JUNK_FOLDERS, k=min(4, len(self.JUNK_FOLDERS))):
+        for junk in self.rng.sample(
+            self.JUNK_FOLDERS, k=min(4, len(self.JUNK_FOLDERS))
+        ):
             parent = self.rng.choice(subdirs)
             junk_dir = os.path.join(parent, junk)
             os.makedirs(junk_dir, exist_ok=True)
@@ -115,7 +124,9 @@ class IngestTreeGenerator:
             created_paths.append(junk_file)
 
         # 3. Add secret files
-        for sname in self.rng.sample(self.SECRET_FILENAMES, k=min(4, len(self.SECRET_FILENAMES))):
+        for sname in self.rng.sample(
+            self.SECRET_FILENAMES, k=min(4, len(self.SECRET_FILENAMES))
+        ):
             parent = self.rng.choice(subdirs)
             spath = os.path.join(parent, sname)
             with open(spath, "w", encoding="utf-8") as f:
@@ -123,7 +134,9 @@ class IngestTreeGenerator:
             created_paths.append(spath)
 
         # 4. Add secret content files
-        for label, snippet in self.rng.sample(self.SECRET_CONTENT_PATTERNS, k=min(3, len(self.SECRET_CONTENT_PATTERNS))):
+        for label, snippet in self.rng.sample(
+            self.SECRET_CONTENT_PATTERNS, k=min(3, len(self.SECRET_CONTENT_PATTERNS))
+        ):
             parent = self.rng.choice(subdirs)
             cpath = os.path.join(parent, f"secret_content_{label}.py")
             with open(cpath, "w", encoding="utf-8") as f:
@@ -207,12 +220,18 @@ class TestIngestDifferential(unittest.TestCase):
             (".env", b"KEY=VAL\n", {}),
             (".env.production", b"KEY=VAL\n", {}),
             ("id_rsa", b"SSH KEY\n", {}),
-            ("credentials.json", b"{\"key\":\"val\"}\n", {}),
-            ("service-account.json", b"{\"client_email\":\"a@b.com\"}\n", {}),
+            ("credentials.json", b'{"key":"val"}\n', {}),
+            ("service-account.json", b'{"client_email":"a@b.com"}\n', {}),
             ("normal.py", b"def add(a, b):\n    return a + b\n", {}),
             ("aws_secret.txt", b"KEY = " + b"AKIA" + b"IOSFODNN7EXAMPLE\n", {}),
             ("pem_secret.txt", b"-----BEGIN " + b"RSA PRIVATE KEY-----\nMIIE\n", {}),
-            ("db_url.txt", b"DATABASE_URL=postgres://" + b"user:mypassword123" + b"@host:5432/db\n", {}),
+            (
+                "db_url.txt",
+                b"DATABASE_URL=postgres://"
+                + b"user:mypassword123"
+                + b"@host:5432/db\n",
+                {},
+            ),
             ("sinhala_text.txt", "සිංහල යුනිකෝඩ් පරීක්ෂණය\n".encode("utf-8"), {}),
         ]
 
@@ -229,7 +248,11 @@ class TestIngestDifferential(unittest.TestCase):
             )
 
             # Bridge / Rust execution
-            rust_kwargs = {"file_path": fpath, "root_path": self.test_dir, **extra_kwargs}
+            rust_kwargs = {
+                "file_path": fpath,
+                "root_path": self.test_dir,
+                **extra_kwargs,
+            }
             raw_res = pai_core_bridge.call_core_bridge("ingest_file", **rust_kwargs)
             rust_item_raw = raw_res.get("item")
             rust_rej_raw = raw_res.get("rejection")
@@ -250,11 +273,25 @@ class TestIngestDifferential(unittest.TestCase):
             )
 
             if py_item is not None:
-                self.assertEqual(rust_item.to_dict(), py_item.to_dict(), f"Item dict mismatch for {fname}")
+                self.assertEqual(
+                    rust_item.to_dict(),
+                    py_item.to_dict(),
+                    f"Item dict mismatch for {fname}",
+                )
             if py_rej is not None:
-                self.assertEqual(rust_rej.reason_code, py_rej.reason_code, f"Rejection code mismatch for {fname}")
-                self.assertEqual(rust_rej.path, py_rej.path, f"Rejection path mismatch for {fname}")
-                self.assertEqual(rust_rej.message, py_rej.message, f"Rejection message mismatch for {fname}")
+                self.assertEqual(
+                    rust_rej.reason_code,
+                    py_rej.reason_code,
+                    f"Rejection code mismatch for {fname}",
+                )
+                self.assertEqual(
+                    rust_rej.path, py_rej.path, f"Rejection path mismatch for {fname}"
+                )
+                self.assertEqual(
+                    rust_rej.message,
+                    py_rej.message,
+                    f"Rejection message mismatch for {fname}",
+                )
 
     def test_multi_seed_folder_differential(self):
         """
@@ -302,7 +339,9 @@ class TestIngestDifferential(unittest.TestCase):
             )
 
             rust_items = [IngestedItem(**it) for it in bridge_res.get("items", [])]
-            rust_rejections = [IngestionRejection(**rej) for rej in bridge_res.get("rejections", [])]
+            rust_rejections = [
+                IngestionRejection(**rej) for rej in bridge_res.get("rejections", [])
+            ]
             rust_rep = IngestionReport(
                 root=bridge_res.get("root", ""),
                 items=rust_items,
@@ -334,12 +373,16 @@ class TestIngestDifferential(unittest.TestCase):
             # Compare individual item lists
             rust_item_dicts = [it.to_dict() for it in rust_rep.items]
             py_item_dicts = [it.to_dict() for it in py_rep.items]
-            self.assertEqual(rust_item_dicts, py_item_dicts, f"Seed {seed}: Ingested items mismatch")
+            self.assertEqual(
+                rust_item_dicts, py_item_dicts, f"Seed {seed}: Ingested items mismatch"
+            )
 
             # Compare individual rejection lists
             rust_rej_dicts = [r.to_dict() for r in rust_rep.rejections]
             py_rej_dicts = [r.to_dict() for r in py_rep.rejections]
-            self.assertEqual(rust_rej_dicts, py_rej_dicts, f"Seed {seed}: Rejections mismatch")
+            self.assertEqual(
+                rust_rej_dicts, py_rej_dicts, f"Seed {seed}: Rejections mismatch"
+            )
 
     def test_shadow_mode_telemetry_and_pass_through(self):
         """Verifies shadow mode executes both paths and records comparisons without discrepancies."""
@@ -362,10 +405,13 @@ class TestIngestDifferential(unittest.TestCase):
 
         # Discrepancies must remain 0
         discrepancies = [
-            d for d in pai_core_bridge._SHADOW_DISCREPANCIES
+            d
+            for d in pai_core_bridge._SHADOW_DISCREPANCIES
             if d.get("op") in ("ingest_file", "ingest_folder")
         ]
-        self.assertEqual(len(discrepancies), 0, f"Unexpected discrepancies: {discrepancies}")
+        self.assertEqual(
+            len(discrepancies), 0, f"Unexpected discrepancies: {discrepancies}"
+        )
 
     def test_cmd_analyze_and_cmd_docs_shadow_counters_incremented(self):
         """Verifies pai analyze and pai docs with PAI_USE_RUST_CORE=1 increment shadow comparison counters."""
@@ -378,11 +424,15 @@ class TestIngestDifferential(unittest.TestCase):
         os.makedirs(repo_dir, exist_ok=True)
         main_py = os.path.join(repo_dir, "main.py")
         with open(main_py, "w", encoding="utf-8") as f:
-            f.write("# PAI Test\ndef hello():\n    return 'world'\nif __name__ == '__main__':\n    print(hello())\n")
+            f.write(
+                "# PAI Test\ndef hello():\n    return 'world'\nif __name__ == '__main__':\n    print(hello())\n"
+            )
 
         doc_file = os.path.join(repo_dir, "README.md")
         with open(doc_file, "w", encoding="utf-8") as f:
-            f.write("# Test Project Documentation\nThis is a safe documentation file for PAI docs.\n")
+            f.write(
+                "# Test Project Documentation\nThis is a safe documentation file for PAI docs.\n"
+            )
 
         # Set shadow mode active
         old_env = os.environ.get("PAI_USE_RUST_CORE")
@@ -395,26 +445,54 @@ class TestIngestDifferential(unittest.TestCase):
         pai_core_bridge.reset_shadow_discrepancies()
 
         try:
-            initial_comparisons, initial_discrepancies, _ = pai_core_bridge.get_shadow_stats()
+            initial_comparisons, initial_discrepancies, _ = (
+                pai_core_bridge.get_shadow_stats()
+            )
 
             with mock.patch("sandbox.probe_system_boundary", return_value=(True, "OK")):
-                with mock.patch("pai.probe_ollama_server", return_value={"reachable": True, "version": "0.1.0"}):
-                    with mock.patch("pai.call_model_generate", return_value="Objective analysis response"):
+                with mock.patch(
+                    "pai.probe_ollama_server",
+                    return_value={"reachable": True, "version": "0.1.0"},
+                ):
+                    with mock.patch(
+                        "pai.call_model_generate",
+                        return_value="Objective analysis response",
+                    ):
                         # Execute pai analyze
-                        ret_analyze = pai.main(["analyze", repo_dir, "--model", "test-model", "--json"])
+                        ret_analyze = pai.main(
+                            ["analyze", repo_dir, "--model", "test-model", "--json"]
+                        )
                         self.assertEqual(ret_analyze, 0, "pai analyze should succeed")
 
-                        comps_after_analyze, disc_after_analyze, _ = pai_core_bridge.get_shadow_stats()
-                        self.assertGreater(comps_after_analyze, initial_comparisons, "ingest_folder comparison counter must increment")
-                        self.assertEqual(disc_after_analyze, 0, "No discrepancies after pai analyze")
+                        comps_after_analyze, disc_after_analyze, _ = (
+                            pai_core_bridge.get_shadow_stats()
+                        )
+                        self.assertGreater(
+                            comps_after_analyze,
+                            initial_comparisons,
+                            "ingest_folder comparison counter must increment",
+                        )
+                        self.assertEqual(
+                            disc_after_analyze, 0, "No discrepancies after pai analyze"
+                        )
 
                         # Execute pai docs
-                        ret_docs = pai.main(["docs", doc_file, "--model", "test-model", "--json"])
+                        ret_docs = pai.main(
+                            ["docs", doc_file, "--model", "test-model", "--json"]
+                        )
                         self.assertEqual(ret_docs, 0, "pai docs should succeed")
 
-                        comps_after_docs, disc_after_docs, _ = pai_core_bridge.get_shadow_stats()
-                        self.assertGreater(comps_after_docs, comps_after_analyze, "ingest_file comparison counter must increment")
-                        self.assertEqual(disc_after_docs, 0, "No discrepancies after pai docs")
+                        comps_after_docs, disc_after_docs, _ = (
+                            pai_core_bridge.get_shadow_stats()
+                        )
+                        self.assertGreater(
+                            comps_after_docs,
+                            comps_after_analyze,
+                            "ingest_file comparison counter must increment",
+                        )
+                        self.assertEqual(
+                            disc_after_docs, 0, "No discrepancies after pai docs"
+                        )
 
         finally:
             if old_env is None:
@@ -422,7 +500,7 @@ class TestIngestDifferential(unittest.TestCase):
                 pai_core_bridge.PAI_USE_RUST_CORE = False
             else:
                 os.environ["PAI_USE_RUST_CORE"] = old_env
-                pai_core_bridge.PAI_USE_RUST_CORE = (old_env == "1")
+                pai_core_bridge.PAI_USE_RUST_CORE = old_env == "1"
             if old_pai_dir is None:
                 os.environ.pop("PAI_DIR", None)
             else:
@@ -463,7 +541,9 @@ class TestIngestDifferential(unittest.TestCase):
             max_total_rejections=5,
         )
 
-        rust_rejections = [IngestionRejection(**rej) for rej in bridge_res.get("rejections", [])]
+        rust_rejections = [
+            IngestionRejection(**rej) for rej in bridge_res.get("rejections", [])
+        ]
         rust_rep = IngestionReport(
             root=bridge_res.get("root", ""),
             items=[IngestedItem(**it) for it in bridge_res.get("items", [])],
@@ -475,11 +555,28 @@ class TestIngestDifferential(unittest.TestCase):
             rejections_capped=bridge_res.get("rejections_capped", False),
         )
 
-        self.assertTrue(py_rep.rejections_capped, "Python should report rejections_capped=True under tight limits")
-        self.assertTrue(rust_rep.rejections_capped, "Rust should report rejections_capped=True under tight limits")
-        self.assertEqual(py_rep.rejection_counts, rust_rep.rejection_counts, "Rejection counts must match")
-        self.assertEqual(len(py_rep.rejections), len(rust_rep.rejections), "Rejection list lengths must match under caps")
-        self.assertEqual([r.to_dict() for r in py_rep.rejections], [r.to_dict() for r in rust_rep.rejections])
+        self.assertTrue(
+            py_rep.rejections_capped,
+            "Python should report rejections_capped=True under tight limits",
+        )
+        self.assertTrue(
+            rust_rep.rejections_capped,
+            "Rust should report rejections_capped=True under tight limits",
+        )
+        self.assertEqual(
+            py_rep.rejection_counts,
+            rust_rep.rejection_counts,
+            "Rejection counts must match",
+        )
+        self.assertEqual(
+            len(py_rep.rejections),
+            len(rust_rep.rejections),
+            "Rejection list lengths must match under caps",
+        )
+        self.assertEqual(
+            [r.to_dict() for r in py_rep.rejections],
+            [r.to_dict() for r in rust_rep.rejections],
+        )
 
     def test_differential_dangling_symlinks(self):
         """Verifies dangling symlinks (internal STAT_ERROR and escaping SYMLINK_ESCAPE) match 100%."""
@@ -495,9 +592,17 @@ class TestIngestDifferential(unittest.TestCase):
             self.skipTest("Symlinks require privilege on Windows")
 
         # Ingest individual files
-        py_int_item, py_int_rej = ingest.ingest_file(int_dangling, root_path=symlink_dir)
-        rust_int_res = pai_core_bridge.call_core_bridge("ingest_file", file_path=int_dangling, root_path=symlink_dir)
-        rust_int_rej = IngestionRejection(**rust_int_res["rejection"]) if rust_int_res.get("rejection") else None
+        py_int_item, py_int_rej = ingest.ingest_file(
+            int_dangling, root_path=symlink_dir
+        )
+        rust_int_res = pai_core_bridge.call_core_bridge(
+            "ingest_file", file_path=int_dangling, root_path=symlink_dir
+        )
+        rust_int_rej = (
+            IngestionRejection(**rust_int_res["rejection"])
+            if rust_int_res.get("rejection")
+            else None
+        )
 
         self.assertIsNotNone(py_int_rej)
         self.assertIsNotNone(rust_int_rej)
@@ -506,9 +611,17 @@ class TestIngestDifferential(unittest.TestCase):
         self.assertEqual(py_int_rej.message, rust_int_rej.message)
         self.assertEqual(py_int_rej.path, rust_int_rej.path)
 
-        py_esc_item, py_esc_rej = ingest.ingest_file(esc_dangling, root_path=symlink_dir)
-        rust_esc_res = pai_core_bridge.call_core_bridge("ingest_file", file_path=esc_dangling, root_path=symlink_dir)
-        rust_esc_rej = IngestionRejection(**rust_esc_res["rejection"]) if rust_esc_res.get("rejection") else None
+        py_esc_item, py_esc_rej = ingest.ingest_file(
+            esc_dangling, root_path=symlink_dir
+        )
+        rust_esc_res = pai_core_bridge.call_core_bridge(
+            "ingest_file", file_path=esc_dangling, root_path=symlink_dir
+        )
+        rust_esc_rej = (
+            IngestionRejection(**rust_esc_res["rejection"])
+            if rust_esc_res.get("rejection")
+            else None
+        )
 
         self.assertIsNotNone(py_esc_rej)
         self.assertIsNotNone(rust_esc_rej)
@@ -519,9 +632,13 @@ class TestIngestDifferential(unittest.TestCase):
 
         # Ingest folder containing dangling symlinks
         py_rep = ingest.ingest_folder(symlink_dir)
-        bridge_res = pai_core_bridge.call_core_bridge("ingest_folder", folder_path=symlink_dir)
+        bridge_res = pai_core_bridge.call_core_bridge(
+            "ingest_folder", folder_path=symlink_dir
+        )
 
-        rust_rejections = [IngestionRejection(**rej) for rej in bridge_res.get("rejections", [])]
+        rust_rejections = [
+            IngestionRejection(**rej) for rej in bridge_res.get("rejections", [])
+        ]
         rust_rep = IngestionReport(
             root=bridge_res.get("root", ""),
             items=[IngestedItem(**it) for it in bridge_res.get("items", [])],
@@ -534,14 +651,23 @@ class TestIngestDifferential(unittest.TestCase):
         )
 
         self.assertEqual(py_rep.rejection_counts, rust_rep.rejection_counts)
-        self.assertEqual([r.to_dict() for r in py_rep.rejections], [r.to_dict() for r in rust_rep.rejections])
+        self.assertEqual(
+            [r.to_dict() for r in py_rep.rejections],
+            [r.to_dict() for r in rust_rep.rejections],
+        )
 
     def test_differential_windows_reserved_device_names(self):
         """Verifies Python and Rust return identical SPECIAL_FILE rejections for Windows reserved device names."""
         for name in ["CON", "con.py", "NUL.txt", "com1.log", "aux.tar.gz", "LPT9"]:
             py_item, py_rej = ingest.ingest_file(name, root_path=self.test_dir)
-            rust_res = pai_core_bridge.call_core_bridge("ingest_file", file_path=name, root_path=self.test_dir)
-            rust_rej = IngestionRejection(**rust_res["rejection"]) if rust_res.get("rejection") else None
+            rust_res = pai_core_bridge.call_core_bridge(
+                "ingest_file", file_path=name, root_path=self.test_dir
+            )
+            rust_rej = (
+                IngestionRejection(**rust_res["rejection"])
+                if rust_res.get("rejection")
+                else None
+            )
 
             self.assertIsNone(py_item)
             self.assertIsNone(rust_res.get("item"))
@@ -563,11 +689,15 @@ class TestIngestDifferential(unittest.TestCase):
             f.write("valid data")
 
         py_rep = ingest.ingest_folder(haz_dir)
-        bridge_res = pai_core_bridge.call_core_bridge("ingest_folder", folder_path=haz_dir)
+        bridge_res = pai_core_bridge.call_core_bridge(
+            "ingest_folder", folder_path=haz_dir
+        )
         rust_rep = IngestionReport(
             root=bridge_res.get("root", ""),
             items=[IngestedItem(**it) for it in bridge_res.get("items", [])],
-            rejections=[IngestionRejection(**rej) for rej in bridge_res.get("rejections", [])],
+            rejections=[
+                IngestionRejection(**rej) for rej in bridge_res.get("rejections", [])
+            ],
             total_bytes=bridge_res.get("total_bytes", 0),
             total_files=bridge_res.get("total_files", 0),
             limits=bridge_res.get("limits", {}),
@@ -575,14 +705,29 @@ class TestIngestDifferential(unittest.TestCase):
             rejections_capped=bridge_res.get("rejections_capped", False),
         )
         self.assertEqual(py_rep.rejection_counts, rust_rep.rejection_counts)
-        self.assertEqual([r.to_dict() for r in py_rep.rejections], [r.to_dict() for r in rust_rep.rejections])
+        self.assertEqual(
+            [r.to_dict() for r in py_rep.rejections],
+            [r.to_dict() for r in rust_rep.rejections],
+        )
 
     def test_differential_alternate_data_streams(self):
         """Verifies Python and Rust return identical INVALID_FILENAME rejections for NTFS ADS colons."""
-        for ads in ["file.txt:stream", "notes.txt:secret", "test.py:$DATA", "අ:stream", "é:stream"]:
+        for ads in [
+            "file.txt:stream",
+            "notes.txt:secret",
+            "test.py:$DATA",
+            "අ:stream",
+            "é:stream",
+        ]:
             py_item, py_rej = ingest.ingest_file(ads, root_path=self.test_dir)
-            rust_res = pai_core_bridge.call_core_bridge("ingest_file", file_path=ads, root_path=self.test_dir)
-            rust_rej = IngestionRejection(**rust_res["rejection"]) if rust_res.get("rejection") else None
+            rust_res = pai_core_bridge.call_core_bridge(
+                "ingest_file", file_path=ads, root_path=self.test_dir
+            )
+            rust_rej = (
+                IngestionRejection(**rust_res["rejection"])
+                if rust_res.get("rejection")
+                else None
+            )
 
             self.assertIsNone(py_item)
             self.assertIsNone(rust_res.get("item"))
@@ -603,7 +748,9 @@ class TestIngestDifferential(unittest.TestCase):
                 f.write("diff_val = 100\n")
             rel_sub = os.path.relpath(sub_f, os.getcwd())
             py_item, py_rej = ingest.ingest_file(rel_sub)
-            rust_res = pai_core_bridge.call_core_bridge("ingest_file", file_path=rel_sub)
+            rust_res = pai_core_bridge.call_core_bridge(
+                "ingest_file", file_path=rel_sub
+            )
             self.assertIsNone(py_rej)
             self.assertIsNone(rust_res.get("rejection"))
             self.assertIsNotNone(py_item)
@@ -617,6 +764,7 @@ class TestIngestDifferential(unittest.TestCase):
         if sys.platform != "win32":
             self.skipTest("Directory junctions are Windows-specific")
         import subprocess
+
         j_dir = os.path.join(self.test_dir, "junc_diff_root")
         os.makedirs(j_dir, exist_ok=True)
         int_target = os.path.join(j_dir, "int_target")
@@ -624,19 +772,30 @@ class TestIngestDifferential(unittest.TestCase):
         int_junc = os.path.join(j_dir, "int_junc")
 
         try:
-            r = subprocess.run(["cmd", "/c", "mklink", "/J", int_junc, int_target], capture_output=True, text=True)
+            r = subprocess.run(
+                ["cmd", "/c", "mklink", "/J", int_junc, int_target],
+                capture_output=True,
+                text=True,
+            )
             if r.returncode != 0:
-                self.skipTest(f"mklink /J not permitted in current environment: {r.stderr}")
+                self.skipTest(
+                    f"mklink /J not permitted in current environment: {r.stderr}"
+                )
         except Exception as e:
             self.skipTest(f"mklink /J failed: {e}")
 
         try:
             py_rep = ingest.ingest_folder(j_dir)
-            bridge_res = pai_core_bridge.call_core_bridge("ingest_folder", folder_path=j_dir)
+            bridge_res = pai_core_bridge.call_core_bridge(
+                "ingest_folder", folder_path=j_dir
+            )
             rust_rep = IngestionReport(
                 root=bridge_res.get("root", ""),
                 items=[IngestedItem(**it) for it in bridge_res.get("items", [])],
-                rejections=[IngestionRejection(**rej) for rej in bridge_res.get("rejections", [])],
+                rejections=[
+                    IngestionRejection(**rej)
+                    for rej in bridge_res.get("rejections", [])
+                ],
                 total_bytes=bridge_res.get("total_bytes", 0),
                 total_files=bridge_res.get("total_files", 0),
                 limits=bridge_res.get("limits", {}),
@@ -644,7 +803,10 @@ class TestIngestDifferential(unittest.TestCase):
                 rejections_capped=bridge_res.get("rejections_capped", False),
             )
             self.assertEqual(py_rep.rejection_counts, rust_rep.rejection_counts)
-            self.assertEqual([r.to_dict() for r in py_rep.rejections], [r.to_dict() for r in rust_rep.rejections])
+            self.assertEqual(
+                [r.to_dict() for r in py_rep.rejections],
+                [r.to_dict() for r in rust_rep.rejections],
+            )
         finally:
             try:
                 os.rmdir(int_junc)
@@ -661,41 +823,57 @@ class TestIngestDifferential(unittest.TestCase):
         with self.assertRaises(ValueError):
             ingest.ingest_folder(self.test_dir, max_depth=0)
         with self.assertRaises(ValueError):
-            pai_core_bridge.call_core_bridge("ingest_folder", folder_path=self.test_dir, max_depth=0)
+            pai_core_bridge.call_core_bridge(
+                "ingest_folder", folder_path=self.test_dir, max_depth=0
+            )
 
         # 1 and 64 are valid boundaries
         py_rep_1 = ingest.ingest_folder(self.test_dir, max_depth=1)
-        rust_res_1 = pai_core_bridge.call_core_bridge("ingest_folder", folder_path=self.test_dir, max_depth=1)
+        rust_res_1 = pai_core_bridge.call_core_bridge(
+            "ingest_folder", folder_path=self.test_dir, max_depth=1
+        )
         self.assertEqual(py_rep_1.total_files, rust_res_1["total_files"])
 
         py_rep_64 = ingest.ingest_folder(self.test_dir, max_depth=64)
-        rust_res_64 = pai_core_bridge.call_core_bridge("ingest_folder", folder_path=self.test_dir, max_depth=64)
+        rust_res_64 = pai_core_bridge.call_core_bridge(
+            "ingest_folder", folder_path=self.test_dir, max_depth=64
+        )
         self.assertEqual(py_rep_64.total_files, rust_res_64["total_files"])
 
         with self.assertRaises(ValueError):
             ingest.ingest_folder(self.test_dir, max_depth=65)
         with self.assertRaises(ValueError):
-            pai_core_bridge.call_core_bridge("ingest_folder", folder_path=self.test_dir, max_depth=65)
+            pai_core_bridge.call_core_bridge(
+                "ingest_folder", folder_path=self.test_dir, max_depth=65
+            )
 
         # max_file_size boundaries: 0, 1, 100_000_000, 100_000_001
         with self.assertRaises(ValueError):
             ingest.ingest_file(test_file, max_file_size=0)
         with self.assertRaises(ValueError):
-            pai_core_bridge.call_core_bridge("ingest_file", file_path=test_file, max_file_size=0)
+            pai_core_bridge.call_core_bridge(
+                "ingest_file", file_path=test_file, max_file_size=0
+            )
         with self.assertRaises(ValueError):
             ingest.ingest_file(test_file, max_file_size=100_000_001)
         with self.assertRaises(ValueError):
-            pai_core_bridge.call_core_bridge("ingest_file", file_path=test_file, max_file_size=100_000_001)
+            pai_core_bridge.call_core_bridge(
+                "ingest_file", file_path=test_file, max_file_size=100_000_001
+            )
 
         # max_line_length boundaries: 0, 1_000_001
         with self.assertRaises(ValueError):
             ingest.ingest_file(test_file, max_line_length=0)
         with self.assertRaises(ValueError):
-            pai_core_bridge.call_core_bridge("ingest_file", file_path=test_file, max_line_length=0)
+            pai_core_bridge.call_core_bridge(
+                "ingest_file", file_path=test_file, max_line_length=0
+            )
         with self.assertRaises(ValueError):
             ingest.ingest_file(test_file, max_line_length=1_000_001)
         with self.assertRaises(ValueError):
-            pai_core_bridge.call_core_bridge("ingest_file", file_path=test_file, max_line_length=1_000_001)
+            pai_core_bridge.call_core_bridge(
+                "ingest_file", file_path=test_file, max_line_length=1_000_001
+            )
 
     def test_differential_invalid_filename_surrogate_rendering(self):
         """Verifies lone surrogates render as \ufffd in rejections matching Rust to_string_lossy."""
@@ -706,7 +884,9 @@ class TestIngestDifferential(unittest.TestCase):
         self.assertIn("\ufffd", py_rej.path)
         self.assertNotIn("?", py_rej.path)
 
-        rust_res = pai_core_bridge.call_core_bridge("ingest_file", file_path="bad_\ufffd_name.txt")
+        rust_res = pai_core_bridge.call_core_bridge(
+            "ingest_file", file_path="bad_\ufffd_name.txt"
+        )
         rust_rej = rust_res.get("rejection")
         self.assertIsNotNone(rust_rej)
         self.assertEqual(rust_rej["reason_code"], "INVALID_FILENAME")
@@ -723,6 +903,7 @@ class TestIngestDifferential(unittest.TestCase):
            and ingests folder trees returning IngestionReport.
         """
         from unittest import mock
+
         orig_core = pai_core_bridge.PAI_USE_RUST_CORE
         orig_shadow = pai_core_bridge.PAI_SHADOW_COMPARE
         orig_fallback = pai_core_bridge.PAI_RUST_FALLBACK_PYTHON
@@ -742,10 +923,16 @@ class TestIngestDifferential(unittest.TestCase):
                 f.write("API_KEY=super_secret\n")
 
             def _py_ref_called(*args, **kwargs):
-                raise AssertionError("Python reference must not be called when PAI_SHADOW_COMPARE=0")
+                raise AssertionError(
+                    "Python reference must not be called when PAI_SHADOW_COMPARE=0"
+                )
 
-            with mock.patch("pai_core_bridge.py_ingest_file", side_effect=_py_ref_called):
-                with mock.patch("pai_core_bridge.py_ingest_folder", side_effect=_py_ref_called):
+            with mock.patch(
+                "pai_core_bridge.py_ingest_file", side_effect=_py_ref_called
+            ):
+                with mock.patch(
+                    "pai_core_bridge.py_ingest_folder", side_effect=_py_ref_called
+                ):
                     # Valid file via real Rust binary
                     item, rej = pai_core_bridge.ingest_file(valid_file)
                     self.assertIsNone(rej)
@@ -763,7 +950,9 @@ class TestIngestDifferential(unittest.TestCase):
                     self.assertIsNotNone(rep)
                     self.assertEqual(len(rep.items), 1)
                     self.assertEqual(rep.items[0].text, "def solve(): return 42\n")
-                    self.assertTrue(any(r.reason_code == "SECRET_FILE" for r in rep.rejections))
+                    self.assertTrue(
+                        any(r.reason_code == "SECRET_FILE" for r in rep.rejections)
+                    )
         finally:
             pai_core_bridge.PAI_USE_RUST_CORE = orig_core
             pai_core_bridge.PAI_SHADOW_COMPARE = orig_shadow
@@ -777,6 +966,7 @@ class TestIngestDifferential(unittest.TestCase):
         2. Ingest functions safely fall back to pure-Python implementations.
         """
         from unittest import mock
+
         orig_core = pai_core_bridge.PAI_USE_RUST_CORE
         orig_fallback = pai_core_bridge.PAI_RUST_FALLBACK_PYTHON
         pai_core_bridge.PAI_USE_RUST_CORE = True
@@ -789,10 +979,16 @@ class TestIngestDifferential(unittest.TestCase):
                 f.write("x = 10\n")
 
             def _rust_called(*args, **kwargs):
-                raise AssertionError("Rust core binary must not be invoked when PAI_RUST_FALLBACK_PYTHON=1")
+                raise AssertionError(
+                    "Rust core binary must not be invoked when PAI_RUST_FALLBACK_PYTHON=1"
+                )
 
-            with mock.patch("pai_core_bridge.find_core_binary", side_effect=_rust_called):
-                with mock.patch("pai_core_bridge.call_core_bridge", side_effect=_rust_called):
+            with mock.patch(
+                "pai_core_bridge.find_core_binary", side_effect=_rust_called
+            ):
+                with mock.patch(
+                    "pai_core_bridge.call_core_bridge", side_effect=_rust_called
+                ):
                     item, rej = pai_core_bridge.ingest_file(f_path)
                     self.assertIsNone(rej)
                     self.assertEqual(item.text, "x = 10\n")
@@ -811,6 +1007,7 @@ class TestIngestDifferential(unittest.TestCase):
         instead of silently falling back to Python.
         """
         from unittest import mock
+
         orig_core = pai_core_bridge.PAI_USE_RUST_CORE
         orig_fallback = pai_core_bridge.PAI_RUST_FALLBACK_PYTHON
         pai_core_bridge.PAI_USE_RUST_CORE = True
@@ -822,7 +1019,10 @@ class TestIngestDifferential(unittest.TestCase):
             with open(f_path, "w", encoding="utf-8") as f:
                 f.write("y = 20\n")
 
-            with mock.patch("pai_core_bridge.call_core_bridge", side_effect=RuntimeError("Simulated IPC failure")):
+            with mock.patch(
+                "pai_core_bridge.call_core_bridge",
+                side_effect=RuntimeError("Simulated IPC failure"),
+            ):
                 with self.assertRaises(pai_core_bridge.CoreBridgeUnavailableError):
                     pai_core_bridge.ingest_file(f_path)
 
@@ -846,7 +1046,9 @@ class TestIngestDifferential(unittest.TestCase):
 
         import pai
 
-        args = argparse.Namespace(skip_smoke=True, clear_shadow=False, reset_shadow=False, json=True)
+        args = argparse.Namespace(
+            skip_smoke=True, clear_shadow=False, reset_shadow=False, json=True
+        )
         old_core = os.environ.get("PAI_USE_RUST_CORE")
         old_fallback = os.environ.get("PAI_RUST_FALLBACK_PYTHON")
         old_shadow = os.environ.get("PAI_SHADOW_COMPARE")
@@ -859,16 +1061,23 @@ class TestIngestDifferential(unittest.TestCase):
             pai_core_bridge.PAI_RUST_FALLBACK_PYTHON = True
 
             with mock.patch("sandbox.probe_system_boundary", return_value=(True, "OK")):
-                with mock.patch("pai.probe_ollama_server", return_value={"reachable": False}):
+                with mock.patch(
+                    "pai.probe_ollama_server", return_value={"reachable": False}
+                ):
                     import contextlib
                     import io
                     import json
+
                     buf = io.StringIO()
                     with contextlib.redirect_stdout(buf):
                         pai.cmd_doctor(args)
                     res = json.loads(buf.getvalue())
-                    shadow_check = next(c for c in res["checks"] if c["check"] == "core_bridge_shadow")
-                    self.assertEqual(shadow_check["detail"], "fallback to Python active")
+                    shadow_check = next(
+                        c for c in res["checks"] if c["check"] == "core_bridge_shadow"
+                    )
+                    self.assertEqual(
+                        shadow_check["detail"], "fallback to Python active"
+                    )
 
             # 2. Comparison disabled
             os.environ["PAI_RUST_FALLBACK_PYTHON"] = "0"
@@ -877,31 +1086,35 @@ class TestIngestDifferential(unittest.TestCase):
             pai_core_bridge.PAI_SHADOW_COMPARE = False
 
             with mock.patch("sandbox.probe_system_boundary", return_value=(True, "OK")):
-                with mock.patch("pai.probe_ollama_server", return_value={"reachable": False}):
+                with mock.patch(
+                    "pai.probe_ollama_server", return_value={"reachable": False}
+                ):
                     buf = io.StringIO()
                     with contextlib.redirect_stdout(buf):
                         pai.cmd_doctor(args)
                     res = json.loads(buf.getvalue())
-                    shadow_check = next(c for c in res["checks"] if c["check"] == "core_bridge_shadow")
+                    shadow_check = next(
+                        c for c in res["checks"] if c["check"] == "core_bridge_shadow"
+                    )
                     self.assertEqual(shadow_check["detail"], "comparison disabled")
         finally:
             if old_core is not None:
                 os.environ["PAI_USE_RUST_CORE"] = old_core
-                pai_core_bridge.PAI_USE_RUST_CORE = (old_core == "1")
+                pai_core_bridge.PAI_USE_RUST_CORE = old_core == "1"
             else:
                 os.environ.pop("PAI_USE_RUST_CORE", None)
                 pai_core_bridge.PAI_USE_RUST_CORE = False
 
             if old_fallback is not None:
                 os.environ["PAI_RUST_FALLBACK_PYTHON"] = old_fallback
-                pai_core_bridge.PAI_RUST_FALLBACK_PYTHON = (old_fallback == "1")
+                pai_core_bridge.PAI_RUST_FALLBACK_PYTHON = old_fallback == "1"
             else:
                 os.environ.pop("PAI_RUST_FALLBACK_PYTHON", None)
                 pai_core_bridge.PAI_RUST_FALLBACK_PYTHON = False
 
             if old_shadow is not None:
                 os.environ["PAI_SHADOW_COMPARE"] = old_shadow
-                pai_core_bridge.PAI_SHADOW_COMPARE = (old_shadow == "1")
+                pai_core_bridge.PAI_SHADOW_COMPARE = old_shadow == "1"
             else:
                 os.environ.pop("PAI_SHADOW_COMPARE", None)
                 pai_core_bridge.PAI_SHADOW_COMPARE = True
@@ -923,8 +1136,14 @@ class TestIngestDifferential(unittest.TestCase):
             py_item, py_rej = ingest.ingest_file(rel_path, root_path=None)
             self.assertIsNone(py_item)
             self.assertIsNotNone(py_rej)
-            self.assertEqual(py_rej.path, expected_rej_path, f"Python path mismatch for {rel_path}")
-            self.assertEqual(py_rej.reason_code, expected_code, f"Python code mismatch for {rel_path}")
+            self.assertEqual(
+                py_rej.path, expected_rej_path, f"Python path mismatch for {rel_path}"
+            )
+            self.assertEqual(
+                py_rej.reason_code,
+                expected_code,
+                f"Python code mismatch for {rel_path}",
+            )
 
             # 2. Rust core bridge (when binary available)
             try:
@@ -937,11 +1156,21 @@ class TestIngestDifferential(unittest.TestCase):
                 orig_core = pai_core_bridge.PAI_USE_RUST_CORE
                 try:
                     pai_core_bridge.PAI_USE_RUST_CORE = True
-                    rust_item, rust_rej = pai_core_bridge.ingest_file(rel_path, root_path=None)
+                    rust_item, rust_rej = pai_core_bridge.ingest_file(
+                        rel_path, root_path=None
+                    )
                     self.assertIsNone(rust_item)
                     self.assertIsNotNone(rust_rej)
-                    self.assertEqual(rust_rej.path, expected_rej_path, f"Rust path mismatch for {rel_path}")
-                    self.assertEqual(rust_rej.reason_code, expected_code, f"Rust code mismatch for {rel_path}")
+                    self.assertEqual(
+                        rust_rej.path,
+                        expected_rej_path,
+                        f"Rust path mismatch for {rel_path}",
+                    )
+                    self.assertEqual(
+                        rust_rej.reason_code,
+                        expected_code,
+                        f"Rust code mismatch for {rel_path}",
+                    )
                     self.assertEqual(py_rej.path, rust_rej.path)
                     self.assertEqual(py_rej.reason_code, rust_rej.reason_code)
                 finally:
@@ -971,12 +1200,17 @@ class TestIngestDifferential(unittest.TestCase):
         protocol/process failures rather than reporting missing binary.
         """
         from unittest import mock
+
         orig_core = pai_core_bridge.PAI_USE_RUST_CORE
         try:
             pai_core_bridge.PAI_USE_RUST_CORE = True
-            with mock.patch("pai_core_bridge.find_core_binary", return_value="dummy_bin"):
+            with mock.patch(
+                "pai_core_bridge.find_core_binary", return_value="dummy_bin"
+            ):
                 with mock.patch("subprocess.run") as mock_proc:
-                    mock_proc.return_value = mock.Mock(returncode=1, stderr=b"Bridge syntax error", stdout=b"")
+                    mock_proc.return_value = mock.Mock(
+                        returncode=1, stderr=b"Bridge syntax error", stdout=b""
+                    )
                     with self.assertRaises(pai_core_bridge.BridgeProtocolError) as ctx:
                         pai_core_bridge.call_core_bridge("test_op")
                     self.assertIn("pai-core bridge failed", str(ctx.exception))
@@ -990,6 +1224,7 @@ class TestIngestDifferential(unittest.TestCase):
         treating it as an invalid filename. Lone surrogates still bypass the bridge.
         """
         from unittest import mock
+
         orig_core = pai_core_bridge.PAI_USE_RUST_CORE
         try:
             pai_core_bridge.PAI_USE_RUST_CORE = True
@@ -1000,14 +1235,27 @@ class TestIngestDifferential(unittest.TestCase):
                 has_bin = False
 
             if has_bin:
-                with mock.patch("pai_core_bridge.call_core_bridge", wraps=pai_core_bridge.call_core_bridge) as spy:
-                    res = pai_core_bridge.scan_secret_content("normal text with \ufffd replacement character")
-                    self.assertTrue(spy.called, "call_core_bridge must be invoked for text containing U+FFFD")
+                with mock.patch(
+                    "pai_core_bridge.call_core_bridge",
+                    wraps=pai_core_bridge.call_core_bridge,
+                ) as spy:
+                    res = pai_core_bridge.scan_secret_content(
+                        "normal text with \ufffd replacement character"
+                    )
+                    self.assertTrue(
+                        spy.called,
+                        "call_core_bridge must be invoked for text containing U+FFFD",
+                    )
                     self.assertIsNone(res)
 
                     spy.reset_mock()
-                    res_surrogate = pai_core_bridge.scan_secret_content("text with \ud800 surrogate")
-                    self.assertFalse(spy.called, "call_core_bridge must NOT be invoked for text with lone surrogates")
+                    res_surrogate = pai_core_bridge.scan_secret_content(
+                        "text with \ud800 surrogate"
+                    )
+                    self.assertFalse(
+                        spy.called,
+                        "call_core_bridge must NOT be invoked for text with lone surrogates",
+                    )
                     self.assertIsNone(res_surrogate)
         finally:
             pai_core_bridge.PAI_USE_RUST_CORE = orig_core
@@ -1015,4 +1263,3 @@ class TestIngestDifferential(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-

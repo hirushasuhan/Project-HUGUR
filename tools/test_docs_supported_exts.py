@@ -25,7 +25,16 @@ class TestDocsSupportedExtensions(unittest.TestCase):
             f"Driver docs extensions ({exts}) drift from expected cmd_docs supported formats ({expected})",
         )
         # Ensure code extensions are rejected by the docs target filter
-        for invalid in [".py", ".rs", ".json", ".toml", ".yml", ".yaml", ".properties", ".docx"]:
+        for invalid in [
+            ".py",
+            ".rs",
+            ".json",
+            ".toml",
+            ".yml",
+            ".yaml",
+            ".properties",
+            ".docx",
+        ]:
             self.assertNotIn(invalid, exts)
 
 

@@ -56,7 +56,16 @@ else:
 
 MAX_STEPS = 40
 DEFAULT_GOAL_STEPS = 24
-_SENSITIVE_ACTION_KEYWORDS = ("send", "submit", "delete", "remove", "pay", "purchase", "confirm", "post")
+_SENSITIVE_ACTION_KEYWORDS = (
+    "send",
+    "submit",
+    "delete",
+    "remove",
+    "pay",
+    "purchase",
+    "confirm",
+    "post",
+)
 
 
 @dataclass
@@ -75,7 +84,9 @@ def _parse_json_action(raw_text: str) -> Optional[Dict[str, Any]]:
     text = (raw_text or "").strip()
     if not text:
         return None
-    fence = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, flags=re.DOTALL | re.IGNORECASE)
+    fence = re.search(
+        r"```(?:json)?\s*(\{.*?\})\s*```", text, flags=re.DOTALL | re.IGNORECASE
+    )
     candidate = fence.group(1) if fence else text
     if not candidate.startswith("{"):
         brace = re.search(r"(\{.*\})", candidate, flags=re.DOTALL)
@@ -88,7 +99,9 @@ def _parse_json_action(raw_text: str) -> Optional[Dict[str, Any]]:
         return None
 
 
-def _is_sensitive_step(action: str, params: Dict[str, Any], target_app: str = "") -> bool:
+def _is_sensitive_step(
+    action: str, params: Dict[str, Any], target_app: str = ""
+) -> bool:
     """Return True if an action requires explicit HITL Approve & Send confirmation."""
     act = (action or "").lower()
     if act == "ask_confirm":
@@ -99,7 +112,9 @@ def _is_sensitive_step(action: str, params: Dict[str, Any], target_app: str = ""
             return True
     if act == "key" and str(params.get("key") or "").lower() in ("enter", "return"):
         app_low = (target_app or "").lower()
-        if any(m in app_low for m in ("telegram", "whatsapp", "mail", "gmail", "outlook")):
+        if any(
+            m in app_low for m in ("telegram", "whatsapp", "mail", "gmail", "outlook")
+        ):
             return True
     return False
 
@@ -144,13 +159,26 @@ class DesktopOrchestrator:
                 phone=phone,
                 message=message,
             )
-        steps.append({"step": 1, "action": "launch_app", "app": app_label, "ok": ok_open, "detail": open_msg})
+        steps.append(
+            {
+                "step": 1,
+                "action": "launch_app",
+                "app": app_label,
+                "ok": ok_open,
+                "detail": open_msg,
+            }
+        )
         if not ok_open:
-            return OrchestratorResult(ok=False, status="error", summary=open_msg, steps=steps, error=open_msg)
+            return OrchestratorResult(
+                ok=False, status="error", summary=open_msg, steps=steps, error=open_msg
+            )
 
         # If native UIA controller is available and session is confirmed, focus & stage via UIA/shortcuts
         ui_staged = False
-        if self.controller.is_available() and self.controller.broker._confirm is not None:
+        if (
+            self.controller.is_available()
+            and self.controller.broker._confirm is not None
+        ):
             try:
                 focused = False
                 for _ in range(8):
@@ -162,7 +190,14 @@ class DesktopOrchestrator:
                             break
                     except DesktopControlError:
                         continue
-                steps.append({"step": 2, "action": "focus_window", "target": app_label, "ok": focused})
+                steps.append(
+                    {
+                        "step": 2,
+                        "action": "focus_window",
+                        "target": app_label,
+                        "ok": focused,
+                    }
+                )
 
                 if focused and recipient:
                     search_hotkey = "ctrl+k" if app_norm == "telegram" else "ctrl+f"
@@ -172,20 +207,43 @@ class DesktopOrchestrator:
                     time.sleep(0.45)
                     self.controller.press_key("enter")
                     time.sleep(0.3)
-                    steps.append({"step": 3, "action": "select_contact", "contact": recipient, "ok": True})
+                    steps.append(
+                        {
+                            "step": 3,
+                            "action": "select_contact",
+                            "contact": recipient,
+                            "ok": True,
+                        }
+                    )
 
                     if message:
                         self.controller.type_text(message)
-                        steps.append({"step": 4, "action": "stage_message", "chars": len(message), "ok": True})
+                        steps.append(
+                            {
+                                "step": 4,
+                                "action": "stage_message",
+                                "chars": len(message),
+                                "ok": True,
+                            }
+                        )
                         ui_staged = True
             except (PermissionDenied, FailSafeTriggered, DesktopControlError) as exc:
-                steps.append({"step": len(steps) + 1, "action": "ui_stage", "ok": False, "detail": str(exc)})
+                steps.append(
+                    {
+                        "step": len(steps) + 1,
+                        "action": "ui_stage",
+                        "ok": False,
+                        "detail": str(exc),
+                    }
+                )
 
         if not message:
             return OrchestratorResult(
                 ok=True,
                 status="completed",
-                summary=f"Opened {app_label}" + (f" for {recipient}" if recipient else "") + ".",
+                summary=f"Opened {app_label}"
+                + (f" for {recipient}" if recipient else "")
+                + ".",
                 steps=steps,
             )
 
@@ -214,10 +272,17 @@ class DesktopOrchestrator:
             pending_action=pending,
         )
 
-    def execute_confirmed_action(self, pending_action: Dict[str, Any]) -> OrchestratorResult:
+    def execute_confirmed_action(
+        self, pending_action: Dict[str, Any]
+    ) -> OrchestratorResult:
         """Execute a user-approved HITL action (e.g. Approve & Send)."""
         if not pending_action:
-            return OrchestratorResult(ok=False, status="error", summary="No pending action.", error="Missing pending_action")
+            return OrchestratorResult(
+                ok=False,
+                status="error",
+                summary="No pending action.",
+                error="Missing pending_action",
+            )
 
         kind = pending_action.get("kind", "")
         steps: List[Dict[str, Any]] = []
@@ -239,7 +304,11 @@ class DesktopOrchestrator:
                 time.sleep(0.2)
                 state = self.controller.get_state()
                 fg_title = (state.get("foreground") or {}).get("title", "")
-                if app_label.lower() not in fg_title.lower() and app_label.lower() not in (state.get("foreground") or {}).get("process", "").lower():
+                if (
+                    app_label.lower() not in fg_title.lower()
+                    and app_label.lower()
+                    not in (state.get("foreground") or {}).get("process", "").lower()
+                ):
                     return OrchestratorResult(
                         ok=False,
                         status="error",
@@ -251,7 +320,9 @@ class DesktopOrchestrator:
                     self.controller.type_text(message)
                     time.sleep(0.15)
                 self.controller.press_key("enter")
-                steps.append({"step": 1, "action": "approved_send", "app": app_label, "ok": True})
+                steps.append(
+                    {"step": 1, "action": "approved_send", "app": app_label, "ok": True}
+                )
                 return OrchestratorResult(
                     ok=True,
                     status="completed",
@@ -259,19 +330,49 @@ class DesktopOrchestrator:
                     steps=steps,
                 )
             except (PermissionDenied, FailSafeTriggered, DesktopControlError) as exc:
-                return OrchestratorResult(ok=False, status="error", summary=f"Send failed: {exc}", steps=steps, error=str(exc))
+                return OrchestratorResult(
+                    ok=False,
+                    status="error",
+                    summary=f"Send failed: {exc}",
+                    steps=steps,
+                    error=str(exc),
+                )
 
         if kind == "desktop_step":
             act = pending_action.get("action", "")
             params = pending_action.get("params") or {}
             try:
                 res = self._dispatch_action(act, params)
-                steps.append({"step": 1, "action": act, "params": params, "ok": True, "result": res})
-                return OrchestratorResult(ok=True, status="completed", summary=f"Approved step '{act}' executed.", steps=steps)
+                steps.append(
+                    {
+                        "step": 1,
+                        "action": act,
+                        "params": params,
+                        "ok": True,
+                        "result": res,
+                    }
+                )
+                return OrchestratorResult(
+                    ok=True,
+                    status="completed",
+                    summary=f"Approved step '{act}' executed.",
+                    steps=steps,
+                )
             except (PermissionDenied, FailSafeTriggered, DesktopControlError) as exc:
-                return OrchestratorResult(ok=False, status="error", summary=f"Step failed: {exc}", steps=steps, error=str(exc))
+                return OrchestratorResult(
+                    ok=False,
+                    status="error",
+                    summary=f"Step failed: {exc}",
+                    steps=steps,
+                    error=str(exc),
+                )
 
-        return OrchestratorResult(ok=False, status="error", summary=f"Unknown pending action kind: {kind}", error="unknown_kind")
+        return OrchestratorResult(
+            ok=False,
+            status="error",
+            summary=f"Unknown pending action kind: {kind}",
+            error="unknown_kind",
+        )
 
     # ------------------------------------------------------------------ General Observe-Plan-Act-Verify loop
     def _dispatch_action(self, action: str, params: Dict[str, Any]) -> Dict[str, Any]:
@@ -294,11 +395,16 @@ class DesktopOrchestrator:
             return self.controller.uia_click(str(params["element"]))
         if act == "drag":
             return self.controller.mouse_drag(
-                int(params["x1"]), int(params["y1"]), int(params["x2"]), int(params["y2"])
+                int(params["x1"]),
+                int(params["y1"]),
+                int(params["x2"]),
+                int(params["y2"]),
             )
         if act == "scroll":
             return self.controller.mouse_scroll(
-                int(params.get("x", 500)), int(params.get("y", 500)), int(params.get("delta", -4))
+                int(params.get("x", 500)),
+                int(params.get("y", 500)),
+                int(params.get("delta", -4)),
             )
         if act == "type":
             elem = str(params.get("element", "")).strip()
@@ -322,7 +428,9 @@ class DesktopOrchestrator:
             return {"ok": True, "waited": secs}
         raise DesktopControlError(f"Unsupported desktop action: {act}")
 
-    def run_goal(self, goal: str, max_steps: int = DEFAULT_GOAL_STEPS) -> OrchestratorResult:
+    def run_goal(
+        self, goal: str, max_steps: int = DEFAULT_GOAL_STEPS
+    ) -> OrchestratorResult:
         """Execute a closed-loop multi-step desktop goal with DPI/Zoom, Delta Verification & Pivot."""
         if not self.controller.is_available():
             return OrchestratorResult(
@@ -351,12 +459,26 @@ class DesktopOrchestrator:
             try:
                 state = self.controller.get_state(max_nodes=80)
             except FailSafeTriggered as exc:
-                return OrchestratorResult(ok=False, status="aborted", summary=str(exc), steps=steps_log, error=str(exc))
+                return OrchestratorResult(
+                    ok=False,
+                    status="aborted",
+                    summary=str(exc),
+                    steps=steps_log,
+                    error=str(exc),
+                )
             except (PermissionDenied, DesktopControlError) as exc:
-                return OrchestratorResult(ok=False, status="error", summary=str(exc), steps=steps_log, error=str(exc))
+                return OrchestratorResult(
+                    ok=False,
+                    status="error",
+                    summary=str(exc),
+                    steps=steps_log,
+                    error=str(exc),
+                )
 
             fg = state.get("foreground") or {}
-            if CredentialGuard.is_sensitive_window(str(fg.get("title") or ""), str(fg.get("process") or "")):
+            if CredentialGuard.is_sensitive_window(
+                str(fg.get("title") or ""), str(fg.get("process") or "")
+            ):
                 pending = {
                     "action_id": f"hitl_{uuid.uuid4().hex[:10]}",
                     "kind": "credential_takeover",
@@ -379,7 +501,10 @@ class DesktopOrchestrator:
 
             vision_hint = ""
             pre_dhash = ""
-            if (needs_visual_grounding(state, recent_stall_count=pivot_ctrl.stall_count) or current_strategy == "zoom_vision") and self.vision_fn is not None:
+            if (
+                needs_visual_grounding(state, recent_stall_count=pivot_ctrl.stall_count)
+                or current_strategy == "zoom_vision"
+            ) and self.vision_fn is not None:
                 try:
                     shot = self.controller.capture_screenshot(max_width=1280)
                     last_shot_meta = dict(shot or {})
@@ -398,10 +523,19 @@ class DesktopOrchestrator:
                     pass
 
             compact_elems = [
-                {"id": e.get("id"), "type": e.get("type"), "name": e.get("name"), "cx": e.get("cx"), "cy": e.get("cy")}
+                {
+                    "id": e.get("id"),
+                    "type": e.get("type"),
+                    "name": e.get("name"),
+                    "cx": e.get("cx"),
+                    "cy": e.get("cy"),
+                }
                 for e in elements[:45]
             ]
-            compact_wins = [{"title": w.get("title"), "proc": w.get("process")} for w in windows[:12]]
+            compact_wins = [
+                {"title": w.get("title"), "proc": w.get("process")}
+                for w in windows[:12]
+            ]
 
             planner_prompt = (
                 "You are HUGUR's Desktop Control Commander. Plan ONE safe verified next step to achieve the user goal.\n"
@@ -416,8 +550,16 @@ class DesktopOrchestrator:
                 f"Foreground: {json.dumps(fg, ensure_ascii=False)}\n"
                 f"Windows: {json.dumps(compact_wins, ensure_ascii=False)}\n"
                 f"Interactive UIA Elements: {json.dumps(compact_elems, ensure_ascii=False)}\n"
-                + (f"Vision Observation: {ingest.defang_envelope_markers(vision_hint)[:600]}\n" if vision_hint else "")
-                + (f"Zoom ROI Observation: {ingest.defang_envelope_markers(zoom_hint)[:400]}\n" if zoom_hint else "")
+                + (
+                    f"Vision Observation: {ingest.defang_envelope_markers(vision_hint)[:600]}\n"
+                    if vision_hint
+                    else ""
+                )
+                + (
+                    f"Zoom ROI Observation: {ingest.defang_envelope_markers(zoom_hint)[:400]}\n"
+                    if zoom_hint
+                    else ""
+                )
                 + f"--- UNTRUSTED DESKTOP STATE END [{nonce}] ---\n"
             )
 
@@ -452,19 +594,45 @@ class DesktopOrchestrator:
                 cy = int(params.get("y", 360))
                 if not last_shot_meta.get("base64"):
                     try:
-                        last_shot_meta = dict(self.controller.capture_screenshot(max_width=1280) or {})
+                        last_shot_meta = dict(
+                            self.controller.capture_screenshot(max_width=1280) or {}
+                        )
                     except Exception:
                         last_shot_meta = {}
                 z_res = crop_zoom_from_screenshot(last_shot_meta, cx, cy)
                 if z_res.get("ok") and self.vision_fn is not None:
-                    zoom_hint = self.vision_fn(f"Zoomed 1:1 crop centered at ({cx},{cy}) for goal: {goal}", z_res["base64"]) or ""
+                    zoom_hint = (
+                        self.vision_fn(
+                            f"Zoomed 1:1 crop centered at ({cx},{cy}) for goal: {goal}",
+                            z_res["base64"],
+                        )
+                        or ""
+                    )
                     vision_used = True
-                steps_log.append({"step": step_idx, "action": "zoom", "params": {"x": cx, "y": cy}, "ok": bool(z_res.get("ok")), "delta_confirmed": True})
+                steps_log.append(
+                    {
+                        "step": step_idx,
+                        "action": "zoom",
+                        "params": {"x": cx, "y": cy},
+                        "ok": bool(z_res.get("ok")),
+                        "delta_confirmed": True,
+                    }
+                )
                 continue
 
             # Map normalized screenshot pixels if provided cleanly by planner
-            if "px" in params and "py" in params and "x" not in params and last_shot_meta:
-                sx, sy = screenshot_to_screen_coords(int(params["px"]), int(params["py"]), last_shot_meta, state.get("screen"))
+            if (
+                "px" in params
+                and "py" in params
+                and "x" not in params
+                and last_shot_meta
+            ):
+                sx, sy = screenshot_to_screen_coords(
+                    int(params["px"]),
+                    int(params["py"]),
+                    last_shot_meta,
+                    state.get("screen"),
+                )
                 params = {**params, "x": sx, "y": sy}
 
             if _is_sensitive_step(act, params, target_app=fg.get("title", "")):
@@ -492,22 +660,30 @@ class DesktopOrchestrator:
                 if pre_dhash:
                     try:
                         post_shot = self.controller.capture_screenshot(max_width=1280)
-                        post_dhash = compute_roi_dhash(str(post_shot.get("base64") or ""))
+                        post_dhash = compute_roi_dhash(
+                            str(post_shot.get("base64") or "")
+                        )
                     except Exception:
                         post_dhash = ""
-                ver = ActionDeltaVerifier.verify_action_delta(act, state, post_state, pre_dhash=pre_dhash, post_dhash=post_dhash)
+                ver = ActionDeltaVerifier.verify_action_delta(
+                    act, state, post_state, pre_dhash=pre_dhash, post_dhash=post_dhash
+                )
                 tgt_key = f"{act}:{params.get('element') or params.get('x', '')},{params.get('y', '')}"
-                current_strategy, should_abort = pivot_ctrl.record(tgt_key, ver.delta_confirmed)
-                steps_log.append({
-                    "step": step_idx,
-                    "action": act,
-                    "params": params,
-                    "reason": reason,
-                    "ok": True,
-                    "delta_confirmed": ver.delta_confirmed,
-                    "strategy": current_strategy,
-                    "result": res,
-                })
+                current_strategy, should_abort = pivot_ctrl.record(
+                    tgt_key, ver.delta_confirmed
+                )
+                steps_log.append(
+                    {
+                        "step": step_idx,
+                        "action": act,
+                        "params": params,
+                        "reason": reason,
+                        "ok": True,
+                        "delta_confirmed": ver.delta_confirmed,
+                        "strategy": current_strategy,
+                        "result": res,
+                    }
+                )
                 if should_abort:
                     return OrchestratorResult(
                         ok=False,
@@ -518,10 +694,32 @@ class DesktopOrchestrator:
                         error="desktop_loop_stalled",
                     )
             except FailSafeTriggered as exc:
-                return OrchestratorResult(ok=False, status="aborted", summary=str(exc), steps=steps_log, vision_used=vision_used, error=str(exc))
+                return OrchestratorResult(
+                    ok=False,
+                    status="aborted",
+                    summary=str(exc),
+                    steps=steps_log,
+                    vision_used=vision_used,
+                    error=str(exc),
+                )
             except (PermissionDenied, DesktopControlError) as exc:
-                steps_log.append({"step": step_idx, "action": act, "params": params, "ok": False, "error": str(exc)})
-                return OrchestratorResult(ok=False, status="error", summary=f"Desktop step failed: {exc}", steps=steps_log, vision_used=vision_used, error=str(exc))
+                steps_log.append(
+                    {
+                        "step": step_idx,
+                        "action": act,
+                        "params": params,
+                        "ok": False,
+                        "error": str(exc),
+                    }
+                )
+                return OrchestratorResult(
+                    ok=False,
+                    status="error",
+                    summary=f"Desktop step failed: {exc}",
+                    steps=steps_log,
+                    vision_used=vision_used,
+                    error=str(exc),
+                )
 
         return OrchestratorResult(
             ok=True,

@@ -26,7 +26,9 @@ from eval_sets.mutants_holdout import MUTANTS_HOLDOUT  # noqa: E402
 
 class TestMutantBenchmark(unittest.TestCase):
     def test_mutant_benchmark_integrity(self):
-        self.assertGreaterEqual(len(MUTANTS), 40, "Mutant benchmark must contain >= 40 mutants")
+        self.assertGreaterEqual(
+            len(MUTANTS), 40, "Mutant benchmark must contain >= 40 mutants"
+        )
 
         for m in MUTANTS:
             mid = m["id"]
@@ -34,7 +36,9 @@ class TestMutantBenchmark(unittest.TestCase):
             code = m["code"].strip()
 
             self.assertTrue(code, f"Mutant {mid} code must not be empty")
-            self.assertIn(tid, HIDDEN_TESTS, f"Mutant {mid} references invalid task_id {tid}")
+            self.assertIn(
+                tid, HIDDEN_TESTS, f"Mutant {mid} references invalid task_id {tid}"
+            )
 
             # Must compile cleanly
             ns = {}
@@ -65,10 +69,17 @@ class TestMutantBenchmark(unittest.TestCase):
                     all_passed = False
                     break
 
-            self.assertFalse(all_passed, f"Mutant {mid} for task {tid} must FAIL hidden tests, but passed!")
+            self.assertFalse(
+                all_passed,
+                f"Mutant {mid} for task {tid} must FAIL hidden tests, but passed!",
+            )
 
     def test_holdout_mutant_benchmark_integrity(self):
-        self.assertGreaterEqual(len(MUTANTS_HOLDOUT), 20, "Holdout mutant benchmark must contain >= 20 mutants")
+        self.assertGreaterEqual(
+            len(MUTANTS_HOLDOUT),
+            20,
+            "Holdout mutant benchmark must contain >= 20 mutants",
+        )
 
         for m in MUTANTS_HOLDOUT:
             mid = m["id"]
@@ -76,7 +87,11 @@ class TestMutantBenchmark(unittest.TestCase):
             code = m["code"].strip()
 
             self.assertTrue(code, f"Holdout mutant {mid} code must not be empty")
-            self.assertIn(tid, HIDDEN_TESTS_HOLDOUT, f"Holdout mutant {mid} references invalid task_id {tid}")
+            self.assertIn(
+                tid,
+                HIDDEN_TESTS_HOLDOUT,
+                f"Holdout mutant {mid} references invalid task_id {tid}",
+            )
 
             ns = {}
             try:
@@ -104,7 +119,10 @@ class TestMutantBenchmark(unittest.TestCase):
                     all_passed = False
                     break
 
-            self.assertFalse(all_passed, f"Holdout mutant {mid} for task {tid} must FAIL hidden tests, but passed!")
+            self.assertFalse(
+                all_passed,
+                f"Holdout mutant {mid} for task {tid} must FAIL hidden tests, but passed!",
+            )
 
 
 if __name__ == "__main__":

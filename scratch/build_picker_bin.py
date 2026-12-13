@@ -124,8 +124,17 @@ namespace Pai {
 
 cs_path.write_text(cs_source, encoding="utf-8")
 csc = r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
-p = subprocess.run([csc, "/nologo", "/target:winexe", f"/out:{exe_path}", str(cs_path)], capture_output=True, text=True)
+p = subprocess.run(
+    [csc, "/nologo", "/target:winexe", f"/out:{exe_path}", str(cs_path)],
+    capture_output=True,
+    text=True,
+)
 print("Build code:", p.returncode)
 print("Build stdout:", p.stdout)
 print("Build stderr:", p.stderr)
-print("EXE created:", exe_path.is_file(), "Size:", exe_path.stat().st_size if exe_path.is_file() else 0)
+print(
+    "EXE created:",
+    exe_path.is_file(),
+    "Size:",
+    exe_path.stat().st_size if exe_path.is_file() else 0,
+)

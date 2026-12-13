@@ -96,9 +96,10 @@ class TestEnhancedCloudAI(unittest.TestCase):
         with patch.object(cloud_ai, "get_cloud_credentials_path"):
             # Test in-memory config dict
             mem_cfg = {"keys": {}}
-            with patch.object(cloud_ai, "load_cloud_config", return_value=mem_cfg), \
-                 patch.object(cloud_ai, "save_cloud_config"):
-
+            with (
+                patch.object(cloud_ai, "load_cloud_config", return_value=mem_cfg),
+                patch.object(cloud_ai, "save_cloud_config"),
+            ):
                 # Add first key
                 ok1 = cloud_ai.add_provider_key(test_prov, k1)
                 self.assertTrue(ok1)
@@ -127,7 +128,9 @@ class TestEnhancedCloudAI(unittest.TestCase):
         self.assertTrue(cloud_ai.is_cloud_model("fusion"))
         self.assertTrue(cloud_ai.is_cloud_model("gemini-2.5-flash"))
         self.assertTrue(cloud_ai.is_cloud_model("llama-3.3-70b"))
-        self.assertTrue(cloud_ai.is_cloud_model("meta-llama/llama-3.3-70b-instruct:free"))
+        self.assertTrue(
+            cloud_ai.is_cloud_model("meta-llama/llama-3.3-70b-instruct:free")
+        )
         self.assertTrue(cloud_ai.is_cloud_model("deepseek-chat"))
         self.assertTrue(cloud_ai.is_cloud_model("deepseek-reasoner"))
         # Local Ollama models must strictly NOT be classified as cloud models
@@ -150,17 +153,34 @@ class TestEnhancedCloudAI(unittest.TestCase):
 
         # Auto should pick balanced model
         auto_choice = cloud_ai.resolve_local_virtual_model("auto", installed)
-        self.assertIn(auto_choice, ["qwen2.5-coder:7b", "deepseek-r1:7b", "llama3.2:3b"])
+        self.assertIn(
+            auto_choice, ["qwen2.5-coder:7b", "deepseek-r1:7b", "llama3.2:3b"]
+        )
 
     def test_automatic_failover_on_429(self):
         """When candidate 1 returns 429, candidate 2 must be tried automatically and succeed."""
         fake_candidates = [
-            {"provider": "prov1", "model": "m1", "endpoint": "http://prov1/v1", "key": "k1", "rpm_cap": 30, "rpd_cap": 1000},
-            {"provider": "prov2", "model": "m2", "endpoint": "http://prov2/v1", "key": "k2", "rpm_cap": 30, "rpd_cap": 1000},
+            {
+                "provider": "prov1",
+                "model": "m1",
+                "endpoint": "http://prov1/v1",
+                "key": "k1",
+                "rpm_cap": 30,
+                "rpd_cap": 1000,
+            },
+            {
+                "provider": "prov2",
+                "model": "m2",
+                "endpoint": "http://prov2/v1",
+                "key": "k2",
+                "rpm_cap": 30,
+                "rpd_cap": 1000,
+            },
         ]
 
         # Candidate 1 fails with 429, Candidate 2 succeeds with 200
         call_count = 0
+
         def fake_single_request(candidate, prompt, system_prompt, *args, **kwargs):
             nonlocal call_count
             call_count += 1
@@ -168,8 +188,16 @@ class TestEnhancedCloudAI(unittest.TestCase):
                 return False, "Rate limit exceeded (429)", 429
             return True, "Success from candidate 2!", 200
 
-        with patch.object(cloud_ai, "_resolve_candidate_chain", return_value=fake_candidates), \
-             patch.object(cloud_ai, "_execute_single_cloud_request", side_effect=fake_single_request):
+        with (
+            patch.object(
+                cloud_ai, "_resolve_candidate_chain", return_value=fake_candidates
+            ),
+            patch.object(
+                cloud_ai,
+                "_execute_single_cloud_request",
+                side_effect=fake_single_request,
+            ),
+        ):
             ok, reply = cloud_ai.query_cloud_ai("Test question", model="auto")
             self.assertTrue(ok)
             self.assertEqual(reply, "Success from candidate 2!")
@@ -178,8 +206,22 @@ class TestEnhancedCloudAI(unittest.TestCase):
     def test_model_fusion_synthesis(self):
         """Fusion virtual model should query panel in parallel and synthesize with judge."""
         fake_candidates = [
-            {"provider": "groq", "model": "llama-3.3-70b", "endpoint": "http://ep1", "key": "k1", "rpm_cap": 30, "rpd_cap": 1000},
-            {"provider": "gemini", "model": "gemini-2.0-flash", "endpoint": "http://ep2", "key": "k2", "rpm_cap": 30, "rpd_cap": 1000},
+            {
+                "provider": "groq",
+                "model": "llama-3.3-70b",
+                "endpoint": "http://ep1",
+                "key": "k1",
+                "rpm_cap": 30,
+                "rpd_cap": 1000,
+            },
+            {
+                "provider": "gemini",
+                "model": "gemini-2.0-flash",
+                "endpoint": "http://ep2",
+                "key": "k2",
+                "rpm_cap": 30,
+                "rpd_cap": 1000,
+            },
         ]
 
         def fake_single_request(cand, prompt, *args, **kwargs):
@@ -187,26 +229,53 @@ class TestEnhancedCloudAI(unittest.TestCase):
                 return True, "Synthesized consensus by Judge.", 200
             return True, f"Draft answer from {cand['provider']}", 200
 
-        with patch.object(cloud_ai, "_resolve_candidate_chain", return_value=fake_candidates), \
-             patch.object(cloud_ai, "_execute_single_cloud_request", side_effect=fake_single_request):
+        with (
+            patch.object(
+                cloud_ai, "_resolve_candidate_chain", return_value=fake_candidates
+            ),
+            patch.object(
+                cloud_ai,
+                "_execute_single_cloud_request",
+                side_effect=fake_single_request,
+            ),
+        ):
             ok, reply = cloud_ai.query_cloud_ai("What is Rust?", model="fusion")
             self.assertTrue(ok)
             self.assertIn("Synthesized consensus", reply)
 
     def test_freellmapi_providers_and_zero_key_exclusion(self):
         """Verify FreeLLMAPI-sourced keyless/free providers stay isolated from usable user key checks."""
-        for expected in ("kilo", "ovh", "llm7", "aihorde", "nvidia", "huggingface", "cohere", "zhipu", "siliconflow", "ollama_cloud"):
+        for expected in (
+            "kilo",
+            "ovh",
+            "llm7",
+            "aihorde",
+            "nvidia",
+            "huggingface",
+            "cohere",
+            "zhipu",
+            "siliconflow",
+            "ollama_cloud",
+        ):
             self.assertIn(expected, cloud_ai.CLOUD_PROVIDERS)
         for zero_p in ("kilo", "ovh", "llm7", "aihorde", "pollinations"):
             self.assertTrue(cloud_ai.CLOUD_PROVIDERS[zero_p].get("zero_key"))
         # Local Ollama model classification must stay False
         self.assertFalse(cloud_ai.is_cloud_model("llama3.2:3b"))
-        self.assertTrue(cloud_ai.is_cloud_model("nvidia/nemotron-3-super-120b-a12b:free"))
+        self.assertTrue(
+            cloud_ai.is_cloud_model("nvidia/nemotron-3-super-120b-a12b:free")
+        )
         self.assertTrue(cloud_ai.is_cloud_model("qwen3-coder-next"))
 
         # Without personal keys, zero_key providers alone must not count as configured user keys
-        with patch.object(cloud_ai, "load_cloud_config", return_value={"keys": {}, "configured_models": []}), \
-             patch.dict(os.environ, {}, clear=True):
+        with (
+            patch.object(
+                cloud_ai,
+                "load_cloud_config",
+                return_value={"keys": {}, "configured_models": []},
+            ),
+            patch.dict(os.environ, {}, clear=True),
+        ):
             self.assertFalse(cloud_ai.has_usable_cloud_keys())
 
     def test_test_provider_connection_custom_url_and_image_probe(self):
@@ -232,12 +301,27 @@ class TestEnhancedCloudAI(unittest.TestCase):
             captured_reqs.append(req)
             if req.get_method() == "GET":
                 return _OkResp(b'{"models": []}')
-            return _OkResp(json.dumps({"choices": [{"message": {"content": "PONG"}}]}).encode("utf-8"))
+            return _OkResp(
+                json.dumps({"choices": [{"message": {"content": "PONG"}}]}).encode(
+                    "utf-8"
+                )
+            )
 
         dyn_test_key = "".join(["sk-test-", "ConnProbe_" * 3])
-        with patch.dict(os.environ, {"PAI_INTERNET_ENABLED": "1"}), \
-             patch.object(cloud_ai, "validate_url", return_value=(urllib.parse.urlsplit("https://api.example.com/v1/chat/completions"), ["93.184.216.34"])), \
-             patch("urllib.request.urlopen", side_effect=_fake_urlopen):
+        with (
+            patch.dict(os.environ, {"PAI_INTERNET_ENABLED": "1"}),
+            patch.object(
+                cloud_ai,
+                "validate_url",
+                return_value=(
+                    urllib.parse.urlsplit(
+                        "https://api.example.com/v1/chat/completions"
+                    ),
+                    ["93.184.216.34"],
+                ),
+            ),
+            patch("urllib.request.urlopen", side_effect=_fake_urlopen),
+        ):
             ok, msg, sec = cloud_ai.test_provider_connection(
                 provider="custom",
                 key=dyn_test_key,
@@ -255,6 +339,7 @@ class TestEnhancedCloudAI(unittest.TestCase):
         # Negative control: HTTP 401 returns False (red status trigger)
         import io
         import urllib.error
+
         err_401 = urllib.error.HTTPError(
             "https://api.example.com/v1/chat/completions",
             401,
@@ -262,9 +347,20 @@ class TestEnhancedCloudAI(unittest.TestCase):
             {},
             io.BytesIO(b"invalid key"),
         )
-        with patch.dict(os.environ, {"PAI_INTERNET_ENABLED": "1"}), \
-             patch.object(cloud_ai, "validate_url", return_value=(urllib.parse.urlsplit("https://api.example.com/v1/chat/completions"), ["93.184.216.34"])), \
-             patch("urllib.request.urlopen", side_effect=err_401):
+        with (
+            patch.dict(os.environ, {"PAI_INTERNET_ENABLED": "1"}),
+            patch.object(
+                cloud_ai,
+                "validate_url",
+                return_value=(
+                    urllib.parse.urlsplit(
+                        "https://api.example.com/v1/chat/completions"
+                    ),
+                    ["93.184.216.34"],
+                ),
+            ),
+            patch("urllib.request.urlopen", side_effect=err_401),
+        ):
             ok_bad, msg_bad, _ = cloud_ai.test_provider_connection(
                 provider="custom",
                 key="bad-key",
@@ -275,9 +371,20 @@ class TestEnhancedCloudAI(unittest.TestCase):
             self.assertIn("401", msg_bad)
 
         # Image endpoint probe uses GET /models with X-Goog-Api-Key header (never ?key= query)
-        with patch.dict(os.environ, {"PAI_INTERNET_ENABLED": "1"}), \
-             patch.object(cloud_ai, "validate_url", return_value=(urllib.parse.urlsplit("https://generativelanguage.googleapis.com/v1beta/models"), ["142.250.190.10"])), \
-             patch("urllib.request.urlopen", side_effect=_fake_urlopen):
+        with (
+            patch.dict(os.environ, {"PAI_INTERNET_ENABLED": "1"}),
+            patch.object(
+                cloud_ai,
+                "validate_url",
+                return_value=(
+                    urllib.parse.urlsplit(
+                        "https://generativelanguage.googleapis.com/v1beta/models"
+                    ),
+                    ["142.250.190.10"],
+                ),
+            ),
+            patch("urllib.request.urlopen", side_effect=_fake_urlopen),
+        ):
             ok_img, msg_img, _ = cloud_ai.test_provider_connection(
                 provider="gemini",
                 key=dyn_test_key,
@@ -305,20 +412,38 @@ class TestEnhancedCloudAI(unittest.TestCase):
         from desktop import bridge_server
 
         # 1. Explicit zero-key cloud model routes via cloud when online even with zero personal API keys; fails closed offline
-        with patch.object(bridge_server, "has_usable_cloud_keys", return_value=False), \
-             patch.object(bridge_server, "is_internet_enabled", return_value=True):
-            self.assertTrue(bridge_server._can_route_model_via_cloud("nvidia/nemotron-3-super-120b-a12b:free"))
+        with (
+            patch.object(bridge_server, "has_usable_cloud_keys", return_value=False),
+            patch.object(bridge_server, "is_internet_enabled", return_value=True),
+        ):
+            self.assertTrue(
+                bridge_server._can_route_model_via_cloud(
+                    "nvidia/nemotron-3-super-120b-a12b:free"
+                )
+            )
             self.assertTrue(bridge_server._can_route_model_via_cloud("gpt-oss-20b"))
             self.assertFalse(bridge_server._can_route_model_via_cloud("auto"))
             self.assertFalse(bridge_server._can_route_model_via_cloud("llama3.2:3b"))
-        with patch.object(bridge_server, "has_usable_cloud_keys", return_value=True), \
-             patch.object(bridge_server, "is_internet_enabled", return_value=False):
-            self.assertFalse(bridge_server._can_route_model_via_cloud("nvidia/nemotron-3-super-120b-a12b:free"))
+        with (
+            patch.object(bridge_server, "has_usable_cloud_keys", return_value=True),
+            patch.object(bridge_server, "is_internet_enabled", return_value=False),
+        ):
+            self.assertFalse(
+                bridge_server._can_route_model_via_cloud(
+                    "nvidia/nemotron-3-super-120b-a12b:free"
+                )
+            )
 
         # 2. Cowork step runner executes explicit zero-key model via query_cloud_ai
-        with patch.object(bridge_server, "has_usable_cloud_keys", return_value=False), \
-             patch.object(bridge_server, "is_internet_enabled", return_value=True), \
-             patch.object(bridge_server, "query_cloud_ai", return_value=(True, "<verdict>CONFIRMED</verdict>")) as mock_qc:
+        with (
+            patch.object(bridge_server, "has_usable_cloud_keys", return_value=False),
+            patch.object(bridge_server, "is_internet_enabled", return_value=True),
+            patch.object(
+                bridge_server,
+                "query_cloud_ai",
+                return_value=(True, "<verdict>CONFIRMED</verdict>"),
+            ) as mock_qc,
+        ):
             ok_cw, rep_cw = bridge_server._run_cowork_step_llm(
                 "Step 1",
                 "Sys",
@@ -332,15 +457,27 @@ class TestEnhancedCloudAI(unittest.TestCase):
             self.assertEqual(mock_qc.call_args.kwargs.get("model"), "gpt-oss-20b")
 
         # 3. TeamRoleModelRegistry honors zero-key cloud override & assignment even when local models exist
-        with patch.object(multi_agent, "discover_available_models", return_value=["llama3.2:3b", "qwen2.5-coder:7b"]):
-            reg = multi_agent.TeamRoleModelRegistry(model_override="nvidia/nemotron-3-super-120b-a12b:free")
-            self.assertEqual(reg.role_models["senior_developer"], "nvidia/nemotron-3-super-120b-a12b:free")
+        with patch.object(
+            multi_agent,
+            "discover_available_models",
+            return_value=["llama3.2:3b", "qwen2.5-coder:7b"],
+        ):
+            reg = multi_agent.TeamRoleModelRegistry(
+                model_override="nvidia/nemotron-3-super-120b-a12b:free"
+            )
+            self.assertEqual(
+                reg.role_models["senior_developer"],
+                "nvidia/nemotron-3-super-120b-a12b:free",
+            )
             ok_set, status_msg = reg.set_role_model("pm", "gpt-oss-20b", persist=False)
             self.assertTrue(ok_set)
             self.assertIn("Zero-Key", status_msg)
 
         # 4. CoworkOrchestrator persists explicit zero-key task model_name
-        with tempfile.TemporaryDirectory() as td, patch.object(Path, "home", return_value=Path(td)):
+        with (
+            tempfile.TemporaryDirectory() as td,
+            patch.object(Path, "home", return_value=Path(td)),
+        ):
             orch = cowork.CoworkOrchestrator(workspace_path=td)
             task = orch.start_task(
                 title="Zero-key Cowork Test",

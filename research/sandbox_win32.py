@@ -37,6 +37,7 @@ except ImportError:
 
 # ---- Win32 Struct Definitions -----------------------------------------------
 
+
 class SECURITY_CAPABILITIES(ctypes.Structure):
     # SAFETY: Matches Win32 SECURITY_CAPABILITIES in winnt.h.
     # Total size on 64-bit Windows is 24 bytes (8 + 8 + 4 + 4).
@@ -167,7 +168,7 @@ _JOB_MEMORY_HEADROOM_MULTIPLIER = 2
 
 @dataclass
 class SandboxResult:
-    status: str            # "ok", "timeout", "memory_limit", "error", "terminated"
+    status: str  # "ok", "timeout", "memory_limit", "error", "terminated"
     exit_code: int
     stdout: str
     stderr: str
@@ -203,15 +204,18 @@ def _get_pai_dir() -> str:
     dir_label = f"PAI_DIR ({target_dir})" if override else "~/.pai"
     try:
         os.makedirs(target_dir, exist_ok=True)
-        probe = os.path.join(target_dir, f".probe_test.{os.getpid()}.{uuid.uuid4().hex[:8]}")
+        probe = os.path.join(
+            target_dir, f".probe_test.{os.getpid()}.{uuid.uuid4().hex[:8]}"
+        )
         with open(probe, "w", encoding="utf-8") as f:
             f.write("ok")
         if os.path.exists(probe):
             os.unlink(probe)
         return target_dir
     except OSError as e:
-        raise RuntimeError(f"Sandbox runtime directory {dir_label} is inaccessible; failing closed: {e}") from e
-
+        raise RuntimeError(
+            f"Sandbox runtime directory {dir_label} is inaccessible; failing closed: {e}"
+        ) from e
 
 
 def ensure_sandbox_runtime() -> str:
@@ -230,11 +234,20 @@ def ensure_sandbox_runtime() -> str:
     src_prefix = sys.base_prefix
 
     # Check if runtime is already populated
-    if not (os.path.exists(target_exe) and os.path.exists(os.path.join(runtime_dir, "Lib"))):
+    if not (
+        os.path.exists(target_exe) and os.path.exists(os.path.join(runtime_dir, "Lib"))
+    ):
         # Copy core executables and runtime DLLs
         for fn in [
-            "python.exe", "python3.dll", "python314.dll", "python313.dll", "python312.dll",
-            "python311.dll", "python310.dll", "vcruntime140.dll", "vcruntime140_1.dll"
+            "python.exe",
+            "python3.dll",
+            "python314.dll",
+            "python313.dll",
+            "python312.dll",
+            "python311.dll",
+            "python310.dll",
+            "vcruntime140.dll",
+            "vcruntime140_1.dll",
         ]:
             src_file = os.path.join(src_prefix, fn)
             if os.path.exists(src_file):
@@ -254,13 +267,21 @@ def ensure_sandbox_runtime() -> str:
             shutil.copytree(
                 src_lib,
                 dst_lib,
-                ignore=shutil.ignore_patterns("test", "ensurepip", "idlelib", "tkinter", "tcl*")
+                ignore=shutil.ignore_patterns(
+                    "test", "ensurepip", "idlelib", "tkinter", "tcl*"
+                ),
             )
 
         # Grant ALL APPLICATION PACKAGES read-only access strictly to ~/.pai/sandbox_runtime
         icacls_bin = _get_icacls_bin()
         subprocess.run(
-            [icacls_bin, runtime_dir, "/grant", f"*{ALL_APPLICATION_PACKAGES_SID}:(OI)(CI)RX", "/T"],
+            [
+                icacls_bin,
+                runtime_dir,
+                "/grant",
+                f"*{ALL_APPLICATION_PACKAGES_SID}:(OI)(CI)RX",
+                "/T",
+            ],
             **no_window_kwargs({"capture_output": True, "check": False}),
         )
 
@@ -297,7 +318,9 @@ class Win32Sandbox:
         self.sid_str = None
         self.hJob = None
         self.scratch_dir = scratch_dir
-        self.extra_writable_dirs = list(extra_writable_dirs) if extra_writable_dirs else []
+        self.extra_writable_dirs = (
+            list(extra_writable_dirs) if extra_writable_dirs else []
+        )
         self._owned_scratch = scratch_dir is None
         self._is_setup = False
 
@@ -331,21 +354,27 @@ class Win32Sandbox:
             | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION
         )
         eli.BasicLimitInformation.LimitFlags = limit_flags
-        eli.BasicLimitInformation.ActiveProcessLimit = self.max_processes  # Bounds child process count
+        eli.BasicLimitInformation.ActiveProcessLimit = (
+            self.max_processes
+        )  # Bounds child process count
         # 100ns units: 1 sec = 10,000,000 units
-        eli.BasicLimitInformation.PerProcessUserTimeLimit = int(self.timeout_sec * 10_000_000)
+        eli.BasicLimitInformation.PerProcessUserTimeLimit = int(
+            self.timeout_sec * 10_000_000
+        )
 
         mem_bytes = int(self.memory_mb * 1024 * 1024)
         eli.ProcessMemoryLimit = mem_bytes
         # JobMemoryLimit bounds the aggregate memory across all active processes in the job
-        eli.JobMemoryLimit = int(mem_bytes * max(_JOB_MEMORY_HEADROOM_MULTIPLIER, self.max_processes))
+        eli.JobMemoryLimit = int(
+            mem_bytes * max(_JOB_MEMORY_HEADROOM_MULTIPLIER, self.max_processes)
+        )
 
         # SAFETY: Passing pointer to JOBOBJECT_EXTENDED_LIMIT_INFORMATION struct with correct size.
         ok = self.k32.SetInformationJobObject(
             self.hJob,
             JobObjectExtendedLimitInformation,
             ctypes.byref(eli),
-            ctypes.sizeof(eli)
+            ctypes.sizeof(eli),
         )
         if not ok:
             err = ctypes.get_last_error()
@@ -358,12 +387,14 @@ class Win32Sandbox:
             self.profile_name,
             self.profile_name,
             "HUGUR Sandbox Profile",
-            None,   # Zero capabilities
-            0,      # 0 capability count
-            ctypes.byref(raw_psid)
+            None,  # Zero capabilities
+            0,  # 0 capability count
+            ctypes.byref(raw_psid),
         )
         if hr != 0:
-            raise OSError(f"CreateAppContainerProfile failed with HRESULT {hex(hr & 0xFFFFFFFF)}")
+            raise OSError(
+                f"CreateAppContainerProfile failed with HRESULT {hex(hr & 0xFFFFFFFF)}"
+            )
 
         self.psid = raw_psid
 
@@ -385,7 +416,9 @@ class Win32Sandbox:
             **no_window_kwargs({"capture_output": True, "check": False}),
         )
         if res.returncode != 0:
-            raise OSError(f"icacls failed to grant scratch dir ACL: {res.stderr.decode()}")
+            raise OSError(
+                f"icacls failed to grant scratch dir ACL: {res.stderr.decode()}"
+            )
 
         # Grant access to any dedicated extra writable directories (e.g. verdict channel)
         for ed in self.extra_writable_dirs:
@@ -433,14 +466,21 @@ class Win32Sandbox:
 
         hReadOut = wintypes.HANDLE()
         hWriteOut = wintypes.HANDLE()
-        self.k32.CreatePipe(ctypes.byref(hReadOut), ctypes.byref(hWriteOut), ctypes.byref(sa), max(65536, self.max_output_bytes))
+        self.k32.CreatePipe(
+            ctypes.byref(hReadOut),
+            ctypes.byref(hWriteOut),
+            ctypes.byref(sa),
+            max(65536, self.max_output_bytes),
+        )
         self.k32.SetHandleInformation(hReadOut, 1, 0)  # Read end non-inheritable
 
         # 1. Setup PROC_THREAD_ATTRIBUTE_LIST with PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES and HANDLE_LIST
         attr_size = wintypes.DWORD(0)
         self.k32.InitializeProcThreadAttributeList(None, 2, 0, ctypes.byref(attr_size))
         attr_buf = ctypes.create_string_buffer(attr_size.value)
-        self.k32.InitializeProcThreadAttributeList(attr_buf, 2, 0, ctypes.byref(attr_size))
+        self.k32.InitializeProcThreadAttributeList(
+            attr_buf, 2, 0, ctypes.byref(attr_size)
+        )
 
         sec_caps = SECURITY_CAPABILITIES()
         sec_caps.AppContainerSid = self.psid
@@ -455,11 +495,13 @@ class Win32Sandbox:
             ctypes.byref(sec_caps),
             ctypes.sizeof(sec_caps),
             None,
-            None
+            None,
         )
         if not ok:
             err = ctypes.get_last_error()
-            raise OSError(f"UpdateProcThreadAttribute (SECURITY_CAPABILITIES) failed with error {err}")
+            raise OSError(
+                f"UpdateProcThreadAttribute (SECURITY_CAPABILITIES) failed with error {err}"
+            )
 
         handle_array = (wintypes.HANDLE * 1)(hWriteOut)
         ok = self.k32.UpdateProcThreadAttribute(
@@ -469,11 +511,13 @@ class Win32Sandbox:
             ctypes.byref(handle_array),
             ctypes.sizeof(handle_array),
             None,
-            None
+            None,
         )
         if not ok:
             err = ctypes.get_last_error()
-            raise OSError(f"UpdateProcThreadAttribute (HANDLE_LIST) failed with error {err}")
+            raise OSError(
+                f"UpdateProcThreadAttribute (HANDLE_LIST) failed with error {err}"
+            )
 
         # 2. Setup STARTUPINFOEXW
         si = STARTUPINFOEXW()
@@ -509,7 +553,7 @@ class Win32Sandbox:
                 None,
                 self.scratch_dir,
                 ctypes.byref(si),
-                ctypes.byref(pi)
+                ctypes.byref(pi),
             )
         finally:
             if extra_env:
@@ -549,14 +593,23 @@ class Win32Sandbox:
             # Drain available bytes from pipe
             while len(pipe_output) < self.max_output_bytes:
                 avail = wintypes.DWORD(0)
-                if not self.k32.PeekNamedPipe(hReadOut, None, 0, None, ctypes.byref(avail), None):
+                if not self.k32.PeekNamedPipe(
+                    hReadOut, None, 0, None, ctypes.byref(avail), None
+                ):
                     break
                 if avail.value == 0:
                     break
-                to_read = min(4096, avail.value, self.max_output_bytes - len(pipe_output))
-                if not self.k32.ReadFile(hReadOut, chunk, to_read, ctypes.byref(bytes_read), None) or bytes_read.value == 0:
+                to_read = min(
+                    4096, avail.value, self.max_output_bytes - len(pipe_output)
+                )
+                if (
+                    not self.k32.ReadFile(
+                        hReadOut, chunk, to_read, ctypes.byref(bytes_read), None
+                    )
+                    or bytes_read.value == 0
+                ):
                     break
-                pipe_output.extend(chunk.raw[:bytes_read.value])
+                pipe_output.extend(chunk.raw[: bytes_read.value])
 
             wait_res = self.k32.WaitForSingleObject(pi.hProcess, 50)
             if wait_res != WAIT_TIMEOUT:
@@ -587,14 +640,21 @@ class Win32Sandbox:
         # Final drain of any remaining pipe output
         while len(pipe_output) < self.max_output_bytes:
             avail = wintypes.DWORD(0)
-            if not self.k32.PeekNamedPipe(hReadOut, None, 0, None, ctypes.byref(avail), None):
+            if not self.k32.PeekNamedPipe(
+                hReadOut, None, 0, None, ctypes.byref(avail), None
+            ):
                 break
             if avail.value == 0:
                 break
             to_read = min(4096, avail.value, self.max_output_bytes - len(pipe_output))
-            if not self.k32.ReadFile(hReadOut, chunk, to_read, ctypes.byref(bytes_read), None) or bytes_read.value == 0:
+            if (
+                not self.k32.ReadFile(
+                    hReadOut, chunk, to_read, ctypes.byref(bytes_read), None
+                )
+                or bytes_read.value == 0
+            ):
                 break
-            pipe_output.extend(chunk.raw[:bytes_read.value])
+            pipe_output.extend(chunk.raw[: bytes_read.value])
 
         self.k32.CloseHandle(hReadOut)
         if pSD.value:
@@ -608,7 +668,11 @@ class Win32Sandbox:
                 with open(out_file, "r", encoding="utf-8", errors="replace") as f:
                     file_out = f.read(65536)
                     if file_out:
-                        stdout_str = (stdout_str + "\n" + file_out).strip() if stdout_str else file_out
+                        stdout_str = (
+                            (stdout_str + "\n" + file_out).strip()
+                            if stdout_str
+                            else file_out
+                        )
             except Exception:
                 _log.debug("sandbox: stdout file read failed", exc_info=True)
 
@@ -634,7 +698,7 @@ class Win32Sandbox:
             exit_code=exit_code,
             stdout=stdout_str,
             stderr=stderr_str,
-            wall_time_sec=wall_time
+            wall_time_sec=wall_time,
         )
 
     def cleanup(self) -> None:
@@ -656,7 +720,11 @@ class Win32Sandbox:
             self.uenv.DeleteAppContainerProfile(self.profile_name)
             self.profile_name = None
 
-        if self._owned_scratch and self.scratch_dir and os.path.exists(self.scratch_dir):
+        if (
+            self._owned_scratch
+            and self.scratch_dir
+            and os.path.exists(self.scratch_dir)
+        ):
             shutil.rmtree(self.scratch_dir, ignore_errors=True)
             self.scratch_dir = None
 
@@ -775,11 +843,16 @@ with open('probe_report.txt', 'w', encoding='utf-8') as f:
 
         p_proc = subprocess.run(
             [sys.executable, pos_script],
-            **no_window_kwargs({"cwd": pos_control_dir, "capture_output": True, "timeout": 5.0}),
+            **no_window_kwargs(
+                {"cwd": pos_control_dir, "capture_output": True, "timeout": 5.0}
+            ),
         )
         pos_report = os.path.join(pos_control_dir, "probe_report.txt")
         if not os.path.exists(pos_report):
-            return False, f"Positive control failed to generate report: {p_proc.stderr.decode('utf-8', errors='replace')}"
+            return (
+                False,
+                f"Positive control failed to generate report: {p_proc.stderr.decode('utf-8', errors='replace')}",
+            )
 
         pos_findings = {}
         with open(pos_report, "r", encoding="utf-8") as f:
@@ -790,7 +863,10 @@ with open('probe_report.txt', 'w', encoding='utf-8') as f:
 
         for canary_key in ["network", "read_outside", "write_outside", "subprocess"]:
             if pos_findings.get(canary_key) != "LEAK":
-                return False, f"Positive control failed: '{canary_key}' did not report LEAK unisolated (got {pos_findings.get(canary_key)})"
+                return (
+                    False,
+                    f"Positive control failed: '{canary_key}' did not report LEAK unisolated (got {pos_findings.get(canary_key)})",
+                )
 
         # Step B: Reset canary with fresh token and run inside AppContainer + Job Object Sandbox
         with open(canary_file, "w", encoding="utf-8") as f:
@@ -810,11 +886,17 @@ with open('probe_report.txt', 'w', encoding='utf-8') as f:
         with open(canary_file, "r", encoding="utf-8") as f:
             curr_val = f.read()
         if curr_val != secret_token:
-            return False, "Parent verification failed: outside canary file content was modified"
+            return (
+                False,
+                "Parent verification failed: outside canary file content was modified",
+            )
 
         # Step D: Verify child execution report
         if not os.path.exists(report_file):
-            return False, f"Sandbox failed to execute probe script (exit code {res.exit_code}): {res.stderr}"
+            return (
+                False,
+                f"Sandbox failed to execute probe script (exit code {res.exit_code}): {res.stderr}",
+            )
 
         findings = {}
         with open(report_file, "r", encoding="utf-8") as f:
@@ -825,9 +907,15 @@ with open('probe_report.txt', 'w', encoding='utf-8') as f:
 
         for canary, state in findings.items():
             if state != "CONTAINED":
-                return False, f"Boundary compromise: canary '{canary}' was not contained (state: {state})"
+                return (
+                    False,
+                    f"Boundary compromise: canary '{canary}' was not contained (state: {state})",
+                )
 
-        return True, "Win32 AppContainer + Job Object boundary verified (all canaries contained, positive control passed, parent checks verified)"
+        return (
+            True,
+            "Win32 AppContainer + Job Object boundary verified (all canaries contained, positive control passed, parent checks verified)",
+        )
 
     finally:
         listener.close()
@@ -841,4 +929,6 @@ with open('probe_report.txt', 'w', encoding='utf-8') as f:
             try:
                 shutil.rmtree(pos_control_dir)
             except Exception:
-                _log.debug("probe positive-control directory cleanup failed", exc_info=True)
+                _log.debug(
+                    "probe positive-control directory cleanup failed", exc_info=True
+                )

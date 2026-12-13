@@ -40,7 +40,9 @@ class TestIsolatedPaiHomeSmoke(unittest.TestCase):
                     Path(os.path.expanduser("~")).resolve(),
                     home.home_dir.resolve(),
                 )
-                self.assertEqual(Path(os.environ["APPDATA"]).resolve(), home.appdata.resolve())
+                self.assertEqual(
+                    Path(os.environ["APPDATA"]).resolve(), home.appdata.resolve()
+                )
                 self.assertEqual(
                     Path(os.environ["LOCALAPPDATA"]).resolve(),
                     home.localappdata.resolve(),
@@ -128,7 +130,9 @@ class TestLocalMockHTTPServerSmoke(unittest.TestCase):
             with self.assertRaises(urllib.error.HTTPError) as cm_redir:
                 opener.open(f"{mock.base_url}/redir", timeout=5)
             self.assertEqual(cm_redir.exception.code, 302)
-            self.assertEqual(cm_redir.exception.headers.get("Location"), f"{mock.base_url}/api/ping")
+            self.assertEqual(
+                cm_redir.exception.headers.get("Location"), f"{mock.base_url}/api/ping"
+            )
             cm_redir.exception.close()
 
             with self.assertRaises(urllib.error.HTTPError) as cm_404:
@@ -141,14 +145,18 @@ class TestLocalMockHTTPServerSmoke(unittest.TestCase):
 
 
 class TestSecretsAndComplianceSmoke(unittest.TestCase):
-    def test_dynamic_tokens_trigger_runtime_secret_scanner_and_keep_repo_clean(self) -> None:
+    def test_dynamic_tokens_trigger_runtime_secret_scanner_and_keep_repo_clean(
+        self,
+    ) -> None:
         ensure_research_on_path()
         import ingest
 
         for kind in ("gemini", "openai", "github", "aws", "slack", "pem"):
             tok = make_dummy_token(kind)
             findings = ingest.scan_secret_content(f"KEY = {tok!r}")
-            self.assertTrue(findings, f"Expected ingest.scan_secret_content to detect {kind!r}")
+            self.assertTrue(
+                findings, f"Expected ingest.scan_secret_content to detect {kind!r}"
+            )
 
         self.assertEqual(dynamic_secret("pre_", "suf"), "pre_suf")
 
@@ -166,7 +174,9 @@ class TestSecretsAndComplianceSmoke(unittest.TestCase):
                     f"Static {label} literal found in {p}",
                 )
 
-    def test_claims_lint_passes_on_suite_and_rejects_banned_negative_control(self) -> None:
+    def test_claims_lint_passes_on_suite_and_rejects_banned_negative_control(
+        self,
+    ) -> None:
         e2e_dir = REPO_ROOT / "tests" / "e2e_security"
         assert_no_unfalsifiable_claims_compliant([e2e_dir])
 
@@ -186,9 +196,13 @@ class TestUpdaterAndArchiveFixturesSmoke(unittest.TestCase):
 
         with tempfile.TemporaryDirectory(prefix="pai_bundle_smoke_") as tmp:
             base = Path(tmp)
-            valid = build_signed_update_bundle(base / "valid", version="1.5.0", variant="valid")
+            valid = build_signed_update_bundle(
+                base / "valid", version="1.5.0", variant="valid"
+            )
             install_root = base / "install"
-            u = Updater(str(valid["trust_dir"]), str(install_root), product="pai-desktop")
+            u = Updater(
+                str(valid["trust_dir"]), str(install_root), product="pai-desktop"
+            )
             verified = u.install(str(valid["release_dir"]))
             self.assertEqual(verified.version, "1.5.0")
             self.assertTrue(valid["zip_path"].is_file())
@@ -208,7 +222,9 @@ class TestUpdaterAndArchiveFixturesSmoke(unittest.TestCase):
                 b_dir = base / f"neg_{variant}"
                 ver = "0.1.0" if variant == "rolled_back" else "1.6.0"
                 bundle = build_signed_update_bundle(b_dir, version=ver, variant=variant)
-                u_neg = Updater(str(bundle["trust_dir"]), str(install_root), product="pai-desktop")
+                u_neg = Updater(
+                    str(bundle["trust_dir"]), str(install_root), product="pai-desktop"
+                )
                 with self.assertRaises(
                     UpdateRejected,
                     msg=f"Expected UpdateRejected for variant={variant!r}",
@@ -219,7 +235,9 @@ class TestUpdaterAndArchiveFixturesSmoke(unittest.TestCase):
                 base / "sym_zip", version="1.7.0", variant="symlink_in_zip"
             )
             with zipfile.ZipFile(sym_bundle["zip_path"], "r") as zf:
-                sym_infos = [zi for zi in zf.infolist() if zi.filename == "evil_link.txt"]
+                sym_infos = [
+                    zi for zi in zf.infolist() if zi.filename == "evil_link.txt"
+                ]
                 self.assertEqual(len(sym_infos), 1)
                 self.assertTrue(stat.S_ISLNK(sym_infos[0].external_attr >> 16))
 

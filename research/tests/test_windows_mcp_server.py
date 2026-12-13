@@ -20,12 +20,24 @@ class TestWindowsMCPServer(unittest.TestCase):
 
     def test_initialize_and_tools_list(self) -> None:
         srv = wmcp.WindowsMCPServer(confirm=None)
-        init = srv.handle_request({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
+        init = srv.handle_request(
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}
+        )
         self.assertEqual(init["result"]["serverInfo"]["name"], "pai-windows-mcp")
 
-        tools_resp = srv.handle_request({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
+        tools_resp = srv.handle_request(
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}
+        )
         names = {t["name"] for t in tools_resp["result"]["tools"]}
-        for expected in ("State-Tool", "Launch-Tool", "Click-Tool", "Move-Tool", "Type-Tool", "Shortcut-Tool", "Screenshot-Tool"):
+        for expected in (
+            "State-Tool",
+            "Launch-Tool",
+            "Click-Tool",
+            "Move-Tool",
+            "Type-Tool",
+            "Shortcut-Tool",
+            "Screenshot-Tool",
+        ):
             self.assertIn(expected, names)
 
     def test_negative_control_denies_destructive_tools_without_confirm(self) -> None:
@@ -38,25 +50,36 @@ class TestWindowsMCPServer(unittest.TestCase):
             ("Shortcut-Tool", {"keys": "ctrl+c"}),
             ("Launch-Tool", {"app": "notepad"}),
         ]:
-            resp = srv.handle_request({
-                "jsonrpc": "2.0",
-                "id": 3,
-                "method": "tools/call",
-                "params": {"name": tool, "arguments": args},
-            })
-            self.assertTrue(resp["result"]["isError"], f"Expected ToolBroker error for {tool} without confirmation")
+            resp = srv.handle_request(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "tools/call",
+                    "params": {"name": tool, "arguments": args},
+                }
+            )
+            self.assertTrue(
+                resp["result"]["isError"],
+                f"Expected ToolBroker error for {tool} without confirmation",
+            )
 
     def test_confirmed_tool_calls_dispatch_cleanly(self) -> None:
-        ctrl = dc_mod.DesktopController(confirm=lambda _r: True, binary_path=Path(__file__))
+        ctrl = dc_mod.DesktopController(
+            confirm=lambda _r: True, binary_path=Path(__file__)
+        )
         srv = wmcp.WindowsMCPServer(controller=ctrl)
 
-        with patch.object(ctrl, "_run_helper", return_value={"ok": True, "action": "mouse_click"}) as mock_run:
-            resp = srv.handle_request({
-                "jsonrpc": "2.0",
-                "id": 4,
-                "method": "tools/call",
-                "params": {"name": "Click-Tool", "arguments": {"x": 350, "y": 420}},
-            })
+        with patch.object(
+            ctrl, "_run_helper", return_value={"ok": True, "action": "mouse_click"}
+        ) as mock_run:
+            resp = srv.handle_request(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 4,
+                    "method": "tools/call",
+                    "params": {"name": "Click-Tool", "arguments": {"x": 350, "y": 420}},
+                }
+            )
             self.assertFalse(resp["result"]["isError"])
             mock_run.assert_called_once()
 

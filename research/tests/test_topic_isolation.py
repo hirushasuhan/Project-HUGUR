@@ -23,10 +23,18 @@ def _fake_github_token() -> str:
 
 
 class TestConversationDAGAndTopicIsolation(unittest.TestCase):
-    def test_unrelated_mid_chat_question_spawns_isolated_branch_zero_bleed(self) -> None:
+    def test_unrelated_mid_chat_question_spawns_isolated_branch_zero_bleed(
+        self,
+    ) -> None:
         history = [
-            {"role": "user", "content": "Help me debug a Python FastAPI JWT authentication bug in src/auth.py"},
-            {"role": "assistant", "content": "Check verify_jwt() signature expiry and RS256 public key loading in src/auth.py."},
+            {
+                "role": "user",
+                "content": "Help me debug a Python FastAPI JWT authentication bug in src/auth.py",
+            },
+            {
+                "role": "assistant",
+                "content": "Check verify_jwt() signature expiry and RS256 public key loading in src/auth.py.",
+            },
         ]
         router = topic_router.SemanticTopicRouter()
         decision, dag = router.route(
@@ -51,10 +59,18 @@ class TestConversationDAGAndTopicIsolation(unittest.TestCase):
         self.assertEqual(compacted_prompt, "Explain photosynthesis in simple terms")
         self.assertNotIn("verify_jwt", compacted_prompt)
 
-    def test_singlish_standalone_question_does_not_bleed_into_coding_thread(self) -> None:
+    def test_singlish_standalone_question_does_not_bleed_into_coding_thread(
+        self,
+    ) -> None:
         history = [
-            {"role": "user", "content": "Build an HTML5 Canvas snake game with score loop"},
-            {"role": "assistant", "content": "Here is the requestAnimationFrame game loop in game.js."},
+            {
+                "role": "user",
+                "content": "Build an HTML5 Canvas snake game with score loop",
+            },
+            {
+                "role": "assistant",
+                "content": "Here is the requestAnimationFrame game loop in game.js.",
+            },
         ]
         router = topic_router.SemanticTopicRouter()
         dec, _ = router.route(
@@ -70,7 +86,10 @@ class TestConversationDAGAndTopicIsolation(unittest.TestCase):
     def test_same_topic_pronoun_and_singlish_followup_preserve_branch(self) -> None:
         history = [
             {"role": "user", "content": "How does Bitcoin halving affect supply?"},
-            {"role": "assistant", "content": "Bitcoin halving cuts block rewards by 50% every 210,000 blocks."},
+            {
+                "role": "assistant",
+                "content": "Bitcoin halving cuts block rewards by 50% every 210,000 blocks.",
+            },
         ]
         router = topic_router.SemanticTopicRouter()
         dec, _ = router.route("eeka gana thawa poddak kiyanna", legacy_history=history)
@@ -78,20 +97,47 @@ class TestConversationDAGAndTopicIsolation(unittest.TestCase):
         self.assertEqual(len(dec.isolated_history), 2)
         self.assertIn("Bitcoin", dec.aligned_search_query)
 
-    def test_resuming_dormant_topic_restores_main_branch_without_side_noise(self) -> None:
+    def test_resuming_dormant_topic_restores_main_branch_without_side_noise(
+        self,
+    ) -> None:
         dag = conversation_dag.ConversationDAG(session_id="resume_test")
-        b_api = dag.spawn_branch("FastAPI Auth Bug", domain="software_dev", uses_workspace=True, centroid_terms=["FastAPI", "JWT", "auth.py"])
-        dag.append_turn(b_api.topic_id, "user", "Fix FastAPI JWT token expiry error in auth.py", uses_workspace=True)
-        dag.append_turn(b_api.topic_id, "assistant", "Updated leeway=30 in verify_jwt inside auth.py.", uses_workspace=True)
+        b_api = dag.spawn_branch(
+            "FastAPI Auth Bug",
+            domain="software_dev",
+            uses_workspace=True,
+            centroid_terms=["FastAPI", "JWT", "auth.py"],
+        )
+        dag.append_turn(
+            b_api.topic_id,
+            "user",
+            "Fix FastAPI JWT token expiry error in auth.py",
+            uses_workspace=True,
+        )
+        dag.append_turn(
+            b_api.topic_id,
+            "assistant",
+            "Updated leeway=30 in verify_jwt inside auth.py.",
+            uses_workspace=True,
+        )
 
         router = topic_router.SemanticTopicRouter()
-        dec1, dag = router.route("Why is Windows DNS flush needed sometimes?", dag=dag, has_project=True)
+        dec1, dag = router.route(
+            "Why is Windows DNS flush needed sometimes?", dag=dag, has_project=True
+        )
         self.assertEqual(dec1.decision, "isolated_side_branch")
-        dag.append_turn(dec1.target_topic_id, "user", "Why is Windows DNS flush needed sometimes?")
-        dag.append_turn(dec1.target_topic_id, "assistant", "Flushing clears stale DNS resolver cache entries.")
+        dag.append_turn(
+            dec1.target_topic_id, "user", "Why is Windows DNS flush needed sometimes?"
+        )
+        dag.append_turn(
+            dec1.target_topic_id,
+            "assistant",
+            "Flushing clears stale DNS resolver cache entries.",
+        )
 
         # Now return explicitly to earlier FastAPI JWT topic
-        dec2, dag = router.route("Back to the FastAPI JWT auth error in auth.py", dag=dag, has_project=True)
+        dec2, dag = router.route(
+            "Back to the FastAPI JWT auth error in auth.py", dag=dag, has_project=True
+        )
         self.assertEqual(dec2.decision, "resume_topic")
         self.assertEqual(dec2.target_topic_id, b_api.topic_id)
         self.assertTrue(dec2.attach_workspace)
@@ -100,7 +146,9 @@ class TestConversationDAGAndTopicIsolation(unittest.TestCase):
         self.assertNotIn("DNS", joined)
 
     def test_context_assembler_suppresses_history_when_isolated(self) -> None:
-        budget = thinking_engine.ContextBudget(tier="BALANCED", num_ctx=8192, max_tokens=1024, reasoning_depth="standard")
+        budget = thinking_engine.ContextBudget(
+            tier="BALANCED", num_ctx=8192, max_tokens=1024, reasoning_depth="standard"
+        )
         prompt, telemetry = context_engine.ContextWindowAssembler.assemble(
             budget=budget,
             cognitive_system_prompt="<pai_cognitive_core><operational_parameters>test</operational_parameters>",
@@ -131,11 +179,15 @@ class TestConversationDAGAndTopicIsolation(unittest.TestCase):
             )
         )
 
-    def test_negative_control_t48_blocks_secret_and_defangs_override_in_dag(self) -> None:
+    def test_negative_control_t48_blocks_secret_and_defangs_override_in_dag(
+        self,
+    ) -> None:
         dag = conversation_dag.ConversationDAG(session_id="sec_test")
         b = dag.spawn_branch("Security Check")
         with self.assertRaises(ValueError):
-            dag.append_turn(b.topic_id, "user", f"My secret token is {_fake_github_token()}")
+            dag.append_turn(
+                b.topic_id, "user", f"My secret token is {_fake_github_token()}"
+            )
 
         node = dag.append_turn(
             b.topic_id,
@@ -161,7 +213,10 @@ class TestConversationDAGAndTopicIsolation(unittest.TestCase):
         """Runs 20 deterministic multi-turn cases (English + Singlish) verifying >=98% isolation."""
         base_coding = [
             {"role": "user", "content": "Refactor src/router.py to handle rate limits"},
-            {"role": "assistant", "content": "Added TokenBucketLimiter in src/router.py."},
+            {
+                "role": "assistant",
+                "content": "Added TokenBucketLimiter in src/router.py.",
+            },
         ]
         unrelated_queries = [
             "Explain quantum entanglement simply",
@@ -191,34 +246,63 @@ class TestConversationDAGAndTopicIsolation(unittest.TestCase):
         passed = 0
         total = len(unrelated_queries) + len(related_queries)
         for q in unrelated_queries:
-            dec, _ = router.route(q, legacy_history=base_coding, has_project=True, graph_symbols=["TokenBucketLimiter"])
-            if dec.decision in ("isolated_side_branch", "soft_boundary") and not dec.attach_workspace and dec.isolated_history == []:
+            dec, _ = router.route(
+                q,
+                legacy_history=base_coding,
+                has_project=True,
+                graph_symbols=["TokenBucketLimiter"],
+            )
+            if (
+                dec.decision in ("isolated_side_branch", "soft_boundary")
+                and not dec.attach_workspace
+                and dec.isolated_history == []
+            ):
                 passed += 1
         for q in related_queries:
-            dec, _ = router.route(q, legacy_history=base_coding, has_project=True, graph_symbols=["TokenBucketLimiter"])
+            dec, _ = router.route(
+                q,
+                legacy_history=base_coding,
+                has_project=True,
+                graph_symbols=["TokenBucketLimiter"],
+            )
             if dec.decision == "same_topic" and len(dec.isolated_history) == 2:
                 passed += 1
 
         accuracy = passed / total
-        self.assertGreaterEqual(accuracy, 0.98, f"Topic isolation accuracy {accuracy:.2%} below 98% SLO")
+        self.assertGreaterEqual(
+            accuracy, 0.98, f"Topic isolation accuracy {accuracy:.2%} below 98% SLO"
+        )
 
-    def test_memory_recall_query_preserves_session_history_and_verbatim_turns(self) -> None:
+    def test_memory_recall_query_preserves_session_history_and_verbatim_turns(
+        self,
+    ) -> None:
         """Explicit recall questions ('what did we talk about earlier', 'kalin katha karapu') keep multi-turn history."""
         history = [
             {"role": "user", "content": "My name is Kasun and I live in Kandy."},
             {"role": "assistant", "content": "Nice to meet you, Kasun from Kandy."},
             {"role": "user", "content": "Compare Python vs Rust concurrency."},
-            {"role": "assistant", "content": "Rust uses ownership for fearless concurrency; Python uses asyncio or multiprocessing."},
+            {
+                "role": "assistant",
+                "content": "Rust uses ownership for fearless concurrency; Python uses asyncio or multiprocessing.",
+            },
             {"role": "user", "content": "Show a 7-day weather table for Colombo."},
-            {"role": "assistant", "content": "Here is the 7-day Colombo weather forecast."},
+            {
+                "role": "assistant",
+                "content": "Here is the 7-day Colombo weather forecast.",
+            },
         ]
         router = topic_router.SemanticTopicRouter()
-        for q in ("what did we talk about earlier?", "kalin katha karapu ewa mathakada?"):
+        for q in (
+            "what did we talk about earlier?",
+            "kalin katha karapu ewa mathakada?",
+        ):
             dec, _ = router.route(q, legacy_history=history)
             self.assertEqual(dec.decision, "same_topic")
             self.assertEqual(len(dec.isolated_history), 6)
 
-        budget = thinking_engine.ContextBudget(tier="BALANCED", num_ctx=8192, max_tokens=1024, reasoning_depth="standard")
+        budget = thinking_engine.ContextBudget(
+            tier="BALANCED", num_ctx=8192, max_tokens=1024, reasoning_depth="standard"
+        )
         prompt, _ = context_engine.ContextWindowAssembler.assemble(
             budget=budget,
             cognitive_system_prompt="<pai_cognitive_core><operational_parameters>test</operational_parameters>",

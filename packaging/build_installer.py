@@ -76,9 +76,19 @@ def find_iscc_compiler(explicit_path: Optional[str | Path] = None) -> Path:
     search_dirs = []
     local_app_data = os.environ.get("LOCALAPPDATA")
     if local_app_data:
-        search_dirs.append(Path(local_app_data) / "Programs" / "Inno Setup 6" / "ISCC.exe")
         search_dirs.append(
-            Path(local_app_data) / "Programs" / "Antigravity IDE" / "resources" / "app" / "node_modules" / "innosetup" / "bin" / "ISCC.exe"
+            Path(local_app_data) / "Programs" / "Inno Setup 6" / "ISCC.exe"
+        )
+        search_dirs.append(
+            Path(local_app_data)
+            / "Programs"
+            / "Antigravity IDE"
+            / "resources"
+            / "app"
+            / "node_modules"
+            / "innosetup"
+            / "bin"
+            / "ISCC.exe"
         )
 
     prog_files = os.environ.get("ProgramFiles")
@@ -109,7 +119,9 @@ def verify_installer_pe(installer_path: Path) -> Dict[str, Any]:
 
     size = installer_path.stat().st_size
     if size < 1024 * 1024:
-        raise InstallerBuildError(f"Built installer is suspiciously small: {size} bytes")
+        raise InstallerBuildError(
+            f"Built installer is suspiciously small: {size} bytes"
+        )
 
     with open(installer_path, "rb") as f:
         magic = f.read(2)
@@ -143,9 +155,9 @@ def has_pe_resource_icon(pe_path: Path | str) -> bool:
     if len(d) < 0x40 or d[:2] != b"MZ":
         return False
     e_lfanew = int.from_bytes(d[0x3C:0x40], "little")
-    if e_lfanew + 26 > len(d) or d[e_lfanew:e_lfanew+4] != b"PE\x00\x00":
+    if e_lfanew + 26 > len(d) or d[e_lfanew : e_lfanew + 4] != b"PE\x00\x00":
         return False
-    opt_magic = int.from_bytes(d[e_lfanew+24:e_lfanew+26], "little")
+    opt_magic = int.from_bytes(d[e_lfanew + 24 : e_lfanew + 26], "little")
     if opt_magic == 0x10B:  # PE32
         res_offset = e_lfanew + 24 + 96 + 16
     elif opt_magic == 0x20B:  # PE32+ (64-bit)
@@ -154,8 +166,8 @@ def has_pe_resource_icon(pe_path: Path | str) -> bool:
         return False
     if res_offset + 8 > len(d):
         return False
-    rva = int.from_bytes(d[res_offset:res_offset+4], "little")
-    size = int.from_bytes(d[res_offset+4:res_offset+8], "little")
+    rva = int.from_bytes(d[res_offset : res_offset + 4], "little")
+    size = int.from_bytes(d[res_offset + 4 : res_offset + 8], "little")
     return rva > 0 and size > 0
 
 
@@ -180,7 +192,9 @@ def build_inno_installer(
     out_dir.mkdir(parents=True, exist_ok=True)
 
     if not version or not str(version).strip():
-        raise InstallerBuildError("Release version string must be specified and non-empty (e.g. '1.1.0-rc1').")
+        raise InstallerBuildError(
+            "Release version string must be specified and non-empty (e.g. '1.1.0-rc1')."
+        )
     version = str(version).strip()
 
     # Finding DB: Enforce that final versions (no -rcN) require an existing git tag
@@ -205,7 +219,9 @@ def build_inno_installer(
             )
 
     if platform != "win-x64":
-        raise InstallerBuildError(f"Inno Setup only supports 'win-x64', requested: {platform}")
+        raise InstallerBuildError(
+            f"Inno Setup only supports 'win-x64', requested: {platform}"
+        )
 
     # 1. Locate ISCC compiler
     iscc_exe = find_iscc_compiler(iscc_path)
@@ -219,7 +235,10 @@ def build_inno_installer(
 
     # Auto-resolve official embed python zip if omitted
     if embed_python_zip is None:
-        cached_zip = Path(tempfile.gettempdir()) / f"python-{PINNED_PYTHON_VERSION}-embed-amd64.zip"
+        cached_zip = (
+            Path(tempfile.gettempdir())
+            / f"python-{PINNED_PYTHON_VERSION}-embed-amd64.zip"
+        )
         if cached_zip.is_file():
             embed_python_zip = cached_zip
 
@@ -229,18 +248,26 @@ def build_inno_installer(
     if payload_dir:
         resolved_payload = Path(payload_dir).resolve()
         if not (resolved_payload / "manifest.json").is_file():
-            raise InstallerBuildError(f"Pre-staged payload missing manifest.json at: {resolved_payload}")
+            raise InstallerBuildError(
+                f"Pre-staged payload missing manifest.json at: {resolved_payload}"
+            )
         # Ensure marker and manifest.files are present in pre-staged payload (Findings DL, DM)
         marker_p = resolved_payload / ".pai-install"
         if not marker_p.is_file():
-            marker_p.write_text("{8B7B61CA-C450-4E87-9F1B-4198A82711C9}\n", encoding="utf-8")
+            marker_p.write_text(
+                "{8B7B61CA-C450-4E87-9F1B-4198A82711C9}\n", encoding="utf-8"
+            )
         assets_src = repo_root / "packaging" / "assets"
         if assets_src.is_dir() and not (resolved_payload / "assets").is_dir():
-            shutil.copytree(str(assets_src), str(resolved_payload / "assets"), dirs_exist_ok=True)
+            shutil.copytree(
+                str(assets_src), str(resolved_payload / "assets"), dirs_exist_ok=True
+            )
         files_list_p = resolved_payload / "manifest.files"
         if not files_list_p.is_file():
             try:
-                with open(resolved_payload / "manifest.json", "r", encoding="utf-8") as f:
+                with open(
+                    resolved_payload / "manifest.json", "r", encoding="utf-8"
+                ) as f:
                     m = json.load(f)
                 lines = sorted(m.get("files", {}).keys())
                 files_list_p.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -249,7 +276,9 @@ def build_inno_installer(
     else:
         temp_payload_ctx = tempfile.TemporaryDirectory(prefix="pai_installer_payload_")
         resolved_payload = Path(temp_payload_ctx.name)
-        logger.info("Building fresh payload from tag '%s' into %s", tag, resolved_payload)
+        logger.info(
+            "Building fresh payload from tag '%s' into %s", tag, resolved_payload
+        )
 
         # Build native launcher
         temp_launcher_ctx = tempfile.TemporaryDirectory(prefix="pai_launcher_")
@@ -288,7 +317,9 @@ def build_inno_installer(
         with open(manifest_file, "r", encoding="utf-8") as f:
             manifest_data = json.load(f)
     except Exception as e:
-        raise InstallerBuildError(f"Failed to read payload manifest at {manifest_file}: {e}")
+        raise InstallerBuildError(
+            f"Failed to read payload manifest at {manifest_file}: {e}"
+        )
 
     manifest_files = manifest_data.get("files", {})
     if "tools/update_path.ps1" not in manifest_files:
@@ -327,14 +358,18 @@ def build_inno_installer(
     logger.info("Running ISCC: %s", " ".join(cmd))
     proc = subprocess.run(cmd, capture_output=True, text=True)
     if proc.returncode != 0:
-        raise InstallerBuildError(f"ISCC compilation failed (exit code {proc.returncode}):\n{proc.stdout}\n{proc.stderr}")
+        raise InstallerBuildError(
+            f"ISCC compilation failed (exit code {proc.returncode}):\n{proc.stdout}\n{proc.stderr}"
+        )
 
     # 5. Verify output installer
     pe_info = verify_installer_pe(installer_exe)
 
     # 6. Write checksum file
     sha_file = out_dir / f"{output_base}.exe.sha256"
-    sha_file.write_text(f"{pe_info['sha256']} *{installer_exe.name}\n", encoding="utf-8")
+    sha_file.write_text(
+        f"{pe_info['sha256']} *{installer_exe.name}\n", encoding="utf-8"
+    )
 
     tc_info = get_toolchain_info()
     logger.info(
@@ -366,23 +401,55 @@ def build_inno_installer(
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    parser = argparse.ArgumentParser(description="PAI Inno Setup Installer Builder (Milestone P5).")
-    parser.add_argument("--tag", default=DEFAULT_TAG, help=f"Git tag to build from (default: {DEFAULT_TAG})")
+    parser = argparse.ArgumentParser(
+        description="PAI Inno Setup Installer Builder (Milestone P5)."
+    )
+    parser.add_argument(
+        "--tag",
+        default=DEFAULT_TAG,
+        help=f"Git tag to build from (default: {DEFAULT_TAG})",
+    )
     parser.add_argument(
         "--version",
         required=True,
         help="Release version string (e.g. 1.1.0-rc1; required). Final releases without -rcN require a matching git tag.",
     )
-    parser.add_argument("--platform", default=DEFAULT_PLATFORM, choices=["win-x64"], help="Target platform (win-x64)")
-    parser.add_argument("--out-dir", default="dist", help="Output directory for built installer (default: dist)")
-    parser.add_argument("--iscc", default=None, help="Explicit path to ISCC.exe compiler")
-    parser.add_argument("--payload-dir", default=None, help="Pre-staged payload directory (optional)")
-    parser.add_argument("--embed-python-zip", default=None, help="Path to official embeddable Python zip")
-    parser.add_argument("--clean", action="store_true", help="Clean existing output files before building")
-    parser.add_argument("--verbose", action="store_true", help="Enable verbose compiler output")
+    parser.add_argument(
+        "--platform",
+        default=DEFAULT_PLATFORM,
+        choices=["win-x64"],
+        help="Target platform (win-x64)",
+    )
+    parser.add_argument(
+        "--out-dir",
+        default="dist",
+        help="Output directory for built installer (default: dist)",
+    )
+    parser.add_argument(
+        "--iscc", default=None, help="Explicit path to ISCC.exe compiler"
+    )
+    parser.add_argument(
+        "--payload-dir", default=None, help="Pre-staged payload directory (optional)"
+    )
+    parser.add_argument(
+        "--embed-python-zip",
+        default=None,
+        help="Path to official embeddable Python zip",
+    )
+    parser.add_argument(
+        "--clean",
+        action="store_true",
+        help="Clean existing output files before building",
+    )
+    parser.add_argument(
+        "--verbose", action="store_true", help="Enable verbose compiler output"
+    )
 
     args = parser.parse_args(argv)
-    logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO, format="%(levelname)s: %(message)s")
+    logging.basicConfig(
+        level=logging.DEBUG if args.verbose else logging.INFO,
+        format="%(levelname)s: %(message)s",
+    )
 
     repo_root = Path(__file__).resolve().parent.parent
 
@@ -399,18 +466,28 @@ def main(argv: Optional[List[str]] = None) -> int:
             clean=args.clean,
             verbose=args.verbose,
         )
-        print("\n========================================================================")
-        print("          PAI INNO SETUP INSTALLER BUILD COMPLETE (Milestone P5)        ")
-        print("========================================================================")
+        print(
+            "\n========================================================================"
+        )
+        print(
+            "          PAI INNO SETUP INSTALLER BUILD COMPLETE (Milestone P5)        "
+        )
+        print(
+            "========================================================================"
+        )
         print(f"Installer:        {res['installer_path']}")
-        print(f"Size:             {res['size_bytes']:,} bytes ({res['size_bytes'] / (1024**2):.2f} MiB)")
+        print(
+            f"Size:             {res['size_bytes']:,} bytes ({res['size_bytes'] / (1024**2):.2f} MiB)"
+        )
         print(f"SHA-256:          {res['sha256']}")
         print(f"Checksum File:    {res['sha256_file']}")
         print(f"Agreement SHA256: {res['agreement_sha256']}")
         print(f"Compiler:         {res['iscc_path']}")
         print(f"C Compiler:       {res.get('gcc_version', 'N/A')}")
         print(f"Windres:          {res.get('windres_version', 'N/A')}")
-        print("========================================================================\n")
+        print(
+            "========================================================================\n"
+        )
         return 0
     except InstallerBuildError as e:
         print(f"ERROR: Installer build failed: {e}", file=sys.stderr)

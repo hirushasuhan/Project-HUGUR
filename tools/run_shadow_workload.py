@@ -53,7 +53,9 @@ import pai  # noqa: E402
 import pai_core_bridge  # noqa: E402
 
 
-def resolve_evaluated_commit(cli_commit: Optional[str] = None, repo_root: Optional[Path] = None) -> str:
+def resolve_evaluated_commit(
+    cli_commit: Optional[str] = None, repo_root: Optional[Path] = None
+) -> str:
     """
     Resolves the pinned evaluated commit hash (Findings AS & AU).
     Refuses to default to floating 'HEAD' without explicit pinning.
@@ -91,10 +93,14 @@ def resolve_evaluated_commit(cli_commit: Optional[str] = None, repo_root: Option
         )
         return proc.stdout.strip()
     except Exception as e:
-        raise ValueError(f"Finding AU Gate Failed: Could not resolve git commit '{commit_val}': {e}")
+        raise ValueError(
+            f"Finding AU Gate Failed: Could not resolve git commit '{commit_val}': {e}"
+        )
 
 
-def verify_shadow_evaluation_gate(repo_root: Path, evaluated_commit: Optional[str] = None) -> Dict[str, Any]:
+def verify_shadow_evaluation_gate(
+    repo_root: Path, evaluated_commit: Optional[str] = None
+) -> Dict[str, Any]:
     """
     Finding AW, AZ & BA Gate: Verifies that the host environment and working tree are properly configured
     to exercise and measure the Rust core shadow comparison path before workload execution.
@@ -186,7 +192,9 @@ def verify_shadow_evaluation_gate(repo_root: Path, evaluated_commit: Optional[st
         )
         research_tree_id = proc_rtree.stdout.strip()
     except Exception as e:
-        raise RuntimeError(f"Finding BA Gate Failed: Could not resolve git tree ID for '{target_commit}:research': {e}")
+        raise RuntimeError(
+            f"Finding BA Gate Failed: Could not resolve git tree ID for '{target_commit}:research': {e}"
+        )
 
     try:
         proc_ctree = subprocess.run(
@@ -198,7 +206,9 @@ def verify_shadow_evaluation_gate(repo_root: Path, evaluated_commit: Optional[st
         )
         core_tree_id = proc_ctree.stdout.strip()
     except Exception as e:
-        raise RuntimeError(f"Finding BA Gate Failed: Could not resolve git tree ID for '{target_commit}:core': {e}")
+        raise RuntimeError(
+            f"Finding BA Gate Failed: Could not resolve git tree ID for '{target_commit}:core': {e}"
+        )
 
     # Finding BA: Verify working tree HEAD matches the pinned tree IDs
     try:
@@ -225,7 +235,9 @@ def verify_shadow_evaluation_gate(repo_root: Path, evaluated_commit: Optional[st
     except Exception as e:
         if isinstance(e, RuntimeError):
             raise
-        raise RuntimeError(f"Finding BA Gate Failed: Could not verify HEAD tree IDs against pinned commit: {e}")
+        raise RuntimeError(
+            f"Finding BA Gate Failed: Could not verify HEAD tree IDs against pinned commit: {e}"
+        )
 
     # Finding AW: Host Rust core execution checks
     use_rust = os.environ.get("PAI_USE_RUST_CORE", "0").lower() in ("1", "true", "yes")
@@ -236,14 +248,22 @@ def verify_shadow_evaluation_gate(repo_root: Path, evaluated_commit: Optional[st
             "Set $env:PAI_USE_RUST_CORE='1' (PowerShell) or export PAI_USE_RUST_CORE=1 (Bash) before starting the workload."
         )
 
-    shadow_compare = os.environ.get("PAI_SHADOW_COMPARE", "1").lower() in ("1", "true", "yes")
+    shadow_compare = os.environ.get("PAI_SHADOW_COMPARE", "1").lower() in (
+        "1",
+        "true",
+        "yes",
+    )
     if not shadow_compare or not pai_core_bridge.is_shadow_compare_enabled():
         raise RuntimeError(
             "Finding AW Gate Failed: PAI_SHADOW_COMPARE must be enabled ('1'). "
             "Set $env:PAI_SHADOW_COMPARE='1' or export PAI_SHADOW_COMPARE=1."
         )
 
-    fallback_python = os.environ.get("PAI_RUST_FALLBACK_PYTHON", "0").lower() in ("1", "true", "yes")
+    fallback_python = os.environ.get("PAI_RUST_FALLBACK_PYTHON", "0").lower() in (
+        "1",
+        "true",
+        "yes",
+    )
     if fallback_python or pai_core_bridge.is_python_fallback_forced():
         raise RuntimeError(
             "Finding AW Gate Failed: PAI_RUST_FALLBACK_PYTHON is set to '1' (Python fallback forced). "
@@ -264,7 +284,9 @@ def verify_shadow_evaluation_gate(repo_root: Path, evaluated_commit: Optional[st
     try:
         pai_core_bridge.check_handshake(bin_path_str)
     except Exception as e:
-        raise RuntimeError(f"Finding AW Gate Failed: pai-core bridge handshake failed ({e}).")
+        raise RuntimeError(
+            f"Finding AW Gate Failed: pai-core bridge handshake failed ({e})."
+        )
 
     return {
         "use_rust_core": True,
@@ -300,7 +322,9 @@ def check_or_update_evaluation_manifest(
             with open(manifest_path, "r", encoding="utf-8") as mf:
                 data = json.load(mf)
         except Exception as e:
-            raise RuntimeError(f"Finding AX/BA Gate Failed: Evaluation manifest at {manifest_path} is corrupt: {e}")
+            raise RuntimeError(
+                f"Finding AX/BA Gate Failed: Evaluation manifest at {manifest_path} is corrupt: {e}"
+            )
 
         manifest_commit = data.get("evaluated_commit")
         manifest_hash = data.get("binary_hash")
@@ -357,7 +381,9 @@ def check_or_update_evaluation_manifest(
         with open(manifest_path, "w", encoding="utf-8") as mf:
             json.dump(manifest_data, mf, indent=2)
     except Exception as e:
-        raise RuntimeError(f"Finding AX/BA Gate Failed: Could not write evaluation manifest to {manifest_path}: {e}")
+        raise RuntimeError(
+            f"Finding AX/BA Gate Failed: Could not write evaluation manifest to {manifest_path}: {e}"
+        )
     return manifest_path
 
 
@@ -406,7 +432,10 @@ def ensure_frozen_snapshot(repo_root: Path, commit_sha: str) -> Tuple[Path, str]
             z.extractall(snapshot_dir)
         marker_file.write_text(resolved_sha, encoding="utf-8")
     except Exception as e:
-        print(f"Notice: Failed to extract git archive snapshot ({e}); falling back to repo root.", file=sys.stderr)
+        print(
+            f"Notice: Failed to extract git archive snapshot ({e}); falling back to repo root.",
+            file=sys.stderr,
+        )
         return repo_root, resolved_sha
     finally:
         if zip_tmp.exists():
@@ -418,7 +447,9 @@ def ensure_frozen_snapshot(repo_root: Path, commit_sha: str) -> Tuple[Path, str]
     return snapshot_dir, resolved_sha
 
 
-def resolve_manual_projects_dir(cli_dir: Optional[str] = None, repo_root: Optional[Path] = None) -> Optional[Path]:
+def resolve_manual_projects_dir(
+    cli_dir: Optional[str] = None, repo_root: Optional[Path] = None
+) -> Optional[Path]:
     """
     Resolves the directory containing manual real-world projects for the corpus (Finding AT).
     Order of precedence:
@@ -444,7 +475,15 @@ def resolve_manual_projects_dir(cli_dir: Optional[str] = None, repo_root: Option
 
 
 def _is_ignored(p: Path, scan_root: Path) -> bool:
-    ignore_parts = {"target", ".git", "__pycache__", ".pytest_cache", "venv", "env", ".pai"}
+    ignore_parts = {
+        "target",
+        ".git",
+        "__pycache__",
+        ".pytest_cache",
+        "venv",
+        "env",
+        ".pai",
+    }
     if any(x in p.parts for x in ignore_parts):
         return True
     if scan_root.name != "frozen_snapshot" and "frozen_snapshot" in p.parts:
@@ -468,9 +507,16 @@ def get_pai_docs_supported_extensions(repo_root: Optional[Path] = None) -> Set[s
                     for stmt in ast.walk(node):
                         if isinstance(stmt, ast.Assign):
                             for target in stmt.targets:
-                                if isinstance(target, ast.Name) and target.id == "supported_extensions":
+                                if (
+                                    isinstance(target, ast.Name)
+                                    and target.id == "supported_extensions"
+                                ):
                                     if isinstance(stmt.value, ast.Tuple):
-                                        return {elt.value for elt in stmt.value if isinstance(elt, ast.Constant)}
+                                        return {
+                                            elt.value
+                                            for elt in stmt.value
+                                            if isinstance(elt, ast.Constant)
+                                        }
         except Exception:
             pass
     return {".txt", ".md", ".csv", ".text", ".markdown"}
@@ -502,7 +548,12 @@ def get_default_docs_files(
         scan_roots.append(manual_projects_dir)
 
     corpus_root = repo_root / "tools" / "corpus"
-    for sub in ["sinhala_text", "multilingual_code", "large_docs", "corrupt_and_office"]:
+    for sub in [
+        "sinhala_text",
+        "multilingual_code",
+        "large_docs",
+        "corrupt_and_office",
+    ]:
         p_sub = corpus_root / sub
         if p_sub.exists() and p_sub not in scan_roots:
             scan_roots.append(p_sub)
@@ -549,7 +600,12 @@ def get_default_analyze_folders(
         scan_roots.append(manual_projects_dir)
 
     corpus_root = repo_root / "tools" / "corpus"
-    for sub in ["sinhala_text", "multilingual_code", "large_docs", "corrupt_and_office"]:
+    for sub in [
+        "sinhala_text",
+        "multilingual_code",
+        "large_docs",
+        "corrupt_and_office",
+    ]:
         p_sub = corpus_root / sub
         if p_sub.exists() and p_sub not in scan_roots:
             scan_roots.append(p_sub)
@@ -559,7 +615,11 @@ def get_default_analyze_folders(
             for p in r.rglob("*"):
                 try:
                     if p.is_dir() and not _is_ignored(p, r):
-                        has_files = any(f.is_file() for f in p.iterdir() if f.is_file() and not f.name.startswith("."))
+                        has_files = any(
+                            f.is_file()
+                            for f in p.iterdir()
+                            if f.is_file() and not f.name.startswith(".")
+                        )
                         if has_files:
                             res = p.resolve()
                             if res not in seen_paths:
@@ -630,7 +690,9 @@ def save_workload_cursor(docs_offset: int, folder_offset: int) -> None:
     try:
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(
-            json.dumps({"docs_offset": docs_offset, "folder_offset": folder_offset}, indent=2),
+            json.dumps(
+                {"docs_offset": docs_offset, "folder_offset": folder_offset}, indent=2
+            ),
             encoding="utf-8",
         )
     except Exception:
@@ -657,9 +719,13 @@ def run_workload(
 
     manual_projects_dir = resolve_manual_projects_dir(manual_dir_override, REPO_ROOT)
     if manual_projects_dir:
-        print(f"Manual Corpus Source  : External Directory ({manual_projects_dir}) [Finding AT]")
+        print(
+            f"Manual Corpus Source  : External Directory ({manual_projects_dir}) [Finding AT]"
+        )
     else:
-        print("Manual Corpus Source  : None configured (using frozen snapshot & specialized corpus)")
+        print(
+            "Manual Corpus Source  : None configured (using frozen snapshot & specialized corpus)"
+        )
 
     resolved_commit = commit_sha
     if use_live_repo:
@@ -672,13 +738,18 @@ def run_workload(
         print(f"Corpus Mode           : FROZEN SNAPSHOT OVERRIDE ({snapshot_dir})")
     else:
         resolved_commit = resolve_evaluated_commit(commit_sha, REPO_ROOT)
-        snapshot_dir, resolved_commit = ensure_frozen_snapshot(REPO_ROOT, commit_sha=resolved_commit)
+        snapshot_dir, resolved_commit = ensure_frozen_snapshot(
+            REPO_ROOT, commit_sha=resolved_commit
+        )
         print("Corpus Mode           : FROZEN SNAPSHOT (Finding AS & AY)")
         print(f"Frozen Commit SHA     : {resolved_commit} (Finding AU pinned)")
         print(f"Snapshot Directory    : {snapshot_dir}")
 
     # Finding AW, AZ & BA Gate Verification: strictly enforced before running any commands
-    gate_info = verify_shadow_evaluation_gate(REPO_ROOT, evaluated_commit=resolved_commit if resolved_commit != "LIVE" else None)
+    gate_info = verify_shadow_evaluation_gate(
+        REPO_ROOT,
+        evaluated_commit=resolved_commit if resolved_commit != "LIVE" else None,
+    )
 
     print("=" * 70)
     print("         PAI SHADOW WORKLOAD DOGFOOD DRIVER (Findings AN, AW, AX, AY, BA)")
@@ -693,7 +764,9 @@ def run_workload(
         print(f"Research Tree ID      : {gate_info['research_tree_id']} (Finding BA)")
         print(f"Core Tree ID          : {gate_info['core_tree_id']} (Finding BA)")
     print(f"Effective Shadow Log  : {gate_info['effective_log']}")
-    print("Governance Rule       : ANY MODIFICATION TO research/ OR core/ INVALIDATES & RESTARTS THE EVALUATION WINDOW.")
+    print(
+        "Governance Rule       : ANY MODIFICATION TO research/ OR core/ INVALIDATES & RESTARTS THE EVALUATION WINDOW."
+    )
 
     manifest_path = None
     if not dry_run:
@@ -710,9 +783,17 @@ def run_workload(
 
     skipped_docs_count = 0
     if not docs_files:
-        docs_files, skipped_docs_count = get_default_docs_files(REPO_ROOT, snapshot_dir=snapshot_dir, manual_projects_dir=manual_projects_dir)
+        docs_files, skipped_docs_count = get_default_docs_files(
+            REPO_ROOT,
+            snapshot_dir=snapshot_dir,
+            manual_projects_dir=manual_projects_dir,
+        )
     if not analyze_folders:
-        analyze_folders = get_default_analyze_folders(REPO_ROOT, snapshot_dir=snapshot_dir, manual_projects_dir=manual_projects_dir)
+        analyze_folders = get_default_analyze_folders(
+            REPO_ROOT,
+            snapshot_dir=snapshot_dir,
+            manual_projects_dir=manual_projects_dir,
+        )
 
     if not docs_files:
         print("Error: No valid docs files found to analyze.", file=sys.stderr)
@@ -721,9 +802,15 @@ def run_workload(
         print("Error: No valid analyze folders found to analyze.", file=sys.stderr)
         return 1
 
-    print(f"Docs targets count    : {len(docs_files)} distinct files (minimum 50 required)")
-    print(f"Skipped doc candidates: {skipped_docs_count} files (unsupported extensions or ignored)")
-    print(f"Analyze targets count : {len(analyze_folders)} distinct directories (minimum 20 required)")
+    print(
+        f"Docs targets count    : {len(docs_files)} distinct files (minimum 50 required)"
+    )
+    print(
+        f"Skipped doc candidates: {skipped_docs_count} files (unsupported extensions or ignored)"
+    )
+    print(
+        f"Analyze targets count : {len(analyze_folders)} distinct directories (minimum 20 required)"
+    )
     print(f"Iterations            : {iterations}")
     print(f"Model                 : {model}")
     print()
@@ -753,9 +840,15 @@ def run_workload(
     pai_core_bridge.set_telemetry_driver(True)
 
     cursor = load_workload_cursor()
-    docs_idx = start_offset if start_offset is not None else cursor.get("docs_offset", 0)
-    folder_idx = start_offset if start_offset is not None else cursor.get("folder_offset", 0)
-    print(f"Target Pool Starting  : docs_offset={docs_idx} (mod {len(docs_files)}), folder_offset={folder_idx} (mod {len(analyze_folders)}) [Finding BD]")
+    docs_idx = (
+        start_offset if start_offset is not None else cursor.get("docs_offset", 0)
+    )
+    folder_idx = (
+        start_offset if start_offset is not None else cursor.get("folder_offset", 0)
+    )
+    print(
+        f"Target Pool Starting  : docs_offset={docs_idx} (mod {len(docs_files)}), folder_offset={folder_idx} (mod {len(analyze_folders)}) [Finding BD]"
+    )
 
     try:
         for it in range(1, iterations + 1):
@@ -771,14 +864,20 @@ def run_workload(
             folder_idx += 1
 
             print(f"[{it}/{iterations}] Running 'pai analyze {target_folder.name}' ...")
-            rc_ana = pai.main(["analyze", str(target_folder), "--model", model, "--json"])
+            rc_ana = pai.main(
+                ["analyze", str(target_folder), "--model", model, "--json"]
+            )
             if rc_ana != 0:
-                print(f"Warning: pai analyze failed with code {rc_ana}", file=sys.stderr)
+                print(
+                    f"Warning: pai analyze failed with code {rc_ana}", file=sys.stderr
+                )
 
             # Finding AZ & BC Gate: Verify that iteration 1 generated new CLI comparisons and non-null content_digest
             if it == 1:
                 cur_summary = pai_core_bridge.get_shadow_telemetry_summary()
-                cur_diff = cur_summary.get("cli_comparisons", 0) - summary_before.get("cli_comparisons", 0)
+                cur_diff = cur_summary.get("cli_comparisons", 0) - summary_before.get(
+                    "cli_comparisons", 0
+                )
                 if cur_diff <= 0:
                     raise RuntimeError(
                         f"Finding AZ Gate Failed: Iteration 1 completed but no new CLI comparisons were recorded "
@@ -790,7 +889,11 @@ def run_workload(
                 # Finding BC Gate (Condition 1): Assert newest comparison record has a valid non-null content_digest
                 log_path = pai_core_bridge._get_discrepancy_log_path()
                 if log_path.exists():
-                    lines = [ln.strip() for ln in log_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+                    lines = [
+                        ln.strip()
+                        for ln in log_path.read_text(encoding="utf-8").splitlines()
+                        if ln.strip()
+                    ]
                     if lines:
                         last_record = json.loads(lines[-1])
                         last_digest = last_record.get("content_digest")
@@ -808,39 +911,89 @@ def run_workload(
     print("=" * 70)
     print("Workload iteration cycle complete. Fetching updated telemetry...")
     summary_after = pai_core_bridge.get_shadow_telemetry_summary()
-    comps_diff = summary_after.get("cli_comparisons", 0) - summary_before.get("cli_comparisons", 0)
+    comps_diff = summary_after.get("cli_comparisons", 0) - summary_before.get(
+        "cli_comparisons", 0
+    )
     print(f"New CLI comparisons generated : {comps_diff}")
     print(f"Total CLI comparisons         : {summary_after.get('cli_comparisons', 0)}")
-    print(f"Driver CLI comparisons        : {summary_after.get('driver_comparisons', 0)}")
-    print(f"Manual CLI comparisons        : {summary_after.get('manual_comparisons', 0)}")
-    print(f"Distinct content digests      : {summary_after.get('distinct_content_digests_count', 0)}")
-    print(f"Total CLI discrepancies       : {summary_after.get('cli_discrepancies', 0)}")
-    print(f"Window Started                : {summary_after.get('window_started', False)}")
-    print(f"Window Active                 : {summary_after.get('window_active', False)}")
-    print(f"Window Complete               : {summary_after.get('window_complete', False)}")
+    print(
+        f"Driver CLI comparisons        : {summary_after.get('driver_comparisons', 0)}"
+    )
+    print(
+        f"Manual CLI comparisons        : {summary_after.get('manual_comparisons', 0)}"
+    )
+    print(
+        f"Distinct content digests      : {summary_after.get('distinct_content_digests_count', 0)}"
+    )
+    print(
+        f"Total CLI discrepancies       : {summary_after.get('cli_discrepancies', 0)}"
+    )
+    print(
+        f"Window Started                : {summary_after.get('window_started', False)}"
+    )
+    print(
+        f"Window Active                 : {summary_after.get('window_active', False)}"
+    )
+    print(
+        f"Window Complete               : {summary_after.get('window_complete', False)}"
+    )
     print("=" * 70)
     return 0
 
 
 def main_cli() -> int:
     parser = argparse.ArgumentParser(description="PAI Shadow Workload Dogfood Driver")
-    parser.add_argument("--iterations", "-n", type=int, default=10, help="Number of workload iterations")
-    parser.add_argument("--docs-file", type=str, help="Specific file to run pai docs on")
-    parser.add_argument("--analyze-folder", type=str, help="Specific directory to run pai analyze on")
-    parser.add_argument("--model", type=str, default="stub-model", help="Model name for commands")
-    parser.add_argument("--status-only", action="store_true", help="Print current telemetry status and exit")
-    parser.add_argument("--dry-run", action="store_true", help="Display execution plan without running")
-    parser.add_argument("--commit", type=str, help="Commit hash to freeze corpus snapshot at (Findings AS & AU). If omitted, reads from tools/corpus/EVALUATED_COMMIT or PAI_EVALUATED_COMMIT.")
-    parser.add_argument("--snapshot-dir", type=str, help="Custom frozen snapshot directory (Finding AS)")
-    parser.add_argument("--manual-dir", type=str, help="External directory containing manual real-world projects (Finding AT). If omitted, checks PAI_MANUAL_CORPUS_DIR or default external paths.")
-    parser.add_argument("--live", action="store_true", help="Run against live repository instead of frozen snapshot")
-    parser.add_argument("--start-offset", type=int, default=None, help="Explicit starting index offset into candidate target pools (Finding BD)")
+    parser.add_argument(
+        "--iterations", "-n", type=int, default=10, help="Number of workload iterations"
+    )
+    parser.add_argument(
+        "--docs-file", type=str, help="Specific file to run pai docs on"
+    )
+    parser.add_argument(
+        "--analyze-folder", type=str, help="Specific directory to run pai analyze on"
+    )
+    parser.add_argument(
+        "--model", type=str, default="stub-model", help="Model name for commands"
+    )
+    parser.add_argument(
+        "--status-only",
+        action="store_true",
+        help="Print current telemetry status and exit",
+    )
+    parser.add_argument(
+        "--dry-run", action="store_true", help="Display execution plan without running"
+    )
+    parser.add_argument(
+        "--commit",
+        type=str,
+        help="Commit hash to freeze corpus snapshot at (Findings AS & AU). If omitted, reads from tools/corpus/EVALUATED_COMMIT or PAI_EVALUATED_COMMIT.",
+    )
+    parser.add_argument(
+        "--snapshot-dir", type=str, help="Custom frozen snapshot directory (Finding AS)"
+    )
+    parser.add_argument(
+        "--manual-dir",
+        type=str,
+        help="External directory containing manual real-world projects (Finding AT). If omitted, checks PAI_MANUAL_CORPUS_DIR or default external paths.",
+    )
+    parser.add_argument(
+        "--live",
+        action="store_true",
+        help="Run against live repository instead of frozen snapshot",
+    )
+    parser.add_argument(
+        "--start-offset",
+        type=int,
+        default=None,
+        help="Explicit starting index offset into candidate target pools (Finding BD)",
+    )
 
     args = parser.parse_args()
 
     if args.status_only:
         summary = pai_core_bridge.get_shadow_telemetry_summary()
         import json
+
         print(json.dumps(summary, indent=2))
         return 0
 

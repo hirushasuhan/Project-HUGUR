@@ -56,7 +56,10 @@ class TestCheckPins(unittest.TestCase):
         with patch.object(Path, "is_file", fake_is_file):
             passed, lines = check_pin_consistency(ref="HEAD", require_binary=False)
             report = "\n".join(lines)
-            self.assertTrue(passed, f"Expected PASS with NOTE when binary missing without --require-binary:\n{report}")
+            self.assertTrue(
+                passed,
+                f"Expected PASS with NOTE when binary missing without --require-binary:\n{report}",
+            )
             self.assertIn("binary file not found, file hash not checked", report)
             self.assertIn("[NOTE    ]", report)
             self.assertIn("3. CORE BINARY SHA-256 INVARIANT: PASS", report)
@@ -74,7 +77,10 @@ class TestCheckPins(unittest.TestCase):
         with patch.object(Path, "is_file", fake_is_file):
             passed, lines = check_pin_consistency(ref="HEAD", require_binary=True)
             report = "\n".join(lines)
-            self.assertFalse(passed, f"Expected FAIL when binary missing with --require-binary:\n{report}")
+            self.assertFalse(
+                passed,
+                f"Expected FAIL when binary missing with --require-binary:\n{report}",
+            )
             self.assertIn("binary file not found, file hash not checked", report)
             self.assertIn("[FAIL    ]", report)
             self.assertIn("3. CORE BINARY SHA-256 INVARIANT: FAIL", report)
@@ -112,12 +118,16 @@ class TestCheckPins(unittest.TestCase):
             if "pai-core" in p_self.name:
                 return EXPECTED_BINARY_SHA256.lower()
             import hashlib
+
             return hashlib.sha256(p_self.read_bytes()).hexdigest()
 
         old_stdout = sys.stdout
         sys.stdout = io.StringIO()
         try:
-            with patch.object(Path, "is_file", fake_is_file), patch("check_pins.sha256_file", fake_sha256):
+            with (
+                patch.object(Path, "is_file", fake_is_file),
+                patch("check_pins.sha256_file", fake_sha256),
+            ):
                 rc = check_pins_main(["--require-binary"])
         finally:
             sys.stdout = old_stdout

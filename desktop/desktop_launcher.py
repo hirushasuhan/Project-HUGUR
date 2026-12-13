@@ -59,7 +59,9 @@ def kill_stale_port_8765() -> None:
     if sys.platform == "win32":
         try:
             flags = 0x08000000  # CREATE_NO_WINDOW
-            out = subprocess.check_output(["netstat", "-ano", "-p", "tcp"], creationflags=flags, text=True)
+            out = subprocess.check_output(
+                ["netstat", "-ano", "-p", "tcp"], creationflags=flags, text=True
+            )
             pids = set()
             for line in out.splitlines():
                 parts = line.strip().split()
@@ -71,7 +73,11 @@ def kill_stale_port_8765() -> None:
                     except ValueError:
                         pass
             for pid in pids:
-                subprocess.run(["taskkill", "/F", "/PID", str(pid)], creationflags=flags, capture_output=True)
+                subprocess.run(
+                    ["taskkill", "/F", "/PID", str(pid)],
+                    creationflags=flags,
+                    capture_output=True,
+                )
             time.sleep(0.3)
         except Exception:
             pass
@@ -88,6 +94,7 @@ def is_bridge_server_running(timeout: float = 0.8) -> bool:
             if resp.status != 200:
                 return False
             import json
+
             data = json.loads(resp.read().decode("utf-8"))
             if data.get("version", "1.0.0") < "1.3.0":
                 return False
@@ -128,15 +135,31 @@ def find_native_desktop_executable() -> Optional[str]:
     """Find native HUGUR Studio Tauri release binary (preferring hugur-desktop.exe, fallback pai-desktop.exe)."""
     cand_paths = [
         _CURR_DIR / "src-tauri" / "target" / "release" / "hugur-desktop.exe",
-        _INSTALL_ROOT / "desktop" / "src-tauri" / "target" / "release" / "hugur-desktop.exe",
+        _INSTALL_ROOT
+        / "desktop"
+        / "src-tauri"
+        / "target"
+        / "release"
+        / "hugur-desktop.exe",
         _CURR_DIR / "hugur-desktop.exe",
         _INSTALL_ROOT / "hugur-desktop.exe",
-        Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "HUGUR" / "hugur-desktop.exe",
+        Path(os.environ.get("LOCALAPPDATA", ""))
+        / "Programs"
+        / "HUGUR"
+        / "hugur-desktop.exe",
         _CURR_DIR / "src-tauri" / "target" / "release" / "pai-desktop.exe",
-        _INSTALL_ROOT / "desktop" / "src-tauri" / "target" / "release" / "pai-desktop.exe",
+        _INSTALL_ROOT
+        / "desktop"
+        / "src-tauri"
+        / "target"
+        / "release"
+        / "pai-desktop.exe",
         _CURR_DIR / "pai-desktop.exe",
         _INSTALL_ROOT / "pai-desktop.exe",
-        Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "PAI" / "pai-desktop.exe",
+        Path(os.environ.get("LOCALAPPDATA", ""))
+        / "Programs"
+        / "PAI"
+        / "pai-desktop.exe",
     ]
     for p in cand_paths:
         if p.is_file() and p.stat().st_size > 0:
@@ -160,7 +183,14 @@ def find_browser_app_executable() -> Optional[str]:
         if os.path.isfile(p):
             return p
 
-    for candidate in ("chrome", "chrome.exe", "msedge", "msedge.exe", "brave", "brave.exe"):
+    for candidate in (
+        "chrome",
+        "chrome.exe",
+        "msedge",
+        "msedge.exe",
+        "brave",
+        "brave.exe",
+    ):
         found = shutil.which(candidate)
         if found:
             return found
@@ -213,11 +243,16 @@ def launch_desktop_app(wait_for_exit: bool = False) -> Tuple[bool, str]:
     # 2. Fallback to Browser App Mode (Edge or Chrome)
     browser_exe = find_browser_app_executable()
     if not browser_exe:
-        return False, "Neither Google Chrome nor Microsoft Edge was found to launch HUGUR Studio in App Mode."
+        return (
+            False,
+            "Neither Google Chrome nor Microsoft Edge was found to launch HUGUR Studio in App Mode.",
+        )
 
     bname = os.path.basename(browser_exe).lower()
     profile_name = "chrome_app_profile" if "chrome" in bname else "edge_app_profile"
-    profile_dir = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "HUGUR" / profile_name
+    profile_dir = (
+        Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "HUGUR" / profile_name
+    )
     profile_dir.mkdir(parents=True, exist_ok=True)
 
     # Standalone Application Window arguments (No browser tabs, no URL bar, no browser controls)

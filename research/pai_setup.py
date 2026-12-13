@@ -126,6 +126,7 @@ def survey_ram_windows() -> Tuple[Optional[float], Optional[float], str]:
     """Queries total and available physical RAM using HardwareTelemetry (Finding DR)."""
     try:
         from hardware_telemetry import HardwareTelemetry
+
         snap = HardwareTelemetry().get_system_snapshot()
         tot = snap.get("total_ram_gb")
         avail = snap.get("avail_ram_mb")
@@ -164,7 +165,11 @@ def survey_disk_free(target_path: Optional[str | Path] = None) -> Tuple[int, int
 
 
 def _win_no_window_flags() -> int:
-    return getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) if sys.platform == "win32" else 0
+    return (
+        getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+        if sys.platform == "win32"
+        else 0
+    )
 
 
 def probe_nvidia_smi_vram() -> float:
@@ -185,7 +190,9 @@ def probe_nvidia_smi_vram() -> float:
     return 0.0
 
 
-def survey_gpu_windows() -> Tuple[Optional[str], float, Optional[str], List[Dict[str, Any]]]:
+def survey_gpu_windows() -> Tuple[
+    Optional[str], float, Optional[str], List[Dict[str, Any]]
+]:
     """
     Surveys GPU using Get-CimInstance Win32_VideoController.
     Handles multi-GPU setups, selecting discrete GPU with highest dedicated VRAM.
@@ -239,8 +246,13 @@ def survey_gpu_windows() -> Tuple[Optional[str], float, Optional[str], List[Dict
                 all_gpus.append(gpu_entry)
 
                 # Priority: NVIDIA / AMD discrete over integrated Intel / Microsoft basic
-                is_discrete = any(d in name.lower() for d in ("nvidia", "geforce", "radeon", "amd"))
-                current_is_discrete = best_gpu and any(d in best_gpu.lower() for d in ("nvidia", "geforce", "radeon", "amd"))
+                is_discrete = any(
+                    d in name.lower() for d in ("nvidia", "geforce", "radeon", "amd")
+                )
+                current_is_discrete = best_gpu and any(
+                    d in best_gpu.lower()
+                    for d in ("nvidia", "geforce", "radeon", "amd")
+                )
 
                 if is_discrete and not current_is_discrete:
                     max_vram = vram_mb
@@ -289,7 +301,9 @@ def survey_cpu_windows() -> Tuple[int, int, str]:
             proc_info = raw[0] if isinstance(raw, list) else raw
             name = proc_info.get("Name", os.environ.get("PROCESSOR_IDENTIFIER", "CPU"))
             cores = int(proc_info.get("NumberOfCores", 1))
-            logical = int(proc_info.get("NumberOfLogicalProcessors", os.cpu_count() or 1))
+            logical = int(
+                proc_info.get("NumberOfLogicalProcessors", os.cpu_count() or 1)
+            )
             return max(1, cores), max(1, logical), name
     except Exception as e:
         logger.debug("CPU survey query failed: %s", e)
@@ -343,7 +357,9 @@ def collect_hardware_survey(
     """
     if sys.platform != "win32":
         if not allow_mock:
-            raise NotImplementedError("Hardware survey is only supported on Windows (ADR-012)")
+            raise NotImplementedError(
+                "Hardware survey is only supported on Windows (ADR-012)"
+            )
         total_ram, avail_ram, ram_source = 16384.0, 8192.0, "telemetry"
         gpu_name, vram_mb, driver_ver, all_gpus = None, 0.0, None, []
         cpu_cores, cpu_logical, cpu_name = 4, 8, "Mock-CPU"
@@ -386,7 +402,9 @@ def canonical_json_bytes(doc: Dict[str, Any]) -> bytes:
     """Produces deterministic canonical UTF-8 bytes for cryptographic signing."""
     # Omit signature field during canonical serialization
     d = {k: v for k, v in doc.items() if k != "signature"}
-    return json.dumps(d, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    return json.dumps(
+        d, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    ).encode("utf-8")
 
 
 def load_trust_keys(trust_path: Optional[Path | str] = None) -> List[Dict[str, Any]]:
@@ -404,7 +422,9 @@ def load_trust_keys(trust_path: Optional[Path | str] = None) -> List[Dict[str, A
     if trust_path:
         p = Path(trust_path)
         if not p.is_file():
-            raise CatalogSecurityError(f"Specified trust root file does not exist: {p} (fail-closed)")
+            raise CatalogSecurityError(
+                f"Specified trust root file does not exist: {p} (fail-closed)"
+            )
         resolved_path = p
     else:
         # Findings CK & CP: Locate research\trust.json strictly relative to the running module's location.
@@ -432,11 +452,17 @@ def load_trust_keys(trust_path: Optional[Path | str] = None) -> List[Dict[str, A
 
     keys = data.get("keys")
     if not isinstance(keys, list) or len(keys) == 0:
-        raise CatalogSecurityError(f"Trust root '{resolved_path}' contains no keys (fail-closed)")
+        raise CatalogSecurityError(
+            f"Trust root '{resolved_path}' contains no keys (fail-closed)"
+        )
 
-    active_keys = [k for k in keys if isinstance(k, dict) and not k.get("revoked", False)]
+    active_keys = [
+        k for k in keys if isinstance(k, dict) and not k.get("revoked", False)
+    ]
     if not active_keys:
-        raise CatalogSecurityError(f"No active unrevoked keys in trust root '{resolved_path}' (fail-closed)")
+        raise CatalogSecurityError(
+            f"No active unrevoked keys in trust root '{resolved_path}' (fail-closed)"
+        )
 
     return active_keys
 
@@ -465,7 +491,9 @@ def get_highest_seen_catalog_version(state_path: Optional[Path | str] = None) ->
         return 0
 
 
-def record_catalog_version(version: int, state_path: Optional[Path | str] = None) -> None:
+def record_catalog_version(
+    version: int, state_path: Optional[Path | str] = None
+) -> None:
     """Persists highest accepted catalog version to prevent replay rollbacks (Finding CD)."""
     p = Path(state_path) if state_path else get_catalog_state_path()
     try:
@@ -507,16 +535,22 @@ def verify_catalog_payload(
 
     # 2. Kind check
     if catalog_data.get("kind") != "catalog":
-        raise CatalogSecurityError(f"Invalid catalog kind {catalog_data.get('kind')!r}; must be 'catalog'")
+        raise CatalogSecurityError(
+            f"Invalid catalog kind {catalog_data.get('kind')!r}; must be 'catalog'"
+        )
 
     # 3. Demo check (Finding CD2)
     if catalog_data.get("demo") is True:
-        raise CatalogSecurityError("Demo catalogs are rejected in production (Finding CD2)")
+        raise CatalogSecurityError(
+            "Demo catalogs are rejected in production (Finding CD2)"
+        )
 
     # 4. Monotonic version check & Replay Rollback Defense (Finding CD)
     cat_ver = catalog_data["catalog_version"]
     if not isinstance(cat_ver, int) or cat_ver < 1:
-        raise CatalogSecurityError(f"Catalog version must be a positive integer, got: {cat_ver!r}")
+        raise CatalogSecurityError(
+            f"Catalog version must be a positive integer, got: {cat_ver!r}"
+        )
 
     highest_seen = get_highest_seen_catalog_version(state_path)
     effective_min = max(min_version or 1, highest_seen)
@@ -554,17 +588,25 @@ def verify_catalog_payload(
     publisher = catalog_data.get("publisher")
     if publisher is not None:
         if not isinstance(publisher, dict):
-            raise CatalogSecurityError("Catalog 'publisher' field must be an object if present")
+            raise CatalogSecurityError(
+                "Catalog 'publisher' field must be an object if present"
+            )
         subj = publisher.get("subject")
         if subj is not None and (not isinstance(subj, str) or not subj.strip()):
-            raise CatalogSecurityError("Catalog publisher 'subject' must be a non-empty string")
+            raise CatalogSecurityError(
+                "Catalog publisher 'subject' must be a non-empty string"
+            )
         tprints = publisher.get("thumbprints")
         if tprints is not None:
             if not isinstance(tprints, list) or len(tprints) == 0:
-                raise CatalogSecurityError("Catalog publisher 'thumbprints' must be a non-empty list of hex strings")
+                raise CatalogSecurityError(
+                    "Catalog publisher 'thumbprints' must be a non-empty list of hex strings"
+                )
             for tp in tprints:
                 if not isinstance(tp, str) or not tp.strip():
-                    raise CatalogSecurityError(f"Invalid thumbprint in publisher block: {tp!r}")
+                    raise CatalogSecurityError(
+                        f"Invalid thumbprint in publisher block: {tp!r}"
+                    )
 
     # 7. Strict Model Schema Validation (Finding CD2)
     models = catalog_data["models"]
@@ -589,25 +631,39 @@ def verify_catalog_payload(
 
         dl_bytes = m.get("download_bytes")
         if not isinstance(dl_bytes, int) or dl_bytes <= 0:
-            raise CatalogSecurityError(f"Model {mid} download_bytes must be a positive int, got: {dl_bytes!r}")
+            raise CatalogSecurityError(
+                f"Model {mid} download_bytes must be a positive int, got: {dl_bytes!r}"
+            )
 
         disk_bytes = m.get("disk_bytes")
         if not isinstance(disk_bytes, int) or disk_bytes <= 0:
-            raise CatalogSecurityError(f"Model {mid} disk_bytes must be a positive int, got: {disk_bytes!r}")
+            raise CatalogSecurityError(
+                f"Model {mid} disk_bytes must be a positive int, got: {disk_bytes!r}"
+            )
 
         min_ram = m.get("min_ram_mb")
         if not isinstance(min_ram, (int, float)) or min_ram <= 0:
-            raise CatalogSecurityError(f"Model {mid} min_ram_mb must be positive, got: {min_ram!r}")
+            raise CatalogSecurityError(
+                f"Model {mid} min_ram_mb must be positive, got: {min_ram!r}"
+            )
 
         digest = m.get("registry_manifest_digest")
-        if not digest or not isinstance(digest, str) or not digest_pattern.match(digest):
-            raise CatalogSecurityError(f"Model {mid} invalid registry_manifest_digest: {digest!r}")
+        if (
+            not digest
+            or not isinstance(digest, str)
+            or not digest_pattern.match(digest)
+        ):
+            raise CatalogSecurityError(
+                f"Model {mid} invalid registry_manifest_digest: {digest!r}"
+            )
 
         lic = m.get("license")
         if not isinstance(lic, dict):
             raise CatalogSecurityError(f"Model {mid} missing license object")
         if lic.get("license_status") not in ("verified", "unverified"):
-            raise CatalogSecurityError(f"Model {mid} license_status must be 'verified' or 'unverified'")
+            raise CatalogSecurityError(
+                f"Model {mid} license_status must be 'verified' or 'unverified'"
+            )
 
     # 7. Signature verification
     sig_hex = catalog_data["signature"]
@@ -619,10 +675,14 @@ def verify_catalog_payload(
     active_keys = [k for k in keys if not k.get("revoked", False)]
 
     if not active_keys:
-        raise CatalogSecurityError("No active unrevoked trust keys available for catalog verification")
+        raise CatalogSecurityError(
+            "No active unrevoked trust keys available for catalog verification"
+        )
 
     if ed25519_ref is None:
-        raise CatalogSecurityError("ed25519_ref module unavailable; cannot verify catalog signature")
+        raise CatalogSecurityError(
+            "ed25519_ref module unavailable; cannot verify catalog signature"
+        )
 
     try:
         sig_bytes = bytes.fromhex(sig_hex)
@@ -641,7 +701,9 @@ def verify_catalog_payload(
             continue
 
     if not verified:
-        raise CatalogSecurityError("Catalog Ed25519 signature verification failed against trust root")
+        raise CatalogSecurityError(
+            "Catalog Ed25519 signature verification failed against trust root"
+        )
 
     # On successful verification, record highest seen version
     record_catalog_version(cat_ver, state_path)
@@ -670,7 +732,7 @@ def load_and_verify_catalog(
     """
     if catalog_path is not None:
         target_path = Path(catalog_path).resolve()
-        is_bundled = (target_path == DEFAULT_CATALOG_PATH.resolve())
+        is_bundled = target_path == DEFAULT_CATALOG_PATH.resolve()
     else:
         target_path = DEFAULT_CATALOG_PATH.resolve()
         is_bundled = True
@@ -706,7 +768,9 @@ class ModelFitReport:
     fits_gpu: str  # "full", "partial", "cpu"
     fits_ram: bool
     is_preselected: bool
-    gpu_estimate_note: str = "GPU tier and 512 MB context allowance are estimates based on model size"
+    gpu_estimate_note: str = (
+        "GPU tier and 512 MB context allowance are estimates based on model size"
+    )
     measured: bool = False
     rejection_reasons: List[str] = field(default_factory=list)
 
@@ -738,10 +802,14 @@ def evaluate_model_fit(
     rejections: List[str] = []
 
     # 1. Disk rule: free space must be >= 1.25 * (chosen + model) + 2 GB safety margin
-    required_disk_bytes = int(1.25 * (current_selected_disk_bytes + disk_bytes)) + (2 * 1024 * 1024 * 1024)
+    required_disk_bytes = int(1.25 * (current_selected_disk_bytes + disk_bytes)) + (
+        2 * 1024 * 1024 * 1024
+    )
     fits_disk = survey.free_disk_bytes >= required_disk_bytes
     if not fits_disk:
-        deficit_mb = round((required_disk_bytes - survey.free_disk_bytes) / (1024 * 1024), 1)
+        deficit_mb = round(
+            (required_disk_bytes - survey.free_disk_bytes) / (1024 * 1024), 1
+        )
         rejections.append(
             f"INSUFFICIENT_DISK: Free space on {survey.model_drive} ({round(survey.free_disk_bytes / (1024**3), 2)} GB) "
             f"below rule requirement ({round(required_disk_bytes / (1024**3), 2)} GB; deficit {deficit_mb} MB)"
@@ -765,7 +833,9 @@ def evaluate_model_fit(
     # 3. RAM rule: Evaluated using available RAM at survey time with 2048 MB reserve (Finding CE, Finding DR)
     if survey.avail_ram_mb is None:
         fits_ram = False
-        rejections.append("RAM_UNKNOWN: Available RAM could not be surveyed; model preselection disabled")
+        rejections.append(
+            "RAM_UNKNOWN: Available RAM could not be surveyed; model preselection disabled"
+        )
     else:
         system_reserve_mb = 2048.0
         usable_avail_ram_mb = survey.avail_ram_mb - system_reserve_mb
@@ -863,12 +933,17 @@ def probe_ollama_daemon(
         env_host = os.environ.get("OLLAMA_HOST")
         if env_host:
             # Validate loopback to prevent SSRF
-            parsed = urllib.parse.urlparse(env_host if "://" in env_host else f"http://{env_host}")
+            parsed = urllib.parse.urlparse(
+                env_host if "://" in env_host else f"http://{env_host}"
+            )
             host = parsed.hostname or ""
             if host in ("127.0.0.1", "localhost", "::1"):
                 endpoint = f"http://{host}:{parsed.port or 11434}"
             else:
-                logger.warning("Non-loopback OLLAMA_HOST %r ignored for security; falling back to 127.0.0.1", env_host)
+                logger.warning(
+                    "Non-loopback OLLAMA_HOST %r ignored for security; falling back to 127.0.0.1",
+                    env_host,
+                )
                 endpoint = OLLAMA_DEFAULT_URL
         else:
             endpoint = OLLAMA_DEFAULT_URL
@@ -905,15 +980,23 @@ def verify_authenticode_publisher(
     Fails closed on non-Windows platforms.
     """
     if sys.platform != "win32":
-        raise OllamaVerificationError("Authenticode publisher verification is only supported on Windows (fail-closed)")
+        raise OllamaVerificationError(
+            "Authenticode publisher verification is only supported on Windows (fail-closed)"
+        )
 
     p = Path(installer_path).resolve()
     if not p.is_file():
         raise FileNotFoundError(f"File not found for publisher verification: {p}")
 
-    allowed_thumbprints = [t.strip().upper() for t in (expected_thumbprints or [expected_thumbprint]) if t.strip()]
+    allowed_thumbprints = [
+        t.strip().upper()
+        for t in (expected_thumbprints or [expected_thumbprint])
+        if t.strip()
+    ]
     if not allowed_thumbprints:
-        raise OllamaVerificationError("No accepted thumbprints configured for Authenticode verification")
+        raise OllamaVerificationError(
+            "No accepted thumbprints configured for Authenticode verification"
+        )
 
     # Pass paths and parameters via environment variables to prevent quote escaping bugs
     env = os.environ.copy()
@@ -938,7 +1021,9 @@ def verify_authenticode_publisher(
     )
 
     sys_root = os.environ.get("SystemRoot", r"C:\Windows")
-    ps_path = Path(sys_root) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+    ps_path = (
+        Path(sys_root) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+    )
     ps_bin = str(ps_path) if ps_path.is_file() else "powershell"
 
     cmd = [ps_bin, "-NoProfile", "-NonInteractive", "-Command", ps_code]
@@ -955,7 +1040,9 @@ def verify_authenticode_publisher(
         if proc.returncode == 0:
             return True
         err_msg = proc.stderr.strip() or proc.stdout.strip()
-        logger.error("Authenticode verification failed: %s (code %d)", err_msg, proc.returncode)
+        logger.error(
+            "Authenticode verification failed: %s (code %d)", err_msg, proc.returncode
+        )
         raise OllamaVerificationError(
             "Ollama digital signature did not match the publisher certificate known to HUGUR. "
             "If Ollama was recently updated or renewed its certificate, start Ollama manually from the Start Menu, or run 'hugur setup'."
@@ -963,8 +1050,9 @@ def verify_authenticode_publisher(
     except Exception as e:
         if isinstance(e, OllamaVerificationError):
             raise
-        raise OllamaVerificationError(f"Failed to execute Authenticode verification: {e}")
-
+        raise OllamaVerificationError(
+            f"Failed to execute Authenticode verification: {e}"
+        )
 
 
 # -----------------------------------------------------------------------------
@@ -1048,7 +1136,11 @@ class PullProgressTracker:
         # use catalog known_total_bytes strictly as an initial estimate before layers arrive.
         layer_sum = 0
         if self.layers:
-            layer_sum = sum(layer.get("total", 0) for layer in self.layers.values() if layer.get("total", 0) > 0)
+            layer_sum = sum(
+                layer.get("total", 0)
+                for layer in self.layers.values()
+                if layer.get("total", 0) > 0
+            )
 
         if self.known_total_bytes and self.known_total_bytes > 0:
             return max(self.known_total_bytes, layer_sum)
@@ -1123,7 +1215,11 @@ class ConsoleProgressBar:
         pct = tracker.percent
         comp_str = format_bytes_human(tracker.total_completed)
         tot_str = format_bytes_human(tracker.total_expected)
-        speed_str = f"{format_bytes_human(tracker.bytes_per_sec)}/s" if tracker.bytes_per_sec > 0 else "--/s"
+        speed_str = (
+            f"{format_bytes_human(tracker.bytes_per_sec)}/s"
+            if tracker.bytes_per_sec > 0
+            else "--/s"
+        )
         eta_str = format_eta_human(tracker.eta_sec)
         status = tracker.last_status
 
@@ -1134,7 +1230,9 @@ class ConsoleProgressBar:
             rem_cols = max(10, cols - len(prefix) - len(stats) - 2)
             filled = int((pct / 100.0) * rem_cols)
             bar_chars = "=" * max(0, filled - 1) + (
-                ">" if filled > 0 and filled < rem_cols else ("=" if filled == rem_cols else "")
+                ">"
+                if filled > 0 and filled < rem_cols
+                else ("=" if filled == rem_cols else "")
             )
             bar = f"[{bar_chars.ljust(rem_cols)}]"
             line = f"{prefix}{bar}{stats}"
@@ -1181,7 +1279,9 @@ def normalize_digest(digest: Optional[str]) -> Optional[str]:
     return None
 
 
-def query_ollama_model_digest(endpoint: str, model_id: str, timeout: float = 5.0) -> Optional[str]:
+def query_ollama_model_digest(
+    endpoint: str, model_id: str, timeout: float = 5.0
+) -> Optional[str]:
     """
     Finding CN, CT: Queries Ollama daemon for the manifest digest of a model.
     Authoritative endpoint: GET /api/tags
@@ -1252,14 +1352,18 @@ def delete_ollama_model(endpoint: str, model_id: str, timeout: float = 10.0) -> 
         return False
 
 
-def _sleep_with_cancel_check(duration_sec: float, cancel_token: Optional[CancelToken]) -> None:
+def _sleep_with_cancel_check(
+    duration_sec: float, cancel_token: Optional[CancelToken]
+) -> None:
     """
     Finding CO: Sleeps with responsive cancel token checks during retry backoff intervals.
     """
     end_time = time.time() + duration_sec
     while time.time() < end_time:
         if cancel_token and cancel_token.is_cancelled():
-            raise DownloadCancelledError("Download cancelled by user during retry backoff")
+            raise DownloadCancelledError(
+                "Download cancelled by user during retry backoff"
+            )
         time.sleep(min(0.05, max(0.001, end_time - time.time())))
 
 
@@ -1294,7 +1398,9 @@ def pull_model_stream(
     if endpoint is None:
         env_host = os.environ.get("OLLAMA_HOST")
         if env_host:
-            parsed = urllib.parse.urlparse(env_host if "://" in env_host else f"http://{env_host}")
+            parsed = urllib.parse.urlparse(
+                env_host if "://" in env_host else f"http://{env_host}"
+            )
             host = parsed.hostname or ""
             if host in ("127.0.0.1", "localhost", "::1"):
                 endpoint = f"http://{host}:{parsed.port or 11434}"
@@ -1308,7 +1414,9 @@ def pull_model_stream(
     bar = ConsoleProgressBar(model_id=model_id) if show_console_bar else None
 
     if emitter:
-        emitter.emit("download_start", model=model_id, total_bytes=tracker.total_expected)
+        emitter.emit(
+            "download_start", model=model_id, total_bytes=tracker.total_expected
+        )
 
     retries_left = max_retries
     backoff = initial_backoff_sec
@@ -1317,32 +1425,51 @@ def pull_model_stream(
     while True:
         if cancel_token and cancel_token.is_cancelled():
             if emitter:
-                emitter.emit("error", model=model_id, code="CANCELLED", message="Download cancelled by user")
+                emitter.emit(
+                    "error",
+                    model=model_id,
+                    code="CANCELLED",
+                    message="Download cancelled by user",
+                )
             if bar:
                 bar.finish(success=False, message="Cancelled")
-            raise DownloadCancelledError(f"Model download '{model_id}' was cancelled by user")
+            raise DownloadCancelledError(
+                f"Model download '{model_id}' was cancelled by user"
+            )
 
         try:
             req_data = json.dumps({"name": model_id, "stream": True}).encode("utf-8")
             req = urllib.request.Request(
                 url,
                 data=req_data,
-                headers={"Content-Type": "application/json", "User-Agent": "PAI-Setup/1.0"},
+                headers={
+                    "Content-Type": "application/json",
+                    "User-Agent": "PAI-Setup/1.0",
+                },
                 method="POST",
             )
             opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
             with opener.open(req, timeout=read_timeout) as resp:
                 if resp.status != 200:
-                    raise ModelPullError("PULL_FAILED", f"Ollama daemon returned HTTP {resp.status}")
+                    raise ModelPullError(
+                        "PULL_FAILED", f"Ollama daemon returned HTTP {resp.status}"
+                    )
 
                 for line_bytes in resp:
                     if cancel_token and cancel_token.is_cancelled():
                         if emitter:
-                            emitter.emit("error", model=model_id, code="CANCELLED", message="Download cancelled by user")
+                            emitter.emit(
+                                "error",
+                                model=model_id,
+                                code="CANCELLED",
+                                message="Download cancelled by user",
+                            )
                         if bar:
                             bar.finish(success=False, message="Cancelled")
-                        raise DownloadCancelledError(f"Model download '{model_id}' was cancelled by user")
+                        raise DownloadCancelledError(
+                            f"Model download '{model_id}' was cancelled by user"
+                        )
 
                     line_str = line_bytes.decode("utf-8", errors="replace").strip()
                     if not line_str:
@@ -1363,7 +1490,9 @@ def pull_model_stream(
                             code = "REGISTRY_ERROR"
 
                         if emitter:
-                            emitter.emit("error", model=model_id, code=code, message=err_msg)
+                            emitter.emit(
+                                "error", model=model_id, code=code, message=err_msg
+                            )
                         if bar:
                             bar.finish(success=False, message=err_msg)
                         raise ModelPullError(code, err_msg)
@@ -1424,7 +1553,12 @@ def pull_model_stream(
                                 f"Model retained on disk; pass --allow-unverified-model to skip verification (fail-closed, Finding CU)."
                             )
                             if emitter:
-                                emitter.emit("error", model=model_id, code="DIGEST_UNAVAILABLE", message=err_msg)
+                                emitter.emit(
+                                    "error",
+                                    model=model_id,
+                                    code="DIGEST_UNAVAILABLE",
+                                    message=err_msg,
+                                )
                             if bar:
                                 bar.finish(success=False, message="Digest unavailable")
                             # Model is NOT deleted (left in place for user)
@@ -1446,12 +1580,21 @@ def pull_model_stream(
                             f"expected '{expected_manifest_digest}', got '{raw_actual}'. Purged from daemon."
                         )
                         if emitter:
-                            emitter.emit("error", model=model_id, code="DIGEST_MISMATCH", message=mismatch_msg)
+                            emitter.emit(
+                                "error",
+                                model=model_id,
+                                code="DIGEST_MISMATCH",
+                                message=mismatch_msg,
+                            )
                         if bar:
                             bar.finish(success=False, message="Digest mismatch")
                         raise ModelPullError("DIGEST_MISMATCH", mismatch_msg)
                     else:
-                        logger.info("Manifest digest verified successfully for '%s' (%s)", model_id, actual_norm)
+                        logger.info(
+                            "Manifest digest verified successfully for '%s' (%s)",
+                            model_id,
+                            actual_norm,
+                        )
 
                 if emitter:
                     emitter.emit("done", model=model_id)
@@ -1468,7 +1611,9 @@ def pull_model_stream(
             if retries_left < 0:
                 msg = f"Pull stream for model '{model_id}' terminated prematurely without success confirmation after {max_retries} retries"
                 if emitter:
-                    emitter.emit("error", model=model_id, code="NETWORK_ERROR", message=msg)
+                    emitter.emit(
+                        "error", model=model_id, code="NETWORK_ERROR", message=msg
+                    )
                 if bar:
                     bar.finish(success=False, message=msg)
                 raise ModelPullError("NETWORK_ERROR", msg)
@@ -1483,7 +1628,9 @@ def pull_model_stream(
 
         except urllib.error.HTTPError as err:
             if cancel_token and cancel_token.is_cancelled():
-                raise DownloadCancelledError(f"Model download '{model_id}' was cancelled by user")
+                raise DownloadCancelledError(
+                    f"Model download '{model_id}' was cancelled by user"
+                )
             # Finding CX: 4xx client errors fail immediately without retrying!
             if 400 <= err.code < 500:
                 body = ""
@@ -1496,7 +1643,11 @@ def pull_model_stream(
                     msg = f"Model '{model_id}' was not found on remote registry (HTTP 404)"
                 else:
                     code = "CLIENT_ERROR"
-                    msg = f"Ollama daemon returned HTTP {err.code}: {err.reason} ({body})" if body else f"Ollama daemon returned HTTP {err.code}: {err.reason}"
+                    msg = (
+                        f"Ollama daemon returned HTTP {err.code}: {err.reason} ({body})"
+                        if body
+                        else f"Ollama daemon returned HTTP {err.code}: {err.reason}"
+                    )
                 if emitter:
                     emitter.emit("error", model=model_id, code=code, message=msg)
                 if bar:
@@ -1508,7 +1659,9 @@ def pull_model_stream(
             if retries_left < 0:
                 msg = f"Ollama daemon returned server error HTTP {err.code} after {max_retries} retries"
                 if emitter:
-                    emitter.emit("error", model=model_id, code="SERVER_ERROR", message=msg)
+                    emitter.emit(
+                        "error", model=model_id, code="SERVER_ERROR", message=msg
+                    )
                 if bar:
                     bar.finish(success=False, message=msg)
                 raise ModelPullError("SERVER_ERROR", msg) from err
@@ -1532,12 +1685,16 @@ def pull_model_stream(
             OSError,
         ) as e:
             if cancel_token and cancel_token.is_cancelled():
-                raise DownloadCancelledError(f"Model download '{model_id}' was cancelled by user")
+                raise DownloadCancelledError(
+                    f"Model download '{model_id}' was cancelled by user"
+                )
             retries_left -= 1
             if retries_left < 0:
                 msg = f"Network connection lost after {max_retries} retries: {e}"
                 if emitter:
-                    emitter.emit("error", model=model_id, code="NETWORK_ERROR", message=msg)
+                    emitter.emit(
+                        "error", model=model_id, code="NETWORK_ERROR", message=msg
+                    )
                 if bar:
                     bar.finish(success=False, message=msg)
                 raise ModelPullError("NETWORK_ERROR", msg)
@@ -1583,16 +1740,51 @@ class ProgressEmitter:
 
 
 def build_setup_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="PAI Setup Wizard and Hardware Survey Engine (Milestone P6).")
-    parser.add_argument("--survey-only", action="store_true", help="Run local hardware survey and output JSON")
+    parser = argparse.ArgumentParser(
+        description="PAI Setup Wizard and Hardware Survey Engine (Milestone P6)."
+    )
+    parser.add_argument(
+        "--survey-only",
+        action="store_true",
+        help="Run local hardware survey and output JSON",
+    )
     parser.add_argument("--catalog", default=None, help="Path to signed catalog.json")
-    parser.add_argument("--min-catalog-version", type=int, default=1, help="Minimum acceptable catalog version")
-    parser.add_argument("--progress-json", action="store_true", help="Emit Appendix C NDJSON progress events")
-    parser.add_argument("--probe-ollama", action="store_true", help="Check if Ollama daemon is reachable")
-    parser.add_argument("--model-drive", default=None, help="Custom target directory for disk space survey")
-    parser.add_argument("--pull-model", default=None, help="Download a specific model ID via Ollama pull API")
-    parser.add_argument("--pull-preselected", action="store_true", help="Download preselected models from catalog")
-    parser.add_argument("--allow-unverified-model", action="store_true", help="Explicit confirmation to pull models not present in signed catalog")
+    parser.add_argument(
+        "--min-catalog-version",
+        type=int,
+        default=1,
+        help="Minimum acceptable catalog version",
+    )
+    parser.add_argument(
+        "--progress-json",
+        action="store_true",
+        help="Emit Appendix C NDJSON progress events",
+    )
+    parser.add_argument(
+        "--probe-ollama",
+        action="store_true",
+        help="Check if Ollama daemon is reachable",
+    )
+    parser.add_argument(
+        "--model-drive",
+        default=None,
+        help="Custom target directory for disk space survey",
+    )
+    parser.add_argument(
+        "--pull-model",
+        default=None,
+        help="Download a specific model ID via Ollama pull API",
+    )
+    parser.add_argument(
+        "--pull-preselected",
+        action="store_true",
+        help="Download preselected models from catalog",
+    )
+    parser.add_argument(
+        "--allow-unverified-model",
+        action="store_true",
+        help="Explicit confirmation to pull models not present in signed catalog",
+    )
     return parser
 
 
@@ -1623,7 +1815,11 @@ def run_setup(args: argparse.Namespace) -> int:
     if getattr(args, "catalog", None):
         target_catalog_path = Path(args.catalog).resolve()
         if not target_catalog_path.is_file():
-            emitter.emit("error", code="CATALOG_NOT_FOUND", message=f"Catalog not found at {target_catalog_path}")
+            emitter.emit(
+                "error",
+                code="CATALOG_NOT_FOUND",
+                message=f"Catalog not found at {target_catalog_path}",
+            )
             print(f"ERROR: Catalog not found at {target_catalog_path}", file=sys.stderr)
             return 1
     elif DEFAULT_CATALOG_PATH.is_file():
@@ -1644,8 +1840,15 @@ def run_setup(args: argparse.Namespace) -> int:
             print(f"ERROR: Failed to load catalog: {e}", file=sys.stderr)
             return 1
     elif getattr(args, "pull_preselected", False):
-        emitter.emit("error", code="CATALOG_REQUIRED", message="--pull-preselected requires a catalog file. None found at default path or via --catalog.")
-        print(f"ERROR: Catalog required for --pull-preselected. No catalog found at {DEFAULT_CATALOG_PATH} and --catalog was not specified.", file=sys.stderr)
+        emitter.emit(
+            "error",
+            code="CATALOG_REQUIRED",
+            message="--pull-preselected requires a catalog file. None found at default path or via --catalog.",
+        )
+        print(
+            f"ERROR: Catalog required for --pull-preselected. No catalog found at {DEFAULT_CATALOG_PATH} and --catalog was not specified.",
+            file=sys.stderr,
+        )
         return 1
 
     recommendations = []
@@ -1655,21 +1858,35 @@ def run_setup(args: argparse.Namespace) -> int:
         recs_dicts = [asdict(r) for r in recommendations]
         emitter.emit("fit", recommendations=recs_dicts)
 
-        print("\n================ HUGUR Setup Hardware Survey & Recommendations ================")
+        print(
+            "\n================ HUGUR Setup Hardware Survey & Recommendations ================"
+        )
         if survey.avail_ram_mb is not None and survey.total_ram_mb is not None:
-            print(f"RAM:   {survey.avail_ram_mb:.1f} MB available / {survey.total_ram_mb:.1f} MB total ({survey.ram_source})")
+            print(
+                f"RAM:   {survey.avail_ram_mb:.1f} MB available / {survey.total_ram_mb:.1f} MB total ({survey.ram_source})"
+            )
         else:
-            print(f"RAM:   Unknown / Unavailable ({survey.ram_source}); model preselection disabled")
-        print(f"Disk:  {round(survey.free_disk_bytes / (1024**3), 2)} GB free on {survey.model_drive}")
-        print(f"GPU:   {survey.gpu_name or 'None'} ({survey.dedicated_vram_mb:.1f} MB VRAM)")
+            print(
+                f"RAM:   Unknown / Unavailable ({survey.ram_source}); model preselection disabled"
+            )
+        print(
+            f"Disk:  {round(survey.free_disk_bytes / (1024**3), 2)} GB free on {survey.model_drive}"
+        )
+        print(
+            f"GPU:   {survey.gpu_name or 'None'} ({survey.dedicated_vram_mb:.1f} MB VRAM)"
+        )
         if survey.npu_detected:
             print(f"NPU:   {survey.npu_name} ({survey.npu_note})")
-        print(f"Ollama: {'Running (' + ollama_status['version'] + ')' if ollama_status['running'] else 'Not detected'}")
+        print(
+            f"Ollama: {'Running (' + ollama_status['version'] + ')' if ollama_status['running'] else 'Not detected'}"
+        )
 
         print("\nModel Catalog Candidates:")
         for r in recommendations:
             flag = "[PRESELECTED]" if r.is_preselected else "[AVAILABLE]"
-            print(f"  {flag} {r.model_id} ({r.family}) - GPU: {r.fits_gpu.upper()}, Disk: {'OK' if r.fits_disk else 'FAIL'}")
+            print(
+                f"  {flag} {r.model_id} ({r.family}) - GPU: {r.fits_gpu.upper()}, Disk: {'OK' if r.fits_disk else 'FAIL'}"
+            )
             for rej in r.rejection_reasons:
                 print(f"      * {rej}")
 
@@ -1683,13 +1900,23 @@ def run_setup(args: argparse.Namespace) -> int:
                 code="INVALID_MODEL_ID",
                 message=f"Model ID '{args.pull_model}' does not match pattern '<family>:<tag>' (e.g. 'llama3.2:1b')",
             )
-            print(f"ERROR: Model ID '{args.pull_model}' is invalid. Must match pattern '<family>:<tag>'.", file=sys.stderr)
+            print(
+                f"ERROR: Model ID '{args.pull_model}' is invalid. Must match pattern '<family>:<tag>'.",
+                file=sys.stderr,
+            )
             return 1
 
         # Finding CN & CW: Check catalog membership, license terms, and unverified confirmation first
         catalog_entry = None
         if verified_cat:
-            catalog_entry = next((m for m in verified_cat.get("models", []) if m.get("id") == args.pull_model), None)
+            catalog_entry = next(
+                (
+                    m
+                    for m in verified_cat.get("models", [])
+                    if m.get("id") == args.pull_model
+                ),
+                None,
+            )
 
         expected_digest = None
         expected_bytes = None
@@ -1698,11 +1925,17 @@ def run_setup(args: argparse.Namespace) -> int:
             expected_bytes = catalog_entry.get("download_bytes")
             lic = catalog_entry.get("license", {})
             print(f"\n[CATALOG MODEL] {args.pull_model}")
-            print(f"  License: {lic.get('name', 'Unknown')} ({lic.get('url', 'N/A')}) - Status: {lic.get('license_status', 'unverified')}")
+            print(
+                f"  License: {lic.get('name', 'Unknown')} ({lic.get('url', 'N/A')}) - Status: {lic.get('license_status', 'unverified')}"
+            )
             print(f"  Signed Catalog Digest: {expected_digest}")
         else:
-            print(f"\n[WARNING] Model '{args.pull_model}' is NOT present in the signed HUGUR catalog.")
-            print("  It has not been verified or tested for compatibility or licensing by HUGUR.")
+            print(
+                f"\n[WARNING] Model '{args.pull_model}' is NOT present in the signed HUGUR catalog."
+            )
+            print(
+                "  It has not been verified or tested for compatibility or licensing by HUGUR."
+            )
             if not args.allow_unverified_model:
                 emitter.emit(
                     "error",
@@ -1716,8 +1949,15 @@ def run_setup(args: argparse.Namespace) -> int:
                 return 1
 
         if not ollama_status["running"]:
-            emitter.emit("error", code="OLLAMA_NOT_RUNNING", message="Ollama daemon is not reachable on localhost")
-            print("ERROR: Ollama daemon is not running. Please start Ollama before pulling models.", file=sys.stderr)
+            emitter.emit(
+                "error",
+                code="OLLAMA_NOT_RUNNING",
+                message="Ollama daemon is not reachable on localhost",
+            )
+            print(
+                "ERROR: Ollama daemon is not running. Please start Ollama before pulling models.",
+                file=sys.stderr,
+            )
             return 1
 
         try:
@@ -1736,8 +1976,15 @@ def run_setup(args: argparse.Namespace) -> int:
 
     elif args.pull_preselected:
         if not ollama_status["running"]:
-            emitter.emit("error", code="OLLAMA_NOT_RUNNING", message="Ollama daemon is not reachable on localhost")
-            print("ERROR: Ollama daemon is not running. Please start Ollama before pulling models.", file=sys.stderr)
+            emitter.emit(
+                "error",
+                code="OLLAMA_NOT_RUNNING",
+                message="Ollama daemon is not reachable on localhost",
+            )
+            print(
+                "ERROR: Ollama daemon is not running. Please start Ollama before pulling models.",
+                file=sys.stderr,
+            )
             return 1
         preselected = [r for r in recommendations if r.is_preselected]
         if not preselected:
@@ -1745,11 +1992,24 @@ def run_setup(args: argparse.Namespace) -> int:
             return 0
         for r in preselected:
             # Finding CN: Query expected manifest digest from catalog entry
-            cat_entry = next((m for m in verified_cat.get("models", []) if m.get("id") == r.model_id), None)
-            expected_digest = cat_entry.get("registry_manifest_digest") if cat_entry else None
+            cat_entry = next(
+                (
+                    m
+                    for m in verified_cat.get("models", [])
+                    if m.get("id") == r.model_id
+                ),
+                None,
+            )
+            expected_digest = (
+                cat_entry.get("registry_manifest_digest") if cat_entry else None
+            )
             lic = cat_entry.get("license", {}) if cat_entry else {}
-            print(f"\nPulling preselected model: {r.model_id} ({format_bytes_human(r.download_bytes)})...")
-            print(f"  License: {lic.get('name', 'Unknown')} ({lic.get('url', 'N/A')}) - Status: {lic.get('license_status', 'unverified')}")
+            print(
+                f"\nPulling preselected model: {r.model_id} ({format_bytes_human(r.download_bytes)})..."
+            )
+            print(
+                f"  License: {lic.get('name', 'Unknown')} ({lic.get('url', 'N/A')}) - Status: {lic.get('license_status', 'unverified')}"
+            )
             try:
                 pull_model_stream(
                     r.model_id,

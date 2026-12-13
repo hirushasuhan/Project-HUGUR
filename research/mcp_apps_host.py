@@ -25,7 +25,9 @@ else:
 
 MCP_APP_MIME = "text/html;profile=mcp-app"
 MAX_RESOURCE_BYTES = 10 * 1024 * 1024
-_UI_URI_RE = re.compile(r"^ui://[a-z0-9][a-z0-9\-_]*/[a-z0-9][a-z0-9\-_/.]*$", re.IGNORECASE)
+_UI_URI_RE = re.compile(
+    r"^ui://[a-z0-9][a-z0-9\-_]*/[a-z0-9][a-z0-9\-_/.]*$", re.IGNORECASE
+)
 
 
 @dataclass
@@ -65,14 +67,26 @@ class McpUiResource:
 def validate_ui_resource(res: McpUiResource) -> Tuple[bool, str]:
     """Validates URI, MIME, 10 MiB size cap, and strict CSP invariants (`T50`)."""
     if not _UI_URI_RE.match(res.uri or ""):
-        return False, f"Invalid MCP App URI '{res.uri}' (must match ui://<namespace>/<path>)."
+        return (
+            False,
+            f"Invalid MCP App URI '{res.uri}' (must match ui://<namespace>/<path>).",
+        )
     if res.mime_type != MCP_APP_MIME:
-        return False, f"Invalid MCP App mimeType '{res.mime_type}' (expected '{MCP_APP_MIME}')."
+        return (
+            False,
+            f"Invalid MCP App mimeType '{res.mime_type}' (expected '{MCP_APP_MIME}').",
+        )
     raw_bytes = len((res.html_content or "").encode("utf-8"))
     if raw_bytes == 0 or raw_bytes > MAX_RESOURCE_BYTES:
-        return False, f"MCP App HTML size ({raw_bytes} bytes) violates (0, {MAX_RESOURCE_BYTES}] cap."
+        return (
+            False,
+            f"MCP App HTML size ({raw_bytes} bytes) violates (0, {MAX_RESOURCE_BYTES}] cap.",
+        )
     if res.csp.frame_domains:
-        return False, "Blocked CSP configuration: external frameDomains are not allowed in sandboxed MCP Apps."
+        return (
+            False,
+            "Blocked CSP configuration: external frameDomains are not allowed in sandboxed MCP Apps.",
+        )
     for dom in res.csp.connect_domains + res.csp.resource_domains:
         low = str(dom or "").strip().lower()
         if not low:
@@ -82,7 +96,10 @@ def validate_ui_resource(res: McpUiResource) -> Tuple[bool, str]:
         parsed = urlparse(low if "://" in low else f"https://{low}")
         host = (parsed.hostname or "").lower()
         if host not in ("127.0.0.1", "localhost"):
-            return False, f"Blocked external CSP domain '{dom}' outside local loopback allowlist (T50)."
+            return (
+                False,
+                f"Blocked external CSP domain '{dom}' outside local loopback allowlist (T50).",
+            )
     return True, ""
 
 
@@ -427,7 +444,9 @@ class McpAppsHostManager:
 
     def __init__(self) -> None:
         self._resources: Dict[str, McpUiResource] = {}
-        self._tool_handlers: Dict[str, Tuple[bool, Callable[[Dict[str, Any]], Dict[str, Any]]]] = {}
+        self._tool_handlers: Dict[
+            str, Tuple[bool, Callable[[Dict[str, Any]], Dict[str, Any]]]
+        ] = {}
         self._feedback_notes: List[Dict[str, Any]] = []
         self._register_defaults()
 
@@ -474,7 +493,11 @@ class McpAppsHostManager:
         )
 
         # Register safe app-only feedback default handler (bridge attaches live graph/abort hooks)
-        self.register_tool("save_eval_feedback", destructive=True, handler=self._default_save_eval_feedback)
+        self.register_tool(
+            "save_eval_feedback",
+            destructive=True,
+            handler=self._default_save_eval_feedback,
+        )
 
     def _default_save_eval_feedback(self, args: Dict[str, Any]) -> Dict[str, Any]:
         note = ingest.defang_envelope_markers(str(args.get("note") or "")[:600])
@@ -491,7 +514,13 @@ class McpAppsHostManager:
             raise ValueError(err)
         self._resources[res.uri] = res
 
-    def register_tool(self, name: str, *, destructive: bool, handler: Callable[[Dict[str, Any]], Dict[str, Any]]) -> None:
+    def register_tool(
+        self,
+        name: str,
+        *,
+        destructive: bool,
+        handler: Callable[[Dict[str, Any]], Dict[str, Any]],
+    ) -> None:
         self._tool_handlers[str(name)] = (bool(destructive), handler)
 
     def list_resources(self) -> List[Dict[str, Any]]:

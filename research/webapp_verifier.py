@@ -30,7 +30,7 @@ _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 class WebVerificationReport:
     ok: bool
     url: str
-    engine: str                     # "playwright" | "loopback_http_fallback" | "blocked"
+    engine: str  # "playwright" | "loopback_http_fallback" | "blocked"
     status_code: int = 0
     title: str = ""
     console_errors: List[str] = field(default_factory=list)
@@ -60,7 +60,10 @@ def is_safe_loopback_target(url: str) -> Tuple[bool, str]:
         return False, f"Unsupported scheme '{parsed.scheme}'."
     host = (parsed.hostname or "").lower()
     if host not in _LOOPBACK_HOSTS:
-        return False, f"Automated dev-app verification is restricted strictly to loopback hosts (blocked '{host}')."
+        return (
+            False,
+            f"Automated dev-app verification is restricted strictly to loopback hosts (blocked '{host}').",
+        )
     try:
         net_guard.validate_url(raw, allow_private=True)
     except Exception as exc:
@@ -101,15 +104,28 @@ def verify_live_webapp(
             browser = p.chromium.launch(headless=True)
             try:
                 page = browser.new_page()
-                page.on("console", lambda m: console_errs.append(m.text[:220]) if m.type == "error" else None)
+                page.on(
+                    "console",
+                    lambda m: (
+                        console_errs.append(m.text[:220]) if m.type == "error" else None
+                    ),
+                )
                 page.on("pageerror", lambda exc: page_errs.append(str(exc)[:220]))
                 page.on(
                     "response",
-                    lambda r: bad_reqs.append(f"{r.status} {r.url[:120]}") if r.status >= 400 else None,
+                    lambda r: (
+                        bad_reqs.append(f"{r.status} {r.url[:120]}")
+                        if r.status >= 400
+                        else None
+                    ),
                 )
-                resp = page.goto(target_url, wait_until="domcontentloaded", timeout=timeout_ms)
+                resp = page.goto(
+                    target_url, wait_until="domcontentloaded", timeout=timeout_ms
+                )
                 try:
-                    page.wait_for_load_state("networkidle", timeout=min(5000, timeout_ms))
+                    page.wait_for_load_state(
+                        "networkidle", timeout=min(5000, timeout_ms)
+                    )
                 except Exception:
                     pass
                 status = int(resp.status) if resp else 200
@@ -126,7 +142,9 @@ def verify_live_webapp(
                 if capture_screenshot:
                     import base64
 
-                    shot_b64 = base64.b64encode(page.screenshot(full_page=False)).decode("ascii")
+                    shot_b64 = base64.b64encode(
+                        page.screenshot(full_page=False)
+                    ).decode("ascii")
             finally:
                 browser.close()
 
@@ -152,7 +170,9 @@ def verify_live_webapp(
         )
     except Exception:
         # Honest fallback to HTTP/HTML loopback inspection when Playwright/Chromium is unavailable
-        fb = terminal_executor.inspect_loopback_web_preview(target_url, timeout=min(4.0, timeout_sec))
+        fb = terminal_executor.inspect_loopback_web_preview(
+            target_url, timeout=min(4.0, timeout_sec)
+        )
         fb_ok = bool(fb.get("ok"))
         return WebVerificationReport(
             ok=fb_ok,

@@ -33,20 +33,36 @@ class TestAutonomousDesktopAndWebVerifiers(unittest.TestCase):
         # Electron/Chrome with >=8 wrapper elements STILL triggers Visual grounding!
         electron_state = {
             "foreground": {"title": "New Tab - Google Chrome", "process": "chrome.exe"},
-            "elements": [{"id": f"e{i}", "type": "Pane", "name": "", "cx": 100, "cy": 100} for i in range(12)],
+            "elements": [
+                {"id": f"e{i}", "type": "Pane", "name": "", "cx": 100, "cy": 100}
+                for i in range(12)
+            ],
         }
         self.assertTrue(desktop_verifier.needs_visual_grounding(electron_state))
 
     def test_action_delta_verifier_and_stall_pivot_controller(self) -> None:
-        pre = {"foreground": {"title": "App", "process": "app.exe"}, "elements": [{"type": "Button", "name": "Run", "cx": 50, "cy": 50}]}
-        same = {"foreground": {"title": "App", "process": "app.exe"}, "elements": [{"type": "Button", "name": "Run", "cx": 50, "cy": 50}]}
-        changed = {"foreground": {"title": "App - Running", "process": "app.exe"}, "elements": [{"type": "Button", "name": "Stop", "cx": 50, "cy": 50}]}
+        pre = {
+            "foreground": {"title": "App", "process": "app.exe"},
+            "elements": [{"type": "Button", "name": "Run", "cx": 50, "cy": 50}],
+        }
+        same = {
+            "foreground": {"title": "App", "process": "app.exe"},
+            "elements": [{"type": "Button", "name": "Run", "cx": 50, "cy": 50}],
+        }
+        changed = {
+            "foreground": {"title": "App - Running", "process": "app.exe"},
+            "elements": [{"type": "Button", "name": "Stop", "cx": 50, "cy": 50}],
+        }
 
-        res_same = desktop_verifier.ActionDeltaVerifier.verify_action_delta("click", pre, same)
+        res_same = desktop_verifier.ActionDeltaVerifier.verify_action_delta(
+            "click", pre, same
+        )
         self.assertFalse(res_same.delta_confirmed)
         self.assertEqual(res_same.recommended_pivot, "zoom_vision")
 
-        res_chg = desktop_verifier.ActionDeltaVerifier.verify_action_delta("click", pre, changed)
+        res_chg = desktop_verifier.ActionDeltaVerifier.verify_action_delta(
+            "click", pre, changed
+        )
         self.assertTrue(res_chg.delta_confirmed)
 
         piv = desktop_verifier.StuckPivotController(max_stalls=3)
@@ -60,10 +76,24 @@ class TestAutonomousDesktopAndWebVerifiers(unittest.TestCase):
         self.assertEqual(s3, "abort_stall")
         self.assertTrue(ab3)
 
-    def test_negative_control_t47_pauses_credential_window_and_blocks_ssrf_webapp(self) -> None:
-        self.assertTrue(desktop_verifier.CredentialGuard.is_sensitive_window("My Vault - 1Password", "1Password.exe"))
-        self.assertTrue(desktop_verifier.CredentialGuard.is_sensitive_window("Editing .env - Notepad", "notepad.exe"))
-        self.assertFalse(desktop_verifier.CredentialGuard.is_sensitive_window("Untitled - Notepad", "notepad.exe"))
+    def test_negative_control_t47_pauses_credential_window_and_blocks_ssrf_webapp(
+        self,
+    ) -> None:
+        self.assertTrue(
+            desktop_verifier.CredentialGuard.is_sensitive_window(
+                "My Vault - 1Password", "1Password.exe"
+            )
+        )
+        self.assertTrue(
+            desktop_verifier.CredentialGuard.is_sensitive_window(
+                "Editing .env - Notepad", "notepad.exe"
+            )
+        )
+        self.assertFalse(
+            desktop_verifier.CredentialGuard.is_sensitive_window(
+                "Untitled - Notepad", "notepad.exe"
+            )
+        )
 
         ctrl = MagicMock()
         ctrl.is_available.return_value = True
@@ -72,13 +102,19 @@ class TestAutonomousDesktopAndWebVerifiers(unittest.TestCase):
             "elements": [],
             "windows": [],
         }
-        orch = desktop_orchestrator.DesktopOrchestrator(controller=ctrl, plan_fn=lambda _: '{"action":"done"}', vision_fn=lambda p, b: "x")
+        orch = desktop_orchestrator.DesktopOrchestrator(
+            controller=ctrl,
+            plan_fn=lambda _: '{"action":"done"}',
+            vision_fn=lambda p, b: "x",
+        )
         res = orch.run_goal("Check my app", max_steps=5)
         self.assertEqual(res.status, "pending_confirmation")
         self.assertFalse(ctrl.capture_screenshot.called)
 
         # SSRF negative controls: metadata IP & private LAN blocked in webapp verifier
-        rep_meta = webapp_verifier.verify_live_webapp("http://169.254.169.254/latest/meta-data/")
+        rep_meta = webapp_verifier.verify_live_webapp(
+            "http://169.254.169.254/latest/meta-data/"
+        )
         self.assertFalse(rep_meta.ok)
         self.assertEqual(rep_meta.engine, "blocked")
 
@@ -92,14 +128,18 @@ class TestAutonomousDesktopAndWebVerifiers(unittest.TestCase):
         static_state = {
             "screen": {"width": 1920, "height": 1080},
             "foreground": {"title": "Stuck Modal", "process": "app.exe"},
-            "elements": [{"id": "b1", "type": "Button", "name": "Ok", "cx": 400, "cy": 400}],
+            "elements": [
+                {"id": "b1", "type": "Button", "name": "Ok", "cx": 400, "cy": 400}
+            ],
             "windows": [],
         }
         ctrl.get_state.return_value = static_state
         ctrl.mouse_click.return_value = {"ok": True}
         orch = desktop_orchestrator.DesktopOrchestrator(
             controller=ctrl,
-            plan_fn=lambda _p: '{"action": "click", "params": {"x": 400, "y": 400}, "reason": "click Ok"}',
+            plan_fn=lambda _p: (
+                '{"action": "click", "params": {"x": 400, "y": 400}, "reason": "click Ok"}'
+            ),
         )
         res = orch.run_goal("Close modal", max_steps=15)
         self.assertEqual(res.status, "aborted")
@@ -116,7 +156,9 @@ class TestSkillEvalGraderAndTriggerOptimizer(unittest.TestCase):
         ]
         good = "Implemented TokenBucketLimiter class in Python with smooth token refill logic."
         base = "Written in Python without structured throttling."
-        run_w = skill_eval.SkillGrader.grade_output(good, assertions, configuration="with_skill", baseline_output=base)
+        run_w = skill_eval.SkillGrader.grade_output(
+            good, assertions, configuration="with_skill", baseline_output=base
+        )
         self.assertEqual(run_w.pass_rate, 1.0)
         self.assertTrue(any("Non-discriminating" in c for c in run_w.eval_critique))
 
@@ -124,7 +166,9 @@ class TestSkillEvalGraderAndTriggerOptimizer(unittest.TestCase):
         self.assertEqual(blind["winner"], "with_skill")
         self.assertGreater(blind["delta"], 0.3)
 
-    def test_trigger_optimizer_suppresses_near_misses_and_blocks_unsafe_skills(self) -> None:
+    def test_trigger_optimizer_suppresses_near_misses_and_blocks_unsafe_skills(
+        self,
+    ) -> None:
         pos = [
             "Create formatted docx proposal document",
             "Edit OOXML paragraphs inside word docx file",

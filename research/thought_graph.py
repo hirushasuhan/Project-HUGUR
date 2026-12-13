@@ -32,11 +32,25 @@ except ModuleNotFoundError:
 
 
 _TOKEN_RE = re.compile(r"[a-zA-Z0-9_]{2,}")
-_VALID_VERDICTS = frozenset({"PENDING", "CONFIRMED", "REFUTED", "PRUNED", "REVISED", "COLLAPSED_MILESTONE"})
-_VALID_NODE_TYPES = frozenset({
-    "root", "question", "thought", "branch", "critique", "evidence",
-    "revision", "synthesis", "action", "stall", "milestone", "ticket",
-})
+_VALID_VERDICTS = frozenset(
+    {"PENDING", "CONFIRMED", "REFUTED", "PRUNED", "REVISED", "COLLAPSED_MILESTONE"}
+)
+_VALID_NODE_TYPES = frozenset(
+    {
+        "root",
+        "question",
+        "thought",
+        "branch",
+        "critique",
+        "evidence",
+        "revision",
+        "synthesis",
+        "action",
+        "stall",
+        "milestone",
+        "ticket",
+    }
+)
 _SECRET_SUBSTR_RE = re.compile(
     r"(?:sk-(?:proj-|ant-[a-z0-9-]+-)?[A-Za-z0-9_\-]{12,}|AIza[0-9A-Za-z\-_]{20,}|ghp_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9\-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)"
 )
@@ -88,7 +102,12 @@ class ThoughtNode:
 class ThoughtGraph:
     """Thread-safe Graph-of-Thought (Tree + DAG) with Hybrid BM25 + Neighborhood Retrieval."""
 
-    def __init__(self, graph_id: Optional[str] = None, goal: str = "", storage_dir: Optional[Path] = None):
+    def __init__(
+        self,
+        graph_id: Optional[str] = None,
+        goal: str = "",
+        storage_dir: Optional[Path] = None,
+    ):
         self.graph_id = graph_id or f"got_{uuid.uuid4().hex[:10]}"
         self.goal = _sanitize_text(goal, "goal") if goal else ""
         self.storage_dir = storage_dir or (Path.home() / ".pai" / "cowork" / "graphs")
@@ -96,7 +115,14 @@ class ThoughtGraph:
         self.root_id: Optional[str] = None
         self._lock = threading.RLock()
         if self.goal:
-            self.add_node(content=self.goal, node_type="root", role="user", branch_id="main", confidence=1.0, verdict="CONFIRMED")
+            self.add_node(
+                content=self.goal,
+                node_type="root",
+                role="user",
+                branch_id="main",
+                confidence=1.0,
+                verdict="CONFIRMED",
+            )
 
     def add_node(
         self,
@@ -122,7 +148,11 @@ class ThoughtGraph:
         nt = node_type if node_type in _VALID_NODE_TYPES else "thought"
         vd = verdict if verdict in _VALID_VERDICTS else "PENDING"
         conf = max(0.0, min(1.0, float(confidence)))
-        clean_cites = [_sanitize_text(c, "citation")[:200] for c in (citations or []) if str(c).strip()]
+        clean_cites = [
+            _sanitize_text(c, "citation")[:200]
+            for c in (citations or [])
+            if str(c).strip()
+        ]
 
         with self._lock:
             nid = node_id or f"n_{len(self.nodes) + 1}_{uuid.uuid4().hex[:6]}"
@@ -142,11 +172,20 @@ class ThoughtGraph:
                 citations=clean_cites,
                 metadata=dict(metadata or {}),
                 topic_id=_sanitize_text(topic_id, "topic")[:48] or "main",
-                code_node_ids=[_sanitize_text(c, "code_node")[:160] for c in (code_node_ids or ())][:16],
+                code_node_ids=[
+                    _sanitize_text(c, "code_node")[:160] for c in (code_node_ids or ())
+                ][:16],
                 community_ids=[int(c) for c in (community_ids or ())][:8],
-                edge_confidence=edge_confidence if edge_confidence in ("EXTRACTED", "INFERRED", "AMBIGUOUS") else "INFERRED",
-                ticket_id=_sanitize_text(ticket_id, "ticket")[:48] if ticket_id else None,
-                artifact_hashes={str(k)[:160]: str(v)[:128] for k, v in (artifact_hashes or {}).items()},
+                edge_confidence=edge_confidence
+                if edge_confidence in ("EXTRACTED", "INFERRED", "AMBIGUOUS")
+                else "INFERRED",
+                ticket_id=_sanitize_text(ticket_id, "ticket")[:48]
+                if ticket_id
+                else None,
+                artifact_hashes={
+                    str(k)[:160]: str(v)[:128]
+                    for k, v in (artifact_hashes or {}).items()
+                },
             )
             self.nodes[nid] = node
             if self.root_id is None or nt == "root":
@@ -170,7 +209,9 @@ class ThoughtGraph:
                 c.parent_ids.append(parent_id)
             return True
 
-    def update_node_verdict(self, node_id: str, verdict: str, confidence: Optional[float] = None) -> bool:
+    def update_node_verdict(
+        self, node_id: str, verdict: str, confidence: Optional[float] = None
+    ) -> bool:
         with self._lock:
             node = self.nodes.get(node_id)
             if not node:
@@ -182,7 +223,9 @@ class ThoughtGraph:
             return True
 
     # ------------------------------------------------------------------ Hybrid BM25 + Graph Retrieval
-    def retrieve_relevant_context(self, query: str, top_k: int = 8, max_chars: int = 6000) -> str:
+    def retrieve_relevant_context(
+        self, query: str, top_k: int = 8, max_chars: int = 6000
+    ) -> str:
         """Retrieves high-signal nodes using BM25 + 1-hop graph neighborhood + confirmed boost."""
         with self._lock:
             if not self.nodes:
@@ -190,7 +233,10 @@ class ThoughtGraph:
             docs = list(self.nodes.values())
             q_tokens = [t.lower() for t in _TOKEN_RE.findall(query or "")]
             doc_tokens: Dict[str, List[str]] = {
-                n.node_id: [t.lower() for t in _TOKEN_RE.findall(f"{n.role} {n.node_type} {n.content}")]
+                n.node_id: [
+                    t.lower()
+                    for t in _TOKEN_RE.findall(f"{n.role} {n.node_type} {n.content}")
+                ]
                 for n in docs
             }
             avg_dl = sum(len(toks) for toks in doc_tokens.values()) / max(1, len(docs))
@@ -214,12 +260,24 @@ class ThoughtGraph:
                         continue
                     idf = math.log(1.0 + (n_docs - df[qt] + 0.5) / (df[qt] + 0.5))
                     freq = tf[qt]
-                    bm25 += idf * (freq * (k1 + 1.0)) / (freq + k1 * (1.0 - b + b * (dl / max(1.0, avg_dl))))
+                    bm25 += (
+                        idf
+                        * (freq * (k1 + 1.0))
+                        / (freq + k1 * (1.0 - b + b * (dl / max(1.0, avg_dl))))
+                    )
 
                 # Boost confirmed evidence, syntheses, and high-confidence branches; penalize refuted dead ends
-                verdict_boost = 0.8 if node.verdict == "CONFIRMED" else (-0.6 if node.verdict == "REFUTED" else 0.1)
-                type_boost = 0.5 if node.node_type in ("synthesis", "evidence", "root") else 0.0
-                scores[node.node_id] = bm25 + verdict_boost + type_boost + (0.25 * node.confidence)
+                verdict_boost = (
+                    0.8
+                    if node.verdict == "CONFIRMED"
+                    else (-0.6 if node.verdict == "REFUTED" else 0.1)
+                )
+                type_boost = (
+                    0.5 if node.node_type in ("synthesis", "evidence", "root") else 0.0
+                )
+                scores[node.node_id] = (
+                    bm25 + verdict_boost + type_boost + (0.25 * node.confidence)
+                )
 
             # Graph neighborhood propagation (1-hop boost from top BM25 nodes)
             propagated = dict(scores)
@@ -231,11 +289,15 @@ class ThoughtGraph:
                     if nb_id in propagated:
                         propagated[nb_id] += 0.25 * sc
 
-            ranked = sorted(docs, key=lambda n: propagated.get(n.node_id, 0.0), reverse=True)[:top_k]
+            ranked = sorted(
+                docs, key=lambda n: propagated.get(n.node_id, 0.0), reverse=True
+            )[:top_k]
             lines: List[str] = []
             used = 0
             for n in ranked:
-                cite_str = f" [cites: {', '.join(n.citations[:3])}]" if n.citations else ""
+                cite_str = (
+                    f" [cites: {', '.join(n.citations[:3])}]" if n.citations else ""
+                )
                 snippet = f"[{n.node_id}|{n.node_type}|{n.role}|conf={n.confidence:.2f}|{n.verdict}]{cite_str}: {n.content[:650]}"
                 if used + len(snippet) > max_chars:
                     break
@@ -254,7 +316,9 @@ class ThoughtGraph:
             }
 
     @classmethod
-    def from_dict(cls, data: Dict[str, Any], storage_dir: Optional[Path] = None) -> "ThoughtGraph":
+    def from_dict(
+        cls, data: Dict[str, Any], storage_dir: Optional[Path] = None
+    ) -> "ThoughtGraph":
         g = cls(graph_id=data.get("graph_id"), goal="", storage_dir=storage_dir)
         g.goal = _sanitize_text(data.get("goal", ""), "goal")
         g.root_id = data.get("root_id")
@@ -268,8 +332,12 @@ class ThoughtGraph:
         self.storage_dir.mkdir(parents=True, exist_ok=True)
         safe_id = re.sub(r"[^a-zA-Z0-9_-]", "_", filename or self.graph_id)
         target = self.storage_dir / f"{safe_id}.json"
-        if ingest._is_symlink_or_reparse(str(target)) or ingest._is_symlink_or_reparse(str(self.storage_dir)):
-            raise ValueError("Refusing to write ThoughtGraph through symlink/reparse point")
+        if ingest._is_symlink_or_reparse(str(target)) or ingest._is_symlink_or_reparse(
+            str(self.storage_dir)
+        ):
+            raise ValueError(
+                "Refusing to write ThoughtGraph through symlink/reparse point"
+            )
         payload = json.dumps(self.to_dict(), indent=2, ensure_ascii=False)
         tmp = self.storage_dir / f".{safe_id}.{os.getpid()}.tmp"
         tmp.write_text(payload, encoding="utf-8")
@@ -310,7 +378,11 @@ class ThoughtGraph:
     ) -> ThoughtNode:
         """Collapses finished branch steps into a compact milestone node without deleting raw history."""
         with self._lock:
-            branch_nodes = [n for n in self.nodes.values() if n.branch_id == branch_id and n.node_type != "root"]
+            branch_nodes = [
+                n
+                for n in self.nodes.values()
+                if n.branch_id == branch_id and n.node_type != "root"
+            ]
             collected_codes: List[str] = list(code_node_ids or [])
             for n in branch_nodes:
                 if n.verdict not in ("REFUTED", "PRUNED"):
@@ -318,7 +390,11 @@ class ThoughtGraph:
                     for cn in n.code_node_ids:
                         if cn not in collected_codes:
                             collected_codes.append(cn)
-            parent_ref = [branch_nodes[-1].node_id] if branch_nodes else ([self.root_id] if self.root_id else [])
+            parent_ref = (
+                [branch_nodes[-1].node_id]
+                if branch_nodes
+                else ([self.root_id] if self.root_id else [])
+            )
             return self.add_node(
                 content=f"[MILESTONE:{branch_id}] {summary_text}",
                 node_type="milestone",
@@ -332,7 +408,9 @@ class ThoughtGraph:
                 artifact_hashes=artifact_hashes,
             )
 
-    def serialize_active_frontier(self, max_active_nodes: int = 40, max_chars: int = 4500) -> str:
+    def serialize_active_frontier(
+        self, max_active_nodes: int = 40, max_chars: int = 4500
+    ) -> str:
         """Builds a compact working-memory snapshot for long-horizon task resume."""
         with self._lock:
             keep: List[ThoughtNode] = []
@@ -353,7 +431,9 @@ class ThoughtGraph:
             lines = [f"[THOUGHT TREE FRONTIER ({len(keep)}/{len(self.nodes)} nodes)]"]
             used = len(lines[0])
             for n in keep:
-                code_tag = f" code={','.join(n.code_node_ids[:3])}" if n.code_node_ids else ""
+                code_tag = (
+                    f" code={','.join(n.code_node_ids[:3])}" if n.code_node_ids else ""
+                )
                 line = f"- [{n.node_id}|{n.node_type}|{n.verdict}|{n.confidence:.2f}{code_tag}] {n.content[:320]}"
                 if used + len(line) + 1 > max_chars:
                     break
@@ -365,9 +445,13 @@ class ThoughtGraph:
 class SubconsciousBlackboard:
     """Shared concurrent cognitive memory (amor71/thinking-agents pattern) with secret/taint safety."""
 
-    def __init__(self, session_id: Optional[str] = None, storage_dir: Optional[Path] = None):
+    def __init__(
+        self, session_id: Optional[str] = None, storage_dir: Optional[Path] = None
+    ):
         self.session_id = session_id or f"bb_{uuid.uuid4().hex[:8]}"
-        self.storage_dir = storage_dir or (Path.home() / ".pai" / "cowork" / "subconscious")
+        self.storage_dir = storage_dir or (
+            Path.home() / ".pai" / "cowork" / "subconscious"
+        )
         self._entries: List[Dict[str, Any]] = []
         self._lock = threading.RLock()
 
@@ -389,19 +473,27 @@ class SubconsciousBlackboard:
             "topic": clean_topic,
             "insight": clean_insight,
             "confidence": max(0.0, min(1.0, float(confidence))),
-            "citations": [_sanitize_text(c, "citation")[:200] for c in (citations or [])],
+            "citations": [
+                _sanitize_text(c, "citation")[:200] for c in (citations or [])
+            ],
             "timestamp": time.time(),
         }
         with self._lock:
             self._entries.append(entry)
         return entry
 
-    def query(self, topic_filter: Optional[str] = None, limit: int = 12) -> List[Dict[str, Any]]:
+    def query(
+        self, topic_filter: Optional[str] = None, limit: int = 12
+    ) -> List[Dict[str, Any]]:
         with self._lock:
             items = list(self._entries)
             if topic_filter:
                 tf = topic_filter.lower()
-                items = [e for e in items if tf in e["topic"].lower() or tf in e["insight"].lower()]
+                items = [
+                    e
+                    for e in items
+                    if tf in e["topic"].lower() or tf in e["insight"].lower()
+                ]
             return items[-limit:]
 
     def format_context(self, max_chars: int = 3500) -> str:
@@ -425,6 +517,10 @@ class SubconsciousBlackboard:
         if ingest._is_symlink_or_reparse(str(target)):
             raise ValueError("Refusing to write SubconsciousBlackboard symlink")
         with self._lock:
-            data = json.dumps({"session_id": self.session_id, "entries": self._entries}, indent=2, ensure_ascii=False)
+            data = json.dumps(
+                {"session_id": self.session_id, "entries": self._entries},
+                indent=2,
+                ensure_ascii=False,
+            )
         target.write_text(data, encoding="utf-8")
         return target

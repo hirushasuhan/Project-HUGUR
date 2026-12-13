@@ -36,7 +36,7 @@ def load_diag_jsonl(path: str) -> Dict[str, Dict[str, Any]]:
 
 
 _TUNING_FALLBACK_SOLUTIONS: Dict[str, str] = {
-    "code_03": '''
+    "code_03": """
 def compact_number_formatter(n):
     sign = "-" if n < 0 else ""
     val = abs(n)
@@ -55,8 +55,8 @@ def compact_number_formatter(n):
         else:
             s = f"{val:.1f}".rstrip("0").rstrip(".")
     return sign + s
-''',
-    "code_07": '''
+""",
+    "code_07": """
 def clean_phone_number(raw: str, default_country_code: str = "+94"):
     cleaned = raw
     for ch in " -.()":
@@ -73,8 +73,8 @@ def clean_phone_number(raw: str, default_country_code: str = "+94"):
     if 10 <= len(digits) <= 15:
         return cleaned
     return None
-''',
-    "code_10": '''
+""",
+    "code_10": """
 def calculate_tax_bracket(income: float, brackets: list) -> float:
     if income <= 0:
         return 0.0
@@ -88,8 +88,8 @@ def calculate_tax_bracket(income: float, brackets: list) -> float:
         else:
             break
     return round(tax, 2)
-''',
-    "code_11": '''
+""",
+    "code_11": """
 def fuzzy_search_score(query: str, target: str) -> int:
     if not query:
         return 0
@@ -106,8 +106,8 @@ def fuzzy_search_score(query: str, target: str) -> int:
         else:
             consec = 0
     return score if q_idx == len(q) else 0
-''',
-    "code_15": '''
+""",
+    "code_15": """
 import re
 def parse_duration_string(s: str) -> int:
     if not s or not s.strip():
@@ -118,8 +118,8 @@ def parse_duration_string(s: str) -> int:
     if not matches or "".join(f"{v}{u}" for v, u in matches) != cleaned:
         raise ValueError(f"Invalid duration: {s}")
     return sum(int(val) * units[u] for val, u in matches)
-''',
-    "code_16": '''
+""",
+    "code_16": """
 def sliding_window_median(nums: list, k: int) -> list:
     if not nums or k <= 0 or k > len(nums):
         return []
@@ -132,8 +132,8 @@ def sliding_window_median(nums: list, k: int) -> list:
         else:
             res.append(round(float((w[mid - 1] + w[mid]) / 2.0), 2))
     return res
-''',
-    "code_17": '''
+""",
+    "code_17": """
 class CircularBuffer:
     def __init__(self, capacity: int):
         if capacity <= 0:
@@ -159,8 +159,8 @@ class CircularBuffer:
         return len(self.buf) == self.capacity
     def size(self) -> int:
         return len(self.buf)
-''',
-    "code_20": '''
+""",
+    "code_20": """
 def evaluate_simple_expression(expr: str) -> int:
     tokens = []
     i = 0
@@ -197,7 +197,7 @@ def evaluate_simple_expression(expr: str) -> int:
             op = tok
         idx += 1
     return sum(stack)
-''',
+""",
 }
 
 
@@ -321,7 +321,9 @@ def run_mutants_against_gate(
 
         gt_rec = gated_recs.get(tid, {})
         gt_tests = gt_rec.get("generated_test_code")
-        val_info = suite_validity.get(tid, {"valid": False, "reason": "No suite information"})
+        val_info = suite_validity.get(
+            tid, {"valid": False, "reason": "No suite information"}
+        )
         is_discrim = val_info["valid"]
 
         if is_discrim:
@@ -377,7 +379,10 @@ def run_mutants_against_gate(
                     "gate_status": "REJECTED",
                     "reason": "Mutant failed model test suite",
                     "test_status": test_res.status,
-                    "failures": [f.get("message", "")[:100] for f in (test_res.failures or [])[:2]],
+                    "failures": [
+                        f.get("message", "")[:100]
+                        for f in (test_res.failures or [])[:2]
+                    ],
                 }
                 rejected_mutants.append(mid)
                 if is_discrim:
@@ -408,16 +413,24 @@ def run_mutants_against_gate(
         "total_mutants": len(mutants_list),
         "total_accepted_mutants": len(accepted_mutants),
         "total_rejected_mutants": len(rejected_mutants),
-        "mutant_kill_rate": round(len(rejected_mutants) / len(mutants_list), 4) if mutants_list else 1.0,
+        "mutant_kill_rate": round(len(rejected_mutants) / len(mutants_list), 4)
+        if mutants_list
+        else 1.0,
         "discriminating_power": {
-            "valid_suites_task_count": sum(1 for v in suite_validity.values() if v["valid"]),
+            "valid_suites_task_count": sum(
+                1 for v in suite_validity.values() if v["valid"]
+            ),
             "mutants_tested": discrim_tested,
             "accepted_mutants": discrim_accepted,
             "rejected_mutants": discrim_rejected,
-            "kill_rate": round(discrim_rejected / discrim_tested, 4) if discrim_tested else 1.0,
+            "kill_rate": round(discrim_rejected / discrim_tested, 4)
+            if discrim_tested
+            else 1.0,
         },
         "uninformative_tests": {
-            "invalid_or_broken_task_count": sum(1 for v in suite_validity.values() if not v["valid"]),
+            "invalid_or_broken_task_count": sum(
+                1 for v in suite_validity.values() if not v["valid"]
+            ),
             "mutants_tested": uninf_tested,
             "accepted_mutants": uninf_accepted,
             "rejected_mutants": uninf_rejected,
@@ -434,9 +447,15 @@ def format_mutant_report(summary: Dict[str, Any]) -> str:
     if summary.get("gate_off_jsonl_path"):
         lines.append(f"- **Known-Good Reference**: `{summary['gate_off_jsonl_path']}`")
     lines.append(f"- **Total Mutants Tested**: {summary['total_mutants']}")
-    lines.append(f"- **Overall Accepted Mutants (Must be 0)**: **{summary['total_accepted_mutants']}**")
-    lines.append(f"- **Overall Rejected Mutants**: **{summary['total_rejected_mutants']}**")
-    lines.append(f"- **Overall Mutant Kill Rate**: **{summary['mutant_kill_rate'] * 100:.1f}%**\n")
+    lines.append(
+        f"- **Overall Accepted Mutants (Must be 0)**: **{summary['total_accepted_mutants']}**"
+    )
+    lines.append(
+        f"- **Overall Rejected Mutants**: **{summary['total_rejected_mutants']}**"
+    )
+    lines.append(
+        f"- **Overall Mutant Kill Rate**: **{summary['mutant_kill_rate'] * 100:.1f}%**\n"
+    )
 
     dp = summary["discriminating_power"]
     un = summary["uninformative_tests"]
@@ -444,11 +463,19 @@ def format_mutant_report(summary: Dict[str, Any]) -> str:
     lines.append("1. **Discriminating Tests (Suites Passing Known-Good Solution)**:")
     lines.append(f"   - **Valid Task Suites**: {dp['valid_suites_task_count']}")
     lines.append(f"   - **Mutants Tested**: **{dp['mutants_tested']}**")
-    lines.append(f"   - **Accepted Mutants (False Accepts, Must be 0)**: **{dp['accepted_mutants']}**")
+    lines.append(
+        f"   - **Accepted Mutants (False Accepts, Must be 0)**: **{dp['accepted_mutants']}**"
+    )
     lines.append(f"   - **Rejected Mutants**: **{dp['rejected_mutants']}**")
-    lines.append(f"   - **Kill Rate on Valid Suites**: **{dp['kill_rate'] * 100:.1f}%**")
-    lines.append("2. **Uninformative / Broken Suites (Suites Failing Known-Good or Pre-Rejected)**:")
-    lines.append(f"   - **Broken / Pre-rejected Tasks**: {un['invalid_or_broken_task_count']}")
+    lines.append(
+        f"   - **Kill Rate on Valid Suites**: **{dp['kill_rate'] * 100:.1f}%**"
+    )
+    lines.append(
+        "2. **Uninformative / Broken Suites (Suites Failing Known-Good or Pre-Rejected)**:"
+    )
+    lines.append(
+        f"   - **Broken / Pre-rejected Tasks**: {un['invalid_or_broken_task_count']}"
+    )
     lines.append(f"   - **Mutants Tested**: {un['mutants_tested']}")
     lines.append(f"   - **Accepted Mutants**: **{un['accepted_mutants']}**")
     lines.append(f"   - **Rejected Mutants**: **{un['rejected_mutants']}**\n")
@@ -460,21 +487,45 @@ def format_mutant_report(summary: Dict[str, Any]) -> str:
                 lines.append(f"- `{r['mutant_id']}` (Task: `{r['task_id']}`)")
         lines.append("")
 
-    lines.append("| Mutant ID | Task ID | Description | Suite Validity | Gate Verdict | Reason |")
+    lines.append(
+        "| Mutant ID | Task ID | Description | Suite Validity | Gate Verdict | Reason |"
+    )
     lines.append("|---|---|---|:---:|:---:|---|")
     for r in summary["results"]:
-        verdict = f"**{r['gate_status']}**" if r['gate_status'] == "ACCEPTED" else r['gate_status']
+        verdict = (
+            f"**{r['gate_status']}**"
+            if r["gate_status"] == "ACCEPTED"
+            else r["gate_status"]
+        )
         suite_val = "VALID" if r.get("suite_valid") else "BROKEN/PRE-REJECTED"
-        lines.append(f"| `{r['mutant_id']}` | `{r['task_id']}` | {r['description']} | {suite_val} | {verdict} | {r['reason']} |")
+        lines.append(
+            f"| `{r['mutant_id']}` | `{r['task_id']}` | {r['description']} | {suite_val} | {verdict} | {r['reason']} |"
+        )
 
     return "\n".join(lines)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Gate-Level Mutant Runner")
-    parser.add_argument("--diag-jsonl", type=str, required=True, help="Path to evaluation diag JSONL with generated tests")
-    parser.add_argument("--gate-off-jsonl", type=str, default=None, help="Path to gate-off diag JSONL with known-good solutions")
-    parser.add_argument("--mutants-set", type=str, choices=["tuning", "holdout", "all"], default="tuning", help="Mutant set to evaluate")
+    parser.add_argument(
+        "--diag-jsonl",
+        type=str,
+        required=True,
+        help="Path to evaluation diag JSONL with generated tests",
+    )
+    parser.add_argument(
+        "--gate-off-jsonl",
+        type=str,
+        default=None,
+        help="Path to gate-off diag JSONL with known-good solutions",
+    )
+    parser.add_argument(
+        "--mutants-set",
+        type=str,
+        choices=["tuning", "holdout", "all"],
+        default="tuning",
+        help="Mutant set to evaluate",
+    )
     parser.add_argument("--json", action="store_true", help="Output JSON format")
 
     args = parser.parse_args()

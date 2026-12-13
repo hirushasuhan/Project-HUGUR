@@ -49,7 +49,14 @@ def _dynamic_fake_secret() -> str:
     return "".join(["ghp_", "A1B2C3D4" * 4, "E5F6"])
 
 
-def _build_minimal_gguf(path: Path, arch: str = "qwen3", layers: int = 36, kv_heads: int = 8, key_len: int = 128, ctx: int = 40960) -> None:
+def _build_minimal_gguf(
+    path: Path,
+    arch: str = "qwen3",
+    layers: int = 36,
+    kv_heads: int = 8,
+    key_len: int = 128,
+    ctx: int = 40960,
+) -> None:
     def _wstr(s: str) -> bytes:
         b = s.encode("utf-8")
         return struct.pack("<Q", len(b)) + b
@@ -78,8 +85,12 @@ class TestDeepHardwareAndResourcePhysics(unittest.TestCase):
             try:
                 os.chdir(td)
                 # Relative or CWD-planted path must never resolve via _resolve_pinned_system_dll
-                self.assertIsNone(hardware_deep_probe._resolve_pinned_system_dll("./nvml.dll"))
-                self.assertIsNone(hardware_deep_probe._resolve_pinned_system_dll("..\\nvml.dll"))
+                self.assertIsNone(
+                    hardware_deep_probe._resolve_pinned_system_dll("./nvml.dll")
+                )
+                self.assertIsNone(
+                    hardware_deep_probe._resolve_pinned_system_dll("..\\nvml.dll")
+                )
             finally:
                 os.chdir(old_cwd)
 
@@ -99,7 +110,9 @@ class TestDeepHardwareAndResourcePhysics(unittest.TestCase):
         for gpu in snap["gpu"].get("gpus") or []:
             for proc in gpu.get("compute_processes") or []:
                 self.assertNotIn(proc.get("pid"), (0, 0xFFFFFFFF))
-        self.assertIn(snap["budget"]["compute_tier"], ("HIGH", "BALANCED", "COMPRESSED"))
+        self.assertIn(
+            snap["budget"]["compute_tier"], ("HIGH", "BALANCED", "COMPRESSED")
+        )
 
     def test_bridge_adaptive_budget_bugfix(self):
         from desktop import bridge_server
@@ -116,13 +129,17 @@ class TestDeepHardwareAndResourcePhysics(unittest.TestCase):
         fake_snap = {"budget": comp_budget, "source": "mock"}
         with mock.patch.object(bridge_server, "HardwareTelemetry") as mock_ht:
             mock_ht.return_value.get_system_snapshot.return_value = fake_snap
-            ctx_b = bridge_server._get_adaptive_budget(is_cloud=False, deep_mode=False, has_project=False)
+            ctx_b = bridge_server._get_adaptive_budget(
+                is_cloud=False, deep_mode=False, has_project=False
+            )
             self.assertEqual(ctx_b.tier, "COMPRESSED")
 
     def test_gguf_header_parser_and_t52_negative_controls(self):
         with tempfile.TemporaryDirectory() as td:
             p = Path(td) / "test_qwen3.gguf"
-            _build_minimal_gguf(p, arch="qwen3", layers=36, kv_heads=8, key_len=128, ctx=40960)
+            _build_minimal_gguf(
+                p, arch="qwen3", layers=36, kv_heads=8, key_len=128, ctx=40960
+            )
             meta = model_resource_manager.inspect_gguf_metadata(p)
             self.assertTrue(meta["valid"])
             self.assertEqual(meta["arch"], "qwen3")
@@ -134,7 +151,9 @@ class TestDeepHardwareAndResourcePhysics(unittest.TestCase):
             # T52 negative controls: bad magic & inflated kv_count bomb
             bad_magic = Path(td) / "bad.gguf"
             bad_magic.write_bytes(b"NOPE" + b"\x00" * 32)
-            self.assertFalse(model_resource_manager.inspect_gguf_metadata(bad_magic)["valid"])
+            self.assertFalse(
+                model_resource_manager.inspect_gguf_metadata(bad_magic)["valid"]
+            )
 
             bomb = Path(td) / "bomb.gguf"
             bomb.write_bytes(b"GGUF" + struct.pack("<IQQ", 3, 0, 0xFFFFFFFF))
@@ -144,8 +163,14 @@ class TestDeepHardwareAndResourcePhysics(unittest.TestCase):
 
     def test_kv_cache_math_and_solver(self):
         arch = model_resource_manager.ModelArchSpec(
-            model_id="qwen3-8b", arch="qwen3", num_layers=36, num_full_attn_layers=36,
-            num_kv_heads=8, head_dim=128, native_ctx=40960, params_b=8.0,
+            model_id="qwen3-8b",
+            arch="qwen3",
+            num_layers=36,
+            num_full_attn_layers=36,
+            num_kv_heads=8,
+            head_dim=128,
+            native_ctx=40960,
+            params_b=8.0,
         )
         f16_gb = model_resource_manager.kv_cache_gb(arch, 8192, kv_dtype="f16")
         q8_gb = model_resource_manager.kv_cache_gb(arch, 8192, kv_dtype="q8_0")
@@ -155,10 +180,24 @@ class TestDeepHardwareAndResourcePhysics(unittest.TestCase):
 
         fake_hw = {
             "cpu": {"physical_cores": 8, "logical_cores": 16},
-            "memory": {"avail_phys_mb": 12000.0, "commit_total_mb": 10000.0, "commit_limit_mb": 24000.0},
-            "gpu": {"gpus": [{"name": "Test GPU 12GB", "vram_free_mb": 10500.0, "vram_total_mb": 12288.0}]},
+            "memory": {
+                "avail_phys_mb": 12000.0,
+                "commit_total_mb": 10000.0,
+                "commit_limit_mb": 24000.0,
+            },
+            "gpu": {
+                "gpus": [
+                    {
+                        "name": "Test GPU 12GB",
+                        "vram_free_mb": 10500.0,
+                        "vram_total_mb": 12288.0,
+                    }
+                ]
+            },
         }
-        solved = model_resource_manager.solve_optimal_runtime_profile("qwen3-8b", weight_gb=4.8, hw_snapshot=fake_hw)
+        solved = model_resource_manager.solve_optimal_runtime_profile(
+            "qwen3-8b", weight_gb=4.8, hw_snapshot=fake_hw
+        )
         self.assertTrue(solved["allowed"])
         self.assertEqual(solved["fit_mode"], "GPU_FULL")
         self.assertEqual(solved["n_gpu_layers"], 999)
@@ -167,20 +206,36 @@ class TestDeepHardwareAndResourcePhysics(unittest.TestCase):
         # Overflowing tight RAM/Commit MUST fail-closed (`allowed: False`, `LOW_HEADROOM_WARN`)
         tight_hw = {
             "cpu": {"physical_cores": 6, "logical_cores": 12},
-            "memory": {"avail_phys_mb": 3000.0, "commit_total_mb": 27000.0, "commit_limit_mb": 31000.0},
-            "gpu": {"gpus": [{"name": "RTX 4050", "vram_free_mb": 5000.0, "vram_total_mb": 6141.0}]},
+            "memory": {
+                "avail_phys_mb": 3000.0,
+                "commit_total_mb": 27000.0,
+                "commit_limit_mb": 31000.0,
+            },
+            "gpu": {
+                "gpus": [
+                    {
+                        "name": "RTX 4050",
+                        "vram_free_mb": 5000.0,
+                        "vram_total_mb": 6141.0,
+                    }
+                ]
+            },
         }
-        over = model_resource_manager.solve_optimal_runtime_profile("ternary-bonsai-2.5-27b-q2_0", weight_gb=7.67, hw_snapshot=tight_hw)
+        over = model_resource_manager.solve_optimal_runtime_profile(
+            "ternary-bonsai-2.5-27b-q2_0", weight_gb=7.67, hw_snapshot=tight_hw
+        )
         self.assertEqual(over["fit_mode"], "LOW_HEADROOM_WARN")
         self.assertFalse(over["allowed"])
 
     def test_reserve_output_cascade_and_t54_canonical_prefix(self):
         sec_str = f"API key is {_dynamic_fake_secret()}"
-        canon = model_resource_manager.canonicalize_zone_blocks([
-            ("z_file.py", "def z(): pass"),
-            ("secret.py", sec_str),
-            ("a_file.py", "def a(): pass"),
-        ])
+        canon = model_resource_manager.canonicalize_zone_blocks(
+            [
+                ("z_file.py", "def z(): pass"),
+                ("secret.py", sec_str),
+                ("a_file.py", "def a(): pass"),
+            ]
+        )
         self.assertNotIn(_dynamic_fake_secret(), canon)
         self.assertLess(canon.index("def a()"), canon.index("def z()"))
 
@@ -224,7 +279,10 @@ class TestOvermindTraceChassisReplayAndEvals(unittest.TestCase):
     def test_ast_chassis_anchor_matching_and_unmatched_stamping(self):
         with tempfile.TemporaryDirectory() as td:
             src = Path(td) / "demo_mod.py"
-            src.write_text("def helper():\n    return 1\n\ndef entry():\n    return helper()\n", encoding="utf-8")
+            src.write_text(
+                "def helper():\n    return 1\n\ndef entry():\n    return helper()\n",
+                encoding="utf-8",
+            )
             chassis = ast_chassis_verifier.extract_chassis(td)
             reach = ast_chassis_verifier.reachable_names("demo_mod.entry", chassis)
             self.assertIn("helper", reach)
@@ -232,7 +290,11 @@ class TestOvermindTraceChassisReplayAndEvals(unittest.TestCase):
             checked = ast_chassis_verifier.verify_capability_anchors(
                 {
                     "anchors": [
-                        {"file": "demo_mod.py", "qualname": "entry", "span": "demo_mod.py#L4-L5"},
+                        {
+                            "file": "demo_mod.py",
+                            "qualname": "entry",
+                            "span": "demo_mod.py#L4-L5",
+                        },
                         {"file": "demo_mod.py", "qualname": "ghost_fn"},
                     ]
                 },
@@ -243,8 +305,20 @@ class TestOvermindTraceChassisReplayAndEvals(unittest.TestCase):
 
     def test_replay_tool_provider_idempotency_and_step_headroom(self):
         spans = [
-            {"span_type": "tool", "tool_name": "read_file", "tool_args": {"path": "a.py"}, "tool_result": "code", "status": "ok"},
-            {"span_type": "tool", "tool_name": "write_file", "tool_args": {"path": "a.py"}, "tool_result": "saved", "status": "ok"},
+            {
+                "span_type": "tool",
+                "tool_name": "read_file",
+                "tool_args": {"path": "a.py"},
+                "tool_result": "code",
+                "status": "ok",
+            },
+            {
+                "span_type": "tool",
+                "tool_name": "write_file",
+                "tool_args": {"path": "a.py"},
+                "tool_result": "saved",
+                "status": "ok",
+            },
         ]
         prov = replay_simulator.ReplayToolProvider.from_trace_spans(spans)
         # First read hits exact; second read reuses via idempotent_read
@@ -261,9 +335,13 @@ class TestOvermindTraceChassisReplayAndEvals(unittest.TestCase):
 
     def test_t51_sandboxed_eval_blocks_escape_and_compares_runs(self):
         with self.assertRaises(PermissionError):
-            trajectory_evals.run_sandboxed_eval_script("import os\ndef evaluate(s): return 1.0", {})
+            trajectory_evals.run_sandboxed_eval_script(
+                "import os\ndef evaluate(s): return 1.0", {}
+            )
         with self.assertRaises(PermissionError):
-            trajectory_evals.run_sandboxed_eval_script("def evaluate(s): return __import__('os')", {})
+            trajectory_evals.run_sandboxed_eval_script(
+                "def evaluate(s): return __import__('os')", {}
+            )
 
         ok_res = trajectory_evals.run_sandboxed_eval_script(
             "def evaluate(s): return ('ok' in s.get('output', ''), 'checked')",
@@ -285,18 +363,38 @@ class TestLeakageSafeFineTuneAndMcpApps(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             sec = _dynamic_fake_secret()
             pairs = [
-                {"group_id": "conv_1", "user": "How do I sort a list?", "assistant": "Use sorted(items) cleanly."},
-                {"group_id": "conv_2", "user": "Explain Python dicts.", "assistant": "Dicts map hashable keys to values."},
-                {"group_id": "conv_3", "user": "What is KV cache?", "assistant": "KV cache stores past attention keys and values."},
-                {"group_id": "conv_4", "user": "Show secret leak", "assistant": f"Here is {sec}"},
+                {
+                    "group_id": "conv_1",
+                    "user": "How do I sort a list?",
+                    "assistant": "Use sorted(items) cleanly.",
+                },
+                {
+                    "group_id": "conv_2",
+                    "user": "Explain Python dicts.",
+                    "assistant": "Dicts map hashable keys to values.",
+                },
+                {
+                    "group_id": "conv_3",
+                    "user": "What is KV cache?",
+                    "assistant": "KV cache stores past attention keys and values.",
+                },
+                {
+                    "group_id": "conv_4",
+                    "user": "Show secret leak",
+                    "assistant": f"Here is {sec}",
+                },
             ]
             empty_sess = Path(td) / "empty_sess"
             empty_sess.mkdir()
-            splits = finetune_studio.build_group_safe_splits(sessions_dir=empty_sess, extra_pairs=pairs, output_dir=Path(td) / "ds")
+            splits = finetune_studio.build_group_safe_splits(
+                sessions_dir=empty_sess, extra_pairs=pairs, output_dir=Path(td) / "ds"
+            )
             self.assertTrue(splits["success"])
             self.assertTrue(splits["zero_group_overlap"])
             self.assertEqual(splits["kept_examples"], 3)
-            self.assertGreaterEqual(splits["skipped_reasons"].get("secret_detected", 0), 1)
+            self.assertGreaterEqual(
+                splits["skipped_reasons"].get("secret_detected", 0), 1
+            )
 
             art = finetune_studio.generate_finetune_artifacts(
                 "gemma3-270m",
@@ -313,7 +411,10 @@ class TestLeakageSafeFineTuneAndMcpApps(unittest.TestCase):
             self.assertTrue(Path(art["grpo_script_path"]).is_file())
 
             log_p = Path(td) / "oom.log"
-            log_p.write_text("Traceback...\ntorch.OutOfMemoryError: CUDA out of memory.\n", encoding="utf-8")
+            log_p.write_text(
+                "Traceback...\ntorch.OutOfMemoryError: CUDA out of memory.\n",
+                encoding="utf-8",
+            )
             fail = finetune_studio.classify_training_failure(log_p)
             self.assertEqual(fail["code"], "gpu_memory_exhausted")
 
@@ -324,7 +425,9 @@ class TestLeakageSafeFineTuneAndMcpApps(unittest.TestCase):
         self.assertIn("ui://hugur/eval-replay-matrix", uris)
 
         # Ensure Studio MCP host uses monochrome theme tokens and textContent (no innerHTML sinks)
-        host_js = (_ROOT_DIR / "desktop" / "ui" / "mcp_app_host.js").read_text(encoding="utf-8")
+        host_js = (_ROOT_DIR / "desktop" / "ui" / "mcp_app_host.js").read_text(
+            encoding="utf-8"
+        )
         self.assertNotIn("innerHTML", host_js)
         self.assertNotIn("#0f172a", host_js)
         self.assertIn("hugur-aux-drawer", host_js)
@@ -348,7 +451,14 @@ class TestLiveHttpBridgeEndpoints(unittest.TestCase):
         cls.server.shutdown()
         cls.server.server_close()
 
-    def _req(self, path: str, *, method: str = "GET", payload: dict | None = None, auth: bool = True):
+    def _req(
+        self,
+        path: str,
+        *,
+        method: str = "GET",
+        payload: dict | None = None,
+        auth: bool = True,
+    ):
         headers = {"Host": f"127.0.0.1:{self.port}"}
         if auth:
             headers["X-PAI-Token"] = self.token
@@ -356,7 +466,9 @@ class TestLiveHttpBridgeEndpoints(unittest.TestCase):
         if payload is not None:
             data = json.dumps(payload).encode("utf-8")
             headers["Content-Type"] = "application/json"
-        req = urllib.request.Request(f"{self.base_url}{path}", data=data, headers=headers, method=method)
+        req = urllib.request.Request(
+            f"{self.base_url}{path}", data=data, headers=headers, method=method
+        )
         try:
             with urllib.request.urlopen(req, timeout=8.0) as resp:
                 return resp.status, json.loads(resp.read().decode("utf-8"))
@@ -384,45 +496,80 @@ class TestLiveHttpBridgeEndpoints(unittest.TestCase):
         self.assertTrue(mat["success"])
 
         # 3. Profile persistence inside isolated PAI_CONFIG_DIR
-        with tempfile.TemporaryDirectory() as td, mock.patch.dict(os.environ, {"PAI_CONFIG_DIR": td}):
-            c_bad, _ = self._req("/api/hardware/tune_profile", method="POST", payload={"profile": "hacked"})
+        with (
+            tempfile.TemporaryDirectory() as td,
+            mock.patch.dict(os.environ, {"PAI_CONFIG_DIR": td}),
+        ):
+            c_bad, _ = self._req(
+                "/api/hardware/tune_profile",
+                method="POST",
+                payload={"profile": "hacked"},
+            )
             self.assertEqual(c_bad, 400)
-            c_ok, r_ok = self._req("/api/hardware/tune_profile", method="POST", payload={"profile": "max_speed"})
+            c_ok, r_ok = self._req(
+                "/api/hardware/tune_profile",
+                method="POST",
+                payload={"profile": "max_speed"},
+            )
             self.assertEqual(c_ok, 200)
             self.assertEqual(r_ok["profile"], "max_speed")
 
             # 4. Group-safe splits + GRPO generate + telemetry containment
-            c_sp, sp = self._req("/api/finetune/build_splits", method="POST", payload={
-                "extra_pairs": [
-                    {"group_id": "g1", "user": "Explain Python generators cleanly.", "assistant": "Generators yield values lazily via yield."},
-                    {"group_id": "g2", "user": "What is CUDA VRAM?", "assistant": "VRAM is high-bandwidth GPU memory for tensors."},
-                ]
-            })
+            c_sp, sp = self._req(
+                "/api/finetune/build_splits",
+                method="POST",
+                payload={
+                    "extra_pairs": [
+                        {
+                            "group_id": "g1",
+                            "user": "Explain Python generators cleanly.",
+                            "assistant": "Generators yield values lazily via yield.",
+                        },
+                        {
+                            "group_id": "g2",
+                            "user": "What is CUDA VRAM?",
+                            "assistant": "VRAM is high-bandwidth GPU memory for tensors.",
+                        },
+                    ]
+                },
+            )
             self.assertEqual(c_sp, 200)
             self.assertTrue(sp["zero_group_overlap"])
 
-            c_gen, gen = self._req("/api/finetune/generate", method="POST", payload={
-                "recipe_id": "gemma3-270m",
-                "dataset_path": sp["dataset_path"],
-                "output_name": "live-http-test",
-                "enable_grpo_stage": True,
-            })
+            c_gen, gen = self._req(
+                "/api/finetune/generate",
+                method="POST",
+                payload={
+                    "recipe_id": "gemma3-270m",
+                    "dataset_path": sp["dataset_path"],
+                    "output_name": "live-http-test",
+                    "enable_grpo_stage": True,
+                },
+            )
             self.assertEqual(c_gen, 200)
             self.assertTrue(gen["success"])
             self.assertTrue(Path(gen["grpo_script_path"]).is_file())
 
-            c_tel, tel = self._req(f"/api/finetune/telemetry?job_dir={urllib.parse.quote(gen['output_dir'])}")
+            c_tel, tel = self._req(
+                f"/api/finetune/telemetry?job_dir={urllib.parse.quote(gen['output_dir'])}"
+            )
             self.assertEqual(c_tel, 200)
             self.assertTrue(tel["success"])
 
-            c_esc, _ = self._req(f"/api/finetune/telemetry?job_dir={urllib.parse.quote(str(Path(td).parent))}")
+            c_esc, _ = self._req(
+                f"/api/finetune/telemetry?job_dir={urllib.parse.quote(str(Path(td).parent))}"
+            )
             self.assertEqual(c_esc, 403)
 
         # 5. Eval Replay Compare & Traces
-        c_cmp, cmp_res = self._req("/api/eval/replay_compare", method="POST", payload={
-            "baseline_rows": {"1": {"score": 0.5}},
-            "candidate_rows": {"1": {"score": 0.9}},
-        })
+        c_cmp, cmp_res = self._req(
+            "/api/eval/replay_compare",
+            method="POST",
+            payload={
+                "baseline_rows": {"1": {"score": 0.5}},
+                "candidate_rows": {"1": {"score": 0.9}},
+            },
+        )
         self.assertEqual(c_cmp, 200)
         self.assertEqual(cmp_res["comparison"]["overall"]["status"], "improved")
 
@@ -431,15 +578,25 @@ class TestLiveHttpBridgeEndpoints(unittest.TestCase):
         self.assertIn("spans", tr)
 
         # 6. SEP-1865 MCP Apps Hardware Inspector & destructive confirm gate
-        c_res, res_p = self._req("/api/mcp_apps/resource?uri=ui://hugur/hardware-resource-inspector")
+        c_res, res_p = self._req(
+            "/api/mcp_apps/resource?uri=ui://hugur/hardware-resource-inspector"
+        )
         self.assertEqual(c_res, 200)
         self.assertIn("CPU / Memory / GPU", res_p["resource"]["html"])
 
-        c_call_ro, call_ro = self._req("/api/mcp_apps/call", method="POST", payload={"name": "refresh_hardware_deep_status", "confirm": False})
+        c_call_ro, call_ro = self._req(
+            "/api/mcp_apps/call",
+            method="POST",
+            payload={"name": "refresh_hardware_deep_status", "confirm": False},
+        )
         self.assertEqual(c_call_ro, 200)
         self.assertIn("cpu", call_ro["structuredContent"])
 
-        c_call_mut, call_mut = self._req("/api/mcp_apps/call", method="POST", payload={"name": "reclaim_idle_memory", "confirm": False})
+        c_call_mut, call_mut = self._req(
+            "/api/mcp_apps/call",
+            method="POST",
+            payload={"name": "reclaim_idle_memory", "confirm": False},
+        )
         self.assertEqual(c_call_mut, 403)
         self.assertTrue(call_mut["needs_confirmation"])
 

@@ -105,7 +105,9 @@ class TraceSpan:
             "gen_ai.provider.name": self.provider,
             "gen_ai.usage.input_tokens": self.input_tokens,
             "gen_ai.usage.output_tokens": self.output_tokens,
-            "gen_ai.response.finish_reasons": [self.finish_reason] if self.finish_reason else None,
+            "gen_ai.response.finish_reasons": [self.finish_reason]
+            if self.finish_reason
+            else None,
             "overmind.intent": self.intent or None,
         }
         base["otel_attributes"] = {k: v for k, v in otel_attrs.items() if v is not None}
@@ -144,16 +146,34 @@ class TraceCollector:
         if not eid:
             canon = json.dumps(clean_spec, sort_keys=True, ensure_ascii=False)
             eid = hashlib.sha256(f"{kind}:{canon}".encode("utf-8")).hexdigest()[:12]
-        return {"id": eid, "kind": kind, "spec": clean_spec, "scope": scope, "gate": bool(gate)}
+        return {
+            "id": eid,
+            "kind": kind,
+            "spec": clean_spec,
+            "scope": scope,
+            "gate": bool(gate),
+        }
 
     def record_span(self, span: TraceSpan) -> Dict[str, Any]:
         """Scrubs all text/tool fields (T51) and appends to daily JSONL trace file."""
         clean = TraceSpan(
             trace_id=_scrub_span_text(span.trace_id or uuid.uuid4().hex[:24], 64),
             span_id=_scrub_span_text(span.span_id or uuid.uuid4().hex[:16], 64),
-            parent_span_id=_scrub_span_text(span.parent_span_id, 64) if span.parent_span_id else None,
+            parent_span_id=_scrub_span_text(span.parent_span_id, 64)
+            if span.parent_span_id
+            else None,
             name=_scrub_span_text(span.name, 128),
-            span_type=span.span_type if span.span_type in ("entry_point", "workflow", "llm_call", "tool", "retrieval", "desktop_action") else "tool",
+            span_type=span.span_type
+            if span.span_type
+            in (
+                "entry_point",
+                "workflow",
+                "llm_call",
+                "tool",
+                "retrieval",
+                "desktop_action",
+            )
+            else "tool",
             capability_id=_scrub_span_text(span.capability_id or "chat.general", 128),
             conversation_id=_scrub_span_text(span.conversation_id, 128),
             topic_branch_id=_scrub_span_text(span.topic_branch_id or "main", 128),
@@ -162,23 +182,45 @@ class TraceCollector:
             duration_s=max(0.0, float(span.duration_s or 0.0)),
             model_id=_scrub_span_text(span.model_id, 128) if span.model_id else None,
             provider=_scrub_span_text(span.provider, 64) if span.provider else None,
-            input_tokens=span.input_tokens if isinstance(span.input_tokens, int) and span.input_tokens >= 0 else None,
-            output_tokens=span.output_tokens if isinstance(span.output_tokens, int) and span.output_tokens >= 0 else None,
-            cost_usd=float(span.cost_usd) if isinstance(span.cost_usd, (int, float)) else None,
-            finish_reason=_scrub_span_text(span.finish_reason, 64) if span.finish_reason else None,
+            input_tokens=span.input_tokens
+            if isinstance(span.input_tokens, int) and span.input_tokens >= 0
+            else None,
+            output_tokens=span.output_tokens
+            if isinstance(span.output_tokens, int) and span.output_tokens >= 0
+            else None,
+            cost_usd=float(span.cost_usd)
+            if isinstance(span.cost_usd, (int, float))
+            else None,
+            finish_reason=_scrub_span_text(span.finish_reason, 64)
+            if span.finish_reason
+            else None,
             intent=_scrub_span_text(span.intent, 2000),
             input_redacted=_scrub_span_text(span.input_redacted, 12000),
             output_redacted=_scrub_span_text(span.output_redacted, 12000),
             tool_name=_scrub_span_text(span.tool_name, 128) if span.tool_name else None,
-            tool_args=_scrub_json_obj(span.tool_args) if isinstance(span.tool_args, dict) else None,
-            tool_result=_scrub_span_text(span.tool_result, 8000) if span.tool_result is not None else None,
-            expectations=_scrub_json_obj(span.expectations) if isinstance(span.expectations, list) else [],
-            reference_trajectory=[_scrub_span_text(x, 128) for x in (span.reference_trajectory or [])[:64]],
-            checkpoints=[_scrub_span_text(x, 128) for x in (span.checkpoints or [])[:64]],
-            eval_attributes=_scrub_json_obj(span.eval_attributes) if isinstance(span.eval_attributes, dict) else {},
+            tool_args=_scrub_json_obj(span.tool_args)
+            if isinstance(span.tool_args, dict)
+            else None,
+            tool_result=_scrub_span_text(span.tool_result, 8000)
+            if span.tool_result is not None
+            else None,
+            expectations=_scrub_json_obj(span.expectations)
+            if isinstance(span.expectations, list)
+            else [],
+            reference_trajectory=[
+                _scrub_span_text(x, 128) for x in (span.reference_trajectory or [])[:64]
+            ],
+            checkpoints=[
+                _scrub_span_text(x, 128) for x in (span.checkpoints or [])[:64]
+            ],
+            eval_attributes=_scrub_json_obj(span.eval_attributes)
+            if isinstance(span.eval_attributes, dict)
+            else {},
         )
         record = clean.to_otel_record()
-        day_name = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d") + ".jsonl"
+        day_name = (
+            datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d") + ".jsonl"
+        )
         out_file = self.traces_dir / day_name
         line = json.dumps(record, ensure_ascii=False) + "\n"
         with _TRACE_WRITE_LOCK:
@@ -196,7 +238,9 @@ class TraceCollector:
         conversation_id: str = "",
     ) -> List[Dict[str, Any]]:
         """Reads recent spans in reverse chronological order without crossing symlinked files."""
-        files = sorted(self.traces_dir.glob("*.jsonl"), key=lambda p: p.name, reverse=True)
+        files = sorted(
+            self.traces_dir.glob("*.jsonl"), key=lambda p: p.name, reverse=True
+        )
         out: List[Dict[str, Any]] = []
         cap_f = capability_id.strip().lower()
         tr_f = trace_id.strip()
@@ -229,5 +273,10 @@ class TraceCollector:
     def get_trace_spans(self, trace_id: str) -> List[Dict[str, Any]]:
         """Returns all spans of a single trace sorted chronologically by started_at."""
         spans = self.query_recent_spans(limit=2000, trace_id=trace_id)
-        spans.sort(key=lambda s: (float(s.get("started_at") or 0.0), str(s.get("span_id") or "")))
+        spans.sort(
+            key=lambda s: (
+                float(s.get("started_at") or 0.0),
+                str(s.get("span_id") or ""),
+            )
+        )
         return spans

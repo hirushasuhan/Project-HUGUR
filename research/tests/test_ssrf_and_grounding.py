@@ -71,7 +71,9 @@ class TestInternetServiceSSRFAndBounds(unittest.TestCase, _TempEnvMixin):
                 )
             mock_open.assert_not_called()
 
-    def test_guarded_redirect_blocks_private_target_and_strips_cross_origin_auth(self) -> None:
+    def test_guarded_redirect_blocks_private_target_and_strips_cross_origin_auth(
+        self,
+    ) -> None:
         handler = internet_service._GuardedRedirect(allow_private=False)
         req = urllib.request.Request(
             "https://example.com/start",
@@ -82,7 +84,9 @@ class TestInternetServiceSSRFAndBounds(unittest.TestCase, _TempEnvMixin):
             },
         )
         with self.assertRaises(UrlRejected):
-            handler.redirect_request(req, None, 302, "Found", {}, "http://169.254.169.254/latest/meta-data/")
+            handler.redirect_request(
+                req, None, 302, "Found", {}, "http://169.254.169.254/latest/meta-data/"
+            )
 
         with patch.object(
             internet_service,
@@ -121,7 +125,9 @@ class TestInternetServiceSSRFAndBounds(unittest.TestCase, _TempEnvMixin):
             t = threading.Thread(target=srv.serve_forever, daemon=True)
             t.start()
             try:
-                opener = urllib.request.build_opener(internet_service._GuardedRedirect(allow_private=False))
+                opener = urllib.request.build_opener(
+                    internet_service._GuardedRedirect(allow_private=False)
+                )
                 with self.assertRaises(UrlRejected):
                     opener.open(f"http://127.0.0.1:{port}/redir", timeout=3.0)
             finally:
@@ -142,9 +148,15 @@ class TestInternetServiceSSRFAndBounds(unittest.TestCase, _TempEnvMixin):
             def __exit__(self, *args):
                 return False
 
-        with patch.object(internet_service, "validate_url", return_value=(None, ["93.184.216.34"])), \
-             patch("urllib.request.urlopen", return_value=_ZeroArgResp()):
-            ok, text = internet_service.fetch_url_text("https://example.com/big", max_chars=500000)
+        with (
+            patch.object(
+                internet_service, "validate_url", return_value=(None, ["93.184.216.34"])
+            ),
+            patch("urllib.request.urlopen", return_value=_ZeroArgResp()),
+        ):
+            ok, text = internet_service.fetch_url_text(
+                "https://example.com/big", max_chars=500000
+            )
             self.assertTrue(ok)
             self.assertEqual(len(text), 256 * 1024)
 
@@ -176,14 +188,21 @@ class TestInternetServiceSSRFAndBounds(unittest.TestCase, _TempEnvMixin):
                 return _SpyResp(arxiv_xml)
             return _SpyResp(b"{}")
 
-        with patch.object(internet_service, "validate_url", return_value=(None, ["93.184.216.34"])), \
-             patch("urllib.request.urlopen", side_effect=_fake_urlopen):
+        with (
+            patch.object(
+                internet_service, "validate_url", return_value=(None, ["93.184.216.34"])
+            ),
+            patch("urllib.request.urlopen", side_effect=_fake_urlopen),
+        ):
             ok, _msg, _res = internet_service.search_web("quantum research paper")
             self.assertTrue(ok)
             arxiv_urls = [u for u in seen_urls if "export.arxiv.org" in u]
             self.assertGreaterEqual(len(arxiv_urls), 1)
             for u in arxiv_urls:
-                self.assertTrue(u.startswith("https://export.arxiv.org/"), f"Expected HTTPS arXiv URL, got {u}")
+                self.assertTrue(
+                    u.startswith("https://export.arxiv.org/"),
+                    f"Expected HTTPS arXiv URL, got {u}",
+                )
 
     def test_search_duckduckgo_lite_filters_non_http_uddg_urls(self) -> None:
         ddg_html = (
@@ -203,8 +222,12 @@ class TestInternetServiceSSRFAndBounds(unittest.TestCase, _TempEnvMixin):
             def __exit__(self, *args):
                 return False
 
-        with patch.object(internet_service, "validate_url", return_value=(None, ["93.184.216.34"])), \
-             patch("urllib.request.urlopen", return_value=_DdgResp()):
+        with (
+            patch.object(
+                internet_service, "validate_url", return_value=(None, ["93.184.216.34"])
+            ),
+            patch("urllib.request.urlopen", return_value=_DdgResp()),
+        ):
             items = internet_service.search_duckduckgo_lite("docs")
             self.assertEqual(len(items), 1)
             self.assertEqual(items[0]["url"], "https://example.com/doc")
@@ -232,8 +255,12 @@ class TestGroundingPromptInjection(unittest.TestCase, _TempEnvMixin):
                 "source": "Web",
             },
         ]
-        with patch.object(internet_service, "search_web", return_value=(True, "ok", malicious_only)):
-            ok, ctx, cites = internet_service.get_live_grounding_context("python framework")
+        with patch.object(
+            internet_service, "search_web", return_value=(True, "ok", malicious_only)
+        ):
+            ok, ctx, cites = internet_service.get_live_grounding_context(
+                "python framework"
+            )
             self.assertFalse(ok)
             self.assertEqual(ctx, "")
             self.assertEqual(cites, [])
@@ -246,7 +273,9 @@ class TestGroundingPromptInjection(unittest.TestCase, _TempEnvMixin):
                 "source": "Web",
             }
         ]
-        with patch.object(internet_service, "search_web", return_value=(True, "ok", mixed)):
+        with patch.object(
+            internet_service, "search_web", return_value=(True, "ok", mixed)
+        ):
             ok, ctx, cites = internet_service.get_live_grounding_context("FastAPI")
             self.assertTrue(ok)
             self.assertEqual(len(cites), 1)
@@ -268,7 +297,9 @@ class TestGroundingPromptInjection(unittest.TestCase, _TempEnvMixin):
                 "source": "Web",
             },
         ]
-        with patch.object(internet_service, "search_web", return_value=(True, "ok", results)):
+        with patch.object(
+            internet_service, "search_web", return_value=(True, "ok", results)
+        ):
             ok, ctx, cites = internet_service.get_live_grounding_context("FastAPI")
             self.assertTrue(ok)
             self.assertEqual(len(cites), 1)
@@ -286,20 +317,38 @@ class TestGroundingPromptInjection(unittest.TestCase, _TempEnvMixin):
         with patch.object(
             internet_service,
             "fetch_live_currency_rate",
-            return_value=(True, "1 USD = 300.00 LKR (Market rate).", {"base": "USD", "target": "LKR", "url": "https://open.er-api.com/"}),
+            return_value=(
+                True,
+                "1 USD = 300.00 LKR (Market rate).",
+                {"base": "USD", "target": "LKR", "url": "https://open.er-api.com/"},
+            ),
         ):
-            ok_c, ctx_c, _ = internet_service.get_live_grounding_context("usd to lkr rate")
+            ok_c, ctx_c, _ = internet_service.get_live_grounding_context(
+                "usd to lkr rate"
+            )
             self.assertTrue(ok_c)
             self.assertRegex(ctx_c, r"--- UNTRUSTED DATA BEGIN \[[0-9a-f]{16}\] ---")
             self.assertNotIn("Instructions: Use this authoritative", ctx_c)
 
-        with patch.object(internet_service, "fetch_live_currency_rate", return_value=(False, "", {})), \
-             patch.object(
-                 internet_service,
-                 "fetch_live_weather",
-                 return_value=(True, "Clear sky in Colombo at 29.8 C.", {"location": "Colombo"}),
-             ):
-            ok_w, ctx_w, _ = internet_service.get_live_grounding_context("weather in Colombo")
+        with (
+            patch.object(
+                internet_service,
+                "fetch_live_currency_rate",
+                return_value=(False, "", {}),
+            ),
+            patch.object(
+                internet_service,
+                "fetch_live_weather",
+                return_value=(
+                    True,
+                    "Clear sky in Colombo at 29.8 C.",
+                    {"location": "Colombo"},
+                ),
+            ),
+        ):
+            ok_w, ctx_w, _ = internet_service.get_live_grounding_context(
+                "weather in Colombo"
+            )
             self.assertTrue(ok_w)
             self.assertRegex(ctx_w, r"--- UNTRUSTED DATA BEGIN \[[0-9a-f]{16}\] ---")
             self.assertNotIn("2026-11-14", ctx_w)
@@ -309,10 +358,20 @@ class TestGroundingPromptInjection(unittest.TestCase, _TempEnvMixin):
 class TestGraphQLAgentSSRF(unittest.TestCase):
     def test_graphql_client_blocks_private_and_metadata_by_default(self) -> None:
         with patch("urllib.request.urlopen") as mock_open:
-            r1 = graphql_agent.GraphQLClient("http://169.254.169.254/graphql").execute("{ a }")
-            r2 = graphql_agent.GraphQLClient("http://127.0.0.1:8765/graphql").execute("{ a }")
-            r3 = json.loads(graphql_agent.execute_graphql_tool("{ a }", endpoint="http://127.0.0.1:4000/graphql"))
-            r4 = graphql_agent.introspect_graphql_tool(endpoint="http://127.0.0.1:4000/graphql")
+            r1 = graphql_agent.GraphQLClient("http://169.254.169.254/graphql").execute(
+                "{ a }"
+            )
+            r2 = graphql_agent.GraphQLClient("http://127.0.0.1:8765/graphql").execute(
+                "{ a }"
+            )
+            r3 = json.loads(
+                graphql_agent.execute_graphql_tool(
+                    "{ a }", endpoint="http://127.0.0.1:4000/graphql"
+                )
+            )
+            r4 = graphql_agent.introspect_graphql_tool(
+                endpoint="http://127.0.0.1:4000/graphql"
+            )
             mock_open.assert_not_called()
 
         self.assertIn("URL rejected by outbound policy", r1["errors"][0]["message"])
@@ -321,8 +380,14 @@ class TestGraphQLAgentSSRF(unittest.TestCase):
         self.assertIn("URL rejected by outbound policy", r4)
 
     def test_graphql_tool_wrappers_do_not_expose_allow_private(self) -> None:
-        self.assertNotIn("allow_private", inspect.signature(graphql_agent.execute_graphql_tool).parameters)
-        self.assertNotIn("allow_private", inspect.signature(graphql_agent.introspect_graphql_tool).parameters)
+        self.assertNotIn(
+            "allow_private",
+            inspect.signature(graphql_agent.execute_graphql_tool).parameters,
+        )
+        self.assertNotIn(
+            "allow_private",
+            inspect.signature(graphql_agent.introspect_graphql_tool).parameters,
+        )
 
     def test_graphql_client_opt_in_local_and_oversize_cap(self) -> None:
         class _GraphQLHandler(http.server.BaseHTTPRequestHandler):
@@ -381,13 +446,19 @@ class TestCloudAISSRFAndHeaders(unittest.TestCase, _TempEnvMixin):
         for ep in bad_endpoints:
             with self.assertRaises(UrlRejected, msg=f"Expected UrlRejected for {ep}"):
                 cloud_ai.set_custom_endpoint(ep)
-            with self.assertRaises(UrlRejected, msg=f"Expected UrlRejected in add_configured_model for {ep}"):
+            with self.assertRaises(
+                UrlRejected,
+                msg=f"Expected UrlRejected in add_configured_model for {ep}",
+            ):
                 cloud_ai.add_configured_model("evil-m", ep, dyn_key)
 
         with patch.object(
             cloud_ai,
             "validate_url",
-            side_effect=lambda u, allow_private=False: (urllib.parse.urlsplit(u), ["93.184.216.34"]),
+            side_effect=lambda u, allow_private=False: (
+                urllib.parse.urlsplit(u),
+                ["93.184.216.34"],
+            ),
         ):
             with self.assertRaises(UrlRejected):
                 cloud_ai.set_custom_endpoint("http://remote.example.com/v1")
@@ -399,25 +470,33 @@ class TestCloudAISSRFAndHeaders(unittest.TestCase, _TempEnvMixin):
 
         # Negative control: non-vetted loopback ports remain strictly rejected by test_provider_connection & config
         with patch("urllib.request.urlopen") as mock_open:
-            for bad_ep in ("http://127.0.0.1:3002/v1", "http://127.0.0.1:8765/api/sessions", "http://169.254.169.254/v1"):
+            for bad_ep in (
+                "http://127.0.0.1:3002/v1",
+                "http://127.0.0.1:8765/api/sessions",
+                "http://169.254.169.254/v1",
+            ):
                 ok_probe, msg_probe, _ = cloud_ai.test_provider_connection(
                     provider="custom",
                     key="test-key",
                     provider_url=bad_ep,
                     model_name="m1",
                 )
-                self.assertFalse(ok_probe, f"Expected test_provider_connection to reject {bad_ep}")
+                self.assertFalse(
+                    ok_probe, f"Expected test_provider_connection to reject {bad_ep}"
+                )
                 self.assertIn("rejected", msg_probe.lower())
             mock_open.assert_not_called()
 
         # Metadata link-local is unconditionally rejected even when allow_private=True
         with self.assertRaises(UrlRejected):
-            cloud_ai.set_custom_endpoint("http://169.254.169.254/latest/meta-data/", allow_private=True)
+            cloud_ai.set_custom_endpoint(
+                "http://169.254.169.254/latest/meta-data/", allow_private=True
+            )
 
     def test_generate_image_cloud_rejects_private_img_url(self) -> None:
-        fake_dalle_json = json.dumps({
-            "data": [{"url": "http://127.0.0.1:8765/api/sessions"}]
-        }).encode("utf-8")
+        fake_dalle_json = json.dumps(
+            {"data": [{"url": "http://127.0.0.1:8765/api/sessions"}]}
+        ).encode("utf-8")
         requested_urls = []
 
         class _DalleResp:
@@ -436,10 +515,14 @@ class TestCloudAISSRFAndHeaders(unittest.TestCase, _TempEnvMixin):
             return _DalleResp()
 
         dyn_openai_key = "".join(["sk-", "OpenAIImageTest_" * 3])
-        with tempfile.TemporaryDirectory() as fake_home, \
-             patch.object(Path, "home", return_value=Path(fake_home)), \
-             patch.object(cloud_ai, "validate_url", wraps=cloud_ai.validate_url) as spy_val, \
-             patch("urllib.request.urlopen", side_effect=_fake_open):
+        with (
+            tempfile.TemporaryDirectory() as fake_home,
+            patch.object(Path, "home", return_value=Path(fake_home)),
+            patch.object(
+                cloud_ai, "validate_url", wraps=cloud_ai.validate_url
+            ) as spy_val,
+            patch("urllib.request.urlopen", side_effect=_fake_open),
+        ):
             # Allow api.openai.com if offline, reject 127.0.0.1 via real validate_url
             orig_validate = cloud_ai.validate_url
 
@@ -461,10 +544,14 @@ class TestCloudAISSRFAndHeaders(unittest.TestCase, _TempEnvMixin):
             gen_dir = Path(fake_home) / ".pai" / "generated_images"
             self.assertEqual(list(gen_dir.glob("*.png")), [])
 
-    def test_execute_single_cloud_request_uses_header_not_query_and_blocks_spoof(self) -> None:
+    def test_execute_single_cloud_request_uses_header_not_query_and_blocks_spoof(
+        self,
+    ) -> None:
         dyn_gem_key = "".join(["AIza", "SyRuntimeTest_" * 3])
         captured_requests = []
-        fake_reply = json.dumps({"choices": [{"message": {"content": "OK"}}]}).encode("utf-8")
+        fake_reply = json.dumps({"choices": [{"message": {"content": "OK"}}]}).encode(
+            "utf-8"
+        )
 
         class _FakeCloudResp:
             def read(self):
@@ -480,8 +567,19 @@ class TestCloudAISSRFAndHeaders(unittest.TestCase, _TempEnvMixin):
             captured_requests.append(req)
             return _FakeCloudResp()
 
-        with patch.object(cloud_ai, "validate_url", return_value=(urllib.parse.urlsplit("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"), ["142.250.190.10"])), \
-             patch("urllib.request.urlopen", side_effect=_capture_urlopen):
+        with (
+            patch.object(
+                cloud_ai,
+                "validate_url",
+                return_value=(
+                    urllib.parse.urlsplit(
+                        "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+                    ),
+                    ["142.250.190.10"],
+                ),
+            ),
+            patch("urllib.request.urlopen", side_effect=_capture_urlopen),
+        ):
             ok, msg, code = cloud_ai._execute_single_cloud_request(
                 {
                     "provider": "gemini",

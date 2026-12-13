@@ -63,7 +63,9 @@ def get_git_tree_hash(ref: str, subtree: str) -> str:
         )
         return proc.stdout.strip().lower()
     except subprocess.CalledProcessError as e:
-        raise RuntimeError(f"Failed to query git tree for {ref}:{subtree}: {e.stderr.strip()}") from e
+        raise RuntimeError(
+            f"Failed to query git tree for {ref}:{subtree}: {e.stderr.strip()}"
+        ) from e
 
 
 def parse_freeze_checklist_pins(checklist_path: Path) -> Dict[str, str]:
@@ -80,7 +82,9 @@ def parse_freeze_checklist_pins(checklist_path: Path) -> Dict[str, str]:
 
     m_res = re.search(r"`research/`\s+tree\s+ID:\s*`([0-9a-fA-F]{40})`", text)
     if not m_res:
-        m_res = re.search(r"New\s+Pinned\s+Research\s+Tree\s+ID:\s*`([0-9a-fA-F]{40})`", text)
+        m_res = re.search(
+            r"New\s+Pinned\s+Research\s+Tree\s+ID:\s*`([0-9a-fA-F]{40})`", text
+        )
     if m_res:
         pins["research_tree"] = m_res.group(1).lower()
 
@@ -91,7 +95,9 @@ def parse_freeze_checklist_pins(checklist_path: Path) -> Dict[str, str]:
     return pins
 
 
-def check_pin_consistency(ref: str = "HEAD", require_binary: bool = False) -> Tuple[bool, List[str]]:
+def check_pin_consistency(
+    ref: str = "HEAD", require_binary: bool = False
+) -> Tuple[bool, List[str]]:
     """
     Performs full cross-validation of core tree, research tree, and binary SHA-256.
     Returns (all_passed, report_lines).
@@ -105,7 +111,9 @@ def check_pin_consistency(ref: str = "HEAD", require_binary: bool = False) -> Tu
 
     # 1. Core Tree
     git_core = get_git_tree_hash(ref, "core")
-    checklist_pins = parse_freeze_checklist_pins(REPO_ROOT / "docs" / "FREEZE_CHECKLIST.md")
+    checklist_pins = parse_freeze_checklist_pins(
+        REPO_ROOT / "docs" / "FREEZE_CHECKLIST.md"
+    )
     fc_core = checklist_pins.get("core_tree")
 
     core_sources = {
@@ -115,7 +123,7 @@ def check_pin_consistency(ref: str = "HEAD", require_binary: bool = False) -> Tu
         f"git rev-parse {ref}:core": git_core,
     }
     core_values = set(core_sources.values())
-    core_ok = (len(core_values) == 1 and None not in core_values)
+    core_ok = len(core_values) == 1 and None not in core_values
     if not core_ok:
         all_ok = False
 
@@ -136,7 +144,7 @@ def check_pin_consistency(ref: str = "HEAD", require_binary: bool = False) -> Tu
         f"git rev-parse {ref}:research": git_res,
     }
     res_values = set(res_sources.values())
-    res_ok = (len(res_values) == 1 and None not in res_values)
+    res_ok = len(res_values) == 1 and None not in res_values
     if not res_ok:
         all_ok = False
 
@@ -148,7 +156,13 @@ def check_pin_consistency(ref: str = "HEAD", require_binary: bool = False) -> Tu
 
     # 3. Core Binary SHA-256
     fc_bin = checklist_pins.get("binary_sha256")
-    bin_file = REPO_ROOT / "core" / "target" / "release" / ("pai-core.exe" if sys.platform == "win32" else "pai-core")
+    bin_file = (
+        REPO_ROOT
+        / "core"
+        / "target"
+        / "release"
+        / ("pai-core.exe" if sys.platform == "win32" else "pai-core")
+    )
     actual_bin_sha = sha256_file(bin_file) if bin_file.is_file() else None
 
     bin_sources = {
@@ -162,12 +176,12 @@ def check_pin_consistency(ref: str = "HEAD", require_binary: bool = False) -> Tu
         PINNED_BINARY_SHA256.lower(),
         fc_bin,
     }
-    recorded_match = (len(recorded_vals) == 1 and None not in recorded_vals)
+    recorded_match = len(recorded_vals) == 1 and None not in recorded_vals
 
     file_label = f"file ({bin_file.name})"
     if actual_bin_sha:
         bin_sources[file_label] = actual_bin_sha
-        file_match = (actual_bin_sha == EXPECTED_BINARY_SHA256.lower())
+        file_match = actual_bin_sha == EXPECTED_BINARY_SHA256.lower()
         bin_ok = recorded_match and file_match
     else:
         bin_sources[file_label] = "binary file not found, file hash not checked"
@@ -185,7 +199,11 @@ def check_pin_consistency(ref: str = "HEAD", require_binary: bool = False) -> Tu
             status_tag = "FAIL" if require_binary else "NOTE"
             lines.append(f"   [{status_tag:8}] {src:30}: {val}")
         else:
-            match_str = "MATCH" if (val and val == EXPECTED_BINARY_SHA256.lower()) else "MISMATCH"
+            match_str = (
+                "MATCH"
+                if (val and val == EXPECTED_BINARY_SHA256.lower())
+                else "MISMATCH"
+            )
             lines.append(f"   [{match_str:8}] {src:30}: {val}")
     lines.append("")
 
@@ -213,7 +231,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = parser.parse_args(argv)
 
     try:
-        passed, report_lines = check_pin_consistency(ref=args.ref, require_binary=args.require_binary)
+        passed, report_lines = check_pin_consistency(
+            ref=args.ref, require_binary=args.require_binary
+        )
         print("\n".join(report_lines))
         return 0 if passed else 1
     except Exception as e:

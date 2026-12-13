@@ -210,7 +210,11 @@ def invoke_isolated_worker(
             proc.wait(timeout=1.0)
         except Exception:
             pass
-        return False, None, f"Execution timed out ({timeout_sec}s hard limit exceeded; subprocess killed)"
+        return (
+            False,
+            None,
+            f"Execution timed out ({timeout_sec}s hard limit exceeded; subprocess killed)",
+        )
     except Exception as e:
         return False, None, f"Subprocess execution error: {type(e).__name__}: {e}"
 
@@ -221,7 +225,11 @@ def invoke_isolated_worker(
     try:
         response = json.loads(stdout.strip())
     except Exception as e:
-        return False, None, f"Failed to parse worker response JSON: {e} (stdout: {stdout[:200]})"
+        return (
+            False,
+            None,
+            f"Failed to parse worker response JSON: {e} (stdout: {stdout[:200]})",
+        )
 
     status = response.get("status")
     if status == "ok":
@@ -249,7 +257,9 @@ class SubprocessFunctionProxy:
             "args": [_serialize_arg(a) for a in args],
             "kwargs": {k: _serialize_arg(v) for k, v in kwargs.items()},
         }
-        success, result, err = invoke_isolated_worker(self.tmp_dir, payload, self.timeout_sec)
+        success, result, err = invoke_isolated_worker(
+            self.tmp_dir, payload, self.timeout_sec
+        )
         if not success:
             raise RuntimeError(err)
         return result
@@ -271,12 +281,16 @@ class SubprocessClassProxy:
                 {
                     "method": s.get("method"),
                     "args": [_serialize_arg(a) for a in s.get("args", [])],
-                    "kwargs": {k: _serialize_arg(v) for k, v in s.get("kwargs", {}).items()},
+                    "kwargs": {
+                        k: _serialize_arg(v) for k, v in s.get("kwargs", {}).items()
+                    },
                 }
                 for s in steps
             ],
         }
-        success, results, err = invoke_isolated_worker(self.tmp_dir, payload, self.timeout_sec)
+        success, results, err = invoke_isolated_worker(
+            self.tmp_dir, payload, self.timeout_sec
+        )
         if not success:
             raise RuntimeError(err)
         return results
@@ -309,17 +323,23 @@ def run_isolated_task_eval(
 
         # Pre-check compilation and entry point existence in subprocess
         compile_payload = {"op": "check", "entry_point": entry_point}
-        success, _, err = invoke_isolated_worker(tmp_dir, compile_payload, timeout_sec=1.5)
+        success, _, err = invoke_isolated_worker(
+            tmp_dir, compile_payload, timeout_sec=1.5
+        )
         if not success:
             return False, err
 
         # Evaluate against the test function
         try:
             if entry_point == "CircularBuffer":
-                proxy_cls = SubprocessClassProxy(tmp_dir, entry_point, timeout_sec=timeout_sec)
+                proxy_cls = SubprocessClassProxy(
+                    tmp_dir, entry_point, timeout_sec=timeout_sec
+                )
                 outcome = test_evaluator_fn(proxy_cls)
             else:
-                proxy_fn = SubprocessFunctionProxy(tmp_dir, entry_point, timeout_sec=timeout_sec)
+                proxy_fn = SubprocessFunctionProxy(
+                    tmp_dir, entry_point, timeout_sec=timeout_sec
+                )
                 outcome = test_evaluator_fn(proxy_fn)
 
             if outcome is True:

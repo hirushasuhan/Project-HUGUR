@@ -74,7 +74,12 @@ NBSP_CHARS = ("\u00a0", "\u2007", "\u202f", "\u2002", "\u2003", "\u2009", "\u200
 def scrub_watermarks(text: str) -> Tuple[str, Dict[str, Any]]:
     """Strip invisible Unicode watermarks and normalize tracking spaces."""
     if not text:
-        return "", {"total_removed": 0, "zero_width_removed": 0, "nbsp_normalized": 0, "kinds": []}
+        return "", {
+            "total_removed": 0,
+            "zero_width_removed": 0,
+            "nbsp_normalized": 0,
+            "kinds": [],
+        }
 
     zw_counts: Dict[str, int] = {}
     out_chars: List[str] = []
@@ -110,7 +115,9 @@ def strip_llm_artifacts(text: str) -> str:
         re.IGNORECASE | re.MULTILINE,
     )
     s = preamble_rx.sub("", s).strip()
-    s = re.sub(r"^```(?:text|markdown|prose)?\s*|\s*```$", "", s, flags=re.IGNORECASE).strip()
+    s = re.sub(
+        r"^```(?:text|markdown|prose)?\s*|\s*```$", "", s, flags=re.IGNORECASE
+    ).strip()
     # Strip trailing LLM self-commentary ("Changes made: ...", "I followed the strategy...")
     s = re.sub(
         r"\s*(?:Changes made|Key changes|Notes?|Explanation|What I changed)\s*:\s*[\s\S]*$",
@@ -184,10 +191,14 @@ def compute_zippy_metrics(text: str) -> Tuple[float, float]:
     self_pred = max(0.05, min(0.95, 0.5 + (baseline_comp - avg_comp) * 1.6))
 
     delta_ai = len(lzma.compress(_AI_REFERENCE_CORPUS + b" " + raw)) - _AI_REF_LZMA_LEN
-    delta_hu = len(lzma.compress(_HUMAN_REFERENCE_CORPUS + b" " + raw)) - _HU_REF_LZMA_LEN
+    delta_hu = (
+        len(lzma.compress(_HUMAN_REFERENCE_CORPUS + b" " + raw)) - _HU_REF_LZMA_LEN
+    )
     cross_bias = max(-1.0, min(1.0, (delta_hu - delta_ai) / max(n * 0.30, 25.0)))
 
-    combined_pred = max(0.05, min(0.96, 0.56 * self_pred + 0.44 * (0.5 + 0.48 * cross_bias)))
+    combined_pred = max(
+        0.05, min(0.96, 0.56 * self_pred + 0.44 * (0.5 + 0.48 * cross_bias))
+    )
     return combined_pred, cross_bias
 
 
@@ -195,13 +206,49 @@ def compute_zippy_metrics(text: str) -> Tuple[float, float]:
 # 3. Local Ollama Token-Logprob Predictability Scorer (Fast-DetectGPT Spirit)
 # ---------------------------------------------------------------------------
 
-_CONTENT_STOPWORDS = frozenset({
-    "about", "above", "after", "again", "against", "because", "before", "being",
-    "below", "between", "could", "during", "first", "found", "from", "further",
-    "having", "other", "should", "since", "their", "there", "these", "those",
-    "through", "under", "until", "where", "which", "while", "would", "across",
-    "around", "behind", "often", "usually", "mostly", "generally", "still",
-})
+_CONTENT_STOPWORDS = frozenset(
+    {
+        "about",
+        "above",
+        "after",
+        "again",
+        "against",
+        "because",
+        "before",
+        "being",
+        "below",
+        "between",
+        "could",
+        "during",
+        "first",
+        "found",
+        "from",
+        "further",
+        "having",
+        "other",
+        "should",
+        "since",
+        "their",
+        "there",
+        "these",
+        "those",
+        "through",
+        "under",
+        "until",
+        "where",
+        "which",
+        "while",
+        "would",
+        "across",
+        "around",
+        "behind",
+        "often",
+        "usually",
+        "mostly",
+        "generally",
+        "still",
+    }
+)
 
 _PREFERRED_FAST_LOGPROB_MODELS = (
     "llama3.2:1b",
@@ -228,7 +275,11 @@ class OllamaLogprobScorer:
         except Exception:
             return None
 
-        names = [str(m.get("name", "")).strip() for m in data.get("models", []) if m.get("name")]
+        names = [
+            str(m.get("name", "")).strip()
+            for m in data.get("models", [])
+            if m.get("name")
+        ]
         if not names:
             return None
         low_map = {n.lower(): n for n in names}
@@ -237,7 +288,9 @@ class OllamaLogprobScorer:
                 return low_map[pref]
         for n in names:
             nl = n.lower()
-            if not any(v in nl for v in ("llava", "moondream", "bakllava", "deepseek-r1")):
+            if not any(
+                v in nl for v in ("llava", "moondream", "bakllava", "deepseek-r1")
+            ):
                 return n
         return names[0]
 
@@ -252,7 +305,14 @@ class OllamaLogprobScorer:
         """Probe content-word positions for Top-5/Top-15 continuation match & logprob."""
         chosen_model = model or cls.pick_fast_model(timeout=0.7)
         if not chosen_model:
-            return {"available": False, "model": None, "probes": 0, "top5_rate": 0.0, "top15_rate": 0.0, "mean_logprob": -5.0}
+            return {
+                "available": False,
+                "model": None,
+                "probes": 0,
+                "top5_rate": 0.0,
+                "top15_rate": 0.0,
+                "mean_logprob": -5.0,
+            }
 
         sents = split_sentences(text)
         probes: List[Tuple[str, str]] = []
@@ -271,7 +331,14 @@ class OllamaLogprobScorer:
             pos = idx + len(s)
 
         if not probes:
-            return {"available": False, "model": chosen_model, "probes": 0, "top5_rate": 0.0, "top15_rate": 0.0, "mean_logprob": -5.0}
+            return {
+                "available": False,
+                "model": chosen_model,
+                "probes": 0,
+                "top5_rate": 0.0,
+                "top15_rate": 0.0,
+                "mean_logprob": -5.0,
+            }
 
         if len(probes) > max_probes:
             step = len(probes) / max_probes
@@ -283,15 +350,17 @@ class OllamaLogprobScorer:
         completed = 0
 
         for idx_p, (pref, tgt) in enumerate(probes):
-            payload = json.dumps({
-                "model": chosen_model,
-                "prompt": pref,
-                "raw": True,
-                "stream": False,
-                "logprobs": True,
-                "top_logprobs": 15,
-                "options": {"num_predict": 1, "temperature": 0.0},
-            }).encode("utf-8")
+            payload = json.dumps(
+                {
+                    "model": chosen_model,
+                    "prompt": pref,
+                    "raw": True,
+                    "stream": False,
+                    "logprobs": True,
+                    "top_logprobs": 15,
+                    "options": {"num_predict": 1, "temperature": 0.0},
+                }
+            ).encode("utf-8")
             req = urllib.request.Request(
                 f"{cls.BASE_URL}/api/generate",
                 data=payload,
@@ -310,7 +379,11 @@ class OllamaLogprobScorer:
             tops = (d.get("logprobs") or [{}])[0].get("top_logprobs") or []
             cand_tokens = [str(t.get("token", "")).strip().lower() for t in tops]
             hit_idx = next(
-                (k for k, ct in enumerate(cand_tokens) if ct and (ct == tgt or (len(ct) >= 4 and tgt.startswith(ct)))),
+                (
+                    k
+                    for k, ct in enumerate(cand_tokens)
+                    if ct and (ct == tgt or (len(ct) >= 4 and tgt.startswith(ct)))
+                ),
                 None,
             )
             if hit_idx is not None:
@@ -323,7 +396,14 @@ class OllamaLogprobScorer:
                 lps.append(floor_lp)
 
         if completed == 0:
-            return {"available": False, "model": chosen_model, "probes": 0, "top5_rate": 0.0, "top15_rate": 0.0, "mean_logprob": -5.0}
+            return {
+                "available": False,
+                "model": chosen_model,
+                "probes": 0,
+                "top5_rate": 0.0,
+                "top15_rate": 0.0,
+                "mean_logprob": -5.0,
+            }
 
         return {
             "available": True,
@@ -343,8 +423,14 @@ AI_BUZZWORD_REPLACEMENTS: Dict[str, Tuple[str, str]] = {
     "it is crucial to note that": ("", ""),
     "it is essential to note that": ("", ""),
     "it is important to remember that": ("", ""),
-    "it has become increasingly evident that": ("evidence suggests that", "it is clear that"),
-    "there is a growing consensus that": ("many observers agree that", "most people agree that"),
+    "it has become increasingly evident that": (
+        "evidence suggests that",
+        "it is clear that",
+    ),
+    "there is a growing consensus that": (
+        "many observers agree that",
+        "most people agree that",
+    ),
     "in the realm of": ("in", "within"),
     "in today's digital age": ("today", "nowadays"),
     "at the forefront of": ("leading", "ahead in"),
@@ -391,7 +477,10 @@ AI_BUZZWORD_REPLACEMENTS: Dict[str, Tuple[str, str]] = {
     "play a vital role in": ("drive", "shape"),
     "vital role in": ("major part in", "key part in"),
     "irreplaceable role in": ("unique part in", "major part in"),
-    "serves as a versatile tool for": ("works as a multi-use tool for", "acts like a flexible tool for"),
+    "serves as a versatile tool for": (
+        "works as a multi-use tool for",
+        "acts like a flexible tool for",
+    ),
     "serves as a": ("works as a", "acts as a"),
     "act as true": ("work like", "behave like"),
     "acts as a": ("works as a", "functions like a"),
@@ -399,13 +488,22 @@ AI_BUZZWORD_REPLACEMENTS: Dict[str, Tuple[str, str]] = {
     "easily identified by": ("easy to spot by", "recognized by"),
     "captured the human imagination": ("fascinated people", "held people's attention"),
     "for centuries": ("for hundreds of years", "for ages"),
-    "face severe threats to their survival": ("face serious danger", "are in real danger"),
+    "face severe threats to their survival": (
+        "face serious danger",
+        "are in real danger",
+    ),
     "severe threats to their survival": ("serious dangers", "real danger"),
     "severe threats": ("serious danger", "real danger"),
     "across vast landscapes": ("over wide stretches of land", "across wide ground"),
     "vast landscapes": ("wide stretches of land", "open country"),
-    "traditional migration corridors": ("old travel routes", "long-used seasonal routes"),
-    "connected wildlife corridors": ("linked wildlife paths", "connected habitat paths"),
+    "traditional migration corridors": (
+        "old travel routes",
+        "long-used seasonal routes",
+    ),
+    "connected wildlife corridors": (
+        "linked wildlife paths",
+        "connected habitat paths",
+    ),
     "gentle giants": ("large animals", "huge animals"),
     "gentle nature": ("calm temperament", "quiet nature"),
     "massive size": ("huge build", "sheer bulk"),
@@ -416,7 +514,10 @@ AI_BUZZWORD_REPLACEMENTS: Dict[str, Tuple[str, str]] = {
     "were able to": ("could", "could"),
     "their ability to": ("how they", "how well they"),
     "valued in many cultures": ("appreciated in many places", "loved around the world"),
-    "ecosystem engineers": ("animals that reshape habitats", "creatures that reshape their surroundings"),
+    "ecosystem engineers": (
+        "animals that reshape habitats",
+        "creatures that reshape their surroundings",
+    ),
     "fertile dung": ("rich droppings", "nutrient-rich droppings"),
     "illegal poaching": ("poaching", "unlawful hunting"),
     "wild populations": ("wild herds", "herds in the wild"),
@@ -475,7 +576,10 @@ AI_BUZZWORD_REPLACEMENTS: Dict[str, Tuple[str, str]] = {
     "towering size": ("huge size", "massive scale"),
     "gentle presence": ("calm presence", "quiet demeanor"),
     "natural world": ("wild ecosystems", "outdoors"),
-    "admired across cultures": ("respected around the world", "well liked in many places"),
+    "admired across cultures": (
+        "respected around the world",
+        "well liked in many places",
+    ),
     "tapestry": ("mix", "blend"),
     "landscape": ("field", "space"),
     "realm": ("area", "field"),
@@ -587,8 +691,20 @@ NOMINALIZATION_PATTERNS: List[Tuple[re.Pattern[str], str]] = [
 ]
 
 STAGED_OPENERS_RE: List[Tuple[re.Pattern[str], str]] = [
-    (re.compile(r"^\s*(?:it is|it's)\s+(?:worth|important|crucial|essential)\s+(?:noting|to\s+note|to\s+mention)\s+that\s+", re.IGNORECASE), ""),
-    (re.compile(r"^\s*in\s+today's\s+(?:fast-paced|ever-evolving|digital|modern|interconnected)\s+(?:world|landscape|era|society),?\s*", re.IGNORECASE), ""),
+    (
+        re.compile(
+            r"^\s*(?:it is|it's)\s+(?:worth|important|crucial|essential)\s+(?:noting|to\s+note|to\s+mention)\s+that\s+",
+            re.IGNORECASE,
+        ),
+        "",
+    ),
+    (
+        re.compile(
+            r"^\s*in\s+today's\s+(?:fast-paced|ever-evolving|digital|modern|interconnected)\s+(?:world|landscape|era|society),?\s*",
+            re.IGNORECASE,
+        ),
+        "",
+    ),
     (re.compile(r"^\s*in\s+an\s+era\s+where\s+", re.IGNORECASE), "When "),
     (re.compile(r"^\s*against\s+this\s+backdrop,\s*", re.IGNORECASE), ""),
     (re.compile(r"^\s*here's\s+the\s+thing[:,\s]+", re.IGNORECASE), ""),
@@ -599,19 +715,39 @@ STAGED_OPENERS_RE: List[Tuple[re.Pattern[str], str]] = [
     (re.compile(r"^\s*at\s+its\s+core,\s*", re.IGNORECASE), ""),
     (re.compile(r"^\s*to\s+put\s+it\s+simply,\s*", re.IGNORECASE), ""),
     (re.compile(r"^\s*needless\s+to\s+say,\s*", re.IGNORECASE), ""),
-    (re.compile(r"^\s*it\s+is\s+(?:clear|evident|apparent)\s+that\s+", re.IGNORECASE), ""),
+    (
+        re.compile(
+            r"^\s*it\s+is\s+(?:clear|evident|apparent)\s+that\s+", re.IGNORECASE
+        ),
+        "",
+    ),
 ]
 
 GRAND_CLOSERS_RE: List[Tuple[re.Pattern[str], str]] = [
-    (re.compile(r"^\s*(?:in\s+conclusion|ultimately|all\s+in\s+all|to\s+summarize|in\s+summary|to\s+conclude),\s*", re.IGNORECASE), ""),
+    (
+        re.compile(
+            r"^\s*(?:in\s+conclusion|ultimately|all\s+in\s+all|to\s+summarize|in\s+summary|to\s+conclude),\s*",
+            re.IGNORECASE,
+        ),
+        "",
+    ),
     (re.compile(r"\s*let\s+that\s+sink\s+in\.?\s*$", re.IGNORECASE), ""),
     (re.compile(r"^\s*as\s+we\s+move\s+forward,\s*", re.IGNORECASE), ""),
-    (re.compile(r"^\s*only\s+time\s+will\s+tell\s+if\s+", re.IGNORECASE), "It remains unclear whether "),
+    (
+        re.compile(r"^\s*only\s+time\s+will\s+tell\s+if\s+", re.IGNORECASE),
+        "It remains unclear whether ",
+    ),
 ]
 
 CHAT_LEFTOVERS_RE: List[re.Pattern[str]] = [
-    re.compile(r"^\s*(?:certainly|sure|of\s+course|great\s+question|absolutely)[!,.]\s+(?:here\s+(?:is|are)\s+[^.:\n]{0,80}[:.]\s*)?", re.IGNORECASE),
-    re.compile(r"\n*\s*(?:let\s+me\s+know\s+if\s+you\s+(?:need|have|would\s+like)\s+[^.!?\n]{0,80}[.!?]?)\s*$", re.IGNORECASE),
+    re.compile(
+        r"^\s*(?:certainly|sure|of\s+course|great\s+question|absolutely)[!,.]\s+(?:here\s+(?:is|are)\s+[^.:\n]{0,80}[:.]\s*)?",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\n*\s*(?:let\s+me\s+know\s+if\s+you\s+(?:need|have|would\s+like)\s+[^.!?\n]{0,80}[.!?]?)\s*$",
+        re.IGNORECASE,
+    ),
     re.compile(r"\n*\s*(?:i\s+hope\s+this\s+helps[!.]?)\s*$", re.IGNORECASE),
 ]
 
@@ -779,33 +915,140 @@ def tokenize_words(text: str) -> List[str]:
 # 6. Semantic Guard & Entity/Anchor Locking (Turnitout + Humanizer-zh)
 # ---------------------------------------------------------------------------
 
-NEGATION_WORDS = frozenset({
-    "not", "no", "never", "neither", "nor", "none", "nothing", "nowhere",
-    "without", "cannot", "can't", "don't", "doesn't", "didn't", "isn't",
-    "aren't", "wasn't", "weren't", "won't", "wouldn't", "shouldn't", "couldn't",
-    "hardly", "scarcely", "barely", "unless", "except",
-})
+NEGATION_WORDS = frozenset(
+    {
+        "not",
+        "no",
+        "never",
+        "neither",
+        "nor",
+        "none",
+        "nothing",
+        "nowhere",
+        "without",
+        "cannot",
+        "can't",
+        "don't",
+        "doesn't",
+        "didn't",
+        "isn't",
+        "aren't",
+        "wasn't",
+        "weren't",
+        "won't",
+        "wouldn't",
+        "shouldn't",
+        "couldn't",
+        "hardly",
+        "scarcely",
+        "barely",
+        "unless",
+        "except",
+    }
+)
 
-MODAL_UNCERTAINTY = frozenset({
-    "may", "might", "could", "possibly", "perhaps", "likely", "unlikely",
-    "suggests", "indicates", "appears", "seems", "correlates", "associated",
-    "approximately", "around", "roughly", "about",
-})
+MODAL_UNCERTAINTY = frozenset(
+    {
+        "may",
+        "might",
+        "could",
+        "possibly",
+        "perhaps",
+        "likely",
+        "unlikely",
+        "suggests",
+        "indicates",
+        "appears",
+        "seems",
+        "correlates",
+        "associated",
+        "approximately",
+        "around",
+        "roughly",
+        "about",
+    }
+)
 
-MODAL_CERTAINTY = frozenset({
-    "will", "must", "always", "definitely", "certainly", "proves", "causes",
-    "guarantees", "undoubtedly",
-})
+MODAL_CERTAINTY = frozenset(
+    {
+        "will",
+        "must",
+        "always",
+        "definitely",
+        "certainly",
+        "proves",
+        "causes",
+        "guarantees",
+        "undoubtedly",
+    }
+)
 
-_PROPER_NON_ENTITIES = frozenset({
-    "The", "This", "That", "These", "Those", "There", "Here", "Today", "Meanwhile",
-    "Moreover", "Furthermore", "Additionally", "However", "Although", "Because",
-    "While", "Since", "Despite", "Beyond", "When", "Where", "And", "But", "For",
-    "With", "In", "On", "At", "By", "As", "It", "Its", "They", "Their", "We", "Our",
-    "Every", "Some", "Many", "Most", "All", "Both", "Each", "Even", "Also", "Still",
-    "Yet", "So", "Then", "Thus", "Therefore", "Consequently", "Notably", "Ultimately",
-    "Overall", "Indeed", "Certainly", "Sure", "Earth", "World", "Nature", "Internet",
-})
+_PROPER_NON_ENTITIES = frozenset(
+    {
+        "The",
+        "This",
+        "That",
+        "These",
+        "Those",
+        "There",
+        "Here",
+        "Today",
+        "Meanwhile",
+        "Moreover",
+        "Furthermore",
+        "Additionally",
+        "However",
+        "Although",
+        "Because",
+        "While",
+        "Since",
+        "Despite",
+        "Beyond",
+        "When",
+        "Where",
+        "And",
+        "But",
+        "For",
+        "With",
+        "In",
+        "On",
+        "At",
+        "By",
+        "As",
+        "It",
+        "Its",
+        "They",
+        "Their",
+        "We",
+        "Our",
+        "Every",
+        "Some",
+        "Many",
+        "Most",
+        "All",
+        "Both",
+        "Each",
+        "Even",
+        "Also",
+        "Still",
+        "Yet",
+        "So",
+        "Then",
+        "Thus",
+        "Therefore",
+        "Consequently",
+        "Notably",
+        "Ultimately",
+        "Overall",
+        "Indeed",
+        "Certainly",
+        "Sure",
+        "Earth",
+        "World",
+        "Nature",
+        "Internet",
+    }
+)
 
 
 @dataclass
@@ -832,9 +1075,16 @@ class SemanticGuard:
         re.compile(r"\([A-Z][A-Za-z\-]+(?:\s+et\s+al\.?)?,\s*\d{4}[a-z]?\)"),
     )
 
-    NUMBER_TOKEN_RE = re.compile(r"(?<![A-Za-z_])[$€£¥]?\d+(?:[.,:/-]\d+)*(?:%|(?:[kKmMbBtT])?\b)")
-    PROPER_ENTITY_RE = re.compile(r"(?<=[a-z0-9,;:\(\s])\b([A-Z][a-zA-Z]{2,}(?:\s+[A-Z][a-zA-Z]{2,})*)\b")
-    SCOPE_NOUN_RE = re.compile(r"\b(?:only|primarily|mostly|exclusively|mainly)\s+(?:in|by|for|among)\s+([a-z]{3,18})\b", re.IGNORECASE)
+    NUMBER_TOKEN_RE = re.compile(
+        r"(?<![A-Za-z_])[$€£¥]?\d+(?:[.,:/-]\d+)*(?:%|(?:[kKmMbBtT])?\b)"
+    )
+    PROPER_ENTITY_RE = re.compile(
+        r"(?<=[a-z0-9,;:\(\s])\b([A-Z][a-zA-Z]{2,}(?:\s+[A-Z][a-zA-Z]{2,})*)\b"
+    )
+    SCOPE_NOUN_RE = re.compile(
+        r"\b(?:only|primarily|mostly|exclusively|mainly)\s+(?:in|by|for|among)\s+([a-z]{3,18})\b",
+        re.IGNORECASE,
+    )
 
     @classmethod
     def lock_spans(
@@ -874,7 +1124,9 @@ class SemanticGuard:
     def unlock_spans(text: str, locks: Dict[str, str]) -> str:
         """Restore locked tokens back to their exact original strings."""
         restored = text
-        for token in sorted(locks.keys(), key=lambda k: int(re.findall(r"\d+", k)[0]), reverse=True):
+        for token in sorted(
+            locks.keys(), key=lambda k: int(re.findall(r"\d+", k)[0]), reverse=True
+        ):
             restored = restored.replace(token, locks[token])
         return restored
 
@@ -913,7 +1165,9 @@ class SemanticGuard:
         if protected_terms:
             for term in protected_terms:
                 t = term.strip()
-                if t and re.search(rf"(?<!\w){re.escape(t)}(?!\w)", text, re.IGNORECASE):
+                if t and re.search(
+                    rf"(?<!\w){re.escape(t)}(?!\w)", text, re.IGNORECASE
+                ):
                     anchors.append(t.lower())
         dedup: List[str] = []
         seen: set[str] = set()
@@ -955,12 +1209,43 @@ class SemanticGuard:
     @staticmethod
     def _content_word_overlap(a: str, b: str) -> float:
         stop = {
-            "the", "a", "an", "is", "are", "was", "were", "be", "been", "being",
-            "of", "in", "to", "for", "on", "at", "by", "with", "and", "or", "but",
-            "that", "this", "it", "as", "from", "into", "which", "also", "plus",
+            "the",
+            "a",
+            "an",
+            "is",
+            "are",
+            "was",
+            "were",
+            "be",
+            "been",
+            "being",
+            "of",
+            "in",
+            "to",
+            "for",
+            "on",
+            "at",
+            "by",
+            "with",
+            "and",
+            "or",
+            "but",
+            "that",
+            "this",
+            "it",
+            "as",
+            "from",
+            "into",
+            "which",
+            "also",
+            "plus",
         }
-        wa = [w.lower() for w in tokenize_words(a) if w.lower() not in stop and len(w) > 2]
-        wb = [w.lower() for w in tokenize_words(b) if w.lower() not in stop and len(w) > 2]
+        wa = [
+            w.lower() for w in tokenize_words(a) if w.lower() not in stop and len(w) > 2
+        ]
+        wb = [
+            w.lower() for w in tokenize_words(b) if w.lower() not in stop and len(w) > 2
+        ]
         if not wa or not wb:
             return 1.0 if wa == wb else 0.5
         sa, sb = set(wa), set(wb)
@@ -975,7 +1260,9 @@ class SemanticGuard:
         allow_heavy_paraphrase: bool = False,
     ) -> SemanticVerification:
         """Check whether candidate preserves numbers, entities, polarity, and meaning."""
-        orig_anchors = cls.extract_anchors(original, protected_terms, include_proper_entities=True)
+        orig_anchors = cls.extract_anchors(
+            original, protected_terms, include_proper_entities=True
+        )
         cand_lower = candidate.lower()
         missing: List[str] = []
         for anc in orig_anchors:
@@ -983,10 +1270,14 @@ class SemanticGuard:
                 missing.append(anc)
 
         anchor_retention = (
-            1.0 if not orig_anchors else max(0.0, (len(orig_anchors) - len(missing)) / len(orig_anchors))
+            1.0
+            if not orig_anchors
+            else max(0.0, (len(orig_anchors) - len(missing)) / len(orig_anchors))
         )
 
-        correlative_re = re.compile(r"\bnot\s+(?:only|just|merely|simply)\b", re.IGNORECASE)
+        correlative_re = re.compile(
+            r"\bnot\s+(?:only|just|merely|simply)\b", re.IGNORECASE
+        )
         litotes_re = re.compile(
             r"\b(?:never\s+fail(?:s|ed)?\s+to|no\s+ordinary|nothing\s+(?:else|short\s+of)|can(?:'t|not)\s+be\s+replaced|couldn't\s+be\s+replaced)\b",
             re.IGNORECASE,
@@ -1001,11 +1292,23 @@ class SemanticGuard:
             cand_neg_src = litotes_re.sub("", cand_neg_src)
         orig_words = [w.lower() for w in tokenize_words(original)]
         cand_words = [w.lower() for w in tokenize_words(candidate)]
-        orig_neg = sum(1 for w in tokenize_words(orig_neg_src) if w.lower() in NEGATION_WORDS)
-        cand_neg = sum(1 for w in tokenize_words(cand_neg_src) if w.lower() in NEGATION_WORDS)
+        orig_neg = sum(
+            1 for w in tokenize_words(orig_neg_src) if w.lower() in NEGATION_WORDS
+        )
+        cand_neg = sum(
+            1 for w in tokenize_words(cand_neg_src) if w.lower() in NEGATION_WORDS
+        )
 
         polarity_warnings: List[str] = []
-        implicit_neg_credit = 1 if (allow_heavy_paraphrase and orig_neg == 0 and implicit_neg_re.search(original)) else 0
+        implicit_neg_credit = (
+            1
+            if (
+                allow_heavy_paraphrase
+                and orig_neg == 0
+                and implicit_neg_re.search(original)
+            )
+            else 0
+        )
         if orig_neg > cand_neg or (cand_neg - orig_neg) > implicit_neg_credit:
             polarity_warnings.append(
                 f"Negation marker count shifted ({orig_neg} -> {cand_neg}); verify polarity."
@@ -1043,7 +1346,15 @@ class SemanticGuard:
         sim_boost = 1.35 if allow_heavy_paraphrase else 1.22
         fidelity = max(
             0.0,
-            min(100.0, (0.55 * anchor_retention + 0.45 * min(1.0, similarity * sim_boost) - penalty) * 100.0),
+            min(
+                100.0,
+                (
+                    0.55 * anchor_retention
+                    + 0.45 * min(1.0, similarity * sim_boost)
+                    - penalty
+                )
+                * 100.0,
+            ),
         )
         min_fid = 54.0 if allow_heavy_paraphrase else 58.0
         passed = (
@@ -1140,12 +1451,23 @@ class PyODStylometricScorer:
             # Low tail spread around mean indicates robotic sentence uniformity
             iqr = float(_np.percentile(arr, 75) - _np.percentile(arr, 25))
             skew_val = abs(float(_scipy_stats.skew(arr))) if len(arr) >= 4 else 0.0
-            uniformity = max(0.0, min(1.0, 1.0 - (iqr / max(float(_np.mean(arr)), 1.0)) - 0.12 * skew_val + 0.1 * float(_np.std(ranks))))
+            uniformity = max(
+                0.0,
+                min(
+                    1.0,
+                    1.0
+                    - (iqr / max(float(_np.mean(arr)), 1.0))
+                    - 0.12 * skew_val
+                    + 0.1 * float(_np.std(ranks)),
+                ),
+            )
             return round(uniformity, 4)
         return 0.5
 
     @classmethod
-    def extract_features(cls, text: str, watermarks_found: int = 0) -> Tuple[Dict[str, float], List[Dict[str, Any]]]:
+    def extract_features(
+        cls, text: str, watermarks_found: int = 0
+    ) -> Tuple[Dict[str, float], List[Dict[str, Any]]]:
         words = tokenize_words(text)
         sentences = split_sentences(text)
         n_words = max(len(words), 1)
@@ -1161,8 +1483,12 @@ class PyODStylometricScorer:
         else:
             burstiness_cv = 0.40
 
-        short_sentence_ratio = sum(1 for length in sent_lens if length <= 10) / len(sent_lens)
-        long_sentence_ratio = sum(1 for length in sent_lens if length >= 20) / len(sent_lens)
+        short_sentence_ratio = sum(1 for length in sent_lens if length <= 10) / len(
+            sent_lens
+        )
+        long_sentence_ratio = sum(1 for length in sent_lens if length >= 20) / len(
+            sent_lens
+        )
 
         bins: Dict[int, int] = {}
         for length in sent_lens:
@@ -1183,41 +1509,49 @@ class PyODStylometricScorer:
             pat = re.compile(rf"\b{re.escape(phrase)}\b", re.IGNORECASE)
             non_overlapping: List[re.Match[str]] = []
             for m in pat.finditer(text):
-                if any(not (m.end() <= s0 or m.start() >= e0) for s0, e0 in matched_spans):
+                if any(
+                    not (m.end() <= s0 or m.start() >= e0) for s0, e0 in matched_spans
+                ):
                     continue
                 matched_spans.append((m.start(), m.end()))
                 non_overlapping.append(m)
             if non_overlapping:
                 vocab_hits += len(non_overlapping)
-                patterns_found.append({
-                    "category": "AI Phrase / Collocation",
-                    "pattern": phrase,
-                    "count": len(non_overlapping),
-                    "sample": non_overlapping[0].group(0),
-                })
+                patterns_found.append(
+                    {
+                        "category": "AI Phrase / Collocation",
+                        "pattern": phrase,
+                        "count": len(non_overlapping),
+                        "sample": non_overlapping[0].group(0),
+                    }
+                )
 
         for cjk_pat in CJK_AI_REPLACEMENTS:
             cnt = text.count(cjk_pat)
             if cnt > 0:
                 vocab_hits += cnt
-                patterns_found.append({
-                    "category": "CJK AI Marker",
-                    "pattern": cjk_pat,
-                    "count": cnt,
-                    "sample": cjk_pat,
-                })
+                patterns_found.append(
+                    {
+                        "category": "CJK AI Marker",
+                        "pattern": cjk_pat,
+                        "count": cnt,
+                        "sample": cjk_pat,
+                    }
+                )
 
         ai_vocab_density = min(0.25, vocab_hits / n_words)
 
         adj_pairs = list(ADJ_NOUN_PAIR_RE.finditer(text))
         adj_noun_stack_density = min(0.20, len(adj_pairs) / n_words)
         if len(adj_pairs) >= 4:
-            patterns_found.append({
-                "category": "Stacked Adjective-Noun Pairs",
-                "pattern": "Descriptive modifier stacking",
-                "count": len(adj_pairs),
-                "sample": ", ".join(m.group(0) for m in adj_pairs[:3]),
-            })
+            patterns_found.append(
+                {
+                    "category": "Stacked Adjective-Noun Pairs",
+                    "pattern": "Descriptive modifier stacking",
+                    "count": len(adj_pairs),
+                    "sample": ", ".join(m.group(0) for m in adj_pairs[:3]),
+                }
+            )
 
         template_hits = 0
         for label, rx in (
@@ -1229,22 +1563,26 @@ class PyODStylometricScorer:
             found = list(rx.finditer(text))
             if found:
                 template_hits += len(found)
-                patterns_found.append({
-                    "category": label,
-                    "pattern": label,
-                    "count": len(found),
-                    "sample": found[0].group(0).strip()[:90],
-                })
+                patterns_found.append(
+                    {
+                        "category": label,
+                        "pattern": label,
+                        "count": len(found),
+                        "sample": found[0].group(0).strip()[:90],
+                    }
+                )
 
         nom_hits = sum(len(rx.findall(text)) for rx, _ in NOMINALIZATION_PATTERNS)
         if nom_hits:
             template_hits += nom_hits
-            patterns_found.append({
-                "category": "Nominalization / Padding",
-                "pattern": "the implementation/utilization/preservation of...",
-                "count": nom_hits,
-                "sample": f"{nom_hits} phrase(s)",
-            })
+            patterns_found.append(
+                {
+                    "category": "Nominalization / Padding",
+                    "pattern": "the implementation/utilization/preservation of...",
+                    "count": nom_hits,
+                    "sample": f"{nom_hits} phrase(s)",
+                }
+            )
 
         part_hits = 0
         for s in sentences:
@@ -1253,35 +1591,41 @@ class PyODStylometricScorer:
             if PARTICIPIAL_TAIL_DETECT_RE.search(s):
                 part_hits += 1
         if part_hits:
-            patterns_found.append({
-                "category": "Participial Framing (Opener / Tail)",
-                "pattern": "By/As/Ing..., ... , forcing/carrying/found...",
-                "count": part_hits,
-                "sample": f"{part_hits} participial clause(s)",
-            })
+            patterns_found.append(
+                {
+                    "category": "Participial Framing (Opener / Tail)",
+                    "pattern": "By/As/Ing..., ... , forcing/carrying/found...",
+                    "count": part_hits,
+                    "sample": f"{part_hits} participial clause(s)",
+                }
+            )
         participial_clause_density = min(1.0, part_hits / n_sents)
 
         cjk_np = list(CJK_NEGATIVE_PARALLEL_RE.finditer(text))
         if cjk_np:
             template_hits += len(cjk_np)
-            patterns_found.append({
-                "category": "CJK Negative Parallelism",
-                "pattern": "不仅…更…",
-                "count": len(cjk_np),
-                "sample": cjk_np[0].group(0)[:60],
-            })
+            patterns_found.append(
+                {
+                    "category": "CJK Negative Parallelism",
+                    "pattern": "不仅…更…",
+                    "count": len(cjk_np),
+                    "sample": cjk_np[0].group(0)[:60],
+                }
+            )
 
         staged_hits = 0
         for rx, _ in STAGED_OPENERS_RE + GRAND_CLOSERS_RE:
             for s in sentences:
                 if rx.search(s):
                     staged_hits += 1
-                    patterns_found.append({
-                        "category": "Staged Opener / Closer",
-                        "pattern": rx.pattern[:45],
-                        "count": 1,
-                        "sample": s[:90],
-                    })
+                    patterns_found.append(
+                        {
+                            "category": "Staged Opener / Closer",
+                            "pattern": rx.pattern[:45],
+                            "count": 1,
+                            "sample": s[:90],
+                        }
+                    )
                     break
         template_hits += staged_hits
         rhetorical_template_density = min(1.0, template_hits / n_sents)
@@ -1294,30 +1638,38 @@ class PyODStylometricScorer:
                 continue
             first = s_words[0].lower()
             starters.append(first)
-            if first in FORMAL_CONNECTOR_STARTERS and re.match(rf"^\s*{re.escape(first)}\s*,", s, re.IGNORECASE):
+            if first in FORMAL_CONNECTOR_STARTERS and re.match(
+                rf"^\s*{re.escape(first)}\s*,", s, re.IGNORECASE
+            ):
                 connector_hits += 1
         if connector_hits:
-            patterns_found.append({
-                "category": "Formal Connector Opener",
-                "pattern": "Moreover / Furthermore / Meanwhile / ...",
-                "count": connector_hits,
-                "sample": f"{connector_hits} sentence(s)",
-            })
+            patterns_found.append(
+                {
+                    "category": "Formal Connector Opener",
+                    "pattern": "Moreover / Furthermore / Meanwhile / ...",
+                    "count": connector_hits,
+                    "sample": f"{connector_hits} sentence(s)",
+                }
+            )
         connector_starter_ratio = min(1.0, connector_hits / n_sents)
 
         em_dashes = text.count("—") + text.count(" -- ")
         em_dash_density = min(0.15, em_dashes / n_words)
         if em_dashes >= 2:
-            patterns_found.append({
-                "category": "Em-Dash Overuse",
-                "pattern": "—",
-                "count": em_dashes,
-                "sample": f"{em_dashes} em-dashes",
-            })
+            patterns_found.append(
+                {
+                    "category": "Em-Dash Overuse",
+                    "pattern": "—",
+                    "count": em_dashes,
+                    "sample": f"{em_dashes} em-dashes",
+                }
+            )
 
         low_words = [w.lower() for w in words]
         if len(low_words) >= 6:
-            bigrams = [f"{low_words[i]} {low_words[i+1]}" for i in range(len(low_words) - 1)]
+            bigrams = [
+                f"{low_words[i]} {low_words[i + 1]}" for i in range(len(low_words) - 1)
+            ]
             unique_bi = len(set(bigrams))
             ngram_repetition = max(0.0, min(1.0, 1.0 - (unique_bi / len(bigrams))))
         else:
@@ -1334,16 +1686,23 @@ class PyODStylometricScorer:
 
         passive_cnt = len(PASSIVE_BE_RE.findall(text))
         nominal_cnt = sum(
-            1 for w in low_words if len(w) > 6 and w.endswith(("tion", "sion", "ment", "ness", "ity", "ance", "ence"))
+            1
+            for w in low_words
+            if len(w) > 6
+            and w.endswith(("tion", "sion", "ment", "ness", "ity", "ance", "ence"))
         )
         passive_nominal_density = min(0.35, (passive_cnt + 0.5 * nominal_cnt) / n_words)
 
-        contraction_hits = len(re.findall(r"\b\w+(?:'|’)(?:t|s|re|ve|ll|d|m)\b", text, re.IGNORECASE))
+        contraction_hits = len(
+            re.findall(r"\b\w+(?:'|’)(?:t|s|re|ve|ll|d|m)\b", text, re.IGNORECASE)
+        )
         uncontracted_hits = sum(lower_text.count(k) for k in CONTRACTIONS_MAP)
         if contraction_hits + uncontracted_hits == 0:
             contraction_absence_score = 0.85 if n_words > 60 else 0.65
         else:
-            contraction_absence_score = uncontracted_hits / (contraction_hits + uncontracted_hits)
+            contraction_absence_score = uncontracted_hits / (
+                contraction_hits + uncontracted_hits
+            )
 
         paras = [p.strip() for p in re.split(r"\n\s*\n", text) if p.strip()]
         if len(paras) >= 2:
@@ -1354,12 +1713,14 @@ class PyODStylometricScorer:
             paragraph_uniformity = 0.55
 
         if watermarks_found > 0:
-            patterns_found.append({
-                "category": "Hidden Unicode Watermarks",
-                "pattern": "Zero-Width / Tracking Unicode",
-                "count": watermarks_found,
-                "sample": f"{watermarks_found} invisible char(s)",
-            })
+            patterns_found.append(
+                {
+                    "category": "Hidden Unicode Watermarks",
+                    "pattern": "Zero-Width / Tracking Unicode",
+                    "count": watermarks_found,
+                    "sample": f"{watermarks_found} invisible char(s)",
+                }
+            )
 
         features = {
             "compression_predictability": round(comp_pred, 4),
@@ -1381,7 +1742,9 @@ class PyODStylometricScorer:
             "passive_nominal_density": round(passive_nominal_density, 4),
             "contraction_absence_score": round(contraction_absence_score, 4),
             "paragraph_uniformity": round(paragraph_uniformity, 4),
-            "sentence_ecod_uniformity": cls._compute_sentence_ecod_dispersion(sentences),
+            "sentence_ecod_uniformity": cls._compute_sentence_ecod_dispersion(
+                sentences
+            ),
         }
         return features, patterns_found
 
@@ -1402,7 +1765,13 @@ class PyODStylometricScorer:
         weighted_margin = 0.0
         total_weight = 0.0
 
-        for fname, (h_mean, h_std, a_mean, a_std, direction) in FEATURE_CALIBRATION.items():
+        for fname, (
+            h_mean,
+            h_std,
+            a_mean,
+            a_std,
+            direction,
+        ) in FEATURE_CALIBRATION.items():
             val = features.get(fname, h_mean)
             w = FEATURE_WEIGHTS.get(fname, 1.0)
 
@@ -1418,8 +1787,8 @@ class PyODStylometricScorer:
             skew_boost = 1.18 if direction * z_h > 1.0 else 0.90
             copod_joint += w * skew_boost * (-math.log(max(p_human_non_ai, 1e-4)))
 
-            ll_h = -0.5 * (z_h ** 2) - math.log(max(h_std, 1e-4))
-            ll_a = -0.5 * (z_a ** 2) - math.log(max(a_std, 1e-4))
+            ll_h = -0.5 * (z_h**2) - math.log(max(h_std, 1e-4))
+            ll_a = -0.5 * (z_a**2) - math.log(max(a_std, 1e-4))
             feat_llr = max(-2.2, min(2.6, ll_a - ll_h))
             weighted_margin += w * feat_llr
             total_weight += w
@@ -1515,13 +1884,23 @@ class AIDetector:
             if (allow_ollama_probe and word_count >= 25)
             else {"available": False, "model": None}
         )
-        if logprob_stats.get("available") and logprob_stats.get("top5_rate", 0.0) >= 0.45:
-            patterns.append({
-                "category": f"LLM Token Predictability ({logprob_stats.get('model')})",
-                "pattern": "High Top-5 continuation match",
-                "count": int(round(logprob_stats.get("top5_rate", 0) * logprob_stats.get("probes", 1))),
-                "sample": f"Top-5={int(logprob_stats.get('top5_rate', 0)*100)}%, mean logprob={logprob_stats.get('mean_logprob')}",
-            })
+        if (
+            logprob_stats.get("available")
+            and logprob_stats.get("top5_rate", 0.0) >= 0.45
+        ):
+            patterns.append(
+                {
+                    "category": f"LLM Token Predictability ({logprob_stats.get('model')})",
+                    "pattern": "High Top-5 continuation match",
+                    "count": int(
+                        round(
+                            logprob_stats.get("top5_rate", 0)
+                            * logprob_stats.get("probes", 1)
+                        )
+                    ),
+                    "sample": f"Top-5={int(logprob_stats.get('top5_rate', 0) * 100)}%, mean logprob={logprob_stats.get('mean_logprob')}",
+                }
+            )
 
         scores = PyODStylometricScorer.score_features(
             features,
@@ -1540,7 +1919,9 @@ class AIDetector:
             s_flags: List[str] = []
             s_score = scores["ai_probability"] * 0.42
 
-            for phrase in sorted(AI_BUZZWORD_REPLACEMENTS.keys(), key=len, reverse=True):
+            for phrase in sorted(
+                AI_BUZZWORD_REPLACEMENTS.keys(), key=len, reverse=True
+            ):
                 if re.search(rf"\b{re.escape(phrase)}\b", sent, re.IGNORECASE):
                     s_flags.append(f"AI phrase: '{phrase}'")
                     s_score += 17.0
@@ -1556,7 +1937,9 @@ class AIDetector:
                 s_flags.append(f"Stacked modifiers ({adj_hits})")
                 s_score += min(18.0, adj_hits * 6.0)
 
-            if NEGATIVE_PARALLELISM_RE.search(sent) or CJK_NEGATIVE_PARALLEL_RE.search(sent):
+            if NEGATIVE_PARALLELISM_RE.search(sent) or CJK_NEGATIVE_PARALLEL_RE.search(
+                sent
+            ):
                 s_flags.append("Negative parallelism ('not only/just ... but')")
                 s_score += 20.0
             if FORCED_TRIAD_RE.search(sent):
@@ -1568,7 +1951,9 @@ class AIDetector:
             if PARTICIPIAL_OPENER_RE.search(sent):
                 s_flags.append("Participial opener")
                 s_score += 15.0
-            if SUPERFICIAL_PARTICIPLE_RE.search(sent) or PARTICIPIAL_TAIL_DETECT_RE.search(sent):
+            if SUPERFICIAL_PARTICIPLE_RE.search(
+                sent
+            ) or PARTICIPIAL_TAIL_DETECT_RE.search(sent):
                 s_flags.append("Participial tail")
                 s_score += 16.0
             if any(rx.search(sent) for rx, _ in NOMINALIZATION_PATTERNS):
@@ -1593,7 +1978,11 @@ class AIDetector:
             if len(s_words) >= 22:
                 s_flags.append(f"Extended sentence ({len(s_words)} words)")
                 s_score += 12.0
-            elif len(sent_lens) >= 3 and features["burstiness_cv"] < 0.34 and abs(len(s_words) - mean_sent_len) <= max(2.0, std_sent_len):
+            elif (
+                len(sent_lens) >= 3
+                and features["burstiness_cv"] < 0.34
+                and abs(len(s_words) - mean_sent_len) <= max(2.0, std_sent_len)
+            ):
                 s_flags.append("Uniform sentence length")
                 s_score += 11.0
 
@@ -1605,15 +1994,19 @@ class AIDetector:
                 s_score -= 9.0
 
             s_score = max(3.0, min(98.0, s_score))
-            s_label = "ai" if s_score >= 60.0 else ("mixed" if s_score >= 35.0 else "human")
-            sentence_analysis.append({
-                "index": idx,
-                "text": sent,
-                "word_count": len(s_words),
-                "ai_score": round(s_score, 1),
-                "label": s_label,
-                "flags": s_flags,
-            })
+            s_label = (
+                "ai" if s_score >= 60.0 else ("mixed" if s_score >= 35.0 else "human")
+            )
+            sentence_analysis.append(
+                {
+                    "index": idx,
+                    "text": sent,
+                    "word_count": len(s_words),
+                    "ai_score": round(s_score, 1),
+                    "label": s_label,
+                    "flags": s_flags,
+                }
+            )
 
         ai_prob = scores["ai_probability"]
         if ai_prob >= 60.0:
@@ -1652,9 +2045,15 @@ class AIDetector:
                 "knn_ai_margin": scores["knn_ai_margin"],
                 "ai_tell_count": tell_count,
                 "watermarks_found": wm_stats["total_removed"],
-                "logprob_model": logprob_stats.get("model") if logprob_stats.get("available") else None,
-                "logprob_top5_rate": logprob_stats.get("top5_rate") if logprob_stats.get("available") else None,
-                "logprob_mean": logprob_stats.get("mean_logprob") if logprob_stats.get("available") else None,
+                "logprob_model": logprob_stats.get("model")
+                if logprob_stats.get("available")
+                else None,
+                "logprob_top5_rate": logprob_stats.get("top5_rate")
+                if logprob_stats.get("available")
+                else None,
+                "logprob_mean": logprob_stats.get("mean_logprob")
+                if logprob_stats.get("available")
+                else None,
             },
             "features": features,
             "detected_patterns": patterns,
@@ -1666,6 +2065,7 @@ class AIDetector:
 # ---------------------------------------------------------------------------
 # 8. Meaning-Preserving Text Humanizer (Deterministic + Adversarial Hybrid)
 # ---------------------------------------------------------------------------
+
 
 def _match_case(source: str, replacement: str) -> str:
     if not source or not replacement:
@@ -1700,7 +2100,9 @@ def _lowercase_lead(text: str) -> str:
 
 
 def _stable_variant_index(seed_text: str, salt: int, n_choices: int) -> int:
-    digest = hashlib.sha256(f"{seed_text}:{salt}".encode("utf-8", errors="replace")).digest()
+    digest = hashlib.sha256(
+        f"{seed_text}:{salt}".encode("utf-8", errors="replace")
+    ).digest()
     return digest[0] % max(n_choices, 1)
 
 
@@ -1714,7 +2116,19 @@ def _singular_present_verb(ing_word: str) -> str:
             return stem + "es"
         if len(stem) >= 2 and stem[-1] == stem[-2]:
             return stem[:-1] + "s"
-        if stem in ("fac", "leav", "mak", "caus", "creat", "los", "us", "reduc", "produc", "increas", "decreas"):
+        if stem in (
+            "fac",
+            "leav",
+            "mak",
+            "caus",
+            "creat",
+            "los",
+            "us",
+            "reduc",
+            "produc",
+            "increas",
+            "decreas",
+        ):
             return stem + "es"
         return stem + "s"
     return w
@@ -1724,7 +2138,21 @@ def _plural_present_verb(ing_word: str) -> str:
     w = ing_word.lower()
     if w.endswith("ing") and len(w) > 4:
         stem = w[:-3]
-        if stem in ("fac", "leav", "mak", "caus", "creat", "los", "us", "reduc", "produc", "increas", "decreas", "surviv", "liv"):
+        if stem in (
+            "fac",
+            "leav",
+            "mak",
+            "caus",
+            "creat",
+            "los",
+            "us",
+            "reduc",
+            "produc",
+            "increas",
+            "decreas",
+            "surviv",
+            "liv",
+        ):
             return stem + "e"
         if len(stem) >= 2 and stem[-1] == stem[-2]:
             return stem[:-1]
@@ -1808,7 +2236,10 @@ class TextHumanizer:
         "plays a pivotal role in": ("drives", "shapes"),
         "plays a significant role in": ("influences", "shapes"),
         "play an irreplaceable role in": ("have a unique part in", "matter deeply for"),
-        "plays an irreplaceable role in": ("has a unique part in", "matters deeply for"),
+        "plays an irreplaceable role in": (
+            "has a unique part in",
+            "matters deeply for",
+        ),
         "in order to": ("to",),
         "due to the fact that": ("because", "since"),
         "in light of the fact that": ("since", "because"),
@@ -1853,7 +2284,11 @@ class TextHumanizer:
                 acad_alt, cas_alt = FORMAL_CONNECTOR_STARTERS[conn_key]
                 if strength == "strong" and sent_idx % 2 == 1:
                     s = _ensure_capital_start(rest)
-                elif conn_key in ("moreover", "furthermore", "additionally", "meanwhile") and strength in ("balanced", "strong") and sent_idx % 3 == 0:
+                elif (
+                    conn_key in ("moreover", "furthermore", "additionally", "meanwhile")
+                    and strength in ("balanced", "strong")
+                    and sent_idx % 3 == 0
+                ):
                     s = _ensure_capital_start(rest)
                 else:
                     chosen = acad_alt if tone in ("academic", "technical") else cas_alt
@@ -1867,7 +2302,11 @@ class TextHumanizer:
             x_part = m_np.group(1).strip().rstrip(",;")
             y_part = m_np.group(2).strip()
             if tone == "academic":
-                replacement = f"{x_part} along with {y_part}" if sent_idx % 2 == 0 else f"both {x_part} and {y_part}"
+                replacement = (
+                    f"{x_part} along with {y_part}"
+                    if sent_idx % 2 == 0
+                    else f"both {x_part} and {y_part}"
+                )
             else:
                 replacement = f"{x_part} and {y_part}"
             s = s[: m_np.start()] + replacement + s[m_np.end() :]
@@ -1937,11 +2376,24 @@ class TextHumanizer:
                 lead = s[: m_with.start()].rstrip(",; ")
                 if not lead.endswith((".", "!", "?")):
                     lead += "."
-                is_plural = subj.lower().endswith("s") and not subj.lower().endswith(("ss", "us", "is"))
-                v_finite = _plural_present_verb(ing_v) if is_plural else _singular_present_verb(ing_v)
+                is_plural = subj.lower().endswith("s") and not subj.lower().endswith(
+                    ("ss", "us", "is")
+                )
+                v_finite = (
+                    _plural_present_verb(ing_v)
+                    if is_plural
+                    else _singular_present_verb(ing_v)
+                )
                 rest_tail = re.sub(
                     r"\band\s+([a-z]{3,}ing)\b",
-                    lambda m2: "and " + (_plural_present_verb(m2.group(1)) if is_plural else _singular_present_verb(m2.group(1))),
+                    lambda m2: (
+                        "and "
+                        + (
+                            _plural_present_verb(m2.group(1))
+                            if is_plural
+                            else _singular_present_verb(m2.group(1))
+                        )
+                    ),
                     rest_tail,
                     count=1,
                 )
@@ -1972,8 +2424,20 @@ class TextHumanizer:
                 subj = m_by.group(3).strip()
                 main_v = m_by.group(4).strip()
                 rest_p = m_by.group(5).strip()
-                is_plural = subj.lower() in ("they", "we", "people", "teams", "companies", "animals", "elephants")
-                first_v = _plural_present_verb(ing_v) if is_plural else _singular_present_verb(ing_v)
+                is_plural = subj.lower() in (
+                    "they",
+                    "we",
+                    "people",
+                    "teams",
+                    "companies",
+                    "animals",
+                    "elephants",
+                )
+                first_v = (
+                    _plural_present_verb(ing_v)
+                    if is_plural
+                    else _singular_present_verb(ing_v)
+                )
                 s = f"{_ensure_capital_start(subj)} {first_v} {obj_x}. As a result, {_lowercase_lead(subj)} {main_v} {rest_p}"
 
         if strength == "strong" and len(tokenize_words(s)) >= 16 and sent_idx % 2 == 1:
@@ -2014,12 +2478,26 @@ class TextHumanizer:
                     s = rx_c.sub(lambda m: _match_case(m.group(0), short_form), s)
 
         _an_to_a_exc = ("hour", "honest", "honor", "honour", "heir")
-        _a_to_an_exc = ("use", "user", "used", "useful", "useless", "usual", "usually", "uni", "euro", "one", "once")
+        _a_to_an_exc = (
+            "use",
+            "user",
+            "used",
+            "useful",
+            "useless",
+            "usual",
+            "usually",
+            "uni",
+            "euro",
+            "one",
+            "once",
+        )
 
         def _fix_a_an(m: re.Match[str]) -> str:
             art, nxt = m.group(1), m.group(2)
             low = nxt.lower()
-            is_vowel_sound = low[0] in "aeiou" and not any(low.startswith(p) for p in _a_to_an_exc)
+            is_vowel_sound = low[0] in "aeiou" and not any(
+                low.startswith(p) for p in _a_to_an_exc
+            )
             if any(low.startswith(p) for p in _an_to_a_exc):
                 is_vowel_sound = True
             target = "an" if is_vowel_sound else "a"
@@ -2078,11 +2556,28 @@ class TextHumanizer:
             ):
                 nxt = sentences[i + 1].strip()
                 skip_starts = (
-                    "__PAILOCK", "Note ", "Remember ", "Consider ", "Keep ",
-                    "However,", "Still,", "Yet ", "Also,", "Plus,", "Overall,",
-                    "On balance,", "Beyond that,", "So,", "This ", "That ",
-                    "On top of that,", "Because of that,", "What's more,", "Even so,",
-                    "As a result,", "At the same time,",
+                    "__PAILOCK",
+                    "Note ",
+                    "Remember ",
+                    "Consider ",
+                    "Keep ",
+                    "However,",
+                    "Still,",
+                    "Yet ",
+                    "Also,",
+                    "Plus,",
+                    "Overall,",
+                    "On balance,",
+                    "Beyond that,",
+                    "So,",
+                    "This ",
+                    "That ",
+                    "On top of that,",
+                    "Because of that,",
+                    "What's more,",
+                    "Even so,",
+                    "As a result,",
+                    "At the same time,",
                 )
                 if nxt and not any(nxt.startswith(p) for p in skip_starts):
                     merged = f"{curr[:-1]}, and {_lowercase_lead(nxt)}"
@@ -2111,11 +2606,15 @@ class TextHumanizer:
         changes: List[Dict[str, str]] = []
 
         for idx, sent in enumerate(sentences):
-            cand = cls._rewrite_sentence_deterministic(sent, idx, tone=tone, strength=strength)
+            cand = cls._rewrite_sentence_deterministic(
+                sent, idx, tone=tone, strength=strength
+            )
             if not cand:
                 orig_unlocked = SemanticGuard.unlock_spans(sent, locks)
                 if len(tokenize_words(orig_unlocked)) <= 10:
-                    changes.append({"original": orig_unlocked, "rewritten": "(removed AI filler)"})
+                    changes.append(
+                        {"original": orig_unlocked, "rewritten": "(removed AI filler)"}
+                    )
                 else:
                     rewritten_sents.append(sent)
                 continue
@@ -2123,13 +2622,20 @@ class TextHumanizer:
             orig_unlocked = SemanticGuard.unlock_spans(sent, locks)
             cand_unlocked = SemanticGuard.unlock_spans(cand, locks)
 
-            check = SemanticGuard.verify_preservation(orig_unlocked, cand_unlocked, protected_terms)
+            check = SemanticGuard.verify_preservation(
+                orig_unlocked, cand_unlocked, protected_terms
+            )
             if not check.passed:
                 rewritten_sents.append(sent)
             else:
                 rewritten_sents.append(cand)
                 if orig_unlocked.strip() != cand_unlocked.strip():
-                    changes.append({"original": orig_unlocked.strip(), "rewritten": cand_unlocked.strip()})
+                    changes.append(
+                        {
+                            "original": orig_unlocked.strip(),
+                            "rewritten": cand_unlocked.strip(),
+                        }
+                    )
 
         expanded_sents: List[str] = []
         for rs in rewritten_sents:
@@ -2144,7 +2650,13 @@ class TextHumanizer:
                 if not b_words:
                     continue
                 first = b_words[0].lower()
-                if first in seen_starters and first in ("this", "these", "additionally", "also", "furthermore"):
+                if first in seen_starters and first in (
+                    "this",
+                    "these",
+                    "additionally",
+                    "also",
+                    "furthermore",
+                ):
                     if first == "also" and b_sent.lower().startswith("also, "):
                         balanced[idx] = _ensure_capital_start(b_sent[6:])
                 seen_starters.add(first)
@@ -2162,7 +2674,11 @@ class TextHumanizer:
         variant_idx: int,
         voice_sample: str = "",
     ) -> Tuple[str, str]:
-        anchors_str = ", ".join(anchors) if anchors else "(keep every fact, number, place, and entity)"
+        anchors_str = (
+            ", ".join(anchors)
+            if anchors
+            else "(keep every fact, number, place, and entity)"
+        )
         voice_block = (
             f"\nAUTHOR VOICE REFERENCE (mirror this sentence rhythm & register, NEVER copy its facts):\n{voice_sample[:600]}\n"
             if voice_sample.strip()
@@ -2188,8 +2704,8 @@ class TextHumanizer:
         sys_prompt = (
             "You rewrite AI text so it scores below 15% AI on Turnitin, GPTZero, Originality.ai, ZeroGPT, and Copyleaks.\n"
             "EXAMPLE OF THE EXACT STYLE SHIFT NEEDED:\n"
-            "AI: \"Beyond their towering size and gentle presence, elephants play an irreplaceable role in maintaining the balance of the natural world.\"\n"
-            "HUMAN: \"Elephants are huge and calm, sure, yet they also do heavy work that keeps whole ecosystems running smoothly.\"\n\n"
+            'AI: "Beyond their towering size and gentle presence, elephants play an irreplaceable role in maintaining the balance of the natural world."\n'
+            'HUMAN: "Elephants are huge and calm, sure, yet they also do heavy work that keeps whole ecosystems running smoothly."\n\n'
             f"{style_directive}\n"
             f"REGISTER: {tone_note}\n"
             "NON-NEGOTIABLE RULES:\n"
@@ -2215,10 +2731,12 @@ class TextHumanizer:
         high_logprob: bool = False,
     ) -> Tuple[str, str]:
         lines = [
-            f"{i + 1}. \"{s['text']}\"  [Flags: {', '.join(s.get('flags') or ['Uniform cadence / predictable phrasing'])}]"
+            f'{i + 1}. "{s["text"]}"  [Flags: {", ".join(s.get("flags") or ["Uniform cadence / predictable phrasing"])}]'
             for i, s in enumerate(flagged_sentences)
         ]
-        anchors_str = ", ".join(anchors) if anchors else "(preserve all facts and entities)"
+        anchors_str = (
+            ", ".join(anchors) if anchors else "(preserve all facts and entities)"
+        )
         lp_note = (
             "IMPORTANT: Word choices are currently too statistically predictable (top-5 LLM token match). "
             "Swap standard idioms for fresh, concrete everyday phrasing!\n"
@@ -2285,7 +2803,9 @@ class TextHumanizer:
 
         clean_terms = [t.strip() for t in (protected_terms or []) if t and t.strip()]
         scrubbed, wm_stats = scrub_watermarks(raw_text)
-        before_report = AIDetector.analyze(raw_text, allow_ollama_probe=allow_ollama_probe)
+        before_report = AIDetector.analyze(
+            raw_text, allow_ollama_probe=allow_ollama_probe
+        )
 
         pass_history: List[Dict[str, Any]] = [
             {"stage": "Original", "ai_score": before_report["ai_probability"]}
@@ -2296,11 +2816,18 @@ class TextHumanizer:
         all_changes: List[Dict[str, str]] = []
 
         for part in paragraphs:
-            if not part or re.fullmatch(r"\n\s*\n", part) or re.match(r"^\s*(?:#{1,6}\s+|```)", part):
+            if (
+                not part
+                or re.fullmatch(r"\n\s*\n", part)
+                or re.match(r"^\s*(?:#{1,6}\s+|```)", part)
+            ):
                 det_parts.append(part)
                 continue
             rewritten_p, p_changes = cls._humanize_paragraph_deterministic(
-                part, tone=norm_tone, strength=norm_strength, protected_terms=clean_terms
+                part,
+                tone=norm_tone,
+                strength=norm_strength,
+                protected_terms=clean_terms,
             )
             det_parts.append(rewritten_p)
             all_changes.extend(p_changes)
@@ -2317,47 +2844,70 @@ class TextHumanizer:
             temps = (0.86, 0.98) if norm_strength in ("balanced", "strong") else (0.76,)
 
             for p_idx, part in enumerate(paragraphs):
-                if not part or re.fullmatch(r"\n\s*\n", part) or re.match(r"^\s*(?:#{1,6}\s+|```)", part):
+                if (
+                    not part
+                    or re.fullmatch(r"\n\s*\n", part)
+                    or re.match(r"^\s*(?:#{1,6}\s+|```)", part)
+                ):
                     hybrid_parts.append(part)
                     continue
 
                 chunk_attempts += 1
                 det_fallback = det_parts[p_idx] if p_idx < len(det_parts) else part
-                chunk_anchors = SemanticGuard.extract_anchors(part, clean_terms, include_proper_entities=True)
+                chunk_anchors = SemanticGuard.extract_anchors(
+                    part, clean_terms, include_proper_entities=True
+                )
 
                 # Always include deterministic rewrite as safe contender in tournament
                 contenders: List[Tuple[str, float, str]] = []
-                det_sem = SemanticGuard.verify_preservation(part, det_fallback, clean_terms, allow_heavy_paraphrase=True)
+                det_sem = SemanticGuard.verify_preservation(
+                    part, det_fallback, clean_terms, allow_heavy_paraphrase=True
+                )
                 if det_sem.passed:
                     det_det = AIDetector.analyze(det_fallback, allow_ollama_probe=False)
                     contenders.append((det_fallback, det_det["ai_probability"], "det"))
 
                 for v_idx, temp in enumerate(temps):
                     sys_p, usr_p = cls._build_chunk_prompt(
-                        part, chunk_anchors, tone=norm_tone, variant_idx=v_idx, voice_sample=voice_sample
+                        part,
+                        chunk_anchors,
+                        tone=norm_tone,
+                        variant_idx=v_idx,
+                        voice_sample=voice_sample,
                     )
                     try:
-                        ok_llm, llm_reply = cls._invoke_llm(llm_callback, sys_p, usr_p, temperature=temp)
+                        ok_llm, llm_reply = cls._invoke_llm(
+                            llm_callback, sys_p, usr_p, temperature=temp
+                        )
                     except Exception:
                         ok_llm, llm_reply = False, ""
 
                     if not ok_llm or not str(llm_reply).strip():
                         continue
 
-                    cleaned_llm, _ = scrub_watermarks(strip_llm_artifacts(str(llm_reply)))
+                    cleaned_llm, _ = scrub_watermarks(
+                        strip_llm_artifacts(str(llm_reply))
+                    )
                     if _VULGAR_SLANG_RE.search(cleaned_llm):
                         continue
                     # Post-clean leftover AI tells & grammar glitches without hurting natural LLM flow
                     polished, _ = cls._humanize_paragraph_deterministic(
-                        cleaned_llm, tone=norm_tone, strength="balanced", protected_terms=clean_terms
+                        cleaned_llm,
+                        tone=norm_tone,
+                        strength="balanced",
+                        protected_terms=clean_terms,
                     )
-                    polished, _ = GrammarChecker.apply_safe_fixes(polished, tone=norm_tone)
+                    polished, _ = GrammarChecker.apply_safe_fixes(
+                        polished, tone=norm_tone
+                    )
                     sem = SemanticGuard.verify_preservation(
                         part, polished, clean_terms, allow_heavy_paraphrase=True
                     )
                     if sem.passed:
                         rep = AIDetector.analyze(polished, allow_ollama_probe=False)
-                        contenders.append((polished, rep["ai_probability"], f"llm_v{v_idx + 1}"))
+                        contenders.append(
+                            (polished, rep["ai_probability"], f"llm_v{v_idx + 1}")
+                        )
 
                 llm_contenders = [c for c in contenders if c[2].startswith("llm")]
                 if llm_contenders:
@@ -2376,22 +2926,42 @@ class TextHumanizer:
                     if allow_ollama_probe
                     else curr_stylo_rep
                 )
-                pass_history.append({"stage": "Round 1 Tournament", "ai_score": curr_rep["ai_probability"]})
+                pass_history.append(
+                    {
+                        "stage": "Round 1 Tournament",
+                        "ai_score": curr_rep["ai_probability"],
+                    }
+                )
                 candidate_text = curr_text
                 used_engine = "hybrid_adversarial_v2"
 
                 # Closed-loop critic rounds (Round 2 & 3) until target < 19.5% AI (Green)
-                if norm_strength in ("balanced", "strong") and curr_rep["ai_probability"] >= 19.5:
-                    doc_anchors = SemanticGuard.extract_anchors(scrubbed, clean_terms, include_proper_entities=True)
+                if (
+                    norm_strength in ("balanced", "strong")
+                    and curr_rep["ai_probability"] >= 19.5
+                ):
+                    doc_anchors = SemanticGuard.extract_anchors(
+                        scrubbed, clean_terms, include_proper_entities=True
+                    )
                     high_lp = bool(
-                        ((curr_rep.get("metrics") or {}).get("logprob_top5_rate") or (before_report.get("metrics") or {}).get("logprob_top5_rate") or 0.0)
+                        (
+                            (curr_rep.get("metrics") or {}).get("logprob_top5_rate")
+                            or (before_report.get("metrics") or {}).get(
+                                "logprob_top5_rate"
+                            )
+                            or 0.0
+                        )
                         >= 0.45
                     )
                     for round_num, ref_temp in ((2, 0.94), (3, 1.02)):
                         if curr_rep["ai_probability"] < 19.5:
                             break
                         flagged = sorted(
-                            [s for s in curr_rep.get("sentence_analysis", []) if s.get("ai_score", 0) >= 20.0],
+                            [
+                                s
+                                for s in curr_rep.get("sentence_analysis", [])
+                                if s.get("ai_score", 0) >= 20.0
+                            ],
                             key=lambda item: item.get("ai_score", 0),
                             reverse=True,
                         )[:7]
@@ -2401,7 +2971,9 @@ class TextHumanizer:
                             flagged, doc_anchors, tone=norm_tone, high_logprob=high_lp
                         )
                         try:
-                            ok_ref, ref_reply = cls._invoke_llm(llm_callback, ref_sys, ref_usr, temperature=ref_temp)
+                            ok_ref, ref_reply = cls._invoke_llm(
+                                llm_callback, ref_sys, ref_usr, temperature=ref_temp
+                            )
                         except Exception:
                             ok_ref, ref_reply = False, ""
                         if not ok_ref or not str(ref_reply).strip():
@@ -2415,7 +2987,9 @@ class TextHumanizer:
                                 continue
                             m_num = re.match(r"^\s*(\d+)[.)]\s*(.+)$", st_ln)
                             if m_num:
-                                parsed_lines[int(m_num.group(1)) - 1] = m_num.group(2).strip().strip('"')
+                                parsed_lines[int(m_num.group(1)) - 1] = (
+                                    m_num.group(2).strip().strip('"')
+                                )
                             else:
                                 fallback_seq.append(st_ln.strip('"'))
 
@@ -2431,50 +3005,91 @@ class TextHumanizer:
                             if not new_raw or _VULGAR_SLANG_RE.search(new_raw):
                                 continue
                             new_polished, _ = cls._humanize_paragraph_deterministic(
-                                new_raw, tone=norm_tone, strength="balanced", protected_terms=clean_terms
+                                new_raw,
+                                tone=norm_tone,
+                                strength="balanced",
+                                protected_terms=clean_terms,
                             )
-                            new_polished, _ = GrammarChecker.apply_safe_fixes(new_polished, tone=norm_tone)
+                            new_polished, _ = GrammarChecker.apply_safe_fixes(
+                                new_polished, tone=norm_tone
+                            )
                             s_sem = SemanticGuard.verify_preservation(
-                                orig_s["text"], new_polished, clean_terms, allow_heavy_paraphrase=True
+                                orig_s["text"],
+                                new_polished,
+                                clean_terms,
+                                allow_heavy_paraphrase=True,
                             )
                             if s_sem.passed and orig_s["text"] in updated_text:
-                                updated_text = updated_text.replace(orig_s["text"], new_polished, 1)
+                                updated_text = updated_text.replace(
+                                    orig_s["text"], new_polished, 1
+                                )
                                 applied_any = True
 
                         if applied_any:
                             full_sem = SemanticGuard.verify_preservation(
-                                scrubbed, updated_text, clean_terms, allow_heavy_paraphrase=True
+                                scrubbed,
+                                updated_text,
+                                clean_terms,
+                                allow_heavy_paraphrase=True,
                             )
                             if full_sem.passed:
-                                r_stylo = AIDetector.analyze(updated_text, allow_ollama_probe=False)
-                                if r_stylo["ai_probability"] <= curr_stylo_rep["ai_probability"]:
+                                r_stylo = AIDetector.analyze(
+                                    updated_text, allow_ollama_probe=False
+                                )
+                                if (
+                                    r_stylo["ai_probability"]
+                                    <= curr_stylo_rep["ai_probability"]
+                                ):
                                     candidate_text = updated_text
                                     curr_stylo_rep = r_stylo
                                     curr_rep = (
-                                        AIDetector.analyze(updated_text, allow_ollama_probe=True)
+                                        AIDetector.analyze(
+                                            updated_text, allow_ollama_probe=True
+                                        )
                                         if allow_ollama_probe and round_num == 2
                                         else r_stylo
                                     )
-                                    pass_history.append({"stage": f"Round {round_num} Refinement", "ai_score": curr_rep["ai_probability"]})
+                                    pass_history.append(
+                                        {
+                                            "stage": f"Round {round_num} Refinement",
+                                            "ai_score": curr_rep["ai_probability"],
+                                        }
+                                    )
 
                 # Final burstiness polish if still above Green (<20%) or flat rhythm
-                if curr_rep["ai_probability"] >= 19.5 and norm_strength in ("balanced", "strong"):
+                if curr_rep["ai_probability"] >= 19.5 and norm_strength in (
+                    "balanced",
+                    "strong",
+                ):
                     sculpt_paras = [
                         (
-                            " ".join(cls._rebalance_burstiness(split_sentences(pr), "strong"))
-                            if (pr.strip() and not re.fullmatch(r"\n\s*\n", pr) and not re.match(r"^\s*(?:#{1,6}\s+|```)", pr))
+                            " ".join(
+                                cls._rebalance_burstiness(split_sentences(pr), "strong")
+                            )
+                            if (
+                                pr.strip()
+                                and not re.fullmatch(r"\n\s*\n", pr)
+                                and not re.match(r"^\s*(?:#{1,6}\s+|```)", pr)
+                            )
                             else pr
                         )
                         for pr in re.split(r"(\n\s*\n)", candidate_text)
                     ]
                     sculpted = "".join(sculpt_paras).strip()
-                    sc_sem = SemanticGuard.verify_preservation(scrubbed, sculpted, clean_terms, allow_heavy_paraphrase=True)
+                    sc_sem = SemanticGuard.verify_preservation(
+                        scrubbed, sculpted, clean_terms, allow_heavy_paraphrase=True
+                    )
                     if sc_sem.passed:
                         sc_rep = AIDetector.analyze(sculpted, allow_ollama_probe=False)
                         if sc_rep["ai_probability"] < curr_stylo_rep["ai_probability"]:
                             candidate_text = sculpted
                             curr_stylo_rep = sc_rep
-                            pass_history.append({"stage": "Burstiness Polish", "ai_score": sc_rep["ai_probability"]})
+                            pass_history.append(
+                                {
+                                    "stage": "Burstiness Polish",
+                                    "ai_score": sc_rep["ai_probability"],
+                                }
+                            )
 
                 orig_sents = split_sentences(scrubbed)
                 new_sents = split_sentences(candidate_text)
@@ -2509,24 +3124,41 @@ class TextHumanizer:
                 candidate_text = det_text
                 semantic_check = det_sem
                 used_engine = "deterministic"
-                llm_fallback_reason = (llm_fallback_reason or "") + " Used deterministic rewrite to preserve anchors."
+                llm_fallback_reason = (
+                    llm_fallback_reason or ""
+                ) + " Used deterministic rewrite to preserve anchors."
             else:
                 candidate_text = scrubbed
-                semantic_check = SemanticGuard.verify_preservation(scrubbed, candidate_text, clean_terms)
-                llm_fallback_reason = (llm_fallback_reason or "") + " Reverted to clean source to protect anchors."
+                semantic_check = SemanticGuard.verify_preservation(
+                    scrubbed, candidate_text, clean_terms
+                )
+                llm_fallback_reason = (
+                    llm_fallback_reason or ""
+                ) + " Reverted to clean source to protect anchors."
 
-        candidate_text, gram_fixes_applied = GrammarChecker.apply_safe_fixes(candidate_text, tone=norm_tone)
+        candidate_text, gram_fixes_applied = GrammarChecker.apply_safe_fixes(
+            candidate_text, tone=norm_tone
+        )
         grammar_report = GrammarChecker.analyze(candidate_text, tone=norm_tone)
         paraphrase_originality = PlagiarismChecker.check_originality(
             candidate_text, reference_text=scrubbed, web_results=None
         )
-        after_report = AIDetector.analyze(candidate_text, allow_ollama_probe=allow_ollama_probe)
+        after_report = AIDetector.analyze(
+            candidate_text, allow_ollama_probe=allow_ollama_probe
+        )
         if pass_history[-1]["stage"] == "Original":
-            pass_history.append({"stage": "Deterministic Pass", "ai_score": after_report["ai_probability"]})
+            pass_history.append(
+                {
+                    "stage": "Deterministic Pass",
+                    "ai_score": after_report["ai_probability"],
+                }
+            )
         else:
             pass_history[-1]["ai_score"] = after_report["ai_probability"]
 
-        ai_reduction = round(before_report["ai_probability"] - after_report["ai_probability"], 1)
+        ai_reduction = round(
+            before_report["ai_probability"] - after_report["ai_probability"], 1
+        )
 
         return {
             "success": True,
@@ -2564,11 +3196,21 @@ class TextHumanizer:
 class GrammarChecker:
     """Rule-based + optional LLM-assisted English grammar, concord & mechanics checker."""
 
-    _PLURAL_QUANTIFIERS = (
-        "two|three|four|five|six|seven|eight|nine|ten|several|many|multiple|dozens|hundreds|millions|numerous|few"
-    )
+    _PLURAL_QUANTIFIERS = "two|three|four|five|six|seven|eight|nine|ten|several|many|multiple|dozens|hundreds|millions|numerous|few"
     _AN_TO_A_EXC = ("hour", "honest", "honor", "honour", "heir")
-    _A_TO_AN_EXC = ("use", "user", "used", "useful", "useless", "usual", "usually", "uni", "euro", "one", "once")
+    _A_TO_AN_EXC = (
+        "use",
+        "user",
+        "used",
+        "useful",
+        "useless",
+        "usual",
+        "usually",
+        "uni",
+        "euro",
+        "one",
+        "once",
+    )
 
     @classmethod
     def apply_safe_fixes(cls, text: str, tone: str = "standard") -> Tuple[str, int]:
@@ -2615,7 +3257,9 @@ class GrammarChecker:
             nonlocal fixes
             art, nxt = m.group(1), m.group(2)
             low = nxt.lower()
-            is_vowel = low[0] in "aeiou" and not any(low.startswith(p) for p in cls._A_TO_AN_EXC)
+            is_vowel = low[0] in "aeiou" and not any(
+                low.startswith(p) for p in cls._A_TO_AN_EXC
+            )
             if any(low.startswith(p) for p in cls._AN_TO_A_EXC):
                 is_vowel = True
             target = "an" if is_vowel else "a"
@@ -2643,7 +3287,9 @@ class GrammarChecker:
             for full_form, short_form in CONTRACTIONS_MAP.items():
                 rx_short = re.compile(rf"\b{re.escape(short_form)}\b", re.IGNORECASE)
                 if rx_short.search(out):
-                    out, n_c = rx_short.subn(lambda m, ff=full_form: _match_case(m.group(0), ff), out)
+                    out, n_c = rx_short.subn(
+                        lambda m, ff=full_form: _match_case(m.group(0), ff), out
+                    )
                     fixes += n_c
 
         out = re.sub(r"[ \t]{2,}", " ", out).strip()
@@ -2676,7 +3322,10 @@ class GrammarChecker:
         # Rule 1: Subject-verb concord checks
         for rx, msg in (
             (
-                re.compile(rf"\b(?:there|here)(?:'s|\s+is)\s+(?:{cls._PLURAL_QUANTIFIERS})\b", re.IGNORECASE),
+                re.compile(
+                    rf"\b(?:there|here)(?:'s|\s+is)\s+(?:{cls._PLURAL_QUANTIFIERS})\b",
+                    re.IGNORECASE,
+                ),
                 "Plural noun phrase paired with singular 'there's / there is' — use 'there are'.",
             ),
             (
@@ -2689,80 +3338,108 @@ class GrammarChecker:
             ),
         ):
             for m in rx.finditer(raw):
-                issues.append({
-                    "rule": "Subject-Verb Agreement",
-                    "severity": "error",
-                    "original": m.group(0),
-                    "suggestion": re.sub(r"(?:'s|\bis)\b", " are", m.group(0), count=1, flags=re.IGNORECASE),
-                    "message": msg,
-                })
+                issues.append(
+                    {
+                        "rule": "Subject-Verb Agreement",
+                        "severity": "error",
+                        "original": m.group(0),
+                        "suggestion": re.sub(
+                            r"(?:'s|\bis)\b",
+                            " are",
+                            m.group(0),
+                            count=1,
+                            flags=re.IGNORECASE,
+                        ),
+                        "message": msg,
+                    }
+                )
 
         # Rule 2: Indefinite article a/an mismatch
         for m in re.finditer(r"\b(an?)\s+([A-Za-z][A-Za-z-]*)\b", raw):
             art, nxt = m.group(1), m.group(2)
             low = nxt.lower()
-            is_vowel = low[0] in "aeiou" and not any(low.startswith(p) for p in cls._A_TO_AN_EXC)
+            is_vowel = low[0] in "aeiou" and not any(
+                low.startswith(p) for p in cls._A_TO_AN_EXC
+            )
             if any(low.startswith(p) for p in cls._AN_TO_A_EXC):
                 is_vowel = True
-            expected = ("An" if art[0].isupper() else "an") if is_vowel else ("A" if art[0].isupper() else "a")
+            expected = (
+                ("An" if art[0].isupper() else "an")
+                if is_vowel
+                else ("A" if art[0].isupper() else "a")
+            )
             if art.lower() != expected.lower():
-                issues.append({
-                    "rule": "Article Usage (a / an)",
-                    "severity": "error",
-                    "original": m.group(0),
-                    "suggestion": f"{expected} {nxt}",
-                    "message": f"Use '{expected}' before '{nxt}'.",
-                })
+                issues.append(
+                    {
+                        "rule": "Article Usage (a / an)",
+                        "severity": "error",
+                        "original": m.group(0),
+                        "suggestion": f"{expected} {nxt}",
+                        "message": f"Use '{expected}' before '{nxt}'.",
+                    }
+                )
 
         # Rule 3: Repeated consecutive words
         for m in re.finditer(r"\b([A-Za-z]{2,})\s+\1\b", raw, re.IGNORECASE):
-            issues.append({
-                "rule": "Repeated Word",
-                "severity": "warning",
-                "original": m.group(0),
-                "suggestion": m.group(1),
-                "message": f"Duplicate consecutive word '{m.group(1)}'.",
-            })
+            issues.append(
+                {
+                    "rule": "Repeated Word",
+                    "severity": "warning",
+                    "original": m.group(0),
+                    "suggestion": m.group(1),
+                    "message": f"Duplicate consecutive word '{m.group(1)}'.",
+                }
+            )
 
         # Rule 4: Lowercase sentence start
         for m in re.finditer(r"(?:^|[.!?]\s+)([a-z][A-Za-z]{1,20})", raw):
-            issues.append({
-                "rule": "Capitalization",
-                "severity": "warning",
-                "original": m.group(0).strip(),
-                "suggestion": m.group(1).capitalize(),
-                "message": "Sentence should start with a capital letter.",
-            })
+            issues.append(
+                {
+                    "rule": "Capitalization",
+                    "severity": "warning",
+                    "original": m.group(0).strip(),
+                    "suggestion": m.group(1).capitalize(),
+                    "message": "Sentence should start with a capital letter.",
+                }
+            )
 
         # Rule 5: Spacing before punctuation or missing space after punctuation
         for m in re.finditer(r"\S+[ \t]+[,.;:!?]", raw):
-            issues.append({
-                "rule": "Punctuation Spacing",
-                "severity": "style",
-                "original": m.group(0),
-                "suggestion": re.sub(r"[ \t]+([,.;:!?])", r"\1", m.group(0)),
-                "message": "Remove extra space before punctuation mark.",
-            })
+            issues.append(
+                {
+                    "rule": "Punctuation Spacing",
+                    "severity": "style",
+                    "original": m.group(0),
+                    "suggestion": re.sub(r"[ \t]+([,.;:!?])", r"\1", m.group(0)),
+                    "message": "Remove extra space before punctuation mark.",
+                }
+            )
 
         # Rule 6: Register / slang / contraction warnings
         for m in _VULGAR_SLANG_RE.finditer(raw):
-            issues.append({
-                "rule": "Register / Slang",
-                "severity": "error",
-                "original": m.group(0),
-                "suggestion": "(replace with neutral wording)",
-                "message": "Avoid informal slang or profanity in standard/academic prose.",
-            })
+            issues.append(
+                {
+                    "rule": "Register / Slang",
+                    "severity": "error",
+                    "original": m.group(0),
+                    "suggestion": "(replace with neutral wording)",
+                    "message": "Avoid informal slang or profanity in standard/academic prose.",
+                }
+            )
         if tone in ("academic", "technical"):
             for full_form, short_form in list(CONTRACTIONS_MAP.items())[:14]:
-                for m in re.finditer(rf"\b{re.escape(short_form)}\b", raw, re.IGNORECASE):
-                    issues.append({
-                        "rule": "Academic Register",
-                        "severity": "style",
-                        "original": m.group(0),
-                        "suggestion": _match_case(m.group(0), full_form),
-                        "message": f"Expand contraction '{m.group(0)}' to '{full_form}' in {tone} writing.",
-                    })
+                for m in re.finditer(
+                    rf"\b{re.escape(short_form)}\b", raw, re.IGNORECASE
+                ):
+                    issues.append(
+                        {
+                            "rule": "Academic Register",
+                            "severity": "style",
+                            "original": m.group(0),
+                            "suggestion": _match_case(m.group(0), full_form),
+                            "message": f"Expand contraction '{m.group(0)}' to '{full_form}' in {tone} writing.",
+                        }
+                    )
 
         # Deduplicate issues preserving order
         dedup: List[Dict[str, str]] = []
@@ -2783,30 +3460,54 @@ class GrammarChecker:
                 "rule, original, suggestion, message. If there are no real errors, return []. Output JSON ONLY."
             )
             try:
-                ok_g, rep_g = TextHumanizer._invoke_llm(llm_callback, sys_p, raw[:2500], 0.1)
+                ok_g, rep_g = TextHumanizer._invoke_llm(
+                    llm_callback, sys_p, raw[:2500], 0.1
+                )
                 if ok_g and "[" in str(rep_g):
                     m_json = re.search(r"\[[\s\S]*\]", str(rep_g))
                     if m_json:
                         arr = json.loads(m_json.group(0))
                         if isinstance(arr, list):
                             for item in arr[:4]:
-                                if isinstance(item, dict) and item.get("original") and item.get("suggestion"):
+                                if (
+                                    isinstance(item, dict)
+                                    and item.get("original")
+                                    and item.get("suggestion")
+                                ):
                                     orig_sn = str(item["original"]).strip()
-                                    if orig_sn in raw and orig_sn != str(item["suggestion"]).strip():
+                                    if (
+                                        orig_sn in raw
+                                        and orig_sn != str(item["suggestion"]).strip()
+                                    ):
                                         k = ("LLM Grammar", orig_sn.lower())
                                         if k not in seen_keys:
                                             seen_keys.add(k)
-                                            dedup.append({
-                                                "rule": str(item.get("rule") or "Grammar / Syntax"),
-                                                "severity": "warning",
-                                                "original": orig_sn,
-                                                "suggestion": str(item["suggestion"]).strip(),
-                                                "message": str(item.get("message") or "Suggested grammar improvement."),
-                                            })
+                                            dedup.append(
+                                                {
+                                                    "rule": str(
+                                                        item.get("rule")
+                                                        or "Grammar / Syntax"
+                                                    ),
+                                                    "severity": "warning",
+                                                    "original": orig_sn,
+                                                    "suggestion": str(
+                                                        item["suggestion"]
+                                                    ).strip(),
+                                                    "message": str(
+                                                        item.get("message")
+                                                        or "Suggested grammar improvement."
+                                                    ),
+                                                }
+                                            )
             except Exception:
                 pass
 
-        err_weight = sum(8.0 if it["severity"] == "error" else (4.5 if it["severity"] == "warning" else 2.0) for it in dedup)
+        err_weight = sum(
+            8.0
+            if it["severity"] == "error"
+            else (4.5 if it["severity"] == "warning" else 2.0)
+            for it in dedup
+        )
         word_cnt = max(len(tokenize_words(raw)), 1)
         norm_penalty = err_weight * min(1.3, 120.0 / max(word_cnt, 40))
         grammar_score = round(max(12.0, min(100.0, 100.0 - norm_penalty)), 1)
@@ -2936,13 +3637,15 @@ class PlagiarismChecker:
             sim_scores.append(ref_sim)
             if ref_sim >= 5.0:
                 shared_phrases = sorted(list(sh5_main & sh5_ref))[:4]
-                matched_sources.append({
-                    "title": "Source Input Overlap (Paraphrase Distance)",
-                    "url": "",
-                    "similarity_pct": ref_sim,
-                    "snippet": "Verbatim overlap between original source and rewritten output.",
-                    "matched_phrases": shared_phrases,
-                })
+                matched_sources.append(
+                    {
+                        "title": "Source Input Overlap (Paraphrase Distance)",
+                        "url": "",
+                        "similarity_pct": ref_sim,
+                        "snippet": "Verbatim overlap between original source and rewritten output.",
+                        "matched_phrases": shared_phrases,
+                    }
+                )
 
         # 2. Live Web snippet matching (if web_results supplied by bridge)
         if web_results:
@@ -2964,7 +3667,13 @@ class PlagiarismChecker:
                 run_w = cls._longest_common_word_run(raw, snip)
                 longest_run = max(longest_run, run_w)
                 if hit4 or run_w >= 5:
-                    pct = round(min(100.0, max((len(hit4) / max(len(sh4_w), 1)) * 100.0, run_w * 4.5)), 1)
+                    pct = round(
+                        min(
+                            100.0,
+                            max((len(hit4) / max(len(sh4_w), 1)) * 100.0, run_w * 4.5),
+                        ),
+                        1,
+                    )
                     key = url or title
                     prev = by_url.get(key)
                     if not prev or pct > prev["similarity_pct"]:
@@ -2980,25 +3689,33 @@ class PlagiarismChecker:
                 cov4 = len(sh4_main & all_web_sh4) / max(len(sh4_main), 1)
                 web_sim = round(min(100.0, (0.60 * cov5 + 0.40 * cov4) * 140.0), 1)
                 sim_scores.append(web_sim)
-            matched_sources.extend(sorted(by_url.values(), key=lambda x: x["similarity_pct"], reverse=True)[:6])
+            matched_sources.extend(
+                sorted(
+                    by_url.values(), key=lambda x: x["similarity_pct"], reverse=True
+                )[:6]
+            )
 
             for idx, s in enumerate(sents):
                 s_sh4 = cls._word_shingles(s, n=4)
                 if s_sh4 and (s_sh4 & all_web_sh4):
                     ov = round(len(s_sh4 & all_web_sh4) / max(len(s_sh4), 1) * 100.0, 1)
-                    flagged_passages.append({
-                        "index": idx,
-                        "text": s,
-                        "overlap_pct": ov,
-                        "reason": "Matched phrase against live web results",
-                    })
+                    flagged_passages.append(
+                        {
+                            "index": idx,
+                            "text": s,
+                            "overlap_pct": ov,
+                            "reason": "Matched phrase against live web results",
+                        }
+                    )
 
         # 3. Internal boilerplate / repeated phrase self-check (always runs locally)
         if not ref_clean and not web_results:
             toks = [w.lower() for w in tokenize_words(raw)]
             sh5_list = [" ".join(toks[i : i + 5]) for i in range(max(0, len(toks) - 4))]
             dup_cnt = len(sh5_list) - len(set(sh5_list))
-            internal_dup = round(min(100.0, (dup_cnt / max(len(sh5_list), 1)) * 100.0), 1)
+            internal_dup = round(
+                min(100.0, (dup_cnt / max(len(sh5_list), 1)) * 100.0), 1
+            )
             sim_scores.append(internal_dup)
 
         similarity_pct = round(max(sim_scores) if sim_scores else 0.0, 1)
@@ -3021,8 +3738,10 @@ class PlagiarismChecker:
             "matched_sources": matched_sources[:8],
             "flagged_passages": flagged_passages[:12],
             "longest_shared_words": longest_run,
-            "status_note": status_note or (
-                "Checked live web sources + n-gram shingling." if web_checked
+            "status_note": status_note
+            or (
+                "Checked live web sources + n-gram shingling."
+                if web_checked
                 else "Checked n-gram shingling locally (enable Internet for live web match)."
             ),
         }

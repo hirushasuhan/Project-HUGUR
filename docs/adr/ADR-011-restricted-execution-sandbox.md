@@ -109,7 +109,8 @@ On every runner initialization, PAI conducts a **live behavioural canary self-te
 2. **Stub Probe**:
    - Stub must define every symbol (function, class) referenced by the tests:
      ```python
-     def stub_func(*a, **k): raise NotImplementedError("Stub probe")
+     def stub_func(*a, **k):
+         raise NotImplementedError("Stub probe")
      ```
    - Must fail against the stub to prove assertions are non-trivial.
 3. **False-Accept Quality Metric**:

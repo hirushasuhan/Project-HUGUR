@@ -25,10 +25,14 @@ def extract_python_code(raw_text: str) -> str:
     return raw_text.strip()
 
 
-def run_single_task_eval(code_str: str, entry_point: str, hidden_tests: List[Any], timeout_sec: float = 3.0) -> Tuple[bool, str]:
+def run_single_task_eval(
+    code_str: str, entry_point: str, hidden_tests: List[Any], timeout_sec: float = 3.0
+) -> Tuple[bool, str]:
     """Executes generated code in an isolated subprocess sandbox and runs hidden tests."""
     for idx, test_fn in enumerate(hidden_tests):
-        passed, msg = run_isolated_task_eval(code_str, entry_point, test_fn, timeout_sec=timeout_sec)
+        passed, msg = run_isolated_task_eval(
+            code_str, entry_point, test_fn, timeout_sec=timeout_sec
+        )
         if not passed:
             return False, f"Hidden test #{idx + 1} failed: {msg}"
     return True, "Passed all hidden tests"
@@ -75,7 +79,9 @@ def evaluate_model(
             raw_output = reasoner.reason(query=prompt, context=None, budget=budget)
             latency = round(time.time() - t0, 2)
             code = extract_python_code(raw_output)
-            passed, reason = run_single_task_eval(code, entry_point, task["hidden_tests"])
+            passed, reason = run_single_task_eval(
+                code, entry_point, task["hidden_tests"]
+            )
         except Exception as e:
             latency = round(time.time() - t0, 2)
             passed, reason = False, f"Reasoner error: {e}"
@@ -87,14 +93,16 @@ def evaluate_model(
         else:
             print(f"FAIL ({reason}) ({latency}s)")
 
-        results.append({
-            "task_id": task_id,
-            "name": name,
-            "passed": passed,
-            "reason": reason,
-            "latency_sec": latency,
-            "code_snippet": code[:200] if code else "",
-        })
+        results.append(
+            {
+                "task_id": task_id,
+                "name": name,
+                "passed": passed,
+                "reason": reason,
+                "latency_sec": latency,
+                "code_snippet": code[:200] if code else "",
+            }
+        )
 
     pass_rate = round((passed_count / len(tasks)) * 100.0, 1)
     summary = {
@@ -105,7 +113,9 @@ def evaluate_model(
         "date": "2026-10-07",
         "results": results,
     }
-    print(f"\nFinal Result for {model_name}: {passed_count}/{len(tasks)} passed ({pass_rate}%)")
+    print(
+        f"\nFinal Result for {model_name}: {passed_count}/{len(tasks)} passed ({pass_rate}%)"
+    )
     return summary
 
 
@@ -122,7 +132,10 @@ def main():
         ("stub", TemplateReasoner()),
         ("llama3.2:1b", LocalLLMReasoner(base_url=base_url, model="llama3.2:1b")),
         ("llama3.2:3b", LocalLLMReasoner(base_url=base_url, model="llama3.2:3b")),
-        ("qwen2.5-coder:1.5b", LocalLLMReasoner(base_url=base_url, model="qwen2.5-coder:1.5b")),
+        (
+            "qwen2.5-coder:1.5b",
+            LocalLLMReasoner(base_url=base_url, model="qwen2.5-coder:1.5b"),
+        ),
     ]
 
     all_summaries = {}

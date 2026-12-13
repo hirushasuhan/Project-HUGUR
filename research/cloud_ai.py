@@ -68,9 +68,11 @@ except ImportError:
     try:
         from research.internet_service import is_internet_enabled
     except ImportError:
+
         def is_internet_enabled() -> bool:
             flag = os.environ.get("PAI_INTERNET_ENABLED", "1").strip().lower()
             return flag not in ("0", "false", "no", "off")
+
 
 USER_AGENT = "PersonalAgenticAI/1.2 (Universal Cloud LLM Pool; Windows x64)"
 _SENSITIVE_REDIRECT_HEADERS = {"authorization", "cookie", "x-goog-api-key", "x-api-key"}
@@ -89,8 +91,14 @@ class _GuardedRedirect(urllib.request.HTTPRedirectHandler):
         validate_url(newurl, allow_private=self.allow_private)
         new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
         if new_req is not None:
-            orig_origin = (urlsplit(req.full_url).scheme.lower(), urlsplit(req.full_url).netloc.lower())
-            next_origin = (urlsplit(newurl).scheme.lower(), urlsplit(newurl).netloc.lower())
+            orig_origin = (
+                urlsplit(req.full_url).scheme.lower(),
+                urlsplit(req.full_url).netloc.lower(),
+            )
+            next_origin = (
+                urlsplit(newurl).scheme.lower(),
+                urlsplit(newurl).netloc.lower(),
+            )
             if orig_origin != next_origin:
                 for hdr_name, _ in list(new_req.header_items()):
                     if hdr_name.lower() in _SENSITIVE_REDIRECT_HEADERS:
@@ -127,12 +135,20 @@ def _guarded_urlopen(
     redirect_allow_private: Optional[bool] = None,
 ) -> Any:
     """Validate URL via net_guard before opening, preserving mocked urllib.request.urlopen."""
-    target_url = req_or_url.full_url if isinstance(req_or_url, urllib.request.Request) else str(req_or_url)
+    target_url = (
+        req_or_url.full_url
+        if isinstance(req_or_url, urllib.request.Request)
+        else str(req_or_url)
+    )
     validate_url(target_url, allow_private=allow_private)
     if getattr(urllib.request.urlopen, "__module__", None) != "urllib.request":
         return urllib.request.urlopen(req_or_url, timeout=timeout)
     handler = (
-        _GuardedRedirect(allow_private=allow_private if redirect_allow_private is None else redirect_allow_private)
+        _GuardedRedirect(
+            allow_private=allow_private
+            if redirect_allow_private is None
+            else redirect_allow_private
+        )
         if allow_redirects
         else _NoRedirect()
     )
@@ -141,7 +157,9 @@ def _guarded_urlopen(
 
 
 def _is_gemini_endpoint(endpoint: str) -> bool:
-    return (urlsplit(endpoint or "").hostname or "").lower() == "generativelanguage.googleapis.com"
+    return (
+        urlsplit(endpoint or "").hostname or ""
+    ).lower() == "generativelanguage.googleapis.com"
 
 
 def _is_openai_image_endpoint(endpoint: str) -> bool:
@@ -154,7 +172,9 @@ def _is_openai_image_endpoint(endpoint: str) -> bool:
     )
 
 
-def _is_unconditionally_blocked_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+def _is_unconditionally_blocked_ip(
+    ip: ipaddress.IPv4Address | ipaddress.IPv6Address,
+) -> bool:
     if ip.version == 6 and ip.ipv4_mapped is not None:
         return _is_unconditionally_blocked_ip(ip.ipv4_mapped)
     if ip.is_link_local or ip.is_unspecified:
@@ -169,8 +189,16 @@ def _is_vetted_loopback_url(url: str) -> bool:
     try:
         parts, raw_ips = validate_url((url or "").strip(), allow_private=True)
         resolved_ips = [ipaddress.ip_address(ip_str) for ip_str in raw_ips]
-        port = parts.port if parts.port is not None else (443 if parts.scheme.lower() == "https" else 80)
-        return bool(resolved_ips) and all(ip.is_loopback for ip in resolved_ips) and port in (11434, 3001)
+        port = (
+            parts.port
+            if parts.port is not None
+            else (443 if parts.scheme.lower() == "https" else 80)
+        )
+        return (
+            bool(resolved_ips)
+            and all(ip.is_loopback for ip in resolved_ips)
+            and port in (11434, 3001)
+        )
     except Exception:
         return False
 
@@ -187,8 +215,15 @@ def _validate_cloud_endpoint_url(url: str, allow_private: bool = False) -> str:
         if _is_unconditionally_blocked_ip(ip):
             raise UrlRejected(f"address {ip} is blocked by outbound policy")
 
-    port = parts.port if parts.port is not None else (443 if parts.scheme.lower() == "https" else 80)
-    is_vetted_loopback = all(ip.is_loopback for ip in resolved_ips) and port in (11434, 3001)
+    port = (
+        parts.port
+        if parts.port is not None
+        else (443 if parts.scheme.lower() == "https" else 80)
+    )
+    is_vetted_loopback = all(ip.is_loopback for ip in resolved_ips) and port in (
+        11434,
+        3001,
+    )
 
     if not is_vetted_loopback and not allow_private:
         validate_url(clean, allow_private=False)
@@ -196,6 +231,7 @@ def _validate_cloud_endpoint_url(url: str, allow_private: bool = False) -> str:
             raise UrlRejected("remote cloud endpoints must use https://")
 
     return clean
+
 
 CLOUD_PROVIDERS: Dict[str, Dict[str, Any]] = {
     "gemini": {
@@ -284,7 +320,10 @@ CLOUD_PROVIDERS: Dict[str, Dict[str, Any]] = {
         "endpoint": "https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1/chat/completions",
         "env_var": "CLOUDFLARE_API_KEY",
         "default_model": "@cf/meta/llama-3.3-70b-instruct",
-        "models": ["@cf/meta/llama-3.3-70b-instruct", "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b"],
+        "models": [
+            "@cf/meta/llama-3.3-70b-instruct",
+            "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b",
+        ],
         "type": "chat",
         "speed_rank": 75,
         "intel_rank": 82,
@@ -475,7 +514,10 @@ CLOUD_PROVIDERS: Dict[str, Dict[str, Any]] = {
         "endpoint": "https://api.siliconflow.com/v1/chat/completions",
         "env_var": "SILICONFLOW_API_KEY",
         "default_model": "Qwen/Qwen2.5-7B-Instruct",
-        "models": ["Qwen/Qwen2.5-7B-Instruct", "deepseek-ai/DeepSeek-R1-Distill-Qwen-7B"],
+        "models": [
+            "Qwen/Qwen2.5-7B-Instruct",
+            "deepseek-ai/DeepSeek-R1-Distill-Qwen-7B",
+        ],
         "type": "chat",
         "speed_rank": 82,
         "intel_rank": 86,
@@ -566,7 +608,10 @@ def _unprotect_stored_secret(raw_val: str, context: str) -> Tuple[Optional[str],
     try:
         return unprotect_secret(s), needs_migration
     except CredentialStoreError as exc:
-        print(f"[cloud_ai] Warning: unable to decrypt stored credential ({context}): {exc}", file=sys.stderr)
+        print(
+            f"[cloud_ai] Warning: unable to decrypt stored credential ({context}): {exc}",
+            file=sys.stderr,
+        )
         return None, False
 
 
@@ -588,7 +633,9 @@ def load_cloud_config() -> Dict[str, Any]:
         data = json.loads(p.read_text(encoding="utf-8"))
         if not isinstance(data, dict):
             return default_cfg
-        if "configured_models" not in data or not isinstance(data["configured_models"], list):
+        if "configured_models" not in data or not isinstance(
+            data["configured_models"], list
+        ):
             data["configured_models"] = []
         if "keys" not in data or not isinstance(data["keys"], dict):
             data["keys"] = {}
@@ -601,7 +648,9 @@ def load_cloud_config() -> Dict[str, Any]:
                 for idx, entry in enumerate(val):
                     if not entry or not str(entry).strip():
                         continue
-                    plain, mig = _unprotect_stored_secret(str(entry), f"keys.{prov}[{idx}]")
+                    plain, mig = _unprotect_stored_secret(
+                        str(entry), f"keys.{prov}[{idx}]"
+                    )
                     needs_migration = needs_migration or mig
                     if plain:
                         items.append(plain)
@@ -621,7 +670,9 @@ def load_cloud_config() -> Dict[str, Any]:
                 continue
             raw_k = cm.get("api_key")
             if raw_k and str(raw_k).strip():
-                plain, mig = _unprotect_stored_secret(str(raw_k), f"configured_models[{idx}]")
+                plain, mig = _unprotect_stored_secret(
+                    str(raw_k), f"configured_models[{idx}]"
+                )
                 needs_migration = needs_migration or mig
                 cm["api_key"] = plain if plain is not None else ""
 
@@ -643,7 +694,9 @@ def save_cloud_config(cfg: Dict[str, Any]) -> None:
             for prov, val in keys.items():
                 if isinstance(val, list):
                     protected_keys[prov] = [
-                        v if (not v or is_dpapi_protected(str(v))) else protect_secret(str(v).strip())
+                        v
+                        if (not v or is_dpapi_protected(str(v)))
+                        else protect_secret(str(v).strip())
                         for v in val
                         if str(v).strip()
                     ]
@@ -689,7 +742,9 @@ def mask_cloud_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
         new_keys: Dict[str, Any] = {}
         for prov, val in raw_keys.items():
             if isinstance(val, list):
-                new_keys[prov] = [_mask_secret_preview(str(v)) for v in val if str(v).strip()]
+                new_keys[prov] = [
+                    _mask_secret_preview(str(v)) for v in val if str(v).strip()
+                ]
             elif isinstance(val, str):
                 new_keys[prov] = _mask_secret_preview(val)
             else:
@@ -843,7 +898,14 @@ def add_configured_model(
     m_name = (model_name or "").strip()
     p_url = _validate_cloud_endpoint_url(provider_url, allow_private=allow_private)
     key = (api_key or "").strip()
-    m_type = "image" if "image" in model_type.lower() or any(x in m_name.lower() for x in ("imagen", "dall-e", "sd", "flux", "diffusion")) else "chat"
+    m_type = (
+        "image"
+        if "image" in model_type.lower()
+        or any(
+            x in m_name.lower() for x in ("imagen", "dall-e", "sd", "flux", "diffusion")
+        )
+        else "chat"
+    )
     prov = (provider or "custom").strip().lower()
 
     cfg = load_cloud_config()
@@ -857,7 +919,9 @@ def add_configured_model(
         "provider": prov,
     }
 
-    existing_idx = next((i for i, item in enumerate(configured) if item.get("model_name") == m_name), -1)
+    existing_idx = next(
+        (i for i, item in enumerate(configured) if item.get("model_name") == m_name), -1
+    )
     if existing_idx >= 0:
         configured[existing_idx] = entry
     else:
@@ -1059,26 +1123,65 @@ def resolve_local_virtual_model(virtual_model: str, installed_models: List[str])
         return None
 
     # 2. Semantic / domain affinity mapping
-    if vm == "auto:fast" or any(k in vm for k in ("flash", "lite", "mini", "fast", "speed", "turbo", "small", "e2b")):
+    if vm == "auto:fast" or any(
+        k in vm
+        for k in ("flash", "lite", "mini", "fast", "speed", "turbo", "small", "e2b")
+    ):
         # Ultra low-latency, lightweight fast models: 1b -> 1.5b -> 2b -> 3b
         fast_patterns = [
-            ":1b", "-1b", "1.5b", "e2b", ":2b", "-2b", ":3b", "-3b",
-            "qwen2.5-coder:1.5b", "llama3.2:1b", "llama3.2:3b", "gemma4:e2b",
-            "phi3:mini", "tiny"
+            ":1b",
+            "-1b",
+            "1.5b",
+            "e2b",
+            ":2b",
+            "-2b",
+            ":3b",
+            "-3b",
+            "qwen2.5-coder:1.5b",
+            "llama3.2:1b",
+            "llama3.2:3b",
+            "gemma4:e2b",
+            "phi3:mini",
+            "tiny",
         ]
         chosen = _find_first(fast_patterns)
         if chosen:
             return chosen
         return sorted(installed_models, key=lambda x: len(x))[0]
 
-    elif vm == "auto:smart" or any(k in vm for k in ("deepseek", "r1", "reason", "smart", "pro", "coder", "code", "bonsai", "ternary")):
+    elif vm == "auto:smart" or any(
+        k in vm
+        for k in (
+            "deepseek",
+            "r1",
+            "reason",
+            "smart",
+            "pro",
+            "coder",
+            "code",
+            "bonsai",
+            "ternary",
+        )
+    ):
         # Deep reasoning and code intelligence: Ternary Bonsai 2.5 -> DeepSeek R1 -> Coder -> 7b / 8b / 14b+
         smart_patterns = [
-            "ternary-bonsai-2.5", "bonsai",
-            "deepseek-r1", "r1:7b", "r1:8b", "r1:14b",
-            "qwen2.5-coder:7b", "qwen2.5-coder:14b", "qwen2.5-coder:32b",
-            "llama3.3", "llama3.1:8b", "mistral:7b", "qwen3.5:4b",
-            ":14b", ":8b", ":7b", "reason"
+            "ternary-bonsai-2.5",
+            "bonsai",
+            "deepseek-r1",
+            "r1:7b",
+            "r1:8b",
+            "r1:14b",
+            "qwen2.5-coder:7b",
+            "qwen2.5-coder:14b",
+            "qwen2.5-coder:32b",
+            "llama3.3",
+            "llama3.1:8b",
+            "mistral:7b",
+            "qwen3.5:4b",
+            ":14b",
+            ":8b",
+            ":7b",
+            "reason",
         ]
         chosen = _find_first(smart_patterns)
         if chosen:
@@ -1088,9 +1191,16 @@ def resolve_local_virtual_model(virtual_model: str, installed_models: List[str])
     else:  # "auto", "fusion", or default
         # Balanced all-rounder: Ternary Bonsai -> Coder -> DeepSeek -> Llama 3.2
         balanced_patterns = [
-            "ternary-bonsai-2.5", "bonsai",
-            "qwen2.5-coder:7b", "deepseek-r1:7b", "llama3.2:3b", "qwen3.5:4b",
-            "mistral:7b", "llama3.1:8b", "llama3.2:1b", "qwen2.5-coder:1.5b"
+            "ternary-bonsai-2.5",
+            "bonsai",
+            "qwen2.5-coder:7b",
+            "deepseek-r1:7b",
+            "llama3.2:3b",
+            "qwen3.5:4b",
+            "mistral:7b",
+            "llama3.1:8b",
+            "llama3.2:1b",
+            "qwen2.5-coder:1.5b",
         ]
         chosen = _find_first(balanced_patterns)
         if chosen:
@@ -1106,16 +1216,18 @@ def list_available_cloud_models() -> List[Dict[str, Any]]:
 
     # 1. Virtual models
     for vm_id, vm_desc in VIRTUAL_MODELS.items():
-        items.append({
-            "model": vm_id,
-            "provider": "virtual",
-            "display_provider": "HUGUR Virtual Model",
-            "provider_url": "",
-            "model_type": "chat",
-            "has_key": True,
-            "is_active": vm_id == cfg.get("active_model"),
-            "description": vm_desc,
-        })
+        items.append(
+            {
+                "model": vm_id,
+                "provider": "virtual",
+                "display_provider": "HUGUR Virtual Model",
+                "provider_url": "",
+                "model_type": "chat",
+                "has_key": True,
+                "is_active": vm_id == cfg.get("active_model"),
+                "description": vm_desc,
+            }
+        )
         seen_models.add(vm_id.lower())
 
     # 2. Configured custom models
@@ -1124,15 +1236,17 @@ def list_available_cloud_models() -> List[Dict[str, Any]]:
         if not m:
             continue
         seen_models.add(m.lower())
-        items.append({
-            "model": m,
-            "provider": cm.get("provider", "custom"),
-            "display_provider": cm.get("provider", "custom").title(),
-            "provider_url": cm.get("provider_url", ""),
-            "model_type": cm.get("model_type", "chat"),
-            "has_key": bool(cm.get("api_key")),
-            "is_active": m == cfg.get("active_model"),
-        })
+        items.append(
+            {
+                "model": m,
+                "provider": cm.get("provider", "custom"),
+                "display_provider": cm.get("provider", "custom").title(),
+                "provider_url": cm.get("provider_url", ""),
+                "model_type": cm.get("model_type", "chat"),
+                "has_key": bool(cm.get("api_key")),
+                "is_active": m == cfg.get("active_model"),
+            }
+        )
 
     # 3. Preset cloud providers
     for prov, meta in CLOUD_PROVIDERS.items():
@@ -1144,17 +1258,19 @@ def list_available_cloud_models() -> List[Dict[str, Any]]:
             if m.lower() in seen_models:
                 continue
             seen_models.add(m.lower())
-            items.append({
-                "model": m,
-                "provider": prov,
-                "display_provider": meta["display_name"],
-                "provider_url": meta.get("endpoint", ""),
-                "model_type": meta.get("type", "chat"),
-                "has_key": has_k,
-                "is_active": m == cfg.get("active_model"),
-                "speed_rank": meta.get("speed_rank", 70),
-                "intel_rank": meta.get("intel_rank", 70),
-            })
+            items.append(
+                {
+                    "model": m,
+                    "provider": prov,
+                    "display_provider": meta["display_name"],
+                    "provider_url": meta.get("endpoint", ""),
+                    "model_type": meta.get("type", "chat"),
+                    "has_key": has_k,
+                    "is_active": m == cfg.get("active_model"),
+                    "speed_rank": meta.get("speed_rank", 70),
+                    "intel_rank": meta.get("intel_rank", 70),
+                }
+            )
     return items
 
 
@@ -1169,7 +1285,12 @@ def generate_image_cloud(
 ) -> Tuple[bool, str, Optional[str], Optional[str]]:
     """Generate image using Gemini Imagen, OpenAI DALL-E, or local high-res fallback."""
     if not is_internet_enabled():
-        return False, "Internet access is disabled in settings (Offline Mode active).", None, None
+        return (
+            False,
+            "Internet access is disabled in settings (Offline Mode active).",
+            None,
+            None,
+        )
 
     prompt_clean = prompt.strip()
     if not prompt_clean:
@@ -1195,7 +1316,9 @@ def generate_image_cloud(
             endpoint = endpoint or "https://api.openai.com/v1/images/generations"
 
     # Never send a text/chat Gemini model name (e.g. gemini-3.8-flash) to :predict
-    imagen_model = target_model if "imagen" in target_model.lower() else "imagen-3.0-generate-002"
+    imagen_model = (
+        target_model if "imagen" in target_model.lower() else "imagen-3.0-generate-002"
+    )
 
     images_dir = Path.home() / ".pai" / "generated_images"
     images_dir.mkdir(parents=True, exist_ok=True)
@@ -1205,7 +1328,11 @@ def generate_image_cloud(
 
     def _sanitize_err_msg(err_obj: Any) -> str:
         msg = re.sub(r"\s+", " ", str(err_obj or "")).strip()
-        msg = re.sub(r"(?:[A-Za-z]:)?(?:\\\\|/)?(?:Users|home)(?:\\\\|/)[^\\\\/\s]+", "<user>", msg)
+        msg = re.sub(
+            r"(?:[A-Za-z]:)?(?:\\\\|/)?(?:Users|home)(?:\\\\|/)[^\\\\/\s]+",
+            "<user>",
+            msg,
+        )
         return msg[:180]
 
     # 1. Try Gemini Imagen
@@ -1215,7 +1342,11 @@ def generate_image_cloud(
             target_url = f"https://generativelanguage.googleapis.com/v1beta/models/{safe_model}:predict"
             payload = {
                 "instances": [{"prompt": prompt_clean}],
-                "parameters": {"sampleCount": 1, "aspectRatio": "1:1", "outputMimeType": "image/png"},
+                "parameters": {
+                    "sampleCount": 1,
+                    "aspectRatio": "1:1",
+                    "outputMimeType": "image/png",
+                },
             }
             req = urllib.request.Request(
                 target_url,
@@ -1244,7 +1375,11 @@ def generate_image_cloud(
     # 2. Try OpenAI DALL-E
     if key and endpoint and _is_openai_image_endpoint(endpoint):
         try:
-            target_url = endpoint if endpoint.endswith("/images/generations") else f"{endpoint.rstrip('/')}/images/generations"
+            target_url = (
+                endpoint
+                if endpoint.endswith("/images/generations")
+                else f"{endpoint.rstrip('/')}/images/generations"
+            )
             target_url = _validate_cloud_endpoint_url(target_url, allow_private=False)
             payload = {
                 "model": target_model if "dall-e" in target_model else "dall-e-3",
@@ -1256,7 +1391,11 @@ def generate_image_cloud(
             req = urllib.request.Request(
                 target_url,
                 data=json.dumps(payload).encode("utf-8"),
-                headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}", "User-Agent": USER_AGENT},
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {key}",
+                    "User-Agent": USER_AGENT,
+                },
                 method="POST",
             )
             with _guarded_urlopen(req, timeout=60.0, allow_private=False) as resp:
@@ -1275,8 +1414,12 @@ def generate_image_cloud(
                         return True, data_uri, str(out_file), filename
                     elif "url" in first:
                         img_url = str(first["url"]).strip()
-                        with _guarded_urlopen(img_url, timeout=30.0, allow_private=False) as img_resp:
-                            img_bytes, img_truncated = _read_bounded(img_resp, 16 * 1024 * 1024)
+                        with _guarded_urlopen(
+                            img_url, timeout=30.0, allow_private=False
+                        ) as img_resp:
+                            img_bytes, img_truncated = _read_bounded(
+                                img_resp, 16 * 1024 * 1024
+                            )
                             if img_truncated:
                                 raise ValueError("Downloaded image exceeded size limit")
                             out_file.write_bytes(img_bytes)
@@ -1306,11 +1449,23 @@ def generate_image_cloud(
             )
             with _guarded_urlopen(hf_req, timeout=60.0, allow_private=False) as hf_resp:
                 img_bytes, truncated = _read_bounded(hf_resp, 16 * 1024 * 1024)
-                if not truncated and (img_bytes.startswith(b"\x89PNG\r\n\x1a\n") or img_bytes.startswith(b"\xff\xd8\xff")):
+                if not truncated and (
+                    img_bytes.startswith(b"\x89PNG\r\n\x1a\n")
+                    or img_bytes.startswith(b"\xff\xd8\xff")
+                ):
                     out_file.write_bytes(img_bytes)
                     b64_data = base64.b64encode(img_bytes).decode("ascii")
-                    mime = "image/png" if img_bytes.startswith(b"\x89PNG") else "image/jpeg"
-                    return True, f"data:{mime};base64,{b64_data}", str(out_file), filename
+                    mime = (
+                        "image/png"
+                        if img_bytes.startswith(b"\x89PNG")
+                        else "image/jpeg"
+                    )
+                    return (
+                        True,
+                        f"data:{mime};base64,{b64_data}",
+                        str(out_file),
+                        filename,
+                    )
         except Exception as exc:
             backend_errors.append(f"HuggingFace: {_sanitize_err_msg(exc)}")
 
@@ -1326,22 +1481,38 @@ def generate_image_cloud(
             cf_req = urllib.request.Request(
                 cf_url,
                 data=json.dumps({"prompt": prompt_clean, "steps": 4}).encode("utf-8"),
-                headers={"Content-Type": "application/json", "Authorization": f"Bearer {cf_key}", "User-Agent": USER_AGENT},
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {cf_key}",
+                    "User-Agent": USER_AGENT,
+                },
                 method="POST",
             )
             with _guarded_urlopen(cf_req, timeout=60.0, allow_private=False) as cf_resp:
                 raw_cf, cf_trunc = _read_bounded(cf_resp, 16 * 1024 * 1024)
                 if not cf_trunc:
-                    if raw_cf.startswith(b"\x89PNG\r\n\x1a\n") or raw_cf.startswith(b"\xff\xd8\xff"):
+                    if raw_cf.startswith(b"\x89PNG\r\n\x1a\n") or raw_cf.startswith(
+                        b"\xff\xd8\xff"
+                    ):
                         out_file.write_bytes(raw_cf)
                         b64_data = base64.b64encode(raw_cf).decode("ascii")
-                        return True, f"data:image/png;base64,{b64_data}", str(out_file), filename
+                        return (
+                            True,
+                            f"data:image/png;base64,{b64_data}",
+                            str(out_file),
+                            filename,
+                        )
                     cf_json = json.loads(raw_cf.decode("utf-8", errors="replace"))
                     b64_cf = (cf_json.get("result") or {}).get("image")
                     if b64_cf:
                         img_bytes = base64.b64decode(b64_cf)
                         out_file.write_bytes(img_bytes)
-                        return True, f"data:image/png;base64,{b64_cf}", str(out_file), filename
+                        return (
+                            True,
+                            f"data:image/png;base64,{b64_cf}",
+                            str(out_file),
+                            filename,
+                        )
         except Exception as exc:
             backend_errors.append(f"Cloudflare: {_sanitize_err_msg(exc)}")
 
@@ -1353,10 +1524,14 @@ def generate_image_cloud(
             pol_url = f"https://image.pollinations.ai/prompt/{encoded_prompt}?model=flux&width=768&height=768&nologo=true"
             pol_req = urllib.request.Request(
                 pol_url,
-                headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) PAI-Desktop/1.5"},
+                headers={
+                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) PAI-Desktop/1.5"
+                },
                 method="GET",
             )
-            with _guarded_urlopen(pol_req, timeout=50.0, allow_private=False) as pol_resp:
+            with _guarded_urlopen(
+                pol_req, timeout=50.0, allow_private=False
+            ) as pol_resp:
                 img_bytes, pol_trunc = _read_bounded(pol_resp, 16 * 1024 * 1024)
                 if not pol_trunc and (
                     img_bytes.startswith(b"\x89PNG\r\n\x1a\n")
@@ -1365,17 +1540,38 @@ def generate_image_cloud(
                 ):
                     out_file.write_bytes(img_bytes)
                     b64_data = base64.b64encode(img_bytes).decode("ascii")
-                    mime = "image/png" if img_bytes.startswith(b"\x89PNG") else ("image/webp" if img_bytes.startswith(b"RIFF") else "image/jpeg")
-                    return True, f"data:{mime};base64,{b64_data}", str(out_file), filename
+                    mime = (
+                        "image/png"
+                        if img_bytes.startswith(b"\x89PNG")
+                        else (
+                            "image/webp"
+                            if img_bytes.startswith(b"RIFF")
+                            else "image/jpeg"
+                        )
+                    )
+                    return (
+                        True,
+                        f"data:{mime};base64,{b64_data}",
+                        str(out_file),
+                        filename,
+                    )
                 backend_errors.append("Pollinations returned a non-image payload")
         except urllib.error.HTTPError as he:
             retry_after = ""
             try:
-                retry_after = str(he.headers.get("Retry-After") or "").strip() if he.headers else ""
+                retry_after = (
+                    str(he.headers.get("Retry-After") or "").strip()
+                    if he.headers
+                    else ""
+                )
             except Exception:
                 pass
             if he.code in (402, 429):
-                wait_hint = f" (wait ~{retry_after}s)" if retry_after else " (1 free image per ~45s cooldown)"
+                wait_hint = (
+                    f" (wait ~{retry_after}s)"
+                    if retry_after
+                    else " (1 free image per ~45s cooldown)"
+                )
                 backend_errors.append(f"Pollinations free tier cooldown{wait_hint}")
             else:
                 backend_errors.append(f"Pollinations HTTP {he.code}")
@@ -1385,13 +1581,21 @@ def generate_image_cloud(
         # 5b. Secondary Free Keyless Cluster Fallback: AI Horde Anonymous API (no card or signup needed)
         if is_internet_enabled():
             try:
-                horde_submit_url = _validate_cloud_endpoint_url("https://stablehorde.net/api/v2/generate/async", allow_private=False)
-                horde_payload = json.dumps({
-                    "prompt": prompt_clean[:500],
-                    "params": {"width": 512, "height": 512, "steps": 16, "n": 1},
-                    "nsfw": False,
-                    "models": ["FLUX.1-schnell", "Deliberate", "AlbedoBase XL (SDXL)"],
-                }).encode("utf-8")
+                horde_submit_url = _validate_cloud_endpoint_url(
+                    "https://stablehorde.net/api/v2/generate/async", allow_private=False
+                )
+                horde_payload = json.dumps(
+                    {
+                        "prompt": prompt_clean[:500],
+                        "params": {"width": 512, "height": 512, "steps": 16, "n": 1},
+                        "nsfw": False,
+                        "models": [
+                            "FLUX.1-schnell",
+                            "Deliberate",
+                            "AlbedoBase XL (SDXL)",
+                        ],
+                    }
+                ).encode("utf-8")
                 horde_req = urllib.request.Request(
                     horde_submit_url,
                     data=horde_payload,
@@ -1402,58 +1606,120 @@ def generate_image_cloud(
                     },
                     method="POST",
                 )
-                with _guarded_urlopen(horde_req, timeout=15.0, allow_private=False) as h_resp:
+                with _guarded_urlopen(
+                    horde_req, timeout=15.0, allow_private=False
+                ) as h_resp:
                     raw_h, _ = _read_bounded(h_resp, 256 * 1024)
                     h_data = json.loads(raw_h.decode("utf-8", errors="replace"))
                     job_id = str(h_data.get("id") or "").strip()
                 if job_id and re.fullmatch(r"[a-zA-Z0-9-]{8,64}", job_id):
-                    check_url = _validate_cloud_endpoint_url(f"https://stablehorde.net/api/v2/generate/check/{job_id}", allow_private=False)
-                    status_url = _validate_cloud_endpoint_url(f"https://stablehorde.net/api/v2/generate/status/{job_id}", allow_private=False)
+                    check_url = _validate_cloud_endpoint_url(
+                        f"https://stablehorde.net/api/v2/generate/check/{job_id}",
+                        allow_private=False,
+                    )
+                    status_url = _validate_cloud_endpoint_url(
+                        f"https://stablehorde.net/api/v2/generate/status/{job_id}",
+                        allow_private=False,
+                    )
                     poll_deadline = time.time() + 45.0
                     is_done = False
                     while time.time() < poll_deadline and is_internet_enabled():
                         time.sleep(3.0)
-                        chk_req = urllib.request.Request(check_url, headers={"Client-Agent": "PAI-Desktop:1.5:github"}, method="GET")
-                        with _guarded_urlopen(chk_req, timeout=10.0, allow_private=False) as c_resp:
+                        chk_req = urllib.request.Request(
+                            check_url,
+                            headers={"Client-Agent": "PAI-Desktop:1.5:github"},
+                            method="GET",
+                        )
+                        with _guarded_urlopen(
+                            chk_req, timeout=10.0, allow_private=False
+                        ) as c_resp:
                             raw_c, _ = _read_bounded(c_resp, 128 * 1024)
                             c_data = json.loads(raw_c.decode("utf-8", errors="replace"))
-                            if c_data.get("done") or not c_data.get("is_possible", True):
+                            if c_data.get("done") or not c_data.get(
+                                "is_possible", True
+                            ):
                                 is_done = bool(c_data.get("done"))
                                 break
                     if is_done and is_internet_enabled():
-                        st_req = urllib.request.Request(status_url, headers={"Client-Agent": "PAI-Desktop:1.5:github"}, method="GET")
-                        with _guarded_urlopen(st_req, timeout=15.0, allow_private=False) as s_resp:
+                        st_req = urllib.request.Request(
+                            status_url,
+                            headers={"Client-Agent": "PAI-Desktop:1.5:github"},
+                            method="GET",
+                        )
+                        with _guarded_urlopen(
+                            st_req, timeout=15.0, allow_private=False
+                        ) as s_resp:
                             raw_s, _ = _read_bounded(s_resp, 1024 * 1024)
                             s_data = json.loads(raw_s.decode("utf-8", errors="replace"))
                             gens = s_data.get("generations") or []
                             if gens and gens[0].get("img"):
                                 img_ref = str(gens[0]["img"]).strip()
                                 if img_ref.startswith(("https://", "http://")):
-                                    img_dl_req = urllib.request.Request(img_ref, headers={"User-Agent": USER_AGENT}, method="GET")
-                                    with _guarded_urlopen(img_dl_req, timeout=25.0, allow_private=False) as img_r:
-                                        img_bytes, img_trunc = _read_bounded(img_r, 16 * 1024 * 1024)
+                                    img_dl_req = urllib.request.Request(
+                                        img_ref,
+                                        headers={"User-Agent": USER_AGENT},
+                                        method="GET",
+                                    )
+                                    with _guarded_urlopen(
+                                        img_dl_req, timeout=25.0, allow_private=False
+                                    ) as img_r:
+                                        img_bytes, img_trunc = _read_bounded(
+                                            img_r, 16 * 1024 * 1024
+                                        )
                                 else:
                                     img_bytes = base64.b64decode(img_ref)
                                     img_trunc = False
                                 if not img_trunc and (
                                     img_bytes.startswith(b"\x89PNG\r\n\x1a\n")
                                     or img_bytes.startswith(b"\xff\xd8\xff")
-                                    or (img_bytes.startswith(b"RIFF") and img_bytes[8:12] == b"WEBP")
+                                    or (
+                                        img_bytes.startswith(b"RIFF")
+                                        and img_bytes[8:12] == b"WEBP"
+                                    )
                                 ):
                                     out_file.write_bytes(img_bytes)
-                                    b64_data = base64.b64encode(img_bytes).decode("ascii")
-                                    mime = "image/png" if img_bytes.startswith(b"\x89PNG") else ("image/webp" if img_bytes.startswith(b"RIFF") else "image/jpeg")
-                                    return True, f"data:{mime};base64,{b64_data}", str(out_file), filename
-                    backend_errors.append("AI Horde free cluster timed out waiting for worker")
+                                    b64_data = base64.b64encode(img_bytes).decode(
+                                        "ascii"
+                                    )
+                                    mime = (
+                                        "image/png"
+                                        if img_bytes.startswith(b"\x89PNG")
+                                        else (
+                                            "image/webp"
+                                            if img_bytes.startswith(b"RIFF")
+                                            else "image/jpeg"
+                                        )
+                                    )
+                                    return (
+                                        True,
+                                        f"data:{mime};base64,{b64_data}",
+                                        str(out_file),
+                                        filename,
+                                    )
+                    backend_errors.append(
+                        "AI Horde free cluster timed out waiting for worker"
+                    )
             except Exception as exc:
                 backend_errors.append(f"AI Horde: {_sanitize_err_msg(exc)}")
 
     # 6. Local diffusion loopback fallback (stable-diffusion.cpp server / A1111 / Forge on :7860)
-    for local_ep in ("http://127.0.0.1:7860/sdapi/v1/txt2img", "http://localhost:7860/sdapi/v1/txt2img"):
+    for local_ep in (
+        "http://127.0.0.1:7860/sdapi/v1/txt2img",
+        "http://localhost:7860/sdapi/v1/txt2img",
+    ):
         try:
-            sd_payload = json.dumps({"prompt": prompt_clean, "steps": 20, "width": 512, "height": 512}).encode("utf-8")
-            sd_req = urllib.request.Request(local_ep, data=sd_payload, headers={"Content-Type": "application/json"}, method="POST")
-            with _guarded_urlopen(sd_req, timeout=8.0, allow_private=True, allow_redirects=False) as sd_resp:
+            sd_payload = json.dumps(
+                {"prompt": prompt_clean, "steps": 20, "width": 512, "height": 512}
+            ).encode("utf-8")
+            sd_req = urllib.request.Request(
+                local_ep,
+                data=sd_payload,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with _guarded_urlopen(
+                sd_req, timeout=8.0, allow_private=True, allow_redirects=False
+            ) as sd_resp:
                 raw_sd, sd_truncated = _read_bounded(sd_resp, 16 * 1024 * 1024)
                 if sd_truncated:
                     continue
@@ -1467,18 +1733,29 @@ def generate_image_cloud(
         except Exception:
             pass
 
-    detail_summary = "; ".join(backend_errors[:2]) if backend_errors else "Free image servers are temporarily busy."
-    return False, (
-        f"Image service is temporarily busy ({detail_summary}). "
-        "Please wait ~30-45 seconds and click Retry, switch to your local 'sd-turbo' model, "
-        "or add a free Gemini / HuggingFace / Cloudflare key in Cloud AI."
-    ), None, None
+    detail_summary = (
+        "; ".join(backend_errors[:2])
+        if backend_errors
+        else "Free image servers are temporarily busy."
+    )
+    return (
+        False,
+        (
+            f"Image service is temporarily busy ({detail_summary}). "
+            "Please wait ~30-45 seconds and click Retry, switch to your local 'sd-turbo' model, "
+            "or add a free Gemini / HuggingFace / Cloudflare key in Cloud AI."
+        ),
+        None,
+        None,
+    )
 
 
 # -----------------------------------------------------------------------------
 # Resilient Fallback Chain & Query Execution Engine
 # -----------------------------------------------------------------------------
-def _resolve_candidate_chain(requested_model: str, requested_prov: Optional[str] = None) -> List[Dict[str, Any]]:
+def _resolve_candidate_chain(
+    requested_model: str, requested_prov: Optional[str] = None
+) -> List[Dict[str, Any]]:
     """Build a prioritized candidate list of (provider, model, key) for fallback execution."""
     candidates: List[Dict[str, Any]] = []
     cfg = load_cloud_config()
@@ -1488,14 +1765,16 @@ def _resolve_candidate_chain(requested_model: str, requested_prov: Optional[str]
     # 1. Check configured custom models first
     for cm in cfg.get("configured_models", []):
         if cm.get("model_name") == req_m:
-            candidates.append({
-                "provider": cm.get("provider", "custom"),
-                "model": cm.get("model_name"),
-                "endpoint": cm.get("provider_url"),
-                "key": cm.get("api_key"),
-                "rpm_cap": 60,
-                "rpd_cap": 10000,
-            })
+            candidates.append(
+                {
+                    "provider": cm.get("provider", "custom"),
+                    "model": cm.get("model_name"),
+                    "endpoint": cm.get("provider_url"),
+                    "key": cm.get("api_key"),
+                    "rpm_cap": 60,
+                    "rpd_cap": 10000,
+                }
+            )
             return candidates
 
     # 2. Virtual model routing
@@ -1520,7 +1799,15 @@ def _resolve_candidate_chain(requested_model: str, requested_prov: Optional[str]
             "pollinations",
         ]
         if req_m == "auto:fast":
-            preferred_provs = ["cerebras", "groq", "gemini", "nvidia", "zhipu", "llm7", "kilo"]
+            preferred_provs = [
+                "cerebras",
+                "groq",
+                "gemini",
+                "nvidia",
+                "zhipu",
+                "llm7",
+                "kilo",
+            ]
         elif req_m == "auto:smart":
             preferred_provs = [
                 "gemini",
@@ -1541,17 +1828,19 @@ def _resolve_candidate_chain(requested_model: str, requested_prov: Optional[str]
             if keys:
                 def_m = meta.get("default_model") or (meta.get("models", [""])[0])
                 for k in keys:
-                    candidates.append({
-                        "provider": prov,
-                        "model": def_m,
-                        "endpoint": meta.get("endpoint"),
-                        "key": k,
-                        "rpm_cap": meta.get("rpm_cap", 30),
-                        "rpd_cap": meta.get("rpd_cap", 10000),
-                        "extra_headers": meta.get("extra_headers"),
-                        "anon_bearer": meta.get("anon_bearer"),
-                        "min_max_tokens": meta.get("min_max_tokens"),
-                    })
+                    candidates.append(
+                        {
+                            "provider": prov,
+                            "model": def_m,
+                            "endpoint": meta.get("endpoint"),
+                            "key": k,
+                            "rpm_cap": meta.get("rpm_cap", 30),
+                            "rpd_cap": meta.get("rpd_cap", 10000),
+                            "extra_headers": meta.get("extra_headers"),
+                            "anon_bearer": meta.get("anon_bearer"),
+                            "min_max_tokens": meta.get("min_max_tokens"),
+                        }
+                    )
         return candidates
 
     # 3. Explicit model requested
@@ -1566,61 +1855,81 @@ def _resolve_candidate_chain(requested_model: str, requested_prov: Optional[str]
 
     meta = CLOUD_PROVIDERS.get(target_prov, {})
     keys = get_provider_keys(target_prov)
-    endpoint = meta.get("endpoint") or cfg.get("custom_endpoint") or os.environ.get("PAI_API_BASE", "")
+    endpoint = (
+        meta.get("endpoint")
+        or cfg.get("custom_endpoint")
+        or os.environ.get("PAI_API_BASE", "")
+    )
 
     # Add primary candidates only if keys exist or provider supports zero-key access
     is_free_prov = meta.get("is_free", False)
     if keys:
         for k in keys:
-            candidates.append({
-                "provider": target_prov,
-                "model": req_m,
-                "endpoint": endpoint,
-                "key": k,
-                "rpm_cap": meta.get("rpm_cap", 30),
-                "rpd_cap": meta.get("rpd_cap", 10000),
-            })
-        # If user selected a specific preview/heavy model, also add reliable default_model as secondary fallback on same key
-        def_m = meta.get("default_model")
-        if def_m and def_m != req_m:
-            for k in keys:
-                candidates.append({
+            candidates.append(
+                {
                     "provider": target_prov,
-                    "model": def_m,
+                    "model": req_m,
                     "endpoint": endpoint,
                     "key": k,
                     "rpm_cap": meta.get("rpm_cap", 30),
                     "rpd_cap": meta.get("rpd_cap", 10000),
-                })
+                }
+            )
+        # If user selected a specific preview/heavy model, also add reliable default_model as secondary fallback on same key
+        def_m = meta.get("default_model")
+        if def_m and def_m != req_m:
+            for k in keys:
+                candidates.append(
+                    {
+                        "provider": target_prov,
+                        "model": def_m,
+                        "endpoint": endpoint,
+                        "key": k,
+                        "rpm_cap": meta.get("rpm_cap", 30),
+                        "rpd_cap": meta.get("rpd_cap", 10000),
+                    }
+                )
     elif is_free_prov:
-        candidates.append({
-            "provider": target_prov,
-            "model": req_m,
-            "endpoint": endpoint,
-            "key": "zero-key-open",
-            "rpm_cap": meta.get("rpm_cap", 30),
-            "rpd_cap": meta.get("rpd_cap", 10000),
-        })
+        candidates.append(
+            {
+                "provider": target_prov,
+                "model": req_m,
+                "endpoint": endpoint,
+                "key": "zero-key-open",
+                "rpm_cap": meta.get("rpm_cap", 30),
+                "rpd_cap": meta.get("rpd_cap", 10000),
+            }
+        )
 
     # Add fallback providers in chain (Groq, Cerebras, Gemini, OpenRouter, NVIDIA, Kilo)
-    for alt_prov in ("gemini", "groq", "cerebras", "nvidia", "openrouter", "kilo", "llm7"):
+    for alt_prov in (
+        "gemini",
+        "groq",
+        "cerebras",
+        "nvidia",
+        "openrouter",
+        "kilo",
+        "llm7",
+    ):
         if alt_prov != target_prov:
             alt_meta = CLOUD_PROVIDERS.get(alt_prov, {})
             alt_keys = get_provider_keys(alt_prov)
             if alt_keys:
                 alt_m = alt_meta.get("default_model") or alt_meta.get("models", [""])[0]
                 for k in alt_keys:
-                    candidates.append({
-                        "provider": alt_prov,
-                        "model": alt_m,
-                        "endpoint": alt_meta.get("endpoint"),
-                        "key": k,
-                        "rpm_cap": alt_meta.get("rpm_cap", 30),
-                        "rpd_cap": alt_meta.get("rpd_cap", 10000),
-                        "extra_headers": alt_meta.get("extra_headers"),
-                        "anon_bearer": alt_meta.get("anon_bearer"),
-                        "min_max_tokens": alt_meta.get("min_max_tokens"),
-                    })
+                    candidates.append(
+                        {
+                            "provider": alt_prov,
+                            "model": alt_m,
+                            "endpoint": alt_meta.get("endpoint"),
+                            "key": k,
+                            "rpm_cap": alt_meta.get("rpm_cap", 30),
+                            "rpd_cap": alt_meta.get("rpd_cap", 10000),
+                            "extra_headers": alt_meta.get("extra_headers"),
+                            "anon_bearer": alt_meta.get("anon_bearer"),
+                            "min_max_tokens": alt_meta.get("min_max_tokens"),
+                        }
+                    )
 
     return candidates
 
@@ -1666,7 +1975,11 @@ def _execute_single_cloud_request(
             clean_b64 = (img_b64 or "").strip()
             if not clean_b64:
                 continue
-            url_val = clean_b64 if clean_b64.startswith("data:") else f"data:image/png;base64,{clean_b64}"
+            url_val = (
+                clean_b64
+                if clean_b64.startswith("data:")
+                else f"data:image/png;base64,{clean_b64}"
+            )
             parts.append({"type": "image_url", "image_url": {"url": url_val}})
         if len(parts) > 1:
             user_content = parts
@@ -1737,8 +2050,20 @@ def _execute_single_cloud_request(
                     try:
                         ev = json.loads(data_str)
                         choices_list = ev.get("choices")
-                        ch0 = choices_list[0] if (isinstance(choices_list, list) and choices_list and isinstance(choices_list[0], dict)) else {}
-                        delta = ch0.get("delta") if isinstance(ch0.get("delta"), dict) else {}
+                        ch0 = (
+                            choices_list[0]
+                            if (
+                                isinstance(choices_list, list)
+                                and choices_list
+                                and isinstance(choices_list[0], dict)
+                            )
+                            else {}
+                        )
+                        delta = (
+                            ch0.get("delta")
+                            if isinstance(ch0.get("delta"), dict)
+                            else {}
+                        )
                         tok = delta.get("content") or ""
                         if tok:
                             pieces.append(tok)
@@ -1747,7 +2072,11 @@ def _execute_single_cloud_request(
                             except Exception:
                                 pass
                         elif not pieces:
-                            msg_obj = ch0.get("message") if isinstance(ch0.get("message"), dict) else {}
+                            msg_obj = (
+                                ch0.get("message")
+                                if isinstance(ch0.get("message"), dict)
+                                else {}
+                            )
                             msg_c = msg_obj.get("content") or ""
                             if msg_c:
                                 pieces.append(msg_c)
@@ -1814,16 +2143,26 @@ def run_model_fusion(
 
     if len(unique_provs) < 2:
         # Fall back to single auto request if less than 2 providers configured
-        return query_cloud_ai(prompt, system_prompt, model="auto", temperature=temperature, max_tokens=max_tokens)
+        return query_cloud_ai(
+            prompt,
+            system_prompt,
+            model="auto",
+            temperature=temperature,
+            max_tokens=max_tokens,
+        )
 
     panel_candidates = list(unique_provs.values())[:3]
     draft_responses: List[Tuple[str, str]] = []
 
     def _worker(cand):
-        ok, res, _ = _execute_single_cloud_request(cand, prompt, system_prompt, temperature, max_tokens, timeout)
+        ok, res, _ = _execute_single_cloud_request(
+            cand, prompt, system_prompt, temperature, max_tokens, timeout
+        )
         return cand["provider"], cand["model"], ok, res
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=len(panel_candidates)) as executor:
+    with concurrent.futures.ThreadPoolExecutor(
+        max_workers=len(panel_candidates)
+    ) as executor:
         futures = [executor.submit(_worker, c) for c in panel_candidates]
         for f in concurrent.futures.as_completed(futures):
             prov, mod, ok, text = f.result()
@@ -1831,7 +2170,10 @@ def run_model_fusion(
                 draft_responses.append((f"{prov} ({mod})", text))
 
     if not draft_responses:
-        return False, "All panel models in multi-model fusion failed to generate answers."
+        return (
+            False,
+            "All panel models in multi-model fusion failed to generate answers.",
+        )
 
     if len(draft_responses) == 1:
         return True, draft_responses[0][1]
@@ -1843,7 +2185,7 @@ def run_model_fusion(
 
     judge_prompt = (
         f"You are the Chief Intelligence Judge of HUGUR AI.\n"
-        f"The user asked:\n\"{prompt}\"\n\n"
+        f'The user asked:\n"{prompt}"\n\n'
         f"A panel of independent free AI models provided the following candidate drafts:\n\n"
         f"{chr(10).join(draft_blocks)}\n\n"
         f"Synthesize the single best, most accurate, comprehensive, and well-structured final response. "
@@ -1851,7 +2193,9 @@ def run_model_fusion(
     )
 
     judge_cand = panel_candidates[0]
-    ok_j, judge_text, _ = _execute_single_cloud_request(judge_cand, judge_prompt, system_prompt, 0.2, max_tokens, timeout)
+    ok_j, judge_text, _ = _execute_single_cloud_request(
+        judge_cand, judge_prompt, system_prompt, 0.2, max_tokens, timeout
+    )
     if ok_j and judge_text:
         return True, judge_text
 
@@ -1885,7 +2229,10 @@ def query_cloud_ai(
 
     candidates = _resolve_candidate_chain(target_model, requested_prov=provider)
     if not candidates:
-        return False, f"No cloud AI provider or API key configured for '{target_model}'. Add one in the Cloud AI tab."
+        return (
+            False,
+            f"No cloud AI provider or API key configured for '{target_model}'. Add one in the Cloud AI tab.",
+        )
 
     ledger = QuotaLedger.get_instance()
     attempt_errors: List[str] = []
@@ -1929,7 +2276,9 @@ def query_cloud_ai(
             )
             if ok:
                 est_toks = len(prompt.split()) + len(resp_text.split())
-                ledger.release_lease(lease_id, success=True, status_code=200, actual_tokens=est_toks)
+                ledger.release_lease(
+                    lease_id, success=True, status_code=200, actual_tokens=est_toks
+                )
                 return True, resp_text
             else:
                 if emitted_in_attempt and callable(on_reset):
@@ -1941,8 +2290,12 @@ def query_cloud_ai(
                 if status_code == 503:
                     ledger.release_lease(lease_id, success=False, status_code=200)
                 else:
-                    ledger.release_lease(lease_id, success=False, status_code=status_code)
-                attempt_errors.append(f"{prov}/{m_name} (HTTP {status_code}): {resp_text}")
+                    ledger.release_lease(
+                        lease_id, success=False, status_code=status_code
+                    )
+                attempt_errors.append(
+                    f"{prov}/{m_name} (HTTP {status_code}): {resp_text}"
+                )
         except Exception as exc:
             if emitted_in_attempt and callable(on_reset):
                 try:
@@ -1953,7 +2306,11 @@ def query_cloud_ai(
             attempt_errors.append(f"{prov}/{m_name}: {exc}")
 
     # All candidates in fallback chain exhausted
-    summary_err = "; ".join(attempt_errors[-3:]) if attempt_errors else "All cloud endpoints were throttled or in cooldown."
+    summary_err = (
+        "; ".join(attempt_errors[-3:])
+        if attempt_errors
+        else "All cloud endpoints were throttled or in cooldown."
+    )
     return False, f"Cloud AI fallback chain exhausted: {summary_err}"
 
 
@@ -1988,7 +2345,9 @@ def _probe_image_or_models_endpoint(
         models_url = base + "/models"
 
     try:
-        target_url = _validate_cloud_endpoint_url(models_url, allow_private=allow_private)
+        target_url = _validate_cloud_endpoint_url(
+            models_url, allow_private=allow_private
+        )
     except UrlRejected as exc:
         return False, f"URL rejected by outbound policy: {exc}", 0.0
 
@@ -2011,11 +2370,19 @@ def _probe_image_or_models_endpoint(
         ) as resp:
             _read_bounded(resp, 128 * 1024)
             elapsed = round(time.time() - t0, 3)
-            return True, f"Connection verified in {elapsed}s ({disp} models reachable)", elapsed
+            return (
+                True,
+                f"Connection verified in {elapsed}s ({disp} models reachable)",
+                elapsed,
+            )
     except urllib.error.HTTPError as exc:
         elapsed = round(time.time() - t0, 3)
         if exc.code in (401, 403):
-            return False, f"Authentication failed (HTTP {exc.code}): Invalid API key for {disp}.", elapsed
+            return (
+                False,
+                f"Authentication failed (HTTP {exc.code}): Invalid API key for {disp}.",
+                elapsed,
+            )
         return False, f"{disp} ping failed (HTTP {exc.code}): {exc.reason}", elapsed
     except urllib.error.URLError as exc:
         elapsed = round(time.time() - t0, 3)
@@ -2035,7 +2402,11 @@ def test_provider_connection(
 ) -> Tuple[bool, str, float]:
     """Test ping a cloud provider or custom model endpoint to verify connectivity, auth key, and latency."""
     if not is_internet_enabled():
-        return False, "Internet access is disabled in settings (Offline Mode active).", 0.0
+        return (
+            False,
+            "Internet access is disabled in settings (Offline Mode active).",
+            0.0,
+        )
 
     prov = (provider or "").strip().lower()
     raw_url = (provider_url or "").strip()
@@ -2059,16 +2430,32 @@ def test_provider_connection(
                     return False, f"URL rejected by outbound policy: {exc}", 0.0
 
     meta = CLOUD_PROVIDERS.get(prov, {})
-    disp = meta.get("display_name") or (urlsplit(ep).hostname if ep else "") or (prov.title() if prov else "Custom Endpoint")
+    disp = (
+        meta.get("display_name")
+        or (urlsplit(ep).hostname if ep else "")
+        or (prov.title() if prov else "Custom Endpoint")
+    )
     if not ep:
         return False, f"Unknown provider '{prov}'", 0.0
 
     parsed_ep = urlsplit(ep)
-    is_loopback_gateway = parsed_ep.hostname in ("127.0.0.1", "localhost", "::1") and parsed_ep.port in (11434, 3001)
-    k = (key or "").strip() or (get_provider_key(prov) if prov in CLOUD_PROVIDERS else None)
-    is_zero_key = bool(meta.get("zero_key", False)) or k == "zero-key-open" or is_loopback_gateway
+    is_loopback_gateway = parsed_ep.hostname in (
+        "127.0.0.1",
+        "localhost",
+        "::1",
+    ) and parsed_ep.port in (11434, 3001)
+    k = (key or "").strip() or (
+        get_provider_key(prov) if prov in CLOUD_PROVIDERS else None
+    )
+    is_zero_key = (
+        bool(meta.get("zero_key", False)) or k == "zero-key-open" or is_loopback_gateway
+    )
     if not k and not is_zero_key:
-        return False, f"No API key configured for {disp}. Please add an API key first.", 0.0
+        return (
+            False,
+            f"No API key configured for {disp}. Please add an API key first.",
+            0.0,
+        )
     if not k and is_zero_key:
         k = "zero-key-open"
 
@@ -2079,7 +2466,11 @@ def test_provider_connection(
     m = (model_name or "").strip() or meta.get("default_model") or "test"
     models_to_try = [m]
     if prov == "gemini" and not (model_name or "").strip():
-        for alt_m in ["gemini-3.1-flash-lite", "gemini-3-flash-preview", "gemini-3.5-flash"]:
+        for alt_m in [
+            "gemini-3.1-flash-lite",
+            "gemini-3-flash-preview",
+            "gemini-3.5-flash",
+        ]:
             if alt_m not in models_to_try:
                 models_to_try.append(alt_m)
 
@@ -2112,11 +2503,19 @@ def test_provider_connection(
         last_status = status_code
         if status_code in (401, 403):
             # Auth failure is deterministic; no need to retry with other models
-            return False, f"Authentication failed (HTTP {status_code}): Invalid API key for {disp}.", elapsed
+            return (
+                False,
+                f"Authentication failed (HTTP {status_code}): Invalid API key for {disp}.",
+                elapsed,
+            )
 
     elapsed = round(time.time() - t0, 3)
     if last_status == 429:
-        return False, f"Rate limit reached (HTTP 429) for {disp}. Please try again shortly.", elapsed
+        return (
+            False,
+            f"Rate limit reached (HTTP 429) for {disp}. Please try again shortly.",
+            elapsed,
+        )
     return False, f"{disp} ping failed (HTTP {last_status}): {last_reply}", elapsed
 
 
@@ -2148,7 +2547,9 @@ def format_cloud_status() -> str:
 
         free_tag = "[FREE TIER]" if meta.get("is_free") else ""
         lines.append(f"  â€¢ {meta['display_name']} ({prov}): {badge} {free_tag}")
-        lines.append(f"      Keys Registered: {key_count} | Today's Reqs: {q_stat['daily_requests']}")
+        lines.append(
+            f"      Keys Registered: {key_count} | Today's Reqs: {q_stat['daily_requests']}"
+        )
         models_str = ", ".join(meta.get("models", [])[:3])
         if models_str:
             lines.append(f"      Models: {models_str}")

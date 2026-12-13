@@ -46,7 +46,9 @@ def _resolve_repo_dir(project_path: str = "") -> Path:
     return Path.cwd().resolve()
 
 
-def _run_git(argv: List[str], cwd: Path, timeout: float = 20.0) -> Tuple[bool, str, str]:
+def _run_git(
+    argv: List[str], cwd: Path, timeout: float = 20.0
+) -> Tuple[bool, str, str]:
     try:
         kwargs: Dict[str, Any] = {
             "cwd": str(cwd),
@@ -60,7 +62,11 @@ def _run_git(argv: List[str], cwd: Path, timeout: float = 20.0) -> Tuple[bool, s
         if sys.platform == "win32":
             kwargs["creationflags"] = _NO_WINDOW
         proc = subprocess.run(["git"] + argv, **kwargs)
-        return proc.returncode == 0, (proc.stdout or "").strip(), (proc.stderr or "").strip()
+        return (
+            proc.returncode == 0,
+            (proc.stdout or "").strip(),
+            (proc.stderr or "").strip(),
+        )
     except Exception as exc:
         return False, "", str(exc)
 
@@ -104,9 +110,15 @@ def get_github_token_status() -> Dict[str, Any]:
     tok = _read_vault_github_token()
     if not tok:
         # Check environment cleanly without leaking secret
-        env_tok = (os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or "").strip()
+        env_tok = (
+            os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or ""
+        ).strip()
         if env_tok:
-            return {"configured": True, "source": "env", "masked": f"{env_tok[:4]}...{env_tok[-4:]}"}
+            return {
+                "configured": True,
+                "source": "env",
+                "masked": f"{env_tok[:4]}...{env_tok[-4:]}",
+            }
         return {"configured": False, "source": "none", "masked": ""}
     return {"configured": True, "source": "vault", "masked": f"{tok[:4]}...{tok[-4:]}"}
 
@@ -115,7 +127,9 @@ def _load_github_token() -> str:
     tok = _read_vault_github_token()
     if tok:
         return tok
-    env_tok = (os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or "").strip()
+    env_tok = (
+        os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or ""
+    ).strip()
     if env_tok:
         return env_tok
     # Optional read from Windows Git Credential Manager if user already signed in with Git
@@ -142,7 +156,10 @@ def _load_github_token() -> str:
 
 def _parse_github_owner_repo(remote_url: str) -> Optional[Tuple[str, str]]:
     u = (remote_url or "").strip()
-    m = re.search(r"github\.com[:/](?P<owner>[A-Za-z0-9_.-]+)/(?P<repo>[A-Za-z0-9_.-]+?)(?:\.git)?/?$", u)
+    m = re.search(
+        r"github\.com[:/](?P<owner>[A-Za-z0-9_.-]+)/(?P<repo>[A-Za-z0-9_.-]+?)(?:\.git)?/?$",
+        u,
+    )
     if not m:
         return None
     owner, repo = m.group("owner"), m.group("repo")
@@ -158,7 +175,11 @@ def _github_api_request(
     require_auth: bool = False,
 ) -> Tuple[bool, Any, str]:
     if not internet_service.is_internet_enabled():
-        return False, None, "Offline Air-Gap mode is active. Enable Internet access to reach GitHub API."
+        return (
+            False,
+            None,
+            "Offline Air-Gap mode is active. Enable Internet access to reach GitHub API.",
+        )
 
     url = f"https://api.github.com{endpoint if endpoint.startswith('/') else '/' + endpoint}"
     try:
@@ -186,7 +207,9 @@ def _github_api_request(
     if body_bytes is not None:
         headers["Content-Type"] = "application/json"
 
-    req = urllib.request.Request(url, data=body_bytes, headers=headers, method=method.upper())
+    req = urllib.request.Request(
+        url, data=body_bytes, headers=headers, method=method.upper()
+    )
     try:
         with urllib.request.urlopen(req, timeout=15) as resp:
             raw = resp.read(2 * 1024 * 1024).decode("utf-8", errors="replace")
@@ -199,7 +222,11 @@ def _github_api_request(
             err_msg = err_json.get("message") or err_body
         except Exception:
             err_msg = err_body or str(he)
-        return False, None, f"GitHub API HTTP {he.code}: {ingest.defang_envelope_markers(str(err_msg))}"
+        return (
+            False,
+            None,
+            f"GitHub API HTTP {he.code}: {ingest.defang_envelope_markers(str(err_msg))}",
+        )
     except Exception as exc:
         return False, None, f"GitHub API request error: {exc}"
 
@@ -229,10 +256,14 @@ def get_git_status_report(project_path: str = "") -> Dict[str, Any]:
     branch = branch_out.strip() or "HEAD"
 
     ok_st, st_out, _ = _run_git(["status", "--porcelain"], repo_root)
-    dirty_lines = [line for line in st_out.splitlines() if line.strip()] if ok_st else []
+    dirty_lines = (
+        [line for line in st_out.splitlines() if line.strip()] if ok_st else []
+    )
 
     ok_br, br_out, _ = _run_git(["branch", "--format=%(refname:short)"], repo_root)
-    branches = [b.strip() for b in br_out.splitlines() if b.strip()] if ok_br else [branch]
+    branches = (
+        [b.strip() for b in br_out.splitlines() if b.strip()] if ok_br else [branch]
+    )
 
     ok_rem, rem_out, _ = _run_git(["remote", "get-url", "origin"], repo_root)
     origin_url = rem_out.strip() if ok_rem else ""
@@ -241,14 +272,24 @@ def get_git_status_report(project_path: str = "") -> Dict[str, Any]:
     repo_html = f"https://github.com/{parsed[0]}/{parsed[1]}" if parsed else ""
 
     ahead, behind = 0, 0
-    ok_ab, ab_out, _ = _run_git(["rev-list", "--left-right", "--count", "HEAD...@{upstream}"], repo_root)
+    ok_ab, ab_out, _ = _run_git(
+        ["rev-list", "--left-right", "--count", "HEAD...@{upstream}"], repo_root
+    )
     if ok_ab and "\t" in ab_out:
         parts = ab_out.split("\t")
         if len(parts) == 2:
             ahead, behind = int(parts[0] or 0), int(parts[1] or 0)
 
     ok_log, log_out, _ = _run_git(["log", "-n", "5", "--oneline"], repo_root)
-    commits = [ingest.defang_envelope_markers(line.strip()) for line in log_out.splitlines() if line.strip()] if ok_log else []
+    commits = (
+        [
+            ingest.defang_envelope_markers(line.strip())
+            for line in log_out.splitlines()
+            if line.strip()
+        ]
+        if ok_log
+        else []
+    )
 
     md_lines = [
         f"### Git & GitHub Workspace Status (`{repo_slug}`)\n",
@@ -280,7 +321,9 @@ def get_git_status_report(project_path: str = "") -> Dict[str, Any]:
     }
 
 
-def get_github_ci_report(project_path: str = "", owner: str = "", repo: str = "") -> Dict[str, Any]:
+def get_github_ci_report(
+    project_path: str = "", owner: str = "", repo: str = ""
+) -> Dict[str, Any]:
     """Fetches GitHub Actions workflow runs + local `.github/workflows` files."""
     cwd = _resolve_repo_dir(project_path)
     if not owner or not repo:
@@ -312,7 +355,9 @@ def get_github_ci_report(project_path: str = "", owner: str = "", repo: str = ""
             ),
         }
 
-    ok, data, err = _github_api_request(f"/repos/{owner}/{repo}/actions/runs?per_page=8", require_auth=False)
+    ok, data, err = _github_api_request(
+        f"/repos/{owner}/{repo}/actions/runs?per_page=8", require_auth=False
+    )
     repo_slug = f"{owner}/{repo}"
     repo_html = f"https://github.com/{repo_slug}"
     if not ok:
@@ -364,7 +409,9 @@ def get_github_ci_report(project_path: str = "", owner: str = "", repo: str = ""
     }
 
 
-def get_github_prs_report(project_path: str = "", owner: str = "", repo: str = "") -> Dict[str, Any]:
+def get_github_prs_report(
+    project_path: str = "", owner: str = "", repo: str = ""
+) -> Dict[str, Any]:
     """Lists Pull Requests on GitHub remote cleanly."""
     cwd = _resolve_repo_dir(project_path)
     if not owner or not repo:
@@ -380,10 +427,18 @@ def get_github_prs_report(project_path: str = "", owner: str = "", repo: str = "
             "markdown": "### GitHub Pull Requests\n\n- No GitHub `origin` remote detected in active directory.",
         }
 
-    ok, data, err = _github_api_request(f"/repos/{owner}/{repo}/pulls?state=open&per_page=10", require_auth=False)
+    ok, data, err = _github_api_request(
+        f"/repos/{owner}/{repo}/pulls?state=open&per_page=10", require_auth=False
+    )
     repo_slug = f"{owner}/{repo}"
     if not ok:
-        return {"success": False, "kind": "github", "repo": repo_slug, "prs": [], "markdown": f"### PRs ({repo_slug})\n\n- Error: {err}"}
+        return {
+            "success": False,
+            "kind": "github",
+            "repo": repo_slug,
+            "prs": [],
+            "markdown": f"### PRs ({repo_slug})\n\n- Error: {err}",
+        }
 
     prs = [
         {
@@ -402,7 +457,9 @@ def get_github_prs_report(project_path: str = "", owner: str = "", repo: str = "
         md.append("- No open pull requests.")
     else:
         for pr in prs:
-            md.append(f"- **#{pr['number']} {pr['title']}** (`{pr['head']}` -> `{pr['base']}`) by `{pr['user']}`")
+            md.append(
+                f"- **#{pr['number']} {pr['title']}** (`{pr['head']}` -> `{pr['base']}`) by `{pr['user']}`"
+            )
     return {
         "success": True,
         "kind": "github",
@@ -422,13 +479,23 @@ def execute_github_mutation(action_spec: Dict[str, Any]) -> Dict[str, Any]:
     if op == "create_repo":
         repo_name = str(action_spec.get("repo_name") or cwd.name).strip()
         if not _SAFE_REPO_NAME_RE.match(repo_name):
-            return {"success": False, "error": f"Invalid GitHub repository name: '{repo_name}'."}
+            return {
+                "success": False,
+                "error": f"Invalid GitHub repository name: '{repo_name}'.",
+            }
         is_private = bool(action_spec.get("private", True))
-        desc = str(action_spec.get("description") or "Created with HUGUR Studio").strip()[:200]
+        desc = str(
+            action_spec.get("description") or "Created with HUGUR Studio"
+        ).strip()[:200]
         ok, data, err = _github_api_request(
             "/user/repos",
             method="POST",
-            payload={"name": repo_name, "description": desc, "private": is_private, "auto_init": False},
+            payload={
+                "name": repo_name,
+                "description": desc,
+                "private": is_private,
+                "auto_init": False,
+            },
             require_auth=True,
         )
         if not ok:
@@ -448,13 +515,15 @@ def execute_github_mutation(action_spec: Dict[str, Any]) -> Dict[str, Any]:
             _run_git(["remote", "add", "origin", clone_url], cwd)
 
         status_data = get_git_status_report(str(cwd))
-        status_data.update({
-            "success": True,
-            "repo": full_name,
-            "repo_url": html_url,
-            "summary": f"Created GitHub repository `{full_name}` and configured `origin`.",
-            "markdown": f"### GitHub Repository Created\n\n- **Repository**: [{full_name}]({html_url})\n- **Visibility**: {'Private' if is_private else 'Public'}\n- **Local Remote**: `origin` -> `{clone_url}`",
-        })
+        status_data.update(
+            {
+                "success": True,
+                "repo": full_name,
+                "repo_url": html_url,
+                "summary": f"Created GitHub repository `{full_name}` and configured `origin`.",
+                "markdown": f"### GitHub Repository Created\n\n- **Repository**: [{full_name}]({html_url})\n- **Visibility**: {'Private' if is_private else 'Public'}\n- **Local Remote**: `origin` -> `{clone_url}`",
+            }
+        )
         return status_data
 
     if op == "create_branch":
@@ -486,7 +555,9 @@ def execute_github_mutation(action_spec: Dict[str, Any]) -> Dict[str, Any]:
             return {"success": False, "error": err or out, "summary": err or out}
         st = get_git_status_report(str(cwd))
         st["summary"] = f"Git pull completed: {out or 'Already up to date.'}"
-        st["markdown"] = f"### Git Pull Completed\n\n```text\n{out or err}\n```\n\n" + st["markdown"]
+        st["markdown"] = (
+            f"### Git Pull Completed\n\n```text\n{out or err}\n```\n\n" + st["markdown"]
+        )
         return st
 
     if op == "push":
@@ -503,11 +574,15 @@ def execute_github_mutation(action_spec: Dict[str, Any]) -> Dict[str, Any]:
             return {"success": False, "error": err or out, "summary": err or out}
         st = get_git_status_report(str(cwd))
         st["summary"] = f"Pushed branch `{branch}` to `origin`."
-        st["markdown"] = f"### Git Push Succeeded (`{branch}`)\n\n```text\n{out or err or 'Pushed successfully.'}\n```"
+        st["markdown"] = (
+            f"### Git Push Succeeded (`{branch}`)\n\n```text\n{out or err or 'Pushed successfully.'}\n```"
+        )
         return st
 
     if op == "create_pr":
-        title = str(action_spec.get("title") or "Update from HUGUR Studio").strip()[:160]
+        title = str(action_spec.get("title") or "Update from HUGUR Studio").strip()[
+            :160
+        ]
         base = str(action_spec.get("base") or "main").strip()
         ok_rem, rem_out, _ = _run_git(["remote", "get-url", "origin"], cwd)
         parsed = _parse_github_owner_repo(rem_out if ok_rem else "")
@@ -518,7 +593,12 @@ def execute_github_mutation(action_spec: Dict[str, Any]) -> Dict[str, Any]:
         ok, data, err = _github_api_request(
             f"/repos/{parsed[0]}/{parsed[1]}/pulls",
             method="POST",
-            payload={"title": title, "head": head, "base": base, "body": str(action_spec.get("body") or "")},
+            payload={
+                "title": title,
+                "head": head,
+                "base": base,
+                "body": str(action_spec.get("body") or ""),
+            },
             require_auth=True,
         )
         if not ok:
@@ -538,13 +618,38 @@ def execute_github_mutation(action_spec: Dict[str, Any]) -> Dict[str, Any]:
 
 
 _STOPWORDS = {
-    "ekak", "hadanna", "create", "new", "aluth", "github", "git", "repo", "repository",
-    "branch", "please", "named", "called", "kiyala", "public", "private", "a", "an",
-    "the", "make", "setup", "to", "for", "with", "eka", "karanna",
+    "ekak",
+    "hadanna",
+    "create",
+    "new",
+    "aluth",
+    "github",
+    "git",
+    "repo",
+    "repository",
+    "branch",
+    "please",
+    "named",
+    "called",
+    "kiyala",
+    "public",
+    "private",
+    "a",
+    "an",
+    "the",
+    "make",
+    "setup",
+    "to",
+    "for",
+    "with",
+    "eka",
+    "karanna",
 }
 
 
-def _extract_target_token(raw: str, keyword_pat: str, allowed_slash: bool = False) -> str:
+def _extract_target_token(
+    raw: str, keyword_pat: str, allowed_slash: bool = False
+) -> str:
     char_cls = r"A-Za-z0-9._/\-" if allowed_slash else r"A-Za-z0-9._-"
     m_fwd = re.search(
         rf"(?:{keyword_pat})\s+(?:ekak\s+)?(?:(?:hadanna|create|named|called|karanna)\s+)*([{char_cls}]{{2,80}})",
@@ -575,21 +680,36 @@ def detect_github_intent(prompt: str) -> Optional[Dict[str, Any]]:
     low = raw.lower()
 
     # Guard against programming explanations ("how does git rebase work?")
-    if any(low.startswith(q) for q in ("what is ", "explain ", "how does ", "why does ")) and not low.startswith("/"):
+    if any(
+        low.startswith(q) for q in ("what is ", "explain ", "how does ", "why does ")
+    ) and not low.startswith("/"):
         return None
 
     # 1. Explicit slash commands
-    if low in ("/git", "/github", "/git status", "/github status") or low.startswith(("/github status", "/git status")):
+    if low in ("/git", "/github", "/git status", "/github status") or low.startswith(
+        ("/github status", "/git status")
+    ):
         return {"op": "status", "read_only": True}
     if low in ("/ci", "/github ci") or low.startswith(("/ci ", "/github ci ")):
         return {"op": "ci", "read_only": True}
-    if low in ("/pr", "/prs", "/github pr", "/github prs") or low.startswith(("/pr list", "/github pr list")):
+    if low in ("/pr", "/prs", "/github pr", "/github prs") or low.startswith(
+        ("/pr list", "/github pr list")
+    ):
         return {"op": "prs", "read_only": True}
     if low.startswith(("/github create repo ", "/github new repo ")):
         rest = raw.split(None, 3)[-1].strip()
         is_pub = "--public" in low or "public" in low.split()
-        rname = re.sub(r"\s*--?(?:public|private)\b", "", rest, flags=re.IGNORECASE).strip().split()[0]
-        return {"op": "create_repo", "repo_name": rname, "private": not is_pub, "read_only": False}
+        rname = (
+            re.sub(r"\s*--?(?:public|private)\b", "", rest, flags=re.IGNORECASE)
+            .strip()
+            .split()[0]
+        )
+        return {
+            "op": "create_repo",
+            "repo_name": rname,
+            "private": not is_pub,
+            "read_only": False,
+        }
     if low.startswith(("/branch ", "/github branch ", "/git branch ")):
         bname = raw.split(None, 2)[-1].strip().split()[0]
         if bname.lower() in ("list", "-a", ""):
@@ -605,41 +725,90 @@ def detect_github_intent(prompt: str) -> Optional[Dict[str, Any]]:
         return {"op": "pull", "read_only": False}
 
     # 2. Natural language (Singlish + English)
-    has_git = any(w in low for w in ("github", "git ", "branch", "repo", "repository", "ci ", "ci/", "actions", "pull request"))
+    has_git = any(
+        w in low
+        for w in (
+            "github",
+            "git ",
+            "branch",
+            "repo",
+            "repository",
+            "ci ",
+            "ci/",
+            "actions",
+            "pull request",
+        )
+    )
     if not has_git:
         return None
 
-    if ("ci " in low or "github actions" in low or "workflow" in low) and any(v in low for v in ("balanna", "check", "show", "status", "list", "view", "report")):
+    if ("ci " in low or "github actions" in low or "workflow" in low) and any(
+        v in low
+        for v in ("balanna", "check", "show", "status", "list", "view", "report")
+    ):
         return {"op": "ci", "read_only": True}
 
-    if ("pull request" in low or "prs" in low) and any(v in low for v in ("balanna", "check", "show", "list")):
+    if ("pull request" in low or "prs" in low) and any(
+        v in low for v in ("balanna", "check", "show", "list")
+    ):
         return {"op": "prs", "read_only": True}
 
-    if ("repo" in low or "repository" in low) and any(v in low for v in ("create", "new", "hadanna", "make", "setup")):
+    if ("repo" in low or "repository" in low) and any(
+        v in low for v in ("create", "new", "hadanna", "make", "setup")
+    ):
         rname = _extract_target_token(raw, r"repo(?:sitory)?", allowed_slash=False)
         is_pub = "public" in low
-        return {"op": "create_repo", "repo_name": rname, "private": not is_pub, "read_only": False}
+        return {
+            "op": "create_repo",
+            "repo_name": rname,
+            "private": not is_pub,
+            "read_only": False,
+        }
 
-    if "branch" in low and any(v in low for v in ("create", "new", "aluth", "hadanna", "make", "checkout")):
+    if "branch" in low and any(
+        v in low for v in ("create", "new", "aluth", "hadanna", "make", "checkout")
+    ):
         bname = _extract_target_token(raw, r"branch", allowed_slash=True)
         if bname:
             return {"op": "create_branch", "branch_name": bname, "read_only": False}
 
-    if any(p in low for p in ("git push", "github push", "push karanna", "push to github")):
+    if any(
+        p in low for p in ("git push", "github push", "push karanna", "push to github")
+    ):
         return {"op": "push", "read_only": False}
 
-    if any(p in low for p in ("git pull", "github pull", "pull karanna", "pull from github")):
+    if any(
+        p in low
+        for p in ("git pull", "github pull", "pull karanna", "pull from github")
+    ):
         return {"op": "pull", "read_only": False}
 
-    if any(p in low for p in ("git status", "github status", "git wisthara", "branch balanna", "check git")):
+    if any(
+        p in low
+        for p in (
+            "git status",
+            "github status",
+            "git wisthara",
+            "branch balanna",
+            "check git",
+        )
+    ):
         return {"op": "status", "read_only": True}
 
-    if low.startswith(("/deps", "/dependency", "/dependencies")) or "dependency doctor" in low or "audit dependencies" in low:
+    if (
+        low.startswith(("/deps", "/dependency", "/dependencies"))
+        or "dependency doctor" in low
+        or "audit dependencies" in low
+    ):
         return {"op": "deps", "read_only": True}
     if low.startswith(("/release-radar", "/radar")) or "release radar" in low:
         return {"op": "release_radar", "read_only": True}
     if low.startswith(("/scope", "/diff scope")) or "scope creep" in low:
-        return {"op": "scope_creep", "intent": raw.split(None, 1)[-1] if " " in raw else "", "read_only": True}
+        return {
+            "op": "scope_creep",
+            "intent": raw.split(None, 1)[-1] if " " in raw else "",
+            "read_only": True,
+        }
     if low.startswith(("/archaeology", "/blame-story", "/why-code")):
         target = raw.split(None, 1)[-1].strip() if " " in raw else ""
         return {"op": "archaeology", "file_path": target, "read_only": True}
@@ -647,39 +816,104 @@ def detect_github_intent(prompt: str) -> Optional[Dict[str, Any]]:
     return None
 
 
-_STDLIB_SHADOW_NAMES = frozenset({
-    "os", "sys", "json", "re", "math", "time", "datetime", "pathlib", "typing",
-    "asyncio", "subprocess", "socket", "threading", "collections", "itertools",
-    "functools", "hashlib", "hmac", "base64", "urllib", "http", "logging",
-    "unittest", "csv", "sqlite3", "shutil", "tempfile", "glob", "io",
-})
+_STDLIB_SHADOW_NAMES = frozenset(
+    {
+        "os",
+        "sys",
+        "json",
+        "re",
+        "math",
+        "time",
+        "datetime",
+        "pathlib",
+        "typing",
+        "asyncio",
+        "subprocess",
+        "socket",
+        "threading",
+        "collections",
+        "itertools",
+        "functools",
+        "hashlib",
+        "hmac",
+        "base64",
+        "urllib",
+        "http",
+        "logging",
+        "unittest",
+        "csv",
+        "sqlite3",
+        "shutil",
+        "tempfile",
+        "glob",
+        "io",
+    }
+)
 
-_ABANDONED_BACKPORTS = frozenset({
-    "enum34", "futures", "mock", "typing", "pathlib", "pathlib2", "ipaddress",
-    "configparser", "backports.functools-lru-cache", "unittest2", "nose",
-})
+_ABANDONED_BACKPORTS = frozenset(
+    {
+        "enum34",
+        "futures",
+        "mock",
+        "typing",
+        "pathlib",
+        "pathlib2",
+        "ipaddress",
+        "configparser",
+        "backports.functools-lru-cache",
+        "unittest2",
+        "nose",
+    }
+)
 
 
-def get_git_file_archaeology(file_path: str, project_path: Optional[str] = None, limit: int = 12) -> Dict[str, Any]:
+def get_git_file_archaeology(
+    file_path: str, project_path: Optional[str] = None, limit: int = 12
+) -> Dict[str, Any]:
     """Commit Archaeologist (offline local git history): traces origin, edits & co-changed files."""
     cwd = _resolve_repo_dir(project_path or "")
     clean_fp = (file_path or "").strip().strip("\"'`")
     if not clean_fp:
-        ok_top, out_top, _ = _run_git(["log", "-n", str(min(10, limit)), "--oneline"], cwd)
+        ok_top, out_top, _ = _run_git(
+            ["log", "-n", str(min(10, limit)), "--oneline"], cwd
+        )
         if not ok_top:
-            return {"success": False, "error": "Not a Git repository or no commits found."}
+            return {
+                "success": False,
+                "error": "Not a Git repository or no commits found.",
+            }
         return {
             "success": True,
             "kind": "github",
             "title": "Git Recent Commit History",
-            "markdown": "### Commit Archaeologist (Recent Commits)\n\n```text\n" + out_top + "\n```\n\nProvide a file path (`/archaeology path/to/file.py`) to inspect its introducing commit and companion files.",
+            "markdown": "### Commit Archaeologist (Recent Commits)\n\n```text\n"
+            + out_top
+            + "\n```\n\nProvide a file path (`/archaeology path/to/file.py`) to inspect its introducing commit and companion files.",
         }
     if ".." in Path(clean_fp).parts or Path(clean_fp).is_absolute():
-        return {"success": False, "error": "Invalid relative workspace path for archaeology inspection."}
+        return {
+            "success": False,
+            "error": "Invalid relative workspace path for archaeology inspection.",
+        }
 
-    ok, out, err = _run_git(["log", "--follow", f"-n{limit}", "--stat", "--format=%h|%an|%ad|%s", "--date=short", "--", clean_fp], cwd)
+    ok, out, err = _run_git(
+        [
+            "log",
+            "--follow",
+            f"-n{limit}",
+            "--stat",
+            "--format=%h|%an|%ad|%s",
+            "--date=short",
+            "--",
+            clean_fp,
+        ],
+        cwd,
+    )
     if not ok or not out:
-        return {"success": False, "error": err or f"No git history found for '{clean_fp}'."}
+        return {
+            "success": False,
+            "error": err or f"No git history found for '{clean_fp}'.",
+        }
 
     commits: List[Dict[str, str]] = []
     companion_counts: Dict[str, int] = {}
@@ -687,7 +921,14 @@ def get_git_file_archaeology(file_path: str, project_path: Optional[str] = None,
         if "|" in line and line.count("|") >= 3:
             parts = line.split("|", 3)
             if len(parts[0].strip()) >= 6 and " " not in parts[0].strip():
-                commits.append({"hash": parts[0].strip(), "author": parts[1].strip(), "date": parts[2].strip(), "subject": parts[3].strip()})
+                commits.append(
+                    {
+                        "hash": parts[0].strip(),
+                        "author": parts[1].strip(),
+                        "date": parts[2].strip(),
+                        "subject": parts[3].strip(),
+                    }
+                )
                 continue
         m_stat = re.match(r"^\s+([^|\s]+)\s+\|\s+", line)
         if m_stat:
@@ -700,20 +941,34 @@ def get_git_file_archaeology(file_path: str, project_path: Optional[str] = None,
     if commits:
         origin = commits[-1]
         latest = commits[0]
-        md.append(f"- **Oldest Tracked Origin (in last {limit})**: `{origin['hash']}` ({origin['date']}) by **{origin['author']}** — _{origin['subject']}_")
-        md.append(f"- **Latest Change**: `{latest['hash']}` ({latest['date']}) — _{latest['subject']}_\n")
+        md.append(
+            f"- **Oldest Tracked Origin (in last {limit})**: `{origin['hash']}` ({origin['date']}) by **{origin['author']}** — _{origin['subject']}_"
+        )
+        md.append(
+            f"- **Latest Change**: `{latest['hash']}` ({latest['date']}) — _{latest['subject']}_\n"
+        )
         md.append("| Commit | Date | Author | Intent Message |")
         md.append("|---|---|---|---|")
         for c in commits[:10]:
-            md.append(f"| `{c['hash']}` | {c['date']} | {c['author']} | {c['subject'].replace('|', '/')} |")
+            md.append(
+                f"| `{c['hash']}` | {c['date']} | {c['author']} | {c['subject'].replace('|', '/')} |"
+            )
     if companions:
         md.append("\n#### Co-Changed Companion Files")
         for comp, cnt in companions:
             md.append(f"- `{comp}` ({cnt} co-edits)")
-    return {"success": True, "kind": "github", "title": f"Archaeology: {clean_fp}", "commits": commits, "markdown": "\n".join(md)}
+    return {
+        "success": True,
+        "kind": "github",
+        "title": f"Archaeology: {clean_fp}",
+        "commits": commits,
+        "markdown": "\n".join(md),
+    }
 
 
-def analyze_diff_scope_creep(project_path: Optional[str] = None, stated_intent: str = "") -> Dict[str, Any]:
+def analyze_diff_scope_creep(
+    project_path: Optional[str] = None, stated_intent: str = ""
+) -> Dict[str, Any]:
     """Scope Creep Detector (offline): inspects git diff against intent and classifies changes."""
     cwd = _resolve_repo_dir(project_path or "")
     ok_st, out_st, err_st = _run_git(["status", "--short"], cwd)
@@ -730,9 +985,20 @@ def analyze_diff_scope_creep(project_path: Optional[str] = None, stated_intent: 
         dels = int(parts[1]) if parts[1].isdigit() else 0
         fp = parts[2].strip()
         low_fp = fp.lower()
-        if any(x in low_fp for x in ("requirements", "package.json", "cargo.toml", "pyproject.toml", "lock")):
+        if any(
+            x in low_fp
+            for x in (
+                "requirements",
+                "package.json",
+                "cargo.toml",
+                "pyproject.toml",
+                "lock",
+            )
+        ):
             cat = "deps"
-        elif low_fp.startswith(".github/") or any(x in low_fp for x in ("tauri.conf", ".yml", ".yaml", "config")):
+        elif low_fp.startswith(".github/") or any(
+            x in low_fp for x in ("tauri.conf", ".yml", ".yaml", "config")
+        ):
             cat = "config_ci"
         elif "test" in low_fp:
             cat = "tests"
@@ -741,11 +1007,15 @@ def analyze_diff_scope_creep(project_path: Optional[str] = None, stated_intent: 
         else:
             cat = "code"
         categories[cat] += 1
-        changed_files.append({"file": fp, "added": adds, "deleted": dels, "category": cat})
+        changed_files.append(
+            {"file": fp, "added": adds, "deleted": dels, "category": cat}
+        )
 
     signals: List[str] = []
     if len(changed_files) > 10:
-        signals.append(f"Broad diff footprint ({len(changed_files)} modified tracked files)")
+        signals.append(
+            f"Broad diff footprint ({len(changed_files)} modified tracked files)"
+        )
     if categories["deps"] > 0 and categories["code"] > 0:
         signals.append("Dependency manifest edited alongside feature code")
     if categories["config_ci"] > 0 and categories["code"] > 0:
@@ -757,14 +1027,24 @@ def analyze_diff_scope_creep(project_path: Optional[str] = None, stated_intent: 
     md = ["### Scope Creep Diff Audit\n"]
     if stated_intent:
         md.append(f"- **Stated Intent**: _{stated_intent[:160]}_")
-    md.append(f"- **Tracked Modified Files**: {len(changed_files)} (Code: {categories['code']}, Tests: {categories['tests']}, Deps: {categories['deps']}, Config/CI: {categories['config_ci']}, Docs: {categories['docs']})")
+    md.append(
+        f"- **Tracked Modified Files**: {len(changed_files)} (Code: {categories['code']}, Tests: {categories['tests']}, Deps: {categories['deps']}, Config/CI: {categories['config_ci']}, Docs: {categories['docs']})"
+    )
     if signals:
         md.append("\n#### Scope Warnings")
         for s in signals:
             md.append(f"- {s}")
     else:
         md.append("\n- Diff scope looks focused across tracked files.")
-    return {"success": True, "kind": "github", "title": "Scope Creep Audit", "dirty_count": len(out_st.splitlines()), "changed_files": changed_files, "signals": signals, "markdown": "\n".join(md)}
+    return {
+        "success": True,
+        "kind": "github",
+        "title": "Scope Creep Audit",
+        "dirty_count": len(out_st.splitlines()),
+        "changed_files": changed_files,
+        "signals": signals,
+        "markdown": "\n".join(md),
+    }
 
 
 def audit_dependency_manifest(project_path: Optional[str] = None) -> Dict[str, Any]:
@@ -777,7 +1057,9 @@ def audit_dependency_manifest(project_path: Optional[str] = None) -> Dict[str, A
     if req_file.is_file():
         scanned.append("requirements.txt")
         seen_pkgs: set[str] = set()
-        for ln_no, raw_ln in enumerate(req_file.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+        for ln_no, raw_ln in enumerate(
+            req_file.read_text(encoding="utf-8", errors="replace").splitlines(), 1
+        ):
             clean = raw_ln.split("#", 1)[0].strip()
             if not clean or clean.startswith("-"):
                 continue
@@ -787,13 +1069,41 @@ def audit_dependency_manifest(project_path: Optional[str] = None) -> Dict[str, A
             pkg = m.group(1).lower().replace("_", "-")
             spec = m.group(2).strip()
             if pkg in _STDLIB_SHADOW_NAMES:
-                findings.append({"file": "requirements.txt", "pkg": pkg, "severity": "HIGH", "issue": f"Line {ln_no}: Shadows Python stdlib module `{pkg}`."})
+                findings.append(
+                    {
+                        "file": "requirements.txt",
+                        "pkg": pkg,
+                        "severity": "HIGH",
+                        "issue": f"Line {ln_no}: Shadows Python stdlib module `{pkg}`.",
+                    }
+                )
             if pkg in _ABANDONED_BACKPORTS:
-                findings.append({"file": "requirements.txt", "pkg": pkg, "severity": "MEDIUM", "issue": f"Line {ln_no}: Obsolete/backport package `{pkg}` on Python 3.12+."})
+                findings.append(
+                    {
+                        "file": "requirements.txt",
+                        "pkg": pkg,
+                        "severity": "MEDIUM",
+                        "issue": f"Line {ln_no}: Obsolete/backport package `{pkg}` on Python 3.12+.",
+                    }
+                )
             if not spec:
-                findings.append({"file": "requirements.txt", "pkg": pkg, "severity": "LOW", "issue": f"Line {ln_no}: Unpinned dependency `{pkg}` (consider `==` or `>=,<`)."})
+                findings.append(
+                    {
+                        "file": "requirements.txt",
+                        "pkg": pkg,
+                        "severity": "LOW",
+                        "issue": f"Line {ln_no}: Unpinned dependency `{pkg}` (consider `==` or `>=,<`).",
+                    }
+                )
             if pkg in seen_pkgs:
-                findings.append({"file": "requirements.txt", "pkg": pkg, "severity": "MEDIUM", "issue": f"Line {ln_no}: Duplicate dependency entry `{pkg}`."})
+                findings.append(
+                    {
+                        "file": "requirements.txt",
+                        "pkg": pkg,
+                        "severity": "MEDIUM",
+                        "issue": f"Line {ln_no}: Duplicate dependency entry `{pkg}`.",
+                    }
+                )
             seen_pkgs.add(pkg)
 
     pkg_json = root / "package.json"
@@ -805,41 +1115,89 @@ def audit_dependency_manifest(project_path: Optional[str] = None) -> Dict[str, A
             dev_deps = pdata.get("devDependencies") or {}
             overlap = sorted(set(deps.keys()) & set(dev_deps.keys()))
             for o in overlap:
-                findings.append({"file": "package.json", "pkg": o, "severity": "LOW", "issue": "Listed in both `dependencies` and `devDependencies`."})
-            for d_map_name, d_map in (("dependencies", deps), ("devDependencies", dev_deps)):
+                findings.append(
+                    {
+                        "file": "package.json",
+                        "pkg": o,
+                        "severity": "LOW",
+                        "issue": "Listed in both `dependencies` and `devDependencies`.",
+                    }
+                )
+            for d_map_name, d_map in (
+                ("dependencies", deps),
+                ("devDependencies", dev_deps),
+            ):
                 for k, v in d_map.items():
                     if str(v).strip() in ("*", "latest", ""):
-                        findings.append({"file": "package.json", "pkg": str(k), "severity": "MEDIUM", "issue": f"Wildcard/unpinned version `{v}` in `{d_map_name}`."})
+                        findings.append(
+                            {
+                                "file": "package.json",
+                                "pkg": str(k),
+                                "severity": "MEDIUM",
+                                "issue": f"Wildcard/unpinned version `{v}` in `{d_map_name}`.",
+                            }
+                        )
         except Exception as exc:
-            findings.append({"file": "package.json", "pkg": "-", "severity": "HIGH", "issue": f"Invalid JSON: {exc}"})
+            findings.append(
+                {
+                    "file": "package.json",
+                    "pkg": "-",
+                    "severity": "HIGH",
+                    "issue": f"Invalid JSON: {exc}",
+                }
+            )
 
     md = ["### Dependency Doctor Audit (Offline)\n"]
     md.append(f"- **Workspace**: `{root}`")
-    md.append(f"- **Manifests Scanned**: {', '.join(f'`{s}`' for s in scanned) if scanned else 'None found (`requirements.txt`, `package.json`)'}")
+    md.append(
+        f"- **Manifests Scanned**: {', '.join(f'`{s}`' for s in scanned) if scanned else 'None found (`requirements.txt`, `package.json`)'}"
+    )
     if findings:
         md.append(f"\nFound **{len(findings)}** issue(s):\n")
         md.append("| Severity | Manifest | Package | Finding |")
         md.append("|---|---|---|---|")
         for f in findings[:25]:
-            md.append(f"| **{f['severity']}** | `{f['file']}` | `{f['pkg']}` | {f['issue']} |")
+            md.append(
+                f"| **{f['severity']}** | `{f['file']}` | `{f['pkg']}` | {f['issue']} |"
+            )
     elif scanned:
-        md.append("\n- No stdlib-shadowing, obsolete backports, duplicate pins, or wildcard footguns detected.")
-    return {"success": True, "kind": "github", "title": "Dependency Doctor Report", "scanned": scanned, "findings": findings, "markdown": "\n".join(md)}
+        md.append(
+            "\n- No stdlib-shadowing, obsolete backports, duplicate pins, or wildcard footguns detected."
+        )
+    return {
+        "success": True,
+        "kind": "github",
+        "title": "Dependency Doctor Report",
+        "scanned": scanned,
+        "findings": findings,
+        "markdown": "\n".join(md),
+    }
 
 
-def get_release_radar_report(project_path: Optional[str] = None, max_repos: int = 4) -> Dict[str, Any]:
+def get_release_radar_report(
+    project_path: Optional[str] = None, max_repos: int = 4
+) -> Dict[str, Any]:
     """Release Radar (Air-Gap Gated): scans local manifest + GitHub releases for breaking/security signals."""
     offline_dep = audit_dependency_manifest(project_path)
     if not internet_service.is_internet_enabled():
-        offline_dep["markdown"] += "\n\n*(Offline Air-Gap Mode: remote GitHub release scan skipped; showing local manifest audit only.)*"
+        offline_dep["markdown"] += (
+            "\n\n*(Offline Air-Gap Mode: remote GitHub release scan skipped; showing local manifest audit only.)*"
+        )
         return offline_dep
     cwd = _resolve_repo_dir(project_path or "")
     ok_u, rem_u, _ = _run_git(["config", "--get", "remote.origin.url"], cwd)
     owner_repo = _parse_github_owner_repo(rem_u.strip()) if ok_u else None
     if not owner_repo:
         return offline_dep
-    ok_r, rel_data, _ = _github_api_request(f"/repos/{owner_repo[0]}/{owner_repo[1]}/releases?per_page={max_repos}", method="GET", require_auth=False)
-    lines = [offline_dep["markdown"], f"\n#### Recent GitHub Releases (`{owner_repo[0]}/{owner_repo[1]}`)"]
+    ok_r, rel_data, _ = _github_api_request(
+        f"/repos/{owner_repo[0]}/{owner_repo[1]}/releases?per_page={max_repos}",
+        method="GET",
+        require_auth=False,
+    )
+    lines = [
+        offline_dep["markdown"],
+        f"\n#### Recent GitHub Releases (`{owner_repo[0]}/{owner_repo[1]}`)",
+    ]
     if ok_r and isinstance(rel_data, list) and rel_data:
         lines.append("| Tag | Title | Channel | Published |")
         lines.append("|---|---|---|---|")

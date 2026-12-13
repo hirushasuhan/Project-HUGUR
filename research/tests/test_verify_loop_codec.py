@@ -200,7 +200,10 @@ class TestValueCodecNegativeControls(unittest.TestCase):
             encode_value(too_long)
         self.assertIn("1001 > 1000", str(ctx.exception).lower())
 
-        too_long_env = {"t": "list", "v": [{"t": "int", "v": 0}] * (MAX_COLLECTION_LENGTH + 1)}
+        too_long_env = {
+            "t": "list",
+            "v": [{"t": "int", "v": 0}] * (MAX_COLLECTION_LENGTH + 1),
+        }
         with self.assertRaises(CodecError) as ctx2:
             decode_value(too_long_env)
         self.assertIn("1001 > 1000", str(ctx2.exception).lower())
@@ -253,7 +256,7 @@ class TestValueCodecNegativeControls(unittest.TestCase):
             {"t": "unknown_type", "v": 123},
             {"t": "int", "v": "not an int"},
             {"t": "int", "v": True},  # bool is not int
-            {"t": "bool", "v": 1},    # 1 is not bool
+            {"t": "bool", "v": 1},  # 1 is not bool
             {"t": "tuple", "v": "not a list"},
             {"t": "dict", "v": [["only_one_item"]]},
         ]

@@ -22,7 +22,17 @@ with open(ps1_path, "w", encoding="utf-8") as f:
     f.write(ps_content)
 
 p = subprocess.run(
-    ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ps1_path, "My Title", out_txt, "D:\\ai"],
+    [
+        "powershell",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        ps1_path,
+        "My Title",
+        out_txt,
+        "D:\\ai",
+    ],
     capture_output=True,
     text=True,
 )

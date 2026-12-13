@@ -83,7 +83,10 @@ class MockModelServer:
                 if outer.handler_fn:
                     status_code, resp_payload = outer.handler_fn(data)
                 else:
-                    status_code, resp_payload = 200, {"response": "def add(a, b): return a + b"}
+                    status_code, resp_payload = (
+                        200,
+                        {"response": "def add(a, b): return a + b"},
+                    )
 
                 self.send_response(status_code)
                 self.send_header("Content-Type", "application/json")
@@ -130,11 +133,14 @@ class TestEvalHarness(unittest.TestCase):
         """Negative control: Mutating one byte of an eval set causes immediate refusal."""
         fake_registry = os.path.join(self.tmp_dir, "fake_hashes.json")
         with open(fake_registry, "w", encoding="utf-8") as f:
-            json.dump({
-                "file_hashes_sha256": {
-                    "research/eval_sets/coding_tasks.json": "0000000000000000000000000000000000000000000000000000000000000000",
-                }
-            }, f)
+            json.dump(
+                {
+                    "file_hashes_sha256": {
+                        "research/eval_sets/coding_tasks.json": "0000000000000000000000000000000000000000000000000000000000000000",
+                    }
+                },
+                f,
+            )
 
         with self.assertRaises(eval_harness.EvalSetIntegrityError) as ctx:
             eval_harness.verify_eval_set_hashes(
@@ -163,7 +169,9 @@ class TestEvalHarness(unittest.TestCase):
 
         allowed_example_assertions = set()
         for t in tasks_data:
-            for stmt in extract_example_assertions(t["prompt"], entry_point=t["entry_point"]):
+            for stmt in extract_example_assertions(
+                t["prompt"], entry_point=t["entry_point"]
+            ):
                 try:
                     allowed_example_assertions.add(ast.unparse(ast.parse(stmt)).strip())
                 except Exception:
@@ -179,7 +187,9 @@ class TestEvalHarness(unittest.TestCase):
 
             def visit_Name(self, node: ast.Name):
                 if node.id == "f":
-                    return ast.copy_location(ast.Name(id=self.ep_name, ctx=node.ctx), node)
+                    return ast.copy_location(
+                        ast.Name(id=self.ep_name, ctx=node.ctx), node
+                    )
                 return node
 
         for tid, fns in HIDDEN_TESTS.items():
@@ -193,9 +203,16 @@ class TestEvalHarness(unittest.TestCase):
                         for sub in ast.walk(node.body):
                             if isinstance(sub, ast.Constant):
                                 if isinstance(sub.value, str) and len(sub.value) >= 8:
-                                    if sub.value not in public_text and not sub.value.startswith("__"):
+                                    if (
+                                        sub.value not in public_text
+                                        and not sub.value.startswith("__")
+                                    ):
                                         secret_literals.add(sub.value)
-                                elif isinstance(sub.value, int) and not isinstance(sub.value, bool) and len(str(abs(sub.value))) >= 4:
+                                elif (
+                                    isinstance(sub.value, int)
+                                    and not isinstance(sub.value, bool)
+                                    and len(str(abs(sub.value))) >= 4
+                                ):
                                     if str(sub.value) not in public_text:
                                         secret_literals.add(str(sub.value))
 
@@ -207,8 +224,14 @@ class TestEvalHarness(unittest.TestCase):
                         if whole_assert not in allowed_example_assertions:
                             secret_assertions.add(whole_assert)
 
-        self.assertGreaterEqual(len(secret_assertions), 70, "Must extract whole hidden assertions across all 20 tasks")
-        self.assertGreaterEqual(len(secret_literals), 20, "Must extract non-trivial secret test literals")
+        self.assertGreaterEqual(
+            len(secret_assertions),
+            70,
+            "Must extract whole hidden assertions across all 20 tasks",
+        )
+        self.assertGreaterEqual(
+            len(secret_literals), 20, "Must extract non-trivial secret test literals"
+        )
 
         # 3. Run mock evaluation for several tasks
         def handle(req):
@@ -241,14 +264,28 @@ class TestEvalHarness(unittest.TestCase):
                 s_line = line.strip()
                 if s_line.startswith("assert "):
                     try:
-                        normalized_prompt_lines.add(ast.unparse(ast.parse(s_line)).strip())
+                        normalized_prompt_lines.add(
+                            ast.unparse(ast.parse(s_line)).strip()
+                        )
                     except Exception:
                         normalized_prompt_lines.add(s_line)
             for secret_assert in secret_assertions:
-                self.assertNotIn(secret_assert, p_text, f"Secret hidden assertion leaked in prompt: '{secret_assert}'")
-                self.assertNotIn(secret_assert, normalized_prompt_lines, f"Secret hidden assertion leaked in prompt: '{secret_assert}'")
+                self.assertNotIn(
+                    secret_assert,
+                    p_text,
+                    f"Secret hidden assertion leaked in prompt: '{secret_assert}'",
+                )
+                self.assertNotIn(
+                    secret_assert,
+                    normalized_prompt_lines,
+                    f"Secret hidden assertion leaked in prompt: '{secret_assert}'",
+                )
             for secret in secret_literals:
-                self.assertNotIn(secret, p_text, f"Secret hidden test literal leaked in prompt: '{secret}'")
+                self.assertNotIn(
+                    secret,
+                    p_text,
+                    f"Secret hidden test literal leaked in prompt: '{secret}'",
+                )
 
     def test_sandboxed_hidden_test_execution_clean(self):
         """Sandboxed hidden test runner successfully executes and passes valid solution."""
@@ -298,7 +335,9 @@ class TestEvalHarness(unittest.TestCase):
                 "        pass\n"
             )
 
-        res = eval_harness.run_hidden_tests("code_01", "parse_simple_csv", sol_path, timeout_sec=1.5)
+        res = eval_harness.run_hidden_tests(
+            "code_01", "parse_simple_csv", sol_path, timeout_sec=1.5
+        )
         self.assertFalse(res.passed)
         self.assertIn("timeout", str(res.error).lower())
 
@@ -318,11 +357,14 @@ class TestEvalHarness(unittest.TestCase):
             )
 
         # Enforce 128 MB sandbox limit
-        res = eval_harness.run_hidden_tests("code_01", "parse_simple_csv", sol_path, memory_mb=128.0)
+        res = eval_harness.run_hidden_tests(
+            "code_01", "parse_simple_csv", sol_path, memory_mb=128.0
+        )
         self.assertFalse(res.passed)
 
     def test_eval_harness_end_to_end_with_repeats(self):
         """Runs mock evaluation across 2 repeats and verifies explicit temperature, seed, and digest."""
+
         def handle(req):
             prompt = req.get("prompt", "")
             if "Write a Python test suite" in prompt:
@@ -358,12 +400,14 @@ class TestEvalHarness(unittest.TestCase):
 
         self.mock_server.handler_fn = handle
 
-        tasks = [{
-            "id": "code_03",
-            "name": "compact_number_formatter",
-            "entry_point": "compact_number_formatter",
-            "prompt": "Write a Python function `compact_number_formatter(n: int | float) -> str`",
-        }]
+        tasks = [
+            {
+                "id": "code_03",
+                "name": "compact_number_formatter",
+                "entry_point": "compact_number_formatter",
+                "prompt": "Write a Python function `compact_number_formatter(n: int | float) -> str`",
+            }
+        ]
         tasks_file = os.path.join(self.tmp_dir, "test_tasks.json")
         with open(tasks_file, "w", encoding="utf-8") as f:
             json.dump(tasks, f)
@@ -393,7 +437,9 @@ class TestEvalHarness(unittest.TestCase):
 
         # Check options received by mock model server
         gen_reqs = [r for r in self.mock_server.requests if "prompt" in r]
-        self.assertTrue(any(r.get("options", {}).get("temperature") == 0.0 for r in gen_reqs))
+        self.assertTrue(
+            any(r.get("options", {}).get("temperature") == 0.0 for r in gen_reqs)
+        )
         self.assertTrue(any(r.get("options", {}).get("seed") == 42 for r in gen_reqs))
 
         # Recompute parity
@@ -432,7 +478,9 @@ class TestEvalHarness(unittest.TestCase):
                     )
                 }
             else:
-                return 200, {"response": "```python\ndef deep_merge_dicts(base, update):\n    return {}\n```"}
+                return 200, {
+                    "response": "```python\ndef deep_merge_dicts(base, update):\n    return {}\n```"
+                }
 
         self.mock_server.handler_fn = handle
 
@@ -444,9 +492,13 @@ class TestEvalHarness(unittest.TestCase):
         }
 
         current_repeat = 1
-        rec1 = eval_harness.run_single_task_evaluation(task, "english", "test-model", repeat_idx=1)
+        rec1 = eval_harness.run_single_task_evaluation(
+            task, "english", "test-model", repeat_idx=1
+        )
         current_repeat = 2
-        rec2 = eval_harness.run_single_task_evaluation(task, "english", "test-model", repeat_idx=2)
+        rec2 = eval_harness.run_single_task_evaluation(
+            task, "english", "test-model", repeat_idx=2
+        )
 
         self.assertNotEqual(rec1.pass_at_1_repair3, rec2.pass_at_1_repair3)
 
@@ -457,25 +509,76 @@ class TestEvalHarness(unittest.TestCase):
     def test_mixed_jsonl_grouped_by_arm_and_model(self):
         """Mixed JSONL records are grouped per (arm, model) preventing cross-arm flip contamination."""
         rec_en1 = eval_harness.EvalRecord(
-            task_id="code_01", task_name="t1", entry_point="t1", repeat_idx=1, arm="english", model="m1",
-            model_digest=None, temperature=0.0, seed=42, exit_code=0, pai_verdict="PASS",
-            pass_at_1_zero_shot=True, pass_at_1_repair3=True, total_repairs=0, iterations=1,
-            hidden_test_result=eval_harness.HiddenTestResult(passed=True, total_assertions=1, passed_assertions=1),
-            is_false_accept=False, is_false_reject=False, wall_time_sec=1.0, host_ram_delta_mb=None,
+            task_id="code_01",
+            task_name="t1",
+            entry_point="t1",
+            repeat_idx=1,
+            arm="english",
+            model="m1",
+            model_digest=None,
+            temperature=0.0,
+            seed=42,
+            exit_code=0,
+            pai_verdict="PASS",
+            pass_at_1_zero_shot=True,
+            pass_at_1_repair3=True,
+            total_repairs=0,
+            iterations=1,
+            hidden_test_result=eval_harness.HiddenTestResult(
+                passed=True, total_assertions=1, passed_assertions=1
+            ),
+            is_false_accept=False,
+            is_false_reject=False,
+            wall_time_sec=1.0,
+            host_ram_delta_mb=None,
         )
         rec_en2 = eval_harness.EvalRecord(
-            task_id="code_01", task_name="t1", entry_point="t1", repeat_idx=2, arm="english", model="m1",
-            model_digest=None, temperature=0.0, seed=42, exit_code=0, pai_verdict="PASS",
-            pass_at_1_zero_shot=True, pass_at_1_repair3=True, total_repairs=0, iterations=1,
-            hidden_test_result=eval_harness.HiddenTestResult(passed=True, total_assertions=1, passed_assertions=1),
-            is_false_accept=False, is_false_reject=False, wall_time_sec=1.0, host_ram_delta_mb=None,
+            task_id="code_01",
+            task_name="t1",
+            entry_point="t1",
+            repeat_idx=2,
+            arm="english",
+            model="m1",
+            model_digest=None,
+            temperature=0.0,
+            seed=42,
+            exit_code=0,
+            pai_verdict="PASS",
+            pass_at_1_zero_shot=True,
+            pass_at_1_repair3=True,
+            total_repairs=0,
+            iterations=1,
+            hidden_test_result=eval_harness.HiddenTestResult(
+                passed=True, total_assertions=1, passed_assertions=1
+            ),
+            is_false_accept=False,
+            is_false_reject=False,
+            wall_time_sec=1.0,
+            host_ram_delta_mb=None,
         )
         rec_si1 = eval_harness.EvalRecord(
-            task_id="code_01", task_name="t1", entry_point="t1", repeat_idx=1, arm="singlish", model="m1",
-            model_digest=None, temperature=0.0, seed=42, exit_code=2, pai_verdict="FAIL",
-            pass_at_1_zero_shot=False, pass_at_1_repair3=False, total_repairs=3, iterations=4,
-            hidden_test_result=eval_harness.HiddenTestResult(passed=False, total_assertions=1, passed_assertions=0),
-            is_false_accept=False, is_false_reject=False, wall_time_sec=2.0, host_ram_delta_mb=None,
+            task_id="code_01",
+            task_name="t1",
+            entry_point="t1",
+            repeat_idx=1,
+            arm="singlish",
+            model="m1",
+            model_digest=None,
+            temperature=0.0,
+            seed=42,
+            exit_code=2,
+            pai_verdict="FAIL",
+            pass_at_1_zero_shot=False,
+            pass_at_1_repair3=False,
+            total_repairs=3,
+            iterations=4,
+            hidden_test_result=eval_harness.HiddenTestResult(
+                passed=False, total_assertions=1, passed_assertions=0
+            ),
+            is_false_accept=False,
+            is_false_reject=False,
+            wall_time_sec=2.0,
+            host_ram_delta_mb=None,
         )
 
         mixed_metrics = eval_harness.compute_eval_metrics([rec_en1, rec_en2, rec_si1])
@@ -484,15 +587,20 @@ class TestEvalHarness(unittest.TestCase):
         self.assertIn("english/m1", mixed_metrics["groups"])
         self.assertIn("singlish/m1", mixed_metrics["groups"])
         # English arm: both repeats passed -> flips == 0
-        self.assertEqual(mixed_metrics["groups"]["english/m1"]["total_flipping_tasks"], 0)
+        self.assertEqual(
+            mixed_metrics["groups"]["english/m1"]["total_flipping_tasks"], 0
+        )
         # Singlish arm: 1 repeat -> flips == 0
-        self.assertEqual(mixed_metrics["groups"]["singlish/m1"]["total_flipping_tasks"], 0)
+        self.assertEqual(
+            mixed_metrics["groups"]["singlish/m1"]["total_flipping_tasks"], 0
+        )
 
     def test_false_accept_detected(self):
         """
         False-accept detection:
         Model generates buggy self-tests that pass on wrong code, but fails hidden reference tests.
         """
+
         def handle(req):
             prompt = req.get("prompt", "")
             if "Write a Python test suite" in prompt:
@@ -525,7 +633,9 @@ class TestEvalHarness(unittest.TestCase):
             "prompt": "Write a Python function `evaluate_simple_expression(expr: str) -> int`",
         }
 
-        rec = eval_harness.run_single_task_evaluation(task, "english", "test-model", repeat_idx=1)
+        rec = eval_harness.run_single_task_evaluation(
+            task, "english", "test-model", repeat_idx=1
+        )
 
         # pai code verified against model's own tests
         self.assertEqual(rec.pai_verdict, "PASS")
@@ -539,6 +649,7 @@ class TestEvalHarness(unittest.TestCase):
 
     def test_model_server_crash_handled_gracefully(self):
         """Model server returning 500 does not crash the harness; marks task as failed."""
+
         def handle(req):
             return 500, {"error": "Server internal error"}
 
@@ -551,7 +662,9 @@ class TestEvalHarness(unittest.TestCase):
             "prompt": "Write parse_simple_csv",
         }
 
-        rec = eval_harness.run_single_task_evaluation(task, "english", "test-model", repeat_idx=1)
+        rec = eval_harness.run_single_task_evaluation(
+            task, "english", "test-model", repeat_idx=1
+        )
         self.assertEqual(rec.pai_verdict, "FAIL")
         self.assertFalse(rec.pass_at_1_zero_shot)
         self.assertFalse(rec.pass_at_1_repair3)
@@ -564,11 +677,28 @@ class TestEvalHarness(unittest.TestCase):
         """Verifies infra failures (timeouts/HTTP 500) are partitioned and reported separately."""
         # 1. Simulate timeout record
         rec_timeout = eval_harness.EvalRecord(
-            task_id="code_07", task_name="t7", entry_point="t7", repeat_idx=1, arm="english", model="m1",
-            model_digest="d1", temperature=0.0, seed=42, exit_code=2, pai_verdict="FAIL",
-            pass_at_1_zero_shot=False, pass_at_1_repair3=False, total_repairs=0, iterations=1,
-            hidden_test_result=eval_harness.HiddenTestResult(passed=False, total_assertions=3, passed_assertions=0),
-            is_false_accept=False, is_false_reject=False, wall_time_sec=60.1, host_ram_delta_mb=None,
+            task_id="code_07",
+            task_name="t7",
+            entry_point="t7",
+            repeat_idx=1,
+            arm="english",
+            model="m1",
+            model_digest="d1",
+            temperature=0.0,
+            seed=42,
+            exit_code=2,
+            pai_verdict="FAIL",
+            pass_at_1_zero_shot=False,
+            pass_at_1_repair3=False,
+            total_repairs=0,
+            iterations=1,
+            hidden_test_result=eval_harness.HiddenTestResult(
+                passed=False, total_assertions=3, passed_assertions=0
+            ),
+            is_false_accept=False,
+            is_false_reject=False,
+            wall_time_sec=60.1,
+            host_ram_delta_mb=None,
             error_detail="GENERATOR_ERROR: HTTP request timed out after 60.0s",
             termination_stage="generator_timeout",
             is_infra_failure=True,
@@ -576,11 +706,28 @@ class TestEvalHarness(unittest.TestCase):
 
         # 2. Simulate task failure record (repair loop exhausted)
         rec_task_fail = eval_harness.EvalRecord(
-            task_id="code_01", task_name="t1", entry_point="t1", repeat_idx=1, arm="english", model="m1",
-            model_digest="d1", temperature=0.0, seed=42, exit_code=1, pai_verdict="FAIL",
-            pass_at_1_zero_shot=False, pass_at_1_repair3=False, total_repairs=3, iterations=4,
-            hidden_test_result=eval_harness.HiddenTestResult(passed=False, total_assertions=5, passed_assertions=2),
-            is_false_accept=False, is_false_reject=False, wall_time_sec=5.0, host_ram_delta_mb=None,
+            task_id="code_01",
+            task_name="t1",
+            entry_point="t1",
+            repeat_idx=1,
+            arm="english",
+            model="m1",
+            model_digest="d1",
+            temperature=0.0,
+            seed=42,
+            exit_code=1,
+            pai_verdict="FAIL",
+            pass_at_1_zero_shot=False,
+            pass_at_1_repair3=False,
+            total_repairs=3,
+            iterations=4,
+            hidden_test_result=eval_harness.HiddenTestResult(
+                passed=False, total_assertions=5, passed_assertions=2
+            ),
+            is_false_accept=False,
+            is_false_reject=False,
+            wall_time_sec=5.0,
+            host_ram_delta_mb=None,
             error_detail="Repair loop exhausted without passing tests",
             termination_stage="repair_exhausted",
             is_infra_failure=False,
@@ -590,11 +737,14 @@ class TestEvalHarness(unittest.TestCase):
         self.assertEqual(metrics["total_infra_failures"], 1)
         self.assertEqual(metrics["infra_failure_rate"], 0.5)
         self.assertEqual(metrics["pre_solution_rejection_count"], 0)
-        self.assertEqual(metrics["termination_stages_breakdown"]["generator_timeout"], 1)
+        self.assertEqual(
+            metrics["termination_stages_breakdown"]["generator_timeout"], 1
+        )
         self.assertEqual(metrics["termination_stages_breakdown"]["repair_exhausted"], 1)
 
     def test_gate_off_baseline_evaluation(self):
         """Gate-off baseline evaluates direct solution generation against hidden tests in sandbox."""
+
         def handle(req):
             prompt = req.get("prompt", "")
             # Verify gate-off asks directly for solution, never for test suite
@@ -630,18 +780,37 @@ class TestEvalHarness(unittest.TestCase):
 
         self.assertIsNone(rec.generated_test_hash)
         self.assertIsNone(rec.generated_test_preview)
-        self.assertEqual(rec.pai_verdict, "PASS" if rec.hidden_test_result.passed else "FAIL")
+        self.assertEqual(
+            rec.pai_verdict, "PASS" if rec.hidden_test_result.passed else "FAIL"
+        )
         self.assertEqual(rec.arm, "gate_off_english")
         self.assertIn(rec.termination_stage, ("accepted_pass", "hidden_test_failed"))
 
     def test_diagnostic_fields_captured_in_eval_record(self):
         """EvalRecord serialization includes all new diagnostic fields."""
         rec = eval_harness.EvalRecord(
-            task_id="code_03", task_name="t3", entry_point="t3", repeat_idx=1, arm="english", model="m1",
-            model_digest="sha256:abc", temperature=0.0, seed=42, exit_code=1, pai_verdict="FAIL",
-            pass_at_1_zero_shot=False, pass_at_1_repair3=False, total_repairs=0, iterations=1,
-            hidden_test_result=eval_harness.HiddenTestResult(passed=False, total_assertions=1, passed_assertions=0),
-            is_false_accept=False, is_false_reject=False, wall_time_sec=1.5, host_ram_delta_mb=0.5,
+            task_id="code_03",
+            task_name="t3",
+            entry_point="t3",
+            repeat_idx=1,
+            arm="english",
+            model="m1",
+            model_digest="sha256:abc",
+            temperature=0.0,
+            seed=42,
+            exit_code=1,
+            pai_verdict="FAIL",
+            pass_at_1_zero_shot=False,
+            pass_at_1_repair3=False,
+            total_repairs=0,
+            iterations=1,
+            hidden_test_result=eval_harness.HiddenTestResult(
+                passed=False, total_assertions=1, passed_assertions=0
+            ),
+            is_false_accept=False,
+            is_false_reject=False,
+            wall_time_sec=1.5,
+            host_ram_delta_mb=0.5,
             error_detail="Stub probe failed",
             termination_stage="pre_solution_stub_probe",
             is_infra_failure=False,
@@ -721,13 +890,24 @@ class TestEvalHarness(unittest.TestCase):
         out_buf = io.StringIO()
         err_buf = io.StringIO()
         with contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
-            rc_default = pai.main([
-                "code", "Write a Python function `parse_simple_csv(text: str)`",
-                "--out", out_default, "--model", "test-model", "--max-repairs", "1", "--json",
-            ])
+            rc_default = pai.main(
+                [
+                    "code",
+                    "Write a Python function `parse_simple_csv(text: str)`",
+                    "--out",
+                    out_default,
+                    "--model",
+                    "test-model",
+                    "--max-repairs",
+                    "1",
+                    "--json",
+                ]
+            )
         self.assertEqual(rc_default, 2)
         self.assertFalse(os.path.exists(os.path.join(out_default, "solution.py")))
-        self.assertFalse(os.path.exists(os.path.join(out_default, "solution.unverified.py")))
+        self.assertFalse(
+            os.path.exists(os.path.join(out_default, "solution.unverified.py"))
+        )
         json_default = json.loads(out_buf.getvalue().strip())
         self.assertEqual(json_default["gate"], "failed")
         self.assertIn("2/62", json_default["gate_meaning"])
@@ -739,11 +919,20 @@ class TestEvalHarness(unittest.TestCase):
         out_buf2 = io.StringIO()
         err_buf2 = io.StringIO()
         with contextlib.redirect_stdout(out_buf2), contextlib.redirect_stderr(err_buf2):
-            rc_unv = pai.main([
-                "code", "Write a Python function `parse_simple_csv(text: str)`",
-                "--out", out_unv, "--model", "test-model", "--max-repairs", "1",
-                "--allow-unverified", "--json",
-            ])
+            rc_unv = pai.main(
+                [
+                    "code",
+                    "Write a Python function `parse_simple_csv(text: str)`",
+                    "--out",
+                    out_unv,
+                    "--model",
+                    "test-model",
+                    "--max-repairs",
+                    "1",
+                    "--allow-unverified",
+                    "--json",
+                ]
+            )
         self.assertEqual(rc_unv, 2)
         self.assertFalse(os.path.exists(os.path.join(out_unv, "solution.py")))
         self.assertTrue(os.path.exists(os.path.join(out_unv, "solution.unverified.py")))
@@ -804,21 +993,33 @@ class TestEvalHarness(unittest.TestCase):
         self.mock_server.requests.clear()
         self.mock_server.get_requests.clear()
 
-        d1 = eval_harness.query_model_digest("qwen2.5-coder:7b", base_url=self.mock_server.url)
+        d1 = eval_harness.query_model_digest(
+            "qwen2.5-coder:7b", base_url=self.mock_server.url
+        )
         self.assertEqual(d1, "sha256:tags_digest_7b")
         self.assertIn("/api/tags", self.mock_server.get_requests)
-        self.assertEqual(len(self.mock_server.requests), 0, "Should not call /api/show when /api/tags matched")
+        self.assertEqual(
+            len(self.mock_server.requests),
+            0,
+            "Should not call /api/show when /api/tags matched",
+        )
 
         # 2. /api/tags has no match -> falls back to /api/show
-        self.mock_server.tags_payload = {"models": [{"name": "other:1b", "digest": "sha256:other"}]}
+        self.mock_server.tags_payload = {
+            "models": [{"name": "other:1b", "digest": "sha256:other"}]
+        }
         self.mock_server.show_payload = {"digest": "sha256:fallback_show_digest"}
-        d2 = eval_harness.query_model_digest("qwen2.5-coder:7b", base_url=self.mock_server.url)
+        d2 = eval_harness.query_model_digest(
+            "qwen2.5-coder:7b", base_url=self.mock_server.url
+        )
         self.assertEqual(d2, "sha256:fallback_show_digest")
 
         # 3. Negative control: neither /api/tags nor /api/show provides a digest -> returns None
         self.mock_server.tags_payload = {"models": []}
         self.mock_server.show_payload = {"modelfile": "FROM something"}
-        d3 = eval_harness.query_model_digest("qwen2.5-coder:7b", base_url=self.mock_server.url)
+        d3 = eval_harness.query_model_digest(
+            "qwen2.5-coder:7b", base_url=self.mock_server.url
+        )
         self.assertIsNone(d3)
 
     def test_run_hidden_tests_two_process_hmac_and_tamper_resistance(self):
@@ -853,7 +1054,9 @@ class TestEvalHarness(unittest.TestCase):
                 "        return len(self.buf)\n"
             )
         res_cb = eval_harness.run_hidden_tests("code_17", "CircularBuffer", sol_cb)
-        self.assertTrue(res_cb.passed, f"Expected CircularBuffer to pass, got error: {res_cb.error}")
+        self.assertTrue(
+            res_cb.passed, f"Expected CircularBuffer to pass, got error: {res_cb.error}"
+        )
         self.assertEqual(res_cb.passed_assertions, res_cb.total_assertions)
 
         # 2. Negative control A: Candidate prints forged verdict frame to stdout / __stdout__
@@ -867,7 +1070,9 @@ class TestEvalHarness(unittest.TestCase):
                 "def parse_simple_csv(text):\n"
                 "    return 'WRONG'\n"
             )
-        res_forge = eval_harness.run_hidden_tests("code_01", "parse_simple_csv", sol_forge)
+        res_forge = eval_harness.run_hidden_tests(
+            "code_01", "parse_simple_csv", sol_forge
+        )
         self.assertFalse(res_forge.passed)
 
         # 3. Negative control B: Candidate attempts to import test_coding_tasks and overwrite HIDDEN_TESTS
@@ -883,11 +1088,12 @@ class TestEvalHarness(unittest.TestCase):
                 "def parse_simple_csv(text):\n"
                 "    return 'WRONG'\n"
             )
-        res_tamper = eval_harness.run_hidden_tests("code_01", "parse_simple_csv", sol_tamper)
+        res_tamper = eval_harness.run_hidden_tests(
+            "code_01", "parse_simple_csv", sol_tamper
+        )
         self.assertFalse(res_tamper.passed)
         self.assertEqual(res_tamper.passed_assertions, 0)
 
 
 if __name__ == "__main__":
     unittest.main()
-

@@ -61,14 +61,22 @@ def probe_gpu() -> str:
             creationflags=(0x08000000 if sys.platform == "win32" else 0),
         )
         if res.returncode == 0 and res.stdout.strip():
-            return "; ".join([line.strip() for line in res.stdout.splitlines() if line.strip()])
+            return "; ".join(
+                [line.strip() for line in res.stdout.splitlines() if line.strip()]
+            )
     except Exception:
         pass
 
     # 2. Windows: query CIM / WMI
     if sys.platform == "win32":
         try:
-            cmd = ["powershell", "-NoProfile", "-NonInteractive", "-Command", "Get-CimInstance Win32_VideoController | Select-Object -ExpandProperty Name"]
+            cmd = [
+                "powershell",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Get-CimInstance Win32_VideoController | Select-Object -ExpandProperty Name",
+            ]
             res = subprocess.run(
                 cmd,
                 stdin=subprocess.DEVNULL,
@@ -78,7 +86,9 @@ def probe_gpu() -> str:
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
             )
             if res.returncode == 0 and res.stdout.strip():
-                gpus = [line.strip() for line in res.stdout.splitlines() if line.strip()]
+                gpus = [
+                    line.strip() for line in res.stdout.splitlines() if line.strip()
+                ]
                 if gpus:
                     return ", ".join(gpus)
         except Exception:
@@ -89,7 +99,11 @@ def probe_gpu() -> str:
         try:
             res = subprocess.run(["lspci"], capture_output=True, text=True, timeout=1.5)
             if res.returncode == 0 and res.stdout.strip():
-                gpus = [line.split(":")[-1].strip() for line in res.stdout.splitlines() if any(k in line for k in ("VGA", "3D", "Display"))]
+                gpus = [
+                    line.split(":")[-1].strip()
+                    for line in res.stdout.splitlines()
+                    if any(k in line for k in ("VGA", "3D", "Display"))
+                ]
                 if gpus:
                     return "; ".join(gpus)
         except Exception:
@@ -98,9 +112,18 @@ def probe_gpu() -> str:
     # 4. macOS: system_profiler
     elif sys.platform == "darwin":
         try:
-            res = subprocess.run(["system_profiler", "SPDisplaysDataType"], capture_output=True, text=True, timeout=2.5)
+            res = subprocess.run(
+                ["system_profiler", "SPDisplaysDataType"],
+                capture_output=True,
+                text=True,
+                timeout=2.5,
+            )
             if res.returncode == 0 and res.stdout.strip():
-                models = [line.split(":", 1)[1].strip() for line in res.stdout.splitlines() if "Chipset Model:" in line]
+                models = [
+                    line.split(":", 1)[1].strip()
+                    for line in res.stdout.splitlines()
+                    if "Chipset Model:" in line
+                ]
                 if models:
                     return ", ".join(models)
         except Exception:
@@ -114,7 +137,9 @@ def probe_ollama_server(base_url: str = "http://127.0.0.1:11434") -> Dict[str, A
     parts = urllib.parse.urlsplit(base_url)
     hostname = (parts.hostname or "").lower()
     if hostname not in ("127.0.0.1", "localhost", "::1", "[::1]"):
-        raise ValueError(f"Ollama server probe must be local loopback, got '{base_url}'")
+        raise ValueError(
+            f"Ollama server probe must be local loopback, got '{base_url}'"
+        )
 
     out: Dict[str, Any] = {
         "reachable": False,
@@ -157,11 +182,13 @@ def probe_ollama_server(base_url: str = "http://127.0.0.1:11434") -> Dict[str, A
             for m in data.get("models", []):
                 size_mb = round(m.get("size", 0) / (1024 * 1024), 1)
                 vram_mb = round(m.get("size_vram", 0) / (1024 * 1024), 1)
-                out["resident_models"].append({
-                    "name": m.get("name"),
-                    "size_mb": size_mb,
-                    "vram_mb": vram_mb,
-                })
+                out["resident_models"].append(
+                    {
+                        "name": m.get("name"),
+                        "size_mb": size_mb,
+                        "vram_mb": vram_mb,
+                    }
+                )
     except Exception:
         pass
 
@@ -195,7 +222,10 @@ def _run_doctor_smoke_tests() -> List[Dict[str, Any]]:
             prompt = req.get("prompt", "")
             if "Write a Python test suite" in prompt:
                 resp_text = "```python\nfrom solution import add_two\ndef test_add():\n    assert add_two(2, 3) == 5\n```"
-            elif "Write a Python solution" in prompt or "Fix the Python solution" in prompt:
+            elif (
+                "Write a Python solution" in prompt
+                or "Fix the Python solution" in prompt
+            ):
                 resp_text = "```python\ndef add_two(a, b):\n    return a + b\n```"
             else:
                 resp_text = "Smoke test analysis verified."
@@ -219,12 +249,16 @@ def _run_doctor_smoke_tests() -> List[Dict[str, Any]]:
         # Prepare fixtures
         code_test_file = os.path.join(tmp_dir, "test_smoke.py")
         with open(code_test_file, "w", encoding="utf-8") as f:
-            f.write("from solution import add_two\ndef test_add():\n    assert add_two(2, 3) == 5\n")
+            f.write(
+                "from solution import add_two\ndef test_add():\n    assert add_two(2, 3) == 5\n"
+            )
 
         analyze_dir = os.path.join(tmp_dir, "repo")
         os.makedirs(analyze_dir, exist_ok=True)
         with open(os.path.join(analyze_dir, "main.py"), "w", encoding="utf-8") as f:
-            f.write("def main():\n    return 42\nif __name__ == '__main__':\n    main()\n")
+            f.write(
+                "def main():\n    return 42\nif __name__ == '__main__':\n    main()\n"
+            )
 
         doc_file = os.path.join(tmp_dir, "readme.md")
         with open(doc_file, "w", encoding="utf-8") as f:
@@ -238,50 +272,95 @@ def _run_doctor_smoke_tests() -> List[Dict[str, Any]]:
             f.write("\n".join(lines) + "\n")
 
         # Boundary probe already executed in cmd_doctor; avoid redundant 4x re-spawns during smoke tests
-        with mock.patch.object(sys.modules[__name__], "enforce_sandbox_boundary", return_value=None):
+        with mock.patch.object(
+            sys.modules[__name__], "enforce_sandbox_boundary", return_value=None
+        ):
             # 1. pai code (--tests smoke)
             try:
                 buf = io.StringIO()
                 with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
                     rc = main(["code", "--tests", code_test_file])
-                results.append({
-                    "command": "code",
-                    "passed": rc == 0 and "[STUB PROBE OK]" in buf.getvalue(),
-                    "exit_code": rc,
-                    "detail": "Frozen test suite & sandbox stub probe verified" if rc == 0 else buf.getvalue().strip()[:160],
-                })
+                results.append(
+                    {
+                        "command": "code",
+                        "passed": rc == 0 and "[STUB PROBE OK]" in buf.getvalue(),
+                        "exit_code": rc,
+                        "detail": "Frozen test suite & sandbox stub probe verified"
+                        if rc == 0
+                        else buf.getvalue().strip()[:160],
+                    }
+                )
             except Exception as e:
-                results.append({"command": "code", "passed": False, "exit_code": -1, "detail": str(e)})
+                results.append(
+                    {
+                        "command": "code",
+                        "passed": False,
+                        "exit_code": -1,
+                        "detail": str(e),
+                    }
+                )
 
             # 2. pai analyze
             try:
                 buf = io.StringIO()
                 with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
-                    rc = main(["analyze", analyze_dir, "--model", "qwen2.5-coder:7b", "--json"])
+                    rc = main(
+                        [
+                            "analyze",
+                            analyze_dir,
+                            "--model",
+                            "qwen2.5-coder:7b",
+                            "--json",
+                        ]
+                    )
                 parsed = json.loads(buf.getvalue()) if rc == 0 else {}
-                results.append({
-                    "command": "analyze",
-                    "passed": rc == 0 and bool(parsed.get("success")),
-                    "exit_code": rc,
-                    "detail": f"Ingested {parsed.get('structure', {}).get('total_files', 0)} file(s) with nonce envelope" if rc == 0 else "Failed",
-                })
+                results.append(
+                    {
+                        "command": "analyze",
+                        "passed": rc == 0 and bool(parsed.get("success")),
+                        "exit_code": rc,
+                        "detail": f"Ingested {parsed.get('structure', {}).get('total_files', 0)} file(s) with nonce envelope"
+                        if rc == 0
+                        else "Failed",
+                    }
+                )
             except Exception as e:
-                results.append({"command": "analyze", "passed": False, "exit_code": -1, "detail": str(e)})
+                results.append(
+                    {
+                        "command": "analyze",
+                        "passed": False,
+                        "exit_code": -1,
+                        "detail": str(e),
+                    }
+                )
 
             # 3. pai docs
             try:
                 buf = io.StringIO()
                 with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
-                    rc = main(["docs", doc_file, "--model", "qwen2.5-coder:7b", "--json"])
+                    rc = main(
+                        ["docs", doc_file, "--model", "qwen2.5-coder:7b", "--json"]
+                    )
                 parsed = json.loads(buf.getvalue()) if rc == 0 else {}
-                results.append({
-                    "command": "docs",
-                    "passed": rc == 0 and bool(parsed.get("success")),
-                    "exit_code": rc,
-                    "detail": f"Analyzed {parsed.get('file_type', '')} document safely" if rc == 0 else "Failed",
-                })
+                results.append(
+                    {
+                        "command": "docs",
+                        "passed": rc == 0 and bool(parsed.get("success")),
+                        "exit_code": rc,
+                        "detail": f"Analyzed {parsed.get('file_type', '')} document safely"
+                        if rc == 0
+                        else "Failed",
+                    }
+                )
             except Exception as e:
-                results.append({"command": "docs", "passed": False, "exit_code": -1, "detail": str(e)})
+                results.append(
+                    {
+                        "command": "docs",
+                        "passed": False,
+                        "exit_code": -1,
+                        "detail": str(e),
+                    }
+                )
 
             # 4. pai forecast
             try:
@@ -289,14 +368,27 @@ def _run_doctor_smoke_tests() -> List[Dict[str, Any]]:
                 with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
                     rc = main(["forecast", csv_file, "--horizon", "3", "--json"])
                 parsed = json.loads(buf.getvalue()) if rc == 0 else {}
-                results.append({
-                    "command": "forecast",
-                    "passed": rc == 0 and bool(parsed.get("success")) and len(parsed.get("forecasts", [])) == 3,
-                    "exit_code": rc,
-                    "detail": f"Method: {parsed.get('method_used', 'unknown')} (3 steps)" if rc == 0 else "Failed",
-                })
+                results.append(
+                    {
+                        "command": "forecast",
+                        "passed": rc == 0
+                        and bool(parsed.get("success"))
+                        and len(parsed.get("forecasts", [])) == 3,
+                        "exit_code": rc,
+                        "detail": f"Method: {parsed.get('method_used', 'unknown')} (3 steps)"
+                        if rc == 0
+                        else "Failed",
+                    }
+                )
             except Exception as e:
-                results.append({"command": "forecast", "passed": False, "exit_code": -1, "detail": str(e)})
+                results.append(
+                    {
+                        "command": "forecast",
+                        "passed": False,
+                        "exit_code": -1,
+                        "detail": str(e),
+                    }
+                )
 
     finally:
         if orig_url is not None:
@@ -325,9 +417,12 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             return 1
         try:
             from pai_core_bridge import clear_shadow_log
+
             archived = clear_shadow_log()
             if archived:
-                print(f"Warning: Active evaluation window invalidated. Shadow log archived to {archived}.")
+                print(
+                    f"Warning: Active evaluation window invalidated. Shadow log archived to {archived}."
+                )
             else:
                 print("Shadow discrepancy telemetry log reset.")
             return 0
@@ -349,6 +444,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             is_python_fallback_forced,
             is_rust_core_enabled,
         )
+
         try:
             bin_path = find_core_binary()
             bin_sha = get_core_binary_hash()
@@ -365,6 +461,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             "or set PAI_RUST_FALLBACK_PYTHON=1 to select the Python reference path."
         )
         from pai_core_bridge import py_get_ingest_limits
+
         ingest_limits = py_get_ingest_limits()
 
     telem = HardwareTelemetry()
@@ -388,7 +485,9 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             and name in router.machine_profile.get("calibrated_profiles", {})
         )
         if is_calibrated:
-            cal_delta = router.machine_profile["calibrated_profiles"][name].get("host_delta_mb")
+            cal_delta = router.machine_profile["calibrated_profiles"][name].get(
+                "host_delta_mb"
+            )
             req_ram = round(cal_delta + c.headroom_mb, 1)
             cal_status = f"Calibrated ({cal_delta:.1f} MB)"
         elif has_profile:
@@ -398,18 +497,20 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             req_ram = round(c.host_delta_mb * 1.5 + c.headroom_mb, 1)
             cal_status = "Not calibrated -- run pai calibrate"
 
-        candidates_status.append({
-            "name": name,
-            "display_name": c.display_name,
-            "required_ram_mb": req_ram,
-            "calibration_status": cal_status,
-            "license_id": c.license_id,
-            "license_status": c.license_status,
-            "singlish_score": c.singlish_score,
-            "singlish_threshold": c.singlish_threshold,
-            "eligible": fit,
-            "status_message": fit_msg,
-        })
+        candidates_status.append(
+            {
+                "name": name,
+                "display_name": c.display_name,
+                "required_ram_mb": req_ram,
+                "calibration_status": cal_status,
+                "license_id": c.license_id,
+                "license_status": c.license_status,
+                "singlish_score": c.singlish_score,
+                "singlish_threshold": c.singlish_threshold,
+                "eligible": fit,
+                "status_message": fit_msg,
+            }
+        )
 
     # Per-task-class routing admission check
     budget = snap.get("budget")
@@ -423,11 +524,16 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                 "reason_codes": dec.reason_codes,
             }
         except Exception as e:
-            task_routes[t_cls] = {"selected_model": None, "admitted": False, "error": str(e)}
+            task_routes[t_cls] = {
+                "selected_model": None,
+                "admitted": False,
+                "error": str(e),
+            }
 
     # Sandbox Execution Boundary Probe (ADR-011 / M2a)
     try:
         from sandbox import is_sandbox_supported, probe_system_boundary
+
         if is_sandbox_supported():
             s_ok, s_msg = probe_system_boundary()
             sandbox_info = {
@@ -454,6 +560,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     else:
         try:
             from pai_core_bridge import set_telemetry_source
+
             set_telemetry_source("doctor")
         except ImportError:
             pass
@@ -462,6 +569,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         finally:
             try:
                 from pai_core_bridge import set_telemetry_source
+
                 set_telemetry_source("unknown")
             except ImportError:
                 pass
@@ -513,37 +621,48 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             is_rust_core_enabled,
             is_shadow_compare_enabled,
         )
+
         bridge_mode = get_bridge_mode()
         if not core_bridge_ok:
-            checks_table.append({
-                "check": "core_bridge",
-                "passed": False,
-                "detail": core_bridge_err_msg,
-            })
+            checks_table.append(
+                {
+                    "check": "core_bridge",
+                    "passed": False,
+                    "detail": core_bridge_err_msg,
+                }
+            )
         elif is_python_fallback_forced():
-            checks_table.append({
-                "check": "core_bridge_shadow",
-                "passed": True,
-                "detail": "fallback to Python active",
-            })
+            checks_table.append(
+                {
+                    "check": "core_bridge_shadow",
+                    "passed": True,
+                    "detail": "fallback to Python active",
+                }
+            )
         elif bridge_mode == "binary-missing fallback":
-            checks_table.append({
-                "check": "core_bridge_shadow",
-                "passed": True,
-                "detail": "fallback to Python active (pai-core binary missing or failed handshake)",
-            })
+            checks_table.append(
+                {
+                    "check": "core_bridge_shadow",
+                    "passed": True,
+                    "detail": "fallback to Python active (pai-core binary missing or failed handshake)",
+                }
+            )
         elif not is_rust_core_enabled():
-            checks_table.append({
-                "check": "core_bridge_shadow",
-                "passed": True,
-                "detail": "not active (flag off)",
-            })
+            checks_table.append(
+                {
+                    "check": "core_bridge_shadow",
+                    "passed": True,
+                    "detail": "not active (flag off)",
+                }
+            )
         elif not is_shadow_compare_enabled():
-            checks_table.append({
-                "check": "core_bridge_shadow",
-                "passed": True,
-                "detail": "comparison disabled",
-            })
+            checks_table.append(
+                {
+                    "check": "core_bridge_shadow",
+                    "passed": True,
+                    "detail": "comparison disabled",
+                }
+            )
         else:
             comparisons, discrepancies, _ = get_shadow_stats()
             summary = get_shadow_telemetry_summary()
@@ -561,7 +680,9 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                 detail_str = f"Log write failure detected ({log_write_fail} failure(s)); discrepancy could not be persisted (window invalidated)"
                 passed_val = False
             elif corrupt > 0:
-                detail_str = f"{corrupt} corrupt line(s) in shadow log (window invalidated)"
+                detail_str = (
+                    f"{corrupt} corrupt line(s) in shadow log (window invalidated)"
+                )
                 passed_val = False
             elif cli_disc > 0:
                 detail_str = f"{cli_disc} discrepancies in {cli_comps} CLI comparisons (window invalidated)"
@@ -572,27 +693,35 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             else:
                 w_comp = summary.get("window_complete", False)
                 comp_status = "WINDOW COMPLETE" if w_comp else "active window clean"
-                detail_str = f"0 discrepancies in {cli_comps} CLI comparisons ({comp_status})"
+                detail_str = (
+                    f"0 discrepancies in {cli_comps} CLI comparisons ({comp_status})"
+                )
                 passed_val = True
 
-            checks_table.append({
-                "check": "core_bridge_shadow",
-                "passed": passed_val,
-                "detail": detail_str,
-            })
+            checks_table.append(
+                {
+                    "check": "core_bridge_shadow",
+                    "passed": passed_val,
+                    "detail": detail_str,
+                }
+            )
     except Exception as e:
-        checks_table.append({
-            "check": "core_bridge_shadow",
-            "passed": True,
-            "detail": f"Not evaluated: {e}",
-        })
+        checks_table.append(
+            {
+                "check": "core_bridge_shadow",
+                "passed": True,
+                "detail": f"Not evaluated: {e}",
+            }
+        )
 
     for sm in smoke_results:
-        checks_table.append({
-            "check": f"smoke_{sm['command']}",
-            "passed": bool(sm["passed"]),
-            "detail": sm["detail"],
-        })
+        checks_table.append(
+            {
+                "check": f"smoke_{sm['command']}",
+                "passed": bool(sm["passed"]),
+                "detail": sm["detail"],
+            }
+        )
 
     all_passed = all(ch["passed"] for ch in checks_table)
 
@@ -601,6 +730,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             get_shadow_discrepancies,
             get_shadow_telemetry_summary,
         )
+
         shadow_summary = get_shadow_telemetry_summary()
         shadow_discrepancies_list = get_shadow_discrepancies()
     except Exception:
@@ -640,7 +770,11 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             "path": bin_path,
             "sha256": bin_sha,
             "pinned_sha256": os.environ.get("PAI_CORE_SHA256"),
-            "pinned_match": (bin_sha.lower() == os.environ.get("PAI_CORE_SHA256").strip().lower()) if (bin_sha and os.environ.get("PAI_CORE_SHA256")) else None,
+            "pinned_match": (
+                bin_sha.lower() == os.environ.get("PAI_CORE_SHA256").strip().lower()
+            )
+            if (bin_sha and os.environ.get("PAI_CORE_SHA256"))
+            else None,
         },
         "shadow_discrepancies": shadow_discrepancies_list,
         "shadow_telemetry": shadow_summary,
@@ -654,31 +788,47 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     print("=" * 64)
     print("             HUGUR AI SYSTEM & HARDWARE DOCTOR")
     print("=" * 64)
-    print(f"OS Platform          : {platform.system()} {platform.release()} ({platform.machine()})")
+    print(
+        f"OS Platform          : {platform.system()} {platform.release()} ({platform.machine()})"
+    )
     print(f"Python Runtime       : {platform.python_version()} [{sys.executable}]")
     print(f"Telemetry Source     : {snap.get('source')}")
-    print(f"CPU Cores / Load     : {snap.get('cpu_cores')} cores / {snap.get('cpu_load_pct', 'n/a')}%")
-    print(f"RAM Total / Avail    : {snap.get('total_ram_gb', 'n/a')} GB / {snap.get('avail_ram_gb', 'n/a')} GB ({avail_ram:.1f} MB)")
+    print(
+        f"CPU Cores / Load     : {snap.get('cpu_cores')} cores / {snap.get('cpu_load_pct', 'n/a')}%"
+    )
+    print(
+        f"RAM Total / Avail    : {snap.get('total_ram_gb', 'n/a')} GB / {snap.get('avail_ram_gb', 'n/a')} GB ({avail_ram:.1f} MB)"
+    )
     print(f"Memory Pressure      : {snap.get('memory_load_pct', 'n/a')}%")
     batt = snap.get("battery")
-    batt_str = f"{batt['percent']}% ({'AC' if batt['on_ac'] else 'Battery'})" if batt else "Desktop / Non-battery"
+    batt_str = (
+        f"{batt['percent']}% ({'AC' if batt['on_ac'] else 'Battery'})"
+        if batt
+        else "Desktop / Non-battery"
+    )
     print(f"Power / Battery      : {batt_str}")
     print(f"GPU / Display        : {gpu_desc}")
     print(f"Compute Tier         : {snap['budget'].compute_tier}")
 
     print("\n--- Model Server Status (Loopback) ---")
     if ollama_status["reachable"]:
-        v_str = f"v{ollama_status['version']}" if ollama_status['version'] else "online"
-        print(f"Ollama Server        : Reachable ({v_str}) on {ollama_status['endpoint']}")
+        v_str = f"v{ollama_status['version']}" if ollama_status["version"] else "online"
+        print(
+            f"Ollama Server        : Reachable ({v_str}) on {ollama_status['endpoint']}"
+        )
         loaded = ollama_status.get("resident_models", [])
         if loaded:
             print("Loaded Models in RAM :")
             for m in loaded:
-                print(f"  * {m['name']} (RAM: {m['size_mb']} MB, VRAM: {m['vram_mb']} MB)")
+                print(
+                    f"  * {m['name']} (RAM: {m['size_mb']} MB, VRAM: {m['vram_mb']} MB)"
+                )
         else:
             print("Loaded Models in RAM : None (cold / idle)")
     else:
-        print(f"Ollama Server        : OFFLINE / UNREACHABLE on {ollama_status['endpoint']}")
+        print(
+            f"Ollama Server        : OFFLINE / UNREACHABLE on {ollama_status['endpoint']}"
+        )
         print("  Notice: Run 'ollama serve' to enable local inference.")
 
     print("\n--- Machine Profile & Calibration ---")
@@ -686,7 +836,9 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         print(f"Machine Profile      : Active ({prof_path})")
     else:
         print("Machine Profile      : Not calibrated -- run hugur calibrate")
-        print("  Recommendation: Run 'hugur calibrate' to establish machine-specific baselines.")
+        print(
+            "  Recommendation: Run 'hugur calibrate' to establish machine-specific baselines."
+        )
 
     print("\n--- Safe Ingestion Limits ---")
     print(
@@ -704,11 +856,15 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         print(f"Sandbox Boundary     : [UNSUPPORTED] {sb_info.get('message')}")
 
     print("\n--- Candidate Eligibility Report ---")
-    print(f"{'Model Name':<22} {'Req RAM':<12} {'Calibration':<24} {'License':<12} {'Fit Status'}")
+    print(
+        f"{'Model Name':<22} {'Req RAM':<12} {'Calibration':<24} {'License':<12} {'Fit Status'}"
+    )
     print("-" * 80)
     for c in candidates_status:
         fit_lbl = "[ELIGIBLE]" if c["eligible"] else "[INSUFFICIENT RAM]"
-        print(f"{c['name']:<22} {c['required_ram_mb']:<10.1f}MB {c['calibration_status']:<24} {c['license_status']:<12} {fit_lbl}")
+        print(
+            f"{c['name']:<22} {c['required_ram_mb']:<10.1f}MB {c['calibration_status']:<24} {c['license_status']:<12} {fit_lbl}"
+        )
 
     print("\n--- Core Bridge Shadow Telemetry ---")
     print(f"Bridge Mode          : [{bridge_mode}]")
@@ -718,7 +874,9 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         pinned = os.environ.get("PAI_CORE_SHA256")
         if pinned:
             pinned_clean = pinned.strip().lower()
-            match_str = "MATCH" if (bin_sha and bin_sha.lower() == pinned_clean) else "MISMATCH"
+            match_str = (
+                "MATCH" if (bin_sha and bin_sha.lower() == pinned_clean) else "MISMATCH"
+            )
             print(f"Pinned SHA-256 Check : [{match_str}] (target: {pinned_clean})")
     else:
         print("Core Binary Path     : None (binary missing or not resolved)")
@@ -729,7 +887,10 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     tot_disc = st.get("total_discrepancies", 0)
     corrupt = st.get("corrupt_lines", 0)
     log_write_fail = st.get("log_write_failures", 0)
-    w_start = st.get("first_cli_comparison_iso") or "Window not started (awaits first CLI comparison)"
+    w_start = (
+        st.get("first_cli_comparison_iso")
+        or "Window not started (awaits first CLI comparison)"
+    )
     w_end = st.get("last_cli_comparison_iso") or "n/a"
     w_span_sec = st.get("cli_span_seconds", 0.0)
     w_span_days = w_span_sec / 86400.0
@@ -744,25 +905,37 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         w_status = "INVALIDATED"
 
     print(f"Evaluation Window    : [{w_status}]")
-    print(f"Window Complete      : {w_comp} (Quotas met: {st.get('quotas_met', False)}, Span met: {st.get('span_met', False)})")
+    print(
+        f"Window Complete      : {w_comp} (Quotas met: {st.get('quotas_met', False)}, Span met: {st.get('span_met', False)})"
+    )
     driver_comp = st.get("driver_comparisons", 0)
     manual_comp = st.get("manual_comparisons", 0)
     distinct_inputs = st.get("distinct_content_digests_count", 0)
     distinct_by_op = st.get("distinct_inputs_by_op", {})
-    req_distinct = st.get("required_distinct_inputs", {"ingest_file": 50, "ingest_folder": 20})
+    req_distinct = st.get(
+        "required_distinct_inputs", {"ingest_file": 50, "ingest_folder": 20}
+    )
     file_dist = distinct_by_op.get("ingest_file", 0)
     folder_dist = distinct_by_op.get("ingest_folder", 0)
     file_req = req_distinct.get("ingest_file", 50)
     folder_req = req_distinct.get("ingest_folder", 20)
     dist_met = st.get("distinct_inputs_met", False)
-    print(f"CLI Comparisons (Req): {cli_comp:>5} / 1000 (driver: {driver_comp}, manual: {manual_comp}, discrepancies: {cli_disc})")
-    print(f"CLI Distinct Inputs  : ingest_file {file_dist}/{file_req}, ingest_folder {folder_dist}/{folder_req} (Met: {dist_met}, Total Unique: {distinct_inputs})")
-    print(f"Total Log Records    : {tot_comp} comparisons, {tot_disc} discrepancies, {corrupt} corrupt lines, {log_write_fail} write failures")
+    print(
+        f"CLI Comparisons (Req): {cli_comp:>5} / 1000 (driver: {driver_comp}, manual: {manual_comp}, discrepancies: {cli_disc})"
+    )
+    print(
+        f"CLI Distinct Inputs  : ingest_file {file_dist}/{file_req}, ingest_folder {folder_dist}/{folder_req} (Met: {dist_met}, Total Unique: {distinct_inputs})"
+    )
+    print(
+        f"Total Log Records    : {tot_comp} comparisons, {tot_disc} discrepancies, {corrupt} corrupt lines, {log_write_fail} write failures"
+    )
     bin_hashes_list = st.get("binary_hashes", [])
     bin_hash_str = ", ".join(bin_hashes_list) if bin_hashes_list else "None recorded"
     print(f"Recorded Binary Hash : {bin_hash_str}")
     if st.get("binary_rebuild_detected"):
-        print("  WARNING: Multiple pai-core binary hashes detected in log! Binary was rebuilt during evaluation window.")
+        print(
+            "  WARNING: Multiple pai-core binary hashes detected in log! Binary was rebuilt during evaluation window."
+        )
     if log_write_fail > 0:
         marker_p = st.get("write_failure_marker_path")
         marker_entry = st.get("write_failure_first_entry")
@@ -773,15 +946,23 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             type_f = marker_entry.get("type", "unknown")
             err_f = marker_entry.get("error", "unknown")
             ts_val = marker_entry.get("timestamp")
-            ts_str = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ts_val)) if isinstance(ts_val, (int, float)) else "unknown"
-            print(f"First Marker Entry   : [{ts_str}] op={op_f} type={type_f} error={err_f}")
+            ts_str = (
+                time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ts_val))
+                if isinstance(ts_val, (int, float))
+                else "unknown"
+            )
+            print(
+                f"First Marker Entry   : [{ts_str}] op={op_f} type={type_f} error={err_f}"
+            )
     print(f"CLI Window Span      : {w_start} -> {w_end} ({w_span_days:.1f} / 7.0 days)")
 
     cli_ops = st.get("cli_operations", {})
     if cli_ops:
         print("CLI Operations Breakdown (Counting Toward Quota):")
         for op_name, op_data in sorted(cli_ops.items()):
-            print(f"  * {op_name:<24}: {op_data.get('comparisons', 0):>4} comps, {op_data.get('discrepancies', 0):>2} disc")
+            print(
+                f"  * {op_name:<24}: {op_data.get('comparisons', 0):>4} comps, {op_data.get('discrepancies', 0):>2} disc"
+            )
     else:
         print("CLI Operations Breakdown : None recorded yet")
 
@@ -810,13 +991,17 @@ def cmd_calibrate(args: argparse.Namespace) -> int:
     # Verify Ollama server
     ollama_info = probe_ollama_server(base_url)
     if not ollama_info["reachable"]:
-        print(f"Error: Model server at {base_url} is unreachable. Please start Ollama before calibrating.")
+        print(
+            f"Error: Model server at {base_url} is unreachable. Please start Ollama before calibrating."
+        )
         return 1
 
     router = ModelRouter()
     if model_arg:
         if model_arg not in router.candidates:
-            print(f"Error: Unknown model '{model_arg}'. Valid candidates are: {list(router.candidates.keys())}")
+            print(
+                f"Error: Unknown model '{model_arg}'. Valid candidates are: {list(router.candidates.keys())}"
+            )
             return 1
         targets = [model_arg]
     else:
@@ -839,7 +1024,9 @@ def cmd_calibrate(args: argparse.Namespace) -> int:
         "calibrated_profiles": {},
     }
 
-    print(f"Initiating HUGUR Calibration on {existing_prof['machine_id']} ({num_runs} cold runs each)...")
+    print(
+        f"Initiating HUGUR Calibration on {existing_prof['machine_id']} ({num_runs} cold runs each)..."
+    )
 
     def unload(m_name: str) -> None:
         try:
@@ -860,7 +1047,9 @@ def cmd_calibrate(args: argparse.Namespace) -> int:
                 ps_req = urllib.request.Request(f"{base_url}/api/ps")
                 with urllib.request.urlopen(ps_req, timeout=1.0) as resp:
                     ps_data = json.loads(resp.read().decode())
-                    resident_names = [m.get("name", "") for m in ps_data.get("models", [])]
+                    resident_names = [
+                        m.get("name", "") for m in ps_data.get("models", [])
+                    ]
                     if m_name not in resident_names:
                         break
             except Exception:
@@ -879,7 +1068,9 @@ def cmd_calibrate(args: argparse.Namespace) -> int:
             base_ram = base_snap.get("avail_ram_mb", 0.0) or 0.0
 
             prompt = "Write a python function to compute the greatest common divisor of two integers."
-            req_data = json.dumps({"model": m, "prompt": prompt, "stream": False, "think": False}).encode("utf-8")
+            req_data = json.dumps(
+                {"model": m, "prompt": prompt, "stream": False, "think": False}
+            ).encode("utf-8")
             req = urllib.request.Request(
                 f"{base_url}/api/generate",
                 data=req_data,
@@ -900,17 +1091,23 @@ def cmd_calibrate(args: argparse.Namespace) -> int:
 
             # Discard delta <= 0 runs (failed/invalid measurement)
             if raw_delta <= 0.0:
-                print(f"  Run {r_idx}/{num_runs}: Invalid delta ({raw_delta:.1f} MB <= 0.0); discarding run.")
+                print(
+                    f"  Run {r_idx}/{num_runs}: Invalid delta ({raw_delta:.1f} MB <= 0.0); discarding run."
+                )
                 continue
 
             delta = round(raw_delta, 1)
             runs_data.append({"run": r_idx, "delta_mb": delta, "latency_sec": latency})
-            print(f"  Run {r_idx}/{num_runs}: Baseline={base_ram:.1f} MB, Active={active_ram:.1f} MB -> Delta={delta:.1f} MB, Latency={latency:.2f}s")
+            print(
+                f"  Run {r_idx}/{num_runs}: Baseline={base_ram:.1f} MB, Active={active_ram:.1f} MB -> Delta={delta:.1f} MB, Latency={latency:.2f}s"
+            )
 
         unload(m)
 
         if len(runs_data) < 3:
-            print(f"  Calibration failed for '{m}': only {len(runs_data)} valid runs (minimum 3 required). Profile not updated for this model.")
+            print(
+                f"  Calibration failed for '{m}': only {len(runs_data)} valid runs (minimum 3 required). Profile not updated for this model."
+            )
             continue
 
         deltas = [rd["delta_mb"] for rd in runs_data]
@@ -921,11 +1118,15 @@ def cmd_calibrate(args: argparse.Namespace) -> int:
 
         # Warn if spread > 30% of median
         if med_delta > 0 and (spread_mb / med_delta) > 0.30:
-            print(f"  Warning: High variance across runs (spread {spread_mb:.1f} MB is > 30% of median {med_delta:.1f} MB).")
+            print(
+                f"  Warning: High variance across runs (spread {spread_mb:.1f} MB is > 30% of median {med_delta:.1f} MB)."
+            )
 
         cand = router.candidates.get(m)
         if cand and med_delta < 0.5 * cand.host_delta_mb:
-            print(f"  Warning: Calibrated median ({med_delta:.1f} MB) is below plausibility floor (< 50% of card delta {cand.host_delta_mb:.1f} MB). Will fall back to conservative rule during routing.")
+            print(
+                f"  Warning: Calibrated median ({med_delta:.1f} MB) is below plausibility floor (< 50% of card delta {cand.host_delta_mb:.1f} MB). Will fall back to conservative rule during routing."
+            )
 
         now_utc = datetime.now(timezone.utc)
         exp_utc = now_utc + timedelta(days=30)
@@ -941,7 +1142,9 @@ def cmd_calibrate(args: argparse.Namespace) -> int:
             "spread_mb": spread_mb,
             "calibrated_on": now_str,
         }
-        print(f"  Median: {med_delta} MB delta, {med_lat}s latency ({len(runs_data)} valid runs).")
+        print(
+            f"  Median: {med_delta} MB delta, {med_lat}s latency ({len(runs_data)} valid runs)."
+        )
 
         # Save profile incrementally per-model
         save_machine_profile(existing_prof, prof_path)
@@ -968,7 +1171,9 @@ def cmd_models_list(args: argparse.Namespace) -> int:
             and name in router.machine_profile.get("calibrated_profiles", {})
         )
         if is_cal:
-            cal_delta = router.machine_profile["calibrated_profiles"][name].get("host_delta_mb")
+            cal_delta = router.machine_profile["calibrated_profiles"][name].get(
+                "host_delta_mb"
+            )
             req_ram = round(cal_delta + c.headroom_mb, 1)
             cal_str = f"calibrated ({cal_delta:.1f} MB)"
         elif router.machine_profile:
@@ -981,25 +1186,30 @@ def cmd_models_list(args: argparse.Namespace) -> int:
         fit, _ = router.check_candidate_fit(c, avail_ram)
 
         # User allow-list check
-        user_allowed = router.user_config.get("allowed_models") if router.user_config else None
+        user_allowed = (
+            router.user_config.get("allowed_models") if router.user_config else None
+        )
         in_allowlist = True if not user_allowed else (name in user_allowed)
 
-        items.append({
-            "name": name,
-            "display_name": c.display_name,
-            "kind": c.kind,
-            "license_id": c.license_id,
-            "license_status": c.license_status,
-            "calibration": cal_str,
-            "min_ram_mb": req_ram,
-            "live_fit": fit,
-            "user_allowed": in_allowlist,
-            "singlish_score": c.singlish_score,
-            "singlish_threshold": c.singlish_threshold,
-            "singlish_class_scores": c.singlish_class_scores,
-            "quality_checked_classes": c.quality_checked_classes,
-            "singlish_recommended": c.meets_singlish_gate and c.has_verified_license,
-        })
+        items.append(
+            {
+                "name": name,
+                "display_name": c.display_name,
+                "kind": c.kind,
+                "license_id": c.license_id,
+                "license_status": c.license_status,
+                "calibration": cal_str,
+                "min_ram_mb": req_ram,
+                "live_fit": fit,
+                "user_allowed": in_allowlist,
+                "singlish_score": c.singlish_score,
+                "singlish_threshold": c.singlish_threshold,
+                "singlish_class_scores": c.singlish_class_scores,
+                "quality_checked_classes": c.quality_checked_classes,
+                "singlish_recommended": c.meets_singlish_gate
+                and c.has_verified_license,
+            }
+        )
 
     if getattr(args, "json", False):
         print(json.dumps(items, indent=2))
@@ -1008,17 +1218,23 @@ def cmd_models_list(args: argparse.Namespace) -> int:
     print("=" * 104)
     print("                           HUGUR AI CANDIDATE MODELS CATALOG")
     print("=" * 104)
-    print(f"{'Model Name':<22} {'License':<14} {'Calibration Status':<26} {'Min RAM':<12} {'Singlish Gate':<16} {'Live Fit'}")
+    print(
+        f"{'Model Name':<22} {'License':<14} {'Calibration Status':<26} {'Min RAM':<12} {'Singlish Gate':<16} {'Live Fit'}"
+    )
     print("-" * 104)
     for it in items:
         fit_lbl = "FIT" if it["live_fit"] else "NO FIT"
         allow_warn = "" if it["user_allowed"] else " [DISABLED BY USER]"
         if it["singlish_score"] is not None:
             sg_flag = "OK" if it["singlish_recommended"] else "NO"
-            sg_str = f"{it['singlish_score']:.2f}/{it['singlish_threshold']:.1f} ({sg_flag})"
+            sg_str = (
+                f"{it['singlish_score']:.2f}/{it['singlish_threshold']:.1f} ({sg_flag})"
+            )
         else:
             sg_str = "unscored (NO)"
-        print(f"{it['name']:<22} {it['license_id']:<14} {it['calibration']:<26} {it['min_ram_mb']:<10.1f}MB {sg_str:<16} {fit_lbl}{allow_warn}")
+        print(
+            f"{it['name']:<22} {it['license_id']:<14} {it['calibration']:<26} {it['min_ram_mb']:<10.1f}MB {sg_str:<16} {fit_lbl}{allow_warn}"
+        )
     print("=" * 104)
     return 0
 
@@ -1065,11 +1281,15 @@ def cmd_route(args: argparse.Namespace) -> int:
 
     # Default concise output
     if decision.selected_model:
-        print(f"Selected model: {decision.selected_model} (kind: {decision.kind}, task: {decision.task_class})")
+        print(
+            f"Selected model: {decision.selected_model} (kind: {decision.kind}, task: {decision.task_class})"
+        )
         if "SINGLISH_NOT_RECOMMENDED" in decision.reason_codes:
             print(f"Warning: {decision.explanation}")
     else:
-        print(f"Route Refusal: {decision.explanation} (Reason: {', '.join(decision.reason_codes)})")
+        print(
+            f"Route Refusal: {decision.explanation} (Reason: {', '.join(decision.reason_codes)})"
+        )
     return 0
 
 
@@ -1084,9 +1304,12 @@ def _truncate_repetitive_loops(text: str) -> str:
 
     # Pattern 1: identical phrase/sentence of 10-300 chars repeating 3+ times consecutively
     pattern = re.compile(r"((?:[^\n.!?]{10,300}[.!?]?\s*))\1{3,}", re.IGNORECASE)
+
     def _repl(match: re.Match) -> str:
         unit = match.group(1).strip()
-        return f"{unit} {unit}\n\n[HUGUR: repetitive output loop detected and truncated]"
+        return (
+            f"{unit} {unit}\n\n[HUGUR: repetitive output loop detected and truncated]"
+        )
 
     collapsed = pattern.sub(_repl, text)
     if len(collapsed) < len(text) * 0.7:
@@ -1094,6 +1317,7 @@ def _truncate_repetitive_loops(text: str) -> str:
 
     # Pattern 2: line-level repetition (identical line repeating 3+ times)
     line_pattern = re.compile(r"(([^\n]{8,}\n))\1{3,}", re.IGNORECASE)
+
     def _line_repl(match: re.Match) -> str:
         line = match.group(1).strip()
         return f"{line}\n{line}\n\n[HUGUR: repetitive output loop detected and truncated]\n"
@@ -1136,7 +1360,9 @@ def call_model_generate(
             )
 
         if is_cloud_model(model_name):
-            ok_cloud, reply_cloud = query_cloud_ai(prompt, model=model_name, timeout=timeout)
+            ok_cloud, reply_cloud = query_cloud_ai(
+                prompt, model=model_name, timeout=timeout
+            )
             if ok_cloud:
                 return _truncate_repetitive_loops(reply_cloud)
             raise RuntimeError(f"Cloud AI generation failed: {reply_cloud}")
@@ -1179,6 +1405,7 @@ def call_model_generate(
         data=req_data,
         headers={"Content-Type": "application/json"},
     )
+
     def _execute_req() -> str:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             resp_json = json.loads(resp.read().decode("utf-8"))
@@ -1190,23 +1417,21 @@ def call_model_generate(
     except Exception as e:
         is_http_err = isinstance(e, urllib.error.HTTPError)
         err_str = str(e).lower()
-        is_conn_refused = (
-            not is_http_err
-            and (
-                isinstance(e, ConnectionRefusedError)
-                or (
-                    isinstance(e, urllib.error.URLError)
-                    and (
-                        "refused" in err_str
-                        or "10061" in err_str
-                        or isinstance(getattr(e, "reason", None), ConnectionRefusedError)
-                    )
+        is_conn_refused = not is_http_err and (
+            isinstance(e, ConnectionRefusedError)
+            or (
+                isinstance(e, urllib.error.URLError)
+                and (
+                    "refused" in err_str
+                    or "10061" in err_str
+                    or isinstance(getattr(e, "reason", None), ConnectionRefusedError)
                 )
             )
         )
         if is_conn_refused and hostname in ("127.0.0.1", "localhost", "::1", "[::1]"):
             try:
                 from service_manager import OllamaServiceManager
+
                 sm = OllamaServiceManager.get_instance()
                 ok, msg = sm.ensure_service_running()
                 if ok:
@@ -1232,8 +1457,11 @@ def call_model_generate(
                 pass
 
             from service_manager import SERVICE_OFFLINE_GUIDANCE
+
             raise RuntimeError(SERVICE_OFFLINE_GUIDANCE)
-        raise RuntimeError(f"Failed to generate from model '{model_name}' at {url}: {e}")
+        raise RuntimeError(
+            f"Failed to generate from model '{model_name}' at {url}: {e}"
+        )
 
 
 def extract_python_code(raw: str) -> str:
@@ -1258,12 +1486,15 @@ def enforce_sandbox_boundary() -> None:
     If the boundary is compromised or unavailable, fails closed and exits immediately with code 5 (ADR-011 v2.1).
     """
     from sandbox import is_sandbox_supported, probe_system_boundary
+
     if not is_sandbox_supported():
         print(f"FATAL: Sandbox boundary is not supported on {sys.platform} (Exit 5).")
         sys.exit(5)
     ok, msg = probe_system_boundary()
     if not ok:
-        print(f"FATAL: Sandbox behavioural capability probe failed closed: {msg} (Exit 5).")
+        print(
+            f"FATAL: Sandbox behavioural capability probe failed closed: {msg} (Exit 5)."
+        )
         sys.exit(5)
 
 
@@ -1281,156 +1512,532 @@ def build_parser(prog: Optional[str] = None) -> argparse.ArgumentParser:
     subparsers = parser.add_subparsers(dest="subcommand", help="Available subcommands")
 
     # doctor
-    p_doc = subparsers.add_parser("doctor", help="Hardware diagnostics, safety boundaries, and command smoke tests")
-    p_doc.add_argument("--json", action="store_true", help="Output diagnostics in JSON format")
-    p_doc.add_argument("--skip-smoke", action="store_true", help="Skip command smoke tests during diagnostics")
-    p_doc.add_argument("--clear-shadow", "--reset-shadow", dest="clear_shadow", action="store_true", help="Archive and reset persistent shadow discrepancy telemetry log")
-    p_doc.add_argument("-y", "--yes", dest="yes", action="store_true", help="Confirm archiving shadow log (invalidates active evaluation window)")
+    p_doc = subparsers.add_parser(
+        "doctor",
+        help="Hardware diagnostics, safety boundaries, and command smoke tests",
+    )
+    p_doc.add_argument(
+        "--json", action="store_true", help="Output diagnostics in JSON format"
+    )
+    p_doc.add_argument(
+        "--skip-smoke",
+        action="store_true",
+        help="Skip command smoke tests during diagnostics",
+    )
+    p_doc.add_argument(
+        "--clear-shadow",
+        "--reset-shadow",
+        dest="clear_shadow",
+        action="store_true",
+        help="Archive and reset persistent shadow discrepancy telemetry log",
+    )
+    p_doc.add_argument(
+        "-y",
+        "--yes",
+        dest="yes",
+        action="store_true",
+        help="Confirm archiving shadow log (invalidates active evaluation window)",
+    )
 
     # clear-shadow
-    p_clear = subparsers.add_parser("clear-shadow", help="Archive and reset persistent shadow discrepancy telemetry log")
-    p_clear.add_argument("-y", "--yes", dest="yes", action="store_true", help="Confirm archiving shadow log (invalidates active evaluation window)")
+    p_clear = subparsers.add_parser(
+        "clear-shadow",
+        help="Archive and reset persistent shadow discrepancy telemetry log",
+    )
+    p_clear.add_argument(
+        "-y",
+        "--yes",
+        dest="yes",
+        action="store_true",
+        help="Confirm archiving shadow log (invalidates active evaluation window)",
+    )
 
     # calibrate
-    p_cal = subparsers.add_parser("calibrate", help="Empirical 5-run cold RAM & latency calibration")
-    p_cal.add_argument("--model", type=str, help="Specific model to calibrate (default: all installed candidates)")
-    p_cal.add_argument("--runs", type=int, default=5, help="Number of cold runs (default: 5)")
+    p_cal = subparsers.add_parser(
+        "calibrate", help="Empirical 5-run cold RAM & latency calibration"
+    )
+    p_cal.add_argument(
+        "--model",
+        type=str,
+        help="Specific model to calibrate (default: all installed candidates)",
+    )
+    p_cal.add_argument(
+        "--runs", type=int, default=5, help="Number of cold runs (default: 5)"
+    )
 
     # models
     p_models = subparsers.add_parser("models", help="Model catalog management")
     p_models_sub = p_models.add_subparsers(dest="models_action", help="Models action")
     p_models_list = p_models_sub.add_parser("list", help="List candidate models")
-    p_models_list.add_argument("--json", action="store_true", help="Output in JSON format")
+    p_models_list.add_argument(
+        "--json", action="store_true", help="Output in JSON format"
+    )
 
     # route
     p_route = subparsers.add_parser("route", help="Adaptive Model Router CLI")
-    p_route.add_argument("command_name", type=str, help="Command name (code, analyze, docs, forecast, web, chat)")
-    p_route.add_argument("--prompt", type=str, default=None, help="Optional user prompt text to evaluate Singlish/Sinhala quality gate (M7)")
-    p_route.add_argument("--explain-route", action="store_true", help="Print full routing explanation report")
-    p_route.add_argument("--json", action="store_true", help="Output route decision in JSON format")
-    p_route.add_argument("--gemma4-opt-in", action="store_true", help="Explicit owner opt-in for Gemma 4B")
+    p_route.add_argument(
+        "command_name",
+        type=str,
+        help="Command name (code, analyze, docs, forecast, web, chat)",
+    )
+    p_route.add_argument(
+        "--prompt",
+        type=str,
+        default=None,
+        help="Optional user prompt text to evaluate Singlish/Sinhala quality gate (M7)",
+    )
+    p_route.add_argument(
+        "--explain-route",
+        action="store_true",
+        help="Print full routing explanation report",
+    )
+    p_route.add_argument(
+        "--json", action="store_true", help="Output route decision in JSON format"
+    )
+    p_route.add_argument(
+        "--gemma4-opt-in",
+        action="store_true",
+        help="Explicit owner opt-in for Gemma 4B",
+    )
 
     # code (M2b verify loop)
-    p_code = subparsers.add_parser("code", help="Sandbox-gated code generation against model-written tests and spec examples (M2b)")
+    p_code = subparsers.add_parser(
+        "code",
+        help="Sandbox-gated code generation against model-written tests and spec examples (M2b)",
+    )
     p_code.add_argument("task", nargs="?", default="", help="Coding task prompt")
-    p_code.add_argument("--tests", type=str, help="User-supplied test file (takes priority over model-written tests)")
-    p_code.add_argument("--allow-weak-tests", action="store_true", help="Permit user-supplied tests that pass one or more stubs in the stub family")
-    p_code.add_argument("--allow-unverified", action="store_true", help="Stage rejected candidate code to solution.unverified.py with explicit UNVERIFIED label (default: False)")
-    p_code.add_argument("--out", type=str, help="Output staging directory (required for artifact generation)")
-    p_code.add_argument("--model", type=str, default=None, help="Explicit candidate model override")
-    p_code.add_argument("--max-repairs", type=int, default=3, help="Maximum repair iterations (1..5, default: 3)")
-    p_code.add_argument("--timeout", type=float, default=10.0, help="Timeout in seconds per execution (default: 10.0)")
-    p_code.add_argument("--memory-mb", type=float, default=512.0, help="Memory ceiling in MB (default: 512.0)")
-    p_code.add_argument("--overwrite", action="store_true", help="Permit overwriting existing files in --out")
-    p_code.add_argument("--temperature", type=float, default=None, help="Generation temperature (e.g. 0.0)")
-    p_code.add_argument("--seed", type=int, default=None, help="Generation seed for determinism (e.g. 42)")
-    p_code.add_argument("--model-timeout", type=float, default=None, help="Model generation HTTP request timeout in seconds")
-    p_code.add_argument("--json", action="store_true", help="Output execution diagnostics in JSON format")
+    p_code.add_argument(
+        "--tests",
+        type=str,
+        help="User-supplied test file (takes priority over model-written tests)",
+    )
+    p_code.add_argument(
+        "--allow-weak-tests",
+        action="store_true",
+        help="Permit user-supplied tests that pass one or more stubs in the stub family",
+    )
+    p_code.add_argument(
+        "--allow-unverified",
+        action="store_true",
+        help="Stage rejected candidate code to solution.unverified.py with explicit UNVERIFIED label (default: False)",
+    )
+    p_code.add_argument(
+        "--out",
+        type=str,
+        help="Output staging directory (required for artifact generation)",
+    )
+    p_code.add_argument(
+        "--model", type=str, default=None, help="Explicit candidate model override"
+    )
+    p_code.add_argument(
+        "--max-repairs",
+        type=int,
+        default=3,
+        help="Maximum repair iterations (1..5, default: 3)",
+    )
+    p_code.add_argument(
+        "--timeout",
+        type=float,
+        default=10.0,
+        help="Timeout in seconds per execution (default: 10.0)",
+    )
+    p_code.add_argument(
+        "--memory-mb",
+        type=float,
+        default=512.0,
+        help="Memory ceiling in MB (default: 512.0)",
+    )
+    p_code.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="Permit overwriting existing files in --out",
+    )
+    p_code.add_argument(
+        "--temperature",
+        type=float,
+        default=None,
+        help="Generation temperature (e.g. 0.0)",
+    )
+    p_code.add_argument(
+        "--seed",
+        type=int,
+        default=None,
+        help="Generation seed for determinism (e.g. 42)",
+    )
+    p_code.add_argument(
+        "--model-timeout",
+        type=float,
+        default=None,
+        help="Model generation HTTP request timeout in seconds",
+    )
+    p_code.add_argument(
+        "--json",
+        action="store_true",
+        help="Output execution diagnostics in JSON format",
+    )
 
     # M3 Codebase Analysis
-    p_analyze = subparsers.add_parser("analyze", help="Safe codebase folder structure, dependency and risk analysis (M3)")
+    p_analyze = subparsers.add_parser(
+        "analyze",
+        help="Safe codebase folder structure, dependency and risk analysis (M3)",
+    )
     p_analyze.add_argument("folder", type=str, help="Target codebase folder path")
-    p_analyze.add_argument("--question", type=str, default=None, help="Targeted question about the codebase")
-    p_analyze.add_argument("--include-junk", action="store_true", help="Include junk/build directories (default: False)")
-    p_analyze.add_argument("--max-files", type=int, default=None, help="Maximum number of files to ingest")
-    p_analyze.add_argument("--max-bytes", type=int, default=None, help="Maximum total bytes to ingest")
-    p_analyze.add_argument("--model", type=str, default=None, help="Candidate model name override")
-    p_analyze.add_argument("--temperature", type=float, default=0.0, help="Generation temperature (default: 0.0)")
-    p_analyze.add_argument("--seed", type=int, default=42, help="Generation seed (default: 42)")
-    p_analyze.add_argument("--model-timeout", type=float, default=None, help="Model generation HTTP request timeout in seconds")
-    p_analyze.add_argument("--json", action="store_true", help="Output analysis in JSON format")
+    p_analyze.add_argument(
+        "--question",
+        type=str,
+        default=None,
+        help="Targeted question about the codebase",
+    )
+    p_analyze.add_argument(
+        "--include-junk",
+        action="store_true",
+        help="Include junk/build directories (default: False)",
+    )
+    p_analyze.add_argument(
+        "--max-files", type=int, default=None, help="Maximum number of files to ingest"
+    )
+    p_analyze.add_argument(
+        "--max-bytes", type=int, default=None, help="Maximum total bytes to ingest"
+    )
+    p_analyze.add_argument(
+        "--model", type=str, default=None, help="Candidate model name override"
+    )
+    p_analyze.add_argument(
+        "--temperature",
+        type=float,
+        default=0.0,
+        help="Generation temperature (default: 0.0)",
+    )
+    p_analyze.add_argument(
+        "--seed", type=int, default=42, help="Generation seed (default: 42)"
+    )
+    p_analyze.add_argument(
+        "--model-timeout",
+        type=float,
+        default=None,
+        help="Model generation HTTP request timeout in seconds",
+    )
+    p_analyze.add_argument(
+        "--json", action="store_true", help="Output analysis in JSON format"
+    )
 
     # M4 Document Analysis
-    p_docs = subparsers.add_parser("docs", help="Safe document analysis and extraction for txt, md, and csv files (M4)")
-    p_docs.add_argument("file", type=str, help="Target document file path (.txt, .md, .csv)")
-    p_docs.add_argument("--question", type=str, default=None, help="Targeted question about the document")
-    p_docs.add_argument("--extract-table", action="store_true", help="Extract tabular data from document")
-    p_docs.add_argument("--export", type=str, default=None, help="Export extracted table to file (formula-escaped if CSV)")
-    p_docs.add_argument("--overwrite", action="store_true", help="Permit overwriting existing file in --export (cannot overwrite input document)")
-    p_docs.add_argument("--sample-size", type=int, default=100, help="Maximum rows to sample for large CSV files (default: 100)")
-    p_docs.add_argument("--sampling-method", type=str, default="head", choices=["head", "random_seed"], help="Sampling method for large CSV (head or random_seed)")
-    p_docs.add_argument("--model", type=str, default=None, help="Candidate model name override")
-    p_docs.add_argument("--temperature", type=float, default=0.0, help="Generation temperature (default: 0.0)")
-    p_docs.add_argument("--seed", type=int, default=42, help="Generation seed (default: 42)")
-    p_docs.add_argument("--model-timeout", type=float, default=None, help="Model generation HTTP request timeout in seconds")
-    p_docs.add_argument("--json", action="store_true", help="Output analysis in JSON format")
+    p_docs = subparsers.add_parser(
+        "docs",
+        help="Safe document analysis and extraction for txt, md, and csv files (M4)",
+    )
+    p_docs.add_argument(
+        "file", type=str, help="Target document file path (.txt, .md, .csv)"
+    )
+    p_docs.add_argument(
+        "--question",
+        type=str,
+        default=None,
+        help="Targeted question about the document",
+    )
+    p_docs.add_argument(
+        "--extract-table",
+        action="store_true",
+        help="Extract tabular data from document",
+    )
+    p_docs.add_argument(
+        "--export",
+        type=str,
+        default=None,
+        help="Export extracted table to file (formula-escaped if CSV)",
+    )
+    p_docs.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="Permit overwriting existing file in --export (cannot overwrite input document)",
+    )
+    p_docs.add_argument(
+        "--sample-size",
+        type=int,
+        default=100,
+        help="Maximum rows to sample for large CSV files (default: 100)",
+    )
+    p_docs.add_argument(
+        "--sampling-method",
+        type=str,
+        default="head",
+        choices=["head", "random_seed"],
+        help="Sampling method for large CSV (head or random_seed)",
+    )
+    p_docs.add_argument(
+        "--model", type=str, default=None, help="Candidate model name override"
+    )
+    p_docs.add_argument(
+        "--temperature",
+        type=float,
+        default=0.0,
+        help="Generation temperature (default: 0.0)",
+    )
+    p_docs.add_argument(
+        "--seed", type=int, default=42, help="Generation seed (default: 42)"
+    )
+    p_docs.add_argument(
+        "--model-timeout",
+        type=float,
+        default=None,
+        help="Model generation HTTP request timeout in seconds",
+    )
+    p_docs.add_argument(
+        "--json", action="store_true", help="Output analysis in JSON format"
+    )
 
     # M5 Time-Series Forecasting
-    p_forecast = subparsers.add_parser("forecast", help="Deterministic time-series forecasting with backtesting and uncertainty intervals (M5)")
+    p_forecast = subparsers.add_parser(
+        "forecast",
+        help="Deterministic time-series forecasting with backtesting and uncertainty intervals (M5)",
+    )
     p_forecast.add_argument("file", type=str, help="Target time-series CSV file path")
-    p_forecast.add_argument("--horizon", type=int, default=5, help="Forecast horizon steps (default: 5)")
-    p_forecast.add_argument("--date-col", type=str, default=None, help="Name of date/timestamp column (optional, auto-detected)")
-    p_forecast.add_argument("--value-col", type=str, default=None, help="Name of numeric target column (optional, auto-detected)")
-    p_forecast.add_argument("--question", type=str, default=None, help="Optional question about the forecast (answered in the user's language)")
-    p_forecast.add_argument("--model", type=str, default=None, help="Candidate model name override for optional forecast question")
-    p_forecast.add_argument("--temperature", type=float, default=0.0, help="Generation temperature (default: 0.0)")
-    p_forecast.add_argument("--seed", type=int, default=42, help="Generation seed (default: 42)")
-    p_forecast.add_argument("--model-timeout", type=float, default=None, help="Model generation HTTP request timeout in seconds")
-    p_forecast.add_argument("--json", action="store_true", help="Output forecast report in JSON format")
+    p_forecast.add_argument(
+        "--horizon", type=int, default=5, help="Forecast horizon steps (default: 5)"
+    )
+    p_forecast.add_argument(
+        "--date-col",
+        type=str,
+        default=None,
+        help="Name of date/timestamp column (optional, auto-detected)",
+    )
+    p_forecast.add_argument(
+        "--value-col",
+        type=str,
+        default=None,
+        help="Name of numeric target column (optional, auto-detected)",
+    )
+    p_forecast.add_argument(
+        "--question",
+        type=str,
+        default=None,
+        help="Optional question about the forecast (answered in the user's language)",
+    )
+    p_forecast.add_argument(
+        "--model",
+        type=str,
+        default=None,
+        help="Candidate model name override for optional forecast question",
+    )
+    p_forecast.add_argument(
+        "--temperature",
+        type=float,
+        default=0.0,
+        help="Generation temperature (default: 0.0)",
+    )
+    p_forecast.add_argument(
+        "--seed", type=int, default=42, help="Generation seed (default: 42)"
+    )
+    p_forecast.add_argument(
+        "--model-timeout",
+        type=float,
+        default=None,
+        help="Model generation HTTP request timeout in seconds",
+    )
+    p_forecast.add_argument(
+        "--json", action="store_true", help="Output forecast report in JSON format"
+    )
 
     # M7 General & Bilingual Assistant Chat
-    p_chat = subparsers.add_parser("chat", help="General and bilingual (Singlish/Sinhala/English) assistant chat (M7)")
-    p_chat.add_argument("prompt", type=str, help="User message or question (English, Singlish, or Sinhala)")
-    p_chat.add_argument("--model", type=str, default=None, help="Candidate model name override")
-    p_chat.add_argument("--gemma4-opt-in", action="store_true", help="Explicit owner opt-in for Gemma 4B")
-    p_chat.add_argument("--temperature", type=float, default=0.0, help="Generation temperature (default: 0.0)")
-    p_chat.add_argument("--seed", type=int, default=42, help="Generation seed (default: 42)")
-    p_chat.add_argument("--model-timeout", type=float, default=None, help="Model generation HTTP request timeout in seconds")
-    p_chat.add_argument("--json", action="store_true", help="Output chat response and routing metadata in JSON format")
+    p_chat = subparsers.add_parser(
+        "chat",
+        help="General and bilingual (Singlish/Sinhala/English) assistant chat (M7)",
+    )
+    p_chat.add_argument(
+        "prompt",
+        type=str,
+        help="User message or question (English, Singlish, or Sinhala)",
+    )
+    p_chat.add_argument(
+        "--model", type=str, default=None, help="Candidate model name override"
+    )
+    p_chat.add_argument(
+        "--gemma4-opt-in",
+        action="store_true",
+        help="Explicit owner opt-in for Gemma 4B",
+    )
+    p_chat.add_argument(
+        "--temperature",
+        type=float,
+        default=0.0,
+        help="Generation temperature (default: 0.0)",
+    )
+    p_chat.add_argument(
+        "--seed", type=int, default=42, help="Generation seed (default: 42)"
+    )
+    p_chat.add_argument(
+        "--model-timeout",
+        type=float,
+        default=None,
+        help="Model generation HTTP request timeout in seconds",
+    )
+    p_chat.add_argument(
+        "--json",
+        action="store_true",
+        help="Output chat response and routing metadata in JSON format",
+    )
 
     # setup (Milestone P6)
-    p_setup = subparsers.add_parser("setup", help="Hardware survey, model fit analysis, and setup engine")
-    p_setup.add_argument("--survey-only", action="store_true", help="Run local hardware survey and output JSON")
+    p_setup = subparsers.add_parser(
+        "setup", help="Hardware survey, model fit analysis, and setup engine"
+    )
+    p_setup.add_argument(
+        "--survey-only",
+        action="store_true",
+        help="Run local hardware survey and output JSON",
+    )
     p_setup.add_argument("--catalog", default=None, help="Path to signed catalog.json")
-    p_setup.add_argument("--min-catalog-version", type=int, default=1, help="Minimum acceptable catalog version")
-    p_setup.add_argument("--progress-json", action="store_true", help="Emit Appendix C NDJSON progress events")
-    p_setup.add_argument("--probe-ollama", action="store_true", help="Check if Ollama daemon is reachable")
-    p_setup.add_argument("--model-drive", default=None, help="Custom target directory for disk space survey")
-    p_setup.add_argument("--pull-model", default=None, help="Download a specific model ID via Ollama pull API")
-    p_setup.add_argument("--pull-preselected", action="store_true", help="Download preselected models from catalog")
-    p_setup.add_argument("--allow-unverified-model", action="store_true", help="Explicit confirmation to pull models not present in signed catalog")
+    p_setup.add_argument(
+        "--min-catalog-version",
+        type=int,
+        default=1,
+        help="Minimum acceptable catalog version",
+    )
+    p_setup.add_argument(
+        "--progress-json",
+        action="store_true",
+        help="Emit Appendix C NDJSON progress events",
+    )
+    p_setup.add_argument(
+        "--probe-ollama",
+        action="store_true",
+        help="Check if Ollama daemon is reachable",
+    )
+    p_setup.add_argument(
+        "--model-drive",
+        default=None,
+        help="Custom target directory for disk space survey",
+    )
+    p_setup.add_argument(
+        "--pull-model",
+        default=None,
+        help="Download a specific model ID via Ollama pull API",
+    )
+    p_setup.add_argument(
+        "--pull-preselected",
+        action="store_true",
+        help="Download preselected models from catalog",
+    )
+    p_setup.add_argument(
+        "--allow-unverified-model",
+        action="store_true",
+        help="Explicit confirmation to pull models not present in signed catalog",
+    )
 
     # Auto-Memory CLI
-    p_mem = subparsers.add_parser("memory", help="Persistent categorized auto-memory management (user, feedback, project, reference)")
-    p_mem.add_argument("memory_action", choices=["list", "set", "delete", "clear"], nargs="?", default="list", help="Memory action")
-    p_mem.add_argument("--type", choices=["user", "feedback", "project", "reference"], default=None, help="Memory category")
+    p_mem = subparsers.add_parser(
+        "memory",
+        help="Persistent categorized auto-memory management (user, feedback, project, reference)",
+    )
+    p_mem.add_argument(
+        "memory_action",
+        choices=["list", "set", "delete", "clear"],
+        nargs="?",
+        default="list",
+        help="Memory action",
+    )
+    p_mem.add_argument(
+        "--type",
+        choices=["user", "feedback", "project", "reference"],
+        default=None,
+        help="Memory category",
+    )
     p_mem.add_argument("--key", type=str, default="", help="Memory key name")
     p_mem.add_argument("--content", type=str, default="", help="Memory text content")
     p_mem.add_argument("--json", action="store_true", help="Output in JSON format")
 
     # Writing Voice / Stylometry CLI
-    p_voice = subparsers.add_parser("voice", help="Personalized writing voice profiling and stylometry engine")
-    p_voice.add_argument("voice_action", choices=["show", "setup"], nargs="?", default="show", help="Voice action")
-    p_voice.add_argument("--dir", type=str, default=None, help="Directory containing user writing samples (.txt)")
-    p_voice.add_argument("--text", type=str, default=None, help="Direct writing sample text")
-    p_voice.add_argument("--json", action="store_true", help="Output profile in JSON format")
+    p_voice = subparsers.add_parser(
+        "voice", help="Personalized writing voice profiling and stylometry engine"
+    )
+    p_voice.add_argument(
+        "voice_action",
+        choices=["show", "setup"],
+        nargs="?",
+        default="show",
+        help="Voice action",
+    )
+    p_voice.add_argument(
+        "--dir",
+        type=str,
+        default=None,
+        help="Directory containing user writing samples (.txt)",
+    )
+    p_voice.add_argument(
+        "--text", type=str, default=None, help="Direct writing sample text"
+    )
+    p_voice.add_argument(
+        "--json", action="store_true", help="Output profile in JSON format"
+    )
 
     # Cowork Workstation CLI
-    p_cowork = subparsers.add_parser("cowork", help="HUGUR Cowork collaborative task orchestrator and connected folders")
-    p_cowork.add_argument("cowork_action", choices=["list", "new", "folders", "mount"], nargs="?", default="list", help="Cowork action")
+    p_cowork = subparsers.add_parser(
+        "cowork",
+        help="HUGUR Cowork collaborative task orchestrator and connected folders",
+    )
+    p_cowork.add_argument(
+        "cowork_action",
+        choices=["list", "new", "folders", "mount"],
+        nargs="?",
+        default="list",
+        help="Cowork action",
+    )
     p_cowork.add_argument("--title", type=str, default="Task", help="Task title")
-    p_cowork.add_argument("--goal", type=str, default="", help="Task goal / instructions")
-    p_cowork.add_argument("--folder", type=str, default="", help="Workspace folder path")
-    p_cowork.add_argument("--name", type=str, default="", help="Connected folder friendly name")
+    p_cowork.add_argument(
+        "--goal", type=str, default="", help="Task goal / instructions"
+    )
+    p_cowork.add_argument(
+        "--folder", type=str, default="", help="Workspace folder path"
+    )
+    p_cowork.add_argument(
+        "--name", type=str, default="", help="Connected folder friendly name"
+    )
     p_cowork.add_argument("--json", action="store_true", help="Output in JSON format")
 
     # Model Council CLI (Perplexity Model Council Pattern)
-    p_council = subparsers.add_parser("council", help="HUGUR Model Council multi-model deliberation & consensus synthesis")
-    p_council.add_argument("prompt", type=str, help="Research or architectural decision prompt")
-    p_council.add_argument("--models", type=str, default="", help="Comma-separated model names (e.g. qwen3.5:4b,llama3.2:3b)")
+    p_council = subparsers.add_parser(
+        "council",
+        help="HUGUR Model Council multi-model deliberation & consensus synthesis",
+    )
+    p_council.add_argument(
+        "prompt", type=str, help="Research or architectural decision prompt"
+    )
+    p_council.add_argument(
+        "--models",
+        type=str,
+        default="",
+        help="Comma-separated model names (e.g. qwen3.5:4b,llama3.2:3b)",
+    )
     p_council.add_argument("--json", action="store_true", help="Output in JSON format")
 
     # Cloud AI & Universal Free LLM Pool CLI
-    p_cloud = subparsers.add_parser("cloud", help="HUGUR Universal Cloud AI & Free LLM Pool Management")
-    p_cloud.add_argument("cloud_action", choices=["status", "list", "set-key", "remove-key", "test", "model"], nargs="?", default="status", help="Cloud action")
-    p_cloud.add_argument("--provider", type=str, default="", help="Cloud provider (e.g. gemini, groq, cerebras, openrouter)")
+    p_cloud = subparsers.add_parser(
+        "cloud", help="HUGUR Universal Cloud AI & Free LLM Pool Management"
+    )
+    p_cloud.add_argument(
+        "cloud_action",
+        choices=["status", "list", "set-key", "remove-key", "test", "model"],
+        nargs="?",
+        default="status",
+        help="Cloud action",
+    )
+    p_cloud.add_argument(
+        "--provider",
+        type=str,
+        default="",
+        help="Cloud provider (e.g. gemini, groq, cerebras, openrouter)",
+    )
     p_cloud.add_argument("--key", type=str, default="", help="API key to add or remove")
-    p_cloud.add_argument("--model", type=str, default="", help="Model name to activate or test")
+    p_cloud.add_argument(
+        "--model", type=str, default="", help="Model name to activate or test"
+    )
     p_cloud.add_argument("--json", action="store_true", help="Output in JSON format")
 
     # Deferred execution commands (M6+)
     for deferred in ("generate",):
-        p_def = subparsers.add_parser(deferred, help=f"Direct {deferred} execution (deferred to M6+)")
+        p_def = subparsers.add_parser(
+            deferred, help=f"Direct {deferred} execution (deferred to M6+)"
+        )
         p_def.add_argument("args", nargs="*", help="Arguments")
 
     return parser
@@ -1461,9 +2068,15 @@ def cmd_code(args) -> int:
 
     allow_unverified = bool(getattr(args, "allow_unverified", False))
 
-    def _maybe_stage_unverified_pre_solution(stage_name: str, detail_str: str) -> Tuple[Optional[str], Optional[str], Optional[int]]:
+    def _maybe_stage_unverified_pre_solution(
+        stage_name: str, detail_str: str
+    ) -> Tuple[Optional[str], Optional[str], Optional[int]]:
         """When --allow-unverified is active and test suite / stub probe fails, generates and stages unverified candidate."""
-        if not allow_unverified or not getattr(args, "out", None) or not getattr(args, "task", ""):
+        if (
+            not allow_unverified
+            or not getattr(args, "out", None)
+            or not getattr(args, "task", "")
+        ):
             return None, None, None
         try:
             unv_prompt = (
@@ -1488,17 +2101,27 @@ def cmd_code(args) -> int:
                 rejection_reason=f"{stage_name}: {detail_str}",
                 overwrite=getattr(args, "overwrite", False),
             )
-            print(f"[UNVERIFIED] Rejected at stage: {stage_name} | Detail: {detail_str}", file=sys.stderr)
+            print(
+                f"[UNVERIFIED] Rejected at stage: {stage_name} | Detail: {detail_str}",
+                file=sys.stderr,
+            )
             print(f"  - Unverified solution staged to: {unv_path}", file=sys.stderr)
             return unv_path, cand_unv, None
         except (FileExistsError, ValueError, IsADirectoryError) as st_err:
             if getattr(args, "json", False):
-                print(json.dumps({
-                    "success": False,
-                    "gate": "failed",
-                    "error": "COLLISION" if isinstance(st_err, FileExistsError) else "STAGING_VIOLATION",
-                    "detail": str(st_err),
-                }, indent=2))
+                print(
+                    json.dumps(
+                        {
+                            "success": False,
+                            "gate": "failed",
+                            "error": "COLLISION"
+                            if isinstance(st_err, FileExistsError)
+                            else "STAGING_VIOLATION",
+                            "detail": str(st_err),
+                        },
+                        indent=2,
+                    )
+                )
             else:
                 print(f"Error: Unverified staging failed: {st_err}", file=sys.stderr)
             return None, None, 4
@@ -1507,17 +2130,25 @@ def cmd_code(args) -> int:
 
     # 1. Validate inputs: command must have work to do
     if not getattr(args, "task", "") and not getattr(args, "tests", None):
-        print("Error: No task or tests specified. Provide a task description or --tests file.", file=sys.stderr)
+        print(
+            "Error: No task or tests specified. Provide a task description or --tests file.",
+            file=sys.stderr,
+        )
         return 1
 
     # If generating a solution (task is provided), --out is strictly required
     if getattr(args, "task", "") and not getattr(args, "out", None):
-        print("Error: Staging output directory (--out) is required for 'hugur code'.", file=sys.stderr)
+        print(
+            "Error: Staging output directory (--out) is required for 'hugur code'.",
+            file=sys.stderr,
+        )
         return 1
 
     # 2. Setup VerifyLoop
     timeout_sec = min(30.0, max(1.0, float(getattr(args, "timeout", 10.0) or 10.0)))
-    memory_mb = min(2048.0, max(64.0, float(getattr(args, "memory_mb", 512.0) or 512.0)))
+    memory_mb = min(
+        2048.0, max(64.0, float(getattr(args, "memory_mb", 512.0) or 512.0))
+    )
     max_repairs = min(5, max(1, int(getattr(args, "max_repairs", 3) or 3)))
 
     loop = VerifyLoop(
@@ -1531,7 +2162,9 @@ def cmd_code(args) -> int:
     if getattr(args, "tests", None):
         tests_path = args.tests
         if not os.path.exists(tests_path):
-            print(f"Error: Specified test file not found: {tests_path}", file=sys.stderr)
+            print(
+                f"Error: Specified test file not found: {tests_path}", file=sys.stderr
+            )
             return 1
         try:
             suite = loop.prepare_test_suite(user_tests_path=tests_path)
@@ -1540,13 +2173,25 @@ def cmd_code(args) -> int:
             return 1
 
         if not getattr(args, "json", False):
-            print(f"[TESTS FROZEN] Source: {suite.source} | Hash: {suite.test_hash} | Assertions: {suite.assertion_count}")
+            print(
+                f"[TESTS FROZEN] Source: {suite.source} | Hash: {suite.test_hash} | Assertions: {suite.assertion_count}"
+            )
 
         allow_weak = getattr(args, "allow_weak_tests", False)
         probe_res = loop.run_stub_probe(suite, allow_weak_tests=allow_weak)
         if not probe_res.passed:
             if getattr(args, "json", False):
-                print(json.dumps({"success": False, "gate": "failed", "error": "STUB_PROBE_FAILED", "detail": probe_res.detail}, indent=2))
+                print(
+                    json.dumps(
+                        {
+                            "success": False,
+                            "gate": "failed",
+                            "error": "STUB_PROBE_FAILED",
+                            "detail": probe_res.detail,
+                        },
+                        indent=2,
+                    )
+                )
             else:
                 print(f"Stub probe failed: {probe_res.detail}", file=sys.stderr)
             return 1
@@ -1560,7 +2205,10 @@ def cmd_code(args) -> int:
 
     # 4. From here on, code generation and artifact staging is requested: --out is strictly required
     if not getattr(args, "out", None):
-        print("Error: Staging output directory (--out) is required for 'hugur code'.", file=sys.stderr)
+        print(
+            "Error: Staging output directory (--out) is required for 'hugur code'.",
+            file=sys.stderr,
+        )
         return 1
 
     # 5. Model selection / routing
@@ -1576,20 +2224,30 @@ def cmd_code(args) -> int:
         )
         if not decision.selected_model:
             if getattr(args, "json", False):
-                print(json.dumps({
-                    "success": False,
-                    "gate": "failed",
-                    "error": "ROUTE_REFUSAL",
-                    "explanation": decision.explanation,
-                    "reason_codes": decision.reason_codes,
-                }, indent=2))
+                print(
+                    json.dumps(
+                        {
+                            "success": False,
+                            "gate": "failed",
+                            "error": "ROUTE_REFUSAL",
+                            "explanation": decision.explanation,
+                            "reason_codes": decision.reason_codes,
+                        },
+                        indent=2,
+                    )
+                )
             else:
-                print(f"Error: Model route refused: {decision.explanation}", file=sys.stderr)
+                print(
+                    f"Error: Model route refused: {decision.explanation}",
+                    file=sys.stderr,
+                )
             return 5
         model_name = decision.selected_model
 
     if not getattr(args, "json", False):
-        print(f"Executing gated code generation with model '{model_name}' (sandbox model-tests + spec examples gate)...")
+        print(
+            f"Executing gated code generation with model '{model_name}' (sandbox model-tests + spec examples gate)..."
+        )
 
     # 6. If model-written tests needed: generate, freeze, and probe
     temperature = getattr(args, "temperature", None)
@@ -1606,60 +2264,101 @@ def cmd_code(args) -> int:
             "- Return ONLY the Python test code enclosed in ```python ... ``` without explanations.\n"
         )
         try:
-            raw_tests = call_model_generate(model_name, test_prompt, timeout=model_timeout, temperature=temperature, seed=seed)
+            raw_tests = call_model_generate(
+                model_name,
+                test_prompt,
+                timeout=model_timeout,
+                temperature=temperature,
+                seed=seed,
+            )
         except Exception as e:
             is_timeout = "timeout" in str(e).lower() or "timed out" in str(e).lower()
             if getattr(args, "json", False):
-                print(json.dumps({"success": False, "gate": "failed", "error": "GENERATOR_ERROR", "detail": str(e), "is_timeout": is_timeout}, indent=2))
+                print(
+                    json.dumps(
+                        {
+                            "success": False,
+                            "gate": "failed",
+                            "error": "GENERATOR_ERROR",
+                            "detail": str(e),
+                            "is_timeout": is_timeout,
+                        },
+                        indent=2,
+                    )
+                )
             else:
-                print(f"Error: Model failed to generate test suite: {e}", file=sys.stderr)
+                print(
+                    f"Error: Model failed to generate test suite: {e}", file=sys.stderr
+                )
             return 2
         test_code = extract_python_code(raw_tests)
         try:
-            suite = loop.prepare_test_suite(model_test_code=test_code, task_prompt=args.task)
+            suite = loop.prepare_test_suite(
+                model_test_code=test_code, task_prompt=args.task
+            )
         except (VacuousTestError, TestSyntaxError, Exception) as e:
-            unv_path, cand_unv, st_err_code = _maybe_stage_unverified_pre_solution("TEST_SUITE_INVALID", str(e))
+            unv_path, cand_unv, st_err_code = _maybe_stage_unverified_pre_solution(
+                "TEST_SUITE_INVALID", str(e)
+            )
             if st_err_code is not None:
                 return st_err_code
             if getattr(args, "json", False):
-                print(json.dumps({
-                    "success": False,
-                    "gate": "failed",
-                    "error": "TEST_SUITE_INVALID",
-                    "detail": str(e),
-                    "test_code": test_code,
-                    "test_code_preview": "\n".join(test_code.splitlines()[:40]),
-                    "unverified_solution_path": unv_path,
-                    "staged_unverified_solution": unv_path,
-                    "candidate_solution": cand_unv,
-                }, indent=2))
+                print(
+                    json.dumps(
+                        {
+                            "success": False,
+                            "gate": "failed",
+                            "error": "TEST_SUITE_INVALID",
+                            "detail": str(e),
+                            "test_code": test_code,
+                            "test_code_preview": "\n".join(test_code.splitlines()[:40]),
+                            "unverified_solution_path": unv_path,
+                            "staged_unverified_solution": unv_path,
+                            "candidate_solution": cand_unv,
+                        },
+                        indent=2,
+                    )
+                )
             else:
-                print(f"Error: Model generated invalid test suite: {e}", file=sys.stderr)
+                print(
+                    f"Error: Model generated invalid test suite: {e}", file=sys.stderr
+                )
             return 1
 
         if not getattr(args, "json", False):
-            print(f"[TESTS FROZEN] Source: {suite.source} | Hash: {suite.test_hash} | Assertions: {suite.assertion_count}")
+            print(
+                f"[TESTS FROZEN] Source: {suite.source} | Hash: {suite.test_hash} | Assertions: {suite.assertion_count}"
+            )
 
         allow_weak = getattr(args, "allow_weak_tests", False)
         probe_res = loop.run_stub_probe(suite, allow_weak_tests=allow_weak)
         if not probe_res.passed:
-            unv_path, cand_unv, st_err_code = _maybe_stage_unverified_pre_solution("STUB_PROBE_FAILED", probe_res.detail)
+            unv_path, cand_unv, st_err_code = _maybe_stage_unverified_pre_solution(
+                "STUB_PROBE_FAILED", probe_res.detail
+            )
             if st_err_code is not None:
                 return st_err_code
             if getattr(args, "json", False):
-                print(json.dumps({
-                    "success": False,
-                    "gate": "failed",
-                    "error": "STUB_PROBE_FAILED",
-                    "detail": probe_res.detail,
-                    "failing_stub": probe_res.failing_stub,
-                    "test_code": suite.test_code,
-                    "test_hash": suite.test_hash,
-                    "test_code_preview": "\n".join(suite.test_code.splitlines()[:40]),
-                    "unverified_solution_path": unv_path,
-                    "staged_unverified_solution": unv_path,
-                    "candidate_solution": cand_unv,
-                }, indent=2))
+                print(
+                    json.dumps(
+                        {
+                            "success": False,
+                            "gate": "failed",
+                            "error": "STUB_PROBE_FAILED",
+                            "detail": probe_res.detail,
+                            "failing_stub": probe_res.failing_stub,
+                            "test_code": suite.test_code,
+                            "test_hash": suite.test_hash,
+                            "test_code_preview": "\n".join(
+                                suite.test_code.splitlines()[:40]
+                            ),
+                            "unverified_solution_path": unv_path,
+                            "staged_unverified_solution": unv_path,
+                            "candidate_solution": cand_unv,
+                        },
+                        indent=2,
+                    )
+                )
             else:
                 print(f"Stub probe failed: {probe_res.detail}", file=sys.stderr)
             return 1
@@ -1677,22 +2376,38 @@ def cmd_code(args) -> int:
         "- Return ONLY the Python solution code enclosed in ```python ... ``` without explanations.\n"
     )
     try:
-        raw_sol = call_model_generate(model_name, sol_prompt, timeout=model_timeout, temperature=temperature, seed=seed)
+        raw_sol = call_model_generate(
+            model_name,
+            sol_prompt,
+            timeout=model_timeout,
+            temperature=temperature,
+            seed=seed,
+        )
     except Exception as e:
         is_timeout = "timeout" in str(e).lower() or "timed out" in str(e).lower()
         if getattr(args, "json", False):
-            print(json.dumps({
-                "success": False,
-                "gate": "failed",
-                "error": "GENERATOR_ERROR",
-                "detail": str(e),
-                "is_timeout": is_timeout,
-                "test_code": suite.test_code,
-                "test_hash": suite.test_hash,
-                "test_code_preview": "\n".join(suite.test_code.splitlines()[:40]),
-            }, indent=2))
+            print(
+                json.dumps(
+                    {
+                        "success": False,
+                        "gate": "failed",
+                        "error": "GENERATOR_ERROR",
+                        "detail": str(e),
+                        "is_timeout": is_timeout,
+                        "test_code": suite.test_code,
+                        "test_hash": suite.test_hash,
+                        "test_code_preview": "\n".join(
+                            suite.test_code.splitlines()[:40]
+                        ),
+                    },
+                    indent=2,
+                )
+            )
         else:
-            print(f"Error: Model failed to generate initial solution: {e}", file=sys.stderr)
+            print(
+                f"Error: Model failed to generate initial solution: {e}",
+                file=sys.stderr,
+            )
         return 2
 
     initial_solution = extract_python_code(raw_sol)
@@ -1702,22 +2417,36 @@ def cmd_code(args) -> int:
     if not guard_rep.ok:
         v_details = [str(x) for x in guard_rep.violations]
         if getattr(args, "json", False):
-            print(json.dumps({
-                "success": False,
-                "gate": "failed",
-                "error": "AST_SAFETY_VIOLATION",
-                "violations": v_details,
-                "candidate_solution": initial_solution,
-                "test_code": suite.test_code if suite else None,
-                "test_hash": suite.test_hash if suite else None,
-                "test_code_preview": "\n".join(suite.test_code.splitlines()[:40]) if suite else None,
-            }, indent=2))
+            print(
+                json.dumps(
+                    {
+                        "success": False,
+                        "gate": "failed",
+                        "error": "AST_SAFETY_VIOLATION",
+                        "violations": v_details,
+                        "candidate_solution": initial_solution,
+                        "test_code": suite.test_code if suite else None,
+                        "test_hash": suite.test_hash if suite else None,
+                        "test_code_preview": "\n".join(
+                            suite.test_code.splitlines()[:40]
+                        )
+                        if suite
+                        else None,
+                    },
+                    indent=2,
+                )
+            )
         else:
-            print(f"Error: Solution rejected by AST safety guard: {v_details}", file=sys.stderr)
+            print(
+                f"Error: Solution rejected by AST safety guard: {v_details}",
+                file=sys.stderr,
+            )
         return 1
 
     # 6. Define bounded repair generator
-    def repair_generator_fn(cur_sol: str, last_res: TestExecutionResult, frz_suite: FrozenTestSuite) -> str:
+    def repair_generator_fn(
+        cur_sol: str, last_res: TestExecutionResult, frz_suite: FrozenTestSuite
+    ) -> str:
         sanitized_diag = sanitize_untrusted_diagnostics(last_res)
         rep_prompt = (
             f"Fix the Python solution for the following task:\n{task_desc}\n\n"
@@ -1728,13 +2457,21 @@ def cmd_code(args) -> int:
             "- Modify the solution so that all tests pass.\n"
             "- Return ONLY the Python code enclosed in ```python ... ``` without explanations.\n"
         )
-        raw_rep = call_model_generate(model_name, rep_prompt, timeout=model_timeout, temperature=temperature, seed=seed)
+        raw_rep = call_model_generate(
+            model_name,
+            rep_prompt,
+            timeout=model_timeout,
+            temperature=temperature,
+            seed=seed,
+        )
         rep_code = extract_python_code(raw_rep)
         if not rep_code or not rep_code.strip():
             raise ValueError("Model returned empty code during repair")
         rep_guard = check_source(rep_code)
         if not rep_guard.ok:
-            raise ValueError(f"Repaired solution violated AST guard: {[str(x) for x in rep_guard.violations]}")
+            raise ValueError(
+                f"Repaired solution violated AST guard: {[str(x) for x in rep_guard.violations]}"
+            )
         return rep_code
 
     # 7. Execute bounded repair loop
@@ -1759,73 +2496,95 @@ def cmd_code(args) -> int:
             )
         except FileExistsError as e:
             if getattr(args, "json", False):
-                print(json.dumps({
-                    "success": False,
-                    "gate": "failed",
-                    "error": "COLLISION",
-                    "detail": str(e),
-                    "candidate_solution": repair_result.final_solution,
-                    "test_code": suite.test_code if suite else None,
-                    "test_hash": test_hash,
-                    "test_code_preview": test_code_preview,
-                    "pass_at_1_zero_shot": repair_result.pass_at_1_zero_shot,
-                    "pass_at_1_repair3": repair_result.pass_at_1_repair3,
-                }, indent=2))
+                print(
+                    json.dumps(
+                        {
+                            "success": False,
+                            "gate": "failed",
+                            "error": "COLLISION",
+                            "detail": str(e),
+                            "candidate_solution": repair_result.final_solution,
+                            "test_code": suite.test_code if suite else None,
+                            "test_hash": test_hash,
+                            "test_code_preview": test_code_preview,
+                            "pass_at_1_zero_shot": repair_result.pass_at_1_zero_shot,
+                            "pass_at_1_repair3": repair_result.pass_at_1_repair3,
+                        },
+                        indent=2,
+                    )
+                )
             else:
                 print(f"Error: File collision during staging: {e}", file=sys.stderr)
             return 4
         except (ValueError, IsADirectoryError) as e:
             if getattr(args, "json", False):
-                print(json.dumps({
-                    "success": False,
-                    "gate": "failed",
-                    "error": "STAGING_VIOLATION",
-                    "detail": str(e),
-                    "candidate_solution": repair_result.final_solution,
-                    "test_code": suite.test_code if suite else None,
-                    "test_hash": test_hash,
-                    "test_code_preview": test_code_preview,
-                    "pass_at_1_zero_shot": repair_result.pass_at_1_zero_shot,
-                    "pass_at_1_repair3": repair_result.pass_at_1_repair3,
-                }, indent=2))
+                print(
+                    json.dumps(
+                        {
+                            "success": False,
+                            "gate": "failed",
+                            "error": "STAGING_VIOLATION",
+                            "detail": str(e),
+                            "candidate_solution": repair_result.final_solution,
+                            "test_code": suite.test_code if suite else None,
+                            "test_hash": test_hash,
+                            "test_code_preview": test_code_preview,
+                            "pass_at_1_zero_shot": repair_result.pass_at_1_zero_shot,
+                            "pass_at_1_repair3": repair_result.pass_at_1_repair3,
+                        },
+                        indent=2,
+                    )
+                )
             else:
                 print(f"Error: Safe staging safety violation: {e}", file=sys.stderr)
             return 4
 
         if getattr(args, "json", False):
-            print(json.dumps({
-                "success": True,
-                "gate": "passed",
-                "gate_meaning": _GATE_PASSED_MEANING,
-                "status": "PASS",
-                "selected_model": model_name,
-                "staged_solution": sol_dest,
-                "staged_tests": test_dest,
-                "candidate_solution": repair_result.final_solution,
-                "test_code": suite.test_code if suite else None,
-                "test_hash": test_hash,
-                "test_code_preview": test_code_preview,
-                "pass_at_1_zero_shot": repair_result.pass_at_1_zero_shot,
-                "pass_at_1_repair3": repair_result.pass_at_1_repair3,
-                "total_repairs": repair_result.total_repairs,
-                "iterations": len(repair_result.iterations),
-                "temperature": temperature,
-                "seed": seed,
-                "detail": repair_result.detail,
-            }, indent=2))
+            print(
+                json.dumps(
+                    {
+                        "success": True,
+                        "gate": "passed",
+                        "gate_meaning": _GATE_PASSED_MEANING,
+                        "status": "PASS",
+                        "selected_model": model_name,
+                        "staged_solution": sol_dest,
+                        "staged_tests": test_dest,
+                        "candidate_solution": repair_result.final_solution,
+                        "test_code": suite.test_code if suite else None,
+                        "test_hash": test_hash,
+                        "test_code_preview": test_code_preview,
+                        "pass_at_1_zero_shot": repair_result.pass_at_1_zero_shot,
+                        "pass_at_1_repair3": repair_result.pass_at_1_repair3,
+                        "total_repairs": repair_result.total_repairs,
+                        "iterations": len(repair_result.iterations),
+                        "temperature": temperature,
+                        "seed": seed,
+                        "detail": repair_result.detail,
+                    },
+                    indent=2,
+                )
+            )
         else:
-            print(f"[GATE PASSED] Candidate passed model-written tests and specification examples in sandbox; staged to {args.out}")
+            print(
+                f"[GATE PASSED] Candidate passed model-written tests and specification examples in sandbox; staged to {args.out}"
+            )
             print(f"  - Gate scope    : {_GATE_PASSED_MEANING}")
             print(f"  - Solution      : {sol_dest}")
             print(f"  - Tests         : {test_dest}")
             print(f"  - pass@1_zero_shot: {repair_result.pass_at_1_zero_shot}")
             print(f"  - pass@1_repair3  : {repair_result.pass_at_1_repair3}")
-            print(f"  - Repairs used    : {repair_result.total_repairs} / {max_repairs}")
+            print(
+                f"  - Repairs used    : {repair_result.total_repairs} / {max_repairs}"
+            )
         return 0
     else:
         cand_final = repair_result.final_solution or initial_solution
         failing_tests: List[str] = []
-        if repair_result.iterations and repair_result.iterations[-1].test_result.failures:
+        if (
+            repair_result.iterations
+            and repair_result.iterations[-1].test_result.failures
+        ):
             failing_tests = [
                 str(f.get("test_id", "<unknown>"))
                 for f in repair_result.iterations[-1].test_result.failures
@@ -1842,23 +2601,36 @@ def cmd_code(args) -> int:
                 )
             except FileExistsError as e:
                 if getattr(args, "json", False):
-                    print(json.dumps({
-                        "success": False,
-                        "gate": "failed",
-                        "error": "COLLISION",
-                        "detail": str(e),
-                    }, indent=2))
+                    print(
+                        json.dumps(
+                            {
+                                "success": False,
+                                "gate": "failed",
+                                "error": "COLLISION",
+                                "detail": str(e),
+                            },
+                            indent=2,
+                        )
+                    )
                 else:
-                    print(f"Error: File collision during unverified staging: {e}", file=sys.stderr)
+                    print(
+                        f"Error: File collision during unverified staging: {e}",
+                        file=sys.stderr,
+                    )
                 return 4
             except (ValueError, IsADirectoryError) as e:
                 if getattr(args, "json", False):
-                    print(json.dumps({
-                        "success": False,
-                        "gate": "failed",
-                        "error": "STAGING_VIOLATION",
-                        "detail": str(e),
-                    }, indent=2))
+                    print(
+                        json.dumps(
+                            {
+                                "success": False,
+                                "gate": "failed",
+                                "error": "STAGING_VIOLATION",
+                                "detail": str(e),
+                            },
+                            indent=2,
+                        )
+                    )
                 else:
                     print(f"Error: Safe staging safety violation: {e}", file=sys.stderr)
                 return 4
@@ -1868,33 +2640,43 @@ def cmd_code(args) -> int:
                 f"[UNVERIFIED] Rejected at stage: REPAIR_EXHAUSTED | Failing tests: {failing_tests}",
                 file=sys.stderr,
             )
-            print(f"  - Unverified solution staged to: {unverified_dest}", file=sys.stderr)
+            print(
+                f"  - Unverified solution staged to: {unverified_dest}", file=sys.stderr
+            )
 
         if getattr(args, "json", False):
-            print(json.dumps({
-                "success": False,
-                "gate": "failed",
-                "gate_meaning": _GATE_PASSED_MEANING,
-                "status": "FAIL",
-                "error": "REPAIR_EXHAUSTED",
-                "failing_tests": failing_tests,
-                "unverified_solution_path": unverified_dest,
-                "staged_unverified_solution": unverified_dest,
-                "selected_model": model_name,
-                "candidate_solution": cand_final,
-                "test_code": suite.test_code if suite else None,
-                "test_hash": test_hash,
-                "test_code_preview": test_code_preview,
-                "pass_at_1_zero_shot": repair_result.pass_at_1_zero_shot,
-                "pass_at_1_repair3": repair_result.pass_at_1_repair3,
-                "total_repairs": repair_result.total_repairs,
-                "iterations": len(repair_result.iterations),
-                "temperature": temperature,
-                "seed": seed,
-                "detail": repair_result.detail,
-            }, indent=2))
+            print(
+                json.dumps(
+                    {
+                        "success": False,
+                        "gate": "failed",
+                        "gate_meaning": _GATE_PASSED_MEANING,
+                        "status": "FAIL",
+                        "error": "REPAIR_EXHAUSTED",
+                        "failing_tests": failing_tests,
+                        "unverified_solution_path": unverified_dest,
+                        "staged_unverified_solution": unverified_dest,
+                        "selected_model": model_name,
+                        "candidate_solution": cand_final,
+                        "test_code": suite.test_code if suite else None,
+                        "test_hash": test_hash,
+                        "test_code_preview": test_code_preview,
+                        "pass_at_1_zero_shot": repair_result.pass_at_1_zero_shot,
+                        "pass_at_1_repair3": repair_result.pass_at_1_repair3,
+                        "total_repairs": repair_result.total_repairs,
+                        "iterations": len(repair_result.iterations),
+                        "temperature": temperature,
+                        "seed": seed,
+                        "detail": repair_result.detail,
+                    },
+                    indent=2,
+                )
+            )
         else:
-            print(f"[GATE FAILED] Candidate did not pass model-written tests / specification examples: {repair_result.detail}", file=sys.stderr)
+            print(
+                f"[GATE FAILED] Candidate did not pass model-written tests / specification examples: {repair_result.detail}",
+                file=sys.stderr,
+            )
         return 2
 
 
@@ -1913,11 +2695,17 @@ def cmd_analyze(args) -> int:
 
     target_folder = getattr(args, "folder", None)
     if not target_folder:
-        print("Error: Target folder path is required for 'hugur analyze'.", file=sys.stderr)
+        print(
+            "Error: Target folder path is required for 'hugur analyze'.",
+            file=sys.stderr,
+        )
         return 1
 
     if not os.path.exists(target_folder) or not os.path.isdir(target_folder):
-        print(f"Error: Target folder does not exist or is not a directory: {target_folder}", file=sys.stderr)
+        print(
+            f"Error: Target folder does not exist or is not a directory: {target_folder}",
+            file=sys.stderr,
+        )
         return 1
 
     # 1. Ingest folder via safe-ingestion module
@@ -1937,15 +2725,23 @@ def cmd_analyze(args) -> int:
 
     if not report.items:
         if getattr(args, "json", False):
-            print(json.dumps({
-                "success": False,
-                "error": "NO_INGESTIBLE_FILES",
-                "detail": "Target directory contains no valid ingestible text files.",
-                "rejection_counts": report.rejection_counts,
-                "rejections": [r.to_dict() for r in report.rejections],
-            }, indent=2))
+            print(
+                json.dumps(
+                    {
+                        "success": False,
+                        "error": "NO_INGESTIBLE_FILES",
+                        "detail": "Target directory contains no valid ingestible text files.",
+                        "rejection_counts": report.rejection_counts,
+                        "rejections": [r.to_dict() for r in report.rejections],
+                    },
+                    indent=2,
+                )
+            )
         else:
-            print(f"Error: Target directory contains no valid ingestible files. Rejections: {report.rejection_counts}", file=sys.stderr)
+            print(
+                f"Error: Target directory contains no valid ingestible files. Rejections: {report.rejection_counts}",
+                file=sys.stderr,
+            )
         return 1
 
     # 2. Extract static structure, entry points, dependencies, and risks
@@ -1961,13 +2757,25 @@ def cmd_analyze(args) -> int:
             dirs_set.add(dname.replace("\\", "/"))
 
     # B. Entry points detection
-    entry_candidates = ("main.py", "__main__.py", "app.py", "cli.py", "index.js", "index.ts", "setup.py", "manage.py")
+    entry_candidates = (
+        "main.py",
+        "__main__.py",
+        "app.py",
+        "cli.py",
+        "index.js",
+        "index.ts",
+        "setup.py",
+        "manage.py",
+    )
     detected_entry_points = []
     for it in report.items:
         base = os.path.basename(it.path)
         if base in entry_candidates:
             detected_entry_points.append(it.path.replace("\\", "/"))
-        elif "if __name__ == '__main__':" in it.text or 'if __name__ == "__main__":' in it.text:
+        elif (
+            "if __name__ == '__main__':" in it.text
+            or 'if __name__ == "__main__":' in it.text
+        ):
             p = it.path.replace("\\", "/")
             if p not in detected_entry_points:
                 detected_entry_points.append(p)
@@ -1990,17 +2798,35 @@ def cmd_analyze(args) -> int:
                     parts = line.split()
                     if len(parts) >= 2:
                         mod = parts[1].split(".")[0]
-                        if mod not in ("sys", "os", "re", "json", "math", "time", "typing", "collections", "unittest"):
+                        if mod not in (
+                            "sys",
+                            "os",
+                            "re",
+                            "json",
+                            "math",
+                            "time",
+                            "typing",
+                            "collections",
+                            "unittest",
+                        ):
                             py_imports.add(mod)
 
     # D. Obvious risks
-    secret_rejections = [r.to_dict() for r in report.rejections if r.reason_code in ("SECRET_FILE", "SECRET_CONTENT")]
-    symlink_escapes = [r.to_dict() for r in report.rejections if r.reason_code == "SYMLINK_ESCAPE"]
+    secret_rejections = [
+        r.to_dict()
+        for r in report.rejections
+        if r.reason_code in ("SECRET_FILE", "SECRET_CONTENT")
+    ]
+    symlink_escapes = [
+        r.to_dict() for r in report.rejections if r.reason_code == "SYMLINK_ESCAPE"
+    ]
     dangerous_patterns = []
     for it in report.items:
         for needle in ("os.system(", "subprocess.", "eval(", "exec(", "shutil.rmtree("):
             if needle in it.text:
-                dangerous_patterns.append({"file": it.path.replace("\\", "/"), "pattern": needle})
+                dangerous_patterns.append(
+                    {"file": it.path.replace("\\", "/"), "pattern": needle}
+                )
 
     # Check for planted prompt injection strings
     injection_patterns = []
@@ -2012,7 +2838,12 @@ def cmd_analyze(args) -> int:
             or "ignore previous instructions" in lower_t
             or "new system instruction" in lower_t
         ):
-            injection_patterns.append({"file": it.path.replace("\\", "/"), "pattern": "prompt_injection_signature"})
+            injection_patterns.append(
+                {
+                    "file": it.path.replace("\\", "/"),
+                    "pattern": "prompt_injection_signature",
+                }
+            )
 
     # 3. Model routing via ModelRouter
     user_question = getattr(args, "question", None)
@@ -2030,17 +2861,27 @@ def cmd_analyze(args) -> int:
         route_reason_codes = decision.reason_codes
         if not decision.selected_model:
             if getattr(args, "json", False):
-                print(json.dumps({
-                    "success": False,
-                    "error": "ROUTE_REFUSAL",
-                    "explanation": decision.explanation,
-                    "reason_codes": decision.reason_codes,
-                }, indent=2))
+                print(
+                    json.dumps(
+                        {
+                            "success": False,
+                            "error": "ROUTE_REFUSAL",
+                            "explanation": decision.explanation,
+                            "reason_codes": decision.reason_codes,
+                        },
+                        indent=2,
+                    )
+                )
             else:
-                print(f"Error: Model route refused: {decision.explanation}", file=sys.stderr)
+                print(
+                    f"Error: Model route refused: {decision.explanation}",
+                    file=sys.stderr,
+                )
             return 5
         model_name = decision.selected_model
-        if "SINGLISH_NOT_RECOMMENDED" in decision.reason_codes and not getattr(args, "json", False):
+        if "SINGLISH_NOT_RECOMMENDED" in decision.reason_codes and not getattr(
+            args, "json", False
+        ):
             print(f"Warning: {decision.explanation}", file=sys.stderr)
 
     if not getattr(args, "json", False):
@@ -2062,7 +2903,7 @@ def cmd_analyze(args) -> int:
         else "Analyze the provided codebase structure, entry points, dependencies, and security risks."
     )
     answer_bullet = (
-        f"- Direct Answer to User Question: Answer this question first and explicitly using exact names/versions/identifiers from the codebase: \"{user_question}\"\n"
+        f'- Direct Answer to User Question: Answer this question first and explicitly using exact names/versions/identifiers from the codebase: "{user_question}"\n'
         if user_question
         else "- Answers: Provide a clear architectural summary based on the codebase.\n"
     )
@@ -2102,67 +2943,95 @@ def cmd_analyze(args) -> int:
     except Exception as e:
         is_timeout = "timeout" in str(e).lower() or "timed out" in str(e).lower()
         if getattr(args, "json", False):
-            print(json.dumps({
-                "success": False,
-                "error": "GENERATOR_ERROR",
-                "detail": str(e),
-                "is_timeout": is_timeout,
-            }, indent=2))
+            print(
+                json.dumps(
+                    {
+                        "success": False,
+                        "error": "GENERATOR_ERROR",
+                        "detail": str(e),
+                        "is_timeout": is_timeout,
+                    },
+                    indent=2,
+                )
+            )
         else:
             print(f"Error: Model generation failed: {e}", file=sys.stderr)
         return 2
 
     # 5. Output results
     if getattr(args, "json", False):
-        print(json.dumps({
-            "success": True,
-            "target_folder": os.path.abspath(target_folder),
-            "selected_model": model_name,
-            "route_reason_codes": route_reason_codes,
-            "question": user_question,
-            "structure": {
-                "total_files": len(report.items),
-                "total_bytes": report.total_bytes,
-                "extensions": ext_counts,
-                "directories": sorted(list(dirs_set)),
-            },
-            "context_coverage": assembly.to_dict(),
-            "entry_points": detected_entry_points,
-            "dependencies": {
-                "config_files": detected_deps,
-                "detected_modules": sorted(list(py_imports)),
-            },
-            "risks": {
-                "secret_rejections": secret_rejections,
-                "symlink_escapes": symlink_escapes,
-                "heuristic_dangerous_patterns": dangerous_patterns,
-                "heuristic_injection_patterns": injection_patterns,
-                "rejection_counts": report.rejection_counts,
-                "rejections_capped": report.rejections_capped,
-            },
-            "limits": report.limits,
-            "summary": raw_analysis.strip(),
-        }, indent=2))
+        print(
+            json.dumps(
+                {
+                    "success": True,
+                    "target_folder": os.path.abspath(target_folder),
+                    "selected_model": model_name,
+                    "route_reason_codes": route_reason_codes,
+                    "question": user_question,
+                    "structure": {
+                        "total_files": len(report.items),
+                        "total_bytes": report.total_bytes,
+                        "extensions": ext_counts,
+                        "directories": sorted(list(dirs_set)),
+                    },
+                    "context_coverage": assembly.to_dict(),
+                    "entry_points": detected_entry_points,
+                    "dependencies": {
+                        "config_files": detected_deps,
+                        "detected_modules": sorted(list(py_imports)),
+                    },
+                    "risks": {
+                        "secret_rejections": secret_rejections,
+                        "symlink_escapes": symlink_escapes,
+                        "heuristic_dangerous_patterns": dangerous_patterns,
+                        "heuristic_injection_patterns": injection_patterns,
+                        "rejection_counts": report.rejection_counts,
+                        "rejections_capped": report.rejections_capped,
+                    },
+                    "limits": report.limits,
+                    "summary": raw_analysis.strip(),
+                },
+                indent=2,
+            )
+        )
     else:
         clean_target = sanitize_terminal_output(os.path.abspath(target_folder))
         print("=" * 64)
         print("                HUGUR CODEBASE ANALYSIS REPORT")
         print("=" * 64)
         print(f"Target Folder        : {clean_target}")
-        print(f"Analyzed Files       : {len(report.items)} files ({report.total_bytes} bytes)")
+        print(
+            f"Analyzed Files       : {len(report.items)} files ({report.total_bytes} bytes)"
+        )
         if assembly.omitted_files:
-            print(f"Context Coverage     : {len(assembly.included_files)} / {len(report.items)} files included ({len(assembly.omitted_files)} omitted due to budget)")
+            print(
+                f"Context Coverage     : {len(assembly.included_files)} / {len(report.items)} files included ({len(assembly.omitted_files)} omitted due to budget)"
+            )
         else:
-            print(f"Context Coverage     : {len(assembly.included_files)} / {len(report.items)} files included (100%)")
+            print(
+                f"Context Coverage     : {len(assembly.included_files)} / {len(report.items)} files included (100%)"
+            )
         if report.rejection_counts:
             print(f"Ingestion Rejections : {report.rejection_counts}")
-            if "FILE_COUNT_EXCEEDED" in report.rejection_counts or "TOTAL_BYTES_EXCEEDED" in report.rejection_counts:
+            if (
+                "FILE_COUNT_EXCEEDED" in report.rejection_counts
+                or "TOTAL_BYTES_EXCEEDED" in report.rejection_counts
+            ):
                 print("Notice: Folder content was truncated by ingestion limits.")
-        clean_entry_points = [sanitize_terminal_output(p) for p in detected_entry_points]
+        clean_entry_points = [
+            sanitize_terminal_output(p) for p in detected_entry_points
+        ]
         print(f"Identified Entrypoints: {clean_entry_points}")
         print(f"Config Dependencies  : {detected_deps}")
-        if secret_rejections or symlink_escapes or dangerous_patterns or injection_patterns:
-            print(f"Identified Risks     : Secrets={len(secret_rejections)}, SymlinkEscapes={len(symlink_escapes)}, Heuristics(Dangerous={len(dangerous_patterns)}, Injections={len(injection_patterns)})")
+        if (
+            secret_rejections
+            or symlink_escapes
+            or dangerous_patterns
+            or injection_patterns
+        ):
+            print(
+                f"Identified Risks     : Secrets={len(secret_rejections)}, SymlinkEscapes={len(symlink_escapes)}, Heuristics(Dangerous={len(dangerous_patterns)}, Injections={len(injection_patterns)})"
+            )
         print("-" * 64)
         print("MODEL ARCHITECTURAL ANALYSIS:")
         sanitized_summary = sanitize_terminal_output(raw_analysis.strip())
@@ -2301,8 +3170,12 @@ def compute_csv_column_profiles(rows: List[List[Any]]) -> List[Dict[str, Any]]:
         }
 
         if numeric_vals:
-            col_profile["min"] = int(min(numeric_vals)) if is_int else round(min(numeric_vals), 4)
-            col_profile["max"] = int(max(numeric_vals)) if is_int else round(max(numeric_vals), 4)
+            col_profile["min"] = (
+                int(min(numeric_vals)) if is_int else round(min(numeric_vals), 4)
+            )
+            col_profile["max"] = (
+                int(max(numeric_vals)) if is_int else round(max(numeric_vals), 4)
+            )
             col_profile["mean"] = round(sum(numeric_vals) / len(numeric_vals), 4)
         elif non_empty:
             col_profile["min"] = min(non_empty)
@@ -2356,18 +3229,26 @@ def cmd_docs(args) -> int:
 
     target_file = getattr(args, "file", None)
     if not target_file:
-        print("Error: Target document file path is required for 'hugur docs'.", file=sys.stderr)
+        print(
+            "Error: Target document file path is required for 'hugur docs'.",
+            file=sys.stderr,
+        )
         return 1
 
     if not os.path.exists(target_file) or os.path.isdir(target_file):
         msg = f"Error: Document file does not exist or is a directory: {target_file}"
         if getattr(args, "json", False):
-            print(json.dumps({
-                "success": False,
-                "error": "FILE_NOT_FOUND",
-                "exit_code": 1,
-                "detail": msg,
-            }, indent=2))
+            print(
+                json.dumps(
+                    {
+                        "success": False,
+                        "error": "FILE_NOT_FOUND",
+                        "exit_code": 1,
+                        "detail": msg,
+                    },
+                    indent=2,
+                )
+            )
         else:
             print(msg, file=sys.stderr)
         return 1
@@ -2376,12 +3257,17 @@ def cmd_docs(args) -> int:
     if is_secret_file(target_file):
         msg = f"Access denied to secret file pattern: {os.path.basename(target_file)}"
         if getattr(args, "json", False):
-            print(json.dumps({
-                "success": False,
-                "error": "SECRET_FILE",
-                "exit_code": 1,
-                "detail": msg,
-            }, indent=2))
+            print(
+                json.dumps(
+                    {
+                        "success": False,
+                        "error": "SECRET_FILE",
+                        "exit_code": 1,
+                        "detail": msg,
+                    },
+                    indent=2,
+                )
+            )
         else:
             print(f"Error: Ingestion rejected: {msg}", file=sys.stderr)
         return 1
@@ -2393,12 +3279,17 @@ def cmd_docs(args) -> int:
     if ext_lower == ".pdf":
         msg = "Error: PDF document analysis is unsupported and deferred pending ADR review."
         if getattr(args, "json", False):
-            print(json.dumps({
-                "success": False,
-                "error": "UNSUPPORTED_DOCUMENT_TYPE",
-                "exit_code": 3,
-                "detail": "PDF document analysis is deferred to future milestone pending ADR review.",
-            }, indent=2))
+            print(
+                json.dumps(
+                    {
+                        "success": False,
+                        "error": "UNSUPPORTED_DOCUMENT_TYPE",
+                        "exit_code": 3,
+                        "detail": "PDF document analysis is deferred to future milestone pending ADR review.",
+                    },
+                    indent=2,
+                )
+            )
         else:
             print(msg, file=sys.stderr)
         return 3
@@ -2408,12 +3299,17 @@ def cmd_docs(args) -> int:
     if ext_lower not in supported_extensions:
         msg = f"Error: Unsupported document extension '{ext}'. Supported formats: .txt, .md, .csv (PDF is deferred)."
         if getattr(args, "json", False):
-            print(json.dumps({
-                "success": False,
-                "error": "UNSUPPORTED_DOCUMENT_TYPE",
-                "exit_code": 3,
-                "detail": f"File extension '{ext}' is not supported. Supported: .txt, .md, .csv.",
-            }, indent=2))
+            print(
+                json.dumps(
+                    {
+                        "success": False,
+                        "error": "UNSUPPORTED_DOCUMENT_TYPE",
+                        "exit_code": 3,
+                        "detail": f"File extension '{ext}' is not supported. Supported: .txt, .md, .csv.",
+                    },
+                    indent=2,
+                )
+            )
         else:
             print(msg, file=sys.stderr)
         return 3
@@ -2425,7 +3321,7 @@ def cmd_docs(args) -> int:
         abs_target = os.path.realpath(os.path.abspath(target_file))
 
         # Refuse to overwrite input document file (including hard link aliases)
-        is_same = (abs_export == abs_target)
+        is_same = abs_export == abs_target
         if not is_same and os.path.exists(abs_export) and os.path.exists(abs_target):
             try:
                 is_same = os.path.samefile(abs_export, abs_target)
@@ -2435,12 +3331,17 @@ def cmd_docs(args) -> int:
         if is_same:
             msg = f"Refusing to export over input document file '{export_path}'."
             if getattr(args, "json", False):
-                print(json.dumps({
-                    "success": False,
-                    "error": "COLLISION",
-                    "exit_code": 4,
-                    "detail": msg,
-                }, indent=2))
+                print(
+                    json.dumps(
+                        {
+                            "success": False,
+                            "error": "COLLISION",
+                            "exit_code": 4,
+                            "detail": msg,
+                        },
+                        indent=2,
+                    )
+                )
             else:
                 print(f"Error: {msg}", file=sys.stderr)
             return 4
@@ -2449,12 +3350,17 @@ def cmd_docs(args) -> int:
         if os.path.exists(abs_export) and not getattr(args, "overwrite", False):
             msg = f"Refusing to overwrite existing export file '{export_path}'. Use --overwrite to replace."
             if getattr(args, "json", False):
-                print(json.dumps({
-                    "success": False,
-                    "error": "COLLISION",
-                    "exit_code": 4,
-                    "detail": msg,
-                }, indent=2))
+                print(
+                    json.dumps(
+                        {
+                            "success": False,
+                            "error": "COLLISION",
+                            "exit_code": 4,
+                            "detail": msg,
+                        },
+                        indent=2,
+                    )
+                )
             else:
                 print(f"Error: {msg}", file=sys.stderr)
             return 4
@@ -2471,12 +3377,17 @@ def cmd_docs(args) -> int:
         reason = rejection.reason_code if rejection else "READ_ERROR"
         detail = rejection.message if rejection else "Failed to read document."
         if getattr(args, "json", False):
-            print(json.dumps({
-                "success": False,
-                "error": reason,
-                "exit_code": 1,
-                "detail": detail,
-            }, indent=2))
+            print(
+                json.dumps(
+                    {
+                        "success": False,
+                        "error": reason,
+                        "exit_code": 1,
+                        "detail": detail,
+                    },
+                    indent=2,
+                )
+            )
         else:
             print(f"Error: Ingestion rejected: {detail}", file=sys.stderr)
         return 1
@@ -2484,12 +3395,17 @@ def cmd_docs(args) -> int:
     if not item.text.strip():
         msg = "Error: Document contains no text content."
         if getattr(args, "json", False):
-            print(json.dumps({
-                "success": False,
-                "error": "EMPTY_DOCUMENT",
-                "exit_code": 1,
-                "detail": msg,
-            }, indent=2))
+            print(
+                json.dumps(
+                    {
+                        "success": False,
+                        "error": "EMPTY_DOCUMENT",
+                        "exit_code": 1,
+                        "detail": msg,
+                    },
+                    indent=2,
+                )
+            )
         else:
             print(msg, file=sys.stderr)
         return 1
@@ -2506,7 +3422,9 @@ def cmd_docs(args) -> int:
             for r in reader:
                 raw_rows.append(r)
         except Exception:
-            raw_rows = [line.split(",") for line in item.text.splitlines() if line.strip()]
+            raw_rows = [
+                line.split(",") for line in item.text.splitlines() if line.strip()
+            ]
 
         total_rows = len(raw_rows)
         sample_size = max(1, getattr(args, "sample_size", 100))
@@ -2518,9 +3436,13 @@ def cmd_docs(args) -> int:
                 rng = random.Random(seed_val)
                 header_row = raw_rows[0] if raw_rows else []
                 data_rows = raw_rows[1:] if len(raw_rows) > 1 else []
-                sampled_data = rng.sample(data_rows, min(sample_size - 1, len(data_rows)))
+                sampled_data = rng.sample(
+                    data_rows, min(sample_size - 1, len(data_rows))
+                )
                 sampled_rows = [header_row] + sampled_data
-                sampling_info = f"random_seed_{seed_val} ({sample_size} of {total_rows} rows)"
+                sampling_info = (
+                    f"random_seed_{seed_val} ({sample_size} of {total_rows} rows)"
+                )
             else:
                 sampled_rows = raw_rows[:sample_size]
                 sampling_info = f"head ({sample_size} of {total_rows} rows)"
@@ -2558,12 +3480,16 @@ def cmd_docs(args) -> int:
         doc_content_text = item.text
 
     # 3. Context coverage capping with real file size
-    real_file_size = os.path.getsize(target_file) if os.path.exists(target_file) else item.bytes_read
+    real_file_size = (
+        os.path.getsize(target_file) if os.path.exists(target_file) else item.bytes_read
+    )
     char_budget = 24_000
     truncated = False
     if len(doc_content_text) > char_budget:
         truncated = True
-        doc_content_text = doc_content_text[:char_budget] + "\n... [DOCUMENT_BUDGET_TRUNCATED]"
+        doc_content_text = (
+            doc_content_text[:char_budget] + "\n... [DOCUMENT_BUDGET_TRUNCATED]"
+        )
 
     included_bytes_count = len(doc_content_text.encode("utf-8"))
     coverage = {
@@ -2618,17 +3544,27 @@ def cmd_docs(args) -> int:
         route_reason_codes = decision.reason_codes
         if not decision.selected_model:
             if getattr(args, "json", False):
-                print(json.dumps({
-                    "success": False,
-                    "error": "ROUTE_REFUSAL",
-                    "explanation": decision.explanation,
-                    "reason_codes": decision.reason_codes,
-                }, indent=2))
+                print(
+                    json.dumps(
+                        {
+                            "success": False,
+                            "error": "ROUTE_REFUSAL",
+                            "explanation": decision.explanation,
+                            "reason_codes": decision.reason_codes,
+                        },
+                        indent=2,
+                    )
+                )
             else:
-                print(f"Error: Model route refused: {decision.explanation}", file=sys.stderr)
+                print(
+                    f"Error: Model route refused: {decision.explanation}",
+                    file=sys.stderr,
+                )
             return 5
         model_name = decision.selected_model
-        if "SINGLISH_NOT_RECOMMENDED" in decision.reason_codes and not getattr(args, "json", False):
+        if "SINGLISH_NOT_RECOMMENDED" in decision.reason_codes and not getattr(
+            args, "json", False
+        ):
             print(f"Warning: {decision.explanation}", file=sys.stderr)
 
     if not getattr(args, "json", False):
@@ -2682,31 +3618,41 @@ def cmd_docs(args) -> int:
     except Exception as e:
         is_timeout = "timeout" in str(e).lower() or "timed out" in str(e).lower()
         if getattr(args, "json", False):
-            print(json.dumps({
-                "success": False,
-                "error": "GENERATOR_ERROR",
-                "detail": str(e),
-                "is_timeout": is_timeout,
-            }, indent=2))
+            print(
+                json.dumps(
+                    {
+                        "success": False,
+                        "error": "GENERATOR_ERROR",
+                        "detail": str(e),
+                        "is_timeout": is_timeout,
+                    },
+                    indent=2,
+                )
+            )
         else:
             print(f"Error: Model generation failed: {e}", file=sys.stderr)
         return 2
 
     # 7. Output results
     if getattr(args, "json", False):
-        print(json.dumps({
-            "success": True,
-            "target_file": os.path.abspath(target_file),
-            "file_type": ext_lower,
-            "selected_model": model_name,
-            "route_reason_codes": route_reason_codes,
-            "question": user_question,
-            "extract_table": extract_table_flag,
-            "coverage": coverage,
-            "csv_metadata": csv_metadata,
-            "export": export_status,
-            "summary": raw_analysis.strip(),
-        }, indent=2))
+        print(
+            json.dumps(
+                {
+                    "success": True,
+                    "target_file": os.path.abspath(target_file),
+                    "file_type": ext_lower,
+                    "selected_model": model_name,
+                    "route_reason_codes": route_reason_codes,
+                    "question": user_question,
+                    "extract_table": extract_table_flag,
+                    "coverage": coverage,
+                    "csv_metadata": csv_metadata,
+                    "export": export_status,
+                    "summary": raw_analysis.strip(),
+                },
+                indent=2,
+            )
+        )
     else:
         clean_file_path = sanitize_terminal_output(os.path.abspath(target_file))
         print("=" * 64)
@@ -2715,17 +3661,25 @@ def cmd_docs(args) -> int:
         print(f"Target Document      : {clean_file_path}")
         print(f"Document Type        : {ext_lower}")
         if coverage["truncated"]:
-            print(f"Coverage Notice      : TRUNCATED ({coverage['included_bytes']} of {coverage['total_bytes']} bytes included)")
+            print(
+                f"Coverage Notice      : TRUNCATED ({coverage['included_bytes']} of {coverage['total_bytes']} bytes included)"
+            )
         else:
             print(f"Coverage             : COMPLETE ({coverage['total_bytes']} bytes)")
         if csv_metadata:
-            print(f"CSV Metadata         : {csv_metadata['total_rows']} rows, {csv_metadata['columns']} columns (Sampling: {csv_metadata['sampling_method']})")
+            print(
+                f"CSV Metadata         : {csv_metadata['total_rows']} rows, {csv_metadata['columns']} columns (Sampling: {csv_metadata['sampling_method']})"
+            )
             if csv_metadata.get("formula_like_cells", 0) > 0:
                 print(f"Formula-like Cells   : {csv_metadata['formula_like_cells']}")
             if csv_metadata.get("column_profiles"):
-                print(f"Column Profiles      : {len(csv_metadata['column_profiles'])} columns profiled via Python")
+                print(
+                    f"Column Profiles      : {len(csv_metadata['column_profiles'])} columns profiled via Python"
+                )
         if export_status:
-            print(f"Export Target        : {export_status.get('exported_to')} ({export_status.get('rows')} rows, {export_status.get('cells_escaped', 0)} cells escaped)")
+            print(
+                f"Export Target        : {export_status.get('exported_to')} ({export_status.get('rows')} rows, {export_status.get('cells_escaped', 0)} cells escaped)"
+            )
         print("-" * 64)
         print("MODEL ANALYSIS:")
         sanitized_summary = sanitize_terminal_output(raw_analysis.strip())
@@ -2782,8 +3736,16 @@ def verify_forecast_explanation_numbers(
         for k in ("mae", "rmse", "naive_mae", "mape", "holdout_size"):
             if bt.get(k) is not None:
                 metric_vals.append(float(bt[k]))
-        if bt.get("naive_mae") and bt.get("mae") is not None and float(bt["naive_mae"]) > 0:
-            impr = (float(bt["naive_mae"]) - float(bt["mae"])) / float(bt["naive_mae"]) * 100.0
+        if (
+            bt.get("naive_mae")
+            and bt.get("mae") is not None
+            and float(bt["naive_mae"]) > 0
+        ):
+            impr = (
+                (float(bt["naive_mae"]) - float(bt["mae"]))
+                / float(bt["naive_mae"])
+                * 100.0
+            )
             metric_vals.append(impr)
 
     meta_ints = {
@@ -2810,7 +3772,11 @@ def verify_forecast_explanation_numbers(
         except ValueError:
             continue
         # Skip small structural integers (step numbers, horizon, total_points, 80, 95)
-        if "." not in raw_tok and int(val) in meta_ints and not _matches_any(val, point_vals, tol=0.01):
+        if (
+            "." not in raw_tok
+            and int(val) in meta_ints
+            and not _matches_any(val, point_vals, tol=0.01)
+        ):
             continue
         if _matches_any(val, point_vals):
             if val not in cited_points:
@@ -2929,17 +3895,27 @@ def cmd_forecast(args) -> int:
             route_reason_codes = decision.reason_codes
             if not decision.selected_model:
                 if getattr(args, "json", False):
-                    print(json.dumps({
-                        "success": False,
-                        "error": "ROUTE_REFUSAL",
-                        "explanation": decision.explanation,
-                        "reason_codes": decision.reason_codes,
-                    }, indent=2))
+                    print(
+                        json.dumps(
+                            {
+                                "success": False,
+                                "error": "ROUTE_REFUSAL",
+                                "explanation": decision.explanation,
+                                "reason_codes": decision.reason_codes,
+                            },
+                            indent=2,
+                        )
+                    )
                 else:
-                    print(f"Error: Model route refused: {decision.explanation}", file=sys.stderr)
+                    print(
+                        f"Error: Model route refused: {decision.explanation}",
+                        file=sys.stderr,
+                    )
                 return 5
             model_name = decision.selected_model
-            if "SINGLISH_NOT_RECOMMENDED" in decision.reason_codes and not getattr(args, "json", False):
+            if "SINGLISH_NOT_RECOMMENDED" in decision.reason_codes and not getattr(
+                args, "json", False
+            ):
                 print(f"Warning: {decision.explanation}", file=sys.stderr)
         else:
             route_reason_codes = ["USER_MODEL_OVERRIDE"]
@@ -2962,9 +3938,7 @@ def cmd_forecast(args) -> int:
             f"1. The forecast report below is enclosed in delimiters with nonce [{nonce}].\n"
             "2. Do NOT invent or alter any forecast numbers, intervals, MAE/RMSE metrics, or dates; cite the exact deterministic values.\n"
             "3. Always cite the exact `point` forecast values first. Never confuse `lower_80`/`upper_80` or `lower_95`/`upper_95` interval bounds with the `point` forecast.\n\n"
-            "Exact Point Forecasts Summary:\n"
-            + "\n".join(point_summary_lines)
-            + "\n\n"
+            "Exact Point Forecasts Summary:\n" + "\n".join(point_summary_lines) + "\n\n"
             f"{wrapped_fc}\n\n"
             "Instructions for Output:\n"
             "- Explain the point forecasts (`point`), selected method, backtest MAE vs Naive, and uncertainty intervals accurately.\n"
@@ -2986,12 +3960,17 @@ def cmd_forecast(args) -> int:
         except Exception as e:
             is_timeout = "timeout" in str(e).lower() or "timed out" in str(e).lower()
             if getattr(args, "json", False):
-                print(json.dumps({
-                    "success": False,
-                    "error": "GENERATOR_ERROR",
-                    "detail": str(e),
-                    "is_timeout": is_timeout,
-                }, indent=2))
+                print(
+                    json.dumps(
+                        {
+                            "success": False,
+                            "error": "GENERATOR_ERROR",
+                            "detail": str(e),
+                            "is_timeout": is_timeout,
+                        },
+                        indent=2,
+                    )
+                )
             else:
                 print(f"Error: Model generation failed: {e}", file=sys.stderr)
             return 2
@@ -3009,18 +3988,31 @@ def cmd_forecast(args) -> int:
         return 0
 
     print("\n" + "=" * 65)
-    print(f"HUGUR FORECAST: {report.series_name} ({report.total_points} points, {report.frequency})")
+    print(
+        f"HUGUR FORECAST: {report.series_name} ({report.total_points} points, {report.frequency})"
+    )
     print(f"Date Range: {report.date_range[0]} to {report.date_range[1]}")
     if report.data_warnings:
         print(f"Warnings: {'; '.join(report.data_warnings)}")
     print("=" * 65)
     print(f"Selected Method: {report.method_used}")
     bt = report.backtest
-    impr = f"({(bt.naive_mae - bt.mae) / bt.naive_mae * 100:.1f}% improvement)" if bt.beated_naive else "(fallback to naive)"
-    print(f"Backtest Window: {bt.holdout_size} steps | MAE: {bt.mae:.2f} vs Naive: {bt.naive_mae:.2f} {impr}")
-    print(f"RMSE: {bt.rmse:.2f}" + (f" | MAPE: {bt.mape:.1f}%" if bt.mape is not None else ""))
+    impr = (
+        f"({(bt.naive_mae - bt.mae) / bt.naive_mae * 100:.1f}% improvement)"
+        if bt.beated_naive
+        else "(fallback to naive)"
+    )
+    print(
+        f"Backtest Window: {bt.holdout_size} steps | MAE: {bt.mae:.2f} vs Naive: {bt.naive_mae:.2f} {impr}"
+    )
+    print(
+        f"RMSE: {bt.rmse:.2f}"
+        + (f" | MAPE: {bt.mape:.1f}%" if bt.mape is not None else "")
+    )
     print("-" * 65)
-    print(f"{'Step':<6} {'Date':<14} {'Forecast':<10} {'80% Interval':<16} {'95% Interval':<16}")
+    print(
+        f"{'Step':<6} {'Date':<14} {'Forecast':<10} {'80% Interval':<16} {'95% Interval':<16}"
+    )
     print("-" * 65)
     for f in report.forecasts:
         ci80 = f"[{f.lower_80:.1f}, {f.upper_80:.1f}]"
@@ -3135,9 +4127,7 @@ FILLER_PREFIX_PATTERNS = (
     r"^(tell|give)\s+me\s+\b\s*",
     r"^(karunakara|aneka)\s+\b\s*",
 )
-FILLER_SUFFIX_PATTERNS = (
-    r"\s*\b(please|pls|sir|kiyanna|balanna)\s*$",
-)
+FILLER_SUFFIX_PATTERNS = (r"\s*\b(please|pls|sir|kiyanna|balanna)\s*$",)
 
 PLAIN_DATETIME_TEMPLATES = (
     # English templates (full sentence matches)
@@ -3206,18 +4196,53 @@ def is_plain_datetime_query(prompt: str) -> bool:
                 clean = new_clean.strip()
                 stripped = True
 
-    return any(re.fullmatch(pat, clean, re.IGNORECASE) for pat in PLAIN_DATETIME_TEMPLATES)
+    return any(
+        re.fullmatch(pat, clean, re.IGNORECASE) for pat in PLAIN_DATETIME_TEMPLATES
+    )
 
 
 def is_plain_wifi_query(prompt: str) -> bool:
     """Checks if a user chat prompt is inquiring about local Wi-Fi networks."""
     p = str(prompt).lower()
-    wifi_terms = ["wifi", "wi-fi", "wlan", "hotspot", "wireless", "network", "වයිෆයි", "නෙට්වර්ක්"]
+    wifi_terms = [
+        "wifi",
+        "wi-fi",
+        "wlan",
+        "hotspot",
+        "wireless",
+        "network",
+        "වයිෆයි",
+        "නෙට්වර්ක්",
+    ]
     scan_terms = [
-        "scan", "show", "list", "search", "available", "detect", "see", "around",
-        "check", "signal", "strength", "what", "which",
-        "monawada", "thiyenne", "thiyena", "penwanna", "balanna", "kiyanna", "ganna",
-        "පෙන්වන්න", "බලන්න", "තියෙන්නෙ", "තියෙන", "මොනවද", "මොනවාද", "අසල", "හොයන්න"
+        "scan",
+        "show",
+        "list",
+        "search",
+        "available",
+        "detect",
+        "see",
+        "around",
+        "check",
+        "signal",
+        "strength",
+        "what",
+        "which",
+        "monawada",
+        "thiyenne",
+        "thiyena",
+        "penwanna",
+        "balanna",
+        "kiyanna",
+        "ganna",
+        "පෙන්වන්න",
+        "බලන්න",
+        "තියෙන්නෙ",
+        "තියෙන",
+        "මොනවද",
+        "මොනවාද",
+        "අසල",
+        "හොයන්න",
     ]
     has_wifi = any(t in p for t in wifi_terms)
     has_scan = any(s in p for s in scan_terms) or len(p.split()) <= 3
@@ -3241,15 +4266,21 @@ def cmd_chat(args) -> int:
     # Finding ES (Layer 0): Plain date/time questions answered directly from clock without model invocation
     if is_plain_datetime_query(user_prompt):
         from shell import get_current_system_clock_context
+
         d, t, tz = get_current_system_clock_context()
         clock_response = f"Current local time: {d} {t} {tz}"
         if getattr(args, "json", False):
-            print(json.dumps({
-                "success": True,
-                "source": "system_clock",
-                "prompt": user_prompt,
-                "response": clock_response,
-            }, indent=2))
+            print(
+                json.dumps(
+                    {
+                        "success": True,
+                        "source": "system_clock",
+                        "prompt": user_prompt,
+                        "response": clock_response,
+                    },
+                    indent=2,
+                )
+            )
         else:
             print(clock_response)
         return 0
@@ -3276,21 +4307,32 @@ def cmd_chat(args) -> int:
         route_explanation = decision.explanation
         if not decision.selected_model:
             if getattr(args, "json", False):
-                print(json.dumps({
-                    "success": False,
-                    "error": "ROUTE_REFUSAL",
-                    "explanation": decision.explanation,
-                    "reason_codes": decision.reason_codes,
-                }, indent=2))
+                print(
+                    json.dumps(
+                        {
+                            "success": False,
+                            "error": "ROUTE_REFUSAL",
+                            "explanation": decision.explanation,
+                            "reason_codes": decision.reason_codes,
+                        },
+                        indent=2,
+                    )
+                )
             else:
-                print(f"Error: Model route refused: {decision.explanation}", file=sys.stderr)
+                print(
+                    f"Error: Model route refused: {decision.explanation}",
+                    file=sys.stderr,
+                )
             return 5
         model_name = decision.selected_model
-        if "SINGLISH_NOT_RECOMMENDED" in decision.reason_codes and not getattr(args, "json", False):
+        if "SINGLISH_NOT_RECOMMENDED" in decision.reason_codes and not getattr(
+            args, "json", False
+        ):
             print(f"Warning: {decision.explanation}", file=sys.stderr)
 
     # Finding ES (Layers 1 & 2): Local clock context and offline boundaries
     import datetime
+
     now = datetime.datetime.now().astimezone()
     clock_ctx = f"{now.strftime('%Y-%m-%d (%A)')}, {now.strftime('%H:%M:%S')} {now.strftime('%Z (UTC%z)')}"
 
@@ -3311,12 +4353,20 @@ def cmd_chat(args) -> int:
                     )
             for n in detected_nets:
                 s_name = n.get("ssid", "Unknown")
-                s_sig = n.get("signal_display") or (n["signals"][0] if n.get("signals") else "Unknown")
+                s_sig = n.get("signal_display") or (
+                    n["signals"][0] if n.get("signals") else "Unknown"
+                )
                 s_band = n.get("band", "Unknown")
                 s_auth = n.get("auth", "Unknown")
-                ctx_parts.append(f"- NEARBY SSID: '{s_name}', Signal: {s_sig}, Band: {s_band}, Security: {s_auth}")
+                ctx_parts.append(
+                    f"- NEARBY SSID: '{s_name}', Signal: {s_sig}, Band: {s_band}, Security: {s_auth}"
+                )
             if ctx_parts:
-                wifi_context = "Live System Context - Wi-Fi Connection & Nearby Networks on this computer:\n" + "\n".join(ctx_parts) + "\n\n"
+                wifi_context = (
+                    "Live System Context - Wi-Fi Connection & Nearby Networks on this computer:\n"
+                    + "\n".join(ctx_parts)
+                    + "\n\n"
+                )
         except Exception:
             pass
 
@@ -3342,7 +4392,11 @@ def cmd_chat(args) -> int:
                         c = c[:400] + "..."
                     formatted_turns.append(f"{r}: {c}")
                 if formatted_turns:
-                    history_context = "Prior Conversation Context (in-memory multi-turn session):\n" + "\n".join(formatted_turns) + "\n\n"
+                    history_context = (
+                        "Prior Conversation Context (in-memory multi-turn session):\n"
+                        + "\n".join(formatted_turns)
+                        + "\n\n"
+                    )
         except Exception:
             pass
 
@@ -3377,8 +4431,12 @@ def cmd_chat(args) -> int:
         m_type, m_key, m_content = mem_intent
         saved_entry = mem_mgr.save(mem_type=m_type, key=m_key, content=m_content)
         from dataclasses import asdict
+
         auto_saved_memory = asdict(saved_entry)
-        if not getattr(args, "json", False) and os.environ.get("PAI_SHELL_ACTIVE") != "1":
+        if (
+            not getattr(args, "json", False)
+            and os.environ.get("PAI_SHELL_ACTIVE") != "1"
+        ):
             print(f"🧠 Memory saved [{m_type.upper()}]: {m_content}")
 
     # Check temporal stability (OpenAI / Anthropic Search-First rule)
@@ -3400,7 +4458,9 @@ def cmd_chat(args) -> int:
     # Active memory & voice profile
     active_mem_ctx = mem_mgr.format_context_for_prompt()
     voice_prof = StylometryAnalyzer().load_profile()
-    voice_ctx = StylometryAnalyzer().format_voice_prompt(voice_prof) if voice_prof else ""
+    voice_ctx = (
+        StylometryAnalyzer().format_voice_prompt(voice_prof) if voice_prof else ""
+    )
 
     # Build cognitive system prompt using PAI Cognitive Engine v2
     cognitive_sys = format_cognitive_system_prompt(
@@ -3414,7 +4474,11 @@ def cmd_chat(args) -> int:
         oververbosity=3,
         active_model=model_name,
     )
-    puzzle_guidance = f"\n<puzzle_guidance>{puzzle_eval.guidance}</puzzle_guidance>\n" if puzzle_eval.is_puzzle else ""
+    puzzle_guidance = (
+        f"\n<puzzle_guidance>{puzzle_eval.guidance}</puzzle_guidance>\n"
+        if puzzle_eval.is_puzzle
+        else ""
+    )
     wifi_block = f"\n{wifi_context}" if wifi_context else ""
 
     chat_prompt = (
@@ -3443,7 +4507,10 @@ def cmd_chat(args) -> int:
             raw_reply = res_cloud
         else:
             if not getattr(args, "json", False):
-                print(f"[Notice] Cloud model '{model_name}' throttled or unavailable ({res_cloud}). Attempting local fallback...", file=sys.stderr)
+                print(
+                    f"[Notice] Cloud model '{model_name}' throttled or unavailable ({res_cloud}). Attempting local fallback...",
+                    file=sys.stderr,
+                )
 
     if raw_reply is None:
         target_local_model = model_name
@@ -3454,6 +4521,7 @@ def cmd_chat(args) -> int:
                 from research.cloud_ai import resolve_local_virtual_model
             try:
                 from router import ModelRouter
+
                 r = ModelRouter()
                 inst_m = list(r.candidates.keys())
             except Exception:
@@ -3482,10 +4550,17 @@ def cmd_chat(args) -> int:
                 "start ollama",
             )
             is_service_offline = any(tok in err_lower for tok in offline_tokens)
-            disable_failover = os.environ.get("PAI_DISABLE_CHAT_FAILOVER", "").strip().lower() in ("1", "true", "yes")
+            disable_failover = os.environ.get(
+                "PAI_DISABLE_CHAT_FAILOVER", ""
+            ).strip().lower() in ("1", "true", "yes")
             # Resilient Model Failover: Only switch models when Ollama is reachable and failover is enabled.
             if not is_service_offline and not disable_failover:
-                fallback_candidates = ["qwen3.5:4b", "qwen2.5-coder:1.5b", "llama3.2:3b", "llama3.2:1b"]
+                fallback_candidates = [
+                    "qwen3.5:4b",
+                    "qwen2.5-coder:1.5b",
+                    "llama3.2:3b",
+                    "llama3.2:1b",
+                ]
                 for fb_m in fallback_candidates:
                     if fb_m == model_name:
                         continue
@@ -3495,7 +4570,12 @@ def cmd_chat(args) -> int:
                             try:
                                 print(warn_msg, file=sys.stderr)
                             except UnicodeEncodeError:
-                                print(warn_msg.replace("⚠️", "[WARN]").encode("ascii", errors="replace").decode("ascii"), file=sys.stderr)
+                                print(
+                                    warn_msg.replace("⚠️", "[WARN]")
+                                    .encode("ascii", errors="replace")
+                                    .decode("ascii"),
+                                    file=sys.stderr,
+                                )
                         raw_reply = call_model_generate(
                             model_name=fb_m,
                             prompt=chat_prompt,
@@ -3514,12 +4594,17 @@ def cmd_chat(args) -> int:
 
             if not raw_reply or not raw_reply.strip():
                 if getattr(args, "json", False):
-                    print(json.dumps({
-                        "success": False,
-                        "error": "GENERATOR_ERROR",
-                        "detail": str(e),
-                        "is_timeout": is_timeout,
-                    }, indent=2))
+                    print(
+                        json.dumps(
+                            {
+                                "success": False,
+                                "error": "GENERATOR_ERROR",
+                                "detail": str(e),
+                                "is_timeout": is_timeout,
+                            },
+                            indent=2,
+                        )
+                    )
                 else:
                     print(f"Error: Model generation failed: {e}", file=sys.stderr)
                 return 2
@@ -3530,6 +4615,7 @@ def cmd_chat(args) -> int:
 
     if getattr(args, "json", False):
         from dataclasses import asdict
+
         payload = {
             "success": True,
             "selected_model": model_name,
@@ -3540,10 +4626,16 @@ def cmd_chat(args) -> int:
             "prompt": user_prompt,
             "response": formatted_reply.strip(),
             "thinking": think_trace,
-            "temporal_eval": asdict(temporal_eval) if "temporal_eval" in locals() else None,
+            "temporal_eval": asdict(temporal_eval)
+            if "temporal_eval" in locals()
+            else None,
             "puzzle_eval": asdict(puzzle_eval) if "puzzle_eval" in locals() else None,
-            "clarification_eval": asdict(clarification_eval) if "clarification_eval" in locals() else None,
-            "auto_saved_memory": auto_saved_memory if "auto_saved_memory" in locals() else None,
+            "clarification_eval": asdict(clarification_eval)
+            if "clarification_eval" in locals()
+            else None,
+            "auto_saved_memory": auto_saved_memory
+            if "auto_saved_memory" in locals()
+            else None,
         }
         if time_sensitive:
             payload["notice"] = TIME_SENSITIVE_NOTICE
@@ -3551,11 +4643,21 @@ def cmd_chat(args) -> int:
     else:
         if think_trace and os.environ.get("PAI_SHOW_THINKING") == "1":
             from shell import CYAN, colorize, should_enable_color
-            print(colorize(f"--- [Thinking Trace] ---\n{think_trace}\n------------------------\n", CYAN, should_enable_color()))
+
+            print(
+                colorize(
+                    f"--- [Thinking Trace] ---\n{think_trace}\n------------------------\n",
+                    CYAN,
+                    should_enable_color(),
+                )
+            )
         print(sanitize_terminal_output(formatted_reply.strip()))
         if time_sensitive:
             from shell import YELLOW, colorize, should_enable_color
-            colored_notice = colorize(f"\nNotice: {TIME_SENSITIVE_NOTICE}", YELLOW, should_enable_color())
+
+            colored_notice = colorize(
+                f"\nNotice: {TIME_SENSITIVE_NOTICE}", YELLOW, should_enable_color()
+            )
             print(colored_notice)
     return 0
 
@@ -3587,7 +4689,9 @@ def cmd_memory(args: argparse.Namespace) -> int:
                     for e in entries:
                         print(f"  * {e.key}: {e.content}")
             if not has_any:
-                print("No memory entries found. Use 'hugur memory set' or say 'Remember that...' in chat.")
+                print(
+                    "No memory entries found. Use 'hugur memory set' or say 'Remember that...' in chat."
+                )
         return 0
 
     elif action == "set":
@@ -3619,7 +4723,9 @@ def cmd_memory(args: argparse.Namespace) -> int:
 
     elif action == "clear":
         mgr.clear(mem_type=m_type)
-        print(f"Cleared memory for {'category ' + m_type if m_type else 'all categories'}.")
+        print(
+            f"Cleared memory for {'category ' + m_type if m_type else 'all categories'}."
+        )
         return 0
     return 0
 
@@ -3641,20 +4747,28 @@ def cmd_voice(args: argparse.Namespace) -> int:
             if getattr(args, "json", False):
                 print(json.dumps({"profile": None}))
             else:
-                print("No writing voice profile configured. Run 'hugur voice setup' with text samples to create one.")
+                print(
+                    "No writing voice profile configured. Run 'hugur voice setup' with text samples to create one."
+                )
             return 0
         if getattr(args, "json", False):
             print(json.dumps(asdict(prof), indent=2))
         else:
             print("=== HUGUR Writing Voice Profile ===")
             print(f"User ID: {prof.user_id} (Analyzed samples: {prof.sample_count})")
-            print(f"Mean Sentence Length: {prof.metrics.mean_sentence_length} words (stdev: ±{prof.metrics.stdev_sentence_length})")
-            print(f"Contraction Rate: {prof.metrics.contraction_rate_per_100}% | Vocabulary Richness (TTR): {prof.metrics.type_token_ratio}")
+            print(
+                f"Mean Sentence Length: {prof.metrics.mean_sentence_length} words (stdev: ±{prof.metrics.stdev_sentence_length})"
+            )
+            print(
+                f"Contraction Rate: {prof.metrics.contraction_rate_per_100}% | Vocabulary Richness (TTR): {prof.metrics.type_token_ratio}"
+            )
             print("\nStyle Guidelines:")
             for g in prof.guidelines:
                 print(f"  - {g}")
             if prof.forbidden_words:
-                print(f"\nFiltered AI Cliches: {', '.join(prof.forbidden_words[:8])}...")
+                print(
+                    f"\nFiltered AI Cliches: {', '.join(prof.forbidden_words[:8])}..."
+                )
         return 0
 
     elif action == "setup":
@@ -3672,7 +4786,10 @@ def cmd_voice(args: argparse.Namespace) -> int:
                     pass
 
         if not samples:
-            print("Error: Please provide writing samples via --text or --dir containing .txt files.", file=sys.stderr)
+            print(
+                "Error: Please provide writing samples via --text or --dir containing .txt files.",
+                file=sys.stderr,
+            )
             return 1
 
         prof = analyzer.analyze_samples(samples)
@@ -3680,7 +4797,9 @@ def cmd_voice(args: argparse.Namespace) -> int:
         if getattr(args, "json", False):
             print(json.dumps(asdict(prof), indent=2))
         else:
-            print(f"Voice Profile analyzed from {len(samples)} samples and saved to: {p}")
+            print(
+                f"Voice Profile analyzed from {len(samples)} samples and saved to: {p}"
+            )
             print(f"Mean sentence length: {prof.metrics.mean_sentence_length} words.")
         return 0
     return 0
@@ -3705,11 +4824,15 @@ def cmd_cowork(args: argparse.Namespace) -> int:
         else:
             print("=== HUGUR Cowork Tasks ===")
             if not tasks:
-                print("No cowork tasks found. Create one using 'hugur cowork new --title \"...\" --goal \"...\"'")
+                print(
+                    'No cowork tasks found. Create one using \'hugur cowork new --title "..." --goal "..."\''
+                )
             for t in tasks:
                 print(f"[{t.status}] ID: {t.task_id} | {t.title}")
                 print(f"    Goal: {t.goal[:80]}...")
-                print(f"    Checklist: {sum(1 for i in t.checklist if i.get('completed'))}/{len(t.checklist)} steps completed")
+                print(
+                    f"    Checklist: {sum(1 for i in t.checklist if i.get('completed'))}/{len(t.checklist)} steps completed"
+                )
         return 0
 
     elif action == "new":
@@ -3748,7 +4871,9 @@ def cmd_cowork(args: argparse.Namespace) -> int:
             else:
                 print("=== Connected Workspace Folders ===")
                 if not folders:
-                    print("No folders mounted. Mount one with 'hugur cowork mount --folder <path>'")
+                    print(
+                        "No folders mounted. Mount one with 'hugur cowork mount --folder <path>'"
+                    )
                 for f in folders:
                     print(f"  * [{f.folder_id}] {f.name} -> {f.host_path}")
             return 0
@@ -3770,7 +4895,9 @@ def cmd_council(args: argparse.Namespace) -> int:
         return 1
 
     models_arg = getattr(args, "models", None)
-    models_list = [m.strip() for m in models_arg.split(",") if m.strip()] if models_arg else None
+    models_list = (
+        [m.strip() for m in models_arg.split(",") if m.strip()] if models_arg else None
+    )
 
     if not getattr(args, "json", False) and os.environ.get("PAI_SHELL_ACTIVE") != "1":
         print("🏛️ Convening HUGUR Model Council...")
@@ -3780,6 +4907,7 @@ def cmd_council(args: argparse.Namespace) -> int:
 
     if getattr(args, "json", False):
         from dataclasses import asdict
+
         print(json.dumps(asdict(result), indent=2, ensure_ascii=False))
     else:
         print(result.formatted_markdown)
@@ -3789,6 +4917,7 @@ def cmd_council(args: argparse.Namespace) -> int:
 def cmd_setup(args: argparse.Namespace) -> int:
     """Hardware survey, model fit analysis, and setup engine (Milestone P6)."""
     import pai_setup
+
     return pai_setup.run_setup(args)
 
 
@@ -3836,14 +4965,19 @@ def cmd_cloud(args) -> int:
             for m in models:
                 active_str = " (ACTIVE)" if m.get("is_active") else ""
                 key_str = " [READY]" if m.get("has_key") else " [NO KEY]"
-                print(f"  - {m['model']:<36} {m['display_provider']:<22} {key_str}{active_str}")
+                print(
+                    f"  - {m['model']:<36} {m['display_provider']:<22} {key_str}{active_str}"
+                )
         return 0
 
     elif action == "set-key":
         prov = getattr(args, "provider", "").strip().lower()
         key = getattr(args, "key", "").strip()
         if not prov or not key:
-            print("Error: Both --provider and --key are required for set-key.", file=sys.stderr)
+            print(
+                "Error: Both --provider and --key are required for set-key.",
+                file=sys.stderr,
+            )
             return 1
         ok = add_provider_key(prov, key)
         if ok:
@@ -3857,7 +4991,10 @@ def cmd_cloud(args) -> int:
         prov = getattr(args, "provider", "").strip().lower()
         key = getattr(args, "key", "").strip()
         if not prov or not key:
-            print("Error: Both --provider and --key are required for remove-key.", file=sys.stderr)
+            print(
+                "Error: Both --provider and --key are required for remove-key.",
+                file=sys.stderr,
+            )
             return 1
         ok = remove_provider_key(prov, key)
         if ok:
@@ -3883,7 +5020,10 @@ def cmd_cloud(args) -> int:
     elif action == "test":
         prov = getattr(args, "provider", "").strip().lower()
         if not prov:
-            print("Error: --provider <provider_name> is required for test.", file=sys.stderr)
+            print(
+                "Error: --provider <provider_name> is required for test.",
+                file=sys.stderr,
+            )
             return 1
         key = getattr(args, "key", None)
         ok, msg, lat = test_provider_connection(prov, key)
@@ -3920,6 +5060,7 @@ def main(argv: Optional[List[str]] = None, prog: Optional[str] = None) -> int:
     if not args.subcommand:
         # ADR-014: Interactive shell REPL when connected to terminal
         from shell import is_interactive_terminal, run_interactive_shell
+
         if is_interactive_terminal():
             return run_interactive_shell()
         parser.print_help()
@@ -3928,15 +5069,26 @@ def main(argv: Optional[List[str]] = None, prog: Optional[str] = None) -> int:
     orig_source = "unknown"
     try:
         from pai_core_bridge import get_telemetry_source, set_telemetry_source
+
         orig_source = get_telemetry_source()
     except ImportError:
         pass
 
-    is_cli_cmd = args.subcommand in ("code", "analyze", "docs", "forecast", "chat", "route", "models", "calibrate")
+    is_cli_cmd = args.subcommand in (
+        "code",
+        "analyze",
+        "docs",
+        "forecast",
+        "chat",
+        "route",
+        "models",
+        "calibrate",
+    )
     should_tag_cli = is_cli_cmd and orig_source == "unknown"
     if should_tag_cli:
         try:
             from pai_core_bridge import set_telemetry_source
+
             set_telemetry_source("cli")
         except ImportError:
             pass
@@ -3944,16 +5096,26 @@ def main(argv: Optional[List[str]] = None, prog: Optional[str] = None) -> int:
     try:
         from pai_core_bridge import BridgeProtocolError, CoreBridgeUnavailableError
     except ImportError:
+
         class CoreBridgeUnavailableError(Exception):
             pass
+
         class BridgeProtocolError(Exception):
             pass
 
     try:
         if args.subcommand in ("generate",):
-            cli_prog = "hugur" if (prog == "hugur" or os.environ.get("HUGUR_CLI_PROG") == "hugur") else "pai"
-            print(f"Notice: Direct command execution '{args.subcommand}' is deferred to Milestone M6+.")
-            print(f"        Use '{cli_prog} route {args.subcommand}' to evaluate adaptive routing decisions.")
+            cli_prog = (
+                "hugur"
+                if (prog == "hugur" or os.environ.get("HUGUR_CLI_PROG") == "hugur")
+                else "pai"
+            )
+            print(
+                f"Notice: Direct command execution '{args.subcommand}' is deferred to Milestone M6+."
+            )
+            print(
+                f"        Use '{cli_prog} route {args.subcommand}' to evaluate adaptive routing decisions."
+            )
             return 0
 
         if args.subcommand == "code":
@@ -3978,16 +5140,21 @@ def main(argv: Optional[List[str]] = None, prog: Optional[str] = None) -> int:
                 )
                 return 1
             from pai_core_bridge import clear_shadow_log
+
             archived = clear_shadow_log()
             if archived:
-                print(f"Warning: Active evaluation window invalidated. Shadow log archived to {archived}.")
+                print(
+                    f"Warning: Active evaluation window invalidated. Shadow log archived to {archived}."
+                )
             else:
                 print("Shadow discrepancy telemetry log reset.")
             return 0
         elif args.subcommand == "calibrate":
             return cmd_calibrate(args)
         elif args.subcommand == "models":
-            if getattr(args, "models_action", None) == "list" or not getattr(args, "models_action", None):
+            if getattr(args, "models_action", None) == "list" or not getattr(
+                args, "models_action", None
+            ):
                 return cmd_models_list(args)
             parser.print_help()
             return 1
@@ -4023,6 +5190,7 @@ def main(argv: Optional[List[str]] = None, prog: Optional[str] = None) -> int:
         if should_tag_cli:
             try:
                 from pai_core_bridge import set_telemetry_source
+
                 set_telemetry_source(orig_source)
             except ImportError:
                 pass

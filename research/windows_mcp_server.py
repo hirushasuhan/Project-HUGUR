@@ -50,8 +50,14 @@ TOOL_SCHEMAS: List[Dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "hwnd": {"type": "integer", "description": "Optional window handle (defaults to foreground)"},
-                "max_nodes": {"type": "integer", "description": "Maximum UIA nodes to collect (<= 120)"},
+                "hwnd": {
+                    "type": "integer",
+                    "description": "Optional window handle (defaults to foreground)",
+                },
+                "max_nodes": {
+                    "type": "integer",
+                    "description": "Maximum UIA nodes to collect (<= 120)",
+                },
             },
         },
     },
@@ -60,7 +66,9 @@ TOOL_SCHEMAS: List[Dict[str, Any]] = [
         "description": "Launch a safe allowlisted desktop application (e.g. chrome, telegram, whatsapp, notepad, calc, vscode).",
         "inputSchema": {
             "type": "object",
-            "properties": {"app": {"type": "string", "description": "Allowlisted application name"}},
+            "properties": {
+                "app": {"type": "string", "description": "Allowlisted application name"}
+            },
             "required": ["app"],
         },
     },
@@ -72,7 +80,10 @@ TOOL_SCHEMAS: List[Dict[str, Any]] = [
             "properties": {
                 "x": {"type": "integer"},
                 "y": {"type": "integer"},
-                "element": {"type": "string", "description": "Optional UIA element name or AutomationId"},
+                "element": {
+                    "type": "string",
+                    "description": "Optional UIA element name or AutomationId",
+                },
                 "button": {"type": "string", "enum": ["left", "right", "middle"]},
                 "clicks": {"type": "integer"},
             },
@@ -121,7 +132,10 @@ TOOL_SCHEMAS: List[Dict[str, Any]] = [
             "type": "object",
             "properties": {
                 "text": {"type": "string"},
-                "element": {"type": "string", "description": "Optional UIA element name/AutomationId"},
+                "element": {
+                    "type": "string",
+                    "description": "Optional UIA element name/AutomationId",
+                },
             },
             "required": ["text"],
         },
@@ -181,17 +195,37 @@ class WindowsMCPServer:
                 hwnd=int(args.get("hwnd", 0) or 0),
                 max_nodes=int(args.get("max_nodes", 120) or 120),
             )
-            return {"content": [{"type": "text", "text": json.dumps(res, ensure_ascii=False)}], "isError": False}
+            return {
+                "content": [
+                    {"type": "text", "text": json.dumps(res, ensure_ascii=False)}
+                ],
+                "isError": False,
+            }
 
         if name == "Screenshot-Tool":
-            res = self.controller.capture_screenshot(max_width=int(args.get("max_width", 1280) or 1280))
-            return {"content": [{"type": "text", "text": json.dumps(res, ensure_ascii=False)}], "isError": False}
+            res = self.controller.capture_screenshot(
+                max_width=int(args.get("max_width", 1280) or 1280)
+            )
+            return {
+                "content": [
+                    {"type": "text", "text": json.dumps(res, ensure_ascii=False)}
+                ],
+                "isError": False,
+            }
 
         if name == "Launch-Tool":
             app_key = str(args.get("app", "")).strip().lower()
             if self.controller.broker._confirm is None:
-                raise PermissionDenied("Launch-Tool requires active confirmation policy.")
-            req = ToolRequest("Launch-Tool", 2, json.dumps({"app": app_key}), True, "launching allowlisted desktop app")
+                raise PermissionDenied(
+                    "Launch-Tool requires active confirmation policy."
+                )
+            req = ToolRequest(
+                "Launch-Tool",
+                2,
+                json.dumps({"app": app_key}),
+                True,
+                "launching allowlisted desktop app",
+            )
             if not self.controller.broker._confirm(req):
                 raise PermissionDenied("Launch-Tool declined by confirmation.")
             ok, msg = automation._launch_app(app_key)
@@ -199,19 +233,43 @@ class WindowsMCPServer:
 
         if name == "Window-Tool":
             res = self.controller.focus_window(str(args.get("query", "")))
-            return {"content": [{"type": "text", "text": json.dumps(res, ensure_ascii=False)}], "isError": False}
+            return {
+                "content": [
+                    {"type": "text", "text": json.dumps(res, ensure_ascii=False)}
+                ],
+                "isError": False,
+            }
 
         if name == "Move-Tool":
             res = self.controller.mouse_move(int(args["x"]), int(args["y"]))
-            return {"content": [{"type": "text", "text": json.dumps(res, ensure_ascii=False)}], "isError": False}
+            return {
+                "content": [
+                    {"type": "text", "text": json.dumps(res, ensure_ascii=False)}
+                ],
+                "isError": False,
+            }
 
         if name == "Drag-Tool":
-            res = self.controller.mouse_drag(int(args["x1"]), int(args["y1"]), int(args["x2"]), int(args["y2"]))
-            return {"content": [{"type": "text", "text": json.dumps(res, ensure_ascii=False)}], "isError": False}
+            res = self.controller.mouse_drag(
+                int(args["x1"]), int(args["y1"]), int(args["x2"]), int(args["y2"])
+            )
+            return {
+                "content": [
+                    {"type": "text", "text": json.dumps(res, ensure_ascii=False)}
+                ],
+                "isError": False,
+            }
 
         if name == "Scroll-Tool":
-            res = self.controller.mouse_scroll(int(args["x"]), int(args["y"]), int(args.get("delta", -3)))
-            return {"content": [{"type": "text", "text": json.dumps(res, ensure_ascii=False)}], "isError": False}
+            res = self.controller.mouse_scroll(
+                int(args["x"]), int(args["y"]), int(args.get("delta", -3))
+            )
+            return {
+                "content": [
+                    {"type": "text", "text": json.dumps(res, ensure_ascii=False)}
+                ],
+                "isError": False,
+            }
 
         if name == "Click-Tool":
             elem = str(args.get("element", "")).strip()
@@ -225,8 +283,15 @@ class WindowsMCPServer:
                     clicks=int(args.get("clicks", 1)),
                 )
             else:
-                raise DesktopControlError("Click-Tool requires either 'element' or ('x', 'y').")
-            return {"content": [{"type": "text", "text": json.dumps(res, ensure_ascii=False)}], "isError": False}
+                raise DesktopControlError(
+                    "Click-Tool requires either 'element' or ('x', 'y')."
+                )
+            return {
+                "content": [
+                    {"type": "text", "text": json.dumps(res, ensure_ascii=False)}
+                ],
+                "isError": False,
+            }
 
         if name == "Type-Tool":
             elem = str(args.get("element", "")).strip()
@@ -235,7 +300,12 @@ class WindowsMCPServer:
                 res = self.controller.uia_set_text(elem, text)
             else:
                 res = self.controller.type_text(text)
-            return {"content": [{"type": "text", "text": json.dumps(res, ensure_ascii=False)}], "isError": False}
+            return {
+                "content": [
+                    {"type": "text", "text": json.dumps(res, ensure_ascii=False)}
+                ],
+                "isError": False,
+            }
 
         if name == "Shortcut-Tool":
             keys = str(args.get("keys", "")).strip()
@@ -243,11 +313,26 @@ class WindowsMCPServer:
                 res = self.controller.hotkey(keys)
             else:
                 res = self.controller.press_key(keys)
-            return {"content": [{"type": "text", "text": json.dumps(res, ensure_ascii=False)}], "isError": False}
+            return {
+                "content": [
+                    {"type": "text", "text": json.dumps(res, ensure_ascii=False)}
+                ],
+                "isError": False,
+            }
 
         if name == "Clipboard-Tool":
             ok = automation.copy_to_clipboard(str(args.get("text", "")))
-            return {"content": [{"type": "text", "text": "Copied to clipboard." if ok else "Clipboard unavailable."}], "isError": not ok}
+            return {
+                "content": [
+                    {
+                        "type": "text",
+                        "text": "Copied to clipboard."
+                        if ok
+                        else "Clipboard unavailable.",
+                    }
+                ],
+                "isError": not ok,
+            }
 
         raise DesktopControlError(f"Unknown tool: {name}")
 
@@ -287,14 +372,20 @@ class WindowsMCPServer:
                 return {
                     "jsonrpc": "2.0",
                     "id": req_id,
-                    "result": {"content": [{"type": "text", "text": f"Error: {exc}"}], "isError": True},
+                    "result": {
+                        "content": [{"type": "text", "text": f"Error: {exc}"}],
+                        "isError": True,
+                    },
                 }
             except Exception as exc:
                 if type(exc).__name__ == "PermissionDenied":
                     return {
                         "jsonrpc": "2.0",
                         "id": req_id,
-                        "result": {"content": [{"type": "text", "text": f"Error: {exc}"}], "isError": True},
+                        "result": {
+                            "content": [{"type": "text", "text": f"Error: {exc}"}],
+                            "isError": True,
+                        },
                     }
                 raise
 
@@ -315,7 +406,11 @@ def serve_stdio(allow_control: bool = False) -> int:
         try:
             req = json.loads(raw)
         except json.JSONDecodeError:
-            resp = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}
+            resp = {
+                "jsonrpc": "2.0",
+                "id": None,
+                "error": {"code": -32700, "message": "Parse error"},
+            }
             sys.stdout.write(json.dumps(resp) + "\n")
             sys.stdout.flush()
             continue
@@ -327,7 +422,13 @@ def serve_stdio(allow_control: bool = False) -> int:
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="PAI Windows Desktop Automation MCP Server")
-    parser.add_argument("--allow-control", action="store_true", help="Grant interactive desktop control confirmation")
+    parser = argparse.ArgumentParser(
+        description="PAI Windows Desktop Automation MCP Server"
+    )
+    parser.add_argument(
+        "--allow-control",
+        action="store_true",
+        help="Grant interactive desktop control confirmation",
+    )
     ns = parser.parse_args()
     raise SystemExit(serve_stdio(allow_control=ns.allow_control))

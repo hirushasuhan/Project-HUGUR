@@ -29,7 +29,6 @@ else:
     _get_pai_dir = None
 
 
-
 @unittest.skipUnless(sys.platform == "win32", "Win32 sandbox tests run only on Windows")
 class TestWin32SandboxContainment(unittest.TestCase):
     @classmethod
@@ -45,6 +44,7 @@ class TestWin32SandboxContainment(unittest.TestCase):
         else:
             os.environ.pop("PAI_DIR", None)
         import shutil
+
         shutil.rmtree(cls._temp_pai_dir, ignore_errors=True)
 
     def setUp(self):
@@ -255,8 +255,12 @@ class TestPaiDirResolution(unittest.TestCase):
 
         from sandbox_win32 import _get_pai_dir
 
-        with mock.patch.dict(os.environ, {"PAI_DIR": "/invalid/nonexistent/read_only_root/pai"}):
-            with mock.patch("os.makedirs", side_effect=OSError("Read-only file system")):
+        with mock.patch.dict(
+            os.environ, {"PAI_DIR": "/invalid/nonexistent/read_only_root/pai"}
+        ):
+            with mock.patch(
+                "os.makedirs", side_effect=OSError("Read-only file system")
+            ):
                 with self.assertRaises(RuntimeError) as cm:
                     _get_pai_dir()
                 self.assertIn("failing closed", str(cm.exception))
@@ -264,5 +268,3 @@ class TestPaiDirResolution(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-
-

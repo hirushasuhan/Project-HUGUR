@@ -49,12 +49,51 @@ ECC_TO_AGENCY_MERGE_MAP: Dict[str, str] = {
 
 # Built-in HUGUR Studio slash commands that must never be shadowed by ECC commands.
 HUGUR_BUILTIN_SLASH_CMDS = {
-    "auto", "telegram", "tg", "desktop", "mouse", "ui", "mail", "whatsapp", "wa",
-    "youtube", "yt", "open", "internet", "factcheck", "deep", "tot", "swarm",
-    "council", "team", "supervisor", "antigravity", "agy", "image", "weather",
-    "web", "mcp", "models", "projects", "search", "settings", "clear", "help",
-    "wifi", "wlan", "doctor", "sysinfo", "network", "ip", "disk", "storage",
-    "battery", "processes", "cmd", "time", "clock",
+    "auto",
+    "telegram",
+    "tg",
+    "desktop",
+    "mouse",
+    "ui",
+    "mail",
+    "whatsapp",
+    "wa",
+    "youtube",
+    "yt",
+    "open",
+    "internet",
+    "factcheck",
+    "deep",
+    "tot",
+    "swarm",
+    "council",
+    "team",
+    "supervisor",
+    "antigravity",
+    "agy",
+    "image",
+    "weather",
+    "web",
+    "mcp",
+    "models",
+    "projects",
+    "search",
+    "settings",
+    "clear",
+    "help",
+    "wifi",
+    "wlan",
+    "doctor",
+    "sysinfo",
+    "network",
+    "ip",
+    "disk",
+    "storage",
+    "battery",
+    "processes",
+    "cmd",
+    "time",
+    "clock",
 }
 
 _BANNED_CLAIMS_RE = re.compile(
@@ -77,7 +116,11 @@ def _sanitize_text(text: str, max_chars: int = 2400) -> str:
     clean = ingest.defang_envelope_markers(clean)
     # Double-check with secret scanner and scrub if triggered
     if ingest.scan_secret_content(clean) is not None:
-        clean = re.sub(r"(?i)(api[_-]?key|secret|token|password)\s*[:=]\s*['\"]?[A-Za-z0-9_\-\.]{10,}['\"]?", r"\1=<REDACTED>", clean)
+        clean = re.sub(
+            r"(?i)(api[_-]?key|secret|token|password)\s*[:=]\s*['\"]?[A-Za-z0-9_\-\.]{10,}['\"]?",
+            r"\1=<REDACTED>",
+            clean,
+        )
     if len(clean) > max_chars:
         clean = clean[:max_chars].rsplit("\n", 1)[0].strip() + "\n..."
     return clean
@@ -102,21 +145,34 @@ def _infer_division(slug: str, desc: str) -> Tuple[str, str]:
     s = f"{slug} {desc}".lower()
     if any(k in s for k in ("security", "auth", "sanitizer")):
         return "security", "qa"
-    if any(k in s for k in ("test", "e2e", "tdd", "reviewer", "analyzer", "hunter", "eval")):
+    if any(
+        k in s for k in ("test", "e2e", "tdd", "reviewer", "analyzer", "hunter", "eval")
+    ):
         if "a11y" in s or "ui" in s or "design" in s:
             return "testing", "qa"
-        return "testing" if any(k in slug for k in ("test", "e2e", "tdd", "evaluator", "hunter", "analyzer")) else "engineering", "qa"
+        return "testing" if any(
+            k in slug for k in ("test", "e2e", "tdd", "evaluator", "hunter", "analyzer")
+        ) else "engineering", "qa"
     if any(k in s for k in ("marketing", "seo")):
         return "marketing", "specialist"
     if any(k in s for k in ("design", "gan-design", "ui")):
         return "design", "specialist"
-    if any(k in s for k in ("plan", "loop", "chief", "conversation", "harness", "spec", "doc")):
+    if any(
+        k in s
+        for k in ("plan", "loop", "chief", "conversation", "harness", "spec", "doc")
+    ):
         return "specialized", "pm"
     return "engineering", "senior"
 
 
 def _slug_to_title(slug: str) -> str:
-    return " ".join(w.upper() if w in ("tdd", "e2e", "cpp", "php", "rag", "mle", "gan", "api", "seo", "a11y", "ui") else w.capitalize() for w in slug.split("-"))
+    return " ".join(
+        w.upper()
+        if w
+        in ("tdd", "e2e", "cpp", "php", "rag", "mle", "gan", "api", "seo", "a11y", "ui")
+        else w.capitalize()
+        for w in slug.split("-")
+    )
 
 
 def _strip_previous_ecc_merge(system_prompt: str) -> str:
@@ -130,13 +186,16 @@ def import_ecc(ecc_root: Path) -> Dict[str, int]:
     catalog_path = RESEARCH_DIR / "agency_agents_catalog.json"
     raw_cat = json.loads(catalog_path.read_text(encoding="utf-8"))
     existing_agents = [
-        a for a in (raw_cat.get("agents") or [])
+        a
+        for a in (raw_cat.get("agents") or [])
         if isinstance(a, dict) and a.get("id") and a.get("source") != "affaan-m/ECC"
     ]
 
     by_id: Dict[str, Dict[str, Any]] = {}
     for a in existing_agents:
-        a["system_prompt"] = _strip_previous_ecc_merge(str(a.get("system_prompt") or ""))
+        a["system_prompt"] = _strip_previous_ecc_merge(
+            str(a.get("system_prompt") or "")
+        )
         if "merged_sources" in a:
             a["merged_sources"] = ["msitarzewski/agency-agents"]
         a.pop("ecc_aliases", None)
@@ -149,8 +208,12 @@ def import_ecc(ecc_root: Path) -> Dict[str, int]:
     if agents_dir.is_dir():
         for md_file in sorted(agents_dir.glob("*.md")):
             slug = md_file.stem.lower()
-            meta, body = _parse_frontmatter(md_file.read_text(encoding="utf-8", errors="replace"))
-            desc = _sanitize_text(meta.get("description") or f"ECC {slug} specialist agent", max_chars=320)
+            meta, body = _parse_frontmatter(
+                md_file.read_text(encoding="utf-8", errors="replace")
+            )
+            desc = _sanitize_text(
+                meta.get("description") or f"ECC {slug} specialist agent", max_chars=320
+            )
             sanitized_body = _sanitize_text(body, max_chars=1800)
 
             target_id = ECC_TO_AGENCY_MERGE_MAP.get(slug)
@@ -169,7 +232,10 @@ def import_ecc(ecc_root: Path) -> Dict[str, int]:
                     f"{sanitized_body}"
                 ).strip()
                 aliases = list(host.get("ecc_aliases") or [])
-                if slug not in aliases and slug != str(host.get("short_alias") or "").lower():
+                if (
+                    slug not in aliases
+                    and slug != str(host.get("short_alias") or "").lower()
+                ):
                     aliases.append(slug)
                 if aliases:
                     host["ecc_aliases"] = aliases
@@ -192,7 +258,8 @@ def import_ecc(ecc_root: Path) -> Dict[str, int]:
                     "description": desc,
                     "vibe": f"ECC specialist: {desc[:120]}",
                     "nexus_role": nexus_role,
-                    "tags": ["ecc", div, slug] + [w for w in slug.split("-") if len(w) >= 2],
+                    "tags": ["ecc", div, slug]
+                    + [w for w in slug.split("-") if len(w) >= 2],
                     "source": "affaan-m/ECC",
                     "system_prompt": sanitized_body,
                 }
@@ -201,6 +268,7 @@ def import_ecc(ecc_root: Path) -> Dict[str, int]:
                 added_agents += 1
 
     from prune_agents_scope import is_in_scope  # type: ignore
+
     pruned = []
     for ag in existing_agents:
         if is_in_scope(ag):
@@ -217,7 +285,9 @@ def import_ecc(ecc_root: Path) -> Dict[str, int]:
     raw_cat["sources"] = ["msitarzewski/agency-agents", "affaan-m/ECC"]
     raw_cat["scope_pruned"] = True
     raw_cat["agents"] = existing_agents
-    catalog_path.write_text(json.dumps(raw_cat, indent=2, ensure_ascii=False), encoding="utf-8")
+    catalog_path.write_text(
+        json.dumps(raw_cat, indent=2, ensure_ascii=False), encoding="utf-8"
+    )
 
     # 2. Compile ECC Skills -> research/ecc_skills_catalog.json
     skills_list: List[Dict[str, Any]] = []
@@ -230,8 +300,13 @@ def import_ecc(ecc_root: Path) -> Dict[str, int]:
             if not sk_md.is_file():
                 continue
             slug = sk_dir.name.lower()
-            meta, body = _parse_frontmatter(sk_md.read_text(encoding="utf-8", errors="replace"))
-            desc = _sanitize_text(meta.get("description") or f"ECC skill workflow for {slug}", max_chars=280)
+            meta, body = _parse_frontmatter(
+                sk_md.read_text(encoding="utf-8", errors="replace")
+            )
+            desc = _sanitize_text(
+                meta.get("description") or f"ECC skill workflow for {slug}",
+                max_chars=280,
+            )
             prompt_body = _sanitize_text(body, max_chars=1800)
             cat_div, _ = _infer_division(slug, desc)
             record = {
@@ -242,7 +317,8 @@ def import_ecc(ecc_root: Path) -> Dict[str, int]:
                 "description": desc,
                 "enabled": True,
                 "source": "affaan-m/ECC",
-                "tags": ["ecc", cat_div, slug] + [w for w in slug.split("-") if len(w) >= 2],
+                "tags": ["ecc", cat_div, slug]
+                + [w for w in slug.split("-") if len(w) >= 2],
                 "skill_prompt": prompt_body,
             }
             scan = PluginScanner.scan(record, skill_text=prompt_body)
@@ -252,7 +328,16 @@ def import_ecc(ecc_root: Path) -> Dict[str, int]:
                 skills_list.append(record)
 
     (RESEARCH_DIR / "ecc_skills_catalog.json").write_text(
-        json.dumps({"version": 1, "source": "affaan-m/ECC", "count": len(skills_list), "skills": skills_list}, indent=2, ensure_ascii=False),
+        json.dumps(
+            {
+                "version": 1,
+                "source": "affaan-m/ECC",
+                "count": len(skills_list),
+                "skills": skills_list,
+            },
+            indent=2,
+            ensure_ascii=False,
+        ),
         encoding="utf-8",
     )
 
@@ -262,26 +347,44 @@ def import_ecc(ecc_root: Path) -> Dict[str, int]:
     if cmds_dir.is_dir():
         for cmd_md in sorted(cmds_dir.glob("*.md")):
             slug = cmd_md.stem.lower()
-            meta, body = _parse_frontmatter(cmd_md.read_text(encoding="utf-8", errors="replace"))
-            desc = _sanitize_text(meta.get("description") or f"ECC workflow command /{slug}", max_chars=220)
+            meta, body = _parse_frontmatter(
+                cmd_md.read_text(encoding="utf-8", errors="replace")
+            )
+            desc = _sanitize_text(
+                meta.get("description") or f"ECC workflow command /{slug}",
+                max_chars=220,
+            )
             arg_hint = _sanitize_text(meta.get("argument-hint") or "", max_chars=80)
             template = _sanitize_text(body, max_chars=2200)
             if ingest.scan_secret_content(template) is not None:
                 continue
-            cmd_name = f"/ecc:{slug}" if slug in HUGUR_BUILTIN_SLASH_CMDS else f"/{slug}"
-            cmds_list.append({
-                "id": slug,
-                "cmd": cmd_name,
-                "alias": f"/ecc:{slug}",
-                "desc": desc,
-                "argument_hint": arg_hint,
-                "cat": "ECC Workflow",
-                "source": "affaan-m/ECC",
-                "template": template,
-            })
+            cmd_name = (
+                f"/ecc:{slug}" if slug in HUGUR_BUILTIN_SLASH_CMDS else f"/{slug}"
+            )
+            cmds_list.append(
+                {
+                    "id": slug,
+                    "cmd": cmd_name,
+                    "alias": f"/ecc:{slug}",
+                    "desc": desc,
+                    "argument_hint": arg_hint,
+                    "cat": "ECC Workflow",
+                    "source": "affaan-m/ECC",
+                    "template": template,
+                }
+            )
 
     (RESEARCH_DIR / "ecc_commands_catalog.json").write_text(
-        json.dumps({"version": 1, "source": "affaan-m/ECC", "count": len(cmds_list), "commands": cmds_list}, indent=2, ensure_ascii=False),
+        json.dumps(
+            {
+                "version": 1,
+                "source": "affaan-m/ECC",
+                "count": len(cmds_list),
+                "commands": cmds_list,
+            },
+            indent=2,
+            ensure_ascii=False,
+        ),
         encoding="utf-8",
     )
 
@@ -295,8 +398,12 @@ def import_ecc(ecc_root: Path) -> Dict[str, int]:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Import & merge ECC assets into HUGUR catalogs.")
-    parser.add_argument("--ecc-dir", required=True, help="Path to cloned affaan-m/ECC directory")
+    parser = argparse.ArgumentParser(
+        description="Import & merge ECC assets into HUGUR catalogs."
+    )
+    parser.add_argument(
+        "--ecc-dir", required=True, help="Path to cloned affaan-m/ECC directory"
+    )
     args = parser.parse_args()
     stats = import_ecc(Path(args.ecc_dir))
     print(json.dumps(stats, indent=2))

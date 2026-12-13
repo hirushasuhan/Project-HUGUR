@@ -30,7 +30,9 @@ class TestModelCouncilV2(unittest.TestCase):
             seen_prompts.append((model, prompt))
             if "qwen" in model:
                 return "Use connection pooling and parameterized SQL statements with strict validation.\n```python\ndef safe_q(): pass\n```"
-            return "Validate inputs cleanly and use parameterized queries plus timeouts."
+            return (
+                "Validate inputs cleanly and use parameterized queries plus timeouts."
+            )
 
         judge_calls = []
 
@@ -50,17 +52,35 @@ class TestModelCouncilV2(unittest.TestCase):
         )
         self.assertTrue(res.judge_used)
         self.assertEqual(len(judge_calls), 2)  # forward + swapped
-        self.assertGreater(res.judge_scores["qwen3.5:4b"], res.judge_scores["llama3.2:3b"])
+        self.assertGreater(
+            res.judge_scores["qwen3.5:4b"], res.judge_scores["llama3.2:3b"]
+        )
         self.assertTrue(all("Deep Deliberation Protocol" in p for _, p in seen_prompts))
         self.assertGreaterEqual(len(res.agreements), 2)
 
 
 class TestMultiAgentTeamV2(unittest.TestCase):
     def test_domain_classification_separates_software_from_games(self) -> None:
-        self.assertEqual(MultiAgentTeam._classify_task_domain("Build CCTV drone 3D simulation"), "game_simulation")
-        self.assertEqual(MultiAgentTeam._classify_task_domain("Perform STRIDE threat audit on API bridge"), "security_audit")
-        self.assertEqual(MultiAgentTeam._classify_task_domain("Research comparison between BFS and DFS ToT"), "research")
-        self.assertEqual(MultiAgentTeam._classify_task_domain("Refactor Python CSV exporter module"), "software_engineering")
+        self.assertEqual(
+            MultiAgentTeam._classify_task_domain("Build CCTV drone 3D simulation"),
+            "game_simulation",
+        )
+        self.assertEqual(
+            MultiAgentTeam._classify_task_domain(
+                "Perform STRIDE threat audit on API bridge"
+            ),
+            "security_audit",
+        )
+        self.assertEqual(
+            MultiAgentTeam._classify_task_domain(
+                "Research comparison between BFS and DFS ToT"
+            ),
+            "research",
+        )
+        self.assertEqual(
+            MultiAgentTeam._classify_task_domain("Refactor Python CSV exporter module"),
+            "software_engineering",
+        )
 
     def test_objective_verify_negative_control_rejects_broken_python(self) -> None:
         bad_blocks = [("app.py", "def broken_func(:\n    return 1\n")]
@@ -73,7 +93,9 @@ class TestMultiAgentTeamV2(unittest.TestCase):
         self.assertTrue(ok2)
         self.assertEqual(issues2, [])
 
-    def test_collaborative_workflow_general_software_uses_deep_reasoning_and_no_cctv_bleed(self) -> None:
+    def test_collaborative_workflow_general_software_uses_deep_reasoning_and_no_cctv_bleed(
+        self,
+    ) -> None:
         prompts_seen = []
 
         def mock_exec(argv):
@@ -82,9 +104,13 @@ class TestMultiAgentTeamV2(unittest.TestCase):
             if "Lead QA Engineer" in p_text:
                 print("VERDICT: PASS — Clean Python module verified.")
             elif "Principal Software Engineer" in p_text:
-                print("### File: calculator.py\n```python\ndef add(a: int, b: int) -> int:\n    return a + b\n\ndef mul(a: int, b: int) -> int:\n    return a * b\n```")
+                print(
+                    "### File: calculator.py\n```python\ndef add(a: int, b: int) -> int:\n    return a + b\n\ndef mul(a: int, b: int) -> int:\n    return a * b\n```"
+                )
             else:
-                print("Structured engineering analysis <verdict>CONFIRMED</verdict><confidence>0.85</confidence>")
+                print(
+                    "Structured engineering analysis <verdict>CONFIRMED</verdict><confidence>0.85</confidence>"
+                )
             return 0
 
         with tempfile.TemporaryDirectory() as td:
@@ -109,17 +135,36 @@ class TestMultiAgentTeamV2(unittest.TestCase):
 class TestCoworkStuckDetectorAndResume(unittest.TestCase):
     def test_watchdog_detects_repetition_timeout_and_confidence_collapse(self) -> None:
         # 1. Repetition loop negative control
-        wd_loop = StuckDetectorWatchdog(repetition_jaccard_threshold=0.80, max_identical_window=2)
-        r1 = wd_loop.record_progress(1, "Try importing config helper from utils module", confidence=0.75, now=100.0)
+        wd_loop = StuckDetectorWatchdog(
+            repetition_jaccard_threshold=0.80, max_identical_window=2
+        )
+        r1 = wd_loop.record_progress(
+            1,
+            "Try importing config helper from utils module",
+            confidence=0.75,
+            now=100.0,
+        )
         self.assertFalse(r1["stalled"])
-        r2 = wd_loop.record_progress(1, "Try importing config helper from utils module again", confidence=0.72, now=102.0)
+        r2 = wd_loop.record_progress(
+            1,
+            "Try importing config helper from utils module again",
+            confidence=0.72,
+            now=102.0,
+        )
         self.assertTrue(r2["stalled"])
         self.assertEqual(r2["code"], "REPETITION_LOOP")
 
         # 2. Confidence collapse negative control
         wd_conf = StuckDetectorWatchdog(max_low_conf_streak=2)
-        wd_conf.record_progress(1, "Attempt alpha failed verification", confidence=0.30, now=100.0)
-        c2 = wd_conf.record_progress(1, "Completely different attempt beta still uncertain", confidence=0.40, now=105.0)
+        wd_conf.record_progress(
+            1, "Attempt alpha failed verification", confidence=0.30, now=100.0
+        )
+        c2 = wd_conf.record_progress(
+            1,
+            "Completely different attempt beta still uncertain",
+            confidence=0.40,
+            now=105.0,
+        )
         self.assertTrue(c2["stalled"])
         self.assertEqual(c2["code"], "CONFIDENCE_COLLAPSE")
 
@@ -145,7 +190,9 @@ class TestCoworkStuckDetectorAndResume(unittest.TestCase):
                 mode="deep",
             )
             orch.update_task_progress(task.task_id, "Step 1 done", completed_step_id=1)
-            orch.save_checkpoint(task.task_id, step_index=2, notes="Halted before step 2")
+            orch.save_checkpoint(
+                task.task_id, step_index=2, notes="Halted before step 2"
+            )
 
             rec = orch.mark_stalled_and_recover(
                 task.task_id,
@@ -170,24 +217,45 @@ class TestCoworkStuckDetectorAndResume(unittest.TestCase):
             self.assertFalse(resumed.checklist[1]["completed"])
 
             # Negative control: exceeding max_recoveries fails cleanly
-            orch.mark_stalled_and_recover(task.task_id, "Stall 2", step_index=2, branch_id="rec_2", max_recoveries=2)
-            rec3 = orch.mark_stalled_and_recover(task.task_id, "Stall 3", step_index=2, branch_id="rec_3", max_recoveries=2)
+            orch.mark_stalled_and_recover(
+                task.task_id,
+                "Stall 2",
+                step_index=2,
+                branch_id="rec_2",
+                max_recoveries=2,
+            )
+            rec3 = orch.mark_stalled_and_recover(
+                task.task_id,
+                "Stall 3",
+                step_index=2,
+                branch_id="rec_3",
+                max_recoveries=2,
+            )
             self.assertFalse(rec3["recovered"])
             self.assertEqual(rec3["status"], "FAILED")
 
-    def test_negative_control_quality_gate_rejects_broken_deliverable_or_open_leaves(self) -> None:
+    def test_negative_control_quality_gate_rejects_broken_deliverable_or_open_leaves(
+        self,
+    ) -> None:
         with tempfile.TemporaryDirectory() as td:
             orch = CoworkOrchestrator(workspace_path=td)
             orch.storage_dir = Path(td) / "tasks"
             orch.storage_dir.mkdir(parents=True, exist_ok=True)
             orch._tasks.clear()
 
-            task = orch.start_task("Check Quality Gate", "Verify deliverable gate", workspace_dir=td, checklist_items=["Step 1"])
+            task = orch.start_task(
+                "Check Quality Gate",
+                "Verify deliverable gate",
+                workspace_dir=td,
+                checklist_items=["Step 1"],
+            )
             orch.update_task_progress(task.task_id, "Done", completed_step_id=1)
 
             bad_py = Path(td) / "broken.py"
             bad_py.write_text("def broken(:\n    pass\n", encoding="utf-8")
-            task.deliverables.append({"name": "broken.py", "path": str(bad_py), "type": "python"})
+            task.deliverables.append(
+                {"name": "broken.py", "path": str(bad_py), "type": "python"}
+            )
 
             g = ThoughtGraph(goal="Open leaf test", storage_dir=Path(td))
             g.add_node("Still undecided", verdict="PENDING")
@@ -196,7 +264,9 @@ class TestCoworkStuckDetectorAndResume(unittest.TestCase):
 
             ok, issues = orch.verify_task_quality(task.task_id)
             self.assertFalse(ok)
-            self.assertTrue(any("Syntax error" in i or "syntax error" in i.lower() for i in issues))
+            self.assertTrue(
+                any("Syntax error" in i or "syntax error" in i.lower() for i in issues)
+            )
             self.assertTrue(any("Zero-Incomplete-Leaves" in i for i in issues))
 
 

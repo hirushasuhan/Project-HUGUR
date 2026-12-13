@@ -88,6 +88,7 @@ def get_ollama_consent_mode(config_dir: Optional[str | Path] = None) -> str:
     Allowed values: 'ask', 'always', 'never'. Default: 'ask' (D17 provisional default).
     """
     from config import get_user_config_path, load_user_config
+
     try:
         cfg_path = get_user_config_path(str(config_dir) if config_dir else None)
         cfg = load_user_config(cfg_path)
@@ -104,8 +105,11 @@ def set_ollama_consent_mode(mode: str, config_dir: Optional[str | Path] = None) 
     Persists user consent mode to ~/.pai/config.json.
     """
     if mode not in ALLOWED_CONSENT_MODES:
-        raise ValueError(f"Invalid consent mode: {mode!r}; must be one of {ALLOWED_CONSENT_MODES}")
+        raise ValueError(
+            f"Invalid consent mode: {mode!r}; must be one of {ALLOWED_CONSENT_MODES}"
+        )
     from config import get_user_config_path, load_user_config, save_user_config
+
     cfg_path = get_user_config_path(str(config_dir) if config_dir else None)
     cfg = load_user_config(cfg_path)
     cfg["ollama_start_consent"] = mode
@@ -147,7 +151,9 @@ class OllamaServiceManager:
         parsed = urllib.parse.urlsplit(endpoint)
         host = (parsed.hostname or "").lower()
         if host not in ("127.0.0.1", "localhost", "::1", "[::1]"):
-            raise ValueError(f"Ollama service endpoint must be local loopback, got {endpoint!r}")
+            raise ValueError(
+                f"Ollama service endpoint must be local loopback, got {endpoint!r}"
+            )
         return endpoint.rstrip("/")
 
     def is_running(self, timeout: float = 1.0) -> bool:
@@ -157,7 +163,9 @@ class OllamaServiceManager:
         """
         url = f"{self.endpoint}/api/tags"
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": "PAI-ServiceManager/1.0"})
+            req = urllib.request.Request(
+                url, headers={"User-Agent": "PAI-ServiceManager/1.0"}
+            )
             opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
             with opener.open(req, timeout=timeout) as resp:
                 return resp.status == 200
@@ -227,12 +235,15 @@ class OllamaServiceManager:
         # Step 2: Locate executable without searching PATH
         target_exe = self.get_target_executable()
         if not target_exe or not target_exe.is_file():
-            logger.warning("Ollama executable not found at official path (%s)", target_exe)
+            logger.warning(
+                "Ollama executable not found at official path (%s)", target_exe
+            )
             return False
 
         # Step 3: Authenticode verification on the exact target binary
         if self.verify_authenticode:
             from pai_setup import verify_authenticode_publisher
+
             verify_authenticode_publisher(target_exe)
 
         # Step 4: Launch 'ollama.exe serve' as child process
@@ -272,14 +283,20 @@ class OllamaServiceManager:
                 return True
             if proc.poll() is not None:
                 # Process exited prematurely
-                logger.error("Ollama process %d exited prematurely with code %s", proc.pid, proc.returncode)
+                logger.error(
+                    "Ollama process %d exited prematurely with code %s",
+                    proc.pid,
+                    proc.returncode,
+                )
                 self.child_process = None
                 self.child_pid = None
                 return False
             time.sleep(0.25)
 
         # Timed out waiting for readiness
-        logger.error("Timed out waiting for Ollama service readiness (%ss)", readiness_timeout)
+        logger.error(
+            "Timed out waiting for Ollama service readiness (%ss)", readiness_timeout
+        )
         self.stop_service()
         return False
 

@@ -18,36 +18,43 @@ from safe_code_runner import run_isolated_task_eval
 class TestSafeCodeRunner(unittest.TestCase):
     def test_valid_execution(self):
         code = "def add(a, b):\n    return a + b\n"
+
         def test_fn(f):
             return f(2, 3) == 5 and f(-1, 1) == 0
+
         passed, msg = run_isolated_task_eval(code, "add", test_fn, timeout_sec=2.0)
         self.assertTrue(passed, f"Expected pass, got: {msg}")
 
     def test_syntax_error(self):
         code = "def broken(:\n    pass\n"
+
         def test_fn(f):
             return True
+
         passed, msg = run_isolated_task_eval(code, "broken", test_fn, timeout_sec=2.0)
         self.assertFalse(passed)
         self.assertIn("SyntaxError", msg)
 
     def test_infinite_loop_timeout_and_process_kill(self):
         code = "def loop_forever():\n    while True:\n        pass\n"
+
         def test_fn(f):
             return f()
-        passed, msg = run_isolated_task_eval(code, "loop_forever", test_fn, timeout_sec=1.0)
+
+        passed, msg = run_isolated_task_eval(
+            code, "loop_forever", test_fn, timeout_sec=1.0
+        )
         self.assertFalse(passed)
         self.assertIn("hard limit exceeded; subprocess killed", msg)
 
     def test_network_blocked(self):
         code = (
-            "import socket\n"
-            "def try_net():\n"
-            "    s = socket.socket()\n"
-            "    return True\n"
+            "import socket\ndef try_net():\n    s = socket.socket()\n    return True\n"
         )
+
         def test_fn(f):
             return f()
+
         passed, msg = run_isolated_task_eval(code, "try_net", test_fn, timeout_sec=2.0)
         self.assertFalse(passed)
         self.assertIn("Network access is blocked", msg)
@@ -59,9 +66,13 @@ class TestSafeCodeRunner(unittest.TestCase):
             "    # USERPROFILE, PAI secrets should not exist\n"
             "    return os.environ.get('USERPROFILE') is None\n"
         )
+
         def test_fn(f):
             return f() is True
-        passed, msg = run_isolated_task_eval(code, "check_env", test_fn, timeout_sec=2.0)
+
+        passed, msg = run_isolated_task_eval(
+            code, "check_env", test_fn, timeout_sec=2.0
+        )
         self.assertTrue(passed, f"Expected pass, got: {msg}")
 
     def test_class_circular_buffer(self):
@@ -81,8 +92,10 @@ class TestSafeCodeRunner(unittest.TestCase):
             "    def is_empty(self):\n"
             "        return len(self.buf) == 0\n"
         )
+
         def test_fn(cls):
-            return cls.execute_steps([
+            return cls.execute_steps(
+                [
                     {"method": "__init__", "args": [2]},
                     {"method": "enqueue", "args": [1]},
                     {"method": "enqueue", "args": [2]},
@@ -90,8 +103,12 @@ class TestSafeCodeRunner(unittest.TestCase):
                     {"method": "enqueue", "args": [3]},
                     {"method": "dequeue"},
                     {"method": "is_empty"},
-                ]) == [True, True, True, True, False, 1, False]
-        passed, msg = run_isolated_task_eval(code, "CircularBuffer", test_fn, timeout_sec=2.0)
+                ]
+            ) == [True, True, True, True, False, 1, False]
+
+        passed, msg = run_isolated_task_eval(
+            code, "CircularBuffer", test_fn, timeout_sec=2.0
+        )
         self.assertTrue(passed, f"Expected pass, got: {msg}")
 
 

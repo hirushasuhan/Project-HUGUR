@@ -25,39 +25,39 @@ ALLOWED_PORTS = {80, 443}
 
 # Canonical Blocked CIDR Table (docs/NET_POLICY.md)
 BLOCKED_IPV4_NETWORKS = [
-    ipaddress.ip_network("0.0.0.0/8"),          # RFC 1122 This host
-    ipaddress.ip_network("10.0.0.0/8"),         # RFC 1918 Private
-    ipaddress.ip_network("100.64.0.0/10"),      # RFC 6598 Carrier-Grade NAT
-    ipaddress.ip_network("127.0.0.0/8"),        # RFC 1122 Loopback
-    ipaddress.ip_network("169.254.0.0/16"),     # RFC 3927 Link-Local / Metadata
-    ipaddress.ip_network("172.16.0.0/12"),      # RFC 1918 Private
-    ipaddress.ip_network("192.0.0.0/24"),       # RFC 6890 IETF Protocol Assignments
-    ipaddress.ip_network("192.0.2.0/24"),       # RFC 5737 TEST-NET-1
-    ipaddress.ip_network("192.88.99.0/24"),     # RFC 3068 / RFC 7526 6to4 Relay Anycast
-    ipaddress.ip_network("192.168.0.0/16"),     # RFC 1918 Private
-    ipaddress.ip_network("198.18.0.0/15"),      # RFC 2544 Benchmarking
-    ipaddress.ip_network("198.51.100.0/24"),    # RFC 5737 TEST-NET-2
-    ipaddress.ip_network("203.0.113.0/24"),     # RFC 5737 TEST-NET-3
-    ipaddress.ip_network("224.0.0.0/4"),        # RFC 5771 Multicast
-    ipaddress.ip_network("240.0.0.0/4"),        # RFC 1112 Reserved / Class E
-    ipaddress.ip_network("255.255.255.255/32"), # RFC 919 Broadcast
+    ipaddress.ip_network("0.0.0.0/8"),  # RFC 1122 This host
+    ipaddress.ip_network("10.0.0.0/8"),  # RFC 1918 Private
+    ipaddress.ip_network("100.64.0.0/10"),  # RFC 6598 Carrier-Grade NAT
+    ipaddress.ip_network("127.0.0.0/8"),  # RFC 1122 Loopback
+    ipaddress.ip_network("169.254.0.0/16"),  # RFC 3927 Link-Local / Metadata
+    ipaddress.ip_network("172.16.0.0/12"),  # RFC 1918 Private
+    ipaddress.ip_network("192.0.0.0/24"),  # RFC 6890 IETF Protocol Assignments
+    ipaddress.ip_network("192.0.2.0/24"),  # RFC 5737 TEST-NET-1
+    ipaddress.ip_network("192.88.99.0/24"),  # RFC 3068 / RFC 7526 6to4 Relay Anycast
+    ipaddress.ip_network("192.168.0.0/16"),  # RFC 1918 Private
+    ipaddress.ip_network("198.18.0.0/15"),  # RFC 2544 Benchmarking
+    ipaddress.ip_network("198.51.100.0/24"),  # RFC 5737 TEST-NET-2
+    ipaddress.ip_network("203.0.113.0/24"),  # RFC 5737 TEST-NET-3
+    ipaddress.ip_network("224.0.0.0/4"),  # RFC 5771 Multicast
+    ipaddress.ip_network("240.0.0.0/4"),  # RFC 1112 Reserved / Class E
+    ipaddress.ip_network("255.255.255.255/32"),  # RFC 919 Broadcast
 ]
 
 BLOCKED_IPV6_NETWORKS = [
-    ipaddress.ip_network("::/128"),             # RFC 4291 Unspecified
-    ipaddress.ip_network("::1/128"),            # RFC 4291 Loopback
-    ipaddress.ip_network("::/96"),              # RFC 4291 IPv4-compatible (deprecated)
-    ipaddress.ip_network("::ffff:0:0:0/96"),    # RFC 7915 SIIT IPv4-translated
-    ipaddress.ip_network("64:ff9b::/96"),       # RFC 6052 NAT64 Well-Known Prefix
-    ipaddress.ip_network("64:ff9b:1::/48"),     # RFC 8215 Local-Use IPv4/IPv6 Translation
-    ipaddress.ip_network("100::/64"),           # RFC 6666 Discard-Only
-    ipaddress.ip_network("2001::/23"),          # RFC 7450 / RFC 4380 Teredo & Special
-    ipaddress.ip_network("2001:db8::/32"),      # RFC 3849 Documentation
-    ipaddress.ip_network("2002::/16"),          # RFC 3056 6to4 Transition
-    ipaddress.ip_network("fc00::/7"),           # RFC 4193 ULA / Private
-    ipaddress.ip_network("fe80::/10"),          # RFC 4291 Link-Local
-    ipaddress.ip_network("fec0::/10"),          # RFC 3879 Deprecated Site-Local
-    ipaddress.ip_network("ff00::/8"),           # RFC 4291 Multicast
+    ipaddress.ip_network("::/128"),  # RFC 4291 Unspecified
+    ipaddress.ip_network("::1/128"),  # RFC 4291 Loopback
+    ipaddress.ip_network("::/96"),  # RFC 4291 IPv4-compatible (deprecated)
+    ipaddress.ip_network("::ffff:0:0:0/96"),  # RFC 7915 SIIT IPv4-translated
+    ipaddress.ip_network("64:ff9b::/96"),  # RFC 6052 NAT64 Well-Known Prefix
+    ipaddress.ip_network("64:ff9b:1::/48"),  # RFC 8215 Local-Use IPv4/IPv6 Translation
+    ipaddress.ip_network("100::/64"),  # RFC 6666 Discard-Only
+    ipaddress.ip_network("2001::/23"),  # RFC 7450 / RFC 4380 Teredo & Special
+    ipaddress.ip_network("2001:db8::/32"),  # RFC 3849 Documentation
+    ipaddress.ip_network("2002::/16"),  # RFC 3056 6to4 Transition
+    ipaddress.ip_network("fc00::/7"),  # RFC 4193 ULA / Private
+    ipaddress.ip_network("fe80::/10"),  # RFC 4291 Link-Local
+    ipaddress.ip_network("fec0::/10"),  # RFC 3879 Deprecated Site-Local
+    ipaddress.ip_network("ff00::/8"),  # RFC 4291 Multicast
 ]
 
 
@@ -78,14 +78,20 @@ def is_ip_blocked(ip: Union[ipaddress.IPv4Address, ipaddress.IPv6Address]) -> bo
     return any(ip in net for net in BLOCKED_IPV4_NETWORKS)
 
 
-def validate_resolved_ips(ips: List[Union[str, ipaddress.IPv4Address, ipaddress.IPv6Address]],
-                          allow_private: bool = False) -> List[str]:
+def validate_resolved_ips(
+    ips: List[Union[str, ipaddress.IPv4Address, ipaddress.IPv6Address]],
+    allow_private: bool = False,
+) -> List[str]:
     """Pure validator for resolved IP addresses."""
     if not ips:
         raise UrlRejected("no addresses resolved")
     out: List[str] = []
     for raw in ips:
-        ip = ipaddress.ip_address(raw) if not isinstance(raw, (ipaddress.IPv4Address, ipaddress.IPv6Address)) else raw
+        ip = (
+            ipaddress.ip_address(raw)
+            if not isinstance(raw, (ipaddress.IPv4Address, ipaddress.IPv6Address))
+            else raw
+        )
         if not allow_private and is_ip_blocked(ip):
             raise UrlRejected(f"address {ip} is blocked by outbound policy")
         if str(ip) not in out:
@@ -93,7 +99,9 @@ def validate_resolved_ips(ips: List[Union[str, ipaddress.IPv4Address, ipaddress.
     return out
 
 
-def validate_url(url: str, allow_private: bool = False) -> Tuple[urllib.parse.SplitResult, List[str]]:
+def validate_url(
+    url: str, allow_private: bool = False
+) -> Tuple[urllib.parse.SplitResult, List[str]]:
     """Returns (parsed_url, validated_ips) or raises UrlRejected."""
     if not isinstance(url, str) or not url:
         raise UrlRejected("empty URL")
@@ -114,10 +122,14 @@ def validate_url(url: str, allow_private: bool = False) -> Tuple[urllib.parse.Sp
     parts = urllib.parse.urlsplit(url)
     scheme = parts.scheme.lower()
     if scheme not in ALLOWED_SCHEMES:
-        raise UrlRejected(f"scheme '{parts.scheme or '(none)'}' not allowed (http/https only)")
+        raise UrlRejected(
+            f"scheme '{parts.scheme or '(none)'}' not allowed (http/https only)"
+        )
 
     # Validate authority directly to catch non-standard structures before urllib normalization
-    authority = url.split("://", 1)[1].split("/", 1)[0].split("?", 1)[0].split("#", 1)[0]
+    authority = (
+        url.split("://", 1)[1].split("/", 1)[0].split("?", 1)[0].split("#", 1)[0]
+    )
     if not authority:
         raise UrlRejected("URL has no host")
     if "@" in authority:
@@ -129,7 +141,7 @@ def validate_url(url: str, allow_private: bool = False) -> Tuple[urllib.parse.Sp
         if closing == -1:
             raise UrlRejected("unmatched '[' in IPv6 authority")
         host_str = authority[1:closing]
-        port_part = authority[closing + 1:]
+        port_part = authority[closing + 1 :]
         if port_part and not port_part.startswith(":"):
             raise UrlRejected("invalid trailing data after ']'")
         port_str = port_part[1:] if port_part.startswith(":") else None
@@ -172,7 +184,9 @@ def validate_url(url: str, allow_private: bool = False) -> Tuple[urllib.parse.Sp
         octets = host_str.split(".")
         if len(octets) == 4 and all(o.isdigit() for o in octets):
             if any(len(o) > 1 and o.startswith("0") for o in octets):
-                raise UrlRejected("non-canonical IPv4: octal leading zero not permitted")
+                raise UrlRejected(
+                    "non-canonical IPv4: octal leading zero not permitted"
+                )
             if any(int(o) > 255 for o in octets):
                 raise UrlRejected("IPv4 octet exceeds 255")
             literal_ip = ipaddress.IPv4Address(host_str)

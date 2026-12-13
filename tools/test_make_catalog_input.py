@@ -81,17 +81,21 @@ def make_fake_manifest(
     cfg_dig = config_digest or f"sha256:{hashlib.sha256(b'default_cfg').hexdigest()}"
     layers = []
     if license_digest:
-        layers.append({
-            "mediaType": "application/vnd.ollama.image.license",
-            "size": 100,
-            "digest": license_digest,
-        })
+        layers.append(
+            {
+                "mediaType": "application/vnd.ollama.image.license",
+                "size": 100,
+                "digest": license_digest,
+            }
+        )
     for idx, sz in enumerate(layer_sizes):
-        layers.append({
-            "mediaType": "application/vnd.ollama.image.model",
-            "size": sz,
-            "digest": f"sha256:{hashlib.sha256(f'layer_{idx}'.encode()).hexdigest()}",
-        })
+        layers.append(
+            {
+                "mediaType": "application/vnd.ollama.image.model",
+                "size": sz,
+                "digest": f"sha256:{hashlib.sha256(f'layer_{idx}'.encode()).hexdigest()}",
+            }
+        )
     manifest = {
         "schemaVersion": 2,
         "mediaType": "application/vnd.docker.distribution.manifest.v2+json",
@@ -153,7 +157,9 @@ class TestMakeCatalogInput(unittest.TestCase):
 
         self.assertEqual(digest, expected_sha256)
         config = {"file_type": "Q4_K_M", "model_type": "0.5B"}
-        entry = build_model_entry("qwen2.5:0.5b", manifest, digest, config, None, None, {})
+        entry = build_model_entry(
+            "qwen2.5:0.5b", manifest, digest, config, None, None, {}
+        )
         self.assertEqual(entry["registry_manifest_digest"], expected_sha256)
 
     def test_03_unverified_license_default(self) -> None:
@@ -202,7 +208,13 @@ class TestMakeCatalogInput(unittest.TestCase):
 
         # 1. Measured model
         entry_measured = build_model_entry(
-            "qwen2.5-coder:1.5b", manifest, digest, config, None, None, fake_measurements
+            "qwen2.5-coder:1.5b",
+            manifest,
+            digest,
+            config,
+            None,
+            None,
+            fake_measurements,
         )
         self.assertEqual(entry_measured["min_ram_mb"], 1112.2)
         self.assertEqual(entry_measured["min_vram_mb"], 500.0)  # Weights size
@@ -210,7 +222,9 @@ class TestMakeCatalogInput(unittest.TestCase):
         self.assertEqual(entry_measured["measured"]["host_delta_mb"], 628.3)
         self.assertEqual(entry_measured["measured"]["observed_vram_mb"], 1112.2)
         self.assertIsNone(entry_measured["measured"]["tokens_per_sec"])
-        self.assertEqual(entry_measured["measured"]["machine"], "RTX 4050 6GB / 16GB RAM")
+        self.assertEqual(
+            entry_measured["measured"]["machine"], "RTX 4050 6GB / 16GB RAM"
+        )
 
         # 2. Unmeasured model (must have measured=None, conservative formula)
         config_05 = {"file_type": "Q4_K_M", "model_type": "0.5B"}
@@ -228,15 +242,24 @@ class TestMakeCatalogInput(unittest.TestCase):
         self.assertFalse(out_target.exists())
 
         # Simulate network error on fetch
-        with patch("urllib.request.urlopen", side_effect=urllib.error.URLError("Network connection failed")):
+        with patch(
+            "urllib.request.urlopen",
+            side_effect=urllib.error.URLError("Network connection failed"),
+        ):
             with patch("sys.argv", ["make_catalog_input.py", "--out", str(out_target)]):
                 exit_code = cli_main()
 
-        self.assertNotEqual(exit_code, 0, "CLI must exit with non-zero on network failure")
-        self.assertFalse(out_target.exists(), "No partial or failed output file must remain")
+        self.assertNotEqual(
+            exit_code, 0, "CLI must exit with non-zero on network failure"
+        )
+        self.assertFalse(
+            out_target.exists(), "No partial or failed output file must remain"
+        )
         # Ensure no stray temporary files in target directory
         stray_tmps = list(self.tmp_path.glob("tmp_cat_input_*.json"))
-        self.assertEqual(stray_tmps, [], "No stray temp files should remain after failure")
+        self.assertEqual(
+            stray_tmps, [], "No stray temp files should remain after failure"
+        )
 
     def test_06_output_passes_verifier_schema_checks(self) -> None:
         """
@@ -251,7 +274,9 @@ class TestMakeCatalogInput(unittest.TestCase):
         cfg_dig = f"sha256:{hashlib.sha256(config_bytes).hexdigest()}"
         lic_bytes = b"Apache License\nVersion 2.0, January 2004\nhttp://www.apache.org/licenses/"
         lic_dig = f"sha256:{hashlib.sha256(lic_bytes).hexdigest()}"
-        manifest_bytes = make_fake_manifest([300_000_000], config_digest=cfg_dig, license_digest=lic_dig)
+        manifest_bytes = make_fake_manifest(
+            [300_000_000], config_digest=cfg_dig, license_digest=lic_dig
+        )
 
         def mock_urlopen(req, timeout=15.0):
             url = req.full_url if hasattr(req, "full_url") else str(req)
@@ -285,7 +310,9 @@ class TestMakeCatalogInput(unittest.TestCase):
 
         # Canonical bytes without signature
         d = {k: v for k, v in catalog_payload.items() if k != "signature"}
-        canonical_bytes = json.dumps(d, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        canonical_bytes = json.dumps(
+            d, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+        ).encode("utf-8")
         sig_hex = priv_key.sign(canonical_bytes).hex()
 
         test_catalog = dict(catalog_payload)
@@ -315,7 +342,9 @@ class TestMakeCatalogInput(unittest.TestCase):
         cfg_dig = f"sha256:{hashlib.sha256(cfg_bytes).hexdigest()}"
         lic_bytes = lic_text.encode("utf-8")
         lic_dig = f"sha256:{hashlib.sha256(lic_bytes).hexdigest()}"
-        man_bytes = make_fake_manifest([100_000_000], config_digest=cfg_dig, license_digest=lic_dig)
+        man_bytes = make_fake_manifest(
+            [100_000_000], config_digest=cfg_dig, license_digest=lic_dig
+        )
 
         def mock_urlopen(req, timeout=15.0):
             url = req.full_url if hasattr(req, "full_url") else str(req)
@@ -339,8 +368,14 @@ class TestMakeCatalogInput(unittest.TestCase):
             )
 
         saved_file = lic_dir / "qwen2.5-coder_1.5b.txt"
-        self.assertTrue(saved_file.is_file(), "License file must be saved with safe filename")
-        self.assertEqual(saved_file.read_bytes(), lic_bytes, "Saved file must be byte-exact to downloaded blob (Finding FW)")
+        self.assertTrue(
+            saved_file.is_file(), "License file must be saved with safe filename"
+        )
+        self.assertEqual(
+            saved_file.read_bytes(),
+            lic_bytes,
+            "Saved file must be byte-exact to downloaded blob (Finding FW)",
+        )
         self.assertEqual(cat["models"][0]["license"]["name"], "Apache-2.0")
 
     def test_08_license_fallback_unknown(self) -> None:
@@ -356,11 +391,15 @@ class TestMakeCatalogInput(unittest.TestCase):
         self.assertEqual(parse_config_parameters_b(cfg_05, "qwen2.5:0.5b"), 0.5)
 
         cfg_15 = {"file_type": "Q5_K_M", "model_type": "1.5B"}
-        self.assertEqual(parse_config_quantization(cfg_15, "qwen2.5-coder:1.5b"), "Q5_K_M")
+        self.assertEqual(
+            parse_config_quantization(cfg_15, "qwen2.5-coder:1.5b"), "Q5_K_M"
+        )
         self.assertEqual(parse_config_parameters_b(cfg_15, "qwen2.5-coder:1.5b"), 1.5)
 
         cfg_7b = {"file_type": "Q4_K_M", "model_type": "7.6B"}
-        self.assertEqual(parse_config_quantization(cfg_7b, "qwen2.5-coder:7b"), "Q4_K_M")
+        self.assertEqual(
+            parse_config_quantization(cfg_7b, "qwen2.5-coder:7b"), "Q4_K_M"
+        )
         self.assertEqual(parse_config_parameters_b(cfg_7b, "qwen2.5-coder:7b"), 7.6)
 
     def test_10_config_blob_missing_fields_fails(self) -> None:
@@ -377,7 +416,11 @@ class TestMakeCatalogInput(unittest.TestCase):
     def test_11_http_404_failure(self) -> None:
         """Requirement: HTTP 404 on manifest or blob raises RuntimeError and CLI exits non-zero."""
         err_404 = urllib.error.HTTPError(
-            url="http://fake", code=404, msg="Not Found", hdrs=MagicMock(), fp=io.BytesIO(b"Not Found")
+            url="http://fake",
+            code=404,
+            msg="Not Found",
+            hdrs=MagicMock(),
+            fp=io.BytesIO(b"Not Found"),
         )
         with patch("urllib.request.urlopen", side_effect=err_404):
             with self.assertRaises(RuntimeError):
@@ -410,12 +453,16 @@ class TestMakeCatalogInput(unittest.TestCase):
             "layers": [],
         }
         with self.assertRaises(ValueError):
-            build_model_entry("qwen2.5:0.5b", manifest, "sha256:dummy", {}, None, None, {})
+            build_model_entry(
+                "qwen2.5:0.5b", manifest, "sha256:dummy", {}, None, None, {}
+            )
 
     def test_14_digest_header_mismatch_fails(self) -> None:
         """Requirement: Docker-Content-Digest header mismatch raises ValueError / RuntimeError."""
         raw_bytes = make_fake_manifest([1000])
-        mismatched_sha = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+        mismatched_sha = (
+            "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+        )
 
         mock_resp = MagicMock()
         mock_resp.read.return_value = raw_bytes
@@ -444,7 +491,9 @@ class TestMakeCatalogInput(unittest.TestCase):
         lic_sha = f"sha256:{hashlib.sha256(lic_bytes).hexdigest()}"
         cfg_bytes = make_fake_config("Q4_K_M", "0.5B")
         cfg_dig = f"sha256:{hashlib.sha256(cfg_bytes).hexdigest()}"
-        man_bytes = make_fake_manifest([50_000_000], config_digest=cfg_dig, license_digest=lic_sha)
+        man_bytes = make_fake_manifest(
+            [50_000_000], config_digest=cfg_dig, license_digest=lic_sha
+        )
 
         def mock_urlopen(req, timeout=15.0):
             url = req.full_url if hasattr(req, "full_url") else str(req)

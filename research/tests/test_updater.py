@@ -16,16 +16,21 @@ from updater import (
     trust_root_is_protected,
 )
 
-SEED = bytes(range(32))                  # TEST-ONLY key
+SEED = bytes(range(32))  # TEST-ONLY key
 OTHER_SEED = bytes(range(1, 33))
 PUB = ed25519_ref.secret_to_public(SEED)
 CONSTITUTION = b"1. Privacy first.\n"
 CONST_SHA = hashlib.sha256(CONSTITUTION).hexdigest()
 
 
-def make_release(base, version="0.3.0", files=None, seed=SEED, const=CONST_SHA, mutate=None):
+def make_release(
+    base, version="0.3.0", files=None, seed=SEED, const=CONST_SHA, mutate=None
+):
     d = tempfile.mkdtemp(dir=base)
-    for name, data in (files or {"pai_core.bin": b"engine v" + version.encode(), "cfg/default.json": b"{}"}).items():
+    for name, data in (
+        files
+        or {"pai_core.bin": b"engine v" + version.encode(), "cfg/default.json": b"{}"}
+    ).items():
         os.makedirs(os.path.dirname(os.path.join(d, name)), exist_ok=True)
         with open(os.path.join(d, name), "wb") as f:
             f.write(data)
@@ -53,7 +58,15 @@ class Base(unittest.TestCase):
 
     def write_trust(self, revoked=False, const=CONST_SHA):
         with open(os.path.join(self.trust, "trust.json"), "w") as f:
-            json.dump({"keys": [{"id": "rel-1", "public_hex": PUB.hex(), "revoked": revoked}], "constitution_sha256": const}, f)
+            json.dump(
+                {
+                    "keys": [
+                        {"id": "rel-1", "public_hex": PUB.hex(), "revoked": revoked}
+                    ],
+                    "constitution_sha256": const,
+                },
+                f,
+            )
 
     def updater(self):
         return Updater(self.trust, self.install)
@@ -64,8 +77,15 @@ class Base(unittest.TestCase):
         with self.assertRaises(UpdateRejected) as cm:
             u.install(release)
         self.assertIn(text, str(cm.exception))
-        self.assertEqual(u.current_version(), before)            # nothing changed
-        self.assertEqual([n for n in os.listdir(os.path.join(self.install, "releases")) if n.startswith(".staging")], [])
+        self.assertEqual(u.current_version(), before)  # nothing changed
+        self.assertEqual(
+            [
+                n
+                for n in os.listdir(os.path.join(self.install, "releases"))
+                if n.startswith(".staging")
+            ],
+            [],
+        )
 
 
 class Happy(Base):
@@ -75,7 +95,11 @@ class Happy(Base):
         self.assertEqual(rel.version, "0.3.0")
         self.assertEqual(rel.key_id, "rel-1")
         self.assertEqual(u.current_version(), "0.3.0")
-        self.assertTrue(os.path.isfile(os.path.join(self.install, "releases", "0.3.0", "cfg", "default.json")))
+        self.assertTrue(
+            os.path.isfile(
+                os.path.join(self.install, "releases", "0.3.0", "cfg", "default.json")
+            )
+        )
 
     def test_hex_text_signature_accepted(self):
         d = make_release(self.src)
@@ -118,7 +142,9 @@ class Attacks(Base):
         self.assertRejected(d, "signature invalid")
 
     def test_signed_by_unknown_key(self):
-        self.assertRejected(make_release(self.src, seed=OTHER_SEED), "unknown/revoked key")
+        self.assertRejected(
+            make_release(self.src, seed=OTHER_SEED), "unknown/revoked key"
+        )
 
     def test_revoked_key(self):
         self.write_trust(revoked=True)
@@ -141,7 +167,7 @@ class Attacks(Base):
             sig = f.read()
         s = int.from_bytes(sig[32:], "little") + ed25519_ref.q
         with open(os.path.join(d, SIGNATURE), "wb") as f:
-            f.write(sig[:32] + (s % 2 ** 256).to_bytes(32, "little"))
+            f.write(sig[:32] + (s % 2**256).to_bytes(32, "little"))
         self.assertRejected(d, "signature invalid")
 
     def test_rollback_and_replay_blocked(self):
@@ -151,7 +177,10 @@ class Attacks(Base):
         self.assertRejected(make_release(self.src, "0.4.0"), "anti-rollback")
 
     def test_constitution_drift_rejected(self):
-        self.assertRejected(make_release(self.src, const=hashlib.sha256(b"weakened").hexdigest()), "Constitution")
+        self.assertRejected(
+            make_release(self.src, const=hashlib.sha256(b"weakened").hexdigest()),
+            "Constitution",
+        )
 
     def test_unlisted_file_rejected(self):
         d = make_release(self.src)
@@ -161,10 +190,12 @@ class Attacks(Base):
 
     def test_path_traversal_in_signed_manifest(self):
         for evil in ("../evil.bin", "/abs/evil.bin", "a\\..\\b", "a/../../b", "C:evil"):
+
             def mutate(m, evil=evil):
                 doc = json.loads(m)
                 doc["files"][evil] = {"sha256": "0" * 64, "size": 1}
                 return json.dumps(doc).encode()
+
             self.assertRejected(make_release(self.src, mutate=mutate), "unsafe path")
 
     @unittest.skipIf(os.name == "nt", "symlinks need privileges on Windows")
@@ -187,7 +218,9 @@ class Attacks(Base):
         u = self.updater()
         u.install(make_release(self.src, "0.3.0"))
         u.install(make_release(self.src, "0.4.0"))
-        with open(os.path.join(self.install, "releases", "0.3.0", "pai_core.bin"), "ab") as f:
+        with open(
+            os.path.join(self.install, "releases", "0.3.0", "pai_core.bin"), "ab"
+        ) as f:
             f.write(b"x")
         with self.assertRaises(UpdateRejected):
             u.rollback()
@@ -224,14 +257,16 @@ class Attacks(Base):
             self.updater()
 
 
-
 class TrustRoot(unittest.TestCase):
     def test_writable_directory_is_reported_unprotected(self):
         with tempfile.TemporaryDirectory() as d:
             self.assertFalse(trust_root_is_protected(d))
             self.assertEqual(os.listdir(d), [])  # probe file cleaned up
 
-    @unittest.skipIf(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0), "needs a non-root POSIX user")
+    @unittest.skipIf(
+        os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+        "needs a non-root POSIX user",
+    )
     def test_read_only_directory_is_protected(self):
         d = tempfile.mkdtemp()
         os.chmod(d, 0o555)
@@ -244,9 +279,15 @@ class TrustRoot(unittest.TestCase):
 
 class Crypto(unittest.TestCase):
     def test_rfc8032_vector_1(self):
-        sk = bytes.fromhex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
-        pk = bytes.fromhex("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")
-        sig = bytes.fromhex("e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b")
+        sk = bytes.fromhex(
+            "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"
+        )
+        pk = bytes.fromhex(
+            "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+        )
+        sig = bytes.fromhex(
+            "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"
+        )
         self.assertEqual(ed25519_ref.secret_to_public(sk), pk)
         self.assertEqual(ed25519_ref.sign(sk, b""), sig)
         self.assertTrue(ed25519_ref.verify(pk, b"", sig))

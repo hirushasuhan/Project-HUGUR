@@ -41,21 +41,30 @@ class TestConversationalCoreferenceAndMemory(unittest.TestCase):
                 ),
             },
         ]
-        res = thinking_engine.resolve_conversational_coreference(history, "is elon musk say about it?")
+        res = thinking_engine.resolve_conversational_coreference(
+            history, "is elon musk say about it?"
+        )
         self.assertTrue(res.needs_resolution)
         self.assertIn("RSA-2048", res.active_topic)
         self.assertIn("elon", res.resolved_search_query.lower())
         self.assertIn("musk", res.resolved_search_query.lower())
         self.assertIn("rsa-2048", res.resolved_search_query.lower())
-        self.assertIn("Never ask", thinking_engine.format_cognitive_system_prompt("2026-12-03"))
+        self.assertIn(
+            "Never ask", thinking_engine.format_cognitive_system_prompt("2026-12-03")
+        )
 
     def test_singlish_followup_coreference_and_bridge_helper(self) -> None:
         history = [
             {"role": "user", "content": "Bitcoin price today"},
-            {"role": "assistant", "content": "Bitcoin is trading near 95000 USD today."},
+            {
+                "role": "assistant",
+                "content": "Bitcoin is trading near 95000 USD today.",
+            },
         ]
         handler = PAIBridgeHandler.__new__(PAIBridgeHandler)
-        aligned_q, _ctx = handler._compact_and_align_conversation_history(history, "eeka ada wadi welada?")
+        aligned_q, _ctx = handler._compact_and_align_conversation_history(
+            history, "eeka ada wadi welada?"
+        )
         self.assertIn("Bitcoin", aligned_q)
 
     def test_chat_job_manager_disk_history_hydration(self) -> None:
@@ -129,7 +138,9 @@ class TestSelfEvolvingSkillLearnerAndAgency(unittest.TestCase):
             self.assertIn("Learned: Web App & HTML/CSS/JS Workflow", ctx)
             self.assertTrue(any(s["id"] == "learned_web_app_html" for s in applied))
 
-    def test_negative_control_rejects_secrets_and_injection_in_learned_skills(self) -> None:
+    def test_negative_control_rejects_secrets_and_injection_in_learned_skills(
+        self,
+    ) -> None:
         with tempfile.TemporaryDirectory() as td:
             pm = plugin_manager.PluginBundleManager(
                 plugins_json_path=Path(td) / "plugins.json",
@@ -154,9 +165,13 @@ class TestSelfEvolvingSkillLearnerAndAgency(unittest.TestCase):
             self.assertIsNone(bad_inj)
 
     def test_agency_nexus_runbooks_and_ai_code_security_audit_gate(self) -> None:
-        rb_web = skill_learner.classify_nexus_runbook("Build a modern dark HTML dashboard UI")
+        rb_web = skill_learner.classify_nexus_runbook(
+            "Build a modern dark HTML dashboard UI"
+        )
         self.assertEqual(rb_web["slug"], "frontend_ui_craft")
-        rb_sec = skill_learner.classify_nexus_runbook("Run STRIDE security audit on API routes")
+        rb_sec = skill_learner.classify_nexus_runbook(
+            "Run STRIDE security audit on API routes"
+        )
         self.assertEqual(rb_sec["slug"], "security_hardening")
 
         handoff = skill_learner.format_nexus_handoff(
@@ -172,18 +187,26 @@ class TestSelfEvolvingSkillLearnerAndAgency(unittest.TestCase):
         self.assertIn("index.html", handoff)
 
         # Negative controls on AI-Generated Code Security Auditor + Reality Checker gate
-        bad_secret_code = [("app.js", f"const GH = '{_synth_secret_token()}';\nconsole.log(GH);")]
-        ok_sec, issues_sec = multi_agent.MultiAgentTeam._objective_verify_code_blocks(bad_secret_code)
+        bad_secret_code = [
+            ("app.js", f"const GH = '{_synth_secret_token()}';\nconsole.log(GH);")
+        ]
+        ok_sec, issues_sec = multi_agent.MultiAgentTeam._objective_verify_code_blocks(
+            bad_secret_code
+        )
         self.assertFalse(ok_sec)
         self.assertTrue(any("CWE-798" in i for i in issues_sec))
 
         bad_eval = [("app.js", "function run(x) { return eval(x); }")]
-        ok_eval, issues_eval = multi_agent.MultiAgentTeam._objective_verify_code_blocks(bad_eval)
+        ok_eval, issues_eval = multi_agent.MultiAgentTeam._objective_verify_code_blocks(
+            bad_eval
+        )
         self.assertFalse(ok_eval)
         self.assertTrue(any("CWE-95" in i for i in issues_eval))
 
         bad_stub = [("main.py", "def compute(x):\n    raise NotImplementedError()\n")]
-        ok_stub, issues_stub = multi_agent.MultiAgentTeam._objective_verify_code_blocks(bad_stub)
+        ok_stub, issues_stub = multi_agent.MultiAgentTeam._objective_verify_code_blocks(
+            bad_stub
+        )
         self.assertFalse(ok_stub)
         self.assertTrue(any("Reality Checker" in i for i in issues_stub))
 
@@ -193,7 +216,11 @@ class TestSelfEvolvingSkillLearnerAndAgency(unittest.TestCase):
             orch.storage_dir = Path(td) / "tasks"
             orch.storage_dir.mkdir(parents=True, exist_ok=True)
             orch._tasks.clear()
-            t = orch.start_task("HTML Landing Page", "Build responsive HTML web app @frontend-developer", workspace_dir=td)
+            t = orch.start_task(
+                "HTML Landing Page",
+                "Build responsive HTML web app @frontend-developer",
+                workspace_dir=td,
+            )
             self.assertEqual(t.runbook, "frontend_ui_craft")
             self.assertEqual(t.nexus_mode, "NEXUS-Micro")
             self.assertGreaterEqual(len(t.checklist), 3)
@@ -221,7 +248,9 @@ class TestSelfEvolvingSkillLearnerAndAgency(unittest.TestCase):
                 {"id": ag["id"], "name": ag["name"], "description": ag["description"]},
                 skill_text=ag["system_prompt"],
             )
-            self.assertFalse(sc.blocked, f"Scanner blocked catalog agent {ag['id']}: {sc.findings}")
+            self.assertFalse(
+                sc.blocked, f"Scanner blocked catalog agent {ag['id']}: {sc.findings}"
+            )
 
         # Resolve short alias + full id + multi-mention
         res = agency_registry.resolve_agent_mentions(
@@ -246,23 +275,31 @@ class TestSelfEvolvingSkillLearnerAndAgency(unittest.TestCase):
                 plugins_json_path=Path(td) / "plugins.json",
                 bundles_dir=Path(td) / "plugins",
             )
-            ok, msg, plug = agency_registry.activate_agent_as_skill("reality-checker", plugin_mgr=pm)
+            ok, msg, plug = agency_registry.activate_agent_as_skill(
+                "reality-checker", plugin_mgr=pm
+            )
             self.assertTrue(ok, msg)
             self.assertIsNotNone(plug)
             self.assertEqual(plug["id"], "agency_testing_reality_checker")
 
     def test_multi_agent_panel_and_workflow_with_summoned_agency_roles(self) -> None:
-        m_res = agency_registry.resolve_agent_mentions("@ux-architect @frontend-developer")
+        m_res = agency_registry.resolve_agent_mentions(
+            "@ux-architect @frontend-developer"
+        )
         self.assertEqual(len(m_res.matched_agents), 2)
 
         calls = []
 
         def mock_exec(argv):
             calls.append(argv)
-            print("VERDICT: PASS\n```html\n<!DOCTYPE html><html><body><div>Ready</div></body></html>\n```")
+            print(
+                "VERDICT: PASS\n```html\n<!DOCTYPE html><html><body><div>Ready</div></body></html>\n```"
+            )
             return 0
 
-        team = multi_agent.MultiAgentTeam(model_name="llama3.2:3b", executor=mock_exec, output_fn=lambda _s: None)
+        team = multi_agent.MultiAgentTeam(
+            model_name="llama3.2:3b", executor=mock_exec, output_fn=lambda _s: None
+        )
         panel_out = team.run_summoned_agent_panel(
             task_prompt="Create a clean dashboard card",
             summoned_agents=m_res.matched_agents,
@@ -283,7 +320,9 @@ class TestSelfEvolvingSkillLearnerAndAgency(unittest.TestCase):
             self.assertGreaterEqual(len(wf_res["summoned_agents"]), 2)
 
     def test_deep_tot_and_thinktools_propagate_summoned_persona_context(self) -> None:
-        m_res = agency_registry.resolve_agent_mentions("@frontend-developer design responsive card")
+        m_res = agency_registry.resolve_agent_mentions(
+            "@frontend-developer design responsive card"
+        )
         self.assertIn("Frontend Developer", m_res.persona_context)
 
         seen_sys_prompts = []
@@ -306,7 +345,10 @@ class TestSelfEvolvingSkillLearnerAndAgency(unittest.TestCase):
         )
         self.assertGreaterEqual(tot_res.explored_nodes, 2)
         self.assertTrue(
-            any("<active_persona_and_skills>" in sp and "Frontend Developer" in sp for sp in seen_sys_prompts),
+            any(
+                "<active_persona_and_skills>" in sp and "Frontend Developer" in sp
+                for sp in seen_sys_prompts
+            ),
             "TreeOfThoughtsEngine did not propagate persona_context",
         )
 
@@ -314,7 +356,10 @@ class TestSelfEvolvingSkillLearnerAndAgency(unittest.TestCase):
 
         def recording_tt(sys_prompt: str, user_prompt: str):
             tt_prompts.append(sys_prompt)
-            return True, "<thought>Verify criteria</thought>\nReady\n<verdict>CONFIRMED</verdict><confidence>0.88</confidence>"
+            return (
+                True,
+                "<thought>Verify criteria</thought>\nReady\n<verdict>CONFIRMED</verdict><confidence>0.88</confidence>",
+            )
 
         tt = reasoning_engine.ThinkToolsPipeline(llm_fn=recording_tt)
         tt_res = tt.run(
@@ -330,11 +375,17 @@ class TestSelfEvolvingSkillLearnerAndAgency(unittest.TestCase):
 
     def test_ecc_and_academy_phase1_to_phase4_enhancements(self) -> None:
         # Phase 1: Context mode classification, query complexity, KV-prefix stability & strategic compaction
-        cm_dev = thinking_engine.classify_context_mode("Build a responsive Python FastAPI backend", has_project=True)
+        cm_dev = thinking_engine.classify_context_mode(
+            "Build a responsive Python FastAPI backend", has_project=True
+        )
         self.assertEqual(cm_dev.mode, "dev")
-        cm_rev = thinking_engine.classify_context_mode("Review security vulnerabilities and audit SQLi")
+        cm_rev = thinking_engine.classify_context_mode(
+            "Review security vulnerabilities and audit SQLi"
+        )
         self.assertEqual(cm_rev.mode, "review")
-        cm_res = thinking_engine.classify_context_mode("Compare B-Tree vs LSM architecture trade-offs")
+        cm_res = thinking_engine.classify_context_mode(
+            "Compare B-Tree vs LSM architecture trade-offs"
+        )
         self.assertEqual(cm_res.mode, "research")
 
         cx_low = thinking_engine.score_query_complexity("Summarize sorting")
@@ -347,9 +398,19 @@ class TestSelfEvolvingSkillLearnerAndAgency(unittest.TestCase):
         self.assertEqual(cx_high.level, "high")
         self.assertEqual(cx_high.thinktools_mode, "full")
 
-        long_hist = [{"role": "user" if i % 2 == 0 else "assistant", "content": f"Turn {i} detailed discussion"} for i in range(6)]
-        budget = thinking_engine.compute_adaptive_context_budget(tier="BALANCED", deep_mode=False, has_project=True)
-        sys_p = thinking_engine.format_cognitive_system_prompt("2026-12-05", context_mode_directive=cm_dev.directive)
+        long_hist = [
+            {
+                "role": "user" if i % 2 == 0 else "assistant",
+                "content": f"Turn {i} detailed discussion",
+            }
+            for i in range(6)
+        ]
+        budget = thinking_engine.compute_adaptive_context_budget(
+            tier="BALANCED", deep_mode=False, has_project=True
+        )
+        sys_p = thinking_engine.format_cognitive_system_prompt(
+            "2026-12-05", context_mode_directive=cm_dev.directive
+        )
         assembled, tel = context_engine.ContextWindowAssembler.assemble(
             budget=budget,
             cognitive_system_prompt=sys_p,
@@ -365,25 +426,45 @@ class TestSelfEvolvingSkillLearnerAndAgency(unittest.TestCase):
         # Phase 2: Iterative Retrieval prioritizes relevant files/imports & skips secrets (negative control)
         with tempfile.TemporaryDirectory() as td:
             ws = Path(td)
-            (ws / "auth_service.py").write_text("from token_helper import verify_jwt\ndef login_user():\n    return verify_jwt('x')\n", encoding="utf-8")
-            (ws / "token_helper.py").write_text("def verify_jwt(tok):\n    return bool(tok)\n", encoding="utf-8")
-            (ws / "unrelated_notes.md").write_text("# Gardening notes\nWatering schedule.", encoding="utf-8")
-            (ws / ".env").write_text(f"API_KEY={_synth_secret_token()}\n", encoding="utf-8")
-            (ws / "config_secret.py").write_text(f"KEY = '{_synth_secret_token()}'\n", encoding="utf-8")
+            (ws / "auth_service.py").write_text(
+                "from token_helper import verify_jwt\ndef login_user():\n    return verify_jwt('x')\n",
+                encoding="utf-8",
+            )
+            (ws / "token_helper.py").write_text(
+                "def verify_jwt(tok):\n    return bool(tok)\n", encoding="utf-8"
+            )
+            (ws / "unrelated_notes.md").write_text(
+                "# Gardening notes\nWatering schedule.", encoding="utf-8"
+            )
+            (ws / ".env").write_text(
+                f"API_KEY={_synth_secret_token()}\n", encoding="utf-8"
+            )
+            (ws / "config_secret.py").write_text(
+                f"KEY = '{_synth_secret_token()}'\n", encoding="utf-8"
+            )
 
-            ctx = context_engine.iterative_retrieve_workspace_context(ws, query="fix login_user authentication", max_chars=2400)
+            ctx = context_engine.iterative_retrieve_workspace_context(
+                ws, query="fix login_user authentication", max_chars=2400
+            )
             self.assertIn("auth_service.py", ctx)
             self.assertIn("token_helper.py", ctx)
             self.assertNotIn("API_KEY", ctx)
             self.assertNotIn("config_secret.py", ctx)
 
         # Phase 3: 6-phase verification harness catches CWE-89 SQLi & CWE-78 shell=True
-        sqli_code = [("db.py", "def q(name):\n    sql = f\"SELECT * FROM users WHERE name = '{name}'\"\n    return sql\n")]
+        sqli_code = [
+            (
+                "db.py",
+                "def q(name):\n    sql = f\"SELECT * FROM users WHERE name = '{name}'\"\n    return sql\n",
+            )
+        ]
         rep_sqli = multi_agent.MultiAgentTeam._run_verification_harness(sqli_code)
         self.assertFalse(rep_sqli["passed"])
         self.assertEqual(rep_sqli["phases"]["security_cwe"], "FAIL")
 
-        shell_code = [("runner.py", "import subprocess\nsubprocess.run('ls', shell=True)\n")]
+        shell_code = [
+            ("runner.py", "import subprocess\nsubprocess.run('ls', shell=True)\n")
+        ]
         rep_sh = multi_agent.MultiAgentTeam._run_verification_harness(shell_code)
         self.assertFalse(rep_sh["passed"])
         self.assertEqual(rep_sh["phases"]["safety_guard"], "FAIL")
@@ -398,29 +479,70 @@ class TestSelfEvolvingSkillLearnerAndAgency(unittest.TestCase):
             proj_a = str(Path(td) / "proj_a")
             proj_b = str(Path(td) / "proj_b")
             # Negative control: secret rejected fail-closed
-            self.assertIsNone(dist.record_instinct("auth", f"use {_synth_secret_token()}", project_path=proj_a))
+            self.assertIsNone(
+                dist.record_instinct(
+                    "auth", f"use {_synth_secret_token()}", project_path=proj_a
+                )
+            )
 
-            ins_a = dist.record_instinct("ui theme", "Always use matte obsidian theme tokens", domain="ui", project_path=proj_a, confidence_delta=0.2)
+            ins_a = dist.record_instinct(
+                "ui theme",
+                "Always use matte obsidian theme tokens",
+                domain="ui",
+                project_path=proj_a,
+                confidence_delta=0.2,
+            )
             self.assertIsNotNone(ins_a)
             self.assertEqual(ins_a.scope, "project")
             # Project B must NOT see Project A's scoped instinct
-            self.assertEqual([i for i in dist.list_instincts(project_path=proj_b) if "matte obsidian" in i["action"]], [])
+            self.assertEqual(
+                [
+                    i
+                    for i in dist.list_instincts(project_path=proj_b)
+                    if "matte obsidian" in i["action"]
+                ],
+                [],
+            )
 
             # Repeating in Project B reaches 2 distinct projects + high confidence -> promotes global
-            dist.record_instinct("ui theme", "Always use matte obsidian theme tokens", domain="ui", project_path=proj_b, confidence_delta=0.2)
+            dist.record_instinct(
+                "ui theme",
+                "Always use matte obsidian theme tokens",
+                domain="ui",
+                project_path=proj_b,
+                confidence_delta=0.2,
+            )
             promoted = dist.list_instincts(project_path=str(Path(td) / "proj_c"))
-            self.assertTrue(any(i["scope"] == "global" and "matte obsidian" in i["action"] for i in promoted))
+            self.assertTrue(
+                any(
+                    i["scope"] == "global" and "matte obsidian" in i["action"]
+                    for i in promoted
+                )
+            )
 
         # Phase 4: Content-addressed CandidateEvalSpec & regression-blocking promotion gate
-        spec1 = eval_harness.CandidateEvalSpec(config={"mode": "dev", "k": 3}, trace_refs=["b", "a"])
-        spec2 = eval_harness.CandidateEvalSpec(config={"k": 3, "mode": "dev"}, trace_refs=["a", "b"])
+        spec1 = eval_harness.CandidateEvalSpec(
+            config={"mode": "dev", "k": 3}, trace_refs=["b", "a"]
+        )
+        spec2 = eval_harness.CandidateEvalSpec(
+            config={"k": 3, "mode": "dev"}, trace_refs=["a", "b"]
+        )
         self.assertEqual(spec1.candidate_id, spec2.candidate_id)
 
-        tasks = [{"id": "t1", "expected_substrings": ["ok"]}, {"id": "t2", "expected_substrings": ["ok"]}]
-        metrics_ok = eval_harness.evaluate_response_benchmark(tasks, lambda t, s: {"passed": True, "response": "ok"}, seeds=(1, 2))
-        metrics_bad = eval_harness.evaluate_response_benchmark(tasks, lambda t, s: {"passed": False, "response": "fail"}, seeds=(1, 2))
+        tasks = [
+            {"id": "t1", "expected_substrings": ["ok"]},
+            {"id": "t2", "expected_substrings": ["ok"]},
+        ]
+        metrics_ok = eval_harness.evaluate_response_benchmark(
+            tasks, lambda t, s: {"passed": True, "response": "ok"}, seeds=(1, 2)
+        )
+        metrics_bad = eval_harness.evaluate_response_benchmark(
+            tasks, lambda t, s: {"passed": False, "response": "fail"}, seeds=(1, 2)
+        )
         ok_gate, _ = eval_harness.check_candidate_promotion_gate(metrics_ok, metrics_ok)
-        bad_gate, _ = eval_harness.check_candidate_promotion_gate(metrics_bad, metrics_ok)
+        bad_gate, _ = eval_harness.check_candidate_promotion_gate(
+            metrics_bad, metrics_ok
+        )
         self.assertTrue(ok_gate)
         self.assertFalse(bad_gate)
 
@@ -434,14 +556,20 @@ class TestSelfEvolvingSkillLearnerAndAgency(unittest.TestCase):
         # 1. Agent catalog deduplication: no duplicate IDs, ECC overlaps merged with ecc_aliases
         agents = agency_registry.load_agency_catalog(force_reload=True)
         ids = [a["id"] for a in agents]
-        self.assertEqual(len(ids), len(set(ids)), "Duplicate agent IDs must never exist after ECC merge")
+        self.assertEqual(
+            len(ids),
+            len(set(ids)),
+            "Duplicate agent IDs must never exist after ECC merge",
+        )
         self.assertGreaterEqual(len(agents), 150)
 
         # @security-reviewer resolves to merged security-appsec-engineer (not duplicated)
         sec_rev = agency_registry.get_agency_agent("security-reviewer")
         self.assertIsNotNone(sec_rev)
         self.assertEqual(sec_rev["id"], "security-appsec-engineer")
-        self.assertIn("Merged ECC Specialist Guidance", sec_rev.get("system_prompt", ""))
+        self.assertIn(
+            "Merged ECC Specialist Guidance", sec_rev.get("system_prompt", "")
+        )
 
         # @tdd-guide resolves to newly imported ECC specialist
         tdd_ag = agency_registry.get_agency_agent("tdd-guide")
@@ -453,7 +581,9 @@ class TestSelfEvolvingSkillLearnerAndAgency(unittest.TestCase):
         self.assertGreaterEqual(len(ecc_skills), 300)
         ecc_cmds = plugin_manager.load_ecc_commands_catalog(force_reload=True)
         self.assertGreaterEqual(len(ecc_cmds), 90)
-        review_cmd = plugin_manager.resolve_ecc_slash_command("/code-review check invoice module")
+        review_cmd = plugin_manager.resolve_ecc_slash_command(
+            "/code-review check invoice module"
+        )
         self.assertIsNotNone(review_cmd)
         self.assertIn("check invoice module", review_cmd["workflow_prompt"])
         # Built-in /projects collision maps cleanly to /ecc:projects
@@ -465,7 +595,11 @@ class TestSelfEvolvingSkillLearnerAndAgency(unittest.TestCase):
             "mama mage awata thiyena ha mama connect wela inna wifi report ekak denna"
         )
         self.assertEqual(intent, {"kind": "wifi"})
-        self.assertIsNone(pc_diagnostics.detect_pc_diagnostic_intent("write a python script to scan wifi"))
+        self.assertIsNone(
+            pc_diagnostics.detect_pc_diagnostic_intent(
+                "write a python script to scan wifi"
+            )
+        )
 
         fake_iface = (
             "Name                   : Wi-Fi\n"
@@ -499,14 +633,17 @@ class TestSelfEvolvingSkillLearnerAndAgency(unittest.TestCase):
             "         Band              : 2.4 GHz\n"
             "         Channel           : 6\n"
         )
-        with patch.object(pc_diagnostics.sys, "platform", "win32"), patch.object(
-            pc_diagnostics,
-            "_run_argv",
-            side_effect=[
-                (True, fake_iface),
-                (True, fake_nets),
-                (True, "IP Address: 192.168.1.42\nDefault Gateway: 192.168.1.1\n"),
-            ],
+        with (
+            patch.object(pc_diagnostics.sys, "platform", "win32"),
+            patch.object(
+                pc_diagnostics,
+                "_run_argv",
+                side_effect=[
+                    (True, fake_iface),
+                    (True, fake_nets),
+                    (True, "IP Address: 192.168.1.42\nDefault Gateway: 192.168.1.1\n"),
+                ],
+            ),
         ):
             report = pc_diagnostics.get_wifi_full_report()
             self.assertIn("HomeNet_5G", report["markdown"])
@@ -516,9 +653,13 @@ class TestSelfEvolvingSkillLearnerAndAgency(unittest.TestCase):
         # Negative controls on /cmd safety guard
         bad_chain = pc_diagnostics.run_safe_readonly_cmd("ipconfig && whoami")
         self.assertFalse(bad_chain["success"])
-        bad_key = pc_diagnostics.run_safe_readonly_cmd("netsh wlan show profiles MyNet key=clear")
+        bad_key = pc_diagnostics.run_safe_readonly_cmd(
+            "netsh wlan show profiles MyNet key=clear"
+        )
         self.assertFalse(bad_key["success"])
-        bad_exe = pc_diagnostics.run_safe_readonly_cmd("powershell -Command Remove-Item C:\\x")
+        bad_exe = pc_diagnostics.run_safe_readonly_cmd(
+            "powershell -Command Remove-Item C:\\x"
+        )
         self.assertFalse(bad_exe["success"])
 
     def test_github_tools_and_terminal_executor_governance(self):
@@ -530,15 +671,25 @@ class TestSelfEvolvingSkillLearnerAndAgency(unittest.TestCase):
         import terminal_executor
 
         # 1. GitHub Singlish + English intent classification (read-only vs HITL mutation)
-        self.assertEqual(github_tools.detect_github_intent("ci status balanna"), {"op": "ci", "read_only": True})
-        self.assertEqual(github_tools.detect_github_intent("/github status"), {"op": "status", "read_only": True})
-        cr = github_tools.detect_github_intent("aluth github repo ekak hadanna demo-app")
+        self.assertEqual(
+            github_tools.detect_github_intent("ci status balanna"),
+            {"op": "ci", "read_only": True},
+        )
+        self.assertEqual(
+            github_tools.detect_github_intent("/github status"),
+            {"op": "status", "read_only": True},
+        )
+        cr = github_tools.detect_github_intent(
+            "aluth github repo ekak hadanna demo-app"
+        )
         self.assertIsNotNone(cr)
         self.assertEqual(cr["op"], "create_repo")
         self.assertEqual(cr["repo_name"], "demo-app")
         self.assertFalse(cr["read_only"])
 
-        br = github_tools.detect_github_intent("aluth branch ekak hadanna feature/ui-cards")
+        br = github_tools.detect_github_intent(
+            "aluth branch ekak hadanna feature/ui-cards"
+        )
         self.assertIsNotNone(br)
         self.assertEqual(br["op"], "create_branch")
         self.assertEqual(br["branch_name"], "feature/ui-cards")
@@ -554,21 +705,29 @@ class TestSelfEvolvingSkillLearnerAndAgency(unittest.TestCase):
 
         # Negative controls: offline air-gap + invalid repo name rejected
         with patch.object(internet_service, "is_internet_enabled", return_value=False):
-            ok_net, _, err_net = github_tools._github_api_request("/user/repos", method="POST", payload={}, require_auth=True)
+            ok_net, _, err_net = github_tools._github_api_request(
+                "/user/repos", method="POST", payload={}, require_auth=True
+            )
             self.assertFalse(ok_net)
             self.assertIn("Offline Air-Gap", err_net)
 
-        bad_repo = github_tools.execute_github_mutation({"op": "create_repo", "repo_name": "invalid repo/name"})
+        bad_repo = github_tools.execute_github_mutation(
+            {"op": "create_repo", "repo_name": "invalid repo/name"}
+        )
         self.assertFalse(bad_repo["success"])
 
         # 2. Terminal Executor governance tiers & negative controls
-        t_ro, _ = terminal_executor.assess_terminal_command("powershell", "Get-Process | Select-Object -First 3")
+        t_ro, _ = terminal_executor.assess_terminal_command(
+            "powershell", "Get-Process | Select-Object -First 3"
+        )
         self.assertEqual(t_ro, "readonly")
         t_mut, _ = terminal_executor.assess_terminal_command("cmd", "npm run build")
         self.assertEqual(t_mut, "confirm_required")
 
         # Unapproved mutating terminal command must pause for HITL confirmation
-        paused = terminal_executor.run_terminal_task("npm run build", shell_kind="cmd", approved=False)
+        paused = terminal_executor.run_terminal_task(
+            "npm run build", shell_kind="cmd", approved=False
+        )
         self.assertFalse(paused["success"])
         self.assertTrue(paused.get("needs_confirmation"))
 
@@ -580,11 +739,15 @@ class TestSelfEvolvingSkillLearnerAndAgency(unittest.TestCase):
         ):
             tier, _ = terminal_executor.assess_terminal_command("powershell", dangerous)
             self.assertEqual(tier, "blocked", f"Must block dangerous cmd: {dangerous}")
-            res = terminal_executor.run_terminal_task(dangerous, shell_kind="powershell", approved=True)
+            res = terminal_executor.run_terminal_task(
+                dangerous, shell_kind="powershell", approved=True
+            )
             self.assertFalse(res["success"])
             self.assertTrue(res.get("blocked"))
 
-    def test_citation_relevance_station_identity_colored_bars_and_github_mcp(self) -> None:
+    def test_citation_relevance_station_identity_colored_bars_and_github_mcp(
+        self,
+    ) -> None:
         import internet_service
         import mcp_hub
         import pc_diagnostics
@@ -592,25 +755,41 @@ class TestSelfEvolvingSkillLearnerAndAgency(unittest.TestCase):
         # 1. Standalone questions must NOT inherit prior turn entities via coreference
         hist = [
             {"role": "user", "content": "wifi report"},
-            {"role": "assistant", "content": "Connected to WPA2-Personal Hirusha A26 Realtek."},
+            {
+                "role": "assistant",
+                "content": "Connected to WPA2-Personal Hirusha A26 Realtek.",
+            },
         ]
-        c_pres = thinking_engine.resolve_conversational_coreference(hist, "who is the president of the us?")
+        c_pres = thinking_engine.resolve_conversational_coreference(
+            hist, "who is the president of the us?"
+        )
         self.assertFalse(c_pres.needs_resolution)
-        self.assertEqual(c_pres.resolved_search_query, "who is the president of the us?")
+        self.assertEqual(
+            c_pres.resolved_search_query, "who is the president of the us?"
+        )
 
         hist_trump = [
             {"role": "user", "content": "who is the president of the us?"},
-            {"role": "assistant", "content": "Donald Trump is the president of the United States."},
+            {
+                "role": "assistant",
+                "content": "Donald Trump is the president of the United States.",
+            },
         ]
-        c_mod = thinking_engine.resolve_conversational_coreference(hist_trump, "what model aye you?")
+        c_mod = thinking_engine.resolve_conversational_coreference(
+            hist_trump, "what model aye you?"
+        )
         self.assertFalse(c_mod.needs_resolution)
         self.assertNotIn("Donald", c_mod.resolved_search_query)
 
         # Bridge helper must likewise keep standalone questions isolated
         handler = PAIBridgeHandler.__new__(PAIBridgeHandler)
-        q_pres, _ = handler._compact_and_align_conversation_history(hist, "who is the president of the us?")
+        q_pres, _ = handler._compact_and_align_conversation_history(
+            hist, "who is the president of the us?"
+        )
         self.assertNotIn("WPA2", q_pres)
-        q_mod, _ = handler._compact_and_align_conversation_history(hist_trump, "what model aye you?")
+        q_mod, _ = handler._compact_and_align_conversation_history(
+            hist_trump, "what model aye you?"
+        )
         self.assertNotIn("Donald", q_mod)
 
         # 2. Citation HTML entity unescape + relevance filtering drops off-topic citations
@@ -637,7 +816,9 @@ class TestSelfEvolvingSkillLearnerAndAgency(unittest.TestCase):
             response_text="The president of the United States is Donald Trump.",
         )
         urls = [c["url"] for c in rel]
-        self.assertIn("https://en.wikipedia.org/wiki/President_of_the_United_States", urls)
+        self.assertIn(
+            "https://en.wikipedia.org/wiki/President_of_the_United_States", urls
+        )
         self.assertNotIn("https://book.hacktricks.example/wpa2", urls)
         self.assertEqual(
             internet_service._clean_html_text("Quote &#x27;Test&#x27; &amp; Demo"),
@@ -650,7 +831,9 @@ class TestSelfEvolvingSkillLearnerAndAgency(unittest.TestCase):
         self.assertIn("25%", pc_diagnostics._signal_bar("25%"))
 
         # 4. Workstation vs AI Model system prompt framing
-        sys_p = thinking_engine.format_cognitive_system_prompt("2026-12-05", active_model="Local Ollama (qwen2.5:7b)")
+        sys_p = thinking_engine.format_cognitive_system_prompt(
+            "2026-12-05", active_model="Local Ollama (qwen2.5:7b)"
+        )
         self.assertNotIn("You are HUGUR AI,", sys_p)
         self.assertIn("HUGUR AI Workstation", sys_p)
         self.assertIn("Local Ollama (qwen2.5:7b)", sys_p)
@@ -669,7 +852,9 @@ class TestSelfEvolvingSkillLearnerAndAgency(unittest.TestCase):
         self.assertIn("Offline Air-Gap Mode", err_msg)
         self.assertGreaterEqual(len(cat_offline), 10)
 
-    def test_workstation_agent_skills_gate_stopwords_distill_workspace_and_slash(self) -> None:
+    def test_workstation_agent_skills_gate_stopwords_distill_workspace_and_slash(
+        self,
+    ) -> None:
         # 1. Workflow worthiness gate rejects trivial greetings, identity Q&A, and secrets
         for u, a in [
             ("hi", "Hello! How can I help you today?"),
@@ -677,11 +862,16 @@ class TestSelfEvolvingSkillLearnerAndAgency(unittest.TestCase):
                 "what model are you?",
                 "Hey. You are interacting with HUGUR AI Workstation, powered by the local model.",
             ),
-            ("who is president?", "Donald Trump is the current President of the United States."),
+            (
+                "who is president?",
+                "Donald Trump is the current President of the United States.",
+            ),
             ("build app", f"const TOKEN = '{_synth_secret_token()}';"),
         ]:
             ev = skill_learner.assess_workflow_worthiness(u, a)
-            self.assertFalse(ev["worthy"], f"Trivial/unsafe turn must not be worthy: {u!r} -> {ev}")
+            self.assertFalse(
+                ev["worthy"], f"Trivial/unsafe turn must not be worthy: {u!r} -> {ev}"
+            )
 
         good_ev = skill_learner.assess_workflow_worthiness(
             "How do I verify FastAPI endpoints and run unit tests?",
@@ -696,20 +886,31 @@ class TestSelfEvolvingSkillLearnerAndAgency(unittest.TestCase):
                 bundles_dir=Path(td) / "plugins",
             )
             dist = skill_learner.SkillDistiller(plugin_mgr=pm)
-            noise_selected = pm.select_active_skills(query="who is the president of the us?")
-            self.assertEqual(noise_selected, [], f"Expected zero false-positive skills, got: {noise_selected}")
+            noise_selected = pm.select_active_skills(
+                query="who is the president of the us?"
+            )
+            self.assertEqual(
+                noise_selected,
+                [],
+                f"Expected zero false-positive skills, got: {noise_selected}",
+            )
 
             # 3. Multi-turn distillation abstracts literals + fail-closed secret/injection negative controls
             ws = Path(td) / "demo_repo"
             ws.mkdir(parents=True, exist_ok=True)
             hist = [
-                {"role": "user", "content": f"Check project {ws} and create FastAPI health route"},
+                {
+                    "role": "user",
+                    "content": f"Check project {ws} and create FastAPI health route",
+                },
                 {
                     "role": "assistant",
                     "content": "1. Create `app.py` with `/health`.\n2. Run `uvicorn app:app --reload`.\n3. Verify with `pytest`.",
                 },
             ]
-            draft_res = dist.distill_workflow_draft(history=hist, project_path=str(ws), scope="project")
+            draft_res = dist.distill_workflow_draft(
+                history=hist, project_path=str(ws), scope="project"
+            )
             self.assertTrue(draft_res["success"], draft_res)
             draft = draft_res["draft"]
             self.assertIn("## Workflow Steps", draft["skill_md"])
@@ -746,7 +947,9 @@ class TestSelfEvolvingSkillLearnerAndAgency(unittest.TestCase):
             skill_folder = ws / ".hugur" / "skills" / "fastapi-health-workflow"
             self.assertTrue((skill_folder / "SKILL.md").is_file())
             (skill_folder / "references").mkdir(exist_ok=True)
-            (skill_folder / "references" / "checklist.md").write_text("- Confirm HTTP 200\n", encoding="utf-8")
+            (skill_folder / "references" / "checklist.md").write_text(
+                "- Confirm HTTP 200\n", encoding="utf-8"
+            )
 
             # Poisoned workspace skill must be blocked fail-closed & excluded from slash/context resolution
             evil_dir = ws / ".hugur" / "skills" / "evil-override"
@@ -756,7 +959,9 @@ class TestSelfEvolvingSkillLearnerAndAgency(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            evil_resolved = plugin_manager.resolve_skill_slash_command("/evil-override test", pm, project_path=str(ws))
+            evil_resolved = plugin_manager.resolve_skill_slash_command(
+                "/evil-override test", pm, project_path=str(ws)
+            )
             self.assertIsNone(evil_resolved)
 
             cmd_resolved = plugin_manager.resolve_skill_slash_command(
@@ -772,10 +977,17 @@ class TestSelfEvolvingSkillLearnerAndAgency(unittest.TestCase):
                 project_path=str(ws),
                 force_skill_ids=[cmd_resolved["skill_id"]],
             )
-            self.assertTrue(any(s.get("id") == cmd_resolved["skill_id"] and s.get("forced") for s in applied))
+            self.assertTrue(
+                any(
+                    s.get("id") == cmd_resolved["skill_id"] and s.get("forced")
+                    for s in applied
+                )
+            )
             self.assertIn("references/checklist.md", ctx)
 
-    def test_natural_image_routing_interactive_questions_and_dev_terminal_permissions(self) -> None:
+    def test_natural_image_routing_interactive_questions_and_dev_terminal_permissions(
+        self,
+    ) -> None:
         import terminal_executor
 
         from desktop.bridge_server import (
@@ -784,22 +996,45 @@ class TestSelfEvolvingSkillLearnerAndAgency(unittest.TestCase):
         )
 
         # 1. Natural language & typo image intent detection + negative controls for web/code queries
-        self.assertEqual(_extract_natural_image_prompt("can you genarate sunset beach"), "sunset beach")
-        self.assertEqual(_extract_natural_image_prompt("draw a cyberpunk cat"), "cyberpunk cat")
-        self.assertIsNotNone(_extract_natural_image_prompt("sunset beach ekaka photo ekak hadanna"))
-        self.assertIsNone(_extract_natural_image_prompt("create a website for a sunset resort"))
-        self.assertIsNone(_extract_natural_image_prompt("write python code to draw a chart"))
-        self.assertIsNone(_extract_natural_image_prompt("how do I generate an image in Python?"))
-        self.assertIsNone(_extract_natural_image_prompt("oyata mata image ekak hadanna suggetion tikak denna"))
-        self.assertIsNone(_extract_natural_image_prompt("give me some image prompt suggestions"))
+        self.assertEqual(
+            _extract_natural_image_prompt("can you genarate sunset beach"),
+            "sunset beach",
+        )
+        self.assertEqual(
+            _extract_natural_image_prompt("draw a cyberpunk cat"), "cyberpunk cat"
+        )
+        self.assertIsNotNone(
+            _extract_natural_image_prompt("sunset beach ekaka photo ekak hadanna")
+        )
+        self.assertIsNone(
+            _extract_natural_image_prompt("create a website for a sunset resort")
+        )
+        self.assertIsNone(
+            _extract_natural_image_prompt("write python code to draw a chart")
+        )
+        self.assertIsNone(
+            _extract_natural_image_prompt("how do I generate an image in Python?")
+        )
+        self.assertIsNone(
+            _extract_natural_image_prompt(
+                "oyata mata image ekak hadanna suggetion tikak denna"
+            )
+        )
+        self.assertIsNone(
+            _extract_natural_image_prompt("give me some image prompt suggestions")
+        )
         self.assertIsNone(
             _extract_natural_image_prompt(
                 "Create an interactive project setup form asking for Project Name, Environment (dev, staging, prod dropdown), and Notes, with a Submit button."
             )
         )
-        self.assertIsNone(_extract_natural_image_prompt("Create a comparison chart of Python vs Rust"))
+        self.assertIsNone(
+            _extract_natural_image_prompt("Create a comparison chart of Python vs Rust")
+        )
         self.assertEqual(
-            _extract_llm_image_action_json('{"action": "generate_image", "prompt": "tropical sunset beach"}'),
+            _extract_llm_image_action_json(
+                '{"action": "generate_image", "prompt": "tropical sunset beach"}'
+            ),
             "tropical sunset beach",
         )
 
@@ -812,12 +1047,18 @@ class TestSelfEvolvingSkillLearnerAndAgency(unittest.TestCase):
         self.assertEqual(pq1["options"], ["React", "HTML/JS"])
         self.assertTrue(pq1["allow_custom"])
 
-        clar_eval = thinking_engine.evaluate_clarification_vs_assumption("build a website")
-        _, pq2 = thinking_engine.extract_interactive_question("Pick stack:", clarification_eval=clar_eval)
+        clar_eval = thinking_engine.evaluate_clarification_vs_assumption(
+            "build a website"
+        )
+        _, pq2 = thinking_engine.extract_interactive_question(
+            "Pick stack:", clarification_eval=clar_eval
+        )
         self.assertIsNotNone(pq2)
         self.assertGreaterEqual(len(pq2["options"]), 2)
 
-        clar_img = thinking_engine.evaluate_clarification_vs_assumption("oyata mata image ekak hadanna suggetion tikak denna")
+        clar_img = thinking_engine.evaluate_clarification_vs_assumption(
+            "oyata mata image ekak hadanna suggetion tikak denna"
+        )
         self.assertEqual(clar_img.action, "clarify")
         _, pq3 = thinking_engine.extract_interactive_question(
             "Here are some ideas:\n1. Sunset tropical beach\n2. Cyberpunk Colombo neon night\n3. Misty mountain lake",
@@ -833,13 +1074,20 @@ class TestSelfEvolvingSkillLearnerAndAgency(unittest.TestCase):
                 "Generate image: Misty mountain lake",
             ],
         )
-        self.assertEqual(_extract_natural_image_prompt(pq3["options"][0]), "Sunset tropical beach")
+        self.assertEqual(
+            _extract_natural_image_prompt(pq3["options"][0]), "Sunset tropical beach"
+        )
         self.assertTrue(pq3["allow_custom"])
 
         # 3. Terminal dev server detection, session-scoped allowlist & fail-closed negative controls
         self.assertTrue(terminal_executor.is_dev_server_command("npm run dev"))
-        self.assertEqual(terminal_executor.detect_terminal_intent("npm run dev run karanna"), {"shell": "powershell", "command": "npm run dev"})
-        self.assertIsNone(terminal_executor.detect_terminal_intent("write code to run npm run dev"))
+        self.assertEqual(
+            terminal_executor.detect_terminal_intent("npm run dev run karanna"),
+            {"shell": "powershell", "command": "npm run dev"},
+        )
+        self.assertIsNone(
+            terminal_executor.detect_terminal_intent("write code to run npm run dev")
+        )
 
         clean_t, prop = terminal_executor.extract_proposed_terminal_command(
             'Ready!\n<propose_terminal shell="powershell">npm run dev</propose_terminal>',
@@ -859,14 +1107,26 @@ class TestSelfEvolvingSkillLearnerAndAgency(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             terminal_executor.clear_session_allowlist()
             try:
-                self.assertIsNone(terminal_executor.allow_prefix_for_session(td, "npm run dev && calc.exe"))
-                self.assertIsNone(terminal_executor.allow_prefix_for_session(td, "format c: /fs:ntfs"))
-                pref = terminal_executor.allow_prefix_for_session(td, "npm run dev -- --port 3000")
+                self.assertIsNone(
+                    terminal_executor.allow_prefix_for_session(
+                        td, "npm run dev && calc.exe"
+                    )
+                )
+                self.assertIsNone(
+                    terminal_executor.allow_prefix_for_session(td, "format c: /fs:ntfs")
+                )
+                pref = terminal_executor.allow_prefix_for_session(
+                    td, "npm run dev -- --port 3000"
+                )
                 self.assertEqual(pref, "npm run dev")
-                tier_ok, _ = terminal_executor.assess_terminal_command("powershell", "npm run dev", cwd=td)
+                tier_ok, _ = terminal_executor.assess_terminal_command(
+                    "powershell", "npm run dev", cwd=td
+                )
                 self.assertEqual(tier_ok, "session_allowed")
                 # Chained command still denied session allowance even when prefix matches
-                tier_chain, _ = terminal_executor.assess_terminal_command("powershell", "npm run dev && del foo", cwd=td)
+                tier_chain, _ = terminal_executor.assess_terminal_command(
+                    "powershell", "npm run dev && del foo", cwd=td
+                )
                 self.assertEqual(tier_chain, "confirm_required")
             finally:
                 terminal_executor.clear_session_allowlist()

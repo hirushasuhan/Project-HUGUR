@@ -23,7 +23,9 @@ class TestTelemetryParity(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         # Locate hugur-core.exe or pai-core.exe executable
-        repo_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        repo_root = os.path.dirname(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        )
         candidates = [
             os.path.join(repo_root, "core", "target", "debug", "hugur-core.exe"),
             os.path.join(repo_root, "core", "target", "debug", "pai-core.exe"),
@@ -109,7 +111,10 @@ class TestTelemetryParity(unittest.TestCase):
         py_batt = py_snap.get("battery")
         rust_batt = rust_snap.get("battery")
         if py_batt is not None and rust_batt is not None:
-            if py_batt.get("percent") is not None and rust_batt.get("percent") is not None:
+            if (
+                py_batt.get("percent") is not None
+                and rust_batt.get("percent") is not None
+            ):
                 self.assertLessEqual(
                     abs(py_batt["percent"] - rust_batt["percent"]),
                     1.0,
@@ -127,7 +132,6 @@ class TestTelemetryParity(unittest.TestCase):
             rust_snap["budget"]["compute_tier"],
             "Compute tier mismatch between Python and Rust live telemetry",
         )
-
 
 
 if __name__ == "__main__":

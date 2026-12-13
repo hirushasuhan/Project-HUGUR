@@ -53,13 +53,19 @@ EXPECTED_CORE_TREE = "14c60746ca9a41d91aafd88cc0c7d98719cfe3a9"
 EXPECTED_RESEARCH_TREE = "dd94b32683bd158c8741c5089ead615f5e5d1613"
 # Historical baseline research tree for v1.0.0-rc1 tag
 RC1_RESEARCH_TREE = "506e520b33a0af8c3f0276114483ce26b9bd3787"
-EXPECTED_BINARY_SHA256 = "6f13d49463c757f2f3e43506f9743c37f602196544ce8fa85d5c5ce9332e3efe"
+EXPECTED_BINARY_SHA256 = (
+    "6f13d49463c757f2f3e43506f9743c37f602196544ce8fa85d5c5ce9332e3efe"
+)
 DEFAULT_REPO_CATALOG = Path("research") / "catalog.json"
 
 # Pinned official embeddable Python distribution for Windows x64 (Finding BU)
 PINNED_PYTHON_VERSION = "3.14.0"
-PINNED_PYTHON_ZIP_SHA256 = "8d4d3590c10449d78aa4375f534e6d5f3027d67fdc362dd1a882279db6f90fdf"
-PINNED_PYTHON_ZIP_URL = "https://www.python.org/ftp/python/3.14.0/python-3.14.0-embed-amd64.zip"
+PINNED_PYTHON_ZIP_SHA256 = (
+    "8d4d3590c10449d78aa4375f534e6d5f3027d67fdc362dd1a882279db6f90fdf"
+)
+PINNED_PYTHON_ZIP_URL = (
+    "https://www.python.org/ftp/python/3.14.0/python-3.14.0-embed-amd64.zip"
+)
 PINNED_PYTHON_ZIP_CHECKED_ON = "2026-10-27"
 
 _VERSION_RE = re.compile(r"\A[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?\Z")
@@ -122,7 +128,9 @@ def _run_git(args: List[str], cwd: Path) -> subprocess.CompletedProcess[bytes]:
         )
     except subprocess.CalledProcessError as e:
         stderr_text = e.stderr.decode("utf-8", errors="replace").strip()
-        raise PayloadBuildError(f"git command failed: git {' '.join(args)}: {stderr_text}") from e
+        raise PayloadBuildError(
+            f"git command failed: git {' '.join(args)}: {stderr_text}"
+        ) from e
     except FileNotFoundError as e:
         raise PayloadBuildError("git executable not found on system PATH") from e
 
@@ -141,10 +149,14 @@ def verify_tag_and_trees(
         (commit_sha, core_tree_sha, research_tree_sha)
     """
     if expected_research_tree is None:
-        expected_research_tree = RC1_RESEARCH_TREE if tag == DEFAULT_TAG else EXPECTED_RESEARCH_TREE
+        expected_research_tree = (
+            RC1_RESEARCH_TREE if tag == DEFAULT_TAG else EXPECTED_RESEARCH_TREE
+        )
     # 1. Verify tag exists and get commit hash
     try:
-        proc_commit = _run_git(["rev-parse", "--verify", f"{tag}^{{commit}}"], repo_root)
+        proc_commit = _run_git(
+            ["rev-parse", "--verify", f"{tag}^{{commit}}"], repo_root
+        )
         commit_sha = proc_commit.stdout.decode("ascii").strip()
     except PayloadBuildError as e:
         raise TagNotFoundError(f"Git tag or commit ref '{tag}' not found: {e}") from e
@@ -176,7 +188,9 @@ def verify_binary_format(binary_path: str | Path, platform: str) -> None:
     Fails closed with BinaryFormatMismatchError if the format does not match.
     """
     if platform not in SUPPORTED_PLATFORMS:
-        raise InvalidPlatformError(f"Unsupported platform '{platform}'. Supported: {SUPPORTED_PLATFORMS}")
+        raise InvalidPlatformError(
+            f"Unsupported platform '{platform}'. Supported: {SUPPORTED_PLATFORMS}"
+        )
 
     p = Path(binary_path).resolve()
     with open(p, "rb") as f:
@@ -247,7 +261,12 @@ def extract_tag_archive(
     dest_dir.mkdir(parents=True, exist_ok=True)
 
     if archive_paths is None:
-        archive_paths = ["research", "docs/CONSTITUTION.md", "README.md", "CHANGELOG.md"]
+        archive_paths = [
+            "research",
+            "docs/CONSTITUTION.md",
+            "README.md",
+            "CHANGELOG.md",
+        ]
 
     # Filter paths that actually exist in the tag to prevent git archive error
     valid_paths: List[str] = []
@@ -259,7 +278,9 @@ def extract_tag_archive(
             logger.debug("Path '%s' not present in tag '%s', skipping", p, tag)
 
     if not valid_paths:
-        raise PayloadBuildError(f"None of the requested archive paths exist in tag '{tag}'")
+        raise PayloadBuildError(
+            f"None of the requested archive paths exist in tag '{tag}'"
+        )
 
     proc = _run_git(["archive", "--format=tar", tag] + valid_paths, repo_root)
     tar_bytes = proc.stdout
@@ -278,7 +299,9 @@ def extract_tag_archive(
                 raise UnsafePathError(f"Unsafe path in git archive: {rel!r}")
 
             if member.issym() or member.islnk():
-                raise SymlinkRejectedError(f"Symlink in git archive prohibited: {rel!r}")
+                raise SymlinkRejectedError(
+                    f"Symlink in git archive prohibited: {rel!r}"
+                )
 
             if hasattr(tarfile, "data_filter"):
                 tf.extract(member, path=str(dest_dir), filter="data")
@@ -314,7 +337,9 @@ def verify_extracted_integrity(
             rel_name = name.decode("utf-8").replace("\\", "/")
             git_files[rel_name] = sha
         except Exception as e:
-            raise ExtractedIntegrityError(f"Failed to parse git ls-tree entry: {e}") from e
+            raise ExtractedIntegrityError(
+                f"Failed to parse git ls-tree entry: {e}"
+            ) from e
 
     dest_dir = dest_dir.resolve()
     for rel_name, expected_blob_sha in git_files.items():
@@ -382,7 +407,9 @@ def extract_embed_python_zip(
                 raise UnsafePathError(f"Unsafe path in Python embed zip: {rel!r}")
             # Prevent zip symlinks
             if (member.external_attr >> 16) & 0o170000 == 0o120000:
-                raise SymlinkRejectedError(f"Symlink in Python embed zip prohibited: {rel!r}")
+                raise SymlinkRejectedError(
+                    f"Symlink in Python embed zip prohibited: {rel!r}"
+                )
 
             total_extracted_bytes += member.file_size
             if total_extracted_bytes > max_extracted_bytes:
@@ -408,11 +435,16 @@ def extract_embed_python_zip(
                     rel_lib.startswith("/")
                     or "\\" in rel_lib
                     or ":" in rel_lib
-                    or any(part in ("..", "", ".") for part in rel_lib.strip("/").split("/"))
+                    or any(
+                        part in ("..", "", ".")
+                        for part in rel_lib.strip("/").split("/")
+                    )
                 ):
                     raise UnsafePathError(f"Unsafe path in stdlib zip: {rel_lib!r}")
                 if (member.external_attr >> 16) & 0o170000 == 0o120000:
-                    raise SymlinkRejectedError(f"Symlink in stdlib zip prohibited: {rel_lib!r}")
+                    raise SymlinkRejectedError(
+                        f"Symlink in stdlib zip prohibited: {rel_lib!r}"
+                    )
 
                 total_extracted_bytes += member.file_size
                 if total_extracted_bytes > max_extracted_bytes:
@@ -490,7 +522,9 @@ def scan_and_validate_payload(
 
             st = full_f.stat()
             if not stat.S_ISREG(st.st_mode):
-                raise PayloadBuildError(f"Non-regular file prohibited in payload: {full_f}")
+                raise PayloadBuildError(
+                    f"Non-regular file prohibited in payload: {full_f}"
+                )
 
             rel = str(full_f.relative_to(dest_dir)).replace("\\", "/")
             if rel in excluded_files:
@@ -609,14 +643,18 @@ def build_payload(
     Returns summary dictionary with manifest data and verification metadata.
     """
     if platform not in SUPPORTED_PLATFORMS:
-        raise InvalidPlatformError(f"Unsupported platform '{platform}'. Supported: {SUPPORTED_PLATFORMS}")
+        raise InvalidPlatformError(
+            f"Unsupported platform '{platform}'. Supported: {SUPPORTED_PLATFORMS}"
+        )
 
     repo = Path(repo_root).resolve()
     out = Path(out_dir).resolve()
 
     # Step 1: Pre-flight tag and tree invariant verification
     if expected_research_tree is None:
-        expected_research_tree = RC1_RESEARCH_TREE if tag == DEFAULT_TAG else EXPECTED_RESEARCH_TREE
+        expected_research_tree = (
+            RC1_RESEARCH_TREE if tag == DEFAULT_TAG else EXPECTED_RESEARCH_TREE
+        )
 
     commit_sha, core_tree_sha, res_tree_sha = verify_tag_and_trees(
         repo,
@@ -629,7 +667,9 @@ def build_payload(
     if binary_path is None:
         bin_name = "pai-core.exe" if platform == "win-x64" else "pai-core"
         binary_path = repo / "core" / "target" / "release" / bin_name
-    actual_bin_sha = verify_binary(binary_path, expected_sha256=expected_binary_sha256, platform=platform)
+    actual_bin_sha = verify_binary(
+        binary_path, expected_sha256=expected_binary_sha256, platform=platform
+    )
 
     # Prepare output directory
     if clean and out.exists():
@@ -675,7 +715,9 @@ def build_payload(
             t = json.load(f)
             const_sha = t.get("constitution_sha256", "")
     else:
-        raise PayloadBuildError("Constitution file not found to pin constitution_sha256")
+        raise PayloadBuildError(
+            "Constitution file not found to pin constitution_sha256"
+        )
 
     # Step 8: Optional embeddable Python distribution staging (Findings BU, BW, BZ)
     python_runtime_meta: Optional[Dict[str, Any]] = None
@@ -699,7 +741,9 @@ def build_payload(
             pth_files = list(target_py.glob("*._pth"))
             pth_lines = [".", ".\\Lib", ".\\DLLs", "..", "..\\research"]
             if not pth_files:
-                (target_py / "python._pth").write_text("\n".join(pth_lines) + "\n", encoding="utf-8")
+                (target_py / "python._pth").write_text(
+                    "\n".join(pth_lines) + "\n", encoding="utf-8"
+                )
             else:
                 for pf in pth_files:
                     pf.write_text("\n".join(pth_lines) + "\n", encoding="utf-8")
@@ -740,7 +784,11 @@ def build_payload(
     else:
         is_prerelease = bool(re.search(r"-(rc|dev)", tag, re.IGNORECASE))
 
-    repo_catalog = Path(working_tree_catalog).resolve() if working_tree_catalog else (repo / DEFAULT_REPO_CATALOG)
+    repo_catalog = (
+        Path(working_tree_catalog).resolve()
+        if working_tree_catalog
+        else (repo / DEFAULT_REPO_CATALOG)
+    )
     dest_catalog = out / "research" / "catalog.json"
     catalog_source: Optional[str] = None
     catalog_sha256: Optional[str] = None
@@ -807,9 +855,13 @@ def build_payload(
     else:
         # Findings FD & FH: verify catalog using production verifier with direct verify_catalog_payload call
         default_trust_path = (repo / "research" / "trust.json").resolve()
-        effective_trust_path = Path(trust_file).resolve() if trust_file else default_trust_path
+        effective_trust_path = (
+            Path(trust_file).resolve() if trust_file else default_trust_path
+        )
         try:
-            display_trust_path = effective_trust_path.resolve().relative_to(repo.resolve())
+            display_trust_path = effective_trust_path.resolve().relative_to(
+                repo.resolve()
+            )
         except ValueError:
             display_trust_path = effective_trust_path.name
         print(f"Trust root: {display_trust_path}")
@@ -824,9 +876,13 @@ def build_payload(
             trust_keys = pai_setup.load_trust_keys(effective_trust_path)
         except Exception as e:
             shutil.rmtree(out, ignore_errors=True)
-            raise PayloadBuildError(f"Failed to load trust root '{effective_trust_path}': {e}") from e
+            raise PayloadBuildError(
+                f"Failed to load trust root '{effective_trust_path}': {e}"
+            ) from e
 
-        with tempfile.TemporaryDirectory(prefix="pai_build_cat_state_") as tmp_state_dir:
+        with tempfile.TemporaryDirectory(
+            prefix="pai_build_cat_state_"
+        ) as tmp_state_dir:
             tmp_state_file = Path(tmp_state_dir) / "catalog_state.json"
             try:
                 cat_data = json.loads(dest_catalog.read_text(encoding="utf-8"))
@@ -916,32 +972,85 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         description="Build reproducible release payload from git tag with integrity checks."
     )
-    parser.add_argument("--tag", default=DEFAULT_TAG, help=f"Git tag to extract (default: {DEFAULT_TAG})")
-    parser.add_argument("--out", required=True, help="Destination directory for built payload")
+    parser.add_argument(
+        "--tag",
+        default=DEFAULT_TAG,
+        help=f"Git tag to extract (default: {DEFAULT_TAG})",
+    )
+    parser.add_argument(
+        "--out", required=True, help="Destination directory for built payload"
+    )
     parser.add_argument(
         "--platform",
         default=DEFAULT_PLATFORM,
         choices=SUPPORTED_PLATFORMS,
         help=f"Target platform ({', '.join(SUPPORTED_PLATFORMS)}, default: {DEFAULT_PLATFORM})",
     )
-    parser.add_argument("--binary", default=None, help="Path to pai-core binary (default: core/target/release/...)")
-    parser.add_argument("--expected-binary-sha256", default=EXPECTED_BINARY_SHA256, help="Expected binary SHA-256")
-    parser.add_argument("--expected-core-tree", default=EXPECTED_CORE_TREE, help="Expected core/ tree SHA-1")
-    parser.add_argument("--expected-research-tree", default=EXPECTED_RESEARCH_TREE, help="Expected research/ tree SHA-1")
+    parser.add_argument(
+        "--binary",
+        default=None,
+        help="Path to pai-core binary (default: core/target/release/...)",
+    )
+    parser.add_argument(
+        "--expected-binary-sha256",
+        default=EXPECTED_BINARY_SHA256,
+        help="Expected binary SHA-256",
+    )
+    parser.add_argument(
+        "--expected-core-tree",
+        default=EXPECTED_CORE_TREE,
+        help="Expected core/ tree SHA-1",
+    )
+    parser.add_argument(
+        "--expected-research-tree",
+        default=EXPECTED_RESEARCH_TREE,
+        help="Expected research/ tree SHA-1",
+    )
     parser.add_argument("--version", default=None, help="Release version (e.g. 1.0.0)")
-    parser.add_argument("--catalog", default=None, help="Path to catalog.json to bundle into payload (default: research/catalog.json)")
-    parser.add_argument("--trust-file", default=None, help="Path to trust root JSON file for catalog verification (default: research/trust.json, test only)")
-    parser.add_argument("--product", default=DEFAULT_PRODUCT, help="Product identifier in manifest")
+    parser.add_argument(
+        "--catalog",
+        default=None,
+        help="Path to catalog.json to bundle into payload (default: research/catalog.json)",
+    )
+    parser.add_argument(
+        "--trust-file",
+        default=None,
+        help="Path to trust root JSON file for catalog verification (default: research/trust.json, test only)",
+    )
+    parser.add_argument(
+        "--product", default=DEFAULT_PRODUCT, help="Product identifier in manifest"
+    )
     parser.add_argument("--constitution", default=None, help="Path to CONSTITUTION.md")
-    parser.add_argument("--embed-python-zip", default=None, help="Path to official embeddable Python zip")
-    parser.add_argument("--expected-python-sha256", default=PINNED_PYTHON_ZIP_SHA256, help="Expected Python zip SHA-256")
-    parser.add_argument("--embed-python-dir", default=None, help="Path to local Python folder (dev only, requires --allow-unpinned-python)")
-    parser.add_argument("--allow-unpinned-python", action="store_true", help="Allow unpinned local Python directory (developer only)")
-    parser.add_argument("--clean", action="store_true", help="Clean out directory before building")
+    parser.add_argument(
+        "--embed-python-zip",
+        default=None,
+        help="Path to official embeddable Python zip",
+    )
+    parser.add_argument(
+        "--expected-python-sha256",
+        default=PINNED_PYTHON_ZIP_SHA256,
+        help="Expected Python zip SHA-256",
+    )
+    parser.add_argument(
+        "--embed-python-dir",
+        default=None,
+        help="Path to local Python folder (dev only, requires --allow-unpinned-python)",
+    )
+    parser.add_argument(
+        "--allow-unpinned-python",
+        action="store_true",
+        help="Allow unpinned local Python directory (developer only)",
+    )
+    parser.add_argument(
+        "--clean", action="store_true", help="Clean out directory before building"
+    )
     parser.add_argument("--verbose", action="store_true", help="Enable verbose logging")
 
     args = parser.parse_args(argv)
-    logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO, format="%(levelname)s: %(message)s")
+    logging.basicConfig(
+        level=logging.DEBUG if args.verbose else logging.INFO,
+        format="%(levelname)s: %(message)s",
+    )
 
     repo_root = Path(__file__).resolve().parent.parent
 
@@ -972,7 +1081,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"Core Tree: {res['trees']['core'][:8]} (MATCH)")
         print(f"Research Tree: {res['trees']['research'][:8]} (MATCH)")
         print(f"Core Binary: {res['binary_sha256'][:8]}... (MATCH)")
-        print(f"Total Files in Manifest: {res['file_count']} ({res['total_bytes']:,} bytes)")
+        print(
+            f"Total Files in Manifest: {res['file_count']} ({res['total_bytes']:,} bytes)"
+        )
         print(f"Manifest written: {res['manifest_path']}")
         return 0
     except PayloadBuildError as e:

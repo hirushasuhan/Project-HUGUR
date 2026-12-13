@@ -73,7 +73,9 @@ def sha256_file(path: str) -> str:
     return h.hexdigest()
 
 
-def build_manifest(release_dir: str, product: str, version: str, constitution_sha256: str) -> bytes:
+def build_manifest(
+    release_dir: str, product: str, version: str, constitution_sha256: str
+) -> bytes:
     """Used by the signing tool: lists every payload file with size + SHA-256."""
     parse_version(version)
     files = {}
@@ -84,7 +86,13 @@ def build_manifest(release_dir: str, product: str, version: str, constitution_sh
             if rel in (MANIFEST, SIGNATURE):
                 continue
             files[rel] = {"sha256": sha256_file(full), "size": os.path.getsize(full)}
-    doc = {"format": 1, "product": product, "version": version, "constitution_sha256": constitution_sha256, "files": files}
+    doc = {
+        "format": 1,
+        "product": product,
+        "version": version,
+        "constitution_sha256": constitution_sha256,
+        "files": files,
+    }
     return json.dumps(doc, indent=2, sort_keys=True).encode("utf-8")
 
 
@@ -119,7 +127,11 @@ def trust_root_is_protected(path: str) -> bool:
 
 class Updater:
     def __init__(self, trust_root: str, install_root: str, product: str = "pai-core"):
-        self.trust_root, self.install_root, self.product = trust_root, install_root, product
+        self.trust_root, self.install_root, self.product = (
+            trust_root,
+            install_root,
+            product,
+        )
         with open(os.path.join(trust_root, "trust.json"), encoding="utf-8") as f:
             self._raw_trust_json = f.read()
             trust = json.loads(self._raw_trust_json)
@@ -132,7 +144,11 @@ class Updater:
         self.keys: Dict[str, bytes] = {}
         for k in trust["keys"]:
             hex_key = k.get("public_hex", "")
-            if not isinstance(hex_key, str) or len(hex_key) != 64 or not all(c in "0123456789abcdefABCDEF" for c in hex_key):
+            if (
+                not isinstance(hex_key, str)
+                or len(hex_key) != 64
+                or not all(c in "0123456789abcdefABCDEF" for c in hex_key)
+            ):
                 raise ValueError(f"bad public key hex {k.get('id')}")
             try:
                 pub = bytes.fromhex(hex_key)
@@ -162,8 +178,13 @@ class Updater:
             return json.load(f)["version"]
 
     # ----------------------------------------------------------- verification
-    def _verify_release_py(self, release_dir: str, check_rollback: bool = True) -> VerifiedRelease:
-        mpath, spath = os.path.join(release_dir, MANIFEST), os.path.join(release_dir, SIGNATURE)
+    def _verify_release_py(
+        self, release_dir: str, check_rollback: bool = True
+    ) -> VerifiedRelease:
+        mpath, spath = (
+            os.path.join(release_dir, MANIFEST),
+            os.path.join(release_dir, SIGNATURE),
+        )
         if not (os.path.isfile(mpath) and os.path.isfile(spath)):
             raise UpdateRejected("manifest or signature missing")
         if os.path.getsize(mpath) > MAX_MANIFEST_BYTES:
@@ -184,38 +205,62 @@ class Updater:
                 else:
                     trimmed = sig_text
                 # Must be exactly 128 hex characters with no spaces or whitespace
-                if len(trimmed) == 128 and all(c in "0123456789abcdefABCDEF" for c in trimmed):
+                if len(trimmed) == 128 and all(
+                    c in "0123456789abcdefABCDEF" for c in trimmed
+                ):
                     sig = bytes.fromhex(trimmed)
                 else:
                     sig = b""
             except (ValueError, UnicodeDecodeError):
                 sig = b""
 
-        key_id = next((kid for kid, pub in self.keys.items() if ed25519_ref.verify(pub, manifest_bytes, sig)), None)
+        key_id = next(
+            (
+                kid
+                for kid, pub in self.keys.items()
+                if ed25519_ref.verify(pub, manifest_bytes, sig)
+            ),
+            None,
+        )
         if key_id is None:
-            raise UpdateRejected("signature invalid or signed by an unknown/revoked key")
+            raise UpdateRejected(
+                "signature invalid or signed by an unknown/revoked key"
+            )
 
         try:
             m = json.loads(manifest_bytes.decode("utf-8"))
             files = m["files"]
-            version, product, const = m["version"], m["product"], m["constitution_sha256"]
+            version, product, const = (
+                m["version"],
+                m["product"],
+                m["constitution_sha256"],
+            )
         except (ValueError, KeyError, TypeError):
             raise UpdateRejected("malformed manifest")
         fmt = m.get("format")
         if type(fmt) is not int or fmt != 1 or product != self.product:
             raise UpdateRejected("wrong manifest format or product")
         if const != self.constitution_sha256:
-            raise UpdateRejected("Constitution hash differs from the pinned trust-root value")
+            raise UpdateRejected(
+                "Constitution hash differs from the pinned trust-root value"
+            )
         v = parse_version(version)
         if check_rollback and v <= parse_version(self._state()["highest_seen"]):
-            raise UpdateRejected(f"version {version} is not newer than highest seen {self._state()['highest_seen']} (anti-rollback)")
+            raise UpdateRejected(
+                f"version {version} is not newer than highest seen {self._state()['highest_seen']} (anti-rollback)"
+            )
         if not isinstance(files, dict) or not files:
             raise UpdateRejected("manifest lists no files")
 
         root = os.path.realpath(release_dir)
         for rel, meta in files.items():
-            if (not isinstance(rel, str) or rel.startswith(("/", "\\")) or "\\" in rel or ":" in rel
-                    or any(part in ("..", "", ".") for part in rel.split("/"))):
+            if (
+                not isinstance(rel, str)
+                or rel.startswith(("/", "\\"))
+                or "\\" in rel
+                or ":" in rel
+                or any(part in ("..", "", ".") for part in rel.split("/"))
+            ):
                 raise UpdateRejected(f"unsafe path in manifest: {rel!r}")
             raw_path = os.path.join(root, *rel.split("/"))
             try:
@@ -227,7 +272,9 @@ class Updater:
             full = os.path.realpath(raw_path)
             if os.path.commonpath([full, root]) != root:
                 raise UpdateRejected(f"path escapes release directory: {rel!r}")
-            if not isinstance(meta, dict) or not _SHA_RE.match(str(meta.get("sha256", ""))):
+            if not isinstance(meta, dict) or not _SHA_RE.match(
+                str(meta.get("sha256", ""))
+            ):
                 raise UpdateRejected(f"bad digest entry for {rel}")
             sz = meta.get("size")
             if type(sz) is not int or sz < 0:
@@ -249,7 +296,9 @@ class Updater:
                             pre_lst.st_dev,
                             pre_lst.st_ino,
                         ):
-                            raise UpdateRejected(f"listed file replaced during verification: {rel}")
+                            raise UpdateRejected(
+                                f"listed file replaced during verification: {rel}"
+                            )
                     h = hashlib.sha256()
                     for chunk in iter(lambda: f.read(1 << 20), b""):
                         h.update(chunk)
@@ -274,12 +323,16 @@ class Updater:
                         if rel not in listed:
                             raise UpdateRejected(f"unlisted file in release: {rel}")
                     else:
-                        raise UpdateRejected(f"non-regular file in release: {entry.name}")
+                        raise UpdateRejected(
+                            f"non-regular file in release: {entry.name}"
+                        )
 
         _verify_dir_entries(root)
         return VerifiedRelease(version, key_id, sorted(files), m)
 
-    def verify_release(self, release_dir: str, check_rollback: bool = True) -> VerifiedRelease:
+    def verify_release(
+        self, release_dir: str, check_rollback: bool = True
+    ) -> VerifiedRelease:
         """
         Verifies a release directory.
         When PAI_USE_RUST_CORE is active (and fallback not forced), Rust core is authoritative.
@@ -304,7 +357,10 @@ class Updater:
         trust_cfg_json = getattr(self, "_raw_trust_json", None)
         if trust_cfg_json is None:
             trust_cfg = {
-                "keys": [{"id": kid, "public_hex": pub.hex(), "revoked": False} for kid, pub in self.keys.items()],
+                "keys": [
+                    {"id": kid, "public_hex": pub.hex(), "revoked": False}
+                    for kid, pub in self.keys.items()
+                ],
                 "constitution_sha256": self.constitution_sha256,
             }
             trust_cfg_json = json.dumps(trust_cfg)
@@ -334,11 +390,15 @@ class Updater:
                         content_digest = hashlib.sha256(mf.read()).hexdigest()
             except Exception:
                 pass
-            pai_core_bridge.record_shadow_comparison("verify_release", content_digest=content_digest)
+            pai_core_bridge.record_shadow_comparison(
+                "verify_release", content_digest=content_digest
+            )
             py_res = None
             py_err = None
             try:
-                py_res = self._verify_release_py(release_dir, check_rollback=check_rollback)
+                py_res = self._verify_release_py(
+                    release_dir, check_rollback=check_rollback
+                )
             except Exception as e:
                 py_err = e
 
@@ -351,11 +411,18 @@ class Updater:
                 if py_err is not None:
                     raise py_err
                 if rust_err is not None:
-                    if isinstance(rust_err, (UpdateRejected, pai_core_bridge.CoreBridgeUnavailableError)):
+                    if isinstance(
+                        rust_err,
+                        (UpdateRejected, pai_core_bridge.CoreBridgeUnavailableError),
+                    ):
                         raise rust_err
                     raise UpdateRejected(str(rust_err)) from rust_err
             elif py_res is not None and rust_res is not None:
-                if py_res.version != rust_res.get("version") or py_res.key_id != rust_res.get("key_id") or py_res.files != rust_res.get("files"):
+                if (
+                    py_res.version != rust_res.get("version")
+                    or py_res.key_id != rust_res.get("key_id")
+                    or py_res.files != rust_res.get("files")
+                ):
                     pai_core_bridge.record_shadow_discrepancy(
                         "verify_release",
                         f"Release metadata mismatch: py=({py_res.version}, {py_res.key_id}, {len(py_res.files)}) vs rust=({rust_res.get('version')}, {rust_res.get('key_id')}, {len(rust_res.get('files', []))})",
@@ -368,11 +435,18 @@ class Updater:
                     )
 
         if rust_err is not None:
-            if isinstance(rust_err, (UpdateRejected, pai_core_bridge.CoreBridgeUnavailableError)):
+            if isinstance(
+                rust_err, (UpdateRejected, pai_core_bridge.CoreBridgeUnavailableError)
+            ):
                 raise rust_err
             raise UpdateRejected(str(rust_err)) from rust_err
 
-        return VerifiedRelease(rust_res["version"], rust_res["key_id"], list(rust_res["files"]), rust_res["manifest"])
+        return VerifiedRelease(
+            rust_res["version"],
+            rust_res["key_id"],
+            list(rust_res["files"]),
+            rust_res["manifest"],
+        )
 
     # ---------------------------------------------------------------- install
     def install(self, release_dir: str) -> VerifiedRelease:
@@ -387,13 +461,17 @@ class Updater:
                 target = os.path.join(tmp, *name.split("/"))
                 os.makedirs(os.path.dirname(target), exist_ok=True)
                 shutil.copyfile(os.path.join(release_dir, *name.split("/")), target)
-            self.verify_release(tmp, check_rollback=True)  # TOCTOU: verify what we actually staged
+            self.verify_release(
+                tmp, check_rollback=True
+            )  # TOCTOU: verify what we actually staged
             os.replace(tmp, dest)
         except BaseException:
             shutil.rmtree(tmp, ignore_errors=True)
             raise
         previous = self.current_version()
-        _atomic_write_json(self._current_path, {"version": rel.version, "previous": previous})
+        _atomic_write_json(
+            self._current_path, {"version": rel.version, "previous": previous}
+        )
         _atomic_write_json(self._state_path, {"highest_seen": rel.version})
         return rel
 
@@ -407,6 +485,8 @@ class Updater:
         prev = cur.get("previous")
         if not prev:
             raise UpdateRejected("no previous release to roll back to")
-        self.verify_release(os.path.join(self.install_root, "releases", prev), check_rollback=False)
+        self.verify_release(
+            os.path.join(self.install_root, "releases", prev), check_rollback=False
+        )
         _atomic_write_json(self._current_path, {"version": prev, "previous": None})
         return prev

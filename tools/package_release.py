@@ -66,7 +66,12 @@ def package_release(version: str, channel: str, output_dir: Path) -> None:
 
     # 1. Locate hugur-desktop.exe (prefer new binary, fallback to pai-desktop.exe)
     desktop_candidates = [
-        REPO_ROOT / "desktop" / "src-tauri" / "target" / "release" / "hugur-desktop.exe",
+        REPO_ROOT
+        / "desktop"
+        / "src-tauri"
+        / "target"
+        / "release"
+        / "hugur-desktop.exe",
         REPO_ROOT / "desktop" / "target" / "release" / "hugur-desktop.exe",
         REPO_ROOT / "desktop" / "hugur-desktop.exe",
         REPO_ROOT / "desktop" / "src-tauri" / "target" / "release" / "pai-desktop.exe",
@@ -125,7 +130,12 @@ def package_release(version: str, channel: str, output_dir: Path) -> None:
         shutil.copytree(assets_src, staging_dir / "assets", dirs_exist_ok=True)
 
     # 5. Copy bridge_server.py & root files
-    for fname in ["bridge_server.py", "apply_pending_update.py", "launch_desktop.bat", "desktop_launcher.py"]:
+    for fname in [
+        "bridge_server.py",
+        "apply_pending_update.py",
+        "launch_desktop.bat",
+        "desktop_launcher.py",
+    ]:
         src_f = REPO_ROOT / "desktop" / fname
         if src_f.is_file():
             shutil.copy2(src_f, staging_dir / fname)
@@ -151,9 +161,13 @@ def package_release(version: str, channel: str, output_dir: Path) -> None:
 
         built_pai_exe = build_launcher(bin_dir / "pai.exe")
         shutil.copy2(built_pai_exe, bin_dir / "hugur.exe")
-        print(f"  [Built Native CLI Launchers]: bin/hugur.exe & bin/pai.exe ({built_pai_exe.stat().st_size:,} bytes)")
+        print(
+            f"  [Built Native CLI Launchers]: bin/hugur.exe & bin/pai.exe ({built_pai_exe.stat().st_size:,} bytes)"
+        )
     except Exception as launcher_err:
-        print(f"  [WARN] Native CLI launcher build skipped ({launcher_err}); writing CMD shims as fallback")
+        print(
+            f"  [WARN] Native CLI launcher build skipped ({launcher_err}); writing CMD shims as fallback"
+        )
         for cli_name, script_name in (("hugur.cmd", "hugur.py"), ("pai.cmd", "pai.py")):
             (bin_dir / cli_name).write_text(
                 f'@echo off\r\nsetlocal\r\n"%~dp0..\\python\\python.exe" -B "%~dp0..\\research\\{script_name}" %*\r\n',
@@ -173,7 +187,8 @@ def package_release(version: str, channel: str, output_dir: Path) -> None:
         for item in sorted(research_src.iterdir()):
             if item.is_file() and (
                 item.suffix == ".py"
-                or item.name in {
+                or item.name
+                in {
                     "trust.json",
                     "model_profiles.json",
                     "catalog.json",
@@ -258,16 +273,26 @@ def package_release(version: str, channel: str, output_dir: Path) -> None:
     checksums_path.write_text(checksums_content, encoding="utf-8")
 
     print(f"\n[OK] Release artifacts created successfully in {output_dir}")
-    print(f"  - {payload_zip.name} ({size_payload:,} bytes, sha256: {hash_payload[:16]}...)")
-    print(f"  - {desktop_zip.name} ({size_desktop:,} bytes, sha256: {hash_desktop[:16]}...)")
+    print(
+        f"  - {payload_zip.name} ({size_payload:,} bytes, sha256: {hash_payload[:16]}...)"
+    )
+    print(
+        f"  - {desktop_zip.name} ({size_desktop:,} bytes, sha256: {hash_desktop[:16]}...)"
+    )
     print(f"  - {manifest_path.name}")
     print(f"  - {checksums_path.name}")
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Package PAI Desktop release artifacts.")
-    parser.add_argument("--version", "-v", required=True, help="Release version (e.g. 1.3.0)")
-    parser.add_argument("--channel", "-c", default="stable", help="Release channel (stable|beta)")
+    parser = argparse.ArgumentParser(
+        description="Package PAI Desktop release artifacts."
+    )
+    parser.add_argument(
+        "--version", "-v", required=True, help="Release version (e.g. 1.3.0)"
+    )
+    parser.add_argument(
+        "--channel", "-c", default="stable", help="Release channel (stable|beta)"
+    )
     parser.add_argument("--output-dir", "-o", default="dist", help="Output directory")
 
     args = parser.parse_args()
