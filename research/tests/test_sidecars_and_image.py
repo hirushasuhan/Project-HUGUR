@@ -73,7 +73,7 @@ class TestTernaryBonsaiAndImageGeneration(unittest.TestCase):
             "pathlib.Path.home", return_value=Path(td)
         ), patch("cloud_ai.get_provider_key", return_value=None), patch(
             "cloud_ai.load_cloud_config", return_value={"configured_models": []}
-        ), patch("cloud_ai._guarded_urlopen", return_value=_FakeHTTPResp(png_bytes)):
+        ), patch("cloud_ai.guarded_urlopen", return_value=_FakeHTTPResp(png_bytes)):
             ok, uri, out_path, fname = cloud_ai.generate_image_cloud("A serene Sri Lankan sunset", model="pollinations-flux")
             self.assertTrue(ok)
             self.assertTrue(uri.startswith("data:image/png;base64,"))
@@ -85,7 +85,7 @@ class TestTernaryBonsaiAndImageGeneration(unittest.TestCase):
             "pathlib.Path.home", return_value=Path(td)
         ), patch("cloud_ai.get_provider_key", return_value=None), patch(
             "cloud_ai.load_cloud_config", return_value={"configured_models": []}
-        ), patch("cloud_ai._guarded_urlopen", return_value=_FakeHTTPResp(b"<html>not an image</html>")):
+        ), patch("cloud_ai.guarded_urlopen", return_value=_FakeHTTPResp(b"<html>not an image</html>")):
             ok_bad, msg_bad, f_bad, _ = cloud_ai.generate_image_cloud("A bridge", model="pollinations-flux")
             self.assertFalse(ok_bad)
             self.assertIsNone(f_bad)
@@ -497,7 +497,7 @@ class TestTernaryBonsaiAndImageGeneration(unittest.TestCase):
              patch("pathlib.Path.home", return_value=Path(td)), \
              patch.object(cloud_ai, "is_internet_enabled", return_value=True), \
              patch.object(cloud_ai, "get_provider_key", return_value=""), \
-             patch.object(cloud_ai, "_guarded_urlopen", side_effect=_fake_urlopen):
+             patch.object(cloud_ai, "guarded_urlopen", side_effect=_fake_urlopen):
             for tag in ("cloudflare-flux-schnell", "hf-flux-schnell"):
                 ok_g, data_uri, fpath, fname = cloud_ai.generate_image_cloud("blue tree", model=tag)
                 self.assertTrue(ok_g)
@@ -605,7 +605,7 @@ class TestTernaryBonsaiAndImageGeneration(unittest.TestCase):
              patch.object(cloud_ai, "is_internet_enabled", return_value=True), \
              patch.object(cloud_ai, "get_provider_key", return_value=""), \
              patch.object(cloud_ai.time, "sleep", return_value=None), \
-             patch.object(cloud_ai, "_guarded_urlopen", side_effect=_fake_urlopen):
+             patch.object(cloud_ai, "guarded_urlopen", side_effect=_fake_urlopen):
             ok_h, data_uri, fpath, _ = cloud_ai.generate_image_cloud("dog painting", model="pollinations-flux")
             self.assertTrue(ok_h)
             self.assertTrue(data_uri.startswith("data:image/png;base64,"))

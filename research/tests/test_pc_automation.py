@@ -257,7 +257,7 @@ class TestPCAutomation(unittest.TestCase):
 
         with patch.object(net_svc, "is_internet_enabled", return_value=True), \
              patch.object(net_svc, "geocode_location", return_value=None) as mock_geo, \
-             patch.object(net_svc, "_guarded_urlopen", return_value=_FakeResp()):
+             patch.object(net_svc, "guarded_urlopen", return_value=_FakeResp()):
             ok_w, msg_w, data_w = net_svc.fetch_live_weather("hi can you analyze and  weather report next 7 days")
             self.assertTrue(ok_w)
             self.assertEqual(mock_geo.call_args[0][0], "")

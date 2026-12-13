@@ -235,9 +235,11 @@ class TestEnhancedCloudAI(unittest.TestCase):
                 return _OkResp(b'{"models": []}')
             return _OkResp(json.dumps({"choices": [{"message": {"content": "PONG"}}]}).encode("utf-8"))
 
+        import http_guard
         dyn_test_key = "".join(["sk-test-", "ConnProbe_" * 3])
         with patch.dict(os.environ, {"PAI_INTERNET_ENABLED": "1"}), \
              patch.object(cloud_ai, "validate_url", return_value=(urllib.parse.urlsplit("https://api.example.com/v1/chat/completions"), ["93.184.216.34"])), \
+             patch.object(http_guard, "validate_url", return_value=(urllib.parse.urlsplit("https://api.example.com/v1/chat/completions"), ["93.184.216.34"])), \
              patch("urllib.request.urlopen", side_effect=_fake_urlopen):
             ok, msg, sec = cloud_ai.test_provider_connection(
                 provider="custom",
@@ -265,6 +267,7 @@ class TestEnhancedCloudAI(unittest.TestCase):
         )
         with patch.dict(os.environ, {"PAI_INTERNET_ENABLED": "1"}), \
              patch.object(cloud_ai, "validate_url", return_value=(urllib.parse.urlsplit("https://api.example.com/v1/chat/completions"), ["93.184.216.34"])), \
+             patch.object(http_guard, "validate_url", return_value=(urllib.parse.urlsplit("https://api.example.com/v1/chat/completions"), ["93.184.216.34"])), \
              patch("urllib.request.urlopen", side_effect=err_401):
             ok_bad, msg_bad, _ = cloud_ai.test_provider_connection(
                 provider="custom",
@@ -278,6 +281,7 @@ class TestEnhancedCloudAI(unittest.TestCase):
         # Image endpoint probe uses GET /models with X-Goog-Api-Key header (never ?key= query)
         with patch.dict(os.environ, {"PAI_INTERNET_ENABLED": "1"}), \
              patch.object(cloud_ai, "validate_url", return_value=(urllib.parse.urlsplit("https://generativelanguage.googleapis.com/v1beta/models"), ["142.250.190.10"])), \
+             patch.object(http_guard, "validate_url", return_value=(urllib.parse.urlsplit("https://generativelanguage.googleapis.com/v1beta/models"), ["142.250.190.10"])), \
              patch("urllib.request.urlopen", side_effect=_fake_urlopen):
             ok_img, msg_img, _ = cloud_ai.test_provider_connection(
                 provider="gemini",

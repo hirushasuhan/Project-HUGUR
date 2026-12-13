@@ -23,6 +23,7 @@ except ImportError:
     import tests._bootstrap  # noqa: F401
 import cloud_ai
 import graphql_agent
+import http_guard
 import internet_service
 from net_guard import UrlRejected
 
@@ -73,7 +74,7 @@ class TestInternetServiceSSRFAndBounds(unittest.TestCase, _TempEnvMixin):
             mock_open.assert_not_called()
 
     def test_guarded_redirect_blocks_private_target_and_strips_cross_origin_auth(self) -> None:
-        handler = internet_service._GuardedRedirect(allow_private=False)
+        handler = http_guard.GuardedRedirect(allow_private=False)
         req = urllib.request.Request(
             "https://example.com/start",
             headers={
@@ -86,7 +87,7 @@ class TestInternetServiceSSRFAndBounds(unittest.TestCase, _TempEnvMixin):
             handler.redirect_request(req, None, 302, "Found", {}, "http://169.254.169.254/latest/meta-data/")
 
         with patch.object(
-            internet_service,
+            http_guard,
             "validate_url",
             return_value=(None, ["93.184.216.34"]),
         ):
@@ -122,7 +123,7 @@ class TestInternetServiceSSRFAndBounds(unittest.TestCase, _TempEnvMixin):
             t = threading.Thread(target=srv.serve_forever, daemon=True)
             t.start()
             try:
-                opener = urllib.request.build_opener(internet_service._GuardedRedirect(allow_private=False))
+                opener = urllib.request.build_opener(http_guard.GuardedRedirect(allow_private=False))
                 with self.assertRaises(UrlRejected):
                     opener.open(f"http://127.0.0.1:{port}/redir", timeout=3.0)
             finally:
@@ -143,7 +144,7 @@ class TestInternetServiceSSRFAndBounds(unittest.TestCase, _TempEnvMixin):
             def __exit__(self, *args):
                 return False
 
-        with patch.object(internet_service, "validate_url", return_value=(None, ["93.184.216.34"])), \
+        with patch.object(http_guard, "validate_url", return_value=(None, ["93.184.216.34"])), \
              patch("urllib.request.urlopen", return_value=_ZeroArgResp()):
             ok, text = internet_service.fetch_url_text("https://example.com/big", max_chars=500000)
             self.assertTrue(ok)
@@ -177,7 +178,7 @@ class TestInternetServiceSSRFAndBounds(unittest.TestCase, _TempEnvMixin):
                 return _SpyResp(arxiv_xml)
             return _SpyResp(b"{}")
 
-        with patch.object(internet_service, "validate_url", return_value=(None, ["93.184.216.34"])), \
+        with patch.object(http_guard, "validate_url", return_value=(None, ["93.184.216.34"])), \
              patch("urllib.request.urlopen", side_effect=_fake_urlopen):
             ok, _msg, _res = internet_service.search_web("quantum research paper")
             self.assertTrue(ok)
@@ -204,7 +205,7 @@ class TestInternetServiceSSRFAndBounds(unittest.TestCase, _TempEnvMixin):
             def __exit__(self, *args):
                 return False
 
-        with patch.object(internet_service, "validate_url", return_value=(None, ["93.184.216.34"])), \
+        with patch.object(http_guard, "validate_url", return_value=(None, ["93.184.216.34"])), \
              patch("urllib.request.urlopen", return_value=_DdgResp()):
             items = internet_service.search_duckduckgo_lite("docs")
             self.assertEqual(len(items), 1)
@@ -437,19 +438,18 @@ class TestCloudAISSRFAndHeaders(unittest.TestCase, _TempEnvMixin):
             return _DalleResp()
 
         dyn_openai_key = "".join(["sk-", "OpenAIImageTest_" * 3])
+        orig_validate = cloud_ai.validate_url
+
+        def _selective_val(u, allow_private=False):
+            if "api.openai.com" in u:
+                return (urllib.parse.urlsplit(u), ["104.18.7.192"])
+            return orig_validate(u, allow_private=allow_private)
+
         with tempfile.TemporaryDirectory() as fake_home, \
              patch.object(Path, "home", return_value=Path(fake_home)), \
-             patch.object(cloud_ai, "validate_url", wraps=cloud_ai.validate_url) as spy_val, \
+             patch.object(cloud_ai, "validate_url", side_effect=_selective_val), \
+             patch.object(http_guard, "validate_url", side_effect=_selective_val), \
              patch("urllib.request.urlopen", side_effect=_fake_open):
-            # Allow api.openai.com if offline, reject 127.0.0.1 via real validate_url
-            orig_validate = cloud_ai.validate_url
-
-            def _selective_val(u, allow_private=False):
-                if "api.openai.com" in u:
-                    return (urllib.parse.urlsplit(u), ["104.18.7.192"])
-                return orig_validate(u, allow_private=allow_private)
-
-            spy_val.side_effect = _selective_val
             ok, _msg, out_path, _fn = cloud_ai.generate_image_cloud(
                 "A sunset over mountains",
                 model="dall-e-3",
@@ -482,6 +482,7 @@ class TestCloudAISSRFAndHeaders(unittest.TestCase, _TempEnvMixin):
             return _FakeCloudResp()
 
         with patch.object(cloud_ai, "validate_url", return_value=(urllib.parse.urlsplit("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"), ["142.250.190.10"])), \
+             patch.object(http_guard, "validate_url", return_value=(urllib.parse.urlsplit("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"), ["142.250.190.10"])), \
              patch("urllib.request.urlopen", side_effect=_capture_urlopen):
             ok, msg, code = cloud_ai._execute_single_cloud_request(
                 {

@@ -48,6 +48,7 @@ try:
         unprotect_secret,
         write_secret_file,
     )
+    from http_guard import guarded_urlopen, read_bounded
     from net_guard import UrlRejected, validate_url
     from quota_engine import QuotaLedger
 except ImportError:
@@ -59,6 +60,7 @@ except ImportError:
         unprotect_secret,
         write_secret_file,
     )
+    from research.http_guard import guarded_urlopen, read_bounded
     from research.net_guard import UrlRejected, validate_url
     from research.quota_engine import QuotaLedger
 
@@ -73,71 +75,7 @@ except ImportError:
             return flag not in ("0", "false", "no", "off")
 
 USER_AGENT = "PersonalAgenticAI/1.2 (Universal Cloud LLM Pool; Windows x64)"
-_SENSITIVE_REDIRECT_HEADERS = {"authorization", "cookie", "x-goog-api-key", "x-api-key"}
 _IPV4_THIS_HOST_NET = ipaddress.ip_network("0.0.0.0/8")
-
-
-class _GuardedRedirect(urllib.request.HTTPRedirectHandler):
-    """Validates redirect targets with net_guard and strips credentials cross-origin."""
-
-    max_redirections = 3
-
-    def __init__(self, allow_private: bool = False) -> None:
-        self.allow_private = bool(allow_private)
-
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        validate_url(newurl, allow_private=self.allow_private)
-        new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
-        if new_req is not None:
-            orig_origin = (urlsplit(req.full_url).scheme.lower(), urlsplit(req.full_url).netloc.lower())
-            next_origin = (urlsplit(newurl).scheme.lower(), urlsplit(newurl).netloc.lower())
-            if orig_origin != next_origin:
-                for hdr_name, _ in list(new_req.header_items()):
-                    if hdr_name.lower() in _SENSITIVE_REDIRECT_HEADERS:
-                        new_req.remove_header(hdr_name)
-        return new_req
-
-
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    """Disallows HTTP redirects completely."""
-
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        raise UrlRejected("HTTP redirects are not permitted on this endpoint")
-
-
-def _read_bounded(resp: Any, max_bytes: int) -> Tuple[bytes, bool]:
-    """Read up to max_bytes from resp while supporting zero-arg test mocks."""
-    try:
-        raw = resp.read(max_bytes + 1)
-    except TypeError:
-        raw = resp.read()
-    if isinstance(raw, str):
-        raw = raw.encode("utf-8", errors="replace")
-    elif not isinstance(raw, (bytes, bytearray)):
-        raw = bytes(raw)
-    truncated = len(raw) > max_bytes
-    return bytes(raw[:max_bytes]), truncated
-
-
-def _guarded_urlopen(
-    req_or_url: Any,
-    timeout: float = 45.0,
-    allow_private: bool = False,
-    allow_redirects: bool = True,
-    redirect_allow_private: Optional[bool] = None,
-) -> Any:
-    """Validate URL via net_guard before opening, preserving mocked urllib.request.urlopen."""
-    target_url = req_or_url.full_url if isinstance(req_or_url, urllib.request.Request) else str(req_or_url)
-    validate_url(target_url, allow_private=allow_private)
-    if getattr(urllib.request.urlopen, "__module__", None) != "urllib.request":
-        return urllib.request.urlopen(req_or_url, timeout=timeout)
-    handler = (
-        _GuardedRedirect(allow_private=allow_private if redirect_allow_private is None else redirect_allow_private)
-        if allow_redirects
-        else _NoRedirect()
-    )
-    opener = urllib.request.build_opener(handler)
-    return opener.open(req_or_url, timeout=timeout)
 
 
 def _is_gemini_endpoint(endpoint: str) -> bool:
@@ -1227,8 +1165,8 @@ def generate_image_cloud(
                 },
                 method="POST",
             )
-            with _guarded_urlopen(req, timeout=60.0, allow_private=False) as resp:
-                raw_resp, truncated = _read_bounded(resp, 16 * 1024 * 1024)
+            with guarded_urlopen(req, timeout=60.0, allow_private=False) as resp:
+                raw_resp, truncated = read_bounded(resp, 16 * 1024 * 1024)
                 if not truncated:
                     data = json.loads(raw_resp.decode("utf-8"))
                     preds = data.get("predictions", [])
@@ -1259,8 +1197,8 @@ def generate_image_cloud(
                 headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}", "User-Agent": USER_AGENT},
                 method="POST",
             )
-            with _guarded_urlopen(req, timeout=60.0, allow_private=False) as resp:
-                raw_resp, truncated = _read_bounded(resp, 16 * 1024 * 1024)
+            with guarded_urlopen(req, timeout=60.0, allow_private=False) as resp:
+                raw_resp, truncated = read_bounded(resp, 16 * 1024 * 1024)
                 if truncated:
                     raise ValueError("Image API response exceeded size limit")
                 data = json.loads(raw_resp.decode("utf-8"))
@@ -1275,8 +1213,8 @@ def generate_image_cloud(
                         return True, data_uri, str(out_file), filename
                     elif "url" in first:
                         img_url = str(first["url"]).strip()
-                        with _guarded_urlopen(img_url, timeout=30.0, allow_private=False) as img_resp:
-                            img_bytes, img_truncated = _read_bounded(img_resp, 16 * 1024 * 1024)
+                        with guarded_urlopen(img_url, timeout=30.0, allow_private=False) as img_resp:
+                            img_bytes, img_truncated = read_bounded(img_resp, 16 * 1024 * 1024)
                             if img_truncated:
                                 raise ValueError("Downloaded image exceeded size limit")
                             out_file.write_bytes(img_bytes)
@@ -1304,8 +1242,8 @@ def generate_image_cloud(
                 },
                 method="POST",
             )
-            with _guarded_urlopen(hf_req, timeout=60.0, allow_private=False) as hf_resp:
-                img_bytes, truncated = _read_bounded(hf_resp, 16 * 1024 * 1024)
+            with guarded_urlopen(hf_req, timeout=60.0, allow_private=False) as hf_resp:
+                img_bytes, truncated = read_bounded(hf_resp, 16 * 1024 * 1024)
                 if not truncated and (img_bytes.startswith(b"\x89PNG\r\n\x1a\n") or img_bytes.startswith(b"\xff\xd8\xff")):
                     out_file.write_bytes(img_bytes)
                     b64_data = base64.b64encode(img_bytes).decode("ascii")
@@ -1329,8 +1267,8 @@ def generate_image_cloud(
                 headers={"Content-Type": "application/json", "Authorization": f"Bearer {cf_key}", "User-Agent": USER_AGENT},
                 method="POST",
             )
-            with _guarded_urlopen(cf_req, timeout=60.0, allow_private=False) as cf_resp:
-                raw_cf, cf_trunc = _read_bounded(cf_resp, 16 * 1024 * 1024)
+            with guarded_urlopen(cf_req, timeout=60.0, allow_private=False) as cf_resp:
+                raw_cf, cf_trunc = read_bounded(cf_resp, 16 * 1024 * 1024)
                 if not cf_trunc:
                     if raw_cf.startswith(b"\x89PNG\r\n\x1a\n") or raw_cf.startswith(b"\xff\xd8\xff"):
                         out_file.write_bytes(raw_cf)
@@ -1356,8 +1294,8 @@ def generate_image_cloud(
                 headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) PAI-Desktop/1.5"},
                 method="GET",
             )
-            with _guarded_urlopen(pol_req, timeout=50.0, allow_private=False) as pol_resp:
-                img_bytes, pol_trunc = _read_bounded(pol_resp, 16 * 1024 * 1024)
+            with guarded_urlopen(pol_req, timeout=50.0, allow_private=False) as pol_resp:
+                img_bytes, pol_trunc = read_bounded(pol_resp, 16 * 1024 * 1024)
                 if not pol_trunc and (
                     img_bytes.startswith(b"\x89PNG\r\n\x1a\n")
                     or img_bytes.startswith(b"\xff\xd8\xff")
@@ -1402,8 +1340,8 @@ def generate_image_cloud(
                     },
                     method="POST",
                 )
-                with _guarded_urlopen(horde_req, timeout=15.0, allow_private=False) as h_resp:
-                    raw_h, _ = _read_bounded(h_resp, 256 * 1024)
+                with guarded_urlopen(horde_req, timeout=15.0, allow_private=False) as h_resp:
+                    raw_h, _ = read_bounded(h_resp, 256 * 1024)
                     h_data = json.loads(raw_h.decode("utf-8", errors="replace"))
                     job_id = str(h_data.get("id") or "").strip()
                 if job_id and re.fullmatch(r"[a-zA-Z0-9-]{8,64}", job_id):
@@ -1414,24 +1352,24 @@ def generate_image_cloud(
                     while time.time() < poll_deadline and is_internet_enabled():
                         time.sleep(3.0)
                         chk_req = urllib.request.Request(check_url, headers={"Client-Agent": "PAI-Desktop:1.5:github"}, method="GET")
-                        with _guarded_urlopen(chk_req, timeout=10.0, allow_private=False) as c_resp:
-                            raw_c, _ = _read_bounded(c_resp, 128 * 1024)
+                        with guarded_urlopen(chk_req, timeout=10.0, allow_private=False) as c_resp:
+                            raw_c, _ = read_bounded(c_resp, 128 * 1024)
                             c_data = json.loads(raw_c.decode("utf-8", errors="replace"))
                             if c_data.get("done") or not c_data.get("is_possible", True):
                                 is_done = bool(c_data.get("done"))
                                 break
                     if is_done and is_internet_enabled():
                         st_req = urllib.request.Request(status_url, headers={"Client-Agent": "PAI-Desktop:1.5:github"}, method="GET")
-                        with _guarded_urlopen(st_req, timeout=15.0, allow_private=False) as s_resp:
-                            raw_s, _ = _read_bounded(s_resp, 1024 * 1024)
+                        with guarded_urlopen(st_req, timeout=15.0, allow_private=False) as s_resp:
+                            raw_s, _ = read_bounded(s_resp, 1024 * 1024)
                             s_data = json.loads(raw_s.decode("utf-8", errors="replace"))
                             gens = s_data.get("generations") or []
                             if gens and gens[0].get("img"):
                                 img_ref = str(gens[0]["img"]).strip()
                                 if img_ref.startswith(("https://", "http://")):
                                     img_dl_req = urllib.request.Request(img_ref, headers={"User-Agent": USER_AGENT}, method="GET")
-                                    with _guarded_urlopen(img_dl_req, timeout=25.0, allow_private=False) as img_r:
-                                        img_bytes, img_trunc = _read_bounded(img_r, 16 * 1024 * 1024)
+                                    with guarded_urlopen(img_dl_req, timeout=25.0, allow_private=False) as img_r:
+                                        img_bytes, img_trunc = read_bounded(img_r, 16 * 1024 * 1024)
                                 else:
                                     img_bytes = base64.b64decode(img_ref)
                                     img_trunc = False
@@ -1453,8 +1391,8 @@ def generate_image_cloud(
         try:
             sd_payload = json.dumps({"prompt": prompt_clean, "steps": 20, "width": 512, "height": 512}).encode("utf-8")
             sd_req = urllib.request.Request(local_ep, data=sd_payload, headers={"Content-Type": "application/json"}, method="POST")
-            with _guarded_urlopen(sd_req, timeout=8.0, allow_private=True, allow_redirects=False) as sd_resp:
-                raw_sd, sd_truncated = _read_bounded(sd_resp, 16 * 1024 * 1024)
+            with guarded_urlopen(sd_req, timeout=8.0, allow_private=True, allow_redirects=False) as sd_resp:
+                raw_sd, sd_truncated = read_bounded(sd_resp, 16 * 1024 * 1024)
                 if sd_truncated:
                     continue
                 sd_data = json.loads(raw_sd.decode("utf-8"))
@@ -1708,7 +1646,7 @@ def _execute_single_cloud_request(
     )
 
     try:
-        with _guarded_urlopen(
+        with guarded_urlopen(
             req,
             timeout=timeout,
             allow_private=allow_private or _is_vetted_loopback_url(target_url),
@@ -1762,7 +1700,7 @@ def _execute_single_cloud_request(
                     return True, full_text, 200
                 return False, "Provider stream returned empty content.", 200
 
-            raw_bytes, truncated = _read_bounded(resp, 4 * 1024 * 1024)
+            raw_bytes, truncated = read_bounded(resp, 4 * 1024 * 1024)
             if truncated:
                 return False, "Provider response exceeded maximum size limit.", 502
             data = json.loads(raw_bytes.decode("utf-8"))
@@ -1784,7 +1722,7 @@ def _execute_single_cloud_request(
     except urllib.error.HTTPError as exc:
         err_body = ""
         try:
-            err_bytes, _ = _read_bounded(exc, 64 * 1024)
+            err_bytes, _ = read_bounded(exc, 64 * 1024)
             err_body = err_bytes.decode("utf-8", errors="replace")
         except Exception:
             pass
@@ -2003,13 +1941,13 @@ def _probe_image_or_models_endpoint(
     req = urllib.request.Request(target_url, headers=req_headers, method="GET")
     t0 = time.time()
     try:
-        with _guarded_urlopen(
+        with guarded_urlopen(
             req,
             timeout=12.0,
             allow_private=allow_private or _is_vetted_loopback_url(target_url),
             redirect_allow_private=False,
         ) as resp:
-            _read_bounded(resp, 128 * 1024)
+            read_bounded(resp, 128 * 1024)
             elapsed = round(time.time() - t0, 3)
             return True, f"Connection verified in {elapsed}s ({disp} models reachable)", elapsed
     except urllib.error.HTTPError as exc:

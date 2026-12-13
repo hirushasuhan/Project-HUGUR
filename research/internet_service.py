@@ -18,29 +18,29 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
-from urllib.parse import urlsplit
 
 try:
     from data_verifier import DataVerifier
+    from http_guard import guarded_urlopen, read_bounded
     from ingest import (
         generate_envelope_nonce,
         sanitize_header,
         sanitize_text_content,
         wrap_untrusted_envelope,
     )
-    from net_guard import UrlRejected, validate_url
+    from net_guard import UrlRejected
 except ModuleNotFoundError:
     from research.data_verifier import DataVerifier
+    from research.http_guard import guarded_urlopen, read_bounded
     from research.ingest import (
         generate_envelope_nonce,
         sanitize_header,
         sanitize_text_content,
         wrap_untrusted_envelope,
     )
-    from research.net_guard import UrlRejected, validate_url
+    from research.net_guard import UrlRejected
 
 USER_AGENT = "PAIAssistantApp/1.1 (Interactive AI Assistant; Windows x64; contact: pai-dev@localdomain.org)"
-_SENSITIVE_REDIRECT_HEADERS = {"authorization", "cookie", "x-goog-api-key", "x-api-key"}
 _SPAM_REJECTION_PREFIXES = (
     "Excessive non-textual symbols",
     "Low entropy",
@@ -50,57 +50,12 @@ _SPAM_REJECTION_PREFIXES = (
 )
 
 
-class _GuardedRedirect(urllib.request.HTTPRedirectHandler):
-    """Validates redirect targets with net_guard and strips auth headers cross-origin."""
-
-    max_redirections = 3
-
-    def __init__(self, allow_private: bool = False) -> None:
-        self.allow_private = bool(allow_private)
-
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        validate_url(newurl, allow_private=self.allow_private)
-        new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
-        if new_req is not None:
-            orig_origin = (urlsplit(req.full_url).scheme.lower(), urlsplit(req.full_url).netloc.lower())
-            next_origin = (urlsplit(newurl).scheme.lower(), urlsplit(newurl).netloc.lower())
-            if orig_origin != next_origin:
-                for hdr_name, _ in list(new_req.header_items()):
-                    if hdr_name.lower() in _SENSITIVE_REDIRECT_HEADERS:
-                        new_req.remove_header(hdr_name)
-        return new_req
-
-
-def _read_bounded(resp: Any, max_bytes: int) -> Tuple[bytes, bool]:
-    """Read up to max_bytes from resp while remaining compatible with zero-arg mocks."""
-    try:
-        raw = resp.read(max_bytes + 1)
-    except TypeError:
-        raw = resp.read()
-    if isinstance(raw, str):
-        raw = raw.encode("utf-8", errors="replace")
-    elif not isinstance(raw, (bytes, bytearray)):
-        raw = bytes(raw)
-    truncated = len(raw) > max_bytes
-    return bytes(raw[:max_bytes]), truncated
-
-
 def _read_json_bounded(resp: Any, max_bytes: int = 512 * 1024) -> Any:
     """Decode bounded JSON payload and fail closed if the response exceeded max_bytes."""
-    raw_bytes, truncated = _read_bounded(resp, max_bytes)
+    raw_bytes, truncated = read_bounded(resp, max_bytes)
     if truncated:
         raise ValueError(f"Response exceeded maximum byte limit ({max_bytes} bytes)")
     return json.loads(raw_bytes.decode("utf-8"))
-
-
-def _guarded_urlopen(req_or_url: Any, timeout: float = 8.0, allow_private: bool = False) -> Any:
-    """Enforce net_guard validation before opening, preserving mocked urllib.request.urlopen."""
-    target_url = req_or_url.full_url if isinstance(req_or_url, urllib.request.Request) else str(req_or_url)
-    validate_url(target_url, allow_private=allow_private)
-    if getattr(urllib.request.urlopen, "__module__", None) != "urllib.request":
-        return urllib.request.urlopen(req_or_url, timeout=timeout)
-    opener = urllib.request.build_opener(_GuardedRedirect(allow_private=allow_private))
-    return opener.open(req_or_url, timeout=timeout)
 
 
 def _is_safe_grounding_text(verifier: DataVerifier, text: str, source: str = "") -> Tuple[bool, str]:
@@ -173,7 +128,7 @@ def geocode_location(location_name: str, timeout: float = 5.0) -> Optional[Tuple
 
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     try:
-        with _guarded_urlopen(req, timeout=timeout, allow_private=False) as resp:
+        with guarded_urlopen(req, timeout=timeout, allow_private=False) as resp:
             data = _read_json_bounded(resp, max_bytes=256 * 1024)
             results = data.get("results")
             if results and len(results) > 0:
@@ -223,7 +178,7 @@ def fetch_live_weather(query: str = "", timeout: float = 6.0) -> Tuple[bool, str
 
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     try:
-        with _guarded_urlopen(req, timeout=timeout, allow_private=False) as resp:
+        with guarded_urlopen(req, timeout=timeout, allow_private=False) as resp:
             data = _read_json_bounded(resp, max_bytes=256 * 1024)
     except urllib.error.URLError as exc:
         return False, f"Weather connection error: {exc}", {}
@@ -399,8 +354,8 @@ def search_duckduckgo_lite(query: str, max_results: int = 5, timeout: float = 6.
     )
     results = []
     try:
-        with _guarded_urlopen(req, timeout=timeout, allow_private=False) as resp:
-            raw_ddg, _ = _read_bounded(resp, max_bytes=1024 * 1024)
+        with guarded_urlopen(req, timeout=timeout, allow_private=False) as resp:
+            raw_ddg, _ = read_bounded(resp, max_bytes=1024 * 1024)
             ddg_html = raw_ddg.decode("utf-8", errors="ignore")
             links = re.findall(r"<a\b(?=[^>]*class=['\"]result-link['\"])(?=[^>]*href=['\"]([^'\"]+)['\"])[^>]*>([\s\S]*?)</a>", ddg_html)
             snippets = re.findall(r"<td[^>]+class=['\"]result-snippet['\"][^>]*>([\s\S]*?)</td>", ddg_html)
@@ -442,7 +397,7 @@ def search_wikidata_entities(query: str, max_results: int = 3, timeout: float = 
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     results = []
     try:
-        with _guarded_urlopen(req, timeout=timeout, allow_private=False) as resp:
+        with guarded_urlopen(req, timeout=timeout, allow_private=False) as resp:
             data = _read_json_bounded(resp, max_bytes=512 * 1024)
             for item in data.get("search", []):
                 label = item.get("label") or ""
@@ -469,7 +424,7 @@ def search_openalex_works(query: str, max_results: int = 3, timeout: float = 4.0
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     results = []
     try:
-        with _guarded_urlopen(req, timeout=timeout, allow_private=False) as resp:
+        with guarded_urlopen(req, timeout=timeout, allow_private=False) as resp:
             data = _read_json_bounded(resp, max_bytes=512 * 1024)
             for item in data.get("results", []):
                 title = item.get("title") or ""
@@ -547,7 +502,7 @@ def search_web(query: str, max_results: int = 5, timeout: float = 6.0) -> Tuple[
             try:
                 summary_url = f"https://en.wikipedia.org/api/rest_v1/page/summary/{urllib.parse.quote(sq.replace(' ', '_'))}"
                 req_sum = urllib.request.Request(summary_url, headers={"User-Agent": USER_AGENT})
-                with _guarded_urlopen(req_sum, timeout=timeout, allow_private=False) as resp:
+                with guarded_urlopen(req_sum, timeout=timeout, allow_private=False) as resp:
                     data = _read_json_bounded(resp, max_bytes=512 * 1024)
                     if "title" in data and "extract" in data:
                         add_result(
@@ -566,7 +521,7 @@ def search_web(query: str, max_results: int = 5, timeout: float = 6.0) -> Tuple[
             try:
                 srch_url = f"https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch={urllib.parse.quote_plus(sq)}&utf8=&format=json"
                 req_srch = urllib.request.Request(srch_url, headers={"User-Agent": USER_AGENT})
-                with _guarded_urlopen(req_srch, timeout=timeout, allow_private=False) as resp:
+                with guarded_urlopen(req_srch, timeout=timeout, allow_private=False) as resp:
                     srch_data = _read_json_bounded(resp, max_bytes=512 * 1024)
                     items = srch_data.get("query", {}).get("search", [])
                     for item in items[:3]:
@@ -595,7 +550,7 @@ def search_web(query: str, max_results: int = 5, timeout: float = 6.0) -> Tuple[
     try:
         hn_url = f"https://hn.algolia.com/api/v1/search?query={urllib.parse.quote_plus(clean_q or q)}&tags=story&hitsPerPage=4"
         req_hn = urllib.request.Request(hn_url, headers={"User-Agent": USER_AGENT})
-        with _guarded_urlopen(req_hn, timeout=timeout, allow_private=False) as resp:
+        with guarded_urlopen(req_hn, timeout=timeout, allow_private=False) as resp:
             hn_data = _read_json_bounded(resp, max_bytes=512 * 1024)
             for h in hn_data.get("hits", []):
                 t = h.get("title")
@@ -615,8 +570,8 @@ def search_web(query: str, max_results: int = 5, timeout: float = 6.0) -> Tuple[
             arxiv_q = clean_q or q
             arxiv_url = f"https://export.arxiv.org/api/query?search_query=all:{urllib.parse.quote_plus(arxiv_q)}&start=0&max_results=3"
             req_ar = urllib.request.Request(arxiv_url, headers={"User-Agent": USER_AGENT})
-            with _guarded_urlopen(req_ar, timeout=timeout, allow_private=False) as resp:
-                raw_xml, truncated = _read_bounded(resp, max_bytes=512 * 1024)
+            with guarded_urlopen(req_ar, timeout=timeout, allow_private=False) as resp:
+                raw_xml, truncated = read_bounded(resp, max_bytes=512 * 1024)
                 if not truncated:
                     xml_text = raw_xml.decode("utf-8", errors="ignore")
                     entries = re.findall(r'<entry>([\s\S]*?)</entry>', xml_text)
@@ -646,7 +601,7 @@ def search_web(query: str, max_results: int = 5, timeout: float = 6.0) -> Tuple[
         ddg_encoded = urllib.parse.quote_plus(q)
         ddg_url = f"https://api.duckduckgo.com/?q={ddg_encoded}&format=json&no_html=1&skip_disambig=1"
         req_ddg = urllib.request.Request(ddg_url, headers={"User-Agent": USER_AGENT})
-        with _guarded_urlopen(req_ddg, timeout=timeout, allow_private=False) as resp:
+        with guarded_urlopen(req_ddg, timeout=timeout, allow_private=False) as resp:
             d_data = _read_json_bounded(resp, max_bytes=512 * 1024)
             abstract = (d_data.get("AbstractText") or "").strip()
             heading = (d_data.get("Heading") or q).strip()
@@ -694,7 +649,7 @@ def fetch_live_currency_rate(query: str, timeout: float = 5.0) -> Tuple[bool, st
     try:
         url = f"https://open.er-api.com/v6/latest/{base}"
         req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-        with _guarded_urlopen(req, timeout=timeout, allow_private=False) as resp:
+        with guarded_urlopen(req, timeout=timeout, allow_private=False) as resp:
             data = _read_json_bounded(resp, max_bytes=256 * 1024)
             rates = data.get("rates", {})
             rate_val = rates.get(target)
@@ -860,8 +815,8 @@ def fetch_url_text(url: str, max_chars: int = 6000, timeout: float = 8.0) -> Tup
         },
     )
     try:
-        with _guarded_urlopen(req, timeout=timeout, allow_private=False) as resp:
-            raw_bytes, _ = _read_bounded(resp, 256 * 1024)
+        with guarded_urlopen(req, timeout=timeout, allow_private=False) as resp:
+            raw_bytes, _ = read_bounded(resp, 256 * 1024)
             encoding = "utf-8"
             if resp.headers and hasattr(resp.headers, "get_content_charset"):
                 encoding = resp.headers.get_content_charset() or "utf-8"

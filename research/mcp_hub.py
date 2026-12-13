@@ -765,8 +765,9 @@ class MCPHubManager:
             return False, self.search_registry_catalog(query), "Offline Air-Gap Mode: Internet toggle must be enabled to sync live GitHub stars."
 
         if __package__ == "research":
-            from research import internet_service
+            from research import http_guard, internet_service
         else:
+            import http_guard
             import internet_service
 
         if not internet_service.is_internet_enabled():
@@ -788,8 +789,8 @@ class MCPHubManager:
                 api_url,
                 headers={"User-Agent": "HUGUR-Workstation-MCP-Registry/1.5", "Accept": "application/vnd.github+json"},
             )
-            with internet_service._guarded_urlopen(req, timeout=timeout, allow_private=False) as resp:
-                raw_bytes, _ = internet_service._read_bounded(resp, 512 * 1024)
+            with http_guard.guarded_urlopen(req, timeout=timeout, allow_private=False) as resp:
+                raw_bytes, _ = http_guard.read_bounded(resp, 512 * 1024)
                 data = json.loads(raw_bytes.decode("utf-8", errors="replace"))
             for repo_item in (data.get("items") or []):
                 full_name = str(repo_item.get("full_name") or "").strip()

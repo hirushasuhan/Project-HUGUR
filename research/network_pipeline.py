@@ -23,7 +23,11 @@ import urllib.request
 from typing import Optional, Tuple
 
 from data_verifier import DataVerifier, VerifiedPayload
-from net_guard import UrlRejected, validate_url
+try:
+    from http_guard import guarded_urlopen, read_bounded
+except ModuleNotFoundError:
+    from research.http_guard import guarded_urlopen, read_bounded
+from net_guard import UrlRejected
 from outbound_policy import OutboundPolicy
 from raw_http import RawHttpClient, RawHttpError
 
@@ -34,20 +38,6 @@ _TEXT_TYPES = ("text/", "application/json", "application/xml", "application/xhtm
 
 class NetworkError(Exception):
     pass
-
-
-class _GuardedRedirect(urllib.request.HTTPRedirectHandler):
-    max_redirections = 3
-
-    def __init__(self, allow_private: bool, policy: Optional[OutboundPolicy] = None):
-        self.allow_private = allow_private
-        self.policy = policy
-
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        validate_url(newurl, self.allow_private)  # raises UrlRejected -> caught in _http_get
-        if self.policy:
-            self.policy.check(newurl, "redirect")
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
 class NetworkPipeline:
@@ -140,14 +130,18 @@ class NetworkPipeline:
             self.policy.check(url, purpose)  # allow-list / offline mode / visible log (ADR-002)
             if self.transport == "raw":
                 return self._raw_get(url, max_bytes, accept)
-            validate_url(url, self.allow_private)
             headers = dict(self.default_headers)
             if accept:
                 headers["Accept"] = accept
-            opener = urllib.request.build_opener(_GuardedRedirect(self.allow_private, self.policy))
-            with opener.open(urllib.request.Request(url, headers=headers), timeout=self.timeout_sec) as resp:
-                body = resp.read(max_bytes + 1)  # +1 detects truncation
-                return resp.headers.get("Content-Type", ""), body[:max_bytes], len(body) > max_bytes
+            req = urllib.request.Request(url, headers=headers)
+            with guarded_urlopen(
+                req,
+                timeout=self.timeout_sec,
+                allow_private=self.allow_private,
+                on_redirect=lambda target: self.policy.check(target, "redirect"),
+            ) as resp:
+                body, truncated = read_bounded(resp, max_bytes)
+                return resp.headers.get("Content-Type", ""), body, truncated
         except UrlRejected as e:
             raise NetworkError(f"URL rejected by outbound policy: {e}")
         except urllib.error.HTTPError as e:
