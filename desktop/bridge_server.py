@@ -172,6 +172,7 @@ class _BridgeLogStore:
                     maxBytes=_LOG_FILE_MAX_BYTES,
                     backupCount=_LOG_FILE_BACKUP_COUNT,
                     encoding="utf-8",
+                    delay=True,
                 )
                 handler.setLevel(logging.DEBUG)
                 handler.setFormatter(logging.Formatter("%(message)s"))

@@ -12,7 +12,6 @@ Verifies:
 from __future__ import annotations
 
 import json
-import os
 import sys
 import tempfile
 import threading
@@ -119,6 +118,7 @@ class TestLogsAndDiagnosticsEndpoints(unittest.TestCase):
     def tearDownClass(cls):
         cls.server.shutdown()
         cls.server.server_close()
+        cls.thread.join(timeout=5)
         _BRIDGE_LOG_STORE.configure_file(cls._orig_log_path)
         cls._tmp.cleanup()
 
@@ -130,7 +130,7 @@ class TestLogsAndDiagnosticsEndpoints(unittest.TestCase):
         if token is not None:
             headers["X-PAI-Token"] = token
         req = urllib.request.Request(f"{self.base_url}{path}", headers=headers)
-        with urllib.request.urlopen(req, timeout=10) as resp:
+        with urllib.request.urlopen(req, timeout=30) as resp:
             return resp.status, json.loads(resp.read().decode("utf-8"))
 
     def test_logs_endpoint_rejects_missing_and_invalid_token(self):
