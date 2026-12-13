@@ -58,12 +58,31 @@ static void print_error(const wchar_t *msg) {
     fflush(stderr);
 }
 
-/* Helper: print formatted wide error message to stderr */
-static void print_error_f(const wchar_t *fmt, const wchar_t *arg) {
-    fwprintf(stderr, L"[PAI Launcher Error] ");
-    fwprintf(stderr, fmt, arg);
-    fwprintf(stderr, L"\n");
-    fflush(stderr);
+/* Helper: bounds-checked wide string append (avoids MSVCRT vs ISO C99 swprintf signature differences) */
+static BOOL wbuf_append(wchar_t *dst, size_t dst_cap, size_t *pos, const wchar_t *src) {
+    if (!dst || !pos || !src || *pos >= dst_cap) {
+        return FALSE;
+    }
+    size_t slen = wcslen(src);
+    if (slen >= dst_cap - *pos) {
+        return FALSE;
+    }
+    memcpy(dst + *pos, src, slen * sizeof(wchar_t));
+    *pos += slen;
+    dst[*pos] = L'\0';
+    return TRUE;
+}
+
+/* Helper: join base path and relative suffix with backslash into dst */
+static BOOL join_wide_path(wchar_t *dst, size_t dst_cap, const wchar_t *base, const wchar_t *suffix) {
+    if (!dst || dst_cap == 0 || !base || !suffix) {
+        return FALSE;
+    }
+    size_t pos = 0;
+    dst[0] = L'\0';
+    return wbuf_append(dst, dst_cap, &pos, base) &&
+           wbuf_append(dst, dst_cap, &pos, L"\\") &&
+           wbuf_append(dst, dst_cap, &pos, suffix);
 }
 
 /* Check if file exists */
@@ -223,7 +242,8 @@ static BOOL verify_file_against_manifest(const char *manifest_json, size_t manif
 
     char actual_sha256[SHA256_HEX_LEN + 1];
     if (!compute_file_sha256(disk_path, actual_sha256)) {
-        print_error_f(L"Failed to compute SHA-256 for %ls", disk_path);
+        fwprintf(stderr, L"[PAI Launcher Error] Failed to compute SHA-256 for %ls\n", disk_path);
+        fflush(stderr);
         return FALSE;
     }
 
@@ -291,14 +311,14 @@ int wmain(int argc, wchar_t *argv[]) {
     parent_dir[PAI_MAX_PATH - 1] = L'\0';
     strip_last_component(parent_dir);
 
-    swprintf(manifest_path, PAI_MAX_PATH, L"%ls\\manifest.json", parent_dir);
-    if (file_exists(manifest_path)) {
+    if (join_wide_path(manifest_path, PAI_MAX_PATH, parent_dir, L"manifest.json") &&
+        file_exists(manifest_path)) {
         wcsncpy(install_root, parent_dir, PAI_MAX_PATH - 1);
         install_root[PAI_MAX_PATH - 1] = L'\0';
     } else {
         /* Test if manifest.json is in launcher_dir directly */
-        swprintf(manifest_path, PAI_MAX_PATH, L"%ls\\manifest.json", launcher_dir);
-        if (file_exists(manifest_path)) {
+        if (join_wide_path(manifest_path, PAI_MAX_PATH, launcher_dir, L"manifest.json") &&
+            file_exists(manifest_path)) {
             wcsncpy(install_root, launcher_dir, PAI_MAX_PATH - 1);
             install_root[PAI_MAX_PATH - 1] = L'\0';
         } else {
@@ -309,12 +329,16 @@ int wmain(int argc, wchar_t *argv[]) {
 
     /* 3. Load manifest.json and manifest.sig and verify Ed25519 signature in-process (fail-closed) */
     wchar_t sig_path[PAI_MAX_PATH];
-    swprintf(sig_path, PAI_MAX_PATH, L"%ls\\manifest.sig", install_root);
+    if (!join_wide_path(sig_path, PAI_MAX_PATH, install_root, L"manifest.sig")) {
+        print_error(L"Installation path exceeds maximum supported length.");
+        return 1;
+    }
 
     uint8_t *manifest_buf = NULL;
     size_t manifest_len = 0;
     if (!read_file_bytes(manifest_path, PAI_MAX_MANIFEST_BYTES, &manifest_buf, &manifest_len)) {
-        print_error_f(L"Failed to read manifest.json at %ls", manifest_path);
+        fwprintf(stderr, L"[PAI Launcher Error] Failed to read manifest.json at %ls\n", manifest_path);
+        fflush(stderr);
         return 1;
     }
 
@@ -322,7 +346,8 @@ int wmain(int argc, wchar_t *argv[]) {
     size_t sig_len = 0;
     if (!read_file_bytes(sig_path, PAI_MAX_SIG_BYTES, &sig_buf, &sig_len)) {
         free(manifest_buf);
-        print_error_f(L"manifest.sig missing or unreadable at %ls", sig_path);
+        fwprintf(stderr, L"[PAI Launcher Error] manifest.sig missing or unreadable at %ls\n", sig_path);
+        fflush(stderr);
         return 1;
     }
 
@@ -375,7 +400,11 @@ int wmain(int argc, wchar_t *argv[]) {
 
     /* 5. Verify bin\pai-core.exe SHA-256 against signed manifest */
     wchar_t core_bin_path[PAI_MAX_PATH];
-    swprintf(core_bin_path, PAI_MAX_PATH, L"%ls\\bin\\pai-core.exe", install_root);
+    if (!join_wide_path(core_bin_path, PAI_MAX_PATH, install_root, L"bin\\pai-core.exe")) {
+        free(manifest_buf);
+        print_error(L"Installation path exceeds maximum supported length.");
+        return 1;
+    }
 
     char expected_sha256[SHA256_HEX_LEN + 1];
     if (!verify_file_against_manifest(manifest_json, manifest_len,
@@ -389,15 +418,27 @@ int wmain(int argc, wchar_t *argv[]) {
     wchar_t script_path[PAI_MAX_PATH];
     const char *script_rel = "research/pai.py";
     if (is_hugur_cli) {
-        swprintf(script_path, PAI_MAX_PATH, L"%ls\\research\\hugur.py", install_root);
+        if (!join_wide_path(script_path, PAI_MAX_PATH, install_root, L"research\\hugur.py")) {
+            free(manifest_buf);
+            print_error(L"Installation path exceeds maximum supported length.");
+            return 1;
+        }
         if (file_exists(script_path)) {
             script_rel = "research/hugur.py";
         } else {
-            swprintf(script_path, PAI_MAX_PATH, L"%ls\\research\\pai.py", install_root);
+            if (!join_wide_path(script_path, PAI_MAX_PATH, install_root, L"research\\pai.py")) {
+                free(manifest_buf);
+                print_error(L"Installation path exceeds maximum supported length.");
+                return 1;
+            }
             script_rel = "research/pai.py";
         }
     } else {
-        swprintf(script_path, PAI_MAX_PATH, L"%ls\\research\\pai.py", install_root);
+        if (!join_wide_path(script_path, PAI_MAX_PATH, install_root, L"research\\pai.py")) {
+            free(manifest_buf);
+            print_error(L"Installation path exceeds maximum supported length.");
+            return 1;
+        }
         script_rel = "research/pai.py";
     }
 
@@ -411,7 +452,11 @@ int wmain(int argc, wchar_t *argv[]) {
     /* 7. Discover and verify Python runtime (Finding BN: embedded required in release; opt-in for system) */
     wchar_t python_exe[PAI_MAX_PATH];
     wchar_t embedded_python[PAI_MAX_PATH];
-    swprintf(embedded_python, PAI_MAX_PATH, L"%ls\\python\\python.exe", install_root);
+    if (!join_wide_path(embedded_python, PAI_MAX_PATH, install_root, L"python\\python.exe")) {
+        free(manifest_buf);
+        print_error(L"Installation path exceeds maximum supported length.");
+        return 1;
+    }
 
     BOOL use_system_opt_in = FALSE;
 
@@ -508,18 +553,22 @@ int wmain(int argc, wchar_t *argv[]) {
         return 1;
     }
 
-    if (use_system_opt_in) {
-        if (*args_start) {
-            swprintf(full_cmdline, cmdline_len, L"\"%ls\" -E -s -B \"%ls\" %ls", python_exe, script_path, args_start);
-        } else {
-            swprintf(full_cmdline, cmdline_len, L"\"%ls\" -E -s -B \"%ls\"", python_exe, script_path);
-        }
-    } else {
-        if (*args_start) {
-            swprintf(full_cmdline, cmdline_len, L"\"%ls\" -B \"%ls\" %ls", python_exe, script_path, args_start);
-        } else {
-            swprintf(full_cmdline, cmdline_len, L"\"%ls\" -B \"%ls\"", python_exe, script_path);
-        }
+    size_t cmd_pos = 0;
+    full_cmdline[0] = L'\0';
+    BOOL cmd_ok = wbuf_append(full_cmdline, cmdline_len, &cmd_pos, L"\"") &&
+                  wbuf_append(full_cmdline, cmdline_len, &cmd_pos, python_exe) &&
+                  wbuf_append(full_cmdline, cmdline_len, &cmd_pos,
+                              use_system_opt_in ? L"\" -E -s -B \"" : L"\" -B \"") &&
+                  wbuf_append(full_cmdline, cmdline_len, &cmd_pos, script_path) &&
+                  wbuf_append(full_cmdline, cmdline_len, &cmd_pos, L"\"");
+    if (cmd_ok && *args_start) {
+        cmd_ok = wbuf_append(full_cmdline, cmdline_len, &cmd_pos, L" ") &&
+                 wbuf_append(full_cmdline, cmdline_len, &cmd_pos, args_start);
+    }
+    if (!cmd_ok) {
+        free(full_cmdline);
+        print_error(L"Failed to format child process command line.");
+        return 1;
     }
 
     /* 10. Execute Python subprocess inheriting caller's working directory (lpCurrentDirectory = NULL, Finding BM) */

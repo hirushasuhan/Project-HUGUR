@@ -323,7 +323,8 @@ def build_launcher(
         all_srcs = [str(src)] + [str(p) for p in extra_srcs]
         if comp_type in ("gcc", "clang"):
             inc_flags = [f"-I{tmp_build_dir}", f"-I{LAUNCHER_DIR}"]
-            cmd = [comp_exec] + inc_flags + flags + all_srcs + extra_objs + ["-o", str(target)] + LINK_LIBS_GCC
+            static_flags = ["-static-libgcc"] if comp_type == "gcc" else []
+            cmd = [comp_exec] + inc_flags + flags + static_flags + all_srcs + extra_objs + ["-o", str(target)] + LINK_LIBS_GCC
         elif comp_type == "cl":
             inc_flags = [f"/I{tmp_build_dir}", f"/I{LAUNCHER_DIR}"]
             # Put MSVC intermediate .obj files inside tmp_build_dir to keep working tree clean
