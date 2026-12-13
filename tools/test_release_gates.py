@@ -20,9 +20,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest import mock
 import zipfile
 from pathlib import Path
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 TOOLS_DIR = REPO_ROOT / "tools"
@@ -238,6 +238,7 @@ class TestPublishReleasePreflight(unittest.TestCase):
                 str(root),
             ],
             capture_output=True,
+            check=False,
             text=True,
         )
 

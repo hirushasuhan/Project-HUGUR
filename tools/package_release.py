@@ -161,14 +161,17 @@ def smoke_test_release(version: str, output_dir: Path) -> None:
                     raise ValueError(
                         f"Inner manifest.json entry '{rel_path}' missing from {zip_name}"
                     )
-                if isinstance(meta, dict) and "size" in meta:
-                    if member_map[rel_path].file_size != meta["size"]:
-                        raise ValueError(
-                            f"Size mismatch for '{rel_path}' in {zip_name}: "
-                            f"manifest={meta['size']}, zip={member_map[rel_path].file_size}"
-                        )
+                if (
+                    isinstance(meta, dict)
+                    and "size" in meta
+                    and member_map[rel_path].file_size != meta["size"]
+                ):
+                    raise ValueError(
+                        f"Size mismatch for '{rel_path}' in {zip_name}: "
+                        f"manifest={meta['size']}, zip={member_map[rel_path].file_size}"
+                    )
 
-    print(f"  [Smoke Test PASS] Checked both archives, required binaries, manifest.json, and SHA256SUMS.txt")
+    print("  [Smoke Test PASS] Checked both archives, required binaries, manifest.json, and SHA256SUMS.txt")
 
 
 def package_release(
