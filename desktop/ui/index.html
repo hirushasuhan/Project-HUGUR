@@ -144,7 +144,7 @@
         <!-- Center: Unified Workspace Controls -->
         <div class="top-nav-center">
           <div class="nav-controls-group">
-            <!-- Model Selector (with Cascading Cloud Provider Flyout Submenus) -->
+            <!-- Unified Model & Memory Selector + Two-Column Popover -->
             <div class="nav-control-item" id="nav-model-picker-wrapper">
               <svg class="box-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="2" width="20" height="8" rx="2" ry="2"></rect><rect x="2" y="14" width="20" height="8" rx="2" ry="2"></rect><line x1="6" y1="6" x2="6.01" y2="6"></line><line x1="6" y1="18" x2="6.01" y2="18"></line></svg>
               <span class="nav-control-label">Model:</span>
@@ -152,11 +152,59 @@
                 <option value="">Loading installed models...</option>
               </select>
               <div class="custom-model-dropdown" id="custom-model-dropdown">
-                <button type="button" class="custom-model-trigger" id="custom-model-trigger" aria-haspopup="true" aria-expanded="false" title="Select AI Model or Strategy">
-                  <span class="cmd-trigger-text" id="cmd-trigger-text">Auto (Balanced Routing)</span>
+                <button type="button" class="custom-model-trigger" id="custom-model-trigger" aria-haspopup="true" aria-expanded="false" title="Select AI model, inspect VRAM fit, switch KV profile, and optimize memory">
+                  <span class="cmd-trigger-summary">
+                    <span class="cmd-trigger-text" id="cmd-trigger-text">Auto (Balanced Routing)</span>
+                    <span class="cmd-trigger-sep hidden" id="cmd-trigger-fit-sep" aria-hidden="true">·</span>
+                    <span class="cmd-trigger-fit hidden" id="cmd-trigger-fit"></span>
+                    <span class="cmd-trigger-sep" id="cmd-trigger-mem-sep" aria-hidden="true">·</span>
+                    <span class="cmd-trigger-mem" id="cmd-trigger-mem">RAM --</span>
+                  </span>
                   <svg class="cmd-chevron" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="6 9 12 15 18 9"></polyline></svg>
                 </button>
-                <div class="custom-model-menu hidden" id="custom-model-menu"></div>
+                <div class="custom-model-menu is-unified-popover hidden" id="custom-model-menu" hidden>
+                  <div class="cmd-popover-col cmd-popover-models-col" id="cmd-models-col"></div>
+                  <div class="cmd-popover-col cmd-popover-memory-col" id="cmd-memory-col">
+                    <div class="cmd-memory-top">
+                      <div class="cmd-group-title cmd-memory-heading">Memory &amp; KV Readiness</div>
+                      <div class="cmd-mem-card" id="popover-mem-ram-card">
+                        <div class="cmd-mem-card-meta">
+                          <div class="cmd-mem-card-label">System RAM:</div>
+                          <div class="cmd-mem-card-val" id="popover-mem-ram-val">Checking RAM...</div>
+                        </div>
+                        <span class="cmd-mem-badge" id="popover-mem-ram-badge">--</span>
+                      </div>
+                      <div class="cmd-mem-card" id="popover-mem-vram-card">
+                        <div class="cmd-mem-card-meta">
+                          <div class="cmd-mem-card-label">GPU VRAM:</div>
+                          <div class="cmd-mem-card-val" id="popover-mem-vram-val">Checking VRAM...</div>
+                        </div>
+                        <span class="cmd-mem-badge" id="popover-mem-vram-badge">--</span>
+                      </div>
+                      <div class="cmd-mem-engines">
+                        <span class="cmd-mem-engines-label">Resident Engines:</span>
+                        <span class="cmd-mem-engines-val" id="popover-mem-engines-val">Idle (none resident)</span>
+                      </div>
+                      <div class="cmd-mem-apps-wrap hidden" id="popover-mem-apps-wrap">
+                        <div class="cmd-mem-apps-label">Top Memory Apps:</div>
+                        <div class="cmd-mem-apps-list" id="popover-mem-apps-list"></div>
+                      </div>
+                      <div class="cmd-mem-profile-wrap">
+                        <label class="cmd-mem-profile-label" for="popover-hw-profile">KV &amp; Context Profile</label>
+                        <select id="popover-hw-profile" class="cmd-mem-profile-select">
+                          <option value="auto_balanced">Auto Balanced (Default)</option>
+                          <option value="max_context">Max Context Window (q8_0 KV)</option>
+                          <option value="max_speed">Max Decode Speed (GPU Priority)</option>
+                          <option value="qlora_training_guard">QLoRA Training Guard (Strict Headroom)</option>
+                        </select>
+                      </div>
+                      <div class="cmd-mem-advisory hidden" id="popover-mem-advisory"></div>
+                    </div>
+                    <button type="button" class="btn btn-primary cmd-optimize-btn" id="btn-popover-optimize-mem">
+                      Optimize &amp; Free Memory
+                    </button>
+                  </div>
+                </div>
               </div>
             </div>
 
@@ -214,11 +262,6 @@
 
           <!-- Header Utilities & Theme Mode Toggle -->
           <div class="header-utils-box">
-            <!-- Pre-Inference Memory Optimizer Pill -->
-            <button type="button" id="header-memory-pill" class="header-memory-pill" title="Check RAM / VRAM & optimize memory before running 27B or FLUX models">
-              <svg class="btn-icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="2"></rect><rect x="9" y="9" width="6" height="6"></rect><line x1="9" y1="1" x2="9" y2="4"></line><line x1="15" y1="1" x2="15" y2="4"></line><line x1="9" y1="20" x2="9" y2="23"></line><line x1="15" y1="20" x2="15" y2="23"></line><line x1="20" y1="9" x2="23" y2="9"></line><line x1="20" y1="14" x2="23" y2="14"></line><line x1="1" y1="9" x2="4" y2="9"></line><line x1="1" y1="14" x2="4" y2="14"></line></svg>
-              <span id="header-memory-text">RAM --</span>
-            </button>
             <!-- Background Downloading Pill -->
             <button type="button" id="header-downloading-pill" class="header-downloading-pill hidden" title="Click to view live model download progress">
               <span class="pulse-indicator"></span>
@@ -817,9 +860,6 @@
             </div>
             <div class="model-storage-actions">
               <span class="storage-free-badge" id="storage-free-display">-- GB Free</span>
-              <button type="button" class="btn btn-secondary btn-sm flex-center-gap" id="btn-models-optimize-ram" title="Unload idle engines & optimize RAM/VRAM before running 27B/FLUX">
-                <span>Optimize RAM / VRAM</span>
-              </button>
               <button type="button" class="btn btn-secondary btn-sm flex-center-gap" id="btn-change-model-path" title="Select custom folder or drive to save models">
                 <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>
                 <span>Change Storage Folder</span>
@@ -3012,30 +3052,6 @@
           <button type="button" class="btn btn-secondary" id="pai-dialog-cancel">Cancel</button>
           <button type="button" class="btn btn-primary" id="pai-dialog-confirm">Confirm</button>
         </div>
-      </div>
-    </div>
-  </div>
-
-  <!-- Memory Optimizer Modal -->
-  <div id="memory-optimizer-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="mem-opt-title">
-    <div class="modal-card" style="max-width: 520px;">
-      <div class="modal-header flex-between">
-        <h3 class="modal-title" id="mem-opt-title" style="margin: 0;">Pre-Inference RAM &amp; VRAM Optimizer</h3>
-        <button type="button" class="btn-close-modal" id="btn-close-mem-opt" title="Close">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
-        </button>
-      </div>
-      <div class="modal-body">
-        <div id="mem-opt-metrics" class="preflight-status-list mb-3"></div>
-        <div id="mem-opt-advisory" class="storage-hint-ok mb-3" style="font-size: 0.85rem;">Checking live memory &amp; resident AI engines...</div>
-        <div id="mem-opt-apps-wrap" class="hidden">
-          <div class="text-xs text-muted mb-1" style="font-weight: 600;">Top External Memory Apps (Close unused tabs/apps if needed):</div>
-          <div id="mem-opt-apps-list" class="text-xs font-mono mem-opt-apps-box"></div>
-        </div>
-      </div>
-      <div class="modal-footer flex-between">
-        <button type="button" class="btn btn-secondary" id="btn-cancel-mem-opt">Close</button>
-        <button type="button" class="btn btn-primary" id="btn-run-mem-opt">Optimize &amp; Free Memory Now</button>
       </div>
     </div>
   </div>
