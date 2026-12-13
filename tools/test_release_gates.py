@@ -1,0 +1,305 @@
+#!/usr/bin/env python3
+"""
+Unit and negative-control tests for release gating, version alignment,
+archive smoke tests, and local preflight checks.
+
+Covers:
+  - tools/check_release_version.py (4 canonical files + opt-in core/Cargo.toml)
+  - tools/package_release.py (version mismatch rejection + post-packaging smoke test)
+  - tools/publish_release.py (fail-closed dirty tree, version mismatch, secret scan)
+  - .github/workflows/windows-ci.yml (workflow_call + preserved triggers/jobs)
+  - .github/workflows/release.yml (3 jobs, needs graph, least-privilege permissions,
+    distinct artifact names)
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+TOOLS_DIR = REPO_ROOT / "tools"
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
+
+from check_release_version import main as check_version_main
+from check_release_version import verify_release_versions
+from package_release import main as package_main
+from package_release import package_release, smoke_test_release
+
+
+def _create_mock_repo(root: Path, version: str = "1.5.4-beta.1", core_version: str = "0.1.0") -> None:
+    """Populate a minimal mock repository with canonical version files and dummy binaries."""
+    (root / "VERSION").write_text(f"{version}\n", encoding="utf-8")
+
+    ui_dir = root / "desktop" / "ui"
+    ui_dir.mkdir(parents=True, exist_ok=True)
+    (ui_dir / "VERSION").write_text(f"{version}\n", encoding="utf-8")
+    (ui_dir / "index.html").write_text("<html><body>HUGUR Studio</body></html>\n", encoding="utf-8")
+
+    tauri_dir = root / "desktop" / "src-tauri"
+    tauri_dir.mkdir(parents=True, exist_ok=True)
+    (tauri_dir / "Cargo.toml").write_text(
+        f'[package]\nname = "hugur-desktop"\nversion = "{version}"\nedition = "2021"\n',
+        encoding="utf-8",
+    )
+    (tauri_dir / "tauri.conf.json").write_text(
+        json.dumps({"productName": "HUGUR Studio", "version": version}, indent=2),
+        encoding="utf-8",
+    )
+
+    core_dir = root / "core"
+    core_dir.mkdir(parents=True, exist_ok=True)
+    (core_dir / "Cargo.toml").write_text(
+        f'[package]\nname = "pai-core"\nversion = "{core_version}"\nedition = "2021"\n',
+        encoding="utf-8",
+    )
+
+    # Dummy release binaries for package_release smoke tests
+    desktop_bin_dir = root / "desktop" / "src-tauri" / "target" / "release"
+    desktop_bin_dir.mkdir(parents=True, exist_ok=True)
+    (desktop_bin_dir / "hugur-desktop.exe").write_bytes(b"MZ-DUMMY-HUGUR-DESKTOP-BIN")
+
+    core_bin_dir = root / "core" / "target" / "release"
+    core_bin_dir.mkdir(parents=True, exist_ok=True)
+    (core_bin_dir / "hugur-core.exe").write_bytes(b"MZ-DUMMY-HUGUR-CORE-BIN")
+    (core_bin_dir / "pai-core.exe").write_bytes(b"MZ-DUMMY-PAI-CORE-BIN")
+
+
+def _init_clean_git_repo(root: Path) -> None:
+    subprocess.run(["git", "init"], cwd=str(root), check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=str(root), check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.name", "Test Maintainer"], cwd=str(root), check=True, capture_output=True)
+    subprocess.run(["git", "add", "."], cwd=str(root), check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "initial commit"], cwd=str(root), check=True, capture_output=True)
+
+
+class TestReleaseVersionCheck(unittest.TestCase):
+    def test_real_repo_versions_align(self) -> None:
+        passed, target, versions, errors = verify_release_versions(repo_root=REPO_ROOT)
+        self.assertTrue(passed, f"Real repo version check failed: {errors}")
+        self.assertEqual(
+            set(versions.keys()),
+            {
+                "VERSION",
+                "desktop/ui/VERSION",
+                "desktop/src-tauri/Cargo.toml",
+                "desktop/src-tauri/tauri.conf.json",
+            },
+        )
+        self.assertTrue(target)
+
+    def test_core_cargo_toml_independent_by_default_and_checked_on_opt_in(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _create_mock_repo(root, version="2.0.0", core_version="0.1.0")
+
+            passed, _, _, errors = verify_release_versions("2.0.0", repo_root=root, include_core_crate=False)
+            self.assertTrue(passed, f"Expected pass when core/Cargo.toml is independent: {errors}")
+
+            passed_opt, _, _, errors_opt = verify_release_versions("2.0.0", repo_root=root, include_core_crate=True)
+            self.assertFalse(passed_opt)
+            self.assertTrue(any("core/Cargo.toml" in e for e in errors_opt))
+
+    def test_negative_control_ui_version_mismatch_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _create_mock_repo(root, version="1.5.4-beta.1")
+            (root / "desktop" / "ui" / "VERSION").write_text("1.5.3\n", encoding="utf-8")
+
+            rc = check_version_main(["--version", "v1.5.4-beta.1", "--repo-root", str(root)])
+            self.assertEqual(rc, 1)
+
+
+class TestPackageReleaseGates(unittest.TestCase):
+    def test_packaging_and_smoke_test_pass_on_aligned_repo(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _create_mock_repo(root, version="1.5.4-beta.1")
+            out_dir = root / "dist"
+
+            rc = package_main(
+                ["--version", "1.5.4-beta.1", "--channel", "beta", "--output-dir", str(out_dir), "--repo-root", str(root)]
+            )
+            self.assertEqual(rc, 0)
+            self.assertTrue((out_dir / "pai-payload-1.5.4-beta.1-win-x64.zip").is_file())
+            self.assertTrue((out_dir / "pai-desktop-1.5.4-beta.1-win-x64.zip").is_file())
+            self.assertTrue((out_dir / "SHA256SUMS.txt").is_file())
+            self.assertTrue((out_dir / "manifest.json").is_file())
+
+            # Standalone verify-only should also succeed
+            rc_verify = package_main(
+                ["--version", "1.5.4-beta.1", "--output-dir", str(out_dir), "--repo-root", str(root), "--verify-only"]
+            )
+            self.assertEqual(rc_verify, 0)
+
+    def test_negative_control_mismatched_ui_version_blocks_packaging(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _create_mock_repo(root, version="1.5.4-beta.1")
+            (root / "desktop" / "ui" / "VERSION").write_text("1.0.0\n", encoding="utf-8")
+            out_dir = root / "dist"
+
+            rc = package_main(
+                ["--version", "1.5.4-beta.1", "--channel", "beta", "--output-dir", str(out_dir), "--repo-root", str(root)]
+            )
+            self.assertEqual(rc, 1)
+            self.assertFalse((out_dir / "pai-payload-1.5.4-beta.1-win-x64.zip").exists())
+
+    def test_negative_control_corrupted_archive_fails_smoke_test(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _create_mock_repo(root, version="1.5.4-beta.1")
+            out_dir = root / "dist"
+            package_release("1.5.4-beta.1", "beta", out_dir, repo_root=root)
+
+            # Corrupt one archive after packaging
+            payload_zip = out_dir / "pai-payload-1.5.4-beta.1-win-x64.zip"
+            payload_zip.write_bytes(b"NOT-A-VALID-ZIP-ARCHIVE")
+
+            rc_verify = package_main(
+                ["--version", "1.5.4-beta.1", "--output-dir", str(out_dir), "--repo-root", str(root), "--verify-only"]
+            )
+            self.assertEqual(rc_verify, 1)
+
+    def test_negative_control_missing_manifest_inside_zip_fails_smoke_test(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _create_mock_repo(root, version="1.5.4-beta.1")
+            out_dir = root / "dist"
+            package_release("1.5.4-beta.1", "beta", out_dir, repo_root=root)
+
+            # Rebuild desktop zip without manifest.json and update checksums to isolate inner zip check
+            desktop_zip = out_dir / "pai-desktop-1.5.4-beta.1-win-x64.zip"
+            tmp_zip = out_dir / "tmp_no_manifest.zip"
+            with zipfile.ZipFile(desktop_zip, "r") as zin, zipfile.ZipFile(tmp_zip, "w", zipfile.ZIP_DEFLATED) as zout:
+                for info in zin.infolist():
+                    if info.filename.replace("\\", "/") == "manifest.json":
+                        continue
+                    zout.writestr(info, zin.read(info.filename))
+            tmp_zip.replace(desktop_zip)
+
+            from package_release import sha256_file
+
+            payload_zip = out_dir / "pai-payload-1.5.4-beta.1-win-x64.zip"
+            h_pay = sha256_file(payload_zip)
+            h_desk = sha256_file(desktop_zip)
+            (out_dir / "SHA256SUMS.txt").write_text(
+                f"{h_pay}  {payload_zip.name}\n{h_desk}  {desktop_zip.name}\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+            outer_manifest = json.loads((out_dir / "manifest.json").read_text(encoding="utf-8"))
+            outer_manifest["files"][desktop_zip.name]["sha256"] = h_desk
+            outer_manifest["files"][desktop_zip.name]["size"] = desktop_zip.stat().st_size
+            (out_dir / "manifest.json").write_text(json.dumps(outer_manifest, indent=2), encoding="utf-8")
+
+            with self.assertRaises(ValueError) as ctx:
+                smoke_test_release("1.5.4-beta.1", out_dir)
+            self.assertIn("manifest.json", str(ctx.exception))
+
+
+class TestPublishReleasePreflight(unittest.TestCase):
+    def _run_publish_dry_run(self, root: Path, version: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [
+                sys.executable,
+                str(TOOLS_DIR / "publish_release.py"),
+                "--version",
+                version,
+                "--dry-run",
+                "--repo-root",
+                str(root),
+            ],
+            capture_output=True,
+            text=True,
+        )
+
+    def test_dry_run_passes_on_clean_aligned_repo(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _create_mock_repo(root, version="1.5.4-beta.1")
+            _init_clean_git_repo(root)
+
+            res = self._run_publish_dry_run(root, "1.5.4-beta.1")
+            self.assertEqual(res.returncode, 0, f"stdout={res.stdout}\nstderr={res.stderr}")
+
+    def test_negative_control_dirty_working_tree_fails_dry_run(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _create_mock_repo(root, version="1.5.4-beta.1")
+            _init_clean_git_repo(root)
+            (root / "uncommitted.txt").write_text("dirty\n", encoding="utf-8")
+
+            res = self._run_publish_dry_run(root, "1.5.4-beta.1")
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("uncommitted", res.stderr.lower())
+
+    def test_negative_control_version_mismatch_fails_dry_run(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _create_mock_repo(root, version="1.5.4-beta.1")
+            _init_clean_git_repo(root)
+
+            res = self._run_publish_dry_run(root, "2.0.0")
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("does not match", res.stderr.lower())
+
+    def test_negative_control_secret_leak_fails_dry_run(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _create_mock_repo(root, version="1.5.4-beta.1")
+            # Construct test token dynamically at runtime per AGENTS.md secret hygiene rule
+            synthetic_token = "".join(["ghp_", "A" * 36])
+            (root / "leaked.txt").write_text(f"token={synthetic_token}\n", encoding="utf-8")
+            _init_clean_git_repo(root)
+
+            res = self._run_publish_dry_run(root, "1.5.4-beta.1")
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("secret scan", res.stderr.lower())
+
+
+class TestWorkflowContracts(unittest.TestCase):
+    def test_windows_ci_has_workflow_call_and_preserves_existing_jobs(self) -> None:
+        text = (REPO_ROOT / ".github" / "workflows" / "windows-ci.yml").read_text(encoding="utf-8")
+        self.assertIn("workflow_call:", text)
+        self.assertIn("branches: [ master, main, build-stage ]", text)
+        self.assertIn("python-research:", text)
+        self.assertIn("rust-core:", text)
+        self.assertIn("linux-portability:", text)
+        self.assertIn("tools/check_secrets.py", text)
+        self.assertIn("tools/check_release_version.py", text)
+
+    def test_release_workflow_structure_and_least_privilege(self) -> None:
+        text = (REPO_ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+        # Workflow-level permissions must be contents: read
+        self.assertRegex(text, r"(?m)^permissions:\n  contents: read$")
+        # Top-level jobs must be exactly verify, build-and-package, publish
+        jobs_block = text.split("\njobs:\n", 1)[1]
+        job_names = re.findall(r"(?m)^  ([a-z0-9-]+):$", jobs_block)
+        self.assertEqual(job_names, ["verify", "build-and-package", "publish"])
+
+        # verify calls windows-ci.yml
+        self.assertIn("uses: ./.github/workflows/windows-ci.yml", text)
+        # Explicit needs dependencies
+        self.assertIn("needs: [verify]", text)
+        self.assertIn("needs: [verify, build-and-package]", text)
+        # contents: write only appears once (inside publish job)
+        self.assertEqual(text.count("contents: write"), 1)
+        publish_section = jobs_block.split("\n  publish:\n", 1)[1]
+        self.assertIn("contents: write", publish_section)
+        # Artifact upload/download v4 with distinct names
+        self.assertIn("actions/upload-artifact@v4", text)
+        self.assertIn("actions/download-artifact@v4", text)
+        self.assertIn("release-archives-", text)
+        self.assertIn("release-metadata-", text)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -5,8 +5,47 @@ on:
     branches: [ master, main, build-stage ]
   pull_request:
     branches: [ master, main, build-stage ]
+  workflow_call:
+    inputs:
+      release_version:
+        description: 'Expected release version (e.g. 1.5.4-beta.1 or v1.5.4-beta.1) to validate against repository version files'
+        required: false
+        type: string
+        default: ''
+      run_release_preflight:
+        description: 'Run release preflight checks (secret scan and version alignment)'
+        required: false
+        type: boolean
+        default: false
 
 jobs:
+  release-preflight:
+    if: ${{ inputs.run_release_preflight || inputs.release_version != '' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Run Secret Leak Scanner
+        run: python tools/check_secrets.py
+
+      - name: Verify Release Version Alignment
+        env:
+          RELEASE_VERSION: ${{ inputs.release_version }}
+        run: |
+          if [ -n "$RELEASE_VERSION" ]; then
+            python tools/check_release_version.py --version "$RELEASE_VERSION"
+          else
+            python tools/check_release_version.py
+          fi
+
   python-research:
     runs-on: windows-latest
     steps:

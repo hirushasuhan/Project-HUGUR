@@ -83,10 +83,12 @@ cargo build --release
 
 ### Cross-Repo, Differential & Pin Audits (run from repo root)
 ```powershell
-python tools/check_secrets.py                        # Tracked-file secret leak scanner
-python tools/check_pins.py                           # Core/research tree & binary pin audit
-python tools/test_shadow_ba_gate.py                  # Shadow BA/BB gate tests
-python tools/windows_parity_run.py                   # Windows real-tree parity regression gate
+python tools/check_secrets.py                                  # Tracked-file secret leak scanner
+python tools/check_release_version.py                          # Release version alignment across VERSION, UI, Cargo, Tauri
+python tools/publish_release.py --version <ver> --dry-run      # Local pre-release gate (clean git, version alignment, secrets)
+python tools/check_pins.py                                     # Core/research tree & binary pin audit
+python tools/test_shadow_ba_gate.py                            # Shadow BA/BB gate tests
+python tools/windows_parity_run.py                             # Windows real-tree parity regression gate
 ```
 
 ### Differential Rust-vs-Python Integration Suites (from `research/`)

@@ -28,14 +28,29 @@ on:
         default: ''
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  build-and-release:
-    name: Build & Publish Release
+  verify:
+    name: Verify CI, Secrets & Version Alignment
+    uses: ./.github/workflows/windows-ci.yml
+    with:
+      release_version: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.version || github.ref_name }}
+      run_release_preflight: true
+
+  build-and-package:
+    name: Build & Package Release
+    needs: [verify]
     runs-on: windows-latest
     env:
       PYTHONIOENCODING: utf-8
+    outputs:
+      version: ${{ steps.vars.outputs.VERSION }}
+      channel: ${{ steps.vars.outputs.CHANNEL }}
+      is_prerelease: ${{ steps.vars.outputs.IS_PRERELEASE }}
+      title: ${{ steps.vars.outputs.TITLE }}
+      notes: ${{ steps.vars.outputs.NOTES }}
+      tag: ${{ steps.vars.outputs.TAG }}
 
     steps:
       - name: Checkout repository
@@ -53,17 +68,24 @@ jobs:
 
       - name: Determine Version & Channel
         id: vars
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+          INPUT_CHANNEL: ${{ github.event.inputs.channel }}
+          INPUT_TITLE: ${{ github.event.inputs.release_title }}
+          INPUT_NOTES: ${{ github.event.inputs.release_notes }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
           python -c "
-          import os, re
-          event_name = '${{ github.event_name }}'
+          import os, re, secrets
+          event_name = os.environ.get('EVENT_NAME', '')
           if event_name == 'workflow_dispatch':
-              ver = '${{ github.event.inputs.version }}'.strip().lstrip('vV')
-              chan = '${{ github.event.inputs.channel }}'.strip()
-              title = '${{ github.event.inputs.release_title }}'.strip() or f'HUGUR AI v{ver}'
-              notes = '''${{ github.event.inputs.release_notes }}'''.strip() or f'Automated release of HUGUR AI (formerly PAI) v{ver}.'
+              ver = os.environ.get('INPUT_VERSION', '').strip().lstrip('vV')
+              chan = os.environ.get('INPUT_CHANNEL', 'stable').strip()
+              title = os.environ.get('INPUT_TITLE', '').strip() or f'HUGUR AI v{ver}'
+              notes = os.environ.get('INPUT_NOTES', '').strip() or f'Automated release of HUGUR AI (formerly PAI) v{ver}.'
           else:
-              tag = '${{ github.ref_name }}'.strip()
+              tag = os.environ.get('REF_NAME', '').strip()
               ver = tag.lstrip('vV')
               chan = 'beta' if re.search(r'(beta|rc|preview|alpha)', ver, re.I) else 'stable'
               title = f'HUGUR AI v{ver}'
@@ -71,12 +93,13 @@ jobs:
           is_pre = 'true' if (chan == 'beta' or bool(re.search(r'(beta|rc|preview|alpha)', ver, re.I))) else 'false'
           gh_out = os.environ.get('GITHUB_OUTPUT')
           if gh_out:
-              with open(gh_out, 'a', encoding='utf-8') as f:
+              delim = f'EOF_{secrets.token_hex(8)}'
+              with open(gh_out, 'a', encoding='utf-8', newline='\n') as f:
                   f.write(f'VERSION={ver}\n')
                   f.write(f'CHANNEL={chan}\n')
                   f.write(f'IS_PRERELEASE={is_pre}\n')
                   f.write(f'TITLE={title}\n')
-                  f.write(f'NOTES={notes}\n')
+                  f.write(f'NOTES<<{delim}\n{notes}\n{delim}\n')
                   f.write(f'TAG=v{ver}\n')
           print(f'Configured Release: Version={ver}, Channel={chan}, IsPrerelease={is_pre}, Tag=v{ver}')
           "
@@ -111,17 +134,59 @@ jobs:
         run: |
           python tools/package_release.py --version "${{ steps.vars.outputs.VERSION }}" --channel "${{ steps.vars.outputs.CHANNEL }}" --output-dir dist
 
+      - name: Upload Release Archives Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-archives-${{ steps.vars.outputs.VERSION }}
+          path: |
+            dist/pai-payload-${{ steps.vars.outputs.VERSION }}-win-x64.zip
+            dist/pai-desktop-${{ steps.vars.outputs.VERSION }}-win-x64.zip
+          if-no-files-found: error
+
+      - name: Upload Release Metadata Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-metadata-${{ steps.vars.outputs.VERSION }}
+          path: |
+            dist/manifest.json
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: [verify, build-and-package]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download Release Archives Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: release-archives-${{ needs.build-and-package.outputs.version }}
+          path: dist
+
+      - name: Download Release Metadata Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: release-metadata-${{ needs.build-and-package.outputs.version }}
+          path: dist
+
+      - name: Verify Downloaded Archive Checksums
+        working-directory: dist
+        run: sha256sum -c SHA256SUMS.txt
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.vars.outputs.TAG }}
-          name: ${{ steps.vars.outputs.TITLE }}
-          body: ${{ steps.vars.outputs.NOTES }}
+          tag_name: ${{ needs.build-and-package.outputs.tag }}
+          name: ${{ needs.build-and-package.outputs.title }}
+          body: ${{ needs.build-and-package.outputs.notes }}
           draft: false
-          prerelease: ${{ steps.vars.outputs.IS_PRERELEASE == 'true' }}
+          prerelease: ${{ needs.build-and-package.outputs.is_prerelease == 'true' }}
           files: |
-            dist/pai-payload-${{ steps.vars.outputs.VERSION }}-win-x64.zip
-            dist/pai-desktop-${{ steps.vars.outputs.VERSION }}-win-x64.zip
+            dist/pai-payload-${{ needs.build-and-package.outputs.version }}-win-x64.zip
+            dist/pai-desktop-${{ needs.build-and-package.outputs.version }}-win-x64.zip
             dist/manifest.json
             dist/SHA256SUMS.txt
         env:
