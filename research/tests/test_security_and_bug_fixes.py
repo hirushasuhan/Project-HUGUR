@@ -231,15 +231,38 @@ class TestBug3SilentExceptLogging(unittest.TestCase):
             )
 
         # bridge_server.py may only keep the 3 pre-logging / logger-itself bootstrap handlers
-        bridge_sites = _ast_bare_except_pass_sites(
-            REPO_ROOT / "desktop" / "bridge_server.py"
+        bridge_path = REPO_ROOT / "desktop" / "bridge_server.py"
+        bridge_sites = _ast_bare_except_pass_sites(bridge_path)
+        # Derive the bootstrap stdio/append_log region from AST function spans rather than
+        # hardcoded line numbers so formatting changes cannot shift the boundary.
+        bridge_tree = ast.parse(
+            bridge_path.read_text(encoding="utf-8"), filename=str(bridge_path)
         )
-        # Verify none remain outside the bootstrap stdio/append_log region (lines < 90 and not line 52 _safe_asdict)
-        non_bootstrap = [(ln, tn) for (ln, tn) in bridge_sites if ln >= 90 or ln < 60]
+        safe_asdict_end: int | None = None
+        append_log_end: int | None = None
+        for node in bridge_tree.body:
+            if isinstance(node, ast.FunctionDef) and node.name == "_safe_asdict":
+                safe_asdict_end = node.end_lineno
+            elif isinstance(node, ast.FunctionDef) and node.name == "append_log":
+                append_log_end = node.end_lineno
+        self.assertIsNotNone(
+            safe_asdict_end, "_safe_asdict not found in bridge_server.py"
+        )
+        self.assertIsNotNone(append_log_end, "append_log not found in bridge_server.py")
+        non_bootstrap = [
+            (ln, tn)
+            for (ln, tn) in bridge_sites
+            if ln <= safe_asdict_end or ln > append_log_end
+        ]
         self.assertEqual(
             non_bootstrap,
             [],
             f"Bare except: pass blocks still present in desktop/bridge_server.py: {non_bootstrap}",
+        )
+        self.assertLessEqual(
+            len(bridge_sites),
+            3,
+            f"Expected at most 3 bootstrap except: pass handlers in desktop/bridge_server.py, got: {bridge_sites}",
         )
 
     def test_exploration_mock_exceptions_emit_log_records(self) -> None:
