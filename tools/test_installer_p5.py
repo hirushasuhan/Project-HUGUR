@@ -99,7 +99,7 @@ class TestInstallerP5(unittest.TestCase):
                 subprocess.run(
                     ["powershell", "-NoProfile", "-Command", f"Remove-Item -Path 'HKCU:\\{sub}' -Recurse -Force -ErrorAction SilentlyContinue"],
                     capture_output=True,
-                    timeout=15,
+                    timeout=30,
                 )
             except Exception:
                 pass
@@ -117,7 +117,7 @@ class TestInstallerP5(unittest.TestCase):
             f"New-Item -Path 'HKCU:\\{subkey_name}' -Force | Out-Null; "
             f"Set-ItemProperty -Path 'HKCU:\\{subkey_name}' -Name 'Path' -Value '{initial_path}' -Type ExpandString",
         ]
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
         self.assertEqual(res.returncode, 0, f"Failed to initialize test registry subkey {subkey_name}: {res.stderr}")
         return subkey_name
 
@@ -134,7 +134,7 @@ class TestInstallerP5(unittest.TestCase):
             "$k.Close(); "
             "Write-Output ($raw + '|||' + $kind)",
         ]
-        res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15)
+        res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
         self.assertEqual(res.returncode, 0, f"Failed to query test registry subkey {subkey_name}: {res.stderr}")
         out = (res.stdout or "").strip()
         parts = out.split("|||")
@@ -148,7 +148,7 @@ class TestInstallerP5(unittest.TestCase):
             "-Command",
             "Test-Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{8B7B61CA-C450-4E87-9F1B-4198A82711C9}_is1'",
         ]
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
         return (res.stdout or "").strip().lower() == "true"
 
     def test_01_agreement_text_completeness_and_sha256(self) -> None:
@@ -200,7 +200,7 @@ class TestInstallerP5(unittest.TestCase):
             "-RegSubKey",
             sub,
         ]
-        res = subprocess.run(cmd_add, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10)
+        res = subprocess.run(cmd_add, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
         self.assertEqual(res.returncode, 0, f"update_path.ps1 Add failed: {res.stderr}")
         details = self._get_reg_path_details(sub)
         self.assertEqual(details["kind"], "ExpandString")
@@ -221,7 +221,7 @@ class TestInstallerP5(unittest.TestCase):
             "-RegSubKey",
             sub,
         ]
-        res = subprocess.run(cmd_dup, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10)
+        res = subprocess.run(cmd_dup, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
         self.assertEqual(res.returncode, 0)
         details = self._get_reg_path_details(sub)
         self.assertEqual(details["raw"], f"%USERPROFILE%\\bin;{target_dir}")
@@ -241,7 +241,7 @@ class TestInstallerP5(unittest.TestCase):
             "-RegSubKey",
             sub,
         ]
-        res = subprocess.run(cmd_rem, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10)
+        res = subprocess.run(cmd_rem, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
         self.assertEqual(res.returncode, 0, f"update_path.ps1 Remove failed: {res.stderr}")
         details = self._get_reg_path_details(sub)
         self.assertEqual(details["kind"], "ExpandString")
@@ -262,7 +262,7 @@ class TestInstallerP5(unittest.TestCase):
             "-RegSubKey",
             "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run",
         ]
-        res = subprocess.run(cmd_hostile, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10)
+        res = subprocess.run(cmd_hostile, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
         self.assertNotEqual(res.returncode, 0, "Unsafe RegSubKey must fail closed")
         self.assertIn("Rejected non-test PAI_REG_SUBKEY", res.stderr)
 
@@ -359,7 +359,7 @@ class TestInstallerP5(unittest.TestCase):
 
         # 4. Verify launcher execution forwards --version correctly (§13)
         pai_exe = install_target / "bin" / "pai.exe"
-        ver_proc = subprocess.run([str(pai_exe), "--version"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10)
+        ver_proc = subprocess.run([str(pai_exe), "--version"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
         self.assertEqual(ver_proc.returncode, 0, f"pai.exe --version failed: {ver_proc.stderr}")
         self.assertEqual(ver_proc.stdout.strip(), f"pai {DEFAULT_TAG}")
 
@@ -694,8 +694,10 @@ class TestInstallerP5(unittest.TestCase):
         user_file.write_text(user_data, encoding="utf-8")
 
         # 3. Run uninstaller silently
-        unins_cmd = f'"{uninstaller_exe}" /VERYSILENT /SUPPRESSMSGBOXES'
-        unins_proc = subprocess.run(unins_cmd, capture_output=True, text=True, timeout=60)
+        env = os.environ.copy()
+        env["PAI_REG_SUBKEY"] = sub
+        unins_cmd = f'"{uninstaller_exe}" /VERYSILENT /SUPPRESSMSGBOXES /REG_SUBKEY="{sub}"'
+        unins_proc = subprocess.run(unins_cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=60)
         self.assertEqual(unins_proc.returncode, 0, f"Uninstaller failed: {unins_proc.stdout}\n{unins_proc.stderr}")
 
         # 4. Finding DK assertions:

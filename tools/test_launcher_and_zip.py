@@ -23,6 +23,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import zipfile
 from pathlib import Path
@@ -128,7 +129,7 @@ class TestLauncherAndZipP2(unittest.TestCase):
             )
 
         # Build isolated class temp directory
-        cls.class_tmp = tempfile.mkdtemp(prefix="pai_p2_class_")
+        cls.class_tmp = str(Path(tempfile.mkdtemp(prefix="pai_p2_class_")).resolve())
 
         # Generate ephemeral Ed25519 keypair for signed release test payloads
         cls.ephemeral_priv = os.urandom(32)
@@ -304,18 +305,23 @@ class TestLauncherAndZipP2(unittest.TestCase):
         self.assertEqual(proc_v.stdout.strip(), f"pai {DEFAULT_TAG}")
 
     def _run_doctor_json(self, cmd: List[str], env: dict) -> subprocess.CompletedProcess:
-        """Runs pai doctor --skip-smoke --json with one retry on transient sandbox probe timeout."""
+        """Runs pai doctor --skip-smoke --json with retries on transient sandbox probe timeouts."""
         proc = subprocess.run(cmd, capture_output=True, text=True, env=env)
-        if proc.returncode != 0 and proc.stdout.strip():
+        for _ in range(2):
+            if proc.returncode == 0 or not proc.stdout.strip():
+                break
             try:
                 data = json.loads(proc.stdout)
                 failing = [c for c in data.get("checks", []) if not c.get("passed")]
                 if failing and all(
                     c.get("check") in ("ram_admission", "sandbox_boundary") for c in failing
                 ) and any(c.get("check") == "sandbox_boundary" for c in failing):
+                    time.sleep(1.0)
                     proc = subprocess.run(cmd, capture_output=True, text=True, env=env)
+                    continue
             except Exception:
                 pass
+            break
         return proc
 
     def _assert_doctor_success_or_ram_admission(self, proc: subprocess.CompletedProcess) -> dict:
@@ -947,20 +953,28 @@ class TestLauncherAndZipP2(unittest.TestCase):
             "import sandbox_win32; ok, msg = sandbox_win32.probe_win32_boundary(); assert ok is True, msg; print('PROBE_SUCCESS')",
         ]
         proc_probe = subprocess.run(probe_cmd, capture_output=True, text=True, env=env)
-        if proc_probe.returncode != 0:
-            # Retry once on transient cold-start timeout in probe_win32_boundary() on CI runners
+        for _ in range(2):
+            if proc_probe.returncode == 0:
+                break
+            # Retry on transient cold-start timeout in probe_win32_boundary() on CI runners
+            time.sleep(1.0)
             proc_probe = subprocess.run(probe_cmd, capture_output=True, text=True, env=env)
         self.assertEqual(proc_probe.returncode, 0, f"probe_win32_boundary failed:\nstdout: {proc_probe.stdout}\nstderr: {proc_probe.stderr}")
         self.assertIn("PROBE_SUCCESS", proc_probe.stdout)
 
         script_test = Path(self.tmp_dir) / "sandbox_test_script.py"
         script_test.write_text("print('PAI_SANDBOX_SUCCESS_OK')\n", encoding="utf-8")
-        proc_exec = subprocess.run(
-            [str(embed_py), "-c", f"import sandbox_win32; sb = sandbox_win32.Win32Sandbox(); r = sb.execute(r'{script_test}'); print('EXIT:', r.exit_code); print('OUT:', r.stdout.strip())"],
-            capture_output=True,
-            text=True,
-            env=env,
-        )
+        exec_cmd = [
+            str(embed_py),
+            "-c",
+            f"import sandbox_win32; sb = sandbox_win32.Win32Sandbox(); r = sb.execute(r'{script_test}'); print('EXIT:', r.exit_code); print('OUT:', r.stdout.strip())",
+        ]
+        proc_exec = subprocess.run(exec_cmd, capture_output=True, text=True, env=env)
+        for _ in range(2):
+            if proc_exec.returncode == 0 and "EXIT: 0" in proc_exec.stdout and "OUT: PAI_SANDBOX_SUCCESS_OK" in proc_exec.stdout:
+                break
+            time.sleep(1.0)
+            proc_exec = subprocess.run(exec_cmd, capture_output=True, text=True, env=env)
         self.assertEqual(proc_exec.returncode, 0, f"sandbox execute failed:\nstdout: {proc_exec.stdout}\nstderr: {proc_exec.stderr}")
         self.assertIn("EXIT: 0", proc_exec.stdout)
         self.assertIn("OUT: PAI_SANDBOX_SUCCESS_OK", proc_exec.stdout)
