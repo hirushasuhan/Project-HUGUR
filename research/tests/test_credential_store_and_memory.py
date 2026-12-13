@@ -8,6 +8,7 @@ import shutil
 import stat
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -144,6 +145,129 @@ class TestAutoMemorySecretAndInjectionGuards(unittest.TestCase):
         self.assertIn("[STRIPPED_MARKER]", formatted)
         self.assertIn("[REDACTED_SECRET]", formatted)
         self.assertNotIn(legacy_secret, formatted)
+
+    def test_concurrent_saves_preserve_all_entries_and_posix_permissions(self) -> None:
+        num_threads = 4
+        entries_per_thread = 25
+        barrier = threading.Barrier(num_threads)
+        errors: list[BaseException] = []
+
+        def worker(tid: int) -> None:
+            try:
+                barrier.wait(timeout=10)
+                for idx in range(entries_per_thread):
+                    self.mgr.save(
+                        "user",
+                        f"t{tid}_entry_{idx:02d}",
+                        f"Content from thread {tid} item {idx}",
+                    )
+            except BaseException as exc:  # pragma: no cover
+                errors.append(exc)
+
+        threads = [threading.Thread(target=worker, args=(tid,)) for tid in range(num_threads)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=30)
+            self.assertFalse(t.is_alive(), "Worker thread did not finish in time")
+
+        self.assertEqual(errors, [])
+
+        user_file = Path(self.tmp_dir) / "user.json"
+        self.assertTrue(user_file.is_file())
+        raw_records = json.loads(user_file.read_text(encoding="utf-8"))
+        self.assertEqual(len(raw_records), num_threads * entries_per_thread)
+        for tid in range(num_threads):
+            for idx in range(entries_per_thread):
+                key = f"t{tid}_entry_{idx:02d}"
+                self.assertIn(key, raw_records)
+                self.assertEqual(raw_records[key]["content"], f"Content from thread {tid} item {idx}")
+
+        listed = self.mgr.list_all("user")["user"]
+        self.assertEqual(len(listed), num_threads * entries_per_thread)
+        self.assertEqual(list(Path(self.tmp_dir).glob("*.tmp")), [])
+
+        if os.name != "nt":
+            mode = stat.S_IMODE(user_file.stat().st_mode)
+            self.assertEqual(mode, 0o600)
+
+    def test_corrupt_json_raises_on_mutations_without_wiping_file(self) -> None:
+        corrupt_payload = '{"broken": '
+        user_file = Path(self.tmp_dir) / "user.json"
+        user_file.write_text(corrupt_payload, encoding="utf-8")
+
+        with self.assertRaises(json.JSONDecodeError):
+            self.mgr.save("user", "new_key", "Should not overwrite corrupt file")
+
+        with self.assertRaises(json.JSONDecodeError):
+            self.mgr.delete("user", "new_key")
+
+        # Corrupt file must remain untouched on disk
+        self.assertEqual(user_file.read_text(encoding="utf-8"), corrupt_payload)
+
+        # Non-mutating reads remain resilient
+        self.assertIsNone(self.mgr.get("user", "new_key"))
+        self.assertEqual(self.mgr.list_all("user")["user"], [])
+
+    def test_atomic_write_cleans_up_temp_file_on_replace_error(self) -> None:
+        self.mgr.save("project", "initial_key", "Original safe value")
+
+        with patch.object(auto_memory.os, "replace", side_effect=OSError("simulated replace failure")):
+            with self.assertRaises(OSError):
+                self.mgr.save("project", "second_key", "New value")
+
+        # No orphaned temp files and existing store intact
+        self.assertEqual(list(Path(self.tmp_dir).glob("*.tmp")), [])
+        loaded = self.mgr.get("project", "initial_key")
+        self.assertIsNotNone(loaded)
+        self.assertEqual(loaded.content, "Original safe value")
+        self.assertIsNone(self.mgr.get("project", "second_key"))
+
+    def test_concurrent_clear_and_save_maintain_valid_store(self) -> None:
+        errors: list[BaseException] = []
+        barrier = threading.Barrier(3)
+
+        def saver() -> None:
+            try:
+                barrier.wait(timeout=10)
+                for idx in range(20):
+                    self.mgr.save("feedback", f"rule_{idx}", f"Preference {idx}")
+            except BaseException as exc:  # pragma: no cover
+                errors.append(exc)
+
+        def clearer() -> None:
+            try:
+                barrier.wait(timeout=10)
+                for _ in range(10):
+                    self.mgr.clear("feedback")
+            except BaseException as exc:  # pragma: no cover
+                errors.append(exc)
+
+        def deleter() -> None:
+            try:
+                barrier.wait(timeout=10)
+                for idx in range(20):
+                    self.mgr.delete("feedback", f"rule_{idx}")
+            except BaseException as exc:  # pragma: no cover
+                errors.append(exc)
+
+        threads = [
+            threading.Thread(target=saver),
+            threading.Thread(target=clearer),
+            threading.Thread(target=deleter),
+        ]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=30)
+            self.assertFalse(t.is_alive())
+
+        self.assertEqual(errors, [])
+        self.assertEqual(list(Path(self.tmp_dir).glob("*.tmp")), [])
+        feedback_file = Path(self.tmp_dir) / "feedback.json"
+        if feedback_file.exists():
+            parsed = json.loads(feedback_file.read_text(encoding="utf-8"))
+            self.assertIsInstance(parsed, dict)
 
 
 class TestCredentialStore(unittest.TestCase):
