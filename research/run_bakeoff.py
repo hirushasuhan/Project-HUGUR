@@ -13,7 +13,7 @@ import re
 import sys
 import threading
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from eval_sets.hidden_tests.test_coding_tasks import HIDDEN_TESTS
@@ -38,7 +38,7 @@ def extract_python_code(raw_text: str) -> str:
     return raw_text.strip()
 
 
-def run_with_timeout(fn: Any, args: tuple = (), timeout: float = 2.0) -> Tuple[bool, Any]:
+def run_with_timeout(fn: Any, args: tuple = (), timeout: float = 2.0) -> tuple[bool, Any]:
     """Runs a callable in a worker thread with timeout to contain infinite loops."""
     res_box = [False, None]
 
@@ -64,7 +64,7 @@ def run_with_timeout(fn: Any, args: tuple = (), timeout: float = 2.0) -> Tuple[b
 from safe_code_runner import run_isolated_task_eval
 
 
-def evaluate_coding_task(code_str: str, entry_point: str, test_fns: List[Any], timeout_sec: float = 2.0) -> Tuple[bool, str]:
+def evaluate_coding_task(code_str: str, entry_point: str, test_fns: list[Any], timeout_sec: float = 2.0) -> tuple[bool, str]:
     """Evaluates untrusted model code against hidden unit tests in an isolated sandbox subprocess."""
     for idx, test_fn in enumerate(test_fns):
         passed, msg = run_isolated_task_eval(code_str, entry_point, test_fn, timeout_sec=timeout_sec)
@@ -77,8 +77,8 @@ def evaluate_model_bakeoff(
     model_name: str,
     base_url: str = "http://127.0.0.1:11434/v1",
     ollama_base: str = "http://127.0.0.1:11434",
-    think: Optional[bool] = None,
-) -> Dict[str, Any]:
+    think: bool | None = None,
+) -> dict[str, Any]:
     think_label = f" (think={think})" if think is not None else ""
     print(f"\n=======================================================")
     print(f"BAKE-OFF EVALUATION: {model_name}{think_label}")

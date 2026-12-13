@@ -17,7 +17,8 @@ import re
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any, Dict, List, Optional, Tuple
+from collections.abc import Sequence
+from typing import Any
 from urllib.parse import urlsplit
 
 try:
@@ -71,7 +72,7 @@ class _GuardedRedirect(urllib.request.HTTPRedirectHandler):
         return new_req
 
 
-def _read_bounded(resp: Any, max_bytes: int) -> Tuple[bytes, bool]:
+def _read_bounded(resp: Any, max_bytes: int) -> tuple[bytes, bool]:
     """Read up to max_bytes from resp while remaining compatible with zero-arg mocks."""
     try:
         raw = resp.read(max_bytes + 1)
@@ -103,7 +104,7 @@ def _guarded_urlopen(req_or_url: Any, timeout: float = 8.0, allow_private: bool 
     return opener.open(req_or_url, timeout=timeout)
 
 
-def _is_safe_grounding_text(verifier: DataVerifier, text: str, source: str = "") -> Tuple[bool, str]:
+def _is_safe_grounding_text(verifier: DataVerifier, text: str, source: str = "") -> tuple[bool, str]:
     """Screen grounding text via DataVerifier for prompt-injection and spam payloads."""
     if not text or not text.strip():
         return False, ""
@@ -122,7 +123,7 @@ def _is_safe_grounding_text(verifier: DataVerifier, text: str, source: str = "")
     normalized = sanitize_text_content(clean.encode("utf-8", errors="replace"))
     return True, normalized
 
-_WEATHER_CODE_MAP: Dict[int, Tuple[str, str, str]] = {
+_WEATHER_CODE_MAP: dict[int, tuple[str, str, str]] = {
     0: ("Clear sky", "පැහැදිලි අහස", "☀"),
     1: ("Mainly clear", "ප්‍රධාන වශයෙන් පැහැදිලි", ""),
     2: ("Partly cloudy", "වලාකුළු ස්වල්පයක් සහිත", "⛅"),
@@ -158,7 +159,7 @@ def set_internet_enabled(enabled: bool) -> None:
     os.environ["PAI_INTERNET_ENABLED"] = "1" if enabled else "0"
 
 
-def geocode_location(location_name: str, timeout: float = 5.0) -> Optional[Tuple[float, float, str, str]]:
+def geocode_location(location_name: str, timeout: float = 5.0) -> tuple[float, float, str, str] | None:
     """Geocode a city or country name to (latitude, longitude, resolved_name, country)."""
     if not is_internet_enabled():
         return None
@@ -190,7 +191,7 @@ def geocode_location(location_name: str, timeout: float = 5.0) -> Optional[Tuple
     return 6.9271, 79.8612, fallback_city, "Sri Lanka"
 
 
-def fetch_live_weather(query: str = "", timeout: float = 6.0) -> Tuple[bool, str, Dict[str, Any]]:
+def fetch_live_weather(query: str = "", timeout: float = 6.0) -> tuple[bool, str, dict[str, Any]]:
     """Fetch live real-time weather and 7-day forecast from Open-Meteo API.
 
     Returns (success, formatted_message, raw_data_dict).
@@ -253,7 +254,7 @@ def fetch_live_weather(query: str = "", timeout: float = 6.0) -> Tuple[bool, str
     ]
 
     daily = data.get("daily")
-    daily_rows: List[Dict[str, Any]] = []
+    daily_rows: list[dict[str, Any]] = []
     if isinstance(daily, dict):
         dates = daily.get("time") or []
         tmax = daily.get("temperature_2m_max") or []
@@ -330,10 +331,10 @@ def _clean_html_text(text: str) -> str:
 
 def filter_relevant_citations(
     query: str,
-    citations: Sequence[Dict[str, str]],
+    citations: Sequence[dict[str, str]],
     response_text: str = "",
     max_items: int = 4,
-) -> List[Dict[str, str]]:
+) -> list[dict[str, str]]:
     """Filter out unrelated or zero-overlap web citations against the query & answer."""
     if not citations:
         return []
@@ -352,7 +353,7 @@ def filter_relevant_citations(
     if not q_tokens:
         return []
 
-    scored: List[Tuple[int, int, Dict[str, str]]] = []
+    scored: list[tuple[int, int, dict[str, str]]] = []
     seen_urls: set[str] = set()
     for idx, item in enumerate(citations):
         if not isinstance(item, dict):
@@ -384,7 +385,7 @@ def filter_relevant_citations(
     return [tup[2] for tup in scored[:max_items]]
 
 
-def search_duckduckgo_lite(query: str, max_results: int = 5, timeout: float = 6.0) -> List[Dict[str, str]]:
+def search_duckduckgo_lite(query: str, max_results: int = 5, timeout: float = 6.0) -> list[dict[str, str]]:
     """Performs live web search using DuckDuckGo Lite to retrieve real, current web snippets."""
     url = "https://lite.duckduckgo.com/lite/"
     data = urllib.parse.urlencode({"q": query}).encode("utf-8")
@@ -433,7 +434,7 @@ def search_duckduckgo_lite(query: str, max_results: int = 5, timeout: float = 6.
     return results
 
 
-def search_wikidata_entities(query: str, max_results: int = 3, timeout: float = 4.0) -> List[Dict[str, str]]:
+def search_wikidata_entities(query: str, max_results: int = 3, timeout: float = 4.0) -> list[dict[str, str]]:
     """Query Wikidata Knowledge Graph for structured, authoritative entity definitions and relations."""
     q = (query or "").strip()
     if not q:
@@ -460,7 +461,7 @@ def search_wikidata_entities(query: str, max_results: int = 3, timeout: float = 
     return results
 
 
-def search_openalex_works(query: str, max_results: int = 3, timeout: float = 4.0) -> List[Dict[str, str]]:
+def search_openalex_works(query: str, max_results: int = 3, timeout: float = 4.0) -> list[dict[str, str]]:
     """Query OpenAlex global scholarly graph for verified peer-reviewed publications and research."""
     q = (query or "").strip()
     if not q:
@@ -490,7 +491,7 @@ def search_openalex_works(query: str, max_results: int = 3, timeout: float = 4.0
     return results
 
 
-def search_web(query: str, max_results: int = 5, timeout: float = 6.0) -> Tuple[bool, str, List[Dict[str, str]]]:
+def search_web(query: str, max_results: int = 5, timeout: float = 6.0) -> tuple[bool, str, list[dict[str, str]]]:
     """Perform multi-source verified web search using DuckDuckGo Lite, Wikipedia, and Tech News."""
     if not is_internet_enabled():
         return False, "Internet access is disabled in HUGUR settings (/internet on to enable).", []
@@ -499,7 +500,7 @@ def search_web(query: str, max_results: int = 5, timeout: float = 6.0) -> Tuple[
     if not q:
         return False, "Search query cannot be empty.", []
 
-    results: List[Dict[str, str]] = []
+    results: list[dict[str, str]] = []
     seen_titles = set()
 
     def add_result(title: str, url: str, snippet: str, source: str) -> None:
@@ -673,7 +674,7 @@ def search_web(query: str, max_results: int = 5, timeout: float = 6.0) -> Tuple[
     return True, msg, results[:max_results]
 
 
-def fetch_live_currency_rate(query: str, timeout: float = 5.0) -> Tuple[bool, str, Dict[str, Any]]:
+def fetch_live_currency_rate(query: str, timeout: float = 5.0) -> tuple[bool, str, dict[str, Any]]:
     """Fetch live authoritative foreign exchange rates for currencies mentioned in query."""
     q_low = (query or "").lower()
     currency_keywords = (
@@ -717,7 +718,7 @@ def fetch_live_currency_rate(query: str, timeout: float = 5.0) -> Tuple[bool, st
     return False, "", {}
 
 
-def get_live_grounding_context(query: str, timeout: float = 6.0) -> Tuple[bool, str, List[Dict[str, str]]]:
+def get_live_grounding_context(query: str, timeout: float = 6.0) -> tuple[bool, str, list[dict[str, str]]]:
     """Retrieve screened, untrusted-envelope-wrapped real-time context for prompt grounding."""
     if not is_internet_enabled():
         return False, "", []
@@ -782,7 +783,7 @@ def get_live_grounding_context(query: str, timeout: float = 6.0) -> Tuple[bool, 
         return False, "", []
 
     xml_snippets = ["<search_results>"]
-    safe_results: List[Dict[str, str]] = []
+    safe_results: list[dict[str, str]] = []
     for r in results[:4]:
         raw_url = str(r.get("url", "")).strip()
         if not raw_url.lower().startswith(("http://", "https://")):
@@ -841,7 +842,7 @@ def get_live_grounding_context(query: str, timeout: float = 6.0) -> Tuple[bool, 
     return True, wrapped + reference_note, filtered_results
 
 
-def fetch_url_text(url: str, max_chars: int = 6000, timeout: float = 8.0) -> Tuple[bool, str]:
+def fetch_url_text(url: str, max_chars: int = 6000, timeout: float = 8.0) -> tuple[bool, str]:
     """Safely fetch a webpage and extract clean readable text."""
     if not is_internet_enabled():
         return False, "Internet access is disabled in HUGUR settings."

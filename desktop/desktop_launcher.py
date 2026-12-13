@@ -17,7 +17,6 @@ import urllib.request
 import webbrowser
 from http.server import ThreadingHTTPServer
 from pathlib import Path
-from typing import Optional, Tuple
 
 # Ensure search paths include research and repo/install root
 _CURR_DIR = Path(__file__).resolve().parent
@@ -104,7 +103,7 @@ def is_bridge_server_running(timeout: float = 0.8) -> bool:
         return False
 
 
-def start_bridge_server() -> Tuple[bool, Optional[ThreadingHTTPServer], int, str]:
+def start_bridge_server() -> tuple[bool, ThreadingHTTPServer | None, int, str]:
     """Start bridge server if not already active. Returns (ok, server_instance, port, token)."""
     try:
         try:
@@ -125,7 +124,7 @@ def start_bridge_server() -> Tuple[bool, Optional[ThreadingHTTPServer], int, str
     return False, None, 8765, ""
 
 
-def find_native_desktop_executable() -> Optional[str]:
+def find_native_desktop_executable() -> str | None:
     """Find native HUGUR Studio Tauri release binary (preferring hugur-desktop.exe, fallback pai-desktop.exe)."""
     cand_paths = [
         _CURR_DIR / "src-tauri" / "target" / "release" / "hugur-desktop.exe",
@@ -145,7 +144,7 @@ def find_native_desktop_executable() -> Optional[str]:
     return None
 
 
-def find_browser_app_executable() -> Optional[str]:
+def find_browser_app_executable() -> str | None:
     """Find Google Chrome, Microsoft Edge, or Brave executable for standalone App Mode."""
     # Check standard Windows directories (Chrome preferred for standalone PWA isolation)
     std_paths = [
@@ -169,7 +168,7 @@ def find_browser_app_executable() -> Optional[str]:
     return None
 
 
-def launch_desktop_app(wait_for_exit: bool = False) -> Tuple[bool, str]:
+def launch_desktop_app(wait_for_exit: bool = False) -> tuple[bool, str]:
     """Launch HUGUR Studio exclusively in native desktop application mode."""
     ok_server, server_instance, actual_port, token = start_bridge_server()
     if not ok_server:

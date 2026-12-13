@@ -17,7 +17,8 @@ import json
 import re
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any
+from collections.abc import Callable
 from urllib.parse import urlparse
 
 if __package__ == "research":
@@ -33,11 +34,11 @@ _UI_URI_RE = re.compile(r"^ui://[a-z0-9][a-z0-9\-_]*/[a-z0-9][a-z0-9\-_/.]*$", r
 
 @dataclass
 class McpAppCspConfig:
-    connect_domains: List[str] = field(default_factory=list)
-    resource_domains: List[str] = field(default_factory=list)
-    frame_domains: List[str] = field(default_factory=list)
+    connect_domains: list[str] = field(default_factory=list)
+    resource_domains: list[str] = field(default_factory=list)
+    frame_domains: list[str] = field(default_factory=list)
 
-    def to_meta(self) -> Dict[str, List[str]]:
+    def to_meta(self) -> dict[str, list[str]]:
         return {
             "connectDomains": list(self.connect_domains),
             "resourceDomains": list(self.resource_domains),
@@ -54,7 +55,7 @@ class McpUiResource:
     mime_type: str = MCP_APP_MIME
     csp: McpAppCspConfig = field(default_factory=McpAppCspConfig)
 
-    def to_descriptor(self) -> Dict[str, Any]:
+    def to_descriptor(self) -> dict[str, Any]:
         return {
             "uri": self.uri,
             "title": self.title,
@@ -65,7 +66,7 @@ class McpUiResource:
         }
 
 
-def validate_ui_resource(res: McpUiResource) -> Tuple[bool, str]:
+def validate_ui_resource(res: McpUiResource) -> tuple[bool, str]:
     """Validates URI, MIME, 10 MiB size cap, and strict CSP invariants (`T50`)."""
     if not _UI_URI_RE.match(res.uri or ""):
         return False, f"Invalid MCP App URI '{res.uri}' (must match ui://<namespace>/<path>)."
@@ -429,9 +430,9 @@ class McpAppsHostManager:
     """Registry and secure dispatcher for SEP-1865 `ui://` workstation panes."""
 
     def __init__(self) -> None:
-        self._resources: Dict[str, McpUiResource] = {}
-        self._tool_handlers: Dict[str, Tuple[bool, Callable[[Dict[str, Any]], Dict[str, Any]]]] = {}
-        self._feedback_notes: List[Dict[str, Any]] = []
+        self._resources: dict[str, McpUiResource] = {}
+        self._tool_handlers: dict[str, tuple[bool, Callable[[dict[str, Any]], dict[str, Any]]]] = {}
+        self._feedback_notes: list[dict[str, Any]] = []
         self._register_defaults()
 
     def _register_defaults(self) -> None:
@@ -479,7 +480,7 @@ class McpAppsHostManager:
         # Register safe app-only feedback default handler (bridge attaches live graph/abort hooks)
         self.register_tool("save_eval_feedback", destructive=True, handler=self._default_save_eval_feedback)
 
-    def _default_save_eval_feedback(self, args: Dict[str, Any]) -> Dict[str, Any]:
+    def _default_save_eval_feedback(self, args: dict[str, Any]) -> dict[str, Any]:
         note = ingest.defang_envelope_markers(str(args.get("note") or "")[:600])
         if ingest.scan_secret_content(note) is not None:
             raise ValueError("Blocked secret-bearing eval note.")
@@ -494,13 +495,13 @@ class McpAppsHostManager:
             raise ValueError(err)
         self._resources[res.uri] = res
 
-    def register_tool(self, name: str, *, destructive: bool, handler: Callable[[Dict[str, Any]], Dict[str, Any]]) -> None:
+    def register_tool(self, name: str, *, destructive: bool, handler: Callable[[dict[str, Any]], dict[str, Any]]) -> None:
         self._tool_handlers[str(name)] = (bool(destructive), handler)
 
-    def list_resources(self) -> List[Dict[str, Any]]:
+    def list_resources(self) -> list[dict[str, Any]]:
         return [r.to_descriptor() for r in self._resources.values()]
 
-    def get_resource_payload(self, uri: str) -> Optional[Dict[str, Any]]:
+    def get_resource_payload(self, uri: str) -> dict[str, Any] | None:
         res = self._resources.get(uri)
         if not res:
             return None
@@ -516,10 +517,10 @@ class McpAppsHostManager:
     def dispatch_app_tool_call(
         self,
         tool_name: str,
-        arguments: Optional[Dict[str, Any]] = None,
+        arguments: dict[str, Any] | None = None,
         *,
         confirm: bool = False,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """Executes an MCP App `callServerTool` request with HITL enforcement (`T50`)."""
         if tool_name not in self._tool_handlers:
             return {"ok": False, "error": f"Unknown MCP App tool '{tool_name}'."}

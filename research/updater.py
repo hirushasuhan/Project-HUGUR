@@ -31,7 +31,6 @@ import shutil
 import stat
 import tempfile
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple
 
 import ed25519_ref
 import pai_core_bridge
@@ -51,11 +50,11 @@ class UpdateRejected(Exception):
 class VerifiedRelease:
     version: str
     key_id: str
-    files: List[str]
-    manifest: Dict
+    files: list[str]
+    manifest: dict
 
 
-def parse_version(v: str) -> Tuple[int, int, int]:
+def parse_version(v: str) -> tuple[int, int, int]:
     if not isinstance(v, str) or not _VERSION_RE.fullmatch(v):
         raise UpdateRejected(f"bad version '{v}'")
     parts = v.split(".")
@@ -129,7 +128,7 @@ class Updater:
         if not _SHA_RE.match(const_sha):
             raise ValueError(f"invalid constitution_sha256: {const_sha}")
         self.constitution_sha256: str = const_sha
-        self.keys: Dict[str, bytes] = {}
+        self.keys: dict[str, bytes] = {}
         for k in trust["keys"]:
             hex_key = k.get("public_hex", "")
             if not isinstance(hex_key, str) or len(hex_key) != 64 or not all(c in "0123456789abcdefABCDEF" for c in hex_key):
@@ -149,13 +148,13 @@ class Updater:
         self._current_path = os.path.join(install_root, "current.json")
 
     # ------------------------------------------------------------------ state
-    def _state(self) -> Dict:
+    def _state(self) -> dict:
         if os.path.exists(self._state_path):
             with open(self._state_path, encoding="utf-8") as f:
                 return json.load(f)
         return {"highest_seen": "0.0.0"}
 
-    def current_version(self) -> Optional[str]:
+    def current_version(self) -> str | None:
         if not os.path.exists(self._current_path):
             return None
         with open(self._current_path, encoding="utf-8") as f:

@@ -23,25 +23,26 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any
+from collections.abc import Callable
 
 
 @dataclass
 class CouncilResult:
     prompt: str
-    models: List[str]
-    individual_responses: Dict[str, str]
-    agreements: List[Dict[str, Any]]
-    disagreements: List[Dict[str, Any]]
-    unique_discoveries: List[Dict[str, Any]]
+    models: list[str]
+    individual_responses: dict[str, str]
+    agreements: list[dict[str, Any]]
+    disagreements: list[dict[str, Any]]
+    unique_discoveries: list[dict[str, Any]]
     synthesis: str
     formatted_markdown: str
     timestamp: float = field(default_factory=time.time)
     confidence: float = 0.75
     judge_used: bool = False
-    judge_scores: Dict[str, float] = field(default_factory=dict)
-    rebuttals: Dict[str, List[Dict[str, str]]] = field(default_factory=dict)
-    contested_claims: List[Dict[str, Any]] = field(default_factory=list)
+    judge_scores: dict[str, float] = field(default_factory=dict)
+    rebuttals: dict[str, list[dict[str, str]]] = field(default_factory=dict)
+    contested_claims: list[dict[str, Any]] = field(default_factory=list)
 
 
 COUNCIL_FRAMING_TEMPLATE = (
@@ -55,10 +56,10 @@ COUNCIL_FRAMING_TEMPLATE = (
 class ModelCouncilRunner:
     """Orchestrates multi-model deliberation and produces consensus synthesis."""
 
-    def __init__(self, workspace_path: Optional[str] = None):
+    def __init__(self, workspace_path: str | None = None):
         self.workspace_path = workspace_path or str(Path.cwd())
 
-    def get_default_models(self, active_model: Optional[str] = None) -> List[str]:
+    def get_default_models(self, active_model: str | None = None) -> list[str]:
         """Returns the active multi-model council lineup."""
         override = os.environ.get("PAI_COUNCIL_MODELS")
         if override:
@@ -110,13 +111,13 @@ class ModelCouncilRunner:
     def run(
         self,
         prompt: str,
-        models: Optional[List[str]] = None,
-        generator_fn: Optional[Callable[[str, str], str]] = None,
-        active_model: Optional[str] = None,
-        grounding_context: Optional[str] = None,
-        clock_context: Optional[str] = None,
+        models: list[str] | None = None,
+        generator_fn: Callable[[str, str], str] | None = None,
+        active_model: str | None = None,
+        grounding_context: str | None = None,
+        clock_context: str | None = None,
         deep_deliberate: bool = False,
-        judge_fn: Optional[Callable[[str, str], str]] = None,
+        judge_fn: Callable[[str, str], str] | None = None,
         rebuttal_round: bool = False,
     ) -> CouncilResult:
         """Runs blind parallel council deliberation + optional anonymous Round 2 rebuttal & judge."""
@@ -124,7 +125,7 @@ class ModelCouncilRunner:
         if len(target_models) < 2:
             target_models = ["qwen3.5:4b", "llama3.2:3b"]
 
-        responses: Dict[str, str] = {}
+        responses: dict[str, str] = {}
 
         if generator_fn is None:
             try:
@@ -151,7 +152,7 @@ class ModelCouncilRunner:
             f"{deep_section}"
         )
 
-        def _invoke_one(m_name: str) -> Tuple[str, str]:
+        def _invoke_one(m_name: str) -> tuple[str, str]:
             try:
                 rep = gen_callable(m_name, council_prompt)
                 return m_name, (rep.strip() if rep else "[Model produced empty response]")
@@ -163,13 +164,13 @@ class ModelCouncilRunner:
                 responses[m_name] = rep_txt
 
         # Optional Round 2: Anonymous peer rebuttal (UPHOLD / REJECT / CONCEDE / MISSED)
-        rebuttals: Dict[str, List[Dict[str, str]]] = {}
-        contested_claims: List[Dict[str, Any]] = []
+        rebuttals: dict[str, list[dict[str, str]]] = {}
+        contested_claims: list[dict[str, Any]] = []
         if rebuttal_round and len(target_models) >= 2:
             rebuttals, contested_claims = self._run_anonymous_rebuttal(prompt, responses, gen_callable)
 
         # Phase 2: Compute Agreement, Disagreement, and Synthesis (with optional Judge rubric)
-        judge_scores: Dict[str, float] = {}
+        judge_scores: dict[str, float] = {}
         judge_used = False
         if judge_fn is not None and len(target_models) >= 2:
             judge_scores, judge_used = self._run_pairwise_judge(prompt, responses, judge_fn)
@@ -203,14 +204,14 @@ class ModelCouncilRunner:
     def _run_anonymous_rebuttal(
         self,
         prompt: str,
-        responses: Dict[str, str],
+        responses: dict[str, str],
         gen_callable: Callable[[str, str], str],
-    ) -> Tuple[Dict[str, List[Dict[str, str]]], List[Dict[str, Any]]]:
+    ) -> tuple[dict[str, list[dict[str, str]]], list[dict[str, Any]]]:
         """Round 2 anonymized debate: each model reviews blinded peer drafts via UPHOLD/REJECT/CONCEDE/MISSED."""
         models = list(responses.keys())
         labels = [f"Reviewer {chr(65 + idx)}" for idx in range(len(models))]
-        rebuttals: Dict[str, List[Dict[str, str]]] = {}
-        contested: List[Dict[str, Any]] = []
+        rebuttals: dict[str, list[dict[str, str]]] = {}
+        contested: list[dict[str, Any]] = []
         for idx, model in enumerate(models):
             peers = []
             for p_idx, peer_m in enumerate(models):
@@ -225,7 +226,7 @@ class ModelCouncilRunner:
             )
             try:
                 raw_reb = gen_callable(model, reb_prompt) or ""
-                entries: List[Dict[str, str]] = []
+                entries: list[dict[str, str]] = []
                 for m_tag in re.finditer(r"^\s*(UPHOLD|REJECT|CONCEDE|MISSED)\s*[:\-]\s*(.+)$", raw_reb, re.IGNORECASE | re.MULTILINE):
                     stance = m_tag.group(1).upper()
                     point = m_tag.group(2).strip()[:240]
@@ -241,14 +242,14 @@ class ModelCouncilRunner:
     def _run_pairwise_judge(
         self,
         prompt: str,
-        responses: Dict[str, str],
+        responses: dict[str, str],
         judge_fn: Callable[[str, str], str],
-    ) -> Tuple[Dict[str, float], bool]:
+    ) -> tuple[dict[str, float], bool]:
         """
         LLM-as-a-Judge 1-5 rubric scoring with swapped presentation order to mitigate position bias.
         """
         models = list(responses.keys())
-        totals: Dict[str, List[float]] = {m: [] for m in models}
+        totals: dict[str, list[float]] = {m: [] for m in models}
         used = False
         for i in range(len(models)):
             for j in range(i + 1, len(models)):
@@ -282,14 +283,14 @@ class ModelCouncilRunner:
     def _analyze_responses(
         self,
         prompt: str,
-        responses: Dict[str, str],
-        judge_scores: Optional[Dict[str, float]] = None,
-    ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]]]:
+        responses: dict[str, str],
+        judge_scores: dict[str, float] | None = None,
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
         """Extracts convergence, divergence, and unique findings from candidate replies."""
         models = list(responses.keys())
-        agreements: List[Dict[str, Any]] = []
-        disagreements: List[Dict[str, Any]] = []
-        uniques: List[Dict[str, Any]] = []
+        agreements: list[dict[str, Any]] = []
+        disagreements: list[dict[str, Any]] = []
+        uniques: list[dict[str, Any]] = []
 
         first_m, second_m = models[0], models[1]
         text_a = responses[first_m].lower()
@@ -387,10 +388,10 @@ class ModelCouncilRunner:
     def _build_synthesis(
         self,
         prompt: str,
-        responses: Dict[str, str],
-        agreements: List[Dict[str, Any]],
-        disagreements: List[Dict[str, Any]],
-        judge_scores: Optional[Dict[str, float]] = None,
+        responses: dict[str, str],
+        agreements: list[dict[str, Any]],
+        disagreements: list[dict[str, Any]],
+        judge_scores: dict[str, float] | None = None,
     ) -> str:
         """Synthesizes an authoritative model-forward prose analysis."""
         models = list(responses.keys())
@@ -426,10 +427,10 @@ class ModelCouncilRunner:
     def format_markdown(
         self,
         prompt: str,
-        models: List[str],
-        agreements: List[Dict[str, Any]],
-        disagreements: List[Dict[str, Any]],
-        uniques: List[Dict[str, Any]],
+        models: list[str],
+        agreements: list[dict[str, Any]],
+        disagreements: list[dict[str, Any]],
+        uniques: list[dict[str, Any]],
         synthesis: str,
     ) -> str:
         """Formats the result into the Perplexity Model Council production format."""

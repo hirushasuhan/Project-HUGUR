@@ -37,7 +37,7 @@ import shutil
 import tempfile
 import threading
 import unittest
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 import _bootstrap  # noqa: F401
 import pai
@@ -49,7 +49,7 @@ class MockDocsServer:
 
     def __init__(self):
         self.handler_fn = None
-        self.requests: List[Dict[str, Any]] = []
+        self.requests: list[dict[str, Any]] = []
 
         outer = self
 

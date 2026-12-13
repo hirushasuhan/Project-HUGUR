@@ -34,7 +34,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from config import (
@@ -113,14 +113,14 @@ def probe_gpu() -> str:
     return "Integrated / Standard Display (No discrete GPU probed)"
 
 
-def probe_ollama_server(base_url: str = "http://127.0.0.1:11434") -> Dict[str, Any]:
+def probe_ollama_server(base_url: str = "http://127.0.0.1:11434") -> dict[str, Any]:
     """Probes local Ollama model server on loopback."""
     parts = urllib.parse.urlsplit(base_url)
     hostname = (parts.hostname or "").lower()
     if hostname not in ("127.0.0.1", "localhost", "::1", "[::1]"):
         raise ValueError(f"Ollama server probe must be local loopback, got '{base_url}'")
 
-    out: Dict[str, Any] = {
+    out: dict[str, Any] = {
         "reachable": False,
         "endpoint": base_url,
         "version": None,
@@ -172,7 +172,7 @@ def probe_ollama_server(base_url: str = "http://127.0.0.1:11434") -> Dict[str, A
     return out
 
 
-def _run_doctor_smoke_tests() -> List[Dict[str, Any]]:
+def _run_doctor_smoke_tests() -> list[dict[str, Any]]:
     """
     Runs fast, deterministic in-process smoke tests for `code`, `analyze`, `docs`, and `forecast`
     against a local loopback mock HTTP server without touching user files.
@@ -185,7 +185,7 @@ def _run_doctor_smoke_tests() -> List[Dict[str, Any]]:
     import threading
     from unittest import mock
 
-    results: List[Dict[str, Any]] = []
+    results: list[dict[str, Any]] = []
     tmp_dir = tempfile.mkdtemp(prefix="pai_doctor_smoke_")
 
     class _SmokeHandler(http.server.BaseHTTPRequestHandler):
@@ -417,7 +417,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
 
     # Per-task-class routing admission check
     budget = snap.get("budget")
-    task_routes: Dict[str, Any] = {}
+    task_routes: dict[str, Any] = {}
     for t_cls in ("code", "analyze", "docs", "forecast", "chat"):
         try:
             dec = router.route(t_cls, budget=budget)
@@ -480,7 +480,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         and len(ingest_limits.get("secret_deny_patterns", [])) > 0
     )
 
-    checks_table: List[Dict[str, Any]] = [
+    checks_table: list[dict[str, Any]] = [
         {
             "check": "os_telemetry",
             "passed": os_ok,
@@ -1107,10 +1107,10 @@ def _truncate_repetitive_loops(text: str) -> str:
 def call_model_generate(
     model_name: str,
     prompt: str,
-    base_url: Optional[str] = None,
-    timeout: Optional[float] = None,
-    temperature: Optional[float] = None,
-    seed: Optional[int] = None,
+    base_url: str | None = None,
+    timeout: float | None = None,
+    temperature: float | None = None,
+    seed: int | None = None,
 ) -> str:
     """
     Invokes model generation via local Ollama or 3rd-party Cloud AI (Gemini, OpenAI, Groq, DeepSeek).
@@ -1144,13 +1144,13 @@ def call_model_generate(
     if hostname not in ("127.0.0.1", "localhost", "::1", "[::1]"):
         raise ValueError(f"Model server endpoint must be local loopback, got '{url}'")
 
-    req_payload: Dict[str, Any] = {
+    req_payload: dict[str, Any] = {
         "model": model_name,
         "prompt": prompt,
         "stream": False,
         "think": False,
     }
-    options: Dict[str, Any] = {
+    options: dict[str, Any] = {
         "num_predict": int(os.environ.get("PAI_NUM_PREDICT", "4096")),
         "repeat_penalty": float(os.environ.get("PAI_REPEAT_PENALTY", "1.18")),
         "repeat_last_n": int(os.environ.get("PAI_REPEAT_LAST_N", "64")),
@@ -1258,7 +1258,7 @@ def enforce_sandbox_boundary() -> None:
         sys.exit(5)
 
 
-def build_parser(prog: Optional[str] = None) -> argparse.ArgumentParser:
+def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
     resolved_prog = prog or os.environ.get("HUGUR_CLI_PROG") or "pai"
     desc = (
         "HUGUR AI - Privacy-First Local Assistant CLI"
@@ -1454,7 +1454,7 @@ def cmd_code(args) -> int:
 
     allow_unverified = bool(getattr(args, "allow_unverified", False))
 
-    def _maybe_stage_unverified_pre_solution(stage_name: str, detail_str: str) -> Tuple[Optional[str], Optional[str], Optional[int]]:
+    def _maybe_stage_unverified_pre_solution(stage_name: str, detail_str: str) -> tuple[str | None, str | None, int | None]:
         """When --allow-unverified is active and test suite / stub probe fails, generates and stages unverified candidate."""
         if not allow_unverified or not getattr(args, "out", None) or not getattr(args, "task", ""):
             return None, None, None
@@ -1817,14 +1817,14 @@ def cmd_code(args) -> int:
         return 0
     else:
         cand_final = repair_result.final_solution or initial_solution
-        failing_tests: List[str] = []
+        failing_tests: list[str] = []
         if repair_result.iterations and repair_result.iterations[-1].test_result.failures:
             failing_tests = [
                 str(f.get("test_id", "<unknown>"))
                 for f in repair_result.iterations[-1].test_result.failures
             ]
 
-        unverified_dest: Optional[str] = None
+        unverified_dest: str | None = None
         if allow_unverified and getattr(args, "out", None) and cand_final:
             try:
                 unverified_dest = stage_unverified_artifact(
@@ -1944,7 +1944,7 @@ def cmd_analyze(args) -> int:
 
     # 2. Extract static structure, entry points, dependencies, and risks
     # A. Structure
-    ext_counts: Dict[str, int] = {}
+    ext_counts: dict[str, int] = {}
     dirs_set = set()
     for it in report.items:
         _, ext = os.path.splitext(it.path)
@@ -2011,7 +2011,7 @@ def cmd_analyze(args) -> int:
     # 3. Model routing via ModelRouter
     user_question = getattr(args, "question", None)
     model_name = getattr(args, "model", None)
-    route_reason_codes: List[str] = ["USER_MODEL_OVERRIDE"]
+    route_reason_codes: list[str] = ["USER_MODEL_OVERRIDE"]
     if not model_name:
         router = ModelRouter(load_system_profile=True)
         snap = HardwareTelemetry().get_system_snapshot()
@@ -2225,7 +2225,7 @@ def escape_formula_cell(raw_cell: Any) -> str:
     return s
 
 
-def compute_csv_column_profiles(rows: List[List[Any]]) -> List[Dict[str, Any]]:
+def compute_csv_column_profiles(rows: list[list[Any]]) -> list[dict[str, Any]]:
     """
     Computes deterministic statistical profiles for CSV columns in Python:
     type, count, null_count, distinct_count, min, max, mean (for numeric).
@@ -2283,7 +2283,7 @@ def compute_csv_column_profiles(rows: List[List[Any]]) -> List[Dict[str, Any]]:
             else:
                 numeric_vals = []
 
-        col_profile: Dict[str, Any] = {
+        col_profile: dict[str, Any] = {
             "name": col_name,
             "inferred_type": inferred_type,
             "count": len(non_empty),
@@ -2307,7 +2307,7 @@ def compute_csv_column_profiles(rows: List[List[Any]]) -> List[Dict[str, Any]]:
     return profiles
 
 
-def format_column_profiles_summary(profiles: List[Dict[str, Any]]) -> str:
+def format_column_profiles_summary(profiles: list[dict[str, Any]]) -> str:
     """Formats column profiles into a clean summary block for prompt inclusion."""
     lines = ["=== CSV COLUMN PROFILES (Deterministic Python Computed) ==="]
     for p in profiles:
@@ -2598,7 +2598,7 @@ def cmd_docs(args) -> int:
     user_question = getattr(args, "question", None)
     extract_table_flag = getattr(args, "extract_table", False)
     model_name = getattr(args, "model", None)
-    route_reason_codes: List[str] = ["USER_MODEL_OVERRIDE"]
+    route_reason_codes: list[str] = ["USER_MODEL_OVERRIDE"]
     if not model_name:
         router = ModelRouter(load_system_profile=True)
         snap = HardwareTelemetry().get_system_snapshot()
@@ -2733,8 +2733,8 @@ MODEL_EXPLANATION_LABEL = "model explanation, may contain errors"
 
 def verify_forecast_explanation_numbers(
     explanation: str,
-    report_dict: Dict[str, Any],
-) -> Dict[str, Any]:
+    report_dict: dict[str, Any],
+) -> dict[str, Any]:
     """
     Checks numbers cited in an LLM forecast explanation against the deterministic
     forecast report figures. Flags unrecognized numbers and cases where confidence
@@ -2759,8 +2759,8 @@ def verify_forecast_explanation_numbers(
     cleaned = re.sub(r"\b\d{4}-\d{2}-\d{2}\b", " ", explanation)
     cleaned = re.sub(r"\b(?:80|95|100)(?:\.0+)?%", " ", cleaned)
 
-    point_vals: List[float] = []
-    ci_vals: List[float] = []
+    point_vals: list[float] = []
+    ci_vals: list[float] = []
     for fc in report_dict.get("forecasts", []):
         if isinstance(fc, dict):
             if "point" in fc and fc["point"] is not None:
@@ -2769,7 +2769,7 @@ def verify_forecast_explanation_numbers(
                 if k in fc and fc[k] is not None:
                     ci_vals.append(float(fc[k]))
 
-    metric_vals: List[float] = []
+    metric_vals: list[float] = []
     bt = report_dict.get("backtest") or {}
     if isinstance(bt, dict):
         for k in ("mae", "rmse", "naive_mae", "mape", "holdout_size"):
@@ -2789,12 +2789,12 @@ def verify_forecast_explanation_numbers(
     for idx in range(1, int(report_dict.get("horizon", 0) or 0) + 1):
         meta_ints.add(idx)
 
-    def _matches_any(val: float, targets: List[float], tol: float = 0.15) -> bool:
+    def _matches_any(val: float, targets: list[float], tol: float = 0.15) -> bool:
         return any(abs(val - t) <= tol for t in targets)
 
-    cited_points: List[float] = []
-    cited_ci: List[float] = []
-    unmatched: List[float] = []
+    cited_points: list[float] = []
+    cited_ci: list[float] = []
+    unmatched: list[float] = []
 
     for m in re.finditer(r"(?<![A-Za-z0-9_])-?\d+(?:\.\d+)?(?![A-Za-z0-9_])", cleaned):
         raw_tok = m.group(0)
@@ -2818,7 +2818,7 @@ def verify_forecast_explanation_numbers(
                 unmatched.append(val)
 
     ci_without_points = bool(cited_ci and not cited_points)
-    warnings: List[str] = []
+    warnings: list[str] = []
     if ci_without_points:
         warnings.append(
             "Model explanation cited confidence-interval bounds without citing the deterministic point forecasts."
@@ -2906,9 +2906,9 @@ def cmd_forecast(args) -> int:
 
     user_question = getattr(args, "question", None)
     model_name = getattr(args, "model", None)
-    model_explanation: Optional[str] = None
-    model_explanation_check: Optional[Dict[str, Any]] = None
-    route_reason_codes: Optional[List[str]] = None
+    model_explanation: str | None = None
+    model_explanation_check: dict[str, Any] | None = None
+    route_reason_codes: list[str] | None = None
 
     if user_question:
         if not model_name:
@@ -3252,7 +3252,7 @@ def cmd_chat(args) -> int:
 
     model_name = getattr(args, "model", None)
     gemma_opt = getattr(args, "gemma4_opt_in", False)
-    route_reason_codes: List[str] = ["USER_MODEL_OVERRIDE"]
+    route_reason_codes: list[str] = ["USER_MODEL_OVERRIDE"]
     route_explanation = "Explicit user --model override."
     singlish_detected = detect_singlish_or_sinhala(user_prompt)
 
@@ -3654,7 +3654,7 @@ def cmd_voice(args: argparse.Namespace) -> int:
         return 0
 
     elif action == "setup":
-        samples: List[str] = []
+        samples: list[str] = []
         samples_dir = getattr(args, "dir", None)
         sample_text = getattr(args, "text", None)
 
@@ -3893,7 +3893,7 @@ def cmd_cloud(args) -> int:
     return 0
 
 
-def main(argv: Optional[List[str]] = None, prog: Optional[str] = None) -> int:
+def main(argv: list[str] | None = None, prog: str | None = None) -> int:
     raw_args = list(sys.argv[1:] if argv is None else argv)
     if raw_args and raw_args[0].lower() in ("desktop", "studio", "gui", "ui"):
         repo_root = str(Path(__file__).resolve().parent.parent)

@@ -13,7 +13,6 @@ import re
 import subprocess
 import sys
 from pathlib import Path
-from typing import List, Tuple
 
 # Patterns identifying cloud AI API keys and cryptographic secrets
 SECRET_PATTERNS = [
@@ -51,7 +50,7 @@ def is_exempt(rel_path: Path) -> bool:
     return False
 
 
-def get_tracked_files(repo_root: Path) -> List[Path]:
+def get_tracked_files(repo_root: Path) -> list[Path]:
     """Retrieve all files tracked by git in the repository."""
     try:
         out = subprocess.check_output(
@@ -72,9 +71,9 @@ def get_tracked_files(repo_root: Path) -> List[Path]:
         return files
 
 
-def audit_repository_secrets(repo_root: Path) -> Tuple[bool, List[str]]:
+def audit_repository_secrets(repo_root: Path) -> tuple[bool, list[str]]:
     """Scan tracked repository files for leaks of credentials and forbidden filenames."""
-    violations: List[str] = []
+    violations: list[str] = []
     tracked = get_tracked_files(repo_root)
 
     for fpath in tracked:

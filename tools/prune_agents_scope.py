@@ -9,11 +9,11 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any, Dict, List, Set
+from typing import Any
 
 CATALOG_PATH = Path(__file__).resolve().parent.parent / "research" / "agency_agents_catalog.json"
 
-DROP_DIVISIONS: Set[str] = {
+DROP_DIVISIONS: set[str] = {
     "academic",
     "finance",
     "game-development",
@@ -23,21 +23,21 @@ DROP_DIVISIONS: Set[str] = {
     "sales",
 }
 
-KEEP_MARKETING_IDS: Set[str] = {
+KEEP_MARKETING_IDS: set[str] = {
     "marketing-seo-specialist",
 }
 
-KEEP_SPATIAL_MOVE_TO_ENG: Set[str] = {
+KEEP_SPATIAL_MOVE_TO_ENG: set[str] = {
     "terminal-integration-specialist",
 }
 
-KEEP_SUPPORT_IDS: Set[str] = {
+KEEP_SUPPORT_IDS: set[str] = {
     "support-analytics-reporter",
     "support-executive-summary-generator",
     "support-infrastructure-maintainer",
 }
 
-DROP_SPECIFIC_IDS: Set[str] = {
+DROP_SPECIFIC_IDS: set[str] = {
     # Design niche / gimmick
     "design-whimsy-injector",
     "design-visual-storyteller",
@@ -109,7 +109,7 @@ DROP_SPECIFIC_IDS: Set[str] = {
 }
 
 
-def is_in_scope(agent: Dict[str, Any]) -> bool:
+def is_in_scope(agent: dict[str, Any]) -> bool:
     aid = str(agent.get("id") or "").strip().lower()
     div = str(agent.get("division") or "").strip().lower()
     if not aid:
@@ -127,11 +127,11 @@ def is_in_scope(agent: Dict[str, Any]) -> bool:
     return True
 
 
-def prune_catalog(catalog_path: Path = CATALOG_PATH) -> Dict[str, Any]:
+def prune_catalog(catalog_path: Path = CATALOG_PATH) -> dict[str, Any]:
     raw = json.loads(catalog_path.read_text(encoding="utf-8"))
     orig_agents = [a for a in (raw.get("agents") or []) if isinstance(a, dict)]
-    kept: List[Dict[str, Any]] = []
-    removed_ids: List[str] = []
+    kept: list[dict[str, Any]] = []
+    removed_ids: list[str] = []
 
     for ag in orig_agents:
         if not is_in_scope(ag):
@@ -152,7 +152,7 @@ def prune_catalog(catalog_path: Path = CATALOG_PATH) -> Dict[str, Any]:
     raw["agents"] = kept
     catalog_path.write_text(json.dumps(raw, indent=2, ensure_ascii=False), encoding="utf-8")
 
-    divs: Dict[str, int] = {}
+    divs: dict[str, int] = {}
     for a in kept:
         d = str(a.get("division") or "specialized")
         divs[d] = divs.get(d, 0) + 1

@@ -55,7 +55,7 @@ def get_working_tree_research_id() -> str:
             os.remove(tmp_index)
 
 
-def get_machine_header(suite_title: str, is_dirty: Optional[bool] = None) -> str:
+def get_machine_header(suite_title: str, is_dirty: bool | None = None) -> str:
     lines = [
         "=" * 80,
         f"{suite_title.upper()} - VERIFIED MACHINE & REPOSITORY HEADER (Findings DA, EN)",
@@ -113,7 +113,7 @@ def get_machine_header(suite_title: str, is_dirty: Optional[bool] = None) -> str
     return "\n".join(lines)
 
 
-def run_suite_and_save(suite_script: str, output_path: Path, title: str, is_dirty: Optional[bool] = None) -> None:
+def run_suite_and_save(suite_script: str, output_path: Path, title: str, is_dirty: bool | None = None) -> None:
     header = get_machine_header(title, is_dirty=is_dirty)
     print(f"Running {suite_script}...")
     res = subprocess.run(

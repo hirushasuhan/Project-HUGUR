@@ -1,0 +1,23 @@
+target-version = "py312"
+
+include = [
+    "research/**/*.py",
+    "desktop/**/*.py",
+    "tools/**/*.py",
+    "packaging/**/*.py",
+    "tests/**/*.py",
+]
+
+# Frozen eval benchmark files are SHA-256 hash-pinned in research/eval_harness.py
+exclude = [
+    "research/eval_sets/**",
+]
+
+[lint]
+select = [
+    "UP006",
+    "UP007",
+    "UP035",
+    "UP045",
+    "F821",
+]

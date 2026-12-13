@@ -18,7 +18,6 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import List, Optional, Tuple
 
 logger = logging.getLogger("build_launcher")
 
@@ -54,7 +53,7 @@ class CompilerNotFoundError(LauncherBuildError):
     """Raised when no compatible C compiler is found on the host system."""
 
 
-def find_c_compiler() -> Tuple[str, str, List[str]]:
+def find_c_compiler() -> tuple[str, str, list[str]]:
     """
     Discovers an available C compiler on Windows/host.
     Returns (compiler_name, executable_path, default_flags).
@@ -80,7 +79,7 @@ def find_c_compiler() -> Tuple[str, str, List[str]]:
     )
 
 
-def get_toolchain_info(compiler: Optional[str] = None) -> Dict[str, str]:
+def get_toolchain_info(compiler: str | None = None) -> dict[str, str]:
     """
     Discovers toolchain compiler and resource compiler executables and single-line versions.
     Used for recording compiler provenance in installer build logs (Finding DO).
@@ -150,9 +149,9 @@ def verify_launcher_pe(binary_path: Path) -> None:
 
 def build_launcher(
     out_path: Path,
-    source_path: Optional[Path] = None,
-    compiler: Optional[str] = None,
-    icon_path: Optional[Path] = None,
+    source_path: Path | None = None,
+    compiler: str | None = None,
+    icon_path: Path | None = None,
 ) -> Path:
     """
     Compiles launcher.c into a native Windows executable at out_path.
@@ -191,7 +190,7 @@ def build_launcher(
         if default_ico.is_file():
             icon_path = default_ico
 
-    res_obj: Optional[Path] = None
+    res_obj: Path | None = None
     temp_dir_ctx = None
     if icon_path and Path(icon_path).is_file():
         ico_resolved = Path(icon_path).resolve()

@@ -36,7 +36,7 @@ import tempfile
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_MODELS = [
@@ -55,7 +55,7 @@ DIGEST_PATTERN = re.compile(r"^sha256:[0-9a-f]{64}$")
 LICENSE_MEDIA_TYPE = "application/vnd.ollama.image.license"
 
 
-def parse_model_tag(tag: str) -> Tuple[str, str]:
+def parse_model_tag(tag: str) -> tuple[str, str]:
     """Parses a model tag into (family_or_name, version_tag)."""
     if not MODEL_ID_PATTERN.match(tag):
         raise ValueError(f"Invalid model tag '{tag}'; expected pattern '<name>:<version>'")
@@ -95,7 +95,7 @@ def detect_license_name(license_text: str) -> str:
     return "see licence text"
 
 
-def parse_config_quantization(config_dict: Dict[str, Any], tag: str) -> str:
+def parse_config_quantization(config_dict: dict[str, Any], tag: str) -> str:
     """Extracts quantization from config file_type, failing visibly if missing."""
     file_type = config_dict.get("file_type")
     if not file_type or not isinstance(file_type, str) or not file_type.strip():
@@ -103,7 +103,7 @@ def parse_config_quantization(config_dict: Dict[str, Any], tag: str) -> str:
     return file_type.strip()
 
 
-def parse_config_parameters_b(config_dict: Dict[str, Any], tag: str) -> float:
+def parse_config_parameters_b(config_dict: dict[str, Any], tag: str) -> float:
     """Extracts parameters_b from config model_type, failing visibly if missing."""
     model_type = config_dict.get("model_type")
     if not model_type or not isinstance(model_type, str) or not model_type.strip():
@@ -152,7 +152,7 @@ def fetch_registry_manifest(
     model_tag: str,
     registry_base_url: str = DEFAULT_REGISTRY_BASE,
     timeout: float = 15.0,
-) -> Tuple[str, Dict[str, Any]]:
+) -> tuple[str, dict[str, Any]]:
     """
     Fetches OCI manifest from Ollama registry via read-only HTTP GET.
     Returns (manifest_digest, manifest_dict).
@@ -197,7 +197,7 @@ def fetch_registry_manifest(
         raise RuntimeError(f"Failed to fetch manifest for '{model_tag}' from {url}: {e}") from e
 
 
-def load_cold_ram_measurements(path: Path) -> Dict[str, Any]:
+def load_cold_ram_measurements(path: Path) -> dict[str, Any]:
     """Loads cold RAM measurements file if present, returning a dictionary."""
     if not path.is_file():
         return {}
@@ -210,13 +210,13 @@ def load_cold_ram_measurements(path: Path) -> Dict[str, Any]:
 
 def build_model_entry(
     tag: str,
-    manifest: Dict[str, Any],
+    manifest: dict[str, Any],
     manifest_digest: str,
-    config: Dict[str, Any],
-    license_text: Optional[str],
-    license_digest: Optional[str],
-    measurements: Dict[str, Any],
-) -> Dict[str, Any]:
+    config: dict[str, Any],
+    license_text: str | None,
+    license_digest: str | None,
+    measurements: dict[str, Any],
+) -> dict[str, Any]:
     """
     Builds a single validated model catalog entry adhering strictly to
     docs/PACKAGING_SPEC.md Appendix B and research/pai_setup.py:verify_catalog_payload.
@@ -247,7 +247,7 @@ def build_model_entry(
         m_data = measurements[tag]
         min_ram_mb = round(float(m_data.get("model_footprint_mb", 0.0)), 1)
         host_delta = m_data.get("host_delta_mb_max")
-        measured: Optional[Dict[str, Any]] = {
+        measured: dict[str, Any] | None = {
             "machine": "RTX 4050 6GB / 16GB RAM",
             "tokens_per_sec": None,
             "host_delta_mb": float(host_delta) if host_delta is not None else None,
@@ -268,7 +268,7 @@ def build_model_entry(
     # Finding FQ: Derive license name from text; default to "see licence text"
     lic_name = detect_license_name(license_text or "")
     lic_url = f"https://ollama.com/library/{tag}"
-    license_obj: Dict[str, Any] = {
+    license_obj: dict[str, Any] = {
         "name": lic_name,
         "url": lic_url,
         "license_status": "unverified",
@@ -294,15 +294,15 @@ def build_model_entry(
 
 
 def generate_catalog_input_payload(
-    model_tags: List[str],
+    model_tags: list[str],
     measurements_path: Path = DEFAULT_MEASUREMENTS_PATH,
     registry_base_url: str = DEFAULT_REGISTRY_BASE,
-    licence_texts_dir: Optional[Path] = None,
+    licence_texts_dir: Path | None = None,
     timeout: float = 15.0,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Fetches manifests, config blobs, and license blobs to construct the full catalog input draft dictionary."""
     measurements = load_cold_ram_measurements(measurements_path)
-    models: List[Dict[str, Any]] = []
+    models: list[dict[str, Any]] = []
 
     for tag in model_tags:
         name, ver = parse_model_tag(tag)
@@ -324,8 +324,8 @@ def generate_catalog_input_payload(
         # Finding FQ: Fetch license blob if present in manifest layers
         layers = manifest.get("layers", [])
         lic_layer = next((l for l in layers if l.get("mediaType") == LICENSE_MEDIA_TYPE), None)
-        lic_text: Optional[str] = None
-        lic_digest: Optional[str] = None
+        lic_text: str | None = None
+        lic_digest: str | None = None
         if lic_layer:
             lic_digest = lic_layer.get("digest")
             if lic_digest and isinstance(lic_digest, str):
@@ -374,7 +374,7 @@ def generate_catalog_input_payload(
     }
 
 
-def write_catalog_input_atomically(catalog_data: Dict[str, Any], out_path: Path) -> None:
+def write_catalog_input_atomically(catalog_data: dict[str, Any], out_path: Path) -> None:
     """Writes catalog JSON atomically using a temporary file and rename."""
     out_path = Path(out_path).resolve()
     out_path.parent.mkdir(parents=True, exist_ok=True)

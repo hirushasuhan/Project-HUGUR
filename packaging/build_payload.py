@@ -31,7 +31,7 @@ import tarfile
 import tempfile
 import zipfile
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any
 
 logger = logging.getLogger("build_payload")
 
@@ -111,7 +111,7 @@ def sha256_file(path: str | Path) -> str:
     return h.hexdigest()
 
 
-def _run_git(args: List[str], cwd: Path) -> subprocess.CompletedProcess[bytes]:
+def _run_git(args: list[str], cwd: Path) -> subprocess.CompletedProcess[bytes]:
     """Executes a git command and returns the completed process."""
     try:
         return subprocess.run(
@@ -130,9 +130,9 @@ def _run_git(args: List[str], cwd: Path) -> subprocess.CompletedProcess[bytes]:
 def verify_tag_and_trees(
     repo_root: Path,
     tag: str = DEFAULT_TAG,
-    expected_core_tree: Optional[str] = EXPECTED_CORE_TREE,
-    expected_research_tree: Optional[str] = None,
-) -> Tuple[str, str, str]:
+    expected_core_tree: str | None = EXPECTED_CORE_TREE,
+    expected_research_tree: str | None = None,
+) -> tuple[str, str, str]:
     """
     Verifies that the git tag exists and its core/ and research/ tree hashes match
     the expected evaluated constants.
@@ -204,8 +204,8 @@ def verify_binary_format(binary_path: str | Path, platform: str) -> None:
 
 def verify_binary(
     binary_path: str | Path,
-    expected_sha256: Optional[str] = EXPECTED_BINARY_SHA256,
-    platform: Optional[str] = None,
+    expected_sha256: str | None = EXPECTED_BINARY_SHA256,
+    platform: str | None = None,
 ) -> str:
     """
     Verifies that the core binary exists, matches the expected pinned SHA-256,
@@ -234,8 +234,8 @@ def extract_tag_archive(
     repo_root: Path,
     tag: str,
     dest_dir: Path,
-    archive_paths: Optional[List[str]] = None,
-) -> List[str]:
+    archive_paths: list[str] | None = None,
+) -> list[str]:
     """
     Extracts files from git archive of the given tag directly into dest_dir.
     Does not touch or read the local working tree.
@@ -250,7 +250,7 @@ def extract_tag_archive(
         archive_paths = ["research", "docs/CONSTITUTION.md", "README.md", "CHANGELOG.md"]
 
     # Filter paths that actually exist in the tag to prevent git archive error
-    valid_paths: List[str] = []
+    valid_paths: list[str] = []
     for p in archive_paths:
         try:
             _run_git(["cat-file", "-e", f"{tag}:{p}"], repo_root)
@@ -264,7 +264,7 @@ def extract_tag_archive(
     proc = _run_git(["archive", "--format=tar", tag] + valid_paths, repo_root)
     tar_bytes = proc.stdout
 
-    extracted: List[str] = []
+    extracted: list[str] = []
     with tarfile.open(fileobj=io.BytesIO(tar_bytes), mode="r:") as tf:
         for member in tf.getmembers():
             # Validate path safety
@@ -303,7 +303,7 @@ def verify_extracted_integrity(
     corrupted, modified, or extra.
     """
     proc = _run_git(["ls-tree", "-r", "-z", tag, subpath], repo_root)
-    git_files: Dict[str, str] = {}
+    git_files: dict[str, str] = {}
     for entry in proc.stdout.split(b"\x00"):
         if not entry:
             continue
@@ -339,7 +339,7 @@ def extract_embed_python_zip(
     dest_py_dir: str | Path,
     expected_sha256: str = PINNED_PYTHON_ZIP_SHA256,
     max_extracted_bytes: int = 150 * 1024 * 1024,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """
     Safely verifies and extracts the official embeddable Python zip distribution (Finding BU & BW).
     Enforces pinned SHA-256 (fail-closed on empty or invalid hashes, Finding BZ).
@@ -460,8 +460,8 @@ def extract_embed_python_zip(
 
 def scan_and_validate_payload(
     dest_dir: Path,
-    excluded_files: Optional[Set[str]] = None,
-) -> Dict[str, Dict[str, Any]]:
+    excluded_files: set[str] | None = None,
+) -> dict[str, dict[str, Any]]:
     """
     Traverses dest_dir, validating every file:
       - Rejects symlinks and non-regular files
@@ -475,7 +475,7 @@ def scan_and_validate_payload(
         excluded_files = {MANIFEST, SIGNATURE}
 
     dest_dir = dest_dir.resolve()
-    file_map: Dict[str, Dict[str, Any]] = {}
+    file_map: dict[str, dict[str, Any]] = {}
 
     for dirpath, dirnames, filenames in os.walk(str(dest_dir)):
         for d in dirnames:
@@ -521,13 +521,13 @@ def write_manifest(
     commit_sha: str,
     core_tree_sha: str,
     research_tree_sha: str,
-    files_map: Dict[str, Dict[str, Any]],
+    files_map: dict[str, dict[str, Any]],
     platform: str = "win-x64",
-    python_runtime: Optional[Dict[str, Any]] = None,
+    python_runtime: dict[str, Any] | None = None,
     bundled_catalog: bool = False,
-    catalog_source: Optional[str] = None,
-    catalog_sha256: Optional[str] = None,
-) -> Tuple[Path, bytes, Dict[str, Any]]:
+    catalog_source: str | None = None,
+    catalog_sha256: str | None = None,
+) -> tuple[Path, bytes, dict[str, Any]]:
     """
     Serializes and atomically writes manifest.json.
     Produces deterministic formatting (sorted keys, POSIX paths).
@@ -537,7 +537,7 @@ def write_manifest(
     if not _SHA_RE.match(constitution_sha256):
         raise PayloadBuildError(f"Invalid constitution_sha256: '{constitution_sha256}'")
 
-    doc: Dict[str, Any] = {
+    doc: dict[str, Any] = {
         "format": 1,
         "product": product,
         "platform": platform,
@@ -584,25 +584,25 @@ def build_payload(
     repo_root: str | Path,
     out_dir: str | Path,
     tag: str = DEFAULT_TAG,
-    binary_path: Optional[str | Path] = None,
-    expected_binary_sha256: Optional[str] = EXPECTED_BINARY_SHA256,
-    expected_core_tree: Optional[str] = EXPECTED_CORE_TREE,
-    expected_research_tree: Optional[str] = None,
-    constitution_path: Optional[str | Path] = None,
+    binary_path: str | Path | None = None,
+    expected_binary_sha256: str | None = EXPECTED_BINARY_SHA256,
+    expected_core_tree: str | None = EXPECTED_CORE_TREE,
+    expected_research_tree: str | None = None,
+    constitution_path: str | Path | None = None,
     product: str = DEFAULT_PRODUCT,
     platform: str = DEFAULT_PLATFORM,
-    version: Optional[str] = None,
+    version: str | None = None,
     clean: bool = False,
-    embed_python_dir: Optional[str | Path] = None,
-    embed_python_zip: Optional[str | Path] = None,
+    embed_python_dir: str | Path | None = None,
+    embed_python_zip: str | Path | None = None,
     expected_python_sha256: str = PINNED_PYTHON_ZIP_SHA256,
     allow_unpinned_python: bool = False,
-    launcher_path: Optional[str | Path] = None,
-    extra_files: Optional[Dict[str, str | Path]] = None,
-    catalog_path: Optional[str | Path] = None,
-    trust_file: Optional[str | Path] = None,
-    working_tree_catalog: Optional[str | Path] = None,
-) -> Dict[str, Any]:
+    launcher_path: str | Path | None = None,
+    extra_files: dict[str, str | Path] | None = None,
+    catalog_path: str | Path | None = None,
+    trust_file: str | Path | None = None,
+    working_tree_catalog: str | Path | None = None,
+) -> dict[str, Any]:
     """
     End-to-end payload assembly pipeline for Milestones P1 and P1b.
 
@@ -678,7 +678,7 @@ def build_payload(
         raise PayloadBuildError("Constitution file not found to pin constitution_sha256")
 
     # Step 8: Optional embeddable Python distribution staging (Findings BU, BW, BZ)
-    python_runtime_meta: Optional[Dict[str, Any]] = None
+    python_runtime_meta: dict[str, Any] | None = None
     if embed_python_zip:
         python_runtime_meta = extract_embed_python_zip(
             embed_python_zip,
@@ -742,8 +742,8 @@ def build_payload(
 
     repo_catalog = Path(working_tree_catalog).resolve() if working_tree_catalog else (repo / DEFAULT_REPO_CATALOG)
     dest_catalog = out / "research" / "catalog.json"
-    catalog_source: Optional[str] = None
-    catalog_sha256: Optional[str] = None
+    catalog_source: str | None = None
+    catalog_sha256: str | None = None
 
     if catalog_path:
         cat_src = Path(catalog_path).resolve()
@@ -848,7 +848,7 @@ def build_payload(
     marker_p.write_text(f"{PAI_APP_ID_GUID}\n", encoding="utf-8")
 
     # Collect all relative files for manifest.files
-    rel_files: List[str] = []
+    rel_files: list[str] = []
     for dirpath, dirnames, filenames in os.walk(str(out)):
         for f in filenames:
             full_f = Path(dirpath) / f
@@ -912,7 +912,7 @@ def build_payload(
     }
 
 
-def main(argv: Optional[List[str]] = None) -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Build reproducible release payload from git tag with integrity checks."
     )

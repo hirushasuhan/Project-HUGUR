@@ -17,7 +17,8 @@ import re
 import struct
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any
+from collections.abc import Sequence
 
 try:
     from research import hardware_deep_probe, ingest
@@ -38,7 +39,7 @@ MAX_GGUF_KV_COUNT = 16384
 MAX_GGUF_STRING_BYTES = 65536
 MAX_GGUF_SKIP_ARRAY_LEN = 262144
 
-KV_DTYPE_BYTES: Dict[str, float] = {
+KV_DTYPE_BYTES: dict[str, float] = {
     "f16": 2.0,
     "bf16": 2.0,
     "fp8": 1.0,
@@ -47,7 +48,7 @@ KV_DTYPE_BYTES: Dict[str, float] = {
 }
 
 # GGUF value type codes (https://github.com/ggml-org/ggml/blob/master/docs/gguf.md)
-_GGUF_TYPE_SIZES: Dict[int, int] = {
+_GGUF_TYPE_SIZES: dict[int, int] = {
     0: 1,   # UINT8
     1: 1,   # INT8
     2: 2,   # UINT16
@@ -74,12 +75,12 @@ class ModelArchSpec:
     params_b: float
     source: str = "heuristic"
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
 
 # Verified architecture constants (mirroring Overmind models.json + HUGUR catalogs)
-CURATED_MODEL_ARCHS: Tuple[Tuple[Tuple[str, ...], Dict[str, Any]], ...] = (
+CURATED_MODEL_ARCHS: tuple[tuple[tuple[str, ...], dict[str, Any]], ...] = (
     (("bonsai", "27b"), {
         "arch": "qwen3", "num_layers": 64, "num_full_attn_layers": 64,
         "num_kv_heads": 4, "head_dim": 128, "native_ctx": 131072, "params_b": 27.0,
@@ -135,7 +136,7 @@ CURATED_MODEL_ARCHS: Tuple[Tuple[Tuple[str, ...], Dict[str, Any]], ...] = (
 )
 
 
-def _read_exact(stream: Any, n: int, budget_remaining: List[int]) -> bytes:
+def _read_exact(stream: Any, n: int, budget_remaining: list[int]) -> bytes:
     if n < 0 or n > budget_remaining[0]:
         raise ValueError("GGUF header budget exceeded (T52 guard)")
     data = stream.read(n)
@@ -145,7 +146,7 @@ def _read_exact(stream: Any, n: int, budget_remaining: List[int]) -> bytes:
     return data
 
 
-def _read_gguf_string(stream: Any, budget_remaining: List[int]) -> str:
+def _read_gguf_string(stream: Any, budget_remaining: list[int]) -> str:
     length = struct.unpack("<Q", _read_exact(stream, 8, budget_remaining))[0]
     if length > MAX_GGUF_STRING_BYTES:
         raise ValueError(f"GGUF string length exceeds cap ({length})")
@@ -153,7 +154,7 @@ def _read_gguf_string(stream: Any, budget_remaining: List[int]) -> str:
     return raw.decode("utf-8", errors="replace")
 
 
-def _skip_or_read_gguf_value(stream: Any, vtype: int, budget_remaining: List[int], keep: bool) -> Any:
+def _skip_or_read_gguf_value(stream: Any, vtype: int, budget_remaining: list[int], keep: bool) -> Any:
     if vtype in _GGUF_TYPE_SIZES:
         sz = _GGUF_TYPE_SIZES[vtype]
         raw = _read_exact(stream, sz, budget_remaining)
@@ -197,7 +198,7 @@ def _skip_or_read_gguf_value(stream: Any, vtype: int, budget_remaining: List[int
     raise ValueError(f"Unknown GGUF metadata type id {vtype}")
 
 
-def inspect_gguf_metadata(gguf_path: str | Path) -> Dict[str, Any]:
+def inspect_gguf_metadata(gguf_path: str | Path) -> dict[str, Any]:
     """Bounded pure-Python GGUF binary header parser (T52 fail-closed)."""
     p = Path(gguf_path)
     if not p.is_file() or ingest._is_symlink_or_reparse(str(p)):
@@ -205,7 +206,7 @@ def inspect_gguf_metadata(gguf_path: str | Path) -> Dict[str, Any]:
 
     file_size = p.stat().st_size
     budget = [MAX_HEADER_SCAN_BYTES]
-    kv: Dict[str, Any] = {}
+    kv: dict[str, Any] = {}
     wanted_suffixes = (
         "general.architecture",
         "general.name",
@@ -278,7 +279,7 @@ def inspect_gguf_metadata(gguf_path: str | Path) -> Dict[str, Any]:
     }
 
 
-def resolve_model_arch(model_name: str, gguf_path: Optional[Path] = None, weight_gb: float = 0.0) -> ModelArchSpec:
+def resolve_model_arch(model_name: str, gguf_path: Path | None = None, weight_gb: float = 0.0) -> ModelArchSpec:
     """Resolves exact architecture from GGUF binary header first, then curated table, then size heuristic."""
     if gguf_path is not None:
         meta = inspect_gguf_metadata(gguf_path)
@@ -346,12 +347,12 @@ def kv_cache_gb(
 def solve_optimal_runtime_profile(
     model_name: str,
     weight_gb: float,
-    hw_snapshot: Optional[Dict[str, Any]] = None,
-    gguf_path: Optional[Path] = None,
+    hw_snapshot: dict[str, Any] | None = None,
+    gguf_path: Path | None = None,
     profile: str = "auto_balanced",
-    requested_ctx: Optional[int] = None,
+    requested_ctx: int | None = None,
     n_parallel: int = 1,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Solves Pareto-optimal runtime configuration (`ngl`, `n_ctx`, `kv_dtype`, `cache_ram_mb`, `fit_mode`)."""
     snap = hw_snapshot or hardware_deep_probe.get_deep_hardware_snapshot(cpu_sample_ms=10)
     arch = resolve_model_arch(model_name, gguf_path=gguf_path, weight_gb=weight_gb)
@@ -402,7 +403,7 @@ def solve_optimal_runtime_profile(
     weight_mb = max(256.0, float(weight_gb) * 1024.0)
     per_layer_mb = weight_mb / max(1, arch.num_layers + 2)
 
-    best: Optional[Dict[str, Any]] = None
+    best: dict[str, Any] | None = None
     for n_ctx in candidate_ctxs:
         kv_mb = kv_cache_gb(arch, n_ctx, kv_dtype=kv_dtype, n_parallel=n_parallel) * 1024.0
         # Keep KV cache VRAM-resident first if GPU has room beyond KV + 2 layers
@@ -496,13 +497,13 @@ def _format_fit_advisory(
 
 
 def build_model_fit_matrix(
-    models: Sequence[Dict[str, Any]],
-    hw_snapshot: Optional[Dict[str, Any]] = None,
+    models: Sequence[dict[str, Any]],
+    hw_snapshot: dict[str, Any] | None = None,
     profile: str = "auto_balanced",
-) -> List[Dict[str, Any]]:
+) -> list[dict[str, Any]]:
     """Evaluates a list of local GGUF / Ollama models against live hardware using exact KV physics."""
     snap = hw_snapshot or hardware_deep_probe.get_deep_hardware_snapshot(cpu_sample_ms=10)
-    results: List[Dict[str, Any]] = []
+    results: list[dict[str, Any]] = []
     for item in models:
         if not isinstance(item, dict):
             continue
@@ -519,9 +520,9 @@ def build_model_fit_matrix(
     return results
 
 
-def canonicalize_zone_blocks(items: Sequence[Tuple[str, str]]) -> str:
+def canonicalize_zone_blocks(items: Sequence[tuple[str, str]]) -> str:
     """Sorts Zone-2 Graph/RAG blocks deterministically by stable key to keep KV prefix caches warm (T54)."""
-    clean: List[Tuple[str, str]] = []
+    clean: list[tuple[str, str]] = []
     for k, text in items:
         key = str(k or "").strip()
         val = str(text or "").strip()
@@ -535,11 +536,11 @@ def canonicalize_zone_blocks(items: Sequence[Tuple[str, str]]) -> str:
 
 
 def enforce_context_budget_with_cascade(
-    sections: Dict[str, str],
+    sections: dict[str, str],
     deployed_n_ctx: int,
     max_output_tokens: int = DEFAULT_OUTPUT_TOKENS,
     chars_per_token: float = 4.0,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Overmind reserve_output() + 4-Stage Context Pressure Cascader preventing silent prefix truncation."""
     reserve = max(256, min(int(max_output_tokens), max(256, deployed_n_ctx // 2)))
     available_input_tokens = max(256, int(deployed_n_ctx) - reserve - CONTEXT_HEADROOM)
@@ -547,10 +548,10 @@ def enforce_context_budget_with_cascade(
 
     working = {k: str(v or "") for k, v in sections.items()}
 
-    def _total_chars(d: Dict[str, str]) -> int:
+    def _total_chars(d: dict[str, str]) -> int:
         return sum(len(x) for x in d.values())
 
-    stages_applied: List[str] = []
+    stages_applied: list[str] = []
 
     # Stage 1: Shrink optional RAG/Web lowest-priority context first while keeping system + user_query
     if _total_chars(working) > max_input_chars:

@@ -29,7 +29,8 @@ import uuid
 from collections import defaultdict, deque
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from typing import Any
+from collections.abc import Iterable, Sequence
 
 if __package__ == "research":
     from research import ingest
@@ -87,7 +88,7 @@ def _atomic_write_json(path: Path, payload: Any) -> None:
     os.replace(tmp, path)
 
 
-def _topology_hash(nodes: Iterable[str], edges: Iterable[Tuple[str, str, str]]) -> str:
+def _topology_hash(nodes: Iterable[str], edges: Iterable[tuple[str, str, str]]) -> str:
     """Order-independent XOR SHA-256 fingerprint (matching `graphify/cluster.py`)."""
     acc = 0
     for nid in nodes:
@@ -116,20 +117,20 @@ class GraphBuildReport:
 @dataclass
 class GraphQueryPack:
     text: str
-    seed_node_ids: List[str] = field(default_factory=list)
-    cluster_ids: List[int] = field(default_factory=list)
-    files_touched: List[str] = field(default_factory=list)
-    overlay_warnings: List[str] = field(default_factory=list)
+    seed_node_ids: list[str] = field(default_factory=list)
+    cluster_ids: list[int] = field(default_factory=list)
+    files_touched: list[str] = field(default_factory=list)
+    overlay_warnings: list[str] = field(default_factory=list)
     query_ms: float = 0.0
 
 
 @dataclass
 class AffectedReport:
-    seeds: List[str]
-    affected_nodes: List[str]
-    affected_files: List[str]
-    affected_tests: List[str]
-    cycles_detected: List[List[str]]
+    seeds: list[str]
+    affected_nodes: list[str]
+    affected_files: list[str]
+    affected_tests: list[str]
+    cycles_detected: list[list[str]]
 
 
 class WorkspaceGraphBridge:
@@ -146,14 +147,14 @@ class WorkspaceGraphBridge:
         self.reflector = ReflectionStore(self.storage_dir)
 
         self._lock = threading.RLock()
-        self.nodes: Dict[str, Dict[str, Any]] = {}
-        self.edges: List[Dict[str, Any]] = []
-        self.adj_out: Dict[str, List[Tuple[str, str]]] = defaultdict(list)
-        self.adj_in: Dict[str, List[Tuple[str, str]]] = defaultdict(list)
-        self.communities: Dict[str, int] = {}
+        self.nodes: dict[str, dict[str, Any]] = {}
+        self.edges: list[dict[str, Any]] = []
+        self.adj_out: dict[str, list[tuple[str, str]]] = defaultdict(list)
+        self.adj_in: dict[str, list[tuple[str, str]]] = defaultdict(list)
+        self.communities: dict[str, int] = {}
         self._load_existing()
 
-    def _safe_rel_path(self, candidate: Path) -> Optional[str]:
+    def _safe_rel_path(self, candidate: Path) -> str | None:
         if ingest._is_symlink_or_reparse(str(candidate)):
             return None
         try:
@@ -167,9 +168,9 @@ class WorkspaceGraphBridge:
             return None
         return rel
 
-    def _extract_python_file(self, rel_path: str, text: str) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    def _extract_python_file(self, rel_path: str, text: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         file_nid = f"file::{rel_path}"
-        nodes: List[Dict[str, Any]] = [{
+        nodes: list[dict[str, Any]] = [{
             "id": file_nid,
             "label": Path(rel_path).name,
             "kind": "file",
@@ -177,7 +178,7 @@ class WorkspaceGraphBridge:
             "line": 1,
             "lang": "python",
         }]
-        edges: List[Dict[str, Any]] = []
+        edges: list[dict[str, Any]] = []
         try:
             tree = ast.parse(text, filename=rel_path)
         except SyntaxError:
@@ -231,9 +232,9 @@ class WorkspaceGraphBridge:
                 })
         return nodes, edges
 
-    def _extract_generic_file(self, rel_path: str, text: str, lang: str = "text") -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    def _extract_generic_file(self, rel_path: str, text: str, lang: str = "text") -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         file_nid = f"file::{rel_path}"
-        nodes: List[Dict[str, Any]] = [{
+        nodes: list[dict[str, Any]] = [{
             "id": file_nid,
             "label": Path(rel_path).name,
             "kind": "doc" if rel_path.endswith(".md") else "file",
@@ -241,7 +242,7 @@ class WorkspaceGraphBridge:
             "line": 1,
             "lang": lang,
         }]
-        edges: List[Dict[str, Any]] = []
+        edges: list[dict[str, Any]] = []
         if rel_path.endswith(".md"):
             for m in _MD_HEADING_RE.finditer(text[:24000]):
                 title = m.group(2).strip()[:80]
@@ -292,16 +293,16 @@ class WorkspaceGraphBridge:
         if not self.root.is_dir():
             raise FileNotFoundError(f"Workspace path not found: {self.root}")
 
-        file_cache: Dict[str, Any] = {}
+        file_cache: dict[str, Any] = {}
         if incremental and self.cache_path.is_file() and not ingest._is_symlink_or_reparse(str(self.cache_path)):
             try:
                 file_cache = json.loads(self.cache_path.read_text(encoding="utf-8"))
             except Exception:
                 file_cache = {}
 
-        new_cache: Dict[str, Any] = {}
-        all_nodes: Dict[str, Dict[str, Any]] = {}
-        raw_edges: List[Dict[str, Any]] = []
+        new_cache: dict[str, Any] = {}
+        all_nodes: dict[str, dict[str, Any]] = {}
+        raw_edges: list[dict[str, Any]] = []
         parsed_cnt = cached_cnt = skipped_cnt = seen_files = 0
 
         for walk_root, dirs, files in os.walk(self.root, followlinks=False):
@@ -353,8 +354,8 @@ class WorkspaceGraphBridge:
                 raw_edges.extend(f_edges)
 
         # Resolve symbolic call/import targets to real concrete AST nodes when unique/matched
-        by_label: Dict[str, List[str]] = defaultdict(list)
-        file_by_stem: Dict[str, str] = {}
+        by_label: dict[str, list[str]] = defaultdict(list)
+        file_by_stem: dict[str, str] = {}
         for nid, nd in all_nodes.items():
             lbl = str(nd.get("label") or "")
             if lbl and nd.get("kind") != "file":
@@ -364,8 +365,8 @@ class WorkspaceGraphBridge:
                 file_by_stem[Path(sf).stem.lower()] = nid
                 file_by_stem[sf.replace("/", ".").removesuffix(".py").lower()] = nid
 
-        resolved_edges: List[Dict[str, Any]] = []
-        edge_dedup: Set[Tuple[str, str, str]] = set()
+        resolved_edges: list[dict[str, Any]] = []
+        edge_dedup: set[tuple[str, str, str]] = set()
         for ed in raw_edges:
             src = ed["source"]
             tgt = ed["target"]
@@ -435,7 +436,7 @@ class WorkspaceGraphBridge:
             self.adj_out[u].append((v, r))
             self.adj_in[v].append((u, r))
 
-    def _compute_or_load_communities(self) -> Dict[str, int]:
+    def _compute_or_load_communities(self) -> dict[str, int]:
         topo = _topology_hash(
             self.nodes.keys(),
             ((e["source"], e["target"], e["relation"]) for e in self.edges),
@@ -449,7 +450,7 @@ class WorkspaceGraphBridge:
                 pass
 
         # Group deterministically via networkx louvain when available, else directory/component propagation
-        partition: Dict[str, int] = {}
+        partition: dict[str, int] = {}
         try:
             import networkx as nx  # type: ignore
 
@@ -463,7 +464,7 @@ class WorkspaceGraphBridge:
                     partition[m] = cid
         except Exception:
             # Pure-Python connected-component / directory grouping fallback
-            dir_groups: Dict[str, List[str]] = defaultdict(list)
+            dir_groups: dict[str, list[str]] = defaultdict(list)
             for nid, nd in sorted(self.nodes.items()):
                 parent = str(Path(nd.get("source_file") or "").parent)
                 dir_groups[parent].append(nid)
@@ -477,7 +478,7 @@ class WorkspaceGraphBridge:
             pass
         return partition
 
-    def _save_graph_files(self, file_cache: Dict[str, Any]) -> None:
+    def _save_graph_files(self, file_cache: dict[str, Any]) -> None:
         _atomic_write_json(self.cache_path, file_cache)
         _atomic_write_json(
             self.graph_path,
@@ -507,15 +508,15 @@ class WorkspaceGraphBridge:
             self.nodes = {}
             self.edges = []
 
-    def all_symbol_names(self) -> List[str]:
+    def all_symbol_names(self) -> list[str]:
         return [
             str(nd.get("label") or "")
             for nd in self.nodes.values()
             if nd.get("kind") != "doc_section" and nd.get("label")
         ]
 
-    def god_nodes(self, limit: int = 8) -> List[Dict[str, Any]]:
-        ranked: List[Tuple[int, str, Dict[str, Any]]] = []
+    def god_nodes(self, limit: int = 8) -> list[dict[str, Any]]:
+        ranked: list[tuple[int, str, dict[str, Any]]] = []
         for nid, nd in self.nodes.items():
             lbl = str(nd.get("label") or "")
             if lbl.lower() in _BUILTIN_NOISE_LABELS or nd.get("kind") in ("file", "doc"):
@@ -536,8 +537,8 @@ class WorkspaceGraphBridge:
             for deg, nid, nd in ranked[:limit]
         ]
 
-    def surprising_connections(self, limit: int = 8) -> List[Dict[str, Any]]:
-        bridges: List[Dict[str, Any]] = []
+    def surprising_connections(self, limit: int = 8) -> list[dict[str, Any]]:
+        bridges: list[dict[str, Any]] = []
         for ed in self.edges:
             if ed["relation"] in ("defines", "contains_doc"):
                 continue
@@ -555,10 +556,10 @@ class WorkspaceGraphBridge:
                 })
         return bridges[:limit]
 
-    def find_import_cycles(self, limit: int = 6) -> List[List[str]]:
-        cycles: List[List[str]] = []
-        state: Dict[str, int] = {}  # 0=unvisited, 1=visiting, 2=done
-        stack: List[str] = []
+    def find_import_cycles(self, limit: int = 6) -> list[list[str]]:
+        cycles: list[list[str]] = []
+        state: dict[str, int] = {}  # 0=unvisited, 1=visiting, 2=done
+        stack: list[str] = []
 
         def _dfs(u: str) -> None:
             if len(cycles) >= limit:
@@ -585,14 +586,14 @@ class WorkspaceGraphBridge:
     def affected(self, changed_files: Sequence[str], hops: int = 2) -> AffectedReport:
         """Traces blast-radius impact across callers, importers, and test modules."""
         norm_targets = {str(f).replace("\\", "/").lstrip("./").lower() for f in changed_files if f}
-        seeds: List[str] = []
+        seeds: list[str] = []
         for nid, nd in self.nodes.items():
             sf = str(nd.get("source_file") or "").lower()
             if sf in norm_targets or any(sf.endswith("/" + t) or sf == t for t in norm_targets):
                 seeds.append(nid)
 
-        visited: Set[str] = set(seeds)
-        q: deque[Tuple[str, int]] = deque((s, 0) for s in seeds)
+        visited: set[str] = set(seeds)
+        q: deque[tuple[str, int]] = deque((s, 0) for s in seeds)
         while q:
             cur, dist = q.popleft()
             if dist >= hops:
@@ -619,7 +620,7 @@ class WorkspaceGraphBridge:
         mode: str = "bfs",
         depth: int = 2,
         token_budget: int = 1800,
-        seeds: Optional[Sequence[str]] = None,
+        seeds: Sequence[str] | None = None,
     ) -> GraphQueryPack:
         """Token-budgeted, seed-first + file-first subgraph retrieval with Reflect overlay."""
         t0 = time.perf_counter()
@@ -631,7 +632,7 @@ class WorkspaceGraphBridge:
             for t in re.findall(r"[A-Za-z0-9_.\-]{2,}", question or "")
             if t.lower() not in _RELATIONAL_INTENT_VERBS
         ]
-        scores: Dict[str, float] = {}
+        scores: dict[str, float] = {}
         if seeds:
             seed_ids = [s for s in seeds if s in self.nodes]
         else:
@@ -656,7 +657,7 @@ class WorkspaceGraphBridge:
         if not seed_ids:
             return GraphQueryPack(text="", query_ms=round((time.perf_counter() - t0) * 1000.0, 2))
 
-        visited: Dict[str, int] = {s: 0 for s in seed_ids}
+        visited: dict[str, int] = {s: 0 for s in seed_ids}
         frontier: deque[str] = deque(seed_ids)
         while frontier:
             cur = frontier.popleft() if mode == "bfs" else frontier.pop()
@@ -677,11 +678,11 @@ class WorkspaceGraphBridge:
             key=lambda n: (visited[n], -scores.get(n, 0.0), -(len(self.adj_in.get(n, ())) + len(self.adj_out.get(n, ()))), n),
         )
 
-        lines: List[str] = ["[WORKSPACE STRUCTURAL GRAPH]"]
+        lines: list[str] = ["[WORKSPACE STRUCTURAL GRAPH]"]
         used_chars = len(lines[0])
-        files_touched: Set[str] = set()
-        cluster_ids: Set[int] = set()
-        warnings: List[str] = []
+        files_touched: set[str] = set()
+        cluster_ids: set[int] = set()
+        warnings: list[str] = []
 
         for nid in ordered:
             nd = self.nodes.get(nid)
@@ -742,10 +743,10 @@ class WorkspaceGraphWatcher:
         self.bridge = bridge
         self.debounce_sec = max(0.3, float(debounce_sec))
         self._stop = threading.Event()
-        self._thread: Optional[threading.Thread] = None
-        self._last_sig: Optional[Tuple[int, float]] = None
+        self._thread: threading.Thread | None = None
+        self._last_sig: tuple[int, float] | None = None
 
-    def _workspace_mtime_sig(self) -> Tuple[int, float]:
+    def _workspace_mtime_sig(self) -> tuple[int, float]:
         count = 0
         latest = 0.0
         for r, dirs, files in os.walk(self.bridge.root, followlinks=False):

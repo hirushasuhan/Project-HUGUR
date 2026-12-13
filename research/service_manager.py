@@ -29,7 +29,6 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
 
 try:
     from research.subprocess_win32 import no_window_kwargs
@@ -54,7 +53,7 @@ OLLAMA_NETWORK_VARS = {
 }
 
 
-def get_service_environment() -> Dict[str, str]:
+def get_service_environment() -> dict[str, str]:
     """
     Constructs a sanitized environment for the child Ollama daemon (Findings DS & EB).
     Forces OLLAMA_HOST to 127.0.0.1:11434 (loopback-only).
@@ -84,7 +83,7 @@ def get_official_ollama_path() -> Path:
     return Path(local_app_data) / "Programs" / "Ollama" / "ollama.exe"
 
 
-def get_ollama_consent_mode(config_dir: Optional[str | Path] = None) -> str:
+def get_ollama_consent_mode(config_dir: str | Path | None = None) -> str:
     """
     Returns user consent mode from ~/.pai/config.json.
     Allowed values: 'ask', 'always', 'never'. Default: 'ask' (D17 provisional default).
@@ -101,7 +100,7 @@ def get_ollama_consent_mode(config_dir: Optional[str | Path] = None) -> str:
     return DEFAULT_CONSENT_MODE
 
 
-def set_ollama_consent_mode(mode: str, config_dir: Optional[str | Path] = None) -> None:
+def set_ollama_consent_mode(mode: str, config_dir: str | Path | None = None) -> None:
     """
     Persists user consent mode to ~/.pai/config.json.
     """
@@ -120,21 +119,21 @@ class OllamaServiceManager:
     Tracks child PID so that ONLY instances spawned by PAI are terminated on exit.
     """
 
-    _global_instance: Optional["OllamaServiceManager"] = None
+    _global_instance: "OllamaServiceManager" | None = None
 
     def __init__(
         self,
         endpoint: str = OLLAMA_LOOPBACK_ENDPOINT,
-        config_dir: Optional[str | Path] = None,
-        executable_path: Optional[str | Path] = None,
+        config_dir: str | Path | None = None,
+        executable_path: str | Path | None = None,
         verify_authenticode: bool = True,
     ) -> None:
         self.endpoint = self._validate_loopback_endpoint(endpoint)
         self.config_dir = config_dir
         self.executable_path = Path(executable_path) if executable_path else None
         self.verify_authenticode = verify_authenticode
-        self.child_process: Optional[subprocess.Popen] = None
-        self.child_pid: Optional[int] = None
+        self.child_process: subprocess.Popen | None = None
+        self.child_pid: int | None = None
         self._atexit_registered = False
 
     @classmethod
@@ -166,7 +165,7 @@ class OllamaServiceManager:
         except Exception:
             return False
 
-    def get_target_executable(self) -> Optional[Path]:
+    def get_target_executable(self) -> Path | None:
         """
         Resolves the target Ollama executable path.
         CRITICAL: Never consults PATH (prevents PATH hijacking per ADR-014).
@@ -327,7 +326,7 @@ class OllamaServiceManager:
         self.child_process = None
         self.child_pid = None
 
-    def ensure_service_running(self) -> Tuple[bool, str]:
+    def ensure_service_running(self) -> tuple[bool, str]:
         """
         High-level lifecycle check for callers (e.g. pai chat or shell).
         If offline, evaluates consent and starts if approved.

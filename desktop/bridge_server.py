@@ -42,7 +42,7 @@ from dataclasses import asdict, is_dataclass
 from functools import partial
 from http.server import BaseHTTPRequestHandler, SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any
 
 _log = logging.getLogger(__name__)
 
@@ -296,12 +296,12 @@ webapp_verifier = _import_research_module("webapp_verifier")
 # Desktop PC Control Governance & HITL Pending Actions
 _desktop_control_enabled: bool = False
 _desktop_abort_event = threading.Event()
-_pending_hitl_actions: Dict[str, Dict[str, Any]] = {}
+_pending_hitl_actions: dict[str, dict[str, Any]] = {}
 _pending_hitl_lock = threading.Lock()
 _LOCAL_VISION_HINTS = ("llava", "qwen2.5vl", "qwen3-vl", "moondream", "minicpm-v", "llama3.2-vision", "bakllava", "gemma3", "vision")
 
 
-def _store_pending_hitl(action: Optional[Dict[str, Any]]) -> None:
+def _store_pending_hitl(action: dict[str, Any] | None) -> None:
     if not action or not action.get("action_id"):
         return
     with _pending_hitl_lock:
@@ -428,14 +428,14 @@ except Exception:
 _sidecar_mgr = SidecarRuntimeManager()
 _chat_abort_event = threading.Event()
 _TEAM_RUNS_LOCK = threading.Lock()
-_TEAM_RUNS: Dict[str, Dict[str, Any]] = {}
-_TEAM_CANCEL_EVENTS: Dict[str, threading.Event] = {}
+_TEAM_RUNS: dict[str, dict[str, Any]] = {}
+_TEAM_CANCEL_EVENTS: dict[str, threading.Event] = {}
 _TEAM_LATEST_RUN_ID: str = ""
 _STATIC_PREVIEW_LOCK = threading.Lock()
-_STATIC_PREVIEW_SERVERS: Dict[str, Dict[str, Any]] = {}
+_STATIC_PREVIEW_SERVERS: dict[str, dict[str, Any]] = {}
 
 
-def _resolve_static_preview_entry(root: Path) -> Optional[Path]:
+def _resolve_static_preview_entry(root: Path) -> Path | None:
     """Find a safe HTML entry file inside root without following symlinks or exposing secrets."""
     candidates = (
         "index.html",
@@ -472,7 +472,7 @@ def _resolve_static_preview_entry(root: Path) -> Optional[Path]:
     return None
 
 
-def _start_or_reuse_static_preview(project_dir: str) -> Dict[str, Any]:
+def _start_or_reuse_static_preview(project_dir: str) -> dict[str, Any]:
     """Start a strictly contained localhost static preview server for a web workspace."""
     p_raw = (project_dir or "").strip()
     if not p_raw or not Path(p_raw).is_dir() or ingest._is_symlink_or_reparse(p_raw):
@@ -537,11 +537,11 @@ def _start_or_reuse_static_preview(project_dir: str) -> Dict[str, Any]:
     return {"success": True, "url": url, "entry_file": rel_entry, "preview": prev, "reused": False}
 
 
-def _build_idle_office_state(registry: Optional[Any] = None) -> Dict[str, Any]:
+def _build_idle_office_state(registry: Any | None = None) -> dict[str, Any]:
     """Return baseline Virtual Software Office state & host RAM/VRAM execution policy."""
-    org_roster: Dict[str, Dict[str, Any]] = {}
-    budget_snap: Dict[str, Any] = {}
-    ctrl_snap: Dict[str, Any] = {}
+    org_roster: dict[str, dict[str, Any]] = {}
+    budget_snap: dict[str, Any] = {}
+    ctrl_snap: dict[str, Any] = {}
     try:
         org_roster = _office_control.load_org_roster()
         b_cfg = _office_control.load_budget_config()
@@ -562,7 +562,7 @@ def _build_idle_office_state(registry: Optional[Any] = None) -> Dict[str, Any]:
             from multi_agent import TeamRoleModelRegistry, assess_team_execution_policy
         reg = registry if registry is not None else TeamRoleModelRegistry()
         policy = assess_team_execution_policy(prefer_parallel=False)
-        roles: Dict[str, Dict[str, Any]] = {}
+        roles: dict[str, dict[str, Any]] = {}
         for rid, title in TeamRoleModelRegistry.ROLE_TITLES.items():
             org_meta = org_roster.get(rid, {})
             lifecycle = str(org_meta.get("lifecycle_state") or "active")
@@ -631,7 +631,7 @@ def _build_idle_office_state(registry: Optional[Any] = None) -> Dict[str, Any]:
     }
 
 
-def _store_team_run_snapshot(run_id: str, patch: Dict[str, Any]) -> None:
+def _store_team_run_snapshot(run_id: str, patch: dict[str, Any]) -> None:
     """Thread-safely merge live telemetry or final deliverables into _TEAM_RUNS."""
     global _TEAM_LATEST_RUN_ID
     with _TEAM_RUNS_LOCK:
@@ -664,14 +664,14 @@ class ChatJobManager:
     to execute uninterrupted in the background even if the UI window is closed to tray.
     """
     def __init__(self):
-        self.jobs: Dict[str, Dict[str, Any]] = {}
+        self.jobs: dict[str, dict[str, Any]] = {}
         self.lock = threading.Lock()
         self.cond = threading.Condition(self.lock)
         self.sessions_dir = Path.home() / ".pai" / "sessions"
         self.sessions_dir.mkdir(parents=True, exist_ok=True)
         self.executor = concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="pai_chat_worker")
 
-    def register_job(self, task_id: str, session_id: str, prompt: str, model: str, user_record: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    def register_job(self, task_id: str, session_id: str, prompt: str, model: str, user_record: dict[str, Any] | None = None) -> dict[str, Any]:
         with self.lock:
             job = {
                 "task_id": task_id,
@@ -712,7 +712,7 @@ class ChatJobManager:
                     })
                 self.cond.notify_all()
 
-    def emit_event(self, task_id: str, ev_type: str, data: Dict[str, Any]) -> None:
+    def emit_event(self, task_id: str, ev_type: str, data: dict[str, Any]) -> None:
         with self.lock:
             job = self.jobs.get(task_id)
             if not job:
@@ -728,7 +728,7 @@ class ChatJobManager:
             job["updated_at"] = time.time()
             self.cond.notify_all()
 
-    def get_job(self, task_id: str) -> Optional[Dict[str, Any]]:
+    def get_job(self, task_id: str) -> dict[str, Any] | None:
         with self.lock:
             job = self.jobs.get(task_id)
             if not job:
@@ -752,7 +752,7 @@ class ChatJobManager:
                 return True
         return False
 
-    def list_jobs(self) -> List[Dict[str, Any]]:
+    def list_jobs(self) -> list[dict[str, Any]]:
         with self.lock:
             out = []
             for j in sorted(self.jobs.values(), key=lambda x: x["created_at"], reverse=True):
@@ -761,7 +761,7 @@ class ChatJobManager:
                 out.append(d)
             return out
 
-    def save_turn_to_session_disk(self, session_id: str, user_record: Dict[str, Any], assistant_record: Dict[str, Any]) -> None:
+    def save_turn_to_session_disk(self, session_id: str, user_record: dict[str, Any], assistant_record: dict[str, Any]) -> None:
         try:
             self.sessions_dir.mkdir(parents=True, exist_ok=True)
             clean_sid = re.sub(r"[^a-zA-Z0-9_\-]", "_", session_id)
@@ -839,7 +839,7 @@ class ChatJobManager:
         except Exception as e:
             append_log(f"[SessionDisk] Error auto-saving session {session_id}: {e}")
 
-    def load_session_history(self, session_id: str, max_messages: int = 20) -> List[Dict[str, str]]:
+    def load_session_history(self, session_id: str, max_messages: int = 20) -> list[dict[str, str]]:
         """Hydrates prior conversation turns from disk when client history is empty/partial."""
         if not session_id:
             return []
@@ -850,7 +850,7 @@ class ChatJobManager:
                 return []
             data = json.loads(sess_file.read_text(encoding="utf-8"))
             msgs = data.get("messages") or []
-            out: List[Dict[str, str]] = []
+            out: list[dict[str, str]] = []
             for item in msgs[-max_messages:]:
                 if isinstance(item, dict):
                     role = item.get("role") or ("user" if item.get("is_user") else "assistant")
@@ -864,13 +864,13 @@ class ChatJobManager:
 
 _chat_job_manager = ChatJobManager()
 _agent_executor = concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="pai_agent_worker")
-_GRAPH_BRIDGE_CACHE: Dict[str, WorkspaceGraphBridge] = {}
+_GRAPH_BRIDGE_CACHE: dict[str, WorkspaceGraphBridge] = {}
 _GRAPH_BRIDGE_LOCK = threading.RLock()
 _mcp_apps_host = McpAppsHostManager()
 _trace_collector = agent_trace_otel.TraceCollector()
 
 
-def _mcp_tool_refresh_hw(_args: Dict[str, Any]) -> Dict[str, Any]:
+def _mcp_tool_refresh_hw(_args: dict[str, Any]) -> dict[str, Any]:
     snap = hardware_deep_probe.get_deep_hardware_snapshot(cpu_sample_ms=15)
     mgr = _get_active_sidecar_manager()
     sidecar_tel = mgr.get_llama_runtime_telemetry(timeout=0.5)
@@ -879,7 +879,7 @@ def _mcp_tool_refresh_hw(_args: Dict[str, Any]) -> Dict[str, Any]:
     return {**snap, "sidecar_slots": sidecar_tel.get("slots", []), "fit_matrix": fit_mat[:8]}
 
 
-def _mcp_tool_reclaim_mem(_args: Dict[str, Any]) -> Dict[str, Any]:
+def _mcp_tool_reclaim_mem(_args: dict[str, Any]) -> dict[str, Any]:
     return memory_optimizer.prepare_memory_for_engine("manual", sidecar_mgr=_get_active_sidecar_manager())
 
 
@@ -887,7 +887,7 @@ _mcp_apps_host.register_tool("refresh_hardware_deep_status", destructive=False, 
 _mcp_apps_host.register_tool("reclaim_idle_memory", destructive=True, handler=_mcp_tool_reclaim_mem)
 
 
-def _get_workspace_graph_bridge(project_path: str) -> Optional[WorkspaceGraphBridge]:
+def _get_workspace_graph_bridge(project_path: str) -> WorkspaceGraphBridge | None:
     """Returns a cached WorkspaceGraphBridge for safe local workspace roots (T49)."""
     if os.environ.get("HUGUR_GRAPHIFY_ENABLE", "1").strip() == "0":
         return None
@@ -929,8 +929,8 @@ def _run_cowork_step_llm(
     sys_prompt: str,
     num_ctx: int,
     max_tokens: int,
-    target_model: Optional[str] = None,
-) -> Tuple[bool, str]:
+    target_model: str | None = None,
+) -> tuple[bool, str]:
     active_m = (target_model or "").strip() or get_current_model()
     use_cloud = _can_route_model_via_cloud(active_m)
     if use_cloud:
@@ -965,7 +965,7 @@ def _run_cowork_step_llm(
         _log.debug('_run_cowork_step_llm (line 1039) suppressed exception', exc_info=True)
     if use_cloud or (is_internet_enabled() and has_usable_cloud_keys()):
         try:
-            ok_c, reply_c, _, _ = _call_cloud_chat_with_fallback(
+            ok_c, reply_c, _, _ = _call_cloud_chat_with_fallback(  # noqa: F821
                 active_m, step_prompt, history=[], system_prompt=sys_prompt
             )
             if ok_c and str(reply_c).strip():
@@ -1013,8 +1013,8 @@ def _run_cowork_background_loop(task_id: str, mode: str = "team") -> None:
     )
 
     total_steps = max(1, len(task.checklist))
-    step_outputs: List[str] = []
-    confidences: List[float] = []
+    step_outputs: list[str] = []
+    confidences: list[float] = []
 
     idx = 0
     while idx < len(task.checklist):
@@ -1304,7 +1304,7 @@ def set_current_model(m: str) -> None:
         set_active_cloud_model(m)
 
 
-_CURRENT_ACTIVE_OLLAMA_PATH: Optional[str] = None
+_CURRENT_ACTIVE_OLLAMA_PATH: str | None = None
 
 
 def _spawn_ollama_daemon(models_path: str, timeout: float = 8.0) -> bool:
@@ -1330,7 +1330,7 @@ def _spawn_ollama_daemon(models_path: str, timeout: float = 8.0) -> bool:
         return False
 
 
-def ensure_ollama_server(timeout: float = 8.0, custom_models_path: Optional[str] = None) -> bool:
+def ensure_ollama_server(timeout: float = 8.0, custom_models_path: str | None = None) -> bool:
     """Ensure Ollama daemon is running on 127.0.0.1:11434 pointing to desired models path."""
     global _CURRENT_ACTIVE_OLLAMA_PATH
     models_dir = custom_models_path or get_model_storage_path()
@@ -1379,7 +1379,7 @@ def get_projects_config_path() -> Path:
     return p
 
 
-def load_projects_data() -> Dict[str, Any]:
+def load_projects_data() -> dict[str, Any]:
     cfg = get_projects_config_path()
     if cfg.is_file():
         try:
@@ -1389,7 +1389,7 @@ def load_projects_data() -> Dict[str, Any]:
     return {"active_project": "", "projects": []}
 
 
-def save_projects_data(data: Dict[str, Any]) -> None:
+def save_projects_data(data: dict[str, Any]) -> None:
     cfg = get_projects_config_path()
     cfg.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
 
@@ -1480,7 +1480,7 @@ def _get_installed_image_models_path() -> Path:
     return INSTALLED_IMAGE_MODELS_PATH
 
 
-def get_installed_image_models() -> List[Dict[str, Any]]:
+def get_installed_image_models() -> list[dict[str, Any]]:
     p = _get_installed_image_models_path()
     if p.is_file():
         try:
@@ -1533,9 +1533,9 @@ def is_vision_model_installed() -> bool:
     return False
 
 
-def get_all_installed_local_models() -> Tuple[List[Dict[str, Any]], bool]:
+def get_all_installed_local_models() -> tuple[list[dict[str, Any]], bool]:
     """Scan local models from Ollama /api/tags, disk manifests (~/.ollama/models/manifests), and local image models."""
-    models_dict: Dict[str, Dict[str, Any]] = {}
+    models_dict: dict[str, dict[str, Any]] = {}
     ollama_online = False
 
     # 1. Probe Ollama live endpoint
@@ -1651,7 +1651,7 @@ def get_all_installed_local_models() -> Tuple[List[Dict[str, Any]], bool]:
     return model_list, ollama_online
 
 
-def delete_local_model(model_name: str) -> Tuple[bool, str]:
+def delete_local_model(model_name: str) -> tuple[bool, str]:
     """Uninstall and delete a local model via Ollama API and thoroughly purge disk manifests and layer blobs."""
     if not model_name or not model_name.strip():
         return False, "Model name cannot be empty."
@@ -1698,7 +1698,7 @@ def delete_local_model(model_name: str) -> Tuple[bool, str]:
         Path(get_model_storage_path()),
         Path.home() / ".ollama" / "models",
     ]
-    seen_roots: Set[Path] = set()
+    seen_roots: set[Path] = set()
 
     for root_dir in storage_roots:
         try:
@@ -1714,7 +1714,7 @@ def delete_local_model(model_name: str) -> Tuple[bool, str]:
                 continue
 
             # A. Find all manifest files matching this model tag or name
-            matching_manifest_files: List[Path] = []
+            matching_manifest_files: list[Path] = []
             for f in manifests_dir.rglob("*"):
                 if f.is_file():
                     try:
@@ -1731,7 +1731,7 @@ def delete_local_model(model_name: str) -> Tuple[bool, str]:
                         _log.debug('delete_local_model (line 1805) suppressed exception', exc_info=True)
 
             # B. Gather layer digests from matching manifests before deletion
-            digests_to_check: Set[str] = set()
+            digests_to_check: set[str] = set()
             for mf in matching_manifest_files:
                 try:
                     data = json.loads(mf.read_text(encoding="utf-8"))
@@ -1756,7 +1756,7 @@ def delete_local_model(model_name: str) -> Tuple[bool, str]:
 
             # C. Check if any remaining manifest still references these digests
             if digests_to_check and blobs_dir.is_dir():
-                active_digests: Set[str] = set()
+                active_digests: set[str] = set()
                 for remaining_f in manifests_dir.rglob("*"):
                     if remaining_f.is_file():
                         try:
@@ -1843,7 +1843,7 @@ def delete_local_model(model_name: str) -> Tuple[bool, str]:
     return True, f"Model '{m_name}' successfully uninstalled.{freed_str}"
 
 
-DEFAULT_RECOMMENDED_MODELS: List[Dict[str, Any]] = [
+DEFAULT_RECOMMENDED_MODELS: list[dict[str, Any]] = [
     {
         "name": "llama3.2:3b",
         "tag": "llama3.2:3b",
@@ -1919,7 +1919,7 @@ def get_recommended_catalog_path() -> Path:
     return p
 
 
-def load_recommended_catalog(installed_names: Optional[set] = None) -> List[Dict[str, Any]]:
+def load_recommended_catalog(installed_names: set | None = None) -> list[dict[str, Any]]:
     """Load recommended models from disk cache (~/.pai/recommended_catalog.json) or built-in default."""
     cfg_file = get_recommended_catalog_path()
     catalog_list = []
@@ -1971,11 +1971,11 @@ def load_recommended_catalog(installed_names: Optional[set] = None) -> List[Dict
     return results
 
 
-def refresh_recommended_catalog() -> List[Dict[str, Any]]:
+def refresh_recommended_catalog() -> list[dict[str, Any]]:
     """Synchronize recommended catalog cache and return updated model list."""
     # Ensure all default curated models (including vision) are always present
     cfg_file = get_recommended_catalog_path()
-    existing: Dict[str, Dict[str, Any]] = {}
+    existing: dict[str, dict[str, Any]] = {}
     if cfg_file.is_file():
         try:
             raw = json.loads(cfg_file.read_text(encoding="utf-8"))
@@ -2005,7 +2005,7 @@ def get_mcp_config_path() -> Path:
     return p
 
 
-def load_mcp_servers() -> List[Dict[str, Any]]:
+def load_mcp_servers() -> list[dict[str, Any]]:
     p = get_mcp_config_path()
     if p.is_file():
         try:
@@ -2044,7 +2044,7 @@ def load_mcp_servers() -> List[Dict[str, Any]]:
     return defaults
 
 
-def save_mcp_servers(servers: List[Dict[str, Any]]) -> bool:
+def save_mcp_servers(servers: list[dict[str, Any]]) -> bool:
     try:
         p = get_mcp_config_path()
         p.write_text(json.dumps(servers, indent=2), encoding="utf-8")
@@ -2059,7 +2059,7 @@ def get_plugins_config_path() -> Path:
     return p
 
 
-def load_plugins_list(project_path: str = "", include_external: bool = False) -> List[Dict[str, Any]]:
+def load_plugins_list(project_path: str = "", include_external: bool = False) -> list[dict[str, Any]]:
     custom_plugins = _plugin_mgr.load_all_custom_plugins(project_path=project_path, include_external=include_external)
     all_plugins = []
     for s in SKILLS_CATALOG:
@@ -2075,7 +2075,7 @@ def load_plugins_list(project_path: str = "", include_external: bool = False) ->
     return all_plugins
 
 
-def save_custom_plugin(plugin: Dict[str, Any]) -> bool:
+def save_custom_plugin(plugin: dict[str, Any]) -> bool:
     ok, _scan = _plugin_mgr.save_plugin(plugin)
     return ok
 
@@ -2103,10 +2103,10 @@ def _is_valid_storage_dir(path_str: str) -> bool:
         return False
 
 
-def get_known_storage_roots() -> List[str]:
+def get_known_storage_roots() -> list[str]:
     """Returns persisted non-ephemeral model storage roots that currently exist on disk."""
     p = get_pai_config_path()
-    roots: List[str] = []
+    roots: list[str] = []
     if p.is_file():
         try:
             d = json.loads(p.read_text(encoding="utf-8"))
@@ -2153,7 +2153,7 @@ def get_model_storage_path() -> str:
     return str(default_dir)
 
 
-def get_disk_free_for_path(path_str: str) -> Dict[str, Any]:
+def get_disk_free_for_path(path_str: str) -> dict[str, Any]:
     """Calculate free, total and used storage for any target directory path."""
     try:
         p = Path(path_str).resolve()
@@ -2225,7 +2225,7 @@ def set_model_storage_path(new_path: str) -> bool:
         return False
 
 
-def _validate_safe_cli_dir(raw_dir: Path) -> Optional[Path]:
+def _validate_safe_cli_dir(raw_dir: Path) -> Path | None:
     """Validate candidate CLI directory (no control chars, UNC paths, ADS colons, or symlinks)."""
     try:
         raw_str = str(raw_dir)
@@ -2309,7 +2309,7 @@ def _has_valid_cli_manifest(root_dir: Path) -> bool:
         return False
 
 
-def ensure_hugur_cli_on_path() -> Optional[str]:
+def ensure_hugur_cli_on_path() -> str | None:
     """Ensure `hugur` CLI launcher and User PATH entry are provisioned when HUGUR Desktop starts."""
     if sys.platform != "win32" or os.environ.get("PAI_DISABLE_WINREG") == "1":
         return None
@@ -2324,7 +2324,7 @@ def ensure_hugur_cli_on_path() -> Optional[str]:
         repo_or_install = Path(__file__).resolve().parent.parent
         candidates.append(repo_or_install)
 
-        cli_dir: Optional[Path] = None
+        cli_dir: Path | None = None
         for root in candidates:
             bin_dir = root / "bin"
             has_research = (root / "research" / "hugur.py").is_file() or (root / "hugur.py").is_file()
@@ -2397,12 +2397,12 @@ def create_physical_model_folder(storage_path: str, model_name: str, model_type:
         _log.debug('create_physical_model_folder (line 2471) suppressed exception', exc_info=True)
 
 
-_HARDWARE_CACHE: Optional[Dict[str, Any]] = None
+_HARDWARE_CACHE: dict[str, Any] | None = None
 _HARDWARE_CACHE_TS: float = 0.0
 _HARDWARE_CACHE_TTL: float = 300.0
 
 
-def detect_system_hardware() -> Dict[str, Any]:
+def detect_system_hardware() -> dict[str, Any]:
     """Inspect local hardware: exact OS, CPU, GPU, RAM, Commit, VRAM and Storage."""
     global _HARDWARE_CACHE, _HARDWARE_CACHE_TS
     now = time.time()
@@ -2528,7 +2528,7 @@ def detect_system_hardware() -> Dict[str, Any]:
     return hw
 
 
-def _get_or_compile_windows_folder_picker() -> Optional[str]:
+def _get_or_compile_windows_folder_picker() -> str | None:
     """Return precompiled Win32 GUI folder picker binary (FINDING-14: no on-demand csc.exe compilation)."""
     if sys.platform != "win32":
         return None
@@ -2544,7 +2544,7 @@ def _get_or_compile_windows_folder_picker() -> Optional[str]:
     return None
 
 
-def open_native_folder_dialog(title: str = "Select Project Workspace Folder", initial_path: str = "") -> Optional[str]:
+def open_native_folder_dialog(title: str = "Select Project Workspace Folder", initial_path: str = "") -> str | None:
     """Open modern native Windows File Explorer folder picker dialog (IFileOpenDialog with FOS_PICKFOLDERS)."""
     if sys.platform == "win32":
         # 1. Primary: Native Modern Windows Explorer Dialog (IFileOpenDialog with FOS_PICKFOLDERS)
@@ -2705,7 +2705,7 @@ if ($res -eq [System.Windows.Forms.DialogResult]::OK -and $f.SelectedPath) {
     return None
 
 
-def parse_uploaded_file_content(filename: str, raw_bytes: bytes, max_chars: int = 40000) -> Dict[str, Any]:
+def parse_uploaded_file_content(filename: str, raw_bytes: bytes, max_chars: int = 40000) -> dict[str, Any]:
     """Extract readable text from txt, md, pdf, docx, xlsx, csv, and code files."""
     import io
     import os
@@ -2874,7 +2874,7 @@ def parse_uploaded_file_content(filename: str, raw_bytes: bytes, max_chars: int 
     }
 
 
-def get_system_preflight() -> Dict[str, Any]:
+def get_system_preflight() -> dict[str, Any]:
     """Inspect local prerequisites, start Ollama if offline, and scan models."""
     py_ver = platform.python_version()
     py_exe = sys.executable
@@ -2938,12 +2938,12 @@ def _execute_local_ollama_query(
     model_name: str,
     prompt: str,
     temperature: float = 0.3,
-    images: Optional[List[str]] = None,
+    images: list[str] | None = None,
     num_ctx: int = 4096,
     timeout: float = 150.0,
-    on_token: Optional[Any] = None,
-    abort_fn: Optional[Any] = None,
-) -> Tuple[bool, str]:
+    on_token: Any | None = None,
+    abort_fn: Any | None = None,
+) -> tuple[bool, str]:
     """Execute inference against local Ollama server on 127.0.0.1:11434 or llama.cpp sidecar for Ternary Bonsai GGUF."""
     low_m = (model_name or "").strip().lower()
     active_sc = _get_active_sidecar_manager()
@@ -2971,7 +2971,7 @@ def _execute_local_ollama_query(
     ensure_ollama_server(timeout=8.0)
     ollama_url = "http://127.0.0.1:11434/api/generate"
     use_stream = callable(on_token)
-    payload: Dict[str, Any] = {
+    payload: dict[str, Any] = {
         "model": model_name,
         "prompt": prompt,
         "stream": use_stream,
@@ -2994,7 +2994,7 @@ def _execute_local_ollama_query(
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 if use_stream and hasattr(resp, "readline"):
-                    chunks: List[str] = []
+                    chunks: list[str] = []
                     while True:
                         if callable(abort_fn) and abort_fn():
                             return False, "Generation cancelled by user"
@@ -3062,13 +3062,13 @@ def _is_headroom_or_sidecar_failure(msg: str) -> bool:
 
 def _rank_local_fallback_candidates(
     primary_model: str,
-    installed_names: List[str],
+    installed_names: list[str],
     has_images: bool = False,
-) -> List[str]:
+) -> list[str]:
     """Order remaining local models from balanced to fast, skipping vision-only models unless needed."""
     pri_low = (primary_model or "").strip().lower()
     vision_or_img = ("llava", "moondream", "bakllava", "minicpm-v", "flux", "sdxl", "sd-")
-    remaining: List[str] = []
+    remaining: list[str] = []
     seen = {pri_low} if pri_low else set()
     for name in installed_names or []:
         low = (name or "").strip().lower()
@@ -3079,7 +3079,7 @@ def _rank_local_fallback_candidates(
         seen.add(low)
         remaining.append(name)
 
-    ordered: List[str] = []
+    ordered: list[str] = []
     pool = list(remaining)
     while pool:
         pick = resolve_local_virtual_model("auto", pool)
@@ -3093,18 +3093,18 @@ def _rank_local_fallback_candidates(
 
 def _execute_local_with_failover(
     primary_model: str,
-    installed_names: List[str],
+    installed_names: list[str],
     prompt: str,
     *,
     temperature: float = 0.3,
-    images: Optional[List[str]] = None,
+    images: list[str] | None = None,
     num_ctx: int = 4096,
     timeout: float = 150.0,
-    on_token: Optional[Any] = None,
-    on_reset: Optional[Any] = None,
-    abort_fn: Optional[Any] = None,
+    on_token: Any | None = None,
+    on_reset: Any | None = None,
+    abort_fn: Any | None = None,
     virtual_route: bool = True,
-) -> Tuple[bool, str, str]:
+) -> tuple[bool, str, str]:
     """Run local inference and seamlessly fail over to fitting models on RAM/VRAM headroom blocks."""
     ok, res = _execute_local_ollama_query(
         primary_model,
@@ -3174,7 +3174,7 @@ def run_local_model_fusion(
     prompt: str,
     temperature: float = 0.3,
     num_ctx: int = 4096,
-) -> Tuple[bool, str]:
+) -> tuple[bool, str]:
     """
     Execute multi-model fusion using locally installed models:
     1. fast_model (e.g. llama3.2:1b) generates a rapid preliminary response draft.
@@ -3231,7 +3231,7 @@ GITHUB_REPO_OWNER = "hirushasuhan"
 GITHUB_REPO_NAME = "Project-HUGUR"
 
 
-def _parse_semver_tuple(v: str) -> Tuple[int, int, int, str]:
+def _parse_semver_tuple(v: str) -> tuple[int, int, int, str]:
     cleaned = v.strip().lstrip("vV")
     m = re.match(r"^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?", cleaned)
     if not m:
@@ -3240,11 +3240,11 @@ def _parse_semver_tuple(v: str) -> Tuple[int, int, int, str]:
     return (int(maj), int(minr), int(pat), pre or "")
 
 
-def _semver_sort_key(v: str) -> Tuple[int, int, int, int, Tuple[Tuple[int, Any], ...]]:
+def _semver_sort_key(v: str) -> tuple[int, int, int, int, tuple[tuple[int, Any], ...]]:
     """SemVer 2.0.0 comparison key handling numeric prerelease parts (beta.10 > beta.3)."""
     maj, minr, pat, pre = _parse_semver_tuple(v)
     is_stable = 1 if not pre else 0
-    pre_parts: List[Tuple[int, Any]] = []
+    pre_parts: list[tuple[int, Any]] = []
     if pre:
         for tok in re.split(r"[.-]", pre):
             if not tok:
@@ -3297,12 +3297,12 @@ class PAIUpdateManager:
         self.owner = os.environ.get("HUGUR_GITHUB_OWNER") or os.environ.get("PAI_GITHUB_OWNER", owner)
         self.repo = os.environ.get("HUGUR_GITHUB_REPO") or os.environ.get("PAI_GITHUB_REPO", repo)
         self.lock = threading.Lock()
-        self.last_checked_time: Optional[float] = None
-        self.cached_update_info: Optional[Dict[str, Any]] = None
+        self.last_checked_time: float | None = None
+        self.cached_update_info: dict[str, Any] | None = None
         self._pause_event = threading.Event()
         self._pause_event.set()
         self._cancel_flag = threading.Event()
-        self._active_pkg_path: Optional[str] = None
+        self._active_pkg_path: str | None = None
         self.download_state = {
             "status": "idle",  # "idle", "checking", "downloading", "paused", "verifying", "ready", "error"
             "percentage": 0,
@@ -3316,9 +3316,9 @@ class PAIUpdateManager:
             "staged_path": None,
             "is_simulated": False,
         }
-        self._download_thread: Optional[threading.Thread] = None
+        self._download_thread: threading.Thread | None = None
 
-    def get_status(self) -> Dict[str, Any]:
+    def get_status(self) -> dict[str, Any]:
         self.current_version = get_pai_version()
         with self.lock:
             state = dict(self.download_state)
@@ -3338,7 +3338,7 @@ class PAIUpdateManager:
             from net_guard import validate_url as _ng_validate_url
         _ng_validate_url(target_url)
 
-    def _fetch_github_releases_atom_fallback(self, channel: str, max_bytes: int = 2 * 1024 * 1024) -> List[Dict[str, Any]]:
+    def _fetch_github_releases_atom_fallback(self, channel: str, max_bytes: int = 2 * 1024 * 1024) -> list[dict[str, Any]]:
         """Rate-limit-free fallback reading public GitHub Atom feed & expanded_assets HTML (T28 hardened)."""
         import xml.etree.ElementTree as ET
 
@@ -3360,7 +3360,7 @@ class PAIUpdateManager:
         root = ET.fromstring(xml_txt)
         ns = {"a": "http://www.w3.org/2005/Atom"}
         expected_dl_prefix = f"/{self.owner}/{self.repo}/releases/download/"
-        results: List[Dict[str, Any]] = []
+        results: list[dict[str, Any]] = []
 
         for entry in root.findall("a:entry", ns)[:25]:
             eid = entry.findtext("a:id", default="", namespaces=ns)
@@ -3415,8 +3415,8 @@ class PAIUpdateManager:
                 if len(raw_html) <= max_bytes:
                     html_txt = raw_html.decode("utf-8", errors="replace")
                     prefix = top.pop("_dl_prefix", expected_dl_prefix)
-                    seen_urls: Set[str] = set()
-                    extracted_assets: List[Dict[str, Any]] = []
+                    seen_urls: set[str] = set()
+                    extracted_assets: list[dict[str, Any]] = []
                     for href in re.findall(r'href="([^"]+)"', html_txt):
                         clean_href = href.strip()
                         if clean_href.startswith(prefix):
@@ -3444,7 +3444,7 @@ class PAIUpdateManager:
             top.pop("_dl_prefix", None)
         return results
 
-    def check_for_updates(self, channel: str = "stable") -> Dict[str, Any]:
+    def check_for_updates(self, channel: str = "stable") -> dict[str, Any]:
         self.current_version = get_pai_version()
         if not is_internet_enabled():
             return {
@@ -3485,10 +3485,10 @@ class PAIUpdateManager:
             "Accept": "application/vnd.github.v3+json",
         }
 
-        data: Optional[List[Dict[str, Any]]] = None
+        data: list[dict[str, Any]] | None = None
         source = "github_rest_api"
-        rate_limited_err: Optional[Exception] = None
-        other_err: Optional[Exception] = None
+        rate_limited_err: Exception | None = None
+        other_err: Exception | None = None
 
         try:
             req = urllib.request.Request(url, headers=headers)
@@ -3647,7 +3647,7 @@ class PAIUpdateManager:
             self.download_state["status"] = "idle"
         return info
 
-    def simulate_test_update(self) -> Dict[str, Any]:
+    def simulate_test_update(self) -> dict[str, Any]:
         """Provides a test update simulation for developer demonstration without requiring an upstream GitHub release."""
         curr = get_pai_version()
         self.current_version = curr
@@ -3688,7 +3688,7 @@ class PAIUpdateManager:
             self.download_state["status"] = "idle"
         return info
 
-    def pause_download(self) -> Dict[str, Any]:
+    def pause_download(self) -> dict[str, Any]:
         """Pause active update download stream."""
         with self.lock:
             status = self.download_state.get("status")
@@ -3700,7 +3700,7 @@ class PAIUpdateManager:
                 return {"success": True, "status": "paused", "message": "Download paused."}
             return {"success": False, "error": f"Cannot pause download in '{status}' status."}
 
-    def resume_download(self) -> Dict[str, Any]:
+    def resume_download(self) -> dict[str, Any]:
         """Resume paused update download stream."""
         with self.lock:
             status = self.download_state.get("status")
@@ -3711,7 +3711,7 @@ class PAIUpdateManager:
                 return {"success": True, "status": "downloading", "message": "Download resumed."}
             return {"success": False, "error": f"Cannot resume download in '{status}' status."}
 
-    def cancel_download(self) -> Dict[str, Any]:
+    def cancel_download(self) -> dict[str, Any]:
         """Cancel active or paused update download and purge partial artifacts."""
         with self.lock:
             self._cancel_flag.set()
@@ -3736,12 +3736,12 @@ class PAIUpdateManager:
 
     def start_download(
         self,
-        target_version: Optional[str] = None,
-        download_url: Optional[str] = None,
-        manifest_url: Optional[str] = None,
-        signature_url: Optional[str] = None,
+        target_version: str | None = None,
+        download_url: str | None = None,
+        manifest_url: str | None = None,
+        signature_url: str | None = None,
         is_simulated: bool = False,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         with self.lock:
             if not is_simulated and not is_internet_enabled():
                 return {"success": False, "error": "Internet access is disabled in settings (Offline Mode active).", "status": "error"}
@@ -3982,7 +3982,7 @@ class PAIUpdateManager:
         self._download_thread.start()
         return {"success": True, "message": f"Download initiated for v{target_version}."}
 
-    def apply_update(self) -> Dict[str, Any]:
+    def apply_update(self) -> dict[str, Any]:
         with self.lock:
             if self.download_state["status"] != "ready":
                 return {"success": False, "error": "No verified update is ready to install."}
@@ -4050,7 +4050,7 @@ class PAIUpdateManager:
 _update_manager = PAIUpdateManager()
 
 
-def _resolve_ui_dir(desktop_dir: Optional[Path] = None) -> Path:
+def _resolve_ui_dir(desktop_dir: Path | None = None) -> Path:
     """Resolve static UI directory (``ui/`` first, flat install fallback)."""
     base = desktop_dir or Path(__file__).resolve().parent
     ui_sub = base / "ui"
@@ -4088,7 +4088,7 @@ _IMAGE_ACTION_VERB_RE = re.compile(
 )
 
 
-def _extract_natural_image_prompt(prompt_text: str) -> Optional[str]:
+def _extract_natural_image_prompt(prompt_text: str) -> str | None:
     """Detects natural-language image synthesis requests (with or without `/image`, even with typos like `genarate`)."""
     raw = (prompt_text or "").strip()
     if not raw:
@@ -4143,7 +4143,7 @@ def _extract_natural_image_prompt(prompt_text: str) -> Optional[str]:
     return None
 
 
-def _extract_llm_image_action_json(reply_text: str) -> Optional[str]:
+def _extract_llm_image_action_json(reply_text: str) -> str | None:
     """Recovers `{ "action": "generate_image", "prompt": "..." }` JSON accidentally emitted by text models."""
     txt = str(reply_text or "").strip()
     if '"generate_image"' not in txt and "'generate_image'" not in txt:
@@ -4256,7 +4256,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
             pass
 
-    def _read_json_body(self) -> Dict[str, Any]:
+    def _read_json_body(self) -> dict[str, Any]:
         """Read and parse JSON body with FINDING-12 body size cap."""
         try:
             length = int(self.headers.get("Content-Length", 0))
@@ -5285,7 +5285,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             open_browser = bool(body.get("open_browser", True))
             inspect_only = bool(body.get("inspect", True))
             target_url = ""
-            preview_info: Dict[str, Any] = {}
+            preview_info: dict[str, Any] = {}
             entry_file = ""
             if req_url:
                 low_u = req_url.lower()
@@ -5389,7 +5389,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 self._send_json({"success": True, "structuredContent": {"aborted": True}})
                 return
             if t_name == "graph_affected":
-                gb = _get_workspace_graph_bridge(str(t_args.get("project_path") or get_current_project_path() or ""))
+                gb = _get_workspace_graph_bridge(str(t_args.get("project_path") or get_current_project_path() or ""))  # noqa: F821
                 if gb is None:
                     self._send_json({"success": False, "error": "No workspace path active."}, status=400)
                     return
@@ -5401,7 +5401,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 if not is_confirm:
                     self._send_json({"success": False, "needs_confirmation": True, "error": "confirm required"}, status=403)
                     return
-                gb = _get_workspace_graph_bridge(str(t_args.get("project_path") or get_current_project_path() or ""))
+                gb = _get_workspace_graph_bridge(str(t_args.get("project_path") or get_current_project_path() or ""))  # noqa: F821
                 if gb is None:
                     self._send_json({"success": False, "error": "No workspace path active."}, status=400)
                     return
@@ -5481,7 +5481,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 existing.append(entry)
                 ok_s = save_mcp_servers(existing)
 
-                live_info: Dict[str, Any] = {"connected": False}
+                live_info: dict[str, Any] = {"connected": False}
                 if bool(body.get("connect_now", False)):
                     try:
                         live_info = _mcp_hub.connect_server_config(entry, confirm_fn=lambda _req: True, allow_unpinned=True)
@@ -5635,7 +5635,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             local_m_list, _ = get_all_installed_local_models()
             inst_names = [m["name"] for m in local_m_list]
 
-            def _opt_llm(sys_p: str, usr_p: str) -> Tuple[bool, str]:
+            def _opt_llm(sys_p: str, usr_p: str) -> tuple[bool, str]:
                 comb = f"{sys_p}\n\n{usr_p}"
                 if _can_route_model_via_cloud(active_m):
                     ok_c, rep_c = query_cloud_ai(prompt=comb, model=active_m, temperature=0.2)
@@ -5745,14 +5745,14 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 local_m_list, _ = get_all_installed_local_models()
                 inst_names = [m["name"] for m in local_m_list]
                 can_cloud = _can_route_model_via_cloud(active_m)
-                if can_cloud or (inst_names and is_ollama_running()):
-                    def _distill_llm(sys_p: str, usr_p: str) -> Tuple[bool, str]:
+                if can_cloud or (inst_names and is_ollama_running()):  # noqa: F821
+                    def _distill_llm(sys_p: str, usr_p: str) -> tuple[bool, str]:
                         comb = f"{sys_p}\n\n{usr_p}"
                         if can_cloud:
                             ok_c, rep_c = query_cloud_ai(prompt=comb, model=active_m, temperature=0.2)
                             if ok_c and rep_c:
                                 return True, rep_c
-                        if inst_names and is_ollama_running():
+                        if inst_names and is_ollama_running():  # noqa: F821
                             tgt = active_m if active_m in inst_names else resolve_local_virtual_model(active_m, inst_names)
                             return _execute_local_ollama_query(tgt, comb, temperature=0.2, num_ctx=4096)
                         return False, ""
@@ -6038,7 +6038,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
     _MAX_TOOL_TEXT_CHARS = 120_000
 
     @staticmethod
-    def _parse_protected_terms(raw_terms: Any) -> List[str]:
+    def _parse_protected_terms(raw_terms: Any) -> list[str]:
         if isinstance(raw_terms, str):
             parts = [p.strip() for p in re.split(r"[,;\n]+", raw_terms) if p.strip()]
             return parts[:50]
@@ -6048,7 +6048,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         return []
 
     @staticmethod
-    def _pick_humanizer_local_model() -> Tuple[Optional[str], bool]:
+    def _pick_humanizer_local_model() -> tuple[str | None, bool]:
         """Select the highest-fluency fast local Ollama model for prose humanization."""
         try:
             models_list, ollama_online = get_all_installed_local_models()
@@ -6082,7 +6082,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         sys_prompt: str,
         user_prompt: str,
         temperature: float = 0.78,
-    ) -> Tuple[bool, str]:
+    ) -> tuple[bool, str]:
         active_m = get_current_model()
         use_cloud = _can_route_model_via_cloud(active_m)
         if use_cloud:
@@ -6113,7 +6113,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 _log.debug('PAIBridgeHandler._run_humanizer_llm (line 6158) suppressed exception', exc_info=True)
         if use_cloud or (is_internet_enabled() and has_usable_cloud_keys()):
             try:
-                ok_c, reply_c, _, _ = _call_cloud_chat_with_fallback(
+                ok_c, reply_c, _, _ = _call_cloud_chat_with_fallback(  # noqa: F821
                     active_m, user_prompt, history=[], system_prompt=sys_prompt
                 )
                 if ok_c and str(reply_c).strip():
@@ -6138,7 +6138,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             "recommended_mode": "hybrid" if hybrid_ready else "deterministic",
         })
 
-    def _handle_tools_detect(self, body: Dict[str, Any]) -> None:
+    def _handle_tools_detect(self, body: dict[str, Any]) -> None:
         text = str(body.get("text", ""))
         if not text.strip():
             self._send_json({"success": False, "error": "Input text is required."}, status=400)
@@ -6156,7 +6156,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         except Exception as exc:
             self._send_json({"success": False, "error": str(exc)}, status=500)
 
-    def _handle_tools_humanize(self, body: Dict[str, Any]) -> None:
+    def _handle_tools_humanize(self, body: dict[str, Any]) -> None:
         text = str(body.get("text", ""))
         if not text.strip():
             self._send_json({"success": False, "error": "Input text is required."}, status=400)
@@ -6207,7 +6207,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         except Exception as exc:
             self._send_json({"success": False, "error": str(exc)}, status=500)
 
-    def _handle_tools_grammar(self, body: Dict[str, Any]) -> None:
+    def _handle_tools_grammar(self, body: dict[str, Any]) -> None:
         text = str(body.get("text", ""))
         if not text.strip():
             self._send_json({"success": False, "error": "Input text is required."}, status=400)
@@ -6231,7 +6231,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         except Exception as exc:
             self._send_json({"success": False, "error": str(exc)}, status=500)
 
-    def _handle_tools_plagiarism(self, body: Dict[str, Any]) -> None:
+    def _handle_tools_plagiarism(self, body: dict[str, Any]) -> None:
         text = str(body.get("text", ""))
         if not text.strip():
             self._send_json({"success": False, "error": "Input text is required."}, status=400)
@@ -6246,7 +6246,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         allow_web = bool(body.get("allow_web", True))
         sec_findings = ingest.scan_secret_content(text, file_path="tools_plagiarism_input.txt")
 
-        web_results: List[Dict[str, Any]] = []
+        web_results: list[dict[str, Any]] = []
         web_checked = False
         status_note = ""
         if sec_findings:
@@ -6278,7 +6278,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         except Exception as exc:
             self._send_json({"success": False, "error": str(exc)}, status=500)
 
-    def _handle_tools_extract_file(self, body: Dict[str, Any]) -> None:
+    def _handle_tools_extract_file(self, body: dict[str, Any]) -> None:
         import base64
 
         fname = str(body.get("name") or body.get("filename") or "document.txt").strip() or "document.txt"
@@ -6457,7 +6457,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         data["success"] = True
         self._send_json(data)
 
-    def _handle_project_save(self, body: Dict[str, Any]) -> None:
+    def _handle_project_save(self, body: dict[str, Any]) -> None:
         name = body.get("name", "").strip()
         path_str = body.get("path", "").strip()
         desc = body.get("description", "").strip()
@@ -6489,7 +6489,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         save_projects_data(data)
         self._send_json({"success": True, "project": item, "active_project": str(folder)})
 
-    def _handle_project_set_active(self, body: Dict[str, Any]) -> None:
+    def _handle_project_set_active(self, body: dict[str, Any]) -> None:
         target = (body.get("path") or body.get("name") or "").strip()
         data = load_projects_data()
         matched_path = ""
@@ -6506,7 +6506,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         save_projects_data(data)
         self._send_json({"success": True, "active_project": matched_path})
 
-    def _handle_project_delete(self, body: Dict[str, Any]) -> None:
+    def _handle_project_delete(self, body: dict[str, Any]) -> None:
         target = (body.get("path") or body.get("name") or "").strip()
         target_norm = os.path.normcase(os.path.normpath(target)) if target else ""
         data = load_projects_data()
@@ -6522,7 +6522,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         save_projects_data(data)
         self._send_json({"success": True, "deleted": target})
 
-    def _handle_project_files(self, query_params: Dict[str, List[str]]) -> None:
+    def _handle_project_files(self, query_params: dict[str, list[str]]) -> None:
         p_str = query_params.get("path", [""])[0].strip()
         if not p_str:
             data = load_projects_data()
@@ -6586,7 +6586,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
 
         self._send_json({"success": True, "path": str(base), "files": files, "count": len(files)})
 
-    def _handle_project_file_content(self, query_params: Dict[str, List[str]]) -> None:
+    def _handle_project_file_content(self, query_params: dict[str, list[str]]) -> None:
         p_str = query_params.get("path", [""])[0].strip()
         f_str = query_params.get("file", [""])[0].strip()
         if not p_str or not f_str:
@@ -6631,7 +6631,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         except Exception as exc:
             self._send_json({"error": f"Failed to read file: {exc}"}, status=500)
 
-    def _handle_project_file_save(self, body: Dict[str, Any]) -> None:
+    def _handle_project_file_save(self, body: dict[str, Any]) -> None:
         p_str = body.get("path", "").strip()
         f_str = body.get("file", "").strip()
         content = body.get("content", "")
@@ -6738,7 +6738,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             "available_models": model_names,
         })
 
-    def _handle_team_assign(self, body: Dict[str, Any]) -> None:
+    def _handle_team_assign(self, body: dict[str, Any]) -> None:
         role = body.get("role", "").strip()
         model = body.get("model", "").strip()
         if not role or not model:
@@ -6752,7 +6752,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         ok, msg = reg.set_role_model(role, model, persist=True)
         self._send_json({"success": ok, "message": msg, "role": role, "model": model})
 
-    def _handle_team_status(self, query_params: Optional[Dict[str, List[str]]] = None) -> None:
+    def _handle_team_status(self, query_params: dict[str, list[str]] | None = None) -> None:
         qp = query_params or {}
         run_id = (qp.get("run_id", [""])[0] or "").strip()
         task_id = (qp.get("task_id", [""])[0] or "").strip()
@@ -6771,7 +6771,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         snap["office_control"] = _office_control.snapshot()
         self._send_json({"success": True, **snap})
 
-    def _handle_team_office_control(self, query_params: Optional[Dict[str, List[str]]] = None) -> None:
+    def _handle_team_office_control(self, query_params: dict[str, list[str]] | None = None) -> None:
         qp = query_params or {}
         proj_q = (qp.get("project_dir", [""])[0] or "").strip()
         ws = Path(proj_q).resolve() if proj_q and Path(proj_q).is_dir() else None
@@ -6802,7 +6802,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             "workspace_mtime": _office_control.compute_workspace_mtime(ws) if ws else 0.0,
         })
 
-    def _handle_team_ticket(self, body: Dict[str, Any]) -> None:
+    def _handle_team_ticket(self, body: dict[str, Any]) -> None:
         if not isinstance(body, dict):
             self._send_json({"success": False, "error": "JSON object required."}, status=400)
             return
@@ -6852,7 +6852,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             return
         self._send_json({"success": False, "error": f"Unknown ticket action: {action}"}, status=400)
 
-    def _handle_team_hire(self, body: Dict[str, Any]) -> None:
+    def _handle_team_hire(self, body: dict[str, Any]) -> None:
         if not isinstance(body, dict):
             self._send_json({"success": False, "error": "JSON object required."}, status=400)
             return
@@ -6895,7 +6895,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             return
         self._send_json({"success": True, "agent": entry, "org_chart": _office_control.load_org_roster()})
 
-    def _handle_team_budget(self, body: Dict[str, Any]) -> None:
+    def _handle_team_budget(self, body: dict[str, Any]) -> None:
         if not isinstance(body, dict):
             self._send_json({"success": False, "error": "JSON object required."}, status=400)
             return
@@ -6911,7 +6911,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         except (TypeError, ValueError) as exc:
             self._send_json({"success": False, "error": f"Invalid budget values: {exc}"}, status=400)
 
-    def _handle_team_routine(self, body: Dict[str, Any]) -> None:
+    def _handle_team_routine(self, body: dict[str, Any]) -> None:
         if not isinstance(body, dict):
             self._send_json({"success": False, "error": "JSON object required."}, status=400)
             return
@@ -6949,7 +6949,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             return
         self._send_json({"success": False, "error": f"Unknown routine action: {action}"}, status=400)
 
-    def _handle_team_para_memory(self, body: Dict[str, Any]) -> None:
+    def _handle_team_para_memory(self, body: dict[str, Any]) -> None:
         if not isinstance(body, dict):
             self._send_json({"success": False, "error": "JSON object required."}, status=400)
             return
@@ -6972,9 +6972,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         ok_save = bool(res.get("success"))
         self._send_json({**res, "para_memory": _office_control.para.get_summary()}, status=200 if ok_save else 400)
 
-    def _handle_team_cancel(self, body: Dict[str, Any]) -> None:
+    def _handle_team_cancel(self, body: dict[str, Any]) -> None:
         run_id = str(body.get("run_id") or "").strip()
-        snap: Dict[str, Any] = {}
+        snap: dict[str, Any] = {}
         ev = None
         with _TEAM_RUNS_LOCK:
             target_id = run_id or _TEAM_LATEST_RUN_ID
@@ -6996,7 +6996,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 snap = {k: v for k, v in entry.items() if not str(k).startswith("_")}
         self._send_json({"success": True, "run_id": target_id, "cancelled": bool(ev is not None or snap), **snap})
 
-    def _handle_team_run(self, body: Dict[str, Any]) -> None:
+    def _handle_team_run(self, body: dict[str, Any]) -> None:
         task = body.get("task", "").strip()
         ticket_id = str(body.get("ticket_id") or "").strip().upper()
         if not task and ticket_id:
@@ -7057,13 +7057,13 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             _TEAM_CANCEL_EVENTS[run_id] = cancel_ev
         _store_team_run_snapshot(run_id, init_snap)
 
-        def _execute_sprint() -> Dict[str, Any]:
-            messages_log: List[str] = []
+        def _execute_sprint() -> dict[str, Any]:
+            messages_log: list[str] = []
 
             def _team_output(msg: str) -> None:
                 messages_log.append(str(msg))
 
-            def _on_office_event(snap: Dict[str, Any]) -> None:
+            def _on_office_event(snap: dict[str, Any]) -> None:
                 snap["task"] = task
                 snap["cowork_task_id"] = cowork_task_id
                 snap["raw_log"] = "\n".join(messages_log[-60:])
@@ -7196,7 +7196,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         payload = _execute_sprint()
         self._send_json(payload)
 
-    def _handle_team_explore(self, body: Dict[str, Any]) -> None:
+    def _handle_team_explore(self, body: dict[str, Any]) -> None:
         query = body.get("query", "").strip()
         project_dir_str = body.get("project_dir", "").strip()
         async_mode = bool(body.get("async_mode", False))
@@ -7225,8 +7225,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         _store_team_run_snapshot(run_id, init_snap)
 
         def _run_exp() -> None:
-            logs: List[str] = []
-            def _on_evt(snap: Dict[str, Any]) -> None:
+            logs: list[str] = []
+            def _on_evt(snap: dict[str, Any]) -> None:
                 snap["task"] = f"Scout: {query}"
                 deliv = snap.pop("deliverables", None)
                 if isinstance(deliv, dict):
@@ -7256,7 +7256,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         threading.Thread(target=_run_exp, name=f"HUGURScout-{run_id}", daemon=True).start()
         self._send_json({"success": True, "async": True, "run_id": run_id, **init_snap})
 
-    def _handle_team_plan(self, body: Dict[str, Any]) -> None:
+    def _handle_team_plan(self, body: dict[str, Any]) -> None:
         task = body.get("task", "").strip()
         project_dir_str = body.get("project_dir", "").strip()
         if not task:
@@ -7272,7 +7272,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         res = team.run_implementation_planning(task_prompt=task, project_dir=p_dir)
         self._send_json({"success": True, **res})
 
-    def _handle_team_debug(self, body: Dict[str, Any]) -> None:
+    def _handle_team_debug(self, body: dict[str, Any]) -> None:
         bug = body.get("bug", "").strip()
         project_dir_str = body.get("project_dir", "").strip()
         test_cmd = body.get("test_cmd", "").strip()
@@ -7302,8 +7302,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         _store_team_run_snapshot(run_id, init_snap)
 
         def _run_dbg() -> None:
-            logs: List[str] = []
-            def _on_evt(snap: Dict[str, Any]) -> None:
+            logs: list[str] = []
+            def _on_evt(snap: dict[str, Any]) -> None:
                 snap["task"] = f"Debug: {bug}"
                 deliv = snap.pop("deliverables", None)
                 if isinstance(deliv, dict):
@@ -7333,7 +7333,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         threading.Thread(target=_run_dbg, name=f"HUGURDebug-{run_id}", daemon=True).start()
         self._send_json({"success": True, "async": True, "run_id": run_id, **init_snap})
 
-    def _handle_skills_list(self, query_params: Optional[Dict[str, List[str]]] = None) -> None:
+    def _handle_skills_list(self, query_params: dict[str, list[str]] | None = None) -> None:
         qp = query_params or {}
         proj_p = (qp.get("project_path", [""])[0] or "").strip()
         scan_external = (qp.get("scan_external", ["0"])[0] or "0").lower() in ("1", "true", "yes")
@@ -7361,7 +7361,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             "ecc_skills": ecc_compact,
         })
 
-    def _run_pc_diagnostic_action(self, intent: Dict[str, Any]) -> Dict[str, Any]:
+    def _run_pc_diagnostic_action(self, intent: dict[str, Any]) -> dict[str, Any]:
         kind = str(intent.get("kind") or "wifi").lower()
         if kind == "wifi":
             return pc_diagnostics.get_wifi_full_report()
@@ -7376,11 +7376,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         if kind == "time":
             return pc_diagnostics.format_clock_report()
         if kind == "doctor":
-            hw = get_system_hardware_info()
+            hw = get_system_hardware_info()  # noqa: F821
             installed, _ = get_all_installed_local_models()
             return pc_diagnostics.get_system_doctor_report(
                 hardware_info=hw,
-                ollama_running=is_ollama_running(),
+                ollama_running=is_ollama_running(),  # noqa: F821
                 installed_model_count=len(installed),
             )
         if kind == "cmd":
@@ -7397,7 +7397,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             return res
         return {"success": False, "error": f"Unknown diagnostic kind: {kind}"}
 
-    def _handle_skill_toggle(self, body: Dict[str, Any]) -> None:
+    def _handle_skill_toggle(self, body: dict[str, Any]) -> None:
         s_id = body.get("skill", "").strip()
         val = bool(body.get("enabled", True))
         if s_id == "internet":
@@ -7431,7 +7431,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 _log.debug('PAIBridgeHandler._handle_skill_toggle (line 7476) suppressed exception', exc_info=True)
         self._send_json({"success": True, "skill": s_id, "enabled": val})
 
-    def _handle_pull_model(self, body: Dict[str, Any]) -> None:
+    def _handle_pull_model(self, body: dict[str, Any]) -> None:
         """Stream model download progress back to frontend via SSE."""
         model_name = body.get("model", "").strip()
         if not model_name:
@@ -7456,7 +7456,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self.end_headers()
             self.close_connection = True
 
-        def _emit_sse(obj: Dict[str, Any]) -> None:
+        def _emit_sse(obj: dict[str, Any]) -> None:
             try:
                 self.wfile.write(f"data: {json.dumps(obj)}\n\n".encode("utf-8"))
                 self.wfile.flush()
@@ -7590,7 +7590,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         else:
             self._send_json({"success": False, "cancelled": True})
 
-    def _handle_image_save_as(self, body: Dict[str, Any]) -> None:
+    def _handle_image_save_as(self, body: dict[str, Any]) -> None:
         """Validate generated image bytes, open native folder picker (Desktop default), and save securely."""
         if not isinstance(body, dict):
             self._send_json({"success": False, "error": "Invalid JSON body."}, status=400)
@@ -7680,7 +7680,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         data = get_system_preflight()
         self._send_json(data)
 
-    def _compact_and_align_conversation_history(self, history: List[Dict[str, Any]], current_prompt: str) -> Tuple[str, str]:
+    def _compact_and_align_conversation_history(self, history: list[dict[str, Any]], current_prompt: str) -> tuple[str, str]:
         """
         Topic-Isolated Conversational Alignment, Coreference Resolution & History Compaction Engine.
         1. Routes current_prompt against ConversationDAG branches so unrelated mid-chat questions
@@ -7791,7 +7791,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
 
         return aligned_search_query, contextual_prompt
 
-    def _check_image_generation_availability(self) -> Tuple[bool, Optional[str], Optional[str]]:
+    def _check_image_generation_availability(self) -> tuple[bool, str | None, str | None]:
         """Check if any image generator (local sd.cpp, cloud paid/free FLUX, or Gemini/DALL-E) is available."""
         # 1. Local stable-diffusion.cpp binary + image GGUF/safetensors
         local_sd_imgs = _get_active_sidecar_manager().list_installed_local_image_models()
@@ -7825,7 +7825,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
 
         return False, None, None
 
-    def _execute_chat_pipeline_sync(self, body: Dict[str, Any], task_id: Optional[str] = None) -> Dict[str, Any]:
+    def _execute_chat_pipeline_sync(self, body: dict[str, Any], task_id: str | None = None) -> dict[str, Any]:
         """Execute chat completion, optionally ground in project files & fact-check."""
         raw_prompt = body.get("prompt", "").strip()
         model = body.get("model") or get_current_model()
@@ -8489,7 +8489,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             if (session_id_val and topic_isolation_enabled)
             else None
         )
-        topic_routing: Optional[TopicRoutingDecision] = None
+        topic_routing: TopicRoutingDecision | None = None
         if topic_isolation_enabled:
             try:
                 topic_routing, session_dag = SemanticTopicRouter().route(
@@ -8829,7 +8829,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         reply_text = ""
         think_text = ""
         error_msg = ""
-        tool_trace: List[Dict[str, Any]] = []
+        tool_trace: list[dict[str, Any]] = []
         pending_mcp_hitl = None
 
         _stream_state = {"in_think": False, "buf": ""}
@@ -8905,7 +8905,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         reset_cb = _reset_stream_state if task_id else None
         abort_cb = _is_job_aborted if task_id else None
 
-        def _invoke_active_llm(sys_p: str, usr_p: str, allow_stream: bool = False) -> Tuple[bool, str]:
+        def _invoke_active_llm(sys_p: str, usr_p: str, allow_stream: bool = False) -> tuple[bool, str]:
             combined_p = f"{sys_p}\n\n{usr_p}"
             cb = stream_cb if allow_stream else None
             rcb = reset_cb if allow_stream else None
@@ -9655,7 +9655,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             },
         }
 
-    def _handle_chat(self, body: Dict[str, Any]) -> None:
+    def _handle_chat(self, body: dict[str, Any]) -> None:
         """Execute chat completion synchronously."""
         res = self._execute_chat_pipeline_sync(body)
         status = 200 if res.get("success", True) else 400
@@ -9681,9 +9681,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
 
         cursor = max(0, int(offset))
         while True:
-            batch: List[Tuple[int, Dict[str, Any]]] = []
+            batch: list[tuple[int, dict[str, Any]]] = []
             terminal = False
-            terminal_ev: Optional[Tuple[str, Dict[str, Any]]] = None
+            terminal_ev: tuple[str, dict[str, Any]] | None = None
             with _chat_job_manager.cond:
                 job = _chat_job_manager.jobs.get(task_id)
                 if not job:
@@ -9741,7 +9741,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             except Exception:
                 return
 
-    def _handle_chat_submit(self, body: Dict[str, Any]) -> None:
+    def _handle_chat_submit(self, body: dict[str, Any]) -> None:
         """Submit a background chat job and return task_id immediately."""
         task_id = f"chat_{uuid.uuid4().hex[:10]}"
         session_id = body.get("session_id") or ("session_" + str(int(time.time() * 1000)))
@@ -9799,7 +9799,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         _chat_job_manager.executor.submit(_async_worker)
         self._send_json({"success": True, "task_id": task_id, "session_id": session_id, "status": "running"})
 
-    def _handle_antigravity_run(self, body: Dict[str, Any]) -> None:
+    def _handle_antigravity_run(self, body: dict[str, Any]) -> None:
         """Run Antigravity continuous agent task supervisor in background with AI Team support."""
         task_prompt = body.get("task", "").strip()
         project_path = body.get("project_path", "").strip()

@@ -13,7 +13,8 @@ import re
 import time
 from dataclasses import dataclass, field
 from enum import Enum, auto
-from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+from typing import Any
+from collections.abc import Callable
 
 from hardware_telemetry import HardwareBudget
 
@@ -49,9 +50,9 @@ class EvidenceAtom:
 @dataclass
 class ConflictReport:
     """Outcome of dialectic contradiction detection across premises."""
-    conflicts_detected: List[Tuple[str, str, str]] = field(default_factory=list)  # (atom1_id, atom2_id, reason)
-    resolved_atoms: Dict[str, EvidenceAtom] = field(default_factory=dict)
-    unresolved_conflicts: List[Tuple[str, str, str]] = field(default_factory=list)
+    conflicts_detected: list[tuple[str, str, str]] = field(default_factory=list)  # (atom1_id, atom2_id, reason)
+    resolved_atoms: dict[str, EvidenceAtom] = field(default_factory=dict)
+    unresolved_conflicts: list[tuple[str, str, str]] = field(default_factory=list)
 
 
 class ConflictDetector:
@@ -65,17 +66,17 @@ class ConflictDetector:
 
     TRUST_RESOLUTION_THRESHOLD = 0.20
 
-    def detect_and_resolve(self, atoms: List[EvidenceAtom]) -> ConflictReport:
+    def detect_and_resolve(self, atoms: list[EvidenceAtom]) -> ConflictReport:
         report = ConflictReport()
         if not atoms:
             return report
 
-        by_subj_pred: Dict[Tuple[str, str], List[EvidenceAtom]] = {}
+        by_subj_pred: dict[tuple[str, str], list[EvidenceAtom]] = {}
         for a in atoms:
             key = (a.subject.strip().lower(), a.predicate.strip().lower())
             by_subj_pred.setdefault(key, []).append(a)
 
-        eliminated_atoms: Set[str] = set()
+        eliminated_atoms: set[str] = set()
 
         for (subj, pred), group in by_subj_pred.items():
             for i in range(len(group)):
@@ -122,9 +123,9 @@ class ConflictDetector:
 class GroundingReport:
     """Audit report verifying that claims cite active, non-conflicting atoms."""
     is_grounded: bool
-    grounded_atoms: List[str]
-    invalid_citations: List[str]
-    unresolved_hazards: List[str]
+    grounded_atoms: list[str]
+    invalid_citations: list[str]
+    unresolved_hazards: list[str]
     grounding_score: float
     status: str
     details: str
@@ -140,8 +141,8 @@ class GroundingValidator:
     def validate(
         self,
         text: str,
-        available_atoms: Dict[str, EvidenceAtom],
-        unresolved_conflicts: List[Tuple[str, str, str]]
+        available_atoms: dict[str, EvidenceAtom],
+        unresolved_conflicts: list[tuple[str, str, str]]
     ) -> GroundingReport:
         citations = self.CITATION_PATTERN.findall(text)
         cited_ids = set(f"ATOM-{c}" if not c.startswith("ATOM-") else c for c in citations)
@@ -151,9 +152,9 @@ class GroundingValidator:
             hazard_ids.add(a1)
             hazard_ids.add(a2)
 
-        grounded: List[str] = []
-        invalid: List[str] = []
-        hazards: List[str] = []
+        grounded: list[str] = []
+        invalid: list[str] = []
+        hazards: list[str] = []
 
         for cid in sorted(cited_ids):
             if cid in hazard_ids:
@@ -203,17 +204,17 @@ class GroundingValidator:
 class LogicNode:
     node_id: str
     operation: str
-    handler: Optional[Callable[[Dict[str, Any], HardwareBudget], Any]] = None
-    parameters: Dict[str, Any] = field(default_factory=dict)
-    dependencies: List[str] = field(default_factory=list)
+    handler: Callable[[dict[str, Any], HardwareBudget], Any] | None = None
+    parameters: dict[str, Any] = field(default_factory=dict)
+    dependencies: list[str] = field(default_factory=list)
     result: Any = None
     execution_time_ms: float = 0.0
 
 
 @dataclass
 class ExecutionTrace:
-    executed_nodes: List[str] = field(default_factory=list)
-    node_timings_ms: Dict[str, float] = field(default_factory=dict)
+    executed_nodes: list[str] = field(default_factory=list)
+    node_timings_ms: dict[str, float] = field(default_factory=dict)
     total_time_ms: float = 0.0
     budget_tier: str = "UNKNOWN"
     node_count: int = 0
@@ -233,18 +234,18 @@ class ExecutionGraph:
     }
 
     def __init__(self):
-        self.nodes: Dict[str, LogicNode] = {}
-        self.execution_order: List[str] = []
+        self.nodes: dict[str, LogicNode] = {}
+        self.execution_order: list[str] = []
 
     def add_node(self, node: LogicNode) -> None:
         self.nodes[node.node_id] = node
         if node.node_id not in self.execution_order:
             self.execution_order.append(node.node_id)
 
-    def validate_acyclic(self) -> List[str]:
+    def validate_acyclic(self) -> list[str]:
         """Kahn's algorithm to verify DAG and return topological ordering."""
-        in_degree: Dict[str, int] = {nid: 0 for nid in self.nodes}
-        adj: Dict[str, List[str]] = {nid: [] for nid in self.nodes}
+        in_degree: dict[str, int] = {nid: 0 for nid in self.nodes}
+        adj: dict[str, list[str]] = {nid: [] for nid in self.nodes}
 
         for nid, node in self.nodes.items():
             for dep in node.dependencies:
@@ -253,7 +254,7 @@ class ExecutionGraph:
                     in_degree[nid] += 1
 
         queue = [nid for nid, deg in in_degree.items() if deg == 0]
-        topo_order: List[str] = []
+        topo_order: list[str] = []
 
         while queue:
             curr = queue.pop(0)
@@ -268,7 +269,7 @@ class ExecutionGraph:
 
         return topo_order
 
-    def execute(self, budget: HardwareBudget) -> Tuple[Dict[str, Any], ExecutionTrace]:
+    def execute(self, budget: HardwareBudget) -> tuple[dict[str, Any], ExecutionTrace]:
         """
         Executes DAG nodes deterministically up to the budget depth cap.
         Enforces Invariant I2 (Termination), I3 (Budget Containment), and I4 (Zero Residual State).
@@ -277,7 +278,7 @@ class ExecutionGraph:
         cap = self.TIER_DEPTH_CAPS.get(budget.compute_tier, 6)
 
         trace = ExecutionTrace(budget_tier=budget.compute_tier)
-        context: Dict[str, Any] = {}
+        context: dict[str, Any] = {}
         t_start = time.perf_counter()
 
         for idx, nid in enumerate(topo_order):
@@ -347,7 +348,7 @@ class SymbolicCore:
             return IntentKind.VERIFY_CLAIM
 
 # Single source of truth for source trust weights (Threat T14 defense)
-SOURCE_TRUST: Dict[str, float] = {
+SOURCE_TRUST: dict[str, float] = {
     "local_knowledge": 0.95,
     "wikipedia": 0.75,
     "duckduckgo": 0.50,
@@ -382,11 +383,11 @@ class SymbolicCore:
 
     def extract_atoms(
         self,
-        context: Optional[str],
+        context: str | None,
         default_trust: float = 0.50,
-        active_nonce: Optional[str] = None,
+        active_nonce: str | None = None,
         start_id: int = 1
-    ) -> List[EvidenceAtom]:
+    ) -> list[EvidenceAtom]:
         """
         Extracts structured EvidenceAtoms from raw or fenced context.
         Authentic source provenance requires active_nonce matching [[SRC:<nonce>:<source_id>]].
@@ -395,7 +396,7 @@ class SymbolicCore:
         if not context:
             return []
 
-        atoms: List[EvidenceAtom] = []
+        atoms: list[EvidenceAtom] = []
         atom_counter = start_id
 
         current_trust = default_trust
@@ -498,7 +499,7 @@ class SymbolicCore:
 
         return atoms
 
-    def deduce_premises(self, context: Optional[str]) -> List[str]:
+    def deduce_premises(self, context: str | None) -> list[str]:
         """
         Legacy premise extractor for backwards-compatibility.
         Transforms extracted atoms into human-readable premise statements.
@@ -519,10 +520,10 @@ class SymbolicCore:
     def build_execution_graph(
         self,
         query: str,
-        context: Optional[str],
+        context: str | None,
         budget: HardwareBudget,
-        synthesizer: Optional[Any] = None,
-        active_nonce: Optional[str] = None
+        synthesizer: Any | None = None,
+        active_nonce: str | None = None
     ) -> ExecutionGraph:
         """
         Builds an executable DAG of logical deduction steps bounded by budget.
@@ -532,7 +533,7 @@ class SymbolicCore:
         intent = self.classify_intent(query)
 
         # Node 1: Parse Query and Intent
-        def handle_intent(ctx: Dict[str, Any], b: HardwareBudget) -> Dict[str, Any]:
+        def handle_intent(ctx: dict[str, Any], b: HardwareBudget) -> dict[str, Any]:
             return {"query": query, "intent": intent}
 
         graph.add_node(LogicNode(
@@ -543,7 +544,7 @@ class SymbolicCore:
         ))
 
         # Node 2: Extract Evidence Atoms
-        def handle_atoms(ctx: Dict[str, Any], b: HardwareBudget) -> List[EvidenceAtom]:
+        def handle_atoms(ctx: dict[str, Any], b: HardwareBudget) -> list[EvidenceAtom]:
             return self.extract_atoms(context, active_nonce=active_nonce)
 
         graph.add_node(LogicNode(
@@ -557,8 +558,8 @@ class SymbolicCore:
         # Depth control based on HardwareBudget
         if budget.compute_tier == "COMPRESSED":
             # Direct synthesis under memory/cpu constraints
-            def handle_direct_synth(ctx: Dict[str, Any], b: HardwareBudget) -> str:
-                atoms: List[EvidenceAtom] = ctx.get("step_2_premises", [])
+            def handle_direct_synth(ctx: dict[str, Any], b: HardwareBudget) -> str:
+                atoms: list[EvidenceAtom] = ctx.get("step_2_premises", [])
                 premises = [f"[{a.atom_id}] {a.subject} {a.predicate} {a.object}" for a in atoms]
                 if synthesizer:
                     return synthesizer.synthesize(intent, query, premises, b.compute_tier, atoms=atoms)
@@ -572,8 +573,8 @@ class SymbolicCore:
             ))
         else:
             # Full dialectic deduction branch
-            def handle_conflicts(ctx: Dict[str, Any], b: HardwareBudget) -> ConflictReport:
-                atoms: List[EvidenceAtom] = ctx.get("step_2_premises", [])
+            def handle_conflicts(ctx: dict[str, Any], b: HardwareBudget) -> ConflictReport:
+                atoms: list[EvidenceAtom] = ctx.get("step_2_premises", [])
                 return self.conflict_detector.detect_and_resolve(atoms)
 
             graph.add_node(LogicNode(
@@ -583,7 +584,7 @@ class SymbolicCore:
                 dependencies=["step_2_premises"]
             ))
 
-            def handle_structured_synth(ctx: Dict[str, Any], b: HardwareBudget) -> str:
+            def handle_structured_synth(ctx: dict[str, Any], b: HardwareBudget) -> str:
                 report: ConflictReport = ctx.get("step_3_deduction", ConflictReport())
                 atoms = list(report.resolved_atoms.values())
                 premises = [f"[{a.atom_id}] {a.subject} {a.predicate} {a.object}" for a in atoms]
@@ -606,7 +607,7 @@ class SymbolicCore:
             ))
 
             # Grounding validation audit node
-            def handle_grounding_audit(ctx: Dict[str, Any], b: HardwareBudget) -> GroundingReport:
+            def handle_grounding_audit(ctx: dict[str, Any], b: HardwareBudget) -> GroundingReport:
                 synth_text = ctx.get("step_4_synthesis", "")
                 report: ConflictReport = ctx.get("step_3_deduction", ConflictReport())
                 return self.grounding_validator.validate(

@@ -31,7 +31,6 @@ import subprocess
 import sys
 import tempfile
 import threading
-from typing import Any, Dict
 
 # Resolve paths
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))

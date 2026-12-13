@@ -20,7 +20,6 @@ import re
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Optional, Tuple
 
 from data_verifier import DataVerifier, VerifiedPayload
 from net_guard import UrlRejected, validate_url
@@ -39,7 +38,7 @@ class NetworkError(Exception):
 class _GuardedRedirect(urllib.request.HTTPRedirectHandler):
     max_redirections = 3
 
-    def __init__(self, allow_private: bool, policy: Optional[OutboundPolicy] = None):
+    def __init__(self, allow_private: bool, policy: OutboundPolicy | None = None):
         self.allow_private = allow_private
         self.policy = policy
 
@@ -52,7 +51,7 @@ class _GuardedRedirect(urllib.request.HTTPRedirectHandler):
 
 class NetworkPipeline:
     def __init__(self, timeout_sec: float = 6.0, transport: str = "urllib", allow_private: bool = False,
-                 verifier: Optional[DataVerifier] = None, policy: Optional[OutboundPolicy] = None):
+                 verifier: DataVerifier | None = None, policy: OutboundPolicy | None = None):
         if transport not in ("urllib", "raw"):
             raise ValueError("transport must be 'urllib' or 'raw'")
         self.timeout_sec = timeout_sec
@@ -109,7 +108,7 @@ class NetworkPipeline:
         return fallback
 
     # --------------------------------------------------------------- internals
-    def _wikipedia_resolve_title(self, topic: str, lang: str) -> Optional[str]:
+    def _wikipedia_resolve_title(self, topic: str, lang: str) -> str | None:
         url = f"https://{lang}.wikipedia.org/w/rest.php/v1/search/title?q={urllib.parse.quote(topic)}&limit=1"
         _, body, _ = self._http_get(url, 256 * 1024, accept="application/json", purpose="wikipedia title search")
         pages = json.loads(body.decode("utf-8", errors="replace")).get("pages", [])
@@ -134,7 +133,7 @@ class NetworkPipeline:
         raw = f"HEADING: {data.get('Heading') or query}\nDETAILS: {abstract}"
         return self.verifier.sanitize_and_verify(raw, max_bytes_allowed=max_bytes, source=url)
 
-    def _http_get(self, url: str, max_bytes: int, accept: Optional[str] = None, purpose: str = "") -> Tuple[str, bytes, bool]:
+    def _http_get(self, url: str, max_bytes: int, accept: str | None = None, purpose: str = "") -> tuple[str, bytes, bool]:
         """Returns (content_type, body_bytes, truncated). Raises NetworkError on any failure."""
         try:
             self.policy.check(url, purpose)  # allow-list / offline mode / visible log (ADR-002)
@@ -157,7 +156,7 @@ class NetworkPipeline:
         except (TimeoutError, OSError) as e:
             raise NetworkError(f"{type(e).__name__}: {e}")
 
-    def _raw_get(self, url: str, max_bytes: int, accept: Optional[str]) -> Tuple[str, bytes, bool]:
+    def _raw_get(self, url: str, max_bytes: int, accept: str | None) -> tuple[str, bytes, bool]:
         for _ in range(4):  # initial request + up to 3 redirects, each re-validated
             try:
                 r = self._raw.get(url, accept=accept or self.default_headers["Accept"], max_bytes=max_bytes)

@@ -28,7 +28,7 @@ import time
 import urllib.request
 import uuid
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 _log = logging.getLogger(__name__)
 
@@ -44,10 +44,10 @@ _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
 _CHAIN_TOKENS = ("&&", "||", ";", ">", "<", "`", "$(")
 
 _SESSION_ALLOW_LOCK = threading.Lock()
-_SESSION_ALLOWED_PREFIXES: Dict[str, set[str]] = {}
+_SESSION_ALLOWED_PREFIXES: dict[str, set[str]] = {}
 
 _DEV_SERVER_LOCK = threading.Lock()
-_ACTIVE_DEV_SERVERS: Dict[str, Dict[str, Any]] = {}
+_ACTIVE_DEV_SERVERS: dict[str, dict[str, Any]] = {}
 
 _DEV_SERVER_RE = re.compile(
     r"(?i)^(?:npm\s+run\s+(?:dev|start|serve|preview)|pnpm\s+(?:run\s+)?(?:dev|start)|yarn\s+(?:dev|start)|"
@@ -119,7 +119,7 @@ def _detect_descendant_listening_url(root_pid: int, raw_out: str, work_dir: Path
     return ""
 
 
-def inspect_loopback_web_preview(url: str, timeout: float = 2.5) -> Dict[str, Any]:
+def inspect_loopback_web_preview(url: str, timeout: float = 2.5) -> dict[str, Any]:
     """Fetch a loopback URL safely to verify HTTP status, page title, and script/canvas presence."""
     clean_url = _normalize_dev_url(url)
     if not clean_url:
@@ -190,7 +190,7 @@ def _sanitize_output(text: str, max_chars: int = 6000) -> str:
     return clean
 
 
-def _norm_cwd_key(cwd: Optional[str]) -> str:
+def _norm_cwd_key(cwd: str | None) -> str:
     if not cwd:
         return "_global_"
     try:
@@ -217,7 +217,7 @@ def extract_permission_prefix(command: str) -> str:
     return head
 
 
-def allow_prefix_for_session(cwd: Optional[str], command: str) -> Optional[str]:
+def allow_prefix_for_session(cwd: str | None, command: str) -> str | None:
     """Registers a validated command prefix for the active workspace session (never bypasses blocked list)."""
     tier, _ = assess_terminal_command("powershell", command, cwd=cwd)
     if tier == "blocked":
@@ -232,7 +232,7 @@ def allow_prefix_for_session(cwd: Optional[str], command: str) -> Optional[str]:
     return pref
 
 
-def is_session_allowed(shell_kind: str, command: str, cwd: Optional[str] = None) -> bool:
+def is_session_allowed(shell_kind: str, command: str, cwd: str | None = None) -> bool:
     """Checks if a safe, non-chained command matches a user-approved prefix for the workspace."""
     _ = shell_kind
     pref = extract_permission_prefix(command)
@@ -245,7 +245,7 @@ def is_session_allowed(shell_kind: str, command: str, cwd: Optional[str] = None)
     return pref in snapshot
 
 
-def clear_session_allowlist(cwd: Optional[str] = None) -> None:
+def clear_session_allowlist(cwd: str | None = None) -> None:
     # Atomic under _SESSION_ALLOW_LOCK: entire clear/pop executes within the lock.
     with _SESSION_ALLOW_LOCK:
         if cwd is None:
@@ -261,7 +261,7 @@ def is_dev_server_command(command: str) -> bool:
     return bool(_DEV_SERVER_RE.search(cmd))
 
 
-def assess_terminal_command(shell_kind: str, command: str, cwd: Optional[str] = None) -> Tuple[str, str]:
+def assess_terminal_command(shell_kind: str, command: str, cwd: str | None = None) -> tuple[str, str]:
     """Returns ('blocked'|'readonly'|'session_allowed'|'confirm_required', reason)."""
     cmd = (command or "").strip()
     if not cmd:
@@ -291,10 +291,10 @@ def assess_terminal_command(shell_kind: str, command: str, cwd: Optional[str] = 
 def start_dev_server_task(
     command: str,
     shell_kind: str = "powershell",
-    cwd: Optional[str] = None,
+    cwd: str | None = None,
     approved: bool = False,
     startup_wait: float = 3.5,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Starts a long-running dev server (npm run dev, vite, uvicorn) cleanly in background with startup capture."""
     tier, reason = assess_terminal_command(shell_kind, command, cwd=cwd)
     if tier == "blocked":
@@ -320,7 +320,7 @@ def start_dev_server_task(
         )
 
     try:
-        kwargs: Dict[str, Any] = {
+        kwargs: dict[str, Any] = {
             "cwd": str(work_dir),
             "stdout": subprocess.PIPE,
             "stderr": subprocess.STDOUT,
@@ -333,7 +333,7 @@ def start_dev_server_task(
             kwargs["creationflags"] = _NO_WINDOW
         proc = subprocess.Popen(argv, **kwargs)
 
-        lines: List[str] = []
+        lines: list[str] = []
         done_evt = threading.Event()
 
         def _reader() -> None:
@@ -426,7 +426,7 @@ def start_dev_server_task(
         return {"success": False, "kind": "terminal", "error": str(exc)}
 
 
-def get_dev_server_status(server_id: str) -> Dict[str, Any]:
+def get_dev_server_status(server_id: str) -> dict[str, Any]:
     """Re-probe stdout and descendant listening ports of an active background dev server."""
     with _DEV_SERVER_LOCK:
         rec = _ACTIVE_DEV_SERVERS.get(server_id)
@@ -454,7 +454,7 @@ def get_dev_server_status(server_id: str) -> Dict[str, Any]:
     }
 
 
-def stop_dev_server(server_id: str) -> Dict[str, Any]:
+def stop_dev_server(server_id: str) -> dict[str, Any]:
     with _DEV_SERVER_LOCK:
         rec = _ACTIVE_DEV_SERVERS.pop(server_id, None)
     if not rec:
@@ -478,7 +478,7 @@ def stop_dev_server(server_id: str) -> Dict[str, Any]:
         return {"success": False, "error": str(exc)}
 
 
-def list_dev_servers() -> List[Dict[str, Any]]:
+def list_dev_servers() -> list[dict[str, Any]]:
     with _DEV_SERVER_LOCK:
         dead = [k for k, v in _ACTIVE_DEV_SERVERS.items() if v["proc"].poll() is not None]
         for dk in dead:
@@ -498,10 +498,10 @@ def list_dev_servers() -> List[Dict[str, Any]]:
 def run_terminal_task(
     command: str,
     shell_kind: str = "powershell",
-    cwd: Optional[str] = None,
+    cwd: str | None = None,
     approved: bool = False,
     timeout: float = 25.0,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Executes PowerShell (`-NoProfile -NonInteractive -Command`) or CMD safely."""
     tier, reason = assess_terminal_command(shell_kind, command, cwd=cwd)
     if tier == "blocked":
@@ -543,7 +543,7 @@ def run_terminal_task(
 
     t0 = time.monotonic()
     try:
-        kwargs: Dict[str, Any] = {
+        kwargs: dict[str, Any] = {
             "cwd": str(work_dir),
             "capture_output": True,
             "text": True,
@@ -599,7 +599,7 @@ def run_terminal_task(
         }
 
 
-def detect_terminal_intent(prompt: str) -> Optional[Dict[str, str]]:
+def detect_terminal_intent(prompt: str) -> dict[str, str] | None:
     """Detects explicit /ps, /powershell, /cmd or clear PowerShell/CMD terminal tasks."""
     raw = (prompt or "").strip()
     if not raw:
@@ -638,7 +638,7 @@ def detect_terminal_intent(prompt: str) -> Optional[Dict[str, str]]:
     return None
 
 
-def extract_proposed_terminal_command(reply_text: str, has_project: bool = False) -> Tuple[str, Optional[Dict[str, str]]]:
+def extract_proposed_terminal_command(reply_text: str, has_project: bool = False) -> tuple[str, dict[str, str] | None]:
     """Parses and strips <propose_terminal> tags (or explicit workspace run directives) safely."""
     clean = str(reply_text or "")
     tag_re = re.compile(
@@ -646,7 +646,7 @@ def extract_proposed_terminal_command(reply_text: str, has_project: bool = False
         re.IGNORECASE,
     )
     m = tag_re.search(clean)
-    proposed: Optional[Dict[str, str]] = None
+    proposed: dict[str, str] | None = None
     if m:
         sh = (m.group(1) or "powershell").lower()
         cmd = re.sub(r"[\r\n]+", " ", m.group(2) or "").strip()

@@ -19,7 +19,7 @@ import sys
 import time
 import urllib.request
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any
 
 try:
     from research import local_sidecars, memory_probe
@@ -28,7 +28,7 @@ except ModuleNotFoundError:
     import memory_probe
 
 
-def get_host_ram_stats() -> Dict[str, float]:
+def get_host_ram_stats() -> dict[str, float]:
     """Reads live physical and pagefile memory metrics cleanly."""
     win_stats = memory_probe.get_windows_ram_stats()
     if isinstance(win_stats, dict):
@@ -52,7 +52,7 @@ def trim_own_and_sidecar_working_sets() -> int:
     return memory_probe.trim_current_process_working_set()
 
 
-def list_loaded_ollama_models(timeout: float = 1.2) -> List[str]:
+def list_loaded_ollama_models(timeout: float = 1.2) -> list[str]:
     """Queries loopback Ollama `/api/ps` for currently VRAM/RAM-resident models."""
     try:
         req = urllib.request.Request("http://127.0.0.1:11434/api/ps", headers={"User-Agent": "PAI-MemOpt/1.0"})
@@ -64,10 +64,10 @@ def list_loaded_ollama_models(timeout: float = 1.2) -> List[str]:
         return []
 
 
-def evict_ollama_loaded_models(except_model: Optional[str] = None, timeout: float = 2.0) -> List[str]:
+def evict_ollama_loaded_models(except_model: str | None = None, timeout: float = 2.0) -> list[str]:
     """Evicts resident Ollama models from VRAM/RAM immediately using keep_alive=0."""
     loaded = list_loaded_ollama_models(timeout=1.0)
-    evicted: List[str] = []
+    evicted: list[str] = []
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     except_low = (except_model or "").strip().lower()
 
@@ -90,7 +90,7 @@ def evict_ollama_loaded_models(except_model: Optional[str] = None, timeout: floa
     return evicted
 
 
-def get_top_external_memory_consumers(limit: int = 5) -> List[Dict[str, Any]]:
+def get_top_external_memory_consumers(limit: int = 5) -> list[dict[str, Any]]:
     """Read-only survey of top non-system Windows desktop apps for user advisory (no killing)."""
     if sys.platform != "win32":
         return []
@@ -123,13 +123,13 @@ def get_top_external_memory_consumers(limit: int = 5) -> List[Dict[str, Any]]:
 
 def prepare_memory_for_engine(
     target_engine: str,
-    sidecar_mgr: Optional[local_sidecars.SidecarRuntimeManager] = None,
+    sidecar_mgr: local_sidecars.SidecarRuntimeManager | None = None,
     target_model: str = "",
     stop_all_sidecars: bool = False,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Prepares host RAM + VRAM before launching heavy inference (`llama.cpp`, `sd.cpp`, `ollama`, `manual`)."""
     before = get_host_ram_stats()
-    actions: List[str] = []
+    actions: list[str] = []
     mgr = sidecar_mgr or local_sidecars.SidecarRuntimeManager()
 
     # 1. Mutual-exclusion swap between llama.cpp, stable-diffusion.cpp, and Ollama
@@ -178,9 +178,9 @@ def prepare_memory_for_engine(
 
 
 def get_memory_optimizer_status(
-    sidecar_mgr: Optional[local_sidecars.SidecarRuntimeManager] = None,
+    sidecar_mgr: local_sidecars.SidecarRuntimeManager | None = None,
     include_top_apps: bool = False,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Returns live RAM, VRAM, active resident engines, and optional heavy-app advisory."""
     ram = get_host_ram_stats()
     vram_mb = local_sidecars._detect_nvidia_vram_mb()

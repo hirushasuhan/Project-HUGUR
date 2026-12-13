@@ -13,7 +13,7 @@ import argparse
 import json
 import os
 import sys
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 _DIR = os.path.dirname(os.path.abspath(__file__))
 if _DIR not in sys.path:
@@ -22,7 +22,7 @@ if _DIR not in sys.path:
 from verify_loop import FrozenTestSuite, VerifyLoop
 
 
-def load_jsonl(path: str) -> List[Dict[str, Any]]:
+def load_jsonl(path: str) -> list[dict[str, Any]]:
     records = []
     with open(path, "r", encoding="utf-8") as f:
         for line in f:
@@ -38,7 +38,7 @@ def analyze_cross_check(
     arm_name: str,
     timeout_sec: float = 10.0,
     memory_mb: float = 512.0,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     gate_off_recs = load_jsonl(gate_off_path)
     gated_recs = load_jsonl(gated_path)
 
@@ -186,7 +186,7 @@ def analyze_cross_check(
     return summary
 
 
-def format_markdown_table(summary: Dict[str, Any]) -> str:
+def format_markdown_table(summary: dict[str, Any]) -> str:
     lines = []
     lines.append(f"### Gate Recall Step 0 Diagnostic: {summary['arm'].upper()} Arm\n")
     lines.append(f"- **Raw Solvable (Gate-Off)**: {summary['raw_solvable_count']} / {summary['total_tasks']} tasks")

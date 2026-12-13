@@ -33,6 +33,7 @@ import threading
 import time
 import unittest
 import urllib.error
+from typing import Any
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -102,10 +103,10 @@ TEST_TRUST_KEYS = [
 
 def create_test_catalog(
     version: int = 1,
-    issued_utc: Optional[str] = None,
+    issued_utc: str | None = None,
     demo: bool = False,
     kind: str = "catalog",
-    models: Optional[list] = None,
+    models: list | None = None,
     seed: bytes = TEST_SEED,
 ) -> dict:
     """Generates and signs a test catalog for test suite usage."""
@@ -188,7 +189,7 @@ def create_test_catalog(
     return doc
 
 
-def sign_test_catalog(doc: Dict[str, Any], seed: bytes = TEST_SEED) -> str:
+def sign_test_catalog(doc: dict[str, Any], seed: bytes = TEST_SEED) -> str:
     """Signs a catalog dictionary using ephemeral test key."""
     can_bytes = canonical_json_bytes(doc)
     return ed25519_ref.sign(seed, can_bytes).hex()

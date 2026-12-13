@@ -16,7 +16,7 @@ import json
 import sys
 import time
 from dataclasses import asdict, dataclass, field
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 try:
     from thought_graph import ThoughtGraph, sanitize_thought_text
@@ -44,15 +44,15 @@ class CrashStep:
     thought: str
     outcome: str
     confidence: float
-    revises_step: Optional[int] = None
-    revision_reason: Optional[str] = None
-    branch_from: Optional[int] = None
+    revises_step: int | None = None
+    revision_reason: str | None = None
+    branch_from: int | None = None
     branch_id: str = "main"
     is_final_step: bool = False
-    node_id: Optional[str] = None
+    node_id: str | None = None
     timestamp: float = field(default_factory=time.time)
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
 
@@ -67,12 +67,12 @@ class CRASHTracker:
     def __init__(
         self,
         goal: str = "",
-        graph: Optional[ThoughtGraph] = None,
+        graph: ThoughtGraph | None = None,
     ) -> None:
         self.goal = sanitize_thought_text(goal)
         self.graph: ThoughtGraph = graph or ThoughtGraph(goal=self.goal or "CRASH Reasoning")
-        self.steps: List[CrashStep] = []
-        self._step_to_node: Dict[int, str] = {}
+        self.steps: list[CrashStep] = []
+        self._step_to_node: dict[int, str] = {}
         self._revised_steps: set[int] = set()
 
     def record_step(
@@ -83,21 +83,21 @@ class CRASHTracker:
         outcome: str,
         confidence: float,
         estimated_total: int = 5,
-        step_number: Optional[int] = None,
-        revises_step: Optional[int] = None,
-        revision_reason: Optional[str] = None,
-        branch_from: Optional[int] = None,
+        step_number: int | None = None,
+        revises_step: int | None = None,
+        revision_reason: str | None = None,
+        branch_from: int | None = None,
         branch_id: str = "main",
         is_final_step: bool = False,
-        citations: Optional[List[str]] = None,
-    ) -> Dict[str, Any]:
+        citations: list[str] | None = None,
+    ) -> dict[str, Any]:
         """Records a CRASH reasoning step, updates ThoughtGraph, and checks confidence invariants."""
         next_num = int(step_number) if step_number is not None else (len(self.steps) + 1)
         clean_purpose = purpose.strip().lower() if purpose.strip().lower() in VALID_PURPOSES else "analysis"
         conf = max(0.0, min(1.0, float(confidence)))
         est = max(next_num, int(estimated_total))
 
-        parent_ids: List[str] = []
+        parent_ids: list[str] = []
         if branch_from is not None and branch_from in self._step_to_node:
             parent_ids.append(self._step_to_node[branch_from])
         elif revises_step is not None and revises_step in self._step_to_node:
@@ -164,7 +164,7 @@ class CRASHTracker:
         self.steps.append(step)
         self._step_to_node[next_num] = node.node_id
 
-        warnings: List[str] = []
+        warnings: list[str] = []
         needs_revision = conf < self.LOW_CONFIDENCE_THRESHOLD
         if needs_revision:
             warnings.append(
@@ -202,7 +202,7 @@ class CRASHTracker:
                 break
         return count
 
-    def get_summary(self) -> Dict[str, Any]:
+    def get_summary(self) -> dict[str, Any]:
         """Returns overall trajectory statistics and current branch state."""
         avg_conf = (
             round(sum(s.confidence for s in self.steps) / len(self.steps), 3)
@@ -231,7 +231,7 @@ class CRASHTracker:
             )
         return "\n".join(lines)
 
-    def checkpoint_state(self) -> Dict[str, Any]:
+    def checkpoint_state(self) -> dict[str, Any]:
         """Exports serializable state for durable pause/stuck resume."""
         return {
             "goal": self.goal,
@@ -243,8 +243,8 @@ class CRASHTracker:
     @classmethod
     def from_checkpoint(
         cls,
-        data: Dict[str, Any],
-        graph: Optional[ThoughtGraph] = None,
+        data: dict[str, Any],
+        graph: ThoughtGraph | None = None,
     ) -> "CRASHTracker":
         """Restores a CRASHTracker cleanly from serialized checkpoint data."""
         tracker = cls(goal=str(data.get("goal", "")), graph=graph)
@@ -257,7 +257,7 @@ class CRASHTracker:
         return tracker
 
 
-CRASH_TOOL_DEFINITIONS: List[Dict[str, Any]] = [
+CRASH_TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": "crash_think",
         "description": (
@@ -294,10 +294,10 @@ CRASH_TOOL_DEFINITIONS: List[Dict[str, Any]] = [
 class CrashMCPServer:
     """In-process and STDIO JSON-RPC 2.0 MCP server for CRASH reasoning."""
 
-    def __init__(self, tracker: Optional[CRASHTracker] = None) -> None:
+    def __init__(self, tracker: CRASHTracker | None = None) -> None:
         self.tracker = tracker or CRASHTracker(goal="MCP Session")
 
-    def handle_request(self, req: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    def handle_request(self, req: dict[str, Any]) -> dict[str, Any] | None:
         """Handles a single JSON-RPC 2.0 request object."""
         req_id = req.get("id")
         method = str(req.get("method", ""))
@@ -343,7 +343,7 @@ class CrashMCPServer:
             "error": {"code": -32601, "message": f"Method not found: {method}"},
         }
 
-    def _dispatch_tool(self, tool_name: str, args: Dict[str, Any]) -> Tuple[bool, Dict[str, Any]]:
+    def _dispatch_tool(self, tool_name: str, args: dict[str, Any]) -> tuple[bool, dict[str, Any]]:
         if tool_name == "crash_think":
             missing = [k for k in ("purpose", "context", "thought", "outcome", "confidence") if k not in args]
             if missing:

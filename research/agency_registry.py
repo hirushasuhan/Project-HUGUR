@@ -13,7 +13,8 @@ import re
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any
+from collections.abc import Sequence
 
 if __package__ == "research":
     from research import ingest
@@ -25,12 +26,12 @@ else:
 
 _MENTION_RE = re.compile(r"(?<![A-Za-z0-9_.])@([A-Za-z0-9][A-Za-z0-9_-]{1,64})")
 
-_CATALOG_CACHE: Optional[List[Dict[str, Any]]] = None
-_INDEX_CACHE: Optional[Dict[str, Dict[str, Any]]] = None
-_ALIAS_CACHE: Optional[Dict[str, Dict[str, Any]]] = None
+_CATALOG_CACHE: list[dict[str, Any]] | None = None
+_INDEX_CACHE: dict[str, dict[str, Any]] | None = None
+_ALIAS_CACHE: dict[str, dict[str, Any]] | None = None
 
 
-def _find_catalog_path() -> Optional[Path]:
+def _find_catalog_path() -> Path | None:
     here = Path(__file__).resolve().parent
     for candidate in (
         here / "agency_agents_catalog.json",
@@ -42,11 +43,11 @@ def _find_catalog_path() -> Optional[Path]:
     return None
 
 
-def _rebuild_caches(agents: List[Dict[str, Any]]) -> None:
+def _rebuild_caches(agents: list[dict[str, Any]]) -> None:
     global _CATALOG_CACHE, _INDEX_CACHE, _ALIAS_CACHE
     _CATALOG_CACHE = agents
-    by_id: Dict[str, Dict[str, Any]] = {}
-    by_alias: Dict[str, Dict[str, Any]] = {}
+    by_id: dict[str, dict[str, Any]] = {}
+    by_alias: dict[str, dict[str, Any]] = {}
     for ag in agents:
         aid = str(ag.get("id") or "").strip().lower()
         if not aid:
@@ -68,7 +69,7 @@ def _rebuild_caches(agents: List[Dict[str, Any]]) -> None:
     _ALIAS_CACHE = by_alias
 
 
-def load_agency_catalog(force_reload: bool = False) -> List[Dict[str, Any]]:
+def load_agency_catalog(force_reload: bool = False) -> list[dict[str, Any]]:
     """Loads all compiled agency-agents role specs from agency_agents_catalog.json."""
     global _CATALOG_CACHE
     if _CATALOG_CACHE is not None and not force_reload:
@@ -87,16 +88,16 @@ def load_agency_catalog(force_reload: bool = False) -> List[Dict[str, Any]]:
         return []
 
 
-def list_agency_divisions() -> List[Dict[str, Any]]:
+def list_agency_divisions() -> list[dict[str, Any]]:
     """Returns summary counts per division across the catalog."""
-    counts: Dict[str, int] = {}
+    counts: dict[str, int] = {}
     for ag in load_agency_catalog():
         div = str(ag.get("division") or "specialized")
         counts[div] = counts.get(div, 0) + 1
     return [{"division": k, "count": counts[k]} for k in sorted(counts.keys())]
 
 
-def get_agency_agent(handle: str) -> Optional[Dict[str, Any]]:
+def get_agency_agent(handle: str) -> dict[str, Any] | None:
     """Resolves a single @handle, full id, or unique short alias to an agent record."""
     load_agency_catalog()
     key = (handle or "").strip().lstrip("@").lower().replace("_", "-")
@@ -117,13 +118,13 @@ def get_agency_agent(handle: str) -> Optional[Dict[str, Any]]:
     return None
 
 
-def search_agency_agents(query: str = "", division: str = "", limit: int = 50) -> List[Dict[str, Any]]:
+def search_agency_agents(query: str = "", division: str = "", limit: int = 50) -> list[dict[str, Any]]:
     """Searches the 280+ agent catalog by handle, name, division, tags, or description."""
     agents = load_agency_catalog()
     q = (query or "").strip().lstrip("@").lower().replace("_", "-")
     div_filter = (division or "").strip().lower()
 
-    scored: List[Tuple[int, str, Dict[str, Any]]] = []
+    scored: list[tuple[int, str, dict[str, Any]]] = []
     for ag in agents:
         ag_div = str(ag.get("division") or "").lower()
         if div_filter and div_filter != "all" and ag_div != div_filter:
@@ -183,13 +184,13 @@ class AgentMentionResolution:
 
     raw_prompt: str
     cleaned_prompt: str
-    handles_found: List[str] = field(default_factory=list)
-    matched_agents: List[Dict[str, Any]] = field(default_factory=list)
-    unmatched_handles: List[str] = field(default_factory=list)
+    handles_found: list[str] = field(default_factory=list)
+    matched_agents: list[dict[str, Any]] = field(default_factory=list)
+    unmatched_handles: list[str] = field(default_factory=list)
     persona_context: str = ""
-    role_assignments: Dict[str, List[Dict[str, Any]]] = field(default_factory=dict)
+    role_assignments: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
 
-    def compact_summary_list(self) -> List[Dict[str, Any]]:
+    def compact_summary_list(self) -> list[dict[str, Any]]:
         return [
             {
                 "id": a.get("id"),
@@ -202,11 +203,11 @@ class AgentMentionResolution:
         ]
 
 
-def build_agent_persona_context(agents: Sequence[Dict[str, Any]], max_chars: int = 3600) -> str:
+def build_agent_persona_context(agents: Sequence[dict[str, Any]], max_chars: int = 3600) -> str:
     """Formats one or more resolved Agency agents into a clean instruction block."""
     if not agents:
         return ""
-    blocks: List[str] = []
+    blocks: list[str] = []
     used = 0
     for idx, ag in enumerate(agents, 1):
         handle = ag.get("short_alias") or ag.get("id")
@@ -245,10 +246,10 @@ def resolve_agent_mentions(prompt: str, max_agents: int = 5) -> AgentMentionReso
     if not handles:
         return AgentMentionResolution(raw_prompt=raw, cleaned_prompt=raw)
 
-    matched: List[Dict[str, Any]] = []
+    matched: list[dict[str, Any]] = []
     seen_ids = set()
-    unmatched: List[str] = []
-    matched_tokens: List[str] = []
+    unmatched: list[str] = []
+    matched_tokens: list[str] = []
 
     for h in handles:
         ag = get_agency_agent(h)
@@ -270,7 +271,7 @@ def resolve_agent_mentions(prompt: str, max_agents: int = 5) -> AgentMentionReso
         names = ", ".join(str(a.get("name") or a.get("id")) for a in matched)
         cleaned = f"Introduce your capabilities, workflow, and how you can help as: {names}."
 
-    role_map: Dict[str, List[Dict[str, Any]]] = {}
+    role_map: dict[str, list[dict[str, Any]]] = {}
     for ag in matched:
         slot = str(ag.get("nexus_role") or "specialist_developer")
         role_map.setdefault(slot, []).append(ag)
@@ -289,9 +290,9 @@ def resolve_agent_mentions(prompt: str, max_agents: int = 5) -> AgentMentionReso
 
 def activate_agent_as_skill(
     agent_id: str,
-    plugin_mgr: Optional[PluginBundleManager] = None,
+    plugin_mgr: PluginBundleManager | None = None,
     enabled: bool = True,
-) -> Tuple[bool, str, Optional[Dict[str, Any]]]:
+) -> tuple[bool, str, dict[str, Any] | None]:
     """Saves any agency-agents catalog role into ~/.pai/plugins/ as an active SKILL.md bundle."""
     ag = get_agency_agent(agent_id)
     if ag is None:
@@ -306,7 +307,7 @@ def activate_agent_as_skill(
     if ingest.scan_secret_content(skill_prompt) is not None:
         return False, "Blocked: agent content failed secret hygiene scan.", None
 
-    manifest: Dict[str, Any] = {
+    manifest: dict[str, Any] = {
         "id": skill_id,
         "name": f"Agency: {ag.get('name', aid)}",
         "category": ag.get("category", "Agency Role"),

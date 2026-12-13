@@ -19,7 +19,8 @@ import json
 import os
 import re
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any
+from collections.abc import Sequence
 
 
 @dataclass
@@ -33,7 +34,7 @@ class ContextBudget:
 
 
 def compute_adaptive_context_budget(
-    tier: Optional[str] = None,
+    tier: str | None = None,
     is_cloud: bool = False,
     deep_mode: bool = False,
     has_project: bool = False,
@@ -120,14 +121,14 @@ class TemporalAssessment:
     uncertainty_score: float  # 0.0 to 1.0 (>= 0.1 triggers Search-First)
     category: str
     reason: str
-    suggested_search_query: Optional[str] = None
+    suggested_search_query: str | None = None
 
 
 @dataclass
 class PuzzleAssessment:
     """Evaluation of whether a query contains a riddle, puzzle, or strict constraints."""
     is_puzzle: bool
-    constraints: List[str] = field(default_factory=list)
+    constraints: list[str] = field(default_factory=list)
     guidance: str = ""
 
 
@@ -135,13 +136,13 @@ class PuzzleAssessment:
 class ClarificationAssessment:
     """Evaluation of whether to proceed, state an assumption, or ask clarifying questions."""
     action: str  # "proceed", "assume", "clarify"
-    assumptions: List[str] = field(default_factory=list)
-    questions: List[str] = field(default_factory=list)
+    assumptions: list[str] = field(default_factory=list)
+    questions: list[str] = field(default_factory=list)
     rationale: str = ""
 
 
 # Temporal instability indicator patterns
-TEMPORAL_PATTERNS: List[Tuple[str, str, float]] = [
+TEMPORAL_PATTERNS: list[tuple[str, str, float]] = [
     # (Regex pattern, Category, Uncertainty Score)
     (r"\b(who is|who's|who was|current|present|incumbent)\s+(?:the\s+)?(?:current\s+|present\s+)?(?:president|pesident|presidnet|prime minister|minister|ceo|governor|leader|king|pope|chancellor|mayor|vice president|vp|potus)\b", "leadership", 0.95),
     (r"\b(?:president|pesident|presidnet|prime minister|leader)\s+of\s+(?:the\s+)?(us|united states|u\.s\.|america|sri lanka|lanka|uk|britain|india|france|russia|china|japan)\b", "leadership", 0.95),
@@ -159,7 +160,7 @@ TEMPORAL_PATTERNS: List[Tuple[str, str, float]] = [
 ]
 
 # Puzzle / Riddle / Constraint-heavy indicators (English, Singlish & Sinhala)
-PUZZLE_PATTERNS: List[Tuple[str, str]] = [
+PUZZLE_PATTERNS: list[tuple[str, str]] = [
     (r"\b(riddle|puzzle|brain teaser|conundrum|therawili|theravili)\b", "riddle_or_puzzle"),
     (r"\bhow many\s+([a-zA-Z's]+|letters?|words?|characters?|vowels?|consonants?)\s+(are\s+)?in\b", "explicit_counting"),
     (r"\bcount\s+the\s+(number\s+of\s+)?([a-zA-Z's]+|letters?|words?|characters?)\b", "explicit_counting"),
@@ -197,7 +198,7 @@ def assess_temporal_stability(query: str) -> TemporalAssessment:
                 reason = f"Query involves temporally dynamic data ({category})."
 
     # Suggest a clean search query if unstable
-    suggested_search: Optional[str] = None
+    suggested_search: str | None = None
     if highest_score >= 0.10:
         # Strip conversational greetings and prefix filler
         clean_q = q_norm.strip()
@@ -232,7 +233,7 @@ def detect_puzzle_or_constraints(query: str) -> PuzzleAssessment:
     q_clean = query.strip().lower()
     is_puzzle = False
     guidance = ""
-    extracted_constraints: List[str] = []
+    extracted_constraints: list[str] = []
 
     for pattern, cat in PUZZLE_PATTERNS:
         if re.search(pattern, q_clean, re.IGNORECASE):
@@ -342,7 +343,7 @@ def evaluate_clarification_vs_assumption(query: str) -> ClarificationAssessment:
     )
 
 
-def quarantine_untrusted_input(content: str, source: str = "external") -> Tuple[str, bool]:
+def quarantine_untrusted_input(content: str, source: str = "external") -> tuple[str, bool]:
     """Isolates untrusted content (files, web scrapes, user paste) and neutralizes prompt injections.
 
     OpenAI Agent Mode & Anthropic Harness Boundary:
@@ -377,7 +378,7 @@ def quarantine_untrusted_input(content: str, source: str = "external") -> Tuple[
 
 def format_cognitive_system_prompt(
     clock_context: str,
-    workspace_path: Optional[str] = None,
+    workspace_path: str | None = None,
     internet_enabled: bool = False,
     memory_context: str = "",
     skills_context: str = "",
@@ -489,7 +490,7 @@ def format_cognitive_system_prompt(
     return "\n".join([line for line in prompt_lines if line is not None])
 
 
-def parse_thinking_response(raw_reply: str) -> Tuple[str, str]:
+def parse_thinking_response(raw_reply: str) -> tuple[str, str]:
     """Separates the internal <think>...</think> reasoning trace from user-facing text.
 
     Supports:
@@ -498,7 +499,7 @@ def parse_thinking_response(raw_reply: str) -> Tuple[str, str]:
       - Anthropic analysis tags: <thinking>...</thinking>
     """
     clean_reply = raw_reply.strip()
-    thinking_traces: List[str] = []
+    thinking_traces: list[str] = []
 
     # 1. Match <think>...</think>
     for pattern in [
@@ -517,7 +518,7 @@ def parse_thinking_response(raw_reply: str) -> Tuple[str, str]:
     return clean_reply, combined_trace
 
 
-_DEFAULT_CLARIFY_OPTIONS: List[Tuple[re.Pattern, List[str]]] = [
+_DEFAULT_CLARIFY_OPTIONS: list[tuple[re.Pattern, list[str]]] = [
     (
         re.compile(r"(?i)tech\s*stack|framework|environment|website|web\s*app"),
         ["Vanilla HTML / CSS / JS", "React / Next.js + Tailwind", "Python FastAPI + HTML"],
@@ -551,9 +552,9 @@ _SUGGESTION_OR_CHOICE_PROMPT_RE = re.compile(
 )
 
 
-def _extract_choice_list_from_reply(text: str) -> Tuple[str, List[str]]:
+def _extract_choice_list_from_reply(text: str) -> tuple[str, list[str]]:
     lines = [ln.strip() for ln in str(text or "").splitlines() if ln.strip()]
-    list_opts: List[str] = []
+    list_opts: list[str] = []
     question_line = ""
     for ln in lines:
         m_opt = re.match(r"^(?:\d+[.)]|[-*•])\s+(.+)$", ln)
@@ -579,9 +580,9 @@ _IMAGE_IDEA_PROMPT_RE = re.compile(
 
 def extract_interactive_question(
     reply_text: str,
-    clarification_eval: Optional[ClarificationAssessment] = None,
+    clarification_eval: ClarificationAssessment | None = None,
     user_prompt: str = "",
-) -> Tuple[str, Optional[Dict[str, Any]]]:
+) -> tuple[str, dict[str, Any] | None]:
     """Parses structured <ask_user> choices, suggestion lists, or clarification questions for the UI dock."""
     clean = str(reply_text or "")
     ask_re = re.compile(r"<ask_user>([\s\S]*?)</ask_user>", re.IGNORECASE)
@@ -624,7 +625,7 @@ def extract_interactive_question(
 
     if is_clarify:
         first_q = clarification_eval.questions[0].strip()
-        opts: List[str] = []
+        opts: list[str] = []
         for pat, cand_opts in _DEFAULT_CLARIFY_OPTIONS:
             if pat.search(first_q):
                 opts = list(cand_opts)
@@ -654,7 +655,7 @@ def enforce_commonmark_compliance(text: str) -> str:
         return ""
 
     lines = text.split("\n")
-    processed: List[str] = []
+    processed: list[str] = []
     in_code_block = False
 
     for line in lines:
@@ -702,7 +703,7 @@ def enforce_commonmark_compliance(text: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", joined)
 
 
-_ROLE_DIRECTIVES: Dict[str, str] = {
+_ROLE_DIRECTIVES: dict[str, str] = {
     "deep_thinker": (
         "Prioritize depth, correctness, and completeness over speed. "
         "Decompose into sub-problems, evaluate competing alternatives as a tree of branches, "
@@ -759,7 +760,7 @@ def format_role_cognitive_prompt(
     objective: str,
     graph_context: str = "",
     blackboard_context: str = "",
-    constraints: Optional[List[str]] = None,
+    constraints: list[str] | None = None,
 ) -> str:
     """Assembles a modular XML cognitive prompt for specialized ThinkTools & Swarm roles."""
     r_key = (role or "deep_thinker").strip().lower()
@@ -779,7 +780,7 @@ def format_role_cognitive_prompt(
     )
 
 
-def extract_structured_verdict(raw_reply: str) -> Dict[str, Any]:
+def extract_structured_verdict(raw_reply: str) -> dict[str, Any]:
     """Parses optional <confidence>, <verdict>, and <citations> annotations alongside <think>."""
     clean_text, trace = parse_thinking_response(raw_reply or "")
     conf = 0.75
@@ -810,7 +811,7 @@ class CoreferenceResolution:
     needs_resolution: bool
     active_topic: str
     resolved_search_query: str
-    referenced_entities: List[str] = field(default_factory=list)
+    referenced_entities: list[str] = field(default_factory=list)
     context_hint: str = ""
 
 
@@ -859,11 +860,11 @@ _TOPIC_STOP_TERMS = {
 }
 
 
-def _extract_topic_salience_terms(text: str, max_terms: int = 4) -> List[str]:
+def _extract_topic_salience_terms(text: str, max_terms: int = 4) -> list[str]:
     """Extracts high-salience technical identifiers, acronyms/numbers (e.g. RSA-2048), and proper nouns."""
     if not text:
         return []
-    candidates: List[str] = []
+    candidates: list[str] = []
     seen_low: set[str] = set()
 
     def _push(term: str) -> None:
@@ -898,7 +899,7 @@ def _extract_topic_salience_terms(text: str, max_terms: int = 4) -> List[str]:
 
 
 def resolve_conversational_coreference(
-    history: Sequence[Dict[str, Any]] | List[Dict[str, Any]],
+    history: Sequence[dict[str, Any]] | list[dict[str, Any]],
     current_prompt: str,
 ) -> CoreferenceResolution:
     """Resolves anaphoric follow-ups (e.g. 'is elon musk say about it?') against recent turns.
@@ -917,7 +918,7 @@ def resolve_conversational_coreference(
             context_hint="",
         )
 
-    valid_msgs: List[Dict[str, str]] = []
+    valid_msgs: list[dict[str, str]] = []
     for item in history:
         if isinstance(item, dict):
             role = item.get("role") or ("user" if item.get("is_user") else "assistant")
@@ -948,7 +949,7 @@ def resolve_conversational_coreference(
     is_standalone_question = bool(_STANDALONE_TOPIC_RE.search(clean_cur)) and not has_strong_pronoun and not has_continuation
 
     # Walk recent turns newest-first to gather topic terms (prioritizing last 2 turns, assistant+user)
-    topic_terms: List[str] = []
+    topic_terms: list[str] = []
     seen_low: set[str] = set()
     for msg in reversed(valid_msgs[-4:]):
         for term in _extract_topic_salience_terms(msg["content"], max_terms=4):
@@ -993,7 +994,7 @@ def resolve_conversational_coreference(
     ]
 
     # Combine current entities/keywords + non-overlapping topic terms from prior turns
-    query_parts: List[str] = []
+    query_parts: list[str] = []
     added_low: set[str] = set()
     for part in (cur_entities + cur_meaningful):
         pl = part.lower()
@@ -1034,7 +1035,7 @@ class ContextModeAssessment:
     """Task-aware execution mode optimizing token budgets and output behavior (ECC contexts/)."""
     mode: str  # "dev" | "research" | "review" | "chat"
     directive: str
-    budget_shares: Dict[str, float] = field(default_factory=dict)
+    budget_shares: dict[str, float] = field(default_factory=dict)
 
 
 @dataclass

@@ -20,7 +20,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any
+from collections.abc import Callable, Sequence
 
 if __package__ == "research":
     from research import ingest, net_guard
@@ -47,7 +48,7 @@ else:
     )
 
 
-SAFE_MCP_ENV_ALLOWLIST: Tuple[str, ...] = (
+SAFE_MCP_ENV_ALLOWLIST: tuple[str, ...] = (
     "PATH",
     "SystemRoot",
     "COMSPEC",
@@ -104,12 +105,12 @@ _PINNED_NPM_SPEC_RE = re.compile(
 
 
 def make_mcp_broker(
-    confirm: Optional[Callable[[ToolRequest], bool]] = None,
+    confirm: Callable[[ToolRequest], bool] | None = None,
     allow_register: bool = True,
     allow_connect: bool = True,
     allow_call_tool: bool = True,
-    max_calls: Optional[int] = None,
-    expires: Optional[float] = None,
+    max_calls: int | None = None,
+    expires: float | None = None,
 ) -> ToolBroker:
     """Constructs a ToolBroker configured with Risk.DESTRUCTIVE MCP governance tools."""
     tools = [
@@ -117,7 +118,7 @@ def make_mcp_broker(
         Tool("mcp_connect", Risk.DESTRUCTIVE, lambda command=(): True),
         Tool("mcp_call_tool", Risk.DESTRUCTIVE, lambda server="", tool="", arguments=None: True),
     ]
-    grants: List[Grant] = []
+    grants: list[Grant] = []
     if allow_register:
         grants.append(Grant("mcp_register", max_calls=max_calls, expires=expires))
     if allow_connect:
@@ -128,11 +129,11 @@ def make_mcp_broker(
 
 
 def build_safe_mcp_env(
-    env: Optional[Dict[str, str]] = None,
+    env: dict[str, str] | None = None,
     extra_allowlist: Sequence[str] = (),
-) -> Dict[str, str]:
+) -> dict[str, str]:
     """Builds a scrubbed child environment copying only safe allowlisted host variables."""
-    allowed_keys: List[str] = list(SAFE_MCP_ENV_ALLOWLIST)
+    allowed_keys: list[str] = list(SAFE_MCP_ENV_ALLOWLIST)
     for extra in extra_allowlist:
         if not isinstance(extra, str) or not extra or "=" in extra or any(c in extra for c in ("\x00", "\r", "\n")):
             raise ValueError("Invalid extra_allowlist environment key")
@@ -140,7 +141,7 @@ def build_safe_mcp_env(
             raise ValueError(f"Blocked secret key in extra_allowlist: {extra}")
         allowed_keys.append(extra)
 
-    safe_env: Dict[str, str] = {}
+    safe_env: dict[str, str] = {}
     if os.name == "nt":
         allowed_lower = {k.lower() for k in allowed_keys}
         for k, v in os.environ.items():
@@ -171,7 +172,7 @@ def build_safe_mcp_env(
     return safe_env
 
 
-def _extract_runner_package_spec(args: Sequence[str]) -> Optional[str]:
+def _extract_runner_package_spec(args: Sequence[str]) -> str | None:
     skip_next = False
     for arg in args:
         if skip_next:
@@ -187,12 +188,12 @@ def _extract_runner_package_spec(args: Sequence[str]) -> Optional[str]:
     return None
 
 
-def validate_mcp_command(command: Sequence[str], allow_unpinned: bool = False) -> List[str]:
+def validate_mcp_command(command: Sequence[str], allow_unpinned: bool = False) -> list[str]:
     """Validates an MCP server command list, rejecting shells, meta-tokens, and unpinned npx -y."""
     if isinstance(command, (str, bytes)) or not isinstance(command, Sequence) or len(command) == 0:
         raise ValueError("MCP command must be a non-empty sequence of strings")
 
-    validated: List[str] = []
+    validated: list[str] = []
     for arg in command:
         if not isinstance(arg, str) or not arg or any(c in arg for c in ("\x00", "\r", "\n")):
             raise ValueError("MCP command arguments must be non-empty NUL/newline-free strings")
@@ -219,7 +220,7 @@ def validate_mcp_command(command: Sequence[str], allow_unpinned: bool = False) -
     return validated
 
 
-def parse_mcp_command_string(cmd_str: str, allow_unpinned: bool = False) -> List[str]:
+def parse_mcp_command_string(cmd_str: str, allow_unpinned: bool = False) -> list[str]:
     """Splits and validates a command string for MCP server configuration."""
     if not isinstance(cmd_str, str) or not cmd_str.strip() or any(c in cmd_str for c in ("\x00", "\r", "\n")):
         raise ValueError("MCP command string must be a non-empty NUL/newline-free string")
@@ -238,11 +239,11 @@ def parse_mcp_command_string(cmd_str: str, allow_unpinned: bool = False) -> List
 class MCPToolDefinition:
     name: str
     description: str
-    input_schema: Dict[str, Any]
+    input_schema: dict[str, Any]
     server_name: str = "default"
     toolset: str = "default"
-    read_only_hint: Optional[bool] = None
-    destructive_hint: Optional[bool] = None
+    read_only_hint: bool | None = None
+    destructive_hint: bool | None = None
     risk: Risk = Risk.WRITE
 
 
@@ -259,7 +260,7 @@ class MCPResourceDefinition:
 class MCPPromptDefinition:
     name: str
     description: str = ""
-    arguments: List[Dict[str, Any]] = field(default_factory=list)
+    arguments: list[dict[str, Any]] = field(default_factory=list)
     server_name: str = "default"
 
 
@@ -269,15 +270,15 @@ class MCPServerPolicy:
     read_only: bool = False
     lockdown_mode: bool = False
     dynamic_discovery: bool = True
-    toolsets: Tuple[str, ...] = ()
-    allowed_tools: Tuple[str, ...] = ()
-    excluded_tools: Tuple[str, ...] = ()
+    toolsets: tuple[str, ...] = ()
+    allowed_tools: tuple[str, ...] = ()
+    excluded_tools: tuple[str, ...] = ()
     allow_loopback_http: bool = False
 
 
 @dataclass
 class MCPToolResult:
-    content: List[Dict[str, Any]]
+    content: list[dict[str, Any]]
     is_error: bool = False
     raw_text: str = ""
     sanitized_text: str = ""
@@ -306,7 +307,7 @@ _SECRET_ELICIT_FIELD_RE = re.compile(
 
 def infer_mcp_tool_risk(
     name: str,
-    annotations: Optional[Dict[str, Any]] = None,
+    annotations: dict[str, Any] | None = None,
     transport_is_remote: bool = False,
 ) -> Risk:
     """Conservatively infers ToolBroker Risk level for an external MCP tool."""
@@ -326,7 +327,7 @@ def infer_mcp_tool_risk(
     return Risk.NETWORK_OUT if transport_is_remote else Risk.DESTRUCTIVE
 
 
-def is_secret_elicitation_schema(requested_schema: Dict[str, Any]) -> Optional[str]:
+def is_secret_elicitation_schema(requested_schema: dict[str, Any]) -> str | None:
     """Per MCP Elicitation spec, Form Mode MUST NOT request secrets or passwords."""
     props = (requested_schema or {}).get("properties")
     if not isinstance(props, dict):
@@ -342,7 +343,7 @@ def is_secret_elicitation_schema(requested_schema: Dict[str, Any]) -> Optional[s
     return None
 
 
-def redact_and_sanitize_mcp_text(text: str, source_label: str = "mcp") -> Tuple[str, bool]:
+def redact_and_sanitize_mcp_text(text: str, source_label: str = "mcp") -> tuple[str, bool]:
     """Scrubs leaked secrets and neutralizes injection markers in untrusted MCP output."""
     raw = str(text or "")
     secret_hit = ingest.scan_secret_content(raw)
@@ -370,7 +371,7 @@ def _is_loopback_http_url(url: str) -> bool:
 
 class MCPTransport:
     """Base transport interface for Model Context Protocol."""
-    def send_request(self, method: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    def send_request(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         raise NotImplementedError
 
     def close(self) -> None:
@@ -385,9 +386,9 @@ class StdioMCPTransport(MCPTransport):
     def __init__(
         self,
         command: Sequence[str],
-        env: Optional[Dict[str, str]] = None,
-        broker: Optional[ToolBroker] = None,
-        confirm: Optional[Callable[[ToolRequest], bool]] = None,
+        env: dict[str, str] | None = None,
+        broker: ToolBroker | None = None,
+        confirm: Callable[[ToolRequest], bool] | None = None,
         tainted: bool = False,
         allow_unpinned: bool = False,
         require_confirmation: bool = False,
@@ -417,7 +418,7 @@ class StdioMCPTransport(MCPTransport):
             raise PermissionDenied("MCP stdio launch requires ToolBroker or confirmation")
 
         self.command = validated_cmd
-        self._proc: Optional[subprocess.Popen] = None
+        self._proc: subprocess.Popen | None = None
         self._req_id = 0
         self._lock = threading.Lock()
         try:
@@ -438,7 +439,7 @@ class StdioMCPTransport(MCPTransport):
         except Exception as e:
             raise ConnectionError(f"Failed to start MCP server process '{validated_cmd}': {e}")
 
-    def send_request(self, method: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    def send_request(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         if not self._proc or self._proc.poll() is not None:
             raise ConnectionError("MCP server process is not running.")
         with self._lock:
@@ -497,12 +498,12 @@ class StreamableHttpMCPTransport(MCPTransport):
     def __init__(
         self,
         url: str,
-        headers: Optional[Dict[str, str]] = None,
+        headers: dict[str, str] | None = None,
         timeout_sec: float = 15.0,
         allow_loopback: bool = False,
-        offline_check_fn: Optional[Callable[[], bool]] = None,
-        broker: Optional[ToolBroker] = None,
-        confirm: Optional[Callable[[ToolRequest], bool]] = None,
+        offline_check_fn: Callable[[], bool] | None = None,
+        broker: ToolBroker | None = None,
+        confirm: Callable[[ToolRequest], bool] | None = None,
         tainted: bool = False,
         require_confirmation: bool = False,
     ):
@@ -540,13 +541,13 @@ class StreamableHttpMCPTransport(MCPTransport):
         self.is_loopback = is_loopback
         self.offline_check_fn = offline_check_fn
         self._headers = {str(k): str(v) for k, v in (headers or {}).items()}
-        self._session_id: Optional[str] = None
+        self._session_id: str | None = None
         self._req_id = 0
         self._lock = threading.Lock()
 
     @staticmethod
-    def _parse_sse_jsonrpc(raw_body: str, target_id: Optional[int]) -> Dict[str, Any]:
-        last_obj: Optional[Dict[str, Any]] = None
+    def _parse_sse_jsonrpc(raw_body: str, target_id: int | None) -> dict[str, Any]:
+        last_obj: dict[str, Any] | None = None
         for line in raw_body.splitlines():
             line = line.strip()
             if not line.startswith("data:"):
@@ -566,7 +567,7 @@ class StreamableHttpMCPTransport(MCPTransport):
             return last_obj
         raise RuntimeError("No valid JSON-RPC payload found in SSE stream")
 
-    def send_request(self, method: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    def send_request(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         if not self.is_loopback and self.offline_check_fn is not None and not self.offline_check_fn():
             raise ConnectionError("Offline air-gap active: blocking outbound MCP HTTP call.")
         net_guard.validate_url(self.url, allow_private=bool(self.allow_loopback and self.is_loopback))
@@ -574,7 +575,7 @@ class StreamableHttpMCPTransport(MCPTransport):
         with self._lock:
             self._req_id += 1
             cur_id = self._req_id
-            payload: Dict[str, Any] = {
+            payload: dict[str, Any] = {
                 "jsonrpc": "2.0",
                 "id": cur_id,
                 "method": method,
@@ -629,22 +630,22 @@ class MCPClient:
         self,
         name: str,
         transport: MCPTransport,
-        policy: Optional[MCPServerPolicy] = None,
+        policy: MCPServerPolicy | None = None,
     ):
         self.name = name
         self.transport = transport
         self.policy = policy or MCPServerPolicy()
-        self.server_info: Dict[str, Any] = {}
-        self.server_capabilities: Dict[str, Any] = {}
+        self.server_info: dict[str, Any] = {}
+        self.server_capabilities: dict[str, Any] = {}
         self.protocol_version: str = "2024-11-05"
-        self.available_tools: Dict[str, MCPToolDefinition] = {}
-        self.available_resources: Dict[str, MCPResourceDefinition] = {}
-        self.available_prompts: Dict[str, MCPPromptDefinition] = {}
+        self.available_tools: dict[str, MCPToolDefinition] = {}
+        self.available_resources: dict[str, MCPResourceDefinition] = {}
+        self.available_prompts: dict[str, MCPPromptDefinition] = {}
         self.is_initialized = False
 
-    def initialize(self) -> Dict[str, Any]:
+    def initialize(self) -> dict[str, Any]:
         """Performs MCP protocol handshake (supports 2025-03-26 and 2024-11-05)."""
-        last_err: Optional[Exception] = None
+        last_err: Exception | None = None
         for proto_ver in self.SUPPORTED_PROTOCOL_VERSIONS:
             params = {
                 "protocolVersion": proto_ver,
@@ -682,12 +683,12 @@ class MCPClient:
             return False
         return True
 
-    def list_tools(self, apply_policy: bool = True) -> List[MCPToolDefinition]:
+    def list_tools(self, apply_policy: bool = True) -> list[MCPToolDefinition]:
         """Discovers tools registered on the MCP server with bounded nextCursor pagination and policy filtering."""
         if not self.is_initialized:
             self.initialize()
-        tools_raw: List[Dict[str, Any]] = []
-        cursor: Optional[str] = None
+        tools_raw: list[dict[str, Any]] = []
+        cursor: str | None = None
         seen_cursors: set[str] = set()
         for _ in range(10):  # Bound pages to prevent infinite cursor DoS loops
             params = {"cursor": cursor} if cursor else {}
@@ -703,7 +704,7 @@ class MCPClient:
 
         self.available_tools.clear()
         is_remote = isinstance(self.transport, StreamableHttpMCPTransport) and not self.transport.is_loopback
-        tool_list: List[MCPToolDefinition] = []
+        tool_list: list[MCPToolDefinition] = []
         for t in tools_raw:
             ann = t.get("annotations") if isinstance(t.get("annotations"), dict) else {}
             meta = t.get("_meta") if isinstance(t.get("_meta"), dict) else {}
@@ -726,7 +727,7 @@ class MCPClient:
             tool_list.append(tool_def)
         return tool_list
 
-    def list_resources(self) -> List[MCPResourceDefinition]:
+    def list_resources(self) -> list[MCPResourceDefinition]:
         """Discovers application-controlled URI resources exposed by the server."""
         if not self.is_initialized:
             self.initialize()
@@ -734,7 +735,7 @@ class MCPClient:
             res = self.transport.send_request("resources/list", {})
         except Exception:
             return []
-        out: List[MCPResourceDefinition] = []
+        out: list[MCPResourceDefinition] = []
         self.available_resources.clear()
         for r in res.get("resources", []):
             rdef = MCPResourceDefinition(
@@ -749,13 +750,13 @@ class MCPClient:
                 out.append(rdef)
         return out
 
-    def read_resource(self, uri: str) -> Tuple[str, bool]:
+    def read_resource(self, uri: str) -> tuple[str, bool]:
         """Reads an MCP resource URI, scans for secrets, and wraps as untrusted data."""
         if not self.is_initialized:
             self.initialize()
         res = self.transport.send_request("resources/read", {"uri": str(uri)})
         contents = res.get("contents", []) if isinstance(res, dict) else []
-        chunks: List[str] = []
+        chunks: list[str] = []
         for item in contents:
             if isinstance(item, dict) and "text" in item:
                 chunks.append(str(item["text"]))
@@ -764,7 +765,7 @@ class MCPClient:
         raw = "\n".join(chunks) if chunks else str(res)
         return redact_and_sanitize_mcp_text(raw, source_label=f"mcp_resource:{self.name}:{uri}")
 
-    def list_prompts(self) -> List[MCPPromptDefinition]:
+    def list_prompts(self) -> list[MCPPromptDefinition]:
         """Discovers reusable user-triggered prompt templates from the server."""
         if not self.is_initialized:
             self.initialize()
@@ -772,7 +773,7 @@ class MCPClient:
             res = self.transport.send_request("prompts/list", {})
         except Exception:
             return []
-        out: List[MCPPromptDefinition] = []
+        out: list[MCPPromptDefinition] = []
         self.available_prompts.clear()
         for p in res.get("prompts", []):
             pdef = MCPPromptDefinition(
@@ -786,7 +787,7 @@ class MCPClient:
                 out.append(pdef)
         return out
 
-    def get_prompt(self, prompt_name: str, arguments: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+    def get_prompt(self, prompt_name: str, arguments: dict[str, str] | None = None) -> dict[str, Any]:
         """Resolves a prompt template on the MCP server with user arguments."""
         if not self.is_initialized:
             self.initialize()
@@ -798,9 +799,9 @@ class MCPClient:
     def call_tool(
         self,
         tool_name: str,
-        arguments: Dict[str, Any],
-        broker: Optional[ToolBroker] = None,
-        confirm: Optional[Callable[[ToolRequest], bool]] = None,
+        arguments: dict[str, Any],
+        broker: ToolBroker | None = None,
+        confirm: Callable[[ToolRequest], bool] | None = None,
         tainted: bool = False,
     ) -> MCPToolResult:
         """Executes a tool on the MCP server with policy firewall + ToolBroker checks."""
@@ -869,15 +870,15 @@ class MCPClient:
 
 class MCPRegistry:
     """Global registry of active MCP servers and bridged capability tools."""
-    _servers: Dict[str, MCPClient] = {}
+    _servers: dict[str, MCPClient] = {}
 
     @classmethod
     def register_server(
         cls,
         name: str,
         client: MCPClient,
-        broker: Optional[ToolBroker] = None,
-        confirm: Optional[Callable[[ToolRequest], bool]] = None,
+        broker: ToolBroker | None = None,
+        confirm: Callable[[ToolRequest], bool] | None = None,
         tainted: bool = False,
         require_confirmation: bool = True,
     ) -> None:
@@ -913,12 +914,12 @@ class MCPRegistry:
         cls,
         name: str,
         command: Sequence[str],
-        env: Optional[Dict[str, str]] = None,
-        broker: Optional[ToolBroker] = None,
-        confirm: Optional[Callable[[ToolRequest], bool]] = None,
+        env: dict[str, str] | None = None,
+        broker: ToolBroker | None = None,
+        confirm: Callable[[ToolRequest], bool] | None = None,
         tainted: bool = False,
         allow_unpinned: bool = False,
-        policy: Optional[MCPServerPolicy] = None,
+        policy: MCPServerPolicy | None = None,
     ) -> MCPClient:
         if not isinstance(name, str) or not name.strip():
             raise ValueError("MCP server name must be a non-empty string")
@@ -953,13 +954,13 @@ class MCPRegistry:
         cls,
         name: str,
         url: str,
-        headers: Optional[Dict[str, str]] = None,
+        headers: dict[str, str] | None = None,
         allow_loopback: bool = False,
-        offline_check_fn: Optional[Callable[[], bool]] = None,
-        broker: Optional[ToolBroker] = None,
-        confirm: Optional[Callable[[ToolRequest], bool]] = None,
+        offline_check_fn: Callable[[], bool] | None = None,
+        broker: ToolBroker | None = None,
+        confirm: Callable[[ToolRequest], bool] | None = None,
         tainted: bool = False,
-        policy: Optional[MCPServerPolicy] = None,
+        policy: MCPServerPolicy | None = None,
     ) -> MCPClient:
         if not isinstance(name, str) or not name.strip():
             raise ValueError("MCP server name must be a non-empty string")
@@ -991,7 +992,7 @@ class MCPRegistry:
         return client
 
     @classmethod
-    def unregister_server(cls, name: str) -> Optional[MCPClient]:
+    def unregister_server(cls, name: str) -> MCPClient | None:
         client = cls._servers.pop(name, None)
         if client is not None:
             try:
@@ -1010,15 +1011,15 @@ class MCPRegistry:
         cls._servers.clear()
 
     @classmethod
-    def get_server(cls, name: str) -> Optional[MCPClient]:
+    def get_server(cls, name: str) -> MCPClient | None:
         return cls._servers.get(name)
 
     @classmethod
-    def list_servers(cls) -> Dict[str, MCPClient]:
+    def list_servers(cls) -> dict[str, MCPClient]:
         return dict(cls._servers)
 
     @classmethod
-    def list_all_tools(cls) -> List[MCPToolDefinition]:
+    def list_all_tools(cls) -> list[MCPToolDefinition]:
         all_tools = []
         for s in cls._servers.values():
             try:
@@ -1029,7 +1030,7 @@ class MCPRegistry:
         return all_tools
 
     @classmethod
-    def list_all_resources(cls) -> List[MCPResourceDefinition]:
+    def list_all_resources(cls) -> list[MCPResourceDefinition]:
         all_res = []
         for s in cls._servers.values():
             try:
@@ -1039,7 +1040,7 @@ class MCPRegistry:
         return all_res
 
     @classmethod
-    def list_all_prompts(cls) -> List[MCPPromptDefinition]:
+    def list_all_prompts(cls) -> list[MCPPromptDefinition]:
         all_prompts = []
         for s in cls._servers.values():
             try:

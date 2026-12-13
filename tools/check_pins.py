@@ -21,7 +21,6 @@ import re
 import subprocess
 import sys
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
@@ -66,13 +65,13 @@ def get_git_tree_hash(ref: str, subtree: str) -> str:
         raise RuntimeError(f"Failed to query git tree for {ref}:{subtree}: {e.stderr.strip()}") from e
 
 
-def parse_freeze_checklist_pins(checklist_path: Path) -> Dict[str, str]:
+def parse_freeze_checklist_pins(checklist_path: Path) -> dict[str, str]:
     """Parses evaluated tree IDs and binary SHA-256 from docs/FREEZE_CHECKLIST.md."""
     if not checklist_path.is_file():
         raise FileNotFoundError(f"Freeze checklist not found at: {checklist_path}")
 
     text = checklist_path.read_text(encoding="utf-8")
-    pins: Dict[str, str] = {}
+    pins: dict[str, str] = {}
 
     m_core = re.search(r"`core/`\s+tree\s+ID:\s*`([0-9a-fA-F]{40})`", text)
     if m_core:
@@ -91,12 +90,12 @@ def parse_freeze_checklist_pins(checklist_path: Path) -> Dict[str, str]:
     return pins
 
 
-def check_pin_consistency(ref: str = "HEAD", require_binary: bool = False) -> Tuple[bool, List[str]]:
+def check_pin_consistency(ref: str = "HEAD", require_binary: bool = False) -> tuple[bool, list[str]]:
     """
     Performs full cross-validation of core tree, research tree, and binary SHA-256.
     Returns (all_passed, report_lines).
     """
-    lines: List[str] = []
+    lines: list[str] = []
     all_ok = True
 
     lines.append("=" * 80)
@@ -196,7 +195,7 @@ def check_pin_consistency(ref: str = "HEAD", require_binary: bool = False) -> Tu
     return all_ok, lines
 
 
-def main(argv: Optional[List[str]] = None) -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Verify cryptographic pin consistency across build code, N+1 checker, checklist, and git ref."
     )

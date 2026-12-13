@@ -37,7 +37,7 @@ class TestCheckNPlus1(unittest.TestCase):
         self,
         core_tree: str = PINNED_CORE_TREE,
         research_tree: str = PINNED_RESEARCH_TREE,
-        binary_bytes: Optional[bytes] = None,
+        binary_bytes: bytes | None = None,
     ) -> Path:
         p = Path(self.tmp_dir) / "mock_install"
         p.mkdir(parents=True, exist_ok=True)

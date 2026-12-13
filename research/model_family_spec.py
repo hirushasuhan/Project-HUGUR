@@ -8,29 +8,29 @@ delimiters, packing constraints, and multimodal safeguards per model family.
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
-from typing import Any, Dict, Optional, Tuple
+from typing import Any
 
 
 @dataclass(frozen=True)
 class FamilySpec:
     key: str
-    patterns: Tuple[str, ...]
+    patterns: tuple[str, ...]
     chat_template: str
     instruction_part: str
     response_part: str
     tool_call_parser: str = "hermes"
-    reasoning_parser: Optional[str] = None
+    reasoning_parser: str | None = None
     packing: bool = True
     use_gradient_checkpointing: str = "unsloth"
     lora_load_in_4bit: bool = True
     natively_multimodal: bool = False
-    lora_target_modules: Tuple[str, ...] = (
+    lora_target_modules: tuple[str, ...] = (
         "q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"
     )
-    force_mask_pairs: Tuple[Tuple[str, str], ...] = ()
+    force_mask_pairs: tuple[tuple[str, str], ...] = ()
     notes: str = ""
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
 
@@ -101,7 +101,7 @@ GPT_OSS = FamilySpec(
     notes="Harmony tool format; masks <|start|>functions.* tool observation spans.",
 )
 
-ALL_FAMILY_SPECS: Tuple[FamilySpec, ...] = (
+ALL_FAMILY_SPECS: tuple[FamilySpec, ...] = (
     GEMMA4,
     GEMMA3,
     GPT_OSS,

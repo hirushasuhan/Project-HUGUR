@@ -16,7 +16,8 @@ import re
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any
+from collections.abc import Callable, Sequence
 
 try:
     from hardware_telemetry import HardwareTelemetry
@@ -32,10 +33,10 @@ except ImportError:  # pragma: no cover
 
 
 # Signature: (system_prompt, user_prompt) -> (ok, reply_text)
-LLMCallable = Callable[[str, str], Tuple[bool, str]]
+LLMCallable = Callable[[str, str], tuple[bool, str]]
 
 
-def _default_offline_llm(system_prompt: str, user_prompt: str) -> Tuple[bool, str]:
+def _default_offline_llm(system_prompt: str, user_prompt: str) -> tuple[bool, str]:
     """Deterministic analytical fallback used when no live model caller is supplied."""
     goal_snippet = sanitize_thought_text(user_prompt.strip().splitlines()[0] if user_prompt.strip() else "task")[:180]
     if "LaserLogic" in system_prompt or "deductive" in system_prompt.lower():
@@ -83,7 +84,7 @@ def _parse_score_from_reply(text: str, default: float = 0.65) -> float:
 class ThinkToolsResult:
     """Structured output of a full ThinkToolsPipeline pass."""
     goal: str
-    stages: List[Dict[str, Any]] = field(default_factory=list)
+    stages: list[dict[str, Any]] = field(default_factory=list)
     final_synthesis: str = ""
     confidence: float = 0.7
     verdict: str = "CONFIRMED"
@@ -103,7 +104,7 @@ class ThinkToolsPipeline:
     5. ProofGuard   (Evidence grounding & calibrated final verdict)
     """
 
-    DEFAULT_STAGES: List[Tuple[str, str, str]] = [
+    DEFAULT_STAGES: list[tuple[str, str, str]] = [
         (
             "GigaThink",
             "planner",
@@ -133,8 +134,8 @@ class ThinkToolsPipeline:
 
     def __init__(
         self,
-        llm_fn: Optional[LLMCallable] = None,
-        graph: Optional[ThoughtGraph] = None,
+        llm_fn: LLMCallable | None = None,
+        graph: ThoughtGraph | None = None,
     ) -> None:
         self.llm_fn: LLMCallable = llm_fn or _default_offline_llm
         self.graph: ThoughtGraph = graph or ThoughtGraph(goal="ThinkTools Pipeline")
@@ -143,12 +144,12 @@ class ThinkToolsPipeline:
         self,
         goal: str,
         context: str = "",
-        stages: Optional[List[Tuple[str, str, str]]] = None,
-        parent_id: Optional[str] = None,
+        stages: list[tuple[str, str, str]] | None = None,
+        parent_id: str | None = None,
         branch_id: str = "thinktools",
         persona_context: str = "",
         graph_bridge: Any = None,
-        touched_files: Optional[Sequence[str]] = None,
+        touched_files: Sequence[str] | None = None,
     ) -> ThinkToolsResult:
         """Executes all ThinkTools stages in order and records each as a ThoughtNode."""
         t0 = time.monotonic()
@@ -158,7 +159,7 @@ class ThinkToolsPipeline:
         stage_defs = stages or self.DEFAULT_STAGES
         prev_id = parent_id
         first_id = ""
-        records: List[Dict[str, Any]] = []
+        records: list[dict[str, Any]] = []
         prior_summary = sanitize_thought_text(context)[:2500] if context else ""
         persona_block = sanitize_thought_text(persona_context)[:2000] if persona_context else ""
 
@@ -185,8 +186,8 @@ class ThinkToolsPipeline:
                 _, raw_reply = _default_offline_llm(stage_name + " " + sys_prompt, user_prompt)
 
             parsed = extract_structured_verdict(raw_reply)
-            extra_meta: Dict[str, Any] = {"stage": stage_name, "thinking": parsed["thinking"][:600]}
-            code_nodes_for_stage: List[str] = []
+            extra_meta: dict[str, Any] = {"stage": stage_name, "thinking": parsed["thinking"][:600]}
+            code_nodes_for_stage: list[str] = []
             if stage_name == "ProofGuard" and graph_bridge is not None:
                 try:
                     tfiles = list(touched_files or [])
@@ -252,7 +253,7 @@ class ToTResult:
     """Outcome of Tree-of-Thoughts exploration."""
     goal: str
     strategy: str
-    best_path: List[ThoughtNode] = field(default_factory=list)
+    best_path: list[ThoughtNode] = field(default_factory=list)
     best_answer: str = ""
     best_score: float = 0.0
     explored_nodes: int = 0
@@ -269,8 +270,8 @@ class TreeOfThoughtsEngine:
 
     def __init__(
         self,
-        llm_fn: Optional[LLMCallable] = None,
-        graph: Optional[ThoughtGraph] = None,
+        llm_fn: LLMCallable | None = None,
+        graph: ThoughtGraph | None = None,
         breadth: int = 3,
         max_depth: int = 3,
         beam_width: int = 2,
@@ -290,9 +291,9 @@ class TreeOfThoughtsEngine:
         goal: str,
         parent_node: ThoughtNode,
         context: str = "",
-        k: Optional[int] = None,
+        k: int | None = None,
         persona_context: str = "",
-    ) -> List[ThoughtNode]:
+    ) -> list[ThoughtNode]:
         """Generates up to `k` distinct next-step reasoning branches from `parent_node`."""
         branch_count = k or self.breadth
         persona_trim = sanitize_thought_text(persona_context)[:1800] if persona_context else ""
@@ -312,7 +313,7 @@ class TreeOfThoughtsEngine:
         except Exception:
             ok, raw = False, ""
 
-        options: List[str] = []
+        options: list[str] = []
         if ok and raw:
             matches = re.findall(
                 r"(?:^|\n)\s*(?:Option|Branch|Approach)\s*\d+\s*[:\.\-]\s*([\s\S]*?)(?=(?:\n\s*(?:Option|Branch|Approach)\s*\d+\s*[:\.\-])|\Z)",
@@ -331,7 +332,7 @@ class TreeOfThoughtsEngine:
                     for idx in range(branch_count)
                 ]
 
-        created: List[ThoughtNode] = []
+        created: list[ThoughtNode] = []
         for idx, opt in enumerate(options[:branch_count]):
             branch_tag = f"{parent_node.branch_id}.{idx + 1}" if parent_node.branch_id != "root" else f"b{idx + 1}"
             node = self.graph.add_node(
@@ -347,7 +348,7 @@ class TreeOfThoughtsEngine:
             created.append(node)
         return created
 
-    def evaluate_node(self, goal: str, node: ThoughtNode, persona_context: str = "") -> Tuple[float, str]:
+    def evaluate_node(self, goal: str, node: ThoughtNode, persona_context: str = "") -> tuple[float, str]:
         """Scores a reasoning node against `goal` in [0.0, 1.0] and updates its graph verdict."""
         persona_trim = sanitize_thought_text(persona_context)[:1400] if persona_context else ""
         sys_prompt = (
@@ -379,9 +380,9 @@ class TreeOfThoughtsEngine:
         self.graph.update_node_verdict(node.node_id, final_verdict, confidence=score)
         return score, final_verdict
 
-    def _trace_path(self, leaf: ThoughtNode) -> List[ThoughtNode]:
-        path: List[ThoughtNode] = []
-        cur: Optional[ThoughtNode] = leaf
+    def _trace_path(self, leaf: ThoughtNode) -> list[ThoughtNode]:
+        path: list[ThoughtNode] = []
+        cur: ThoughtNode | None = leaf
         seen = set()
         while cur and cur.node_id not in seen:
             seen.add(cur.node_id)
@@ -422,7 +423,7 @@ class TreeOfThoughtsEngine:
                 if depth >= self.max_depth or best_score >= self.early_stop_score:
                     return
                 children = self.propose_branches(goal, node, context=context, persona_context=persona_context)
-                scored: List[Tuple[float, ThoughtNode]] = []
+                scored: list[tuple[float, ThoughtNode]] = []
                 for child in children:
                     explored += 1
                     score, verdict = self.evaluate_node(goal, child, persona_context=persona_context)
@@ -441,9 +442,9 @@ class TreeOfThoughtsEngine:
 
             dfs(root, 0)
         else:
-            frontier: List[ThoughtNode] = [root]
+            frontier: list[ThoughtNode] = [root]
             for _depth in range(self.max_depth):
-                candidates: List[Tuple[float, ThoughtNode]] = []
+                candidates: list[tuple[float, ThoughtNode]] = []
                 for parent in frontier:
                     children = self.propose_branches(goal, parent, context=context, persona_context=persona_context)
                     for child in children:
@@ -494,8 +495,8 @@ class InferenceScaler:
 
     def __init__(
         self,
-        llm_fn: Optional[LLMCallable] = None,
-        graph: Optional[ThoughtGraph] = None,
+        llm_fn: LLMCallable | None = None,
+        graph: ThoughtGraph | None = None,
     ) -> None:
         self.llm_fn: LLMCallable = llm_fn or _default_offline_llm
         self.graph: ThoughtGraph = graph or ThoughtGraph(goal="Inference Scaling")
@@ -504,11 +505,11 @@ class InferenceScaler:
         self,
         prompt: str,
         n: int = 3,
-        scorer_fn: Optional[Callable[[str, str], float]] = None,
-    ) -> Dict[str, Any]:
+        scorer_fn: Callable[[str, str], float] | None = None,
+    ) -> dict[str, Any]:
         """Samples `n` candidates, scores each objectively, and returns the winner."""
         count = max(1, min(8, int(n)))
-        candidates: List[Dict[str, Any]] = []
+        candidates: list[dict[str, Any]] = []
         for idx in range(count):
             sys_p = f"Candidate Generator #{idx + 1}. Provide a rigorous, self-contained solution with <verdict> and <confidence>."
             ok, reply = self.llm_fn(sys_p, prompt)
@@ -543,10 +544,10 @@ class InferenceScaler:
             "n": count,
         }
 
-    def self_consistency(self, prompt: str, k: int = 3) -> Dict[str, Any]:
+    def self_consistency(self, prompt: str, k: int = 3) -> dict[str, Any]:
         """Runs `k` reasoning chains and aggregates verdicts & key conclusions by consensus weight."""
         res = self.best_of_n(prompt, n=k)
-        verdict_weights: Dict[str, float] = {}
+        verdict_weights: dict[str, float] = {}
         for cand in res["candidates"]:
             v = str(cand["verdict"])
             verdict_weights[v] = verdict_weights.get(v, 0.0) + float(cand["score"])
@@ -566,10 +567,10 @@ class InferenceScaler:
         initial_draft: str,
         max_rounds: int = 3,
         min_confidence: float = 0.85,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """Repeatedly critiques and refines `initial_draft` until `min_confidence` or `max_rounds`."""
         current = sanitize_thought_text(initial_draft)
-        history: List[Dict[str, Any]] = []
+        history: list[dict[str, Any]] = []
         last_conf = 0.6
 
         for r in range(1, max(1, int(max_rounds)) + 1):
@@ -610,7 +611,7 @@ class RadialExplorer:
     cc-tree inspired radial multi-axis explorer paired with a Zero-Incomplete-Leaves Gate.
     """
 
-    PRESET_AXES: Dict[str, List[str]] = {
+    PRESET_AXES: dict[str, list[str]] = {
         "design": [
             "Core Architecture & Data Flow",
             "Failure Modes & Edge Cases",
@@ -647,8 +648,8 @@ class RadialExplorer:
 
     def __init__(
         self,
-        llm_fn: Optional[LLMCallable] = None,
-        graph: Optional[ThoughtGraph] = None,
+        llm_fn: LLMCallable | None = None,
+        graph: ThoughtGraph | None = None,
     ) -> None:
         self.llm_fn: LLMCallable = llm_fn or _default_offline_llm
         self.graph: ThoughtGraph = graph or ThoughtGraph(goal="Radial Exploration")
@@ -658,9 +659,9 @@ class RadialExplorer:
         goal: str,
         preset: str = "design",
         context: str = "",
-        custom_axes: Optional[List[str]] = None,
-        max_workers: Optional[int] = None,
-    ) -> Dict[str, Any]:
+        custom_axes: list[str] | None = None,
+        max_workers: int | None = None,
+    ) -> dict[str, Any]:
         """Fans out across radial preset axes concurrently (bounded by HardwareTelemetry)."""
         axes = custom_axes or self.PRESET_AXES.get(preset.lower(), self.PRESET_AXES["design"])
         if not self.graph.goal:
@@ -685,7 +686,7 @@ class RadialExplorer:
                 except Exception:
                     workers = 2
 
-        def _run_axis(idx: int, axis: str) -> Dict[str, Any]:
+        def _run_axis(idx: int, axis: str) -> dict[str, Any]:
             sys_prompt = format_role_cognitive_prompt(
                 role="researcher",
                 objective=f"Radial Axis '{axis}': analyze deeply, resolve uncertainties, cite files/evidence if present.",
@@ -716,7 +717,7 @@ class RadialExplorer:
                 "citations": citations,
             }
 
-        results_by_idx: Dict[int, Dict[str, Any]] = {}
+        results_by_idx: dict[int, dict[str, Any]] = {}
         if workers <= 1 or len(axes) <= 1:
             for idx, axis in enumerate(axes):
                 results_by_idx[idx] = _run_axis(idx, axis)
@@ -727,7 +728,7 @@ class RadialExplorer:
                     res = fut.result()
                     results_by_idx[res["idx"]] = res
 
-        leaf_nodes: List[ThoughtNode] = []
+        leaf_nodes: list[ThoughtNode] = []
         for idx in sorted(results_by_idx.keys()):
             r = results_by_idx[idx]
             node = self.graph.add_node(
@@ -755,7 +756,7 @@ class RadialExplorer:
         }
 
     @staticmethod
-    def verify_zero_incomplete_leaves(graph: ThoughtGraph) -> Tuple[bool, List[str], str]:
+    def verify_zero_incomplete_leaves(graph: ThoughtGraph) -> tuple[bool, list[str], str]:
         """
         Zero-Incomplete-Leaves Completion Gate (cc-tree inspired).
         Every terminal leaf node in `graph` MUST have an explicit terminal verdict
@@ -764,8 +765,8 @@ class RadialExplorer:
         if not graph.nodes:
             return False, [], "ThoughtGraph has no nodes; cannot pass Zero-Incomplete-Leaves Gate."
 
-        incomplete: List[str] = []
-        terminal_leaves: List[ThoughtNode] = [
+        incomplete: list[str] = []
+        terminal_leaves: list[ThoughtNode] = [
             node for node in graph.nodes.values() if not node.children_ids
         ]
         if not terminal_leaves:

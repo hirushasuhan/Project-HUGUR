@@ -12,7 +12,7 @@ import time
 import urllib.parse
 from collections import deque
 from dataclasses import dataclass
-from typing import Deque, Iterable, List, Optional
+from collections.abc import Iterable
 
 from net_guard import UrlRejected
 
@@ -30,12 +30,12 @@ class OutboundEvent:
 
 
 class OutboundPolicy:
-    def __init__(self, allowed_domains: Optional[Iterable[str]] = DEFAULT_ALLOWED_DOMAINS,
+    def __init__(self, allowed_domains: Iterable[str] | None = DEFAULT_ALLOWED_DOMAINS,
                  offline: bool = False, max_log: int = 200):
         """allowed_domains=None disables the allow-list (net_guard's SSRF rules still apply)."""
         self.allowed_domains = None if allowed_domains is None else tuple(d.lower().lstrip(".") for d in allowed_domains)
         self.offline = offline
-        self.log: Deque[OutboundEvent] = deque(maxlen=max_log)
+        self.log: deque[OutboundEvent] = deque(maxlen=max_log)
 
     def check(self, url: str, purpose: str = "") -> None:
         """Records the attempt and raises UrlRejected if policy forbids it."""

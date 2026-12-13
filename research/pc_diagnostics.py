@@ -22,7 +22,7 @@ import socket
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 if __package__ == "research":
     from research import hardware_telemetry, ingest
@@ -56,9 +56,9 @@ def _safe_str(val: Any) -> str:
     return ingest.defang_envelope_markers(str(val or "")).replace("`", "'").strip()
 
 
-def _run_argv(argv: List[str], timeout: float = 8.0) -> Tuple[bool, str]:
+def _run_argv(argv: list[str], timeout: float = 8.0) -> tuple[bool, str]:
     try:
-        kwargs: Dict[str, Any] = {
+        kwargs: dict[str, Any] = {
             "capture_output": True,
             "text": True,
             "encoding": "utf-8",
@@ -89,7 +89,7 @@ def _signal_bar(pct_str: str) -> str:
     return f"🔴 {val}% (Weak)"
 
 
-def get_connected_wifi_interfaces(timeout: float = 6.0) -> List[Dict[str, str]]:
+def get_connected_wifi_interfaces(timeout: float = 6.0) -> list[dict[str, str]]:
     """Parses `netsh wlan show interfaces` cleanly on Windows."""
     if sys.platform != "win32":
         return []
@@ -97,8 +97,8 @@ def get_connected_wifi_interfaces(timeout: float = 6.0) -> List[Dict[str, str]]:
     if not ok or not out:
         return []
 
-    interfaces: List[Dict[str, str]] = []
-    cur: Dict[str, str] = {}
+    interfaces: list[dict[str, str]] = []
+    cur: dict[str, str] = {}
     key_map = {
         "name": "name",
         "description": "description",
@@ -137,7 +137,7 @@ def get_connected_wifi_interfaces(timeout: float = 6.0) -> List[Dict[str, str]]:
     return interfaces
 
 
-def scan_nearby_wifi_networks(timeout: float = 8.0) -> List[Dict[str, Any]]:
+def scan_nearby_wifi_networks(timeout: float = 8.0) -> list[dict[str, Any]]:
     """Scans nearby visible Wi-Fi networks via `netsh wlan show networks mode=bssid`."""
     if sys.platform != "win32":
         return []
@@ -145,8 +145,8 @@ def scan_nearby_wifi_networks(timeout: float = 8.0) -> List[Dict[str, Any]]:
     if not ok or not out:
         return []
 
-    networks: List[Dict[str, Any]] = []
-    current: Optional[Dict[str, Any]] = None
+    networks: list[dict[str, Any]] = []
+    current: dict[str, Any] | None = None
     for raw_line in out.splitlines():
         line = raw_line.strip()
         if not line or ":" not in line:
@@ -204,14 +204,14 @@ def scan_nearby_wifi_networks(timeout: float = 8.0) -> List[Dict[str, Any]]:
     return networks
 
 
-def _get_wifi_ip_details(iface_name: str = "Wi-Fi") -> Dict[str, str]:
+def _get_wifi_ip_details(iface_name: str = "Wi-Fi") -> dict[str, str]:
     """Extracts IPv4 / Subnet / Default Gateway / DNS for active Wi-Fi interface."""
     if sys.platform != "win32":
         return {}
     ok, out = _run_argv(["netsh", "interface", "ip", "show", "config", f"name={iface_name}"], timeout=5.0)
     if not ok or not out:
         return {}
-    info: Dict[str, str] = {}
+    info: dict[str, str] = {}
     for line in out.splitlines():
         s = line.strip()
         low = s.lower()
@@ -226,7 +226,7 @@ def _get_wifi_ip_details(iface_name: str = "Wi-Fi") -> Dict[str, str]:
     return info
 
 
-def get_wifi_full_report() -> Dict[str, Any]:
+def get_wifi_full_report() -> dict[str, Any]:
     """Returns full Markdown + structured telemetry for Connected Wi-Fi and Nearby Networks."""
     if sys.platform != "win32":
         return {
@@ -252,7 +252,7 @@ def get_wifi_full_report() -> Dict[str, Any]:
         if str(i.get("state") or "").strip().lower() == "connected" and i.get("bssid")
     }
 
-    md: List[str] = ["### Wi-Fi Connection & Nearby Networks Report\n"]
+    md: list[str] = ["### Wi-Fi Connection & Nearby Networks Report\n"]
 
     md.append("#### 1. Currently Connected Wi-Fi")
     if not ifaces:
@@ -318,9 +318,9 @@ def get_wifi_full_report() -> Dict[str, Any]:
     }
 
 
-def get_disk_storage_report() -> Dict[str, Any]:
+def get_disk_storage_report() -> dict[str, Any]:
     """Inspects mounted drives and reports total/used/free storage safely."""
-    drives: List[Dict[str, Any]] = []
+    drives: list[dict[str, Any]] = []
     if sys.platform == "win32":
         import string
         for letter in string.ascii_uppercase:
@@ -367,10 +367,10 @@ def get_disk_storage_report() -> Dict[str, Any]:
     }
 
 
-def get_battery_power_report() -> Dict[str, Any]:
+def get_battery_power_report() -> dict[str, Any]:
     """Reads host power/battery telemetry via allowlisted HardwareTelemetry + active power scheme."""
     lines = ["### Power & Battery Report\n"]
-    info: Dict[str, Any] = {}
+    info: dict[str, Any] = {}
     batt = hardware_telemetry.HardwareTelemetry()._read_battery()
     if batt:
         ac_on = bool(batt.get("on_ac"))
@@ -419,9 +419,9 @@ def _human_bytes(val: Any) -> str:
     return "-"
 
 
-def _linux_network_interfaces() -> List[Dict[str, str]]:
+def _linux_network_interfaces() -> list[dict[str, str]]:
     """Read-only Linux fallback: /proc/net/dev counters plus optional `ip -j addr` (shell=False)."""
-    addr_info: Dict[str, Dict[str, str]] = {}
+    addr_info: dict[str, dict[str, str]] = {}
     ok, out = _run_argv(["ip", "-j", "addr", "show"], timeout=4.0)
     if ok and out:
         try:
@@ -443,7 +443,7 @@ def _linux_network_interfaces() -> List[Dict[str, str]]:
         except Exception:
             addr_info = {}
 
-    rows: List[Dict[str, str]] = []
+    rows: list[dict[str, str]] = []
     for raw_line in _read_text_file("/proc/net/dev").splitlines():
         if ":" not in raw_line:
             continue
@@ -463,7 +463,7 @@ def _linux_network_interfaces() -> List[Dict[str, str]]:
     return rows
 
 
-def _proc_pid_list() -> List[int]:
+def _proc_pid_list() -> list[int]:
     """Lists numeric PIDs from /proc without following symlinks."""
     try:
         return sorted(int(n) for n in os.listdir("/proc") if str(n).isdigit())
@@ -471,9 +471,9 @@ def _proc_pid_list() -> List[int]:
         return []
 
 
-def _linux_top_processes(limit: int) -> List[Dict[str, Any]]:
+def _linux_top_processes(limit: int) -> list[dict[str, Any]]:
     """Read-only Linux fallback: RSS (VmRSS) per /proc/<pid>/status, sorted descending."""
-    procs: List[Dict[str, Any]] = []
+    procs: list[dict[str, Any]] = []
     for pid in _proc_pid_list():
         status = _read_text_file(f"/proc/{pid}/status")
         if not status:
@@ -493,7 +493,7 @@ def _linux_top_processes(limit: int) -> List[Dict[str, Any]]:
     return procs[: max(0, int(limit))]
 
 
-def get_network_interfaces_report() -> Dict[str, Any]:
+def get_network_interfaces_report() -> dict[str, Any]:
     """Collects active network interfaces, IPs, gateway, and DNS on Windows."""
     lines = ["### Network Adapters & IP Configuration Report\n"]
     if sys.platform == "win32":
@@ -539,7 +539,7 @@ def get_network_interfaces_report() -> Dict[str, Any]:
     }
 
 
-def get_top_processes_report(limit: int = 12) -> Dict[str, Any]:
+def get_top_processes_report(limit: int = 12) -> dict[str, Any]:
     """Lists top memory-consuming processes cleanly via PowerShell Get-Process."""
     lines = [f"### Top {limit} Running Processes (by RAM)\n"]
     if sys.platform == "win32":
@@ -583,10 +583,10 @@ def get_top_processes_report(limit: int = 12) -> Dict[str, Any]:
 
 
 def get_system_doctor_report(
-    hardware_info: Optional[Dict[str, Any]] = None,
-    ollama_running: Optional[bool] = None,
-    installed_model_count: Optional[int] = None,
-) -> Dict[str, Any]:
+    hardware_info: dict[str, Any] | None = None,
+    ollama_running: bool | None = None,
+    installed_model_count: int | None = None,
+) -> dict[str, Any]:
     """Generates comprehensive workstation `/doctor` report (Hardware + Storage + Power + Wi-Fi)."""
     lines = ["### HUGUR Workstation `/doctor` System Report\n"]
     lines.append(f"- **OS / Hostname**: `{platform.system()} {platform.release()}` (`{socket.gethostname()}`)")
@@ -620,7 +620,7 @@ def get_system_doctor_report(
     }
 
 
-def run_safe_readonly_cmd(cmd_str: str) -> Dict[str, Any]:
+def run_safe_readonly_cmd(cmd_str: str) -> dict[str, Any]:
     """Executes only strictly read-only Windows info commands without shell=True."""
     raw = (cmd_str or "").strip()
     if not raw:
@@ -677,7 +677,7 @@ def run_safe_readonly_cmd(cmd_str: str) -> Dict[str, Any]:
     }
 
 
-def detect_pc_diagnostic_intent(prompt: str) -> Optional[Dict[str, str]]:
+def detect_pc_diagnostic_intent(prompt: str) -> dict[str, str] | None:
     """Detects CLI/PC hardware & OS inspection requests (English + Singlish/Sinhala)."""
     raw = (prompt or "").strip()
     if not raw:
@@ -763,7 +763,7 @@ def detect_pc_diagnostic_intent(prompt: str) -> Optional[Dict[str, str]]:
     return None
 
 
-def format_clock_report() -> Dict[str, Any]:
+def format_clock_report() -> dict[str, Any]:
     now = datetime.datetime.now().astimezone()
     ts = f"{now.strftime('%Y-%m-%d (%A)')}, {now.strftime('%H:%M:%S')} {now.strftime('%Z (UTC%z)')}"
     return {

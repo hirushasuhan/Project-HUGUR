@@ -24,7 +24,8 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path, PureWindowsPath
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any
+from collections.abc import Callable
 
 try:
     from research import ast_guard, ingest, net_guard
@@ -124,9 +125,9 @@ def _has_usable_cloud_models() -> bool:
         return False
 
 
-def assess_team_execution_policy(prefer_parallel: bool = False) -> Dict[str, Any]:
+def assess_team_execution_policy(prefer_parallel: bool = False) -> dict[str, Any]:
     """Assess host RAM/VRAM pressure to choose safe sequential vs parallel role execution."""
-    stats: Dict[str, float] = {
+    stats: dict[str, float] = {
         "total_ram_mb": 0.0,
         "avail_ram_mb": 0.0,
         "memory_load_pct": 0.0,
@@ -182,7 +183,7 @@ _MAX_DISCOVERY_BYTES = 1_048_576
 _UNTRUSTED_MARKER_RE = re.compile(r"---\s*UNTRUSTED DATA BEGIN(?:\s*\[[^\]]+\])?\s*---")
 
 
-AGENT_CAPABILITY_CARDS: Dict[str, Dict[str, Any]] = {
+AGENT_CAPABILITY_CARDS: dict[str, dict[str, Any]] = {
     "project_manager": {
         "role": "project_manager",
         "max_risk": Risk.READ,
@@ -214,7 +215,7 @@ AGENT_CAPABILITY_CARDS: Dict[str, Dict[str, Any]] = {
 }
 
 
-def get_role_agent_card(role: str) -> Dict[str, Any]:
+def get_role_agent_card(role: str) -> dict[str, Any]:
     """Returns least-privilege Agent Card capability policy for a multi-agent role."""
     key = (role or "").strip().lower()
     return dict(AGENT_CAPABILITY_CARDS.get(key, AGENT_CAPABILITY_CARDS["qa_engineer"]))
@@ -222,8 +223,8 @@ def get_role_agent_card(role: str) -> Dict[str, Any]:
 
 def make_role_mcp_broker(
     role: str,
-    confirm: Optional[Callable[[ToolRequest], bool]] = None,
-    max_calls: Optional[int] = 25,
+    confirm: Callable[[ToolRequest], bool] | None = None,
+    max_calls: int | None = 25,
 ) -> ToolBroker:
     """Constructs a role-scoped ToolBroker enforcing least-privilege MCP access."""
     card = get_role_agent_card(role)
@@ -232,7 +233,7 @@ def make_role_mcp_broker(
     return ToolBroker(tools=tools, grants=grants, confirm=confirm)
 
 
-def _contains_untrusted_marker(text: Optional[str]) -> bool:
+def _contains_untrusted_marker(text: str | None) -> bool:
     if not text:
         return False
     return ingest.UNTRUSTED_BEGIN_MARKER in text or bool(_UNTRUSTED_MARKER_RE.search(text))
@@ -240,9 +241,9 @@ def _contains_untrusted_marker(text: Optional[str]) -> bool:
 
 def make_project_sync_broker(
     project_dir: Path,
-    confirm: Optional[Callable[[ToolRequest], bool]] = None,
-    max_calls: Optional[int] = None,
-    expires: Optional[float] = None,
+    confirm: Callable[[ToolRequest], bool] | None = None,
+    max_calls: int | None = None,
+    expires: float | None = None,
 ) -> ToolBroker:
     """Constructs a scoped ToolBroker granting Risk.WRITE syncs inside `project_dir`."""
     root_real = os.path.realpath(os.path.abspath(str(project_dir)))
@@ -300,7 +301,7 @@ def _atomic_write_text(target_path: Path, text: str) -> None:
         raise
 
 
-def _validate_workspace_dir(project_dir: Optional[Path]) -> Tuple[bool, Optional[Path], str]:
+def _validate_workspace_dir(project_dir: Path | None) -> tuple[bool, Path | None, str]:
     """Validates that `project_dir` exists, is a directory, and is not a symlink/reparse point."""
     if project_dir is None:
         return False, None, "active_project_dir is None"
@@ -319,7 +320,7 @@ def _validate_workspace_dir(project_dir: Optional[Path]) -> Tuple[bool, Optional
     return True, base_resolved, ""
 
 
-def _validate_relative_sync_path(fname: str) -> Tuple[bool, List[str], str]:
+def _validate_relative_sync_path(fname: str) -> tuple[bool, list[str], str]:
     """Validates a relative filename for project sync before any filesystem resolution."""
     if not isinstance(fname, str) or not fname or not fname.strip():
         return False, [], "empty or non-string filename"
@@ -394,17 +395,17 @@ class AgentMessage:
     recipient_role: str
     performative: str  # REQUEST, PROPOSE, INFORM, ACCEPT, REJECT, FAILOVER
     content: str
-    deliverables: Optional[Dict[str, Any]] = None
+    deliverables: dict[str, Any] | None = None
     timestamp: float = field(default_factory=time.time)
 
 
-def discover_available_models(base_url: str = "http://127.0.0.1:11434") -> List[str]:
+def discover_available_models(base_url: str = "http://127.0.0.1:11434") -> list[str]:
     """Queries loopback Ollama server and local llama.cpp GGUF catalog for installed models."""
     try:
         net_guard.validate_url(base_url, allow_private=True)
     except Exception:
         return []
-    discovered: List[str] = []
+    discovered: list[str] = []
     try:
         try:
             from research.local_sidecars import SidecarRuntimeManager, find_llama_server_binary
@@ -439,7 +440,7 @@ def discover_available_models(base_url: str = "http://127.0.0.1:11434") -> List[
 class TeamRoleModelRegistry:
     """Manages role-to-model mapping, user customization, and prioritized failovers."""
     
-    ROLE_PREFERENCES: Dict[str, List[str]] = {
+    ROLE_PREFERENCES: dict[str, list[str]] = {
         "project_manager": ["llama3.2:3b", "qwen3.5:4b", "llama3.2:1b"],
         "explorer": ["qwen2.5-coder:1.5b", "llama3.2:1b", "qwen3.5:4b"],
         "planner": ["ternary-bonsai-2.5-27b-q2_0", "llama3.2:3b", "qwen3.5:4b", "qwen2.5-coder:7b"],
@@ -449,7 +450,7 @@ class TeamRoleModelRegistry:
         "debugger": ["ternary-bonsai-2.5-27b-q2_0", "qwen2.5-coder:7b", "qwen3.5:4b", "qwen2.5-coder:1.5b"],
     }
 
-    ROLE_TITLES: Dict[str, str] = {
+    ROLE_TITLES: dict[str, str] = {
         "project_manager": "Product & Project Manager",
         "explorer": "Codebase Scout & Grep Explorer",
         "planner": "Software Architect & Implementation Planner",
@@ -459,7 +460,7 @@ class TeamRoleModelRegistry:
         "debugger": "Runtime Debug Specialist & Hypothesis Tester",
     }
 
-    ROLE_ICONS: Dict[str, str] = {
+    ROLE_ICONS: dict[str, str] = {
         "project_manager": "👔",
         "explorer": "🔍",
         "planner": "📐",
@@ -469,7 +470,7 @@ class TeamRoleModelRegistry:
         "debugger": "🐛",
     }
 
-    ROLE_ALIASES: Dict[str, str] = {
+    ROLE_ALIASES: dict[str, str] = {
         "pm": "project_manager",
         "project_manager": "project_manager",
         "manager": "project_manager",
@@ -505,7 +506,7 @@ class TeamRoleModelRegistry:
     }
 
     @classmethod
-    def resolve_role(cls, raw_role: str) -> Optional[str]:
+    def resolve_role(cls, raw_role: str) -> str | None:
         """Resolve a user or peer-mentioned role alias to its canonical role ID."""
         key = re.sub(r"[\s\-]+", "_", (raw_role or "").strip().lower())
         if not key:
@@ -516,11 +517,11 @@ class TeamRoleModelRegistry:
             return key
         return None
 
-    def __init__(self, model_override: Optional[str] = None):
+    def __init__(self, model_override: str | None = None):
         self._model_override = model_override
         self.available_models = discover_available_models()
-        self.role_models: Dict[str, str] = {}
-        self.role_fallbacks: Dict[str, List[str]] = {}
+        self.role_models: dict[str, str] = {}
+        self.role_fallbacks: dict[str, list[str]] = {}
         self.custom_roles: set[str] = set()
         self._initialize_mappings(model_override)
         if not model_override:
@@ -571,7 +572,7 @@ class TeamRoleModelRegistry:
         except Exception:
             pass
 
-    def set_role_model(self, role_str: str, model_name: str, persist: bool = True) -> Tuple[bool, str]:
+    def set_role_model(self, role_str: str, model_name: str, persist: bool = True) -> tuple[bool, str]:
         """Assigns an AI model to a specific team role."""
         canon = self.ROLE_ALIASES.get(role_str.strip().lower())
         if not canon:
@@ -619,7 +620,7 @@ class TeamRoleModelRegistry:
             status += f" (Note: '{clean_model}' is not currently running in local Ollama tags)"
         return True, status
 
-    def parse_and_apply_assignments(self, assignment_str: str, persist: bool = True) -> List[str]:
+    def parse_and_apply_assignments(self, assignment_str: str, persist: bool = True) -> list[str]:
         """Parses assignment expressions like 'pm=llama3.2:3b dev=qwen2.5-coder:7b' or 'pm llama3.2:3b'."""
         results = []
         tokens = assignment_str.replace(",", " ").split()
@@ -693,7 +694,7 @@ class TeamRoleModelRegistry:
         lines.append("\nTip: Use '/team set <role>=<model>' to assign any model to a role.")
         return "\n".join(lines)
 
-    def _initialize_mappings(self, override: Optional[str] = None):
+    def _initialize_mappings(self, override: str | None = None):
         is_override_cloud = False
         if override:
             try:
@@ -761,7 +762,7 @@ class MultiAgentTeam:
     }
 
     @classmethod
-    def _safe_text(cls, text: str, encoding: Optional[str] = None) -> str:
+    def _safe_text(cls, text: str, encoding: str | None = None) -> str:
         import sys
         enc = encoding or getattr(sys.stdout, "encoding", None) or "utf-8"
         try:
@@ -777,7 +778,7 @@ class MultiAgentTeam:
                 return sanitized.encode("ascii", errors="replace").decode("ascii", errors="replace")
 
     @classmethod
-    def _make_safe_output(cls, raw_fn: Optional[Callable[[str], None]]) -> Callable[[str], None]:
+    def _make_safe_output(cls, raw_fn: Callable[[str], None] | None) -> Callable[[str], None]:
         fn = raw_fn or print
 
         def _safe_emit(msg: str = "") -> None:
@@ -794,18 +795,18 @@ class MultiAgentTeam:
 
     def __init__(
         self,
-        model_name: Optional[str] = None,
-        executor: Optional[Callable[[List[str]], int]] = None,
-        output_fn: Optional[Callable[[str], None]] = None,
+        model_name: str | None = None,
+        executor: Callable[[list[str]], int] | None = None,
+        output_fn: Callable[[str], None] | None = None,
         color_enabled: bool = False,
-        broker: Optional[ToolBroker] = None,
-        confirm: Optional[Callable[[ToolRequest], bool]] = None,
+        broker: ToolBroker | None = None,
+        confirm: Callable[[ToolRequest], bool] | None = None,
         tainted: bool = False,
-        event_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
-        allow_cloud_fallback: Optional[bool] = None,
-        cancel_event: Optional[Any] = None,
-        control_plane: Optional[Any] = None,
-        registry: Optional[TeamRoleModelRegistry] = None,
+        event_callback: Callable[[dict[str, Any]], None] | None = None,
+        allow_cloud_fallback: bool | None = None,
+        cancel_event: Any | None = None,
+        control_plane: Any | None = None,
+        registry: TeamRoleModelRegistry | None = None,
     ):
         self.registry = registry if registry is not None else TeamRoleModelRegistry(model_override=model_name)
         self.executor = executor
@@ -830,8 +831,8 @@ class MultiAgentTeam:
             else None
         )
         self._sprint_run_id = ""
-        self._sprint_tickets_map: Dict[str, str] = {}
-        self.conversation_log: List[AgentMessage] = []
+        self._sprint_tickets_map: dict[str, str] = {}
+        self.conversation_log: list[AgentMessage] = []
         self._msg_counter = 0
         self._handoff_seq = 0
         self._service_offline = False
@@ -854,13 +855,13 @@ class MultiAgentTeam:
         return False
 
     def _init_office_state(self) -> None:
-        org_roster: Dict[str, Dict[str, Any]] = {}
+        org_roster: dict[str, dict[str, Any]] = {}
         if self.control_plane is not None:
             try:
                 org_roster = self.control_plane.load_org_roster()
             except Exception:
                 org_roster = {}
-        roles_dict: Dict[str, Dict[str, Any]] = {}
+        roles_dict: dict[str, dict[str, Any]] = {}
         for role_id, title in TeamRoleModelRegistry.ROLE_TITLES.items():
             org_meta = org_roster.get(role_id, {})
             lifecycle = str(org_meta.get("lifecycle_state") or "active")
@@ -912,7 +913,7 @@ class MultiAgentTeam:
                 "custom": bool(org_meta.get("custom", True)),
                 "active_ticket": "",
             }
-        self._office_state: Dict[str, Any] = {
+        self._office_state: dict[str, Any] = {
             "status": "IDLE",
             "overall_progress_pct": 0,
             "active_role": "project_manager",
@@ -933,7 +934,7 @@ class MultiAgentTeam:
         if self._ticket_board is not None:
             t_snap = self._ticket_board.snapshot()
             st["tickets"] = t_snap
-            active_by_role: Dict[str, str] = {}
+            active_by_role: dict[str, str] = {}
             for tk in t_snap.get("tickets") or []:
                 owner = tk.get("checked_out_by") or tk.get("checkout_owner")
                 if tk.get("status") == "in_progress" and owner:
@@ -1022,7 +1023,7 @@ class MultiAgentTeam:
         return reply
 
     @staticmethod
-    def _extract_peer_consult_request(output_text: str) -> Optional[Tuple[str, str]]:
+    def _extract_peer_consult_request(output_text: str) -> tuple[str, str] | None:
         """Detect explicit peer escalation/consultation markers in any agent response."""
         txt = output_text or ""
         m = re.search(
@@ -1039,7 +1040,7 @@ class MultiAgentTeam:
             return None
         return resolved, note
 
-    def get_office_snapshot(self) -> Dict[str, Any]:
+    def get_office_snapshot(self) -> dict[str, Any]:
         """Return a shallow JSON-safe snapshot of current office state and messages."""
         self._sync_control_plane_state()
         st = getattr(self, "_office_state", {})
@@ -1109,13 +1110,13 @@ class MultiAgentTeam:
         self,
         role: str,
         *,
-        status: Optional[str] = None,
-        progress_pct: Optional[int] = None,
-        current_task: Optional[str] = None,
-        overall_pct: Optional[int] = None,
-        actual_model: Optional[str] = None,
-        cloud_fallback_used: Optional[bool] = None,
-        artifact: Optional[str] = None,
+        status: str | None = None,
+        progress_pct: int | None = None,
+        current_task: str | None = None,
+        overall_pct: int | None = None,
+        actual_model: str | None = None,
+        cloud_fallback_used: bool | None = None,
+        artifact: str | None = None,
     ) -> None:
         roles = self._office_state.get("roles") or {}
         r = roles.get(role)
@@ -1197,7 +1198,7 @@ class MultiAgentTeam:
         recipient: str,
         performative: str,
         content_preview: str,
-        deliverables: Optional[Dict[str, Any]] = None,
+        deliverables: dict[str, Any] | None = None,
     ) -> AgentMessage:
         """Logs and renders standard FIPA-ACL inter-agent message in the console."""
         self._msg_counter += 1
@@ -1237,7 +1238,7 @@ class MultiAgentTeam:
         return msg
 
     @staticmethod
-    def _extract_thought_summary(raw_text: str) -> Tuple[str, str]:
+    def _extract_thought_summary(raw_text: str) -> tuple[str, str]:
         """Extract <thought>...</thought> reasoning without modifying downstream output."""
         txt = raw_text or ""
         matches = re.findall(r"<thought>([\s\S]*?)</thought>", txt, flags=re.IGNORECASE)
@@ -1250,9 +1251,9 @@ class MultiAgentTeam:
         self,
         role: str,
         persona_prompt: str,
-        target_model: Optional[str],
+        target_model: str | None,
         timeout: float,
-    ) -> Tuple[bool, str, str]:
+    ) -> tuple[bool, str, str]:
         """Execute a cloud/zero-key request fail-closed unless internet is enabled."""
         if not _is_internet_allowed_safely():
             return False, "Offline Air-Gap Mode active: cloud AI fallback is blocked.", ""
@@ -1277,7 +1278,7 @@ class MultiAgentTeam:
 
     def _build_role_control_context(self, role: str) -> str:
         """Assemble Paperclip charter, attached skills, active ticket, and PARA memory context."""
-        blocks: List[str] = []
+        blocks: list[str] = []
         roles_map = (self._office_state.get("roles") or {}) if isinstance(getattr(self, "_office_state", None), dict) else {}
         r_meta = roles_map.get(role) or {}
         charter = str(r_meta.get("charter") or "").strip()
@@ -1353,7 +1354,7 @@ class MultiAgentTeam:
         *,
         status: str = "done",
         comment: str = "",
-        artifacts: Optional[List[str]] = None,
+        artifacts: list[str] | None = None,
     ) -> None:
         """Transition a sprint ticket and wake any downstream blocked tickets."""
         if self._ticket_board is None:
@@ -1601,7 +1602,7 @@ class MultiAgentTeam:
 
     @staticmethod
     def _collect_codebase_context(
-        project_dir: Optional[Path],
+        project_dir: Path | None,
         max_chars_per_file: int = 12000,
         max_total_chars: int = 25000,
     ) -> str:
@@ -1612,7 +1613,7 @@ class MultiAgentTeam:
         snippets = []
         total_len = 0
         priority_files = ["script.js", "index.html", "style.css", "main.py", "app.py", "README.md"]
-        ordered_files: List[Path] = []
+        ordered_files: list[Path] = []
         for name in priority_files:
             cand = base_resolved / name
             if _is_safe_readable_workspace_file(cand, base_resolved):
@@ -1666,7 +1667,7 @@ class MultiAgentTeam:
             return ""
         return "\n--- Active Project Codebase ---\n" + "\n\n".join(snippets)
 
-    def _reject_sync(self, fname: str, reason: str) -> Tuple[bool, str]:
+    def _reject_sync(self, fname: str, reason: str) -> tuple[bool, str]:
         err = f"  ❌ [Rejected write for '{fname}': {reason}]"
         self.output_fn(err)
         return False, err
@@ -1677,9 +1678,9 @@ class MultiAgentTeam:
         fname: str,
         body: str,
         verdict_pass: bool = True,
-        broker: Optional[ToolBroker] = None,
-        tainted: Optional[bool] = None,
-    ) -> Tuple[bool, str]:
+        broker: ToolBroker | None = None,
+        tainted: bool | None = None,
+    ) -> tuple[bool, str]:
         """Safely writes or updates a file in project_dir with containment, AST, secret, and ToolBroker guards."""
         ok_dir, base_resolved, dir_err = _validate_workspace_dir(active_project_dir)
         if not ok_dir or base_resolved is None:
@@ -1771,9 +1772,9 @@ class MultiAgentTeam:
     def run_code_exploration(
         self,
         query: str,
-        project_dir: Optional[Path] = None,
+        project_dir: Path | None = None,
         max_matches: int = 25,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """
         Claude Code 'Explore' subagent contract:
         - CRITICAL: STRICT READ-ONLY MODE - NO FILE WRITES OR MODIFICATIONS.
@@ -1796,7 +1797,7 @@ class MultiAgentTeam:
             )
             self._add_role_thought("project_manager", f"Assigned Codebase Scout to inspect '{query[:80]}'.")
 
-        results: Dict[str, Any] = {
+        results: dict[str, Any] = {
             "query": query,
             "findings": "",
             "citations": [],
@@ -1817,9 +1818,9 @@ class MultiAgentTeam:
             content_preview=f"Scout codebase for symbols/references: '{query[:80]}...'",
         )
 
-        citations: List[str] = []
-        scanned_files: List[str] = []
-        relevant_code_snippets: List[str] = []
+        citations: list[str] = []
+        scanned_files: list[str] = []
+        relevant_code_snippets: list[str] = []
 
         ok_dir, base_resolved, _ = _validate_workspace_dir(project_dir)
         if ok_dir and base_resolved is not None:
@@ -1947,16 +1948,16 @@ class MultiAgentTeam:
     def run_implementation_planning(
         self,
         task_prompt: str,
-        project_dir: Optional[Path] = None,
-        exploration_findings: Optional[str] = None,
-    ) -> Dict[str, Any]:
+        project_dir: Path | None = None,
+        exploration_findings: str | None = None,
+    ) -> dict[str, Any]:
         """
         Claude Code 'Plan' subagent contract:
         - Analyzes architectural boundaries, dependencies, and code conventions.
         - Deconstructs goal into an actionable Work Breakdown Structure (WBS).
         - Identifies 3-5 Critical Files for Implementation.
         """
-        results: Dict[str, Any] = {
+        results: dict[str, Any] = {
             "task": task_prompt,
             "plan": "",
             "critical_files": [],
@@ -2002,7 +2003,7 @@ class MultiAgentTeam:
         results["plan"] = plan_out
 
         # Parse critical files list
-        crit_files: List[str] = []
+        crit_files: list[str] = []
         crit_section = re.search(r"###\s*Critical Files.*?\n((?:[-*]\s*[^\n]+\n?)+)", plan_out, re.IGNORECASE)
         if crit_section:
             for line in crit_section.group(1).splitlines():
@@ -2039,10 +2040,10 @@ class MultiAgentTeam:
     def run_debug_workflow(
         self,
         bug_description: str,
-        project_dir: Optional[Path] = None,
-        test_cmd: Optional[str] = None,
-        tainted: Optional[bool] = None,
-    ) -> Dict[str, Any]:
+        project_dir: Path | None = None,
+        test_cmd: str | None = None,
+        tainted: bool | None = None,
+    ) -> dict[str, Any]:
         """
         Cursor Cloud Agents 'subagent-debug' 5-stage scientific runtime debugging loop:
         1. Hypothesis Generation: Formulate 3-5 falsifiable hypotheses (H1, H2, H3...).
@@ -2067,7 +2068,7 @@ class MultiAgentTeam:
             )
             self._add_role_thought("project_manager", f"Received defect report: '{bug_description[:90]}'. Dispatching team triage.")
 
-        results: Dict[str, Any] = {
+        results: dict[str, Any] = {
             "bug": bug_description,
             "hypotheses": [],
             "confirmed_root_cause": "",
@@ -2128,7 +2129,7 @@ class MultiAgentTeam:
         )
 
         # Parse hypotheses
-        hypotheses: List[Dict[str, str]] = []
+        hypotheses: list[dict[str, str]] = []
         h_matches = re.findall(r"(?:^|\n)(H[1-5])[:\.\s]+([^\n]+)", debug_out)
         for h_id, desc in h_matches:
             hypotheses.append({
@@ -2277,12 +2278,12 @@ class MultiAgentTeam:
         return "software_engineering"
 
     @staticmethod
-    def _extract_code_blocks(text: str) -> List[Tuple[str, str]]:
+    def _extract_code_blocks(text: str) -> list[tuple[str, str]]:
         """Extracts (filename, body) pairs from markdown fenced code blocks."""
         pattern = re.compile(
             r"(?:###\s*(?:File:?\s*)?`?([a-zA-Z0-9_\-\./\\:]+)`?|####\s*\d+\.\s*`?([a-zA-Z0-9_\-\./\\:]+)`?)?\s*```([a-zA-Z0-9_\-]+)?\r?\n([\s\S]*?)(?:```|\Z)"
         )
-        extracted: List[Tuple[str, str]] = []
+        extracted: list[tuple[str, str]] = []
         for m in pattern.finditer(text or ""):
             fname = m.group(1) or m.group(2)
             lang = (m.group(3) or "").lower()
@@ -2302,12 +2303,12 @@ class MultiAgentTeam:
 
     @staticmethod
     def _run_verification_harness(
-        blocks: List[Tuple[str, str]],
-        active_project_dir: Optional[Path] = None,
-    ) -> Dict[str, Any]:
+        blocks: list[tuple[str, str]],
+        active_project_dir: Path | None = None,
+    ) -> dict[str, Any]:
         """6-phase ECC verification harness (Syntax, Types/AST, Completeness, Security CWE, Guardrails, Diff Summary)."""
-        issues: List[str] = []
-        phases: Dict[str, str] = {
+        issues: list[str] = []
+        phases: dict[str, str] = {
             "syntax": "PASS",
             "ast_and_imports": "PASS",
             "completeness": "PASS",
@@ -2316,7 +2317,7 @@ class MultiAgentTeam:
             "diff_summary": "PASS",
         }
         total_lines = 0
-        files_checked: List[str] = []
+        files_checked: list[str] = []
 
         for fname, body in blocks:
             files_checked.append(fname)
@@ -2378,7 +2379,7 @@ class MultiAgentTeam:
         }
 
     @staticmethod
-    def _objective_verify_code_blocks(blocks: List[Tuple[str, str]]) -> Tuple[bool, List[str]]:
+    def _objective_verify_code_blocks(blocks: list[tuple[str, str]]) -> tuple[bool, list[str]]:
         """Runs deterministic syntax, AI-Code Security Audit (CWE checks), and Reality-Checker stub verification."""
         report = MultiAgentTeam._run_verification_harness(blocks)
         return bool(report["passed"]), list(report["issues"])
@@ -2386,17 +2387,17 @@ class MultiAgentTeam:
     def run_collaborative_workflow(
         self,
         task_prompt: str,
-        active_project_dir: Optional[Path] = None,
+        active_project_dir: Path | None = None,
         include_graphql: bool = False,
-        graphql_endpoint: Optional[str] = None,
+        graphql_endpoint: str | None = None,
         enable_auto_debug: bool = True,
         deep_think: bool = True,
         max_quality_rounds: int = 3,
         topology: str = "sequential_pipeline",
         runbook: str = "auto",
         learned_skills_context: str = "",
-        summoned_agents: Optional[List[Dict[str, Any]]] = None,
-    ) -> Dict[str, Any]:
+        summoned_agents: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
         """
         Executes an end-to-end multi-agent SDLC & NEXUS Deep Reasoning workflow:
         0. Explorer: Read-only codebase reconnaissance & symbol citations
@@ -2408,7 +2409,7 @@ class MultiAgentTeam:
         6. Multi-Round Self-Healing Debug & Refinement Loop (up to max_quality_rounds)
         7. Zero-Incomplete-Leaves Gate, PM Atomic Disk Sync & Skill Distillation.
         """
-        active_summoned: List[Dict[str, Any]] = []
+        active_summoned: list[dict[str, Any]] = []
         seen_sum_ids = set()
         for ag in (summoned_agents or []):
             aid = str(ag.get("id") or "")
@@ -2423,7 +2424,7 @@ class MultiAgentTeam:
                     seen_sum_ids.add(aid)
                     active_summoned.append(ag)
 
-        summoned_by_role: Dict[str, List[Dict[str, Any]]] = {}
+        summoned_by_role: dict[str, list[dict[str, Any]]] = {}
         for ag in active_summoned:
             summoned_by_role.setdefault(str(ag.get("nexus_role") or "specialist_developer"), []).append(ag)
         summoned_ctx_xml = (
@@ -2447,7 +2448,7 @@ class MultiAgentTeam:
         if summoned_ctx_xml:
             effective_skills_ctx = f"{summoned_ctx_xml}\n\n{effective_skills_ctx}".strip()
 
-        results: Dict[str, Any] = {
+        results: dict[str, Any] = {
             "task": task_prompt,
             "domain": domain,
             "topology": topology,
@@ -3265,18 +3266,18 @@ class MultiAgentTeam:
     def run_summoned_agent_panel(
         self,
         task_prompt: str,
-        summoned_agents: List[Dict[str, Any]],
+        summoned_agents: list[dict[str, Any]],
         context_prompt: str = "",
         learned_skills_context: str = "",
         max_agents: int = 3,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """Executes a sequential collaborative panel directly in Chat for 2+ @mentioned Agency roles."""
         role_order = {"project_manager": 0, "planner": 1, "specialist_developer": 2, "qa_engineer": 3, "debugger": 3}
         ordered = sorted(summoned_agents[:max_agents], key=lambda a: role_order.get(str(a.get("nexus_role") or "specialist_developer"), 2))
         if not ordered:
             return {"success": False, "response": "", "messages": [], "summoned_agents": []}
 
-        prior_outputs: List[Tuple[str, str]] = []
+        prior_outputs: list[tuple[str, str]] = []
         self._service_offline = False
         self._last_error = ""
 

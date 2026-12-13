@@ -16,7 +16,7 @@ import json
 import re
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 RESEARCH_DIR = REPO_ROOT / "research"
@@ -28,7 +28,7 @@ from plugin_manager import PluginScanner  # noqa: E402
 
 # Explicit semantic & role overlap map: ECC agent stem -> existing Agency catalog ID.
 # Overlapping agents are merged (enriched prompt + ecc_aliases + tags) rather than duplicated.
-ECC_TO_AGENCY_MERGE_MAP: Dict[str, str] = {
+ECC_TO_AGENCY_MERGE_MAP: dict[str, str] = {
     "code-reviewer": "engineering-code-reviewer",
     "architect": "engineering-software-architect",
     "code-architect": "engineering-software-architect",
@@ -83,13 +83,13 @@ def _sanitize_text(text: str, max_chars: int = 2400) -> str:
     return clean
 
 
-def _parse_frontmatter(md_text: str) -> Tuple[Dict[str, str], str]:
+def _parse_frontmatter(md_text: str) -> tuple[dict[str, str], str]:
     text = md_text.lstrip("\ufeff")
     if text.startswith("---"):
         parts = text.split("---", 2)
         if len(parts) == 3:
             raw_meta, body = parts[1], parts[2].strip()
-            meta: Dict[str, str] = {}
+            meta: dict[str, str] = {}
             for line in raw_meta.splitlines():
                 if ":" in line and not line.lstrip().startswith("-"):
                     k, v = line.split(":", 1)
@@ -98,7 +98,7 @@ def _parse_frontmatter(md_text: str) -> Tuple[Dict[str, str], str]:
     return {}, text.strip()
 
 
-def _infer_division(slug: str, desc: str) -> Tuple[str, str]:
+def _infer_division(slug: str, desc: str) -> tuple[str, str]:
     s = f"{slug} {desc}".lower()
     if any(k in s for k in ("security", "auth", "sanitizer")):
         return "security", "qa"
@@ -126,7 +126,7 @@ def _strip_previous_ecc_merge(system_prompt: str) -> str:
     return system_prompt
 
 
-def import_ecc(ecc_root: Path) -> Dict[str, int]:
+def import_ecc(ecc_root: Path) -> dict[str, int]:
     catalog_path = RESEARCH_DIR / "agency_agents_catalog.json"
     raw_cat = json.loads(catalog_path.read_text(encoding="utf-8"))
     existing_agents = [
@@ -134,7 +134,7 @@ def import_ecc(ecc_root: Path) -> Dict[str, int]:
         if isinstance(a, dict) and a.get("id") and a.get("source") != "affaan-m/ECC"
     ]
 
-    by_id: Dict[str, Dict[str, Any]] = {}
+    by_id: dict[str, dict[str, Any]] = {}
     for a in existing_agents:
         a["system_prompt"] = _strip_previous_ecc_merge(str(a.get("system_prompt") or ""))
         if "merged_sources" in a:
@@ -220,7 +220,7 @@ def import_ecc(ecc_root: Path) -> Dict[str, int]:
     catalog_path.write_text(json.dumps(raw_cat, indent=2, ensure_ascii=False), encoding="utf-8")
 
     # 2. Compile ECC Skills -> research/ecc_skills_catalog.json
-    skills_list: List[Dict[str, Any]] = []
+    skills_list: list[dict[str, Any]] = []
     skills_dir = ecc_root / "skills"
     if skills_dir.is_dir():
         for sk_dir in sorted(skills_dir.iterdir()):
@@ -257,7 +257,7 @@ def import_ecc(ecc_root: Path) -> Dict[str, int]:
     )
 
     # 3. Compile ECC Commands -> research/ecc_commands_catalog.json
-    cmds_list: List[Dict[str, Any]] = []
+    cmds_list: list[dict[str, Any]] = []
     cmds_dir = ecc_root / "commands"
     if cmds_dir.is_dir():
         for cmd_md in sorted(cmds_dir.glob("*.md")):

@@ -30,7 +30,7 @@ import sys
 import tempfile
 import zipfile
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
@@ -78,7 +78,7 @@ def sanitize_zip_path(arcname: str) -> str:
     return norm
 
 
-def create_deterministic_zip(source_dir: Path, out_zip: Path) -> Tuple[Path, str, int]:
+def create_deterministic_zip(source_dir: Path, out_zip: Path) -> tuple[Path, str, int]:
     """
     Creates a deterministic zip archive from source_dir.
     Files are ordered lexicographically by relative path with fixed timestamps.
@@ -89,7 +89,7 @@ def create_deterministic_zip(source_dir: Path, out_zip: Path) -> Tuple[Path, str
     out_zip.parent.mkdir(parents=True, exist_ok=True)
 
     # Collect all files
-    all_files: List[Tuple[str, Path]] = []
+    all_files: list[tuple[str, Path]] = []
     for root, dirs, files in os.walk(source_dir):
         dirs.sort()
         for f in sorted(files):
@@ -127,7 +127,7 @@ def create_deterministic_zip(source_dir: Path, out_zip: Path) -> Tuple[Path, str
     return out_zip, digest, len(all_files)
 
 
-def verify_portable_zip(zip_path: Path) -> Dict[str, Any]:
+def verify_portable_zip(zip_path: Path) -> dict[str, Any]:
     """
     Exhaustively audits a portable zip package:
       1. Safe archive structure (no traversals, no links, valid zip header).
@@ -211,17 +211,17 @@ def verify_portable_zip(zip_path: Path) -> Dict[str, Any]:
 
 def build_portable_zip(
     repo_root: Path | str = REPO_ROOT,
-    out_zip: Optional[Path | str] = None,
+    out_zip: Path | str | None = None,
     tag: str = DEFAULT_TAG,
-    binary_path: Optional[Path | str] = None,
+    binary_path: Path | str | None = None,
     platform: str = DEFAULT_PLATFORM,
-    staging_dir: Optional[Path | str] = None,
-    embed_python_dir: Optional[Path | str] = None,
-    embed_python_zip: Optional[Path | str] = None,
+    staging_dir: Path | str | None = None,
+    embed_python_dir: Path | str | None = None,
+    embed_python_zip: Path | str | None = None,
     expected_python_sha256: str = PINNED_PYTHON_ZIP_SHA256,
     allow_unpinned_python: bool = False,
     clean: bool = True,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """
     Assembles payload, builds launcher, includes install scripts, and produces
     the signed/audited portable zip package.
@@ -252,7 +252,7 @@ def build_portable_zip(
             launcher_bin = built_launcher
 
         # 2. Prepare extra files (install.bat and uninstall.bat)
-        extra_files: Dict[str, Path] = {}
+        extra_files: dict[str, Path] = {}
         if platform == "win-x64":
             inst_bat = packaging_dir / "install.bat"
             uninst_bat = packaging_dir / "uninstall.bat"

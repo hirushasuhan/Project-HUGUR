@@ -18,7 +18,7 @@ import sys
 import tempfile
 import time
 import uuid
-from typing import Any, Dict, List
+from typing import Any
 
 # Ensure research root is on path
 ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -28,12 +28,12 @@ if ROOT_DIR not in sys.path:
 from sandbox import get_sandbox, is_sandbox_supported, probe_system_boundary
 
 
-def get_platform_metadata() -> Dict[str, Any]:
+def get_platform_metadata() -> dict[str, Any]:
     """
     Programmatically extracts legitimate OS, runtime, and sandbox engine metadata.
     Reads from platform, /etc/os-release, and bwrap --version without hardcoding.
     """
-    meta: Dict[str, Any] = {
+    meta: dict[str, Any] = {
         "system": platform.system(),
         "release": platform.release(),
         "architecture": platform.machine(),
@@ -80,7 +80,7 @@ def run_matrix() -> int:
     json_path = os.path.join(evidence_dir, "m2a_sandbox_results.json")
     log_path = os.path.join(evidence_dir, "m2a_sandbox_raw.log")
 
-    log_lines: List[str] = []
+    log_lines: list[str] = []
     def log(msg: str) -> None:
         ts = time.strftime("%Y-%m-%d %H:%M:%S")
         formatted = f"[{ts}] {msg}"
@@ -101,7 +101,7 @@ def run_matrix() -> int:
         log(f"FATAL: Sandbox execution is not supported on {sys.platform}")
         return 1
 
-    matrix_results: Dict[str, Any] = {}
+    matrix_results: dict[str, Any] = {}
     total_tests = 0
     passed_tests = 0
 
@@ -695,7 +695,7 @@ ctypes.string_at(0)
     # -------------------------------------------------------------------------
     # Write JSON Evidence and Raw Logs (Multi-Platform Persistence)
     # -------------------------------------------------------------------------
-    existing_data: Dict[str, Any] = {}
+    existing_data: dict[str, Any] = {}
     if os.path.exists(json_path):
         try:
             with open(json_path, "r", encoding="utf-8") as f:

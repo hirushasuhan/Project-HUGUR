@@ -12,7 +12,7 @@ import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 try:
     from research import ingest
@@ -21,7 +21,7 @@ except ImportError:
 
 
 _SPEC_PATH = Path(__file__).resolve().parent / "openui_spec.json"
-_SPEC_CACHE: Optional[Dict[str, Any]] = None
+_SPEC_CACHE: dict[str, Any] | None = None
 
 _OPENUI_FENCE_RE = re.compile(
     r"```(?:openui-lang|openui)\b[\s\S]*?(?:```|$)",
@@ -94,7 +94,7 @@ class OpenUIPromptDecision:
     reason: str
 
 
-def load_openui_spec() -> Dict[str, Any]:
+def load_openui_spec() -> dict[str, Any]:
     """Load and cache `research/openui_spec.json`."""
     global _SPEC_CACHE
     if _SPEC_CACHE is not None:
@@ -132,7 +132,7 @@ def select_openui_profile(
     is_council: bool = False,
     is_station_identity: bool = False,
     is_casual_greeting: bool = False,
-    tool_names: Optional[List[str]] = None,
+    tool_names: list[str] | None = None,
 ) -> OpenUIPromptDecision:
     """Choose the optimal OpenUI prompt profile for the current model & query."""
     mode_norm = (ui_mode or "auto").strip().lower()
@@ -240,11 +240,11 @@ def strip_openui_blocks_for_prose(text: str) -> str:
     return stripped.strip()
 
 
-def extract_openui_blocks(text: str) -> List[str]:
+def extract_openui_blocks(text: str) -> list[str]:
     """Return all openui-lang DSL blocks present in a response."""
     if not text:
         return []
-    blocks: List[str] = []
+    blocks: list[str] = []
     for m in re.finditer(r"```(?:openui-lang|openui)\s*\r?\n([\s\S]*?)```", text, re.IGNORECASE):
         body = sanitize_openui_response(m.group(1)).strip()
         if body:

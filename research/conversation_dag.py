@@ -19,7 +19,8 @@ import time
 import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any
+from collections.abc import Sequence
 
 if __package__ == "research":
     from research import ingest
@@ -70,16 +71,16 @@ def extract_distilled_conclusion(text: str, max_chars: int = 360) -> str:
 @dataclass
 class ChatTurnNode:
     turn_id: str
-    parent_turn_id: Optional[str]
+    parent_turn_id: str | None
     topic_id: str
     role: str  # "user" | "assistant"
     content: str
     distilled_conclusion: str = ""
-    key_entities: List[str] = field(default_factory=list)
-    touched_files: List[str] = field(default_factory=list)
+    key_entities: list[str] = field(default_factory=list)
+    touched_files: list[str] = field(default_factory=list)
     created_at: float = field(default_factory=time.time)
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
 
@@ -88,15 +89,15 @@ class TopicBranch:
     topic_id: str
     label: str
     status: str = "active"  # "active" | "dormant" | "archived"
-    parent_topic_id: Optional[str] = None
+    parent_topic_id: str | None = None
     domain: str = "general_knowledge"
-    centroid_terms: List[str] = field(default_factory=list)
-    turn_ids: List[str] = field(default_factory=list)
+    centroid_terms: list[str] = field(default_factory=list)
+    turn_ids: list[str] = field(default_factory=list)
     branch_summary: str = ""
     uses_workspace: bool = False
     last_active_at: float = field(default_factory=time.time)
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
 
@@ -106,16 +107,16 @@ class ConversationDAG:
     def __init__(self, session_id: str = "default") -> None:
         clean_sid = re.sub(r"[^a-zA-Z0-9_\-]", "_", (session_id or "default").strip()) or "default"
         self.session_id: str = clean_sid
-        self.active_topic_id: Optional[str] = None
-        self.branches: Dict[str, TopicBranch] = {}
-        self.turns: Dict[str, ChatTurnNode] = {}
+        self.active_topic_id: str | None = None
+        self.branches: dict[str, TopicBranch] = {}
+        self.turns: dict[str, ChatTurnNode] = {}
 
-    def get_active_branch(self) -> Optional[TopicBranch]:
+    def get_active_branch(self) -> TopicBranch | None:
         if self.active_topic_id and self.active_topic_id in self.branches:
             return self.branches[self.active_topic_id]
         return None
 
-    def get_dormant_branches(self) -> List[TopicBranch]:
+    def get_dormant_branches(self) -> list[TopicBranch]:
         return [
             b
             for tid, b in self.branches.items()
@@ -126,9 +127,9 @@ class ConversationDAG:
         self,
         label: str,
         domain: str = "general_knowledge",
-        parent_topic_id: Optional[str] = None,
+        parent_topic_id: str | None = None,
         uses_workspace: bool = False,
-        centroid_terms: Optional[Sequence[str]] = None,
+        centroid_terms: Sequence[str] | None = None,
         activate: bool = True,
     ) -> TopicBranch:
         safe_label = _sanitize_text_for_dag(label or "General Topic", max_len=120) or "General Topic"
@@ -150,7 +151,7 @@ class ConversationDAG:
             self.active_topic_id = tid
         return branch
 
-    def switch_active_branch(self, topic_id: str) -> Optional[TopicBranch]:
+    def switch_active_branch(self, topic_id: str) -> TopicBranch | None:
         if topic_id not in self.branches:
             return None
         if self.active_topic_id and self.active_topic_id in self.branches:
@@ -167,9 +168,9 @@ class ConversationDAG:
         role: str,
         content: str,
         distilled_conclusion: str = "",
-        touched_files: Optional[Sequence[str]] = None,
-        key_entities: Optional[Sequence[str]] = None,
-        uses_workspace: Optional[bool] = None,
+        touched_files: Sequence[str] | None = None,
+        key_entities: Sequence[str] | None = None,
+        uses_workspace: bool | None = None,
     ) -> ChatTurnNode:
         role_norm = "user" if str(role).lower() == "user" else "assistant"
         safe_content = _sanitize_text_for_dag(content, max_len=16000)
@@ -215,20 +216,20 @@ class ConversationDAG:
             branch.branch_summary = safe_content[:220]
         return turn
 
-    def get_branch_history(self, topic_id: Optional[str] = None, max_turns: int = 16) -> List[Dict[str, str]]:
+    def get_branch_history(self, topic_id: str | None = None, max_turns: int = 16) -> list[dict[str, str]]:
         tid = topic_id or self.active_topic_id
         if not tid or tid not in self.branches:
             return []
         branch = self.branches[tid]
-        out: List[Dict[str, str]] = []
+        out: list[dict[str, str]] = []
         for turn_id in branch.turn_ids[-max(1, max_turns) :]:
             node = self.turns.get(turn_id)
             if node and node.content:
                 out.append({"role": node.role, "content": node.content})
         return out
 
-    def list_branch_cards(self) -> List[Dict[str, Any]]:
-        cards: List[Dict[str, Any]] = []
+    def list_branch_cards(self) -> list[dict[str, Any]]:
+        cards: list[dict[str, Any]] = []
         for tid, b in sorted(self.branches.items(), key=lambda kv: kv[1].last_active_at, reverse=True):
             cards.append({
                 "topic_id": tid,
@@ -242,7 +243,7 @@ class ConversationDAG:
             })
         return cards
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "version": 1,
             "session_id": self.session_id,
@@ -252,7 +253,7 @@ class ConversationDAG:
         }
 
     @classmethod
-    def from_dict(cls, payload: Dict[str, Any], session_id: str = "default") -> "ConversationDAG":
+    def from_dict(cls, payload: dict[str, Any], session_id: str = "default") -> "ConversationDAG":
         dag = cls(session_id=str(payload.get("session_id") or session_id))
         dag.active_topic_id = payload.get("active_topic_id")
         for tid, raw_b in (payload.get("branches") or {}).items():

@@ -26,7 +26,6 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
-from typing import List, Tuple
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
@@ -56,7 +55,7 @@ from packaging.build_portable_zip import (
 )
 
 
-def extract_pe_imports(pe_path: Path) -> List[str]:
+def extract_pe_imports(pe_path: Path) -> list[str]:
     """Pure-Python PE import directory parser to audit imported DLLs without external tools."""
     data = pe_path.read_bytes()
     pe_offset = struct.unpack_from("<I", data, 0x3C)[0]
@@ -69,7 +68,7 @@ def extract_pe_imports(pe_path: Path) -> List[str]:
         return []
 
     sec_offset = opt_offset + opt_size
-    sections: List[Tuple[int, int, int, int]] = []
+    sections: list[tuple[int, int, int, int]] = []
     for i in range(num_sections):
         sec = data[sec_offset + i * 40 : sec_offset + (i + 1) * 40]
         vsize, vaddr, rsize, raddr = struct.unpack_from("<IIII", sec, 8)

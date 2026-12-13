@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import asdict, dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any
 from urllib.parse import urlparse
 
 if __package__ == "research":
@@ -33,9 +33,9 @@ class WebVerificationReport:
     engine: str                     # "playwright" | "loopback_http_fallback" | "blocked"
     status_code: int = 0
     title: str = ""
-    console_errors: List[str] = field(default_factory=list)
-    page_errors: List[str] = field(default_factory=list)
-    failed_requests: List[str] = field(default_factory=list)
+    console_errors: list[str] = field(default_factory=list)
+    page_errors: list[str] = field(default_factory=list)
+    failed_requests: list[str] = field(default_factory=list)
     interactive_count: int = 0
     canvas_active: bool = False
     screenshot_b64: str = ""
@@ -43,11 +43,11 @@ class WebVerificationReport:
     error: str = ""
     duration_ms: float = 0.0
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
 
-def is_safe_loopback_target(url: str) -> Tuple[bool, str]:
+def is_safe_loopback_target(url: str) -> tuple[bool, str]:
     """Allows strictly validated loopback URLs for automated webapp verification (`T47`)."""
     raw = str(url or "").strip()
     if not raw:
@@ -94,9 +94,9 @@ def verify_live_webapp(
     try:
         from playwright.sync_api import sync_playwright  # type: ignore
 
-        console_errs: List[str] = []
-        page_errs: List[str] = []
-        bad_reqs: List[str] = []
+        console_errs: list[str] = []
+        page_errs: list[str] = []
+        bad_reqs: list[str] = []
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True)
             try:

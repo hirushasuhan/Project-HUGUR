@@ -24,7 +24,8 @@ import argparse
 import json
 import sys
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any
+from collections.abc import Callable
 
 RESEARCH_DIR = Path(__file__).resolve().parent
 if str(RESEARCH_DIR) not in sys.path:
@@ -43,7 +44,7 @@ else:
 MCP_PROTOCOL_VERSION = "2024-11-05"
 SERVER_INFO = {"name": "pai-windows-mcp", "version": "1.0.0"}
 
-TOOL_SCHEMAS: List[Dict[str, Any]] = [
+TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
         "name": "State-Tool",
         "description": "Inspect visible Windows apps, foreground window, and interactive UIA accessibility elements.",
@@ -169,12 +170,12 @@ class WindowsMCPServer:
 
     def __init__(
         self,
-        controller: Optional[DesktopController] = None,
-        confirm: Optional[Callable[[ToolRequest], bool]] = None,
+        controller: DesktopController | None = None,
+        confirm: Callable[[ToolRequest], bool] | None = None,
     ):
         self.controller = controller or DesktopController(confirm=confirm)
 
-    def _call_tool(self, name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
+    def _call_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         args = arguments or {}
         if name == "State-Tool":
             res = self.controller.get_state(
@@ -251,7 +252,7 @@ class WindowsMCPServer:
 
         raise DesktopControlError(f"Unknown tool: {name}")
 
-    def handle_request(self, payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    def handle_request(self, payload: dict[str, Any]) -> dict[str, Any] | None:
         req_id = payload.get("id")
         method = payload.get("method", "")
         params = payload.get("params") or {}

@@ -17,7 +17,7 @@ import tempfile
 import time
 import zipfile
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any
 
 
 _MAX_UNCOMPRESSED_ZIP_BYTES = 250 * 1024 * 1024  # 250 MiB zip-bomb cap
@@ -50,7 +50,7 @@ def get_pai_install_dir() -> Path:
     return Path(__file__).resolve().parent.parent
 
 
-def _find_trust_root(pai_dir: Path) -> Optional[Path]:
+def _find_trust_root(pai_dir: Path) -> Path | None:
     """Locate directory containing trust.json."""
     candidates = [
         pai_dir / "research",
@@ -64,7 +64,7 @@ def _find_trust_root(pai_dir: Path) -> Optional[Path]:
     return None
 
 
-def _parse_semver(v: str) -> Tuple[int, int, int, str]:
+def _parse_semver(v: str) -> tuple[int, int, int, str]:
     cleaned = str(v or "").strip().lstrip("vV")
     m = re.match(r"^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?", cleaned)
     if not m:
@@ -134,8 +134,8 @@ def _validate_zip_safety(zf: zipfile.ZipFile) -> None:
 
 def _verify_archive_digest(
     zip_path: Path,
-    manifest_path: Optional[str],
-    expected_sha256: Optional[str],
+    manifest_path: str | None,
+    expected_sha256: str | None,
 ) -> None:
     """Verifies downloaded zip integrity against expected_sha256 and/or release manifest.json."""
     actual_sha = _sha256_file(zip_path)
@@ -149,7 +149,7 @@ def _verify_archive_digest(
         m_doc = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
         files_map = m_doc.get("files") if isinstance(m_doc, dict) else None
         if isinstance(files_map, dict) and files_map:
-            matched_meta: Optional[Dict[str, Any]] = files_map.get(zip_path.name)
+            matched_meta: dict[str, Any] | None = files_map.get(zip_path.name)
             if matched_meta is None:
                 for k_name, v_meta in files_map.items():
                     if str(k_name).endswith(".zip") and isinstance(v_meta, dict):
@@ -179,7 +179,7 @@ def _copy_if_different(src: Path, dst: Path) -> None:
 
 def _write_with_lock_retry(src_stream, dst_path: Path) -> None:
     """Writes an extracted archive entry with backoff if Windows file handles are releasing."""
-    last_err: Optional[Exception] = None
+    last_err: Exception | None = None
     for delay in (0.3, 0.7, 1.2):
         try:
             with open(dst_path, "wb") as dst:
@@ -410,7 +410,7 @@ def _finalize_version_metadata(
     pai_dir: Path,
     clean_v: str,
     pending_file: Path,
-    staged_path: Optional[str],
+    staged_path: str | None,
 ) -> None:
     """Updates VERSION files, PAI_CURRENT_VERSION constants, releases/current.json, and temp artifacts."""
     for v_dir in [pai_dir / "ui", pai_dir]:

@@ -30,7 +30,7 @@ import urllib.parse
 import urllib.request
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any
 
 try:
     from research import hardware_deep_probe, hardware_telemetry, ingest, model_resource_manager, net_guard
@@ -45,7 +45,7 @@ except ModuleNotFoundError:
 LLAMA_SIDECAR_ENDPOINT = "http://127.0.0.1:11435"
 SD_SIDECAR_DEFAULT_PORT = 7860
 
-BONSAI_MODEL_CATALOG: List[Dict[str, Any]] = [
+BONSAI_MODEL_CATALOG: list[dict[str, Any]] = [
     {
         "name": "ternary-bonsai-2.5-27b-q2_0",
         "tag": "ternary-bonsai-2.5-27b-q2_0",
@@ -92,7 +92,7 @@ BONSAI_MODEL_CATALOG: List[Dict[str, Any]] = [
     },
 ]
 
-LOCAL_IMAGE_MODEL_CATALOG: List[Dict[str, Any]] = [
+LOCAL_IMAGE_MODEL_CATALOG: list[dict[str, Any]] = [
     {
         "name": "flux-1-schnell-q4",
         "tag": "flux-1-schnell-q4",
@@ -182,7 +182,7 @@ LOCAL_IMAGE_MODEL_CATALOG: List[Dict[str, Any]] = [
     },
 ]
 
-FREE_CLOUD_IMAGE_CATALOG: List[Dict[str, Any]] = [
+FREE_CLOUD_IMAGE_CATALOG: list[dict[str, Any]] = [
     {
         "name": "pollinations-flux",
         "tag": "pollinations-flux",
@@ -223,7 +223,7 @@ def _get_pai_home() -> Path:
     return base
 
 
-def resolve_storage_root(custom_path: Optional[str | Path] = None) -> Path:
+def resolve_storage_root(custom_path: str | Path | None = None) -> Path:
     """Resolves active model storage root honoring UI custom destination path."""
     if custom_path:
         p = Path(str(custom_path)).expanduser()
@@ -244,21 +244,21 @@ def resolve_storage_root(custom_path: Optional[str | Path] = None) -> Path:
     return d
 
 
-def get_gguf_models_dir(storage_root: Optional[str | Path] = None) -> Path:
+def get_gguf_models_dir(storage_root: str | Path | None = None) -> Path:
     root = resolve_storage_root(storage_root)
     d = root / ("pai_gguf" if root != (_get_pai_home() / "models") else "gguf")
     d.mkdir(parents=True, exist_ok=True)
     return d
 
 
-def get_image_models_dir(storage_root: Optional[str | Path] = None) -> Path:
+def get_image_models_dir(storage_root: str | Path | None = None) -> Path:
     root = resolve_storage_root(storage_root)
     d = root / ("pai_image" if root != (_get_pai_home() / "models") else "image")
     d.mkdir(parents=True, exist_ok=True)
     return d
 
 
-def get_model_spec(model_tag: str) -> Optional[Dict[str, Any]]:
+def get_model_spec(model_tag: str) -> dict[str, Any] | None:
     low = (model_tag or "").strip().lower()
     for item in BONSAI_MODEL_CATALOG + LOCAL_IMAGE_MODEL_CATALOG + FREE_CLOUD_IMAGE_CATALOG:
         if item["tag"].lower() == low or item["name"].lower() == low:
@@ -266,7 +266,7 @@ def get_model_spec(model_tag: str) -> Optional[Dict[str, Any]]:
     return None
 
 
-def detect_gpu_backend() -> Dict[str, Any]:
+def detect_gpu_backend() -> dict[str, Any]:
     """Detects best GPU acceleration backend (cuda -> vulkan -> cpu)."""
     vram_mb = _detect_nvidia_vram_mb()
     if vram_mb and vram_mb > 0:
@@ -278,7 +278,7 @@ def detect_gpu_backend() -> Dict[str, Any]:
     return {"backend": "cpu", "vram_mb": None, "label": "CPU (AVX2)"}
 
 
-def get_disk_free_gb(target_path: Optional[str | Path] = None) -> float:
+def get_disk_free_gb(target_path: str | Path | None = None) -> float:
     try:
         p = Path(str(target_path)) if target_path else resolve_storage_root()
         p = p.expanduser().resolve()
@@ -292,8 +292,8 @@ def get_disk_free_gb(target_path: Optional[str | Path] = None) -> float:
 
 def assess_install_and_run_readiness(
     model_tag: str,
-    target_path: Optional[str] = None,
-) -> Dict[str, Any]:
+    target_path: str | None = None,
+) -> dict[str, Any]:
     """Gate 1 & Gate 3 combined pre-flight resource check (Disk, GPU backend, VRAM/RAM)."""
     spec = get_model_spec(model_tag)
     size_gb = float(spec.get("size_gb", 0.0)) if spec else 4.0
@@ -326,7 +326,7 @@ def assess_install_and_run_readiness(
     hw_fit = assess_model_hardware_fit(model_tag, size_gb)
     ram_ok = (hw_fit.fit_mode != "LOW_HEADROOM_WARN") or (hw_fit.avail_ram_mb >= 2048.0)
 
-    advisories: List[str] = [hw_fit.advisory]
+    advisories: list[str] = [hw_fit.advisory]
     if not disk_ok:
         advisories.insert(0, f"Insufficient disk space: need ~{required_disk_gb:.1f} GB (incl. buffer), only {free_gb:.1f} GB free.")
     elif need_runtime_gb > 0:
@@ -396,9 +396,9 @@ def check_runtime_admission(
     model_name: str,
     size_gb: float = 0.0,
     streaming_image: bool = False,
-    gguf_path: Optional[Path] = None,
+    gguf_path: Path | None = None,
     profile: str = "auto_balanced",
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Gate 3: Live pre-load RAM/VRAM admission check using Overmind KV-cache & Commit physics."""
     est_gb = _estimate_model_size_gb(model_name, size_gb, streaming_image=streaming_image)
     snap = hardware_telemetry.HardwareTelemetry().get_system_snapshot()
@@ -493,9 +493,9 @@ def _has_missing_cuda_runtime_dlls(bin_dir: Path) -> bool:
     return True
 
 
-def _find_pinned_binary(names: Tuple[str, ...], runtime_subdir: str, check_cuda_dlls: bool = True) -> Optional[Path]:
+def _find_pinned_binary(names: tuple[str, ...], runtime_subdir: str, check_cuda_dlls: bool = True) -> Path | None:
     """Resolves binary exclusively from pinned user/app directories (never PATH)."""
-    roots: List[Path] = [_get_pai_home() / "bin" / runtime_subdir, _get_pai_home() / "bin"]
+    roots: list[Path] = [_get_pai_home() / "bin" / runtime_subdir, _get_pai_home() / "bin"]
     local_app = os.environ.get("LOCALAPPDATA", "").strip()
     if local_app:
         roots.extend([
@@ -518,7 +518,7 @@ def _find_pinned_binary(names: Tuple[str, ...], runtime_subdir: str, check_cuda_
     return None
 
 
-def find_llama_server_binary(ternary_fork: bool = False) -> Optional[Path]:
+def find_llama_server_binary(ternary_fork: bool = False) -> Path | None:
     names = ("llama-server.exe", "server.exe") if sys.platform == "win32" else ("llama-server", "server")
     if ternary_fork:
         hit = _find_pinned_binary(names, "llama.cpp-ternary")
@@ -528,12 +528,12 @@ def find_llama_server_binary(ternary_fork: bool = False) -> Optional[Path]:
     return _find_pinned_binary(names, "llama.cpp") or _find_pinned_binary(names, "llama.cpp-ternary")
 
 
-def find_sd_cpp_binary() -> Optional[Path]:
+def find_sd_cpp_binary() -> Path | None:
     names = ("sd-cli.exe", "sd.exe", "sd-server.exe") if sys.platform == "win32" else ("sd-cli", "sd", "sd-server")
     return _find_pinned_binary(names, "stable-diffusion.cpp")
 
 
-def _detect_nvidia_vram_mb() -> Optional[int]:
+def _detect_nvidia_vram_mb() -> int | None:
     """Queries nvidia-smi cleanly with short timeout (never shell=True)."""
     if sys.platform != "win32":
         return None
@@ -566,12 +566,12 @@ class HardwareFitAssessment:
     model_name: str
     size_gb: float
     avail_ram_mb: float
-    vram_mb: Optional[int]
+    vram_mb: int | None
     fit_mode: str  # GPU_FULL | HYBRID_GPU_RAM_OFFLOAD | CPU_RAM_ONLY | LOW_HEADROOM_WARN
     recommended_gpu_layers: int
     advisory: str
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
 
@@ -644,13 +644,13 @@ class SidecarRuntimeManager:
     def __init__(
         self,
         llama_endpoint: str = LLAMA_SIDECAR_ENDPOINT,
-        storage_root: Optional[str | Path] = None,
-        extra_roots: Optional[List[str | Path]] = None,
+        storage_root: str | Path | None = None,
+        extra_roots: list[str | Path] | None = None,
     ) -> None:
         self.llama_endpoint = _validate_loopback_url(llama_endpoint)
         self.storage_root = Path(str(storage_root)) if storage_root else None
-        self.extra_roots: List[Path] = [Path(str(r)) for r in (extra_roots or []) if str(r or "").strip()]
-        self._llama_proc: Optional[subprocess.Popen] = None
+        self.extra_roots: list[Path] = [Path(str(r)) for r in (extra_roots or []) if str(r or "").strip()]
+        self._llama_proc: subprocess.Popen | None = None
         self._last_llama_used_ts: float = 0.0
         self._idle_reaper_started: bool = False
 
@@ -685,9 +685,9 @@ class SidecarRuntimeManager:
         except Exception:
             return False
 
-    def get_llama_runtime_telemetry(self, timeout: float = 0.8) -> Dict[str, Any]:
+    def get_llama_runtime_telemetry(self, timeout: float = 0.8) -> dict[str, Any]:
         """Polls loopback llama-server `/slots` and `/metrics` for live KV-cache & slot state."""
-        out: Dict[str, Any] = {"running": False, "slots": [], "metrics_excerpt": {}}
+        out: dict[str, Any] = {"running": False, "slots": [], "metrics_excerpt": {}}
         if not self.is_llama_server_running(timeout=timeout):
             return out
         out["running"] = True
@@ -705,7 +705,7 @@ class SidecarRuntimeManager:
             req_m = urllib.request.Request(f"{base}/metrics", headers={"User-Agent": "PAI-Sidecar/1.0"})
             with opener.open(req_m, timeout=timeout) as resp_m:
                 txt = resp_m.read(256 * 1024).decode("utf-8", errors="replace")
-                excerpt: Dict[str, float] = {}
+                excerpt: dict[str, float] = {}
                 for line in txt.splitlines():
                     if not line or line.startswith("#"):
                         continue
@@ -734,7 +734,7 @@ class SidecarRuntimeManager:
                     pass
         self._llama_proc = None
 
-    def _gguf_search_dirs(self) -> List[Path]:
+    def _gguf_search_dirs(self) -> list[Path]:
         dirs = [get_gguf_models_dir(self.storage_root)]
         for extra in self.extra_roots:
             cand = get_gguf_models_dir(extra)
@@ -745,7 +745,7 @@ class SidecarRuntimeManager:
             dirs.append(fallback)
         return dirs
 
-    def _image_search_dirs(self) -> List[Path]:
+    def _image_search_dirs(self) -> list[Path]:
         dirs = [get_image_models_dir(self.storage_root)]
         for extra in self.extra_roots:
             cand = get_image_models_dir(extra)
@@ -756,9 +756,9 @@ class SidecarRuntimeManager:
             dirs.append(fallback)
         return dirs
 
-    def list_installed_gguf_models(self) -> List[Dict[str, Any]]:
+    def list_installed_gguf_models(self) -> list[dict[str, Any]]:
         """Scans configured model storage & fallback ~/.pai/models/gguf for GGUF weights."""
-        out: List[Dict[str, Any]] = []
+        out: list[dict[str, Any]] = []
         seen: set[str] = set()
         meta_by_file = {m["filename"].lower(): m for m in BONSAI_MODEL_CATALOG}
         for gdir in self._gguf_search_dirs():
@@ -783,9 +783,9 @@ class SidecarRuntimeManager:
                 })
         return out
 
-    def list_installed_local_image_models(self) -> List[Dict[str, Any]]:
+    def list_installed_local_image_models(self) -> list[dict[str, Any]]:
         """Scans configured storage & ~/.pai/models/image for diffusion checkpoints."""
-        out: List[Dict[str, Any]] = []
+        out: list[dict[str, Any]] = []
         seen: set[str] = set()
         meta_by_file = {m["filename"].lower(): m for m in LOCAL_IMAGE_MODEL_CATALOG}
         aux_files = {"ae.safetensors", "clip_l.safetensors", "t5xxl_fp8_e4m3fn.safetensors", "t5xxl_fp16.safetensors"}
@@ -814,7 +814,7 @@ class SidecarRuntimeManager:
                 })
         return out
 
-    def ensure_llama_server(self, model_path: Optional[Path] = None, timeout: float = 45.0) -> Tuple[bool, str]:
+    def ensure_llama_server(self, model_path: Path | None = None, timeout: float = 45.0) -> tuple[bool, str]:
         """Ensures local llama-server is running on loopback after Gate 3 admission check."""
         if self.is_llama_server_running(timeout=0.8):
             return True, "llama.cpp sidecar already running on 127.0.0.1:11435."
@@ -926,10 +926,10 @@ class SidecarRuntimeManager:
         max_tokens: int = 2400,
         min_p: float = 0.0,
         timeout: float = 45.0,
-        on_token: Optional[Any] = None,
-        on_reasoning: Optional[Any] = None,
-        abort_fn: Optional[Any] = None,
-    ) -> Tuple[bool, str]:
+        on_token: Any | None = None,
+        on_reasoning: Any | None = None,
+        abort_fn: Any | None = None,
+    ) -> tuple[bool, str]:
         """Queries loopback llama.cpp via SSE streaming with per-token stall tolerance & 503/500 resilience."""
         endpoint = _validate_loopback_url(self.llama_endpoint) + "/v1/chat/completions"
         if not self.is_llama_server_running(timeout=0.8):
@@ -964,8 +964,8 @@ class SidecarRuntimeManager:
                 headers={"Content-Type": "application/json", "User-Agent": "PAI-Sidecar/1.0"},
                 method="POST",
             )
-            pieces: List[str] = []
-            reasoning_pieces: List[str] = []
+            pieces: list[str] = []
+            reasoning_pieces: list[str] = []
             try:
                 with opener.open(req, timeout=per_token_timeout) as resp:
                     hdrs = getattr(resp, "headers", None) or {}
@@ -1092,7 +1092,7 @@ class SidecarRuntimeManager:
         prompt: str,
         model_tag: str = "flux-1-schnell-q4",
         timeout: float = 300.0,
-    ) -> Tuple[bool, str, Optional[str], Optional[str]]:
+    ) -> tuple[bool, str, str | None, str | None]:
         """Runs low-VRAM sequential offline image synthesis via stable-diffusion.cpp `sd-cli`."""
         clean_prompt = re.sub(r"[\x00-\x1f\x7f]", " ", (prompt or "").strip())
         if not clean_prompt:
@@ -1235,7 +1235,7 @@ def _format_sdcpp_friendly_error(raw_log: str, model_tag: str = "") -> str:
     cleaned_line = re.sub(r"(?:[A-Za-z]:)?(?:\\\\|/)?(?:Users|home)(?:\\\\|/)[^\\\\/\s]+", "<user>", cleaned_line)
     return f"Could not generate image with '{model_tag or 'local engine'}': {cleaned_line[:180]}"
 
-    def sidecar_status_summary(self) -> Dict[str, Any]:
+    def sidecar_status_summary(self) -> dict[str, Any]:
         """Returns clean hardware fit + installed binary + model summary for UI & Router."""
         llama_bin = find_llama_server_binary()
         sd_bin = find_sd_cpp_binary()

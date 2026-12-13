@@ -14,7 +14,7 @@ import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
+from typing import Any
 
 try:
     from research import ingest
@@ -39,9 +39,9 @@ _PROVENANCE_SPAN_RE = re.compile(r"^(?P<path>.+?)#L(?P<start>\d+)(?:-L?(?P<end>\
 
 @dataclass
 class Chassis:
-    functions: Dict[str, str] = field(default_factory=dict)  # qualname -> rel_path
-    calls: Dict[str, Set[str]] = field(default_factory=dict)  # qualname -> set[bare_called_name]
-    line_counts: Dict[str, int] = field(default_factory=dict)  # rel_path -> total lines
+    functions: dict[str, str] = field(default_factory=dict)  # qualname -> rel_path
+    calls: dict[str, set[str]] = field(default_factory=dict)  # qualname -> set[bare_called_name]
+    line_counts: dict[str, int] = field(default_factory=dict)  # rel_path -> total lines
 
 
 def module_dotted_path(rel_path: str) -> str:
@@ -55,7 +55,7 @@ def module_dotted_path(rel_path: str) -> str:
 
 
 def _dotted(node: ast.expr) -> str:
-    parts: List[str] = []
+    parts: list[str] = []
     cur = node
     while isinstance(cur, ast.Attribute):
         parts.append(cur.attr)
@@ -72,7 +72,7 @@ def _walk_python_functions(tree: ast.Module, rel_path: str, module: str, chassis
                 qualname = f"{prefix}{child.name}"
                 full = f"{module}.{qualname}" if module else qualname
                 chassis.functions[full] = rel_path
-                called: Set[str] = set()
+                called: set[str] = set()
                 for inner in ast.walk(child):
                     if isinstance(inner, ast.Call):
                         d = _dotted(inner.func)
@@ -145,14 +145,14 @@ def extract_chassis(repo_root: str | Path, max_files: int = 800) -> Chassis:
     return chassis
 
 
-def _name_index(chassis: Chassis) -> Dict[str, Set[str]]:
-    index: Dict[str, Set[str]] = {}
+def _name_index(chassis: Chassis) -> dict[str, set[str]]:
+    index: dict[str, set[str]] = {}
     for q in chassis.functions:
         index.setdefault(q.rsplit(".", 1)[-1], set()).add(q)
     return index
 
 
-def resolve_qualname(qualname: str, chassis: Chassis, index: Optional[Dict[str, Set[str]]] = None) -> Optional[str]:
+def resolve_qualname(qualname: str, chassis: Chassis, index: dict[str, set[str]] | None = None) -> str | None:
     if not qualname:
         return None
     if qualname in chassis.functions:
@@ -165,16 +165,16 @@ def resolve_qualname(qualname: str, chassis: Chassis, index: Optional[Dict[str, 
     return next(iter(candidates), None)
 
 
-def reachable_names(entry_qualname: str, chassis: Chassis, max_depth: int = 12) -> Set[str]:
+def reachable_names(entry_qualname: str, chassis: Chassis, max_depth: int = 12) -> set[str]:
     """Conservatively computes reachable called bare names from an AST entrypoint."""
     idx = _name_index(chassis)
     entry = resolve_qualname(entry_qualname, chassis, idx)
     if entry is None:
         return set()
-    seen: Set[str] = {entry.rsplit(".", 1)[-1]}
-    frontier: Set[str] = {entry}
+    seen: set[str] = {entry.rsplit(".", 1)[-1]}
+    frontier: set[str] = {entry}
     for _ in range(max_depth):
-        next_frontier: Set[str] = set()
+        next_frontier: set[str] = set()
         for q in frontier:
             for called in chassis.calls.get(q, ()):
                 if called in seen:
@@ -203,11 +203,11 @@ def verify_provenance_span(span_ref: str, chassis: Chassis) -> bool:
     return 1 <= start <= end <= total_lines
 
 
-def verify_capability_anchors(card: Dict[str, Any], chassis: Chassis) -> Dict[str, Any]:
+def verify_capability_anchors(card: dict[str, Any], chassis: Chassis) -> dict[str, Any]:
     """Tiered verification of capability anchors & trajectory_map against AST Chassis."""
     index = _name_index(chassis)
     out = dict(card)
-    verified_anchors: List[Dict[str, Any]] = []
+    verified_anchors: list[dict[str, Any]] = []
     matched_count = 0
     unmatched_count = 0
 
@@ -234,7 +234,7 @@ def verify_capability_anchors(card: Dict[str, Any], chassis: Chassis) -> Dict[st
     if verified_anchors:
         out["anchors"] = verified_anchors
 
-    new_tmap: List[Dict[str, Any]] = []
+    new_tmap: list[dict[str, Any]] = []
     for entry in card.get("trajectory_map") or []:
         if not isinstance(entry, dict):
             continue

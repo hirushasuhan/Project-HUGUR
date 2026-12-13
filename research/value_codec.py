@@ -21,7 +21,7 @@ from __future__ import annotations
 import base64
 import json
 import math
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any
 
 
 class CodecError(Exception):
@@ -42,7 +42,7 @@ MIN_INT64 = -(1 << 63)       # -9223372036854775808
 MAX_INT64 = (1 << 63) - 1    #  9223372036854775807
 
 
-def get_codec_policy() -> Dict[str, Any]:
+def get_codec_policy() -> dict[str, Any]:
     """Returns the canonical codec policy limits and rules for conformance vectors."""
     return {
         "max_recursion_depth": MAX_RECURSION_DEPTH,
@@ -73,9 +73,9 @@ class _ItemCounter:
 def encode_value(
     val: Any,
     depth: int = 0,
-    counter: Optional[_ItemCounter] = None,
-    seen_ids: Optional[Set[int]] = None,
-) -> Dict[str, Any]:
+    counter: _ItemCounter | None = None,
+    seen_ids: set[int] | None = None,
+) -> dict[str, Any]:
     """
     Encodes a Python value into a tagged envelope dict: {'t': tag, 'v': payload}.
     Enforces exact builtin types, signed 64-bit integer bounds, recursion depth <= 32,
@@ -182,7 +182,7 @@ def encode_value(
 def decode_value(
     envelope: Any,
     depth: int = 0,
-    counter: Optional[_ItemCounter] = None,
+    counter: _ItemCounter | None = None,
 ) -> Any:
     """
     Decodes a tagged envelope dict into the target Python builtin object.
@@ -364,8 +364,8 @@ def _parse_bounded_json_float(float_str: str) -> float:
     return fval
 
 
-def _reject_duplicate_json_keys(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
-    res: Dict[str, Any] = {}
+def _reject_duplicate_json_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    res: dict[str, Any] = {}
     for k, v in pairs:
         try:
             k.encode("utf-8")
@@ -378,7 +378,7 @@ def _reject_duplicate_json_keys(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
 
 
 def _validate_envelope_json_tree(root: Any, max_depth: int = 128, max_nodes: int = 200_000) -> None:
-    stack: List[Tuple[Any, int]] = [(root, 0)]
+    stack: list[tuple[Any, int]] = [(root, 0)]
     nodes = 0
     while stack:
         node, depth = stack.pop()

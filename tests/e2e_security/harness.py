@@ -30,7 +30,8 @@ import zlib
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple, Union
+from typing import Any
+from collections.abc import Callable, Iterable, Sequence
 
 REPO_ROOT: Path = Path(__file__).resolve().parents[2]
 RESEARCH_DIR: Path = REPO_ROOT / "research"
@@ -39,7 +40,7 @@ DESKTOP_DIR: Path = REPO_ROOT / "desktop"
 _MISSING = object()
 _PAI_READY_RE = re.compile(r"PAI_BRIDGE_READY\s+(\{.*\})")
 
-_CLOUD_API_ENV_VARS: Tuple[str, ...] = (
+_CLOUD_API_ENV_VARS: tuple[str, ...] = (
     "GEMINI_API_KEY",
     "GOOGLE_API_KEY",
     "OPENAI_API_KEY",
@@ -101,7 +102,7 @@ class IsolatedPaiHome:
         self,
         *,
         preserve_api_env: bool = False,
-        extra_env: Optional[Dict[str, str]] = None,
+        extra_env: dict[str, str] | None = None,
     ) -> None:
         self.preserve_api_env = preserve_api_env
         self.extra_env = dict(extra_env or {})
@@ -136,7 +137,7 @@ class IsolatedPaiHome:
             d.mkdir(parents=True, exist_ok=True)
 
         drive, tail = os.path.splitdrive(str(self.home_dir))
-        self.env_overrides: Dict[str, str] = {
+        self.env_overrides: dict[str, str] = {
             "USERPROFILE": str(self.home_dir),
             "HOME": str(self.home_dir),
             "HOMEDRIVE": drive or "C:",
@@ -157,16 +158,16 @@ class IsolatedPaiHome:
         }
         self.env_overrides.update(self.extra_env)
 
-        self._saved_env: Dict[str, Any] = {}
-        self._saved_attrs: List[Tuple[Any, str, Any]] = []
+        self._saved_env: dict[str, Any] = {}
+        self._saved_attrs: list[tuple[Any, str, Any]] = []
         self._entered = False
 
     @property
-    def env(self) -> Dict[str, str]:
+    def env(self) -> dict[str, str]:
         """Return a copy of the isolated environment override dictionary."""
         return dict(self.env_overrides)
 
-    def subprocess_env(self, extra: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+    def subprocess_env(self, extra: dict[str, str] | None = None) -> dict[str, str]:
         """Build a full child-process ``os.environ`` copy with isolation overrides applied."""
         child_env = os.environ.copy()
         if not self.preserve_api_env:
@@ -266,7 +267,7 @@ class BridgeResponse:
 
     status: int
     reason: str
-    headers: List[Tuple[str, str]]
+    headers: list[tuple[str, str]]
     body: bytes
 
     @property
@@ -282,7 +283,7 @@ class BridgeResponse:
         except Exception:
             return None
 
-    def get_header(self, name: str, default: Optional[str] = None) -> Optional[str]:
+    def get_header(self, name: str, default: str | None = None) -> str | None:
         target = name.lower()
         for k, v in self.headers:
             if k.lower() == target:
@@ -296,7 +297,7 @@ class RawHTTPResponse:
 
     status: int
     reason: str
-    headers: Dict[str, str]
+    headers: dict[str, str]
     raw_bytes: bytes
     body: bytes
 
@@ -313,7 +314,7 @@ class RawHTTPResponse:
         except Exception:
             return None
 
-    def get_header(self, name: str, default: Optional[str] = None) -> Optional[str]:
+    def get_header(self, name: str, default: str | None = None) -> str | None:
         return self.headers.get(name.lower(), default)
 
 
@@ -346,28 +347,28 @@ class BridgeTestServer:
     def __init__(
         self,
         *,
-        isolated_home: Optional[IsolatedPaiHome] = None,
-        token: Optional[str] = None,
+        isolated_home: IsolatedPaiHome | None = None,
+        token: str | None = None,
         port: int = 0,
-        extra_env: Optional[Dict[str, str]] = None,
+        extra_env: dict[str, str] | None = None,
         startup_timeout: float = 10.0,
         require_native_cli: bool = False,
     ) -> None:
         self._external_home = isolated_home
-        self._owned_home: Optional[IsolatedPaiHome] = None
-        self.home: Optional[IsolatedPaiHome] = isolated_home
+        self._owned_home: IsolatedPaiHome | None = None
+        self.home: IsolatedPaiHome | None = isolated_home
         self.token: str = token or secrets.token_urlsafe(32)
         self.requested_port: int = port
-        self.extra_env: Dict[str, str] = dict(extra_env or {})
+        self.extra_env: dict[str, str] = dict(extra_env or {})
         self.startup_timeout: float = startup_timeout
         self.require_native_cli: bool = require_native_cli
 
         self.port: int = 0
-        self.proc: Optional[subprocess.Popen[str]] = None
-        self.stdout_lines: List[str] = []
-        self.stderr_lines: List[str] = []
-        self._stdout_thread: Optional[threading.Thread] = None
-        self._stderr_thread: Optional[threading.Thread] = None
+        self.proc: subprocess.Popen[str] | None = None
+        self.stdout_lines: list[str] = []
+        self.stderr_lines: list[str] = []
+        self._stdout_thread: threading.Thread | None = None
+        self._stderr_thread: threading.Thread | None = None
 
     @staticmethod
     def supports_native_cli() -> bool:
@@ -437,7 +438,7 @@ class BridgeTestServer:
             bufsize=1,
         )
 
-        line_queue: queue.Queue[Optional[str]] = queue.Queue()
+        line_queue: queue.Queue[str | None] = queue.Queue()
 
         def _read_stdout() -> None:
             assert self.proc is not None and self.proc.stdout is not None
@@ -523,7 +524,7 @@ class BridgeTestServer:
         method: str,
         path: str,
         body: Any = None,
-        headers: Optional[Dict[str, str]] = None,
+        headers: dict[str, str] | None = None,
         include_token: bool = True,
         timeout: float = 10.0,
     ) -> BridgeResponse:
@@ -531,13 +532,13 @@ class BridgeTestServer:
         if not self.port:
             raise RuntimeError("BridgeTestServer is not running")
 
-        req_headers: Dict[str, str] = dict(headers or {})
+        req_headers: dict[str, str] = dict(headers or {})
         lower_keys = {k.lower() for k in req_headers}
 
         if include_token and "x-pai-token" not in lower_keys:
             req_headers["X-PAI-Token"] = self.token
 
-        raw_body: Optional[bytes] = None
+        raw_body: bytes | None = None
         if body is not None:
             if isinstance(body, (dict, list)):
                 raw_body = json.dumps(body).encode("utf-8")
@@ -588,7 +589,7 @@ class BridgeTestServer:
 
             buf = bytearray()
             header_end = -1
-            content_length: Optional[int] = None
+            content_length: int | None = None
 
             while True:
                 if header_end != -1 and content_length is not None:
@@ -633,7 +634,7 @@ class BridgeTestServer:
             parts = status_line.split(" ", 2)
             status_code = int(parts[1]) if len(parts) >= 2 and parts[1].isdigit() else 0
             reason = parts[2] if len(parts) >= 3 else ""
-            hdrs: Dict[str, str] = {}
+            hdrs: dict[str, str] = {}
             for line in lines[1:]:
                 if ":" in line:
                     hk, hv = line.split(":", 1)
@@ -654,11 +655,11 @@ class RecordedRequest:
 
     method: str
     path: str
-    headers: Dict[str, str]
+    headers: dict[str, str]
     body: bytes
 
 
-RouteHandler = Callable[[str, str, Dict[str, str], bytes], Tuple[int, Dict[str, str], bytes]]
+RouteHandler = Callable[[str, str, dict[str, str], bytes], tuple[int, dict[str, str], bytes]]
 
 
 class LocalMockHTTPServer:
@@ -666,11 +667,11 @@ class LocalMockHTTPServer:
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._routes: Dict[str, Tuple[int, Dict[str, str], bytes]] = {}
-        self._callbacks: Dict[str, RouteHandler] = {}
-        self.requests: List[RecordedRequest] = []
-        self._server: Optional[ThreadingHTTPServer] = None
-        self._thread: Optional[threading.Thread] = None
+        self._routes: dict[str, tuple[int, dict[str, str], bytes]] = {}
+        self._callbacks: dict[str, RouteHandler] = {}
+        self.requests: list[RecordedRequest] = []
+        self._server: ThreadingHTTPServer | None = None
+        self._thread: threading.Thread | None = None
         self.port: int = 0
 
     @property
@@ -681,10 +682,10 @@ class LocalMockHTTPServer:
         self,
         path: str,
         status: int = 200,
-        body: Union[bytes, str, Dict[str, Any], List[Any]] = b"",
-        headers: Optional[Dict[str, str]] = None,
-        content_type: Optional[str] = None,
-        handler: Optional[RouteHandler] = None,
+        body: bytes | str | dict[str, Any] | list[Any] = b"",
+        headers: dict[str, str] | None = None,
+        content_type: str | None = None,
+        handler: RouteHandler | None = None,
     ) -> None:
         if handler is not None:
             with self._lock:
@@ -800,20 +801,20 @@ _VALID_BUNDLE_VARIANTS = frozenset(
 
 
 def build_signed_update_bundle(
-    dest_dir: Union[str, Path],
+    dest_dir: str | Path,
     version: str = "1.5.0",
-    files: Optional[Dict[str, bytes]] = None,
+    files: dict[str, bytes] | None = None,
     *,
     product: str = "pai-desktop",
-    signing_seed: Optional[bytes] = None,
-    trust_seed: Optional[bytes] = None,
-    constitution_bytes: Optional[bytes] = None,
-    trust_constitution_sha256: Optional[str] = None,
+    signing_seed: bytes | None = None,
+    trust_seed: bytes | None = None,
+    constitution_bytes: bytes | None = None,
+    trust_constitution_sha256: str | None = None,
     variant: str = "valid",
     key_revoked: bool = False,
     hex_signature: bool = False,
     include_manifest_in_zip: bool = False,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Create a synthetic Ed25519-signed release directory, trust root, and ZIP bundle."""
     if variant not in _VALID_BUNDLE_VARIANTS:
         raise ValueError(f"Unknown bundle variant: {variant!r}")
@@ -858,7 +859,7 @@ def build_signed_update_bundle(
     trust_json_path = trust_dir / "trust.json"
     trust_json_path.write_text(json.dumps(trust_doc, indent=2), encoding="utf-8")
 
-    payload_files: Dict[str, bytes] = dict(
+    payload_files: dict[str, bytes] = dict(
         files
         if files is not None
         else {
@@ -868,7 +869,7 @@ def build_signed_update_bundle(
         }
     )
 
-    first_rel_path: Optional[Path] = None
+    first_rel_path: Path | None = None
     for rel, content in payload_files.items():
         target = release_dir / Path(*rel.split("/"))
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -896,7 +897,7 @@ def build_signed_update_bundle(
     manifest_dest.write_bytes(manifest_bytes)
     manifest_rel.write_bytes(manifest_bytes)
 
-    sig_dest: Optional[Path] = None
+    sig_dest: Path | None = None
     if variant != "unsigned":
         sig_dest = dest / SIGNATURE
         sig_rel = release_dir / SIGNATURE
@@ -983,7 +984,7 @@ def make_zlib_bomb_pdf_bytes(uncompressed_size: int = 12 * 1024 * 1024) -> bytes
 def make_symlink_zip_bytes(
     link_name: str = "evil_link.txt",
     target_path: str = "../../outside.txt",
-    extra_files: Optional[Dict[str, bytes]] = None,
+    extra_files: dict[str, bytes] | None = None,
 ) -> bytes:
     """Create a ZIP archive containing an Info-ZIP Unix symlink entry (``S_IFLNK``)."""
     buf = io.BytesIO()
@@ -998,7 +999,7 @@ def make_symlink_zip_bytes(
     return buf.getvalue()
 
 
-def _load_claims_lint() -> Tuple[re.Pattern[str], set[str]]:
+def _load_claims_lint() -> tuple[re.Pattern[str], set[str]]:
     claims_path = RESEARCH_DIR / "tests" / "test_claims.py"
     ensure_research_on_path()
     spec = importlib.util.spec_from_file_location("_pai_claims_lint", str(claims_path))
@@ -1014,16 +1015,16 @@ def _load_claims_lint() -> Tuple[re.Pattern[str], set[str]]:
 
 
 def assert_no_unfalsifiable_claims_compliant(
-    paths: Union[str, Path, Sequence[Union[str, Path]], Iterable[Union[str, Path]]],
+    paths: str | Path | Sequence[str | Path] | Iterable[str | Path],
 ) -> None:
     """Assert that given files/directories contain zero ``test_claims.py`` ``BANNED`` matches."""
     banned_re, skip_dirs = _load_claims_lint()
     if isinstance(paths, (str, Path)):
-        items: List[Path] = [Path(paths)]
+        items: list[Path] = [Path(paths)]
     else:
         items = [Path(p) for p in paths]
 
-    offenders: List[str] = []
+    offenders: list[str] = []
     exts = (".md", ".py", ".rs", ".cpp", ".h", ".toml", ".txt")
 
     def _scan_file(fpath: Path) -> None:

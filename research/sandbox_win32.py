@@ -26,7 +26,6 @@ import tempfile
 import time
 import uuid
 from dataclasses import dataclass
-from typing import Any, Dict, Optional, Tuple
 
 _log = logging.getLogger(__name__)
 
@@ -172,7 +171,7 @@ class SandboxResult:
     stdout: str
     stderr: str
     wall_time_sec: float
-    output_files: Dict[str, str] = None
+    output_files: dict[str, str] = None
 
 
 def _get_k32():
@@ -278,9 +277,9 @@ class Win32Sandbox:
         self,
         memory_mb: float = 512.0,
         timeout_sec: float = 10.0,
-        scratch_dir: Optional[str] = None,
+        scratch_dir: str | None = None,
         max_output_bytes: int = 65536,
-        extra_writable_dirs: Optional[List[str]] = None,
+        extra_writable_dirs: list[str] | None = None,
         max_processes: int = 1,
     ):
         self.memory_mb = min(float(memory_mb), 2048.0)
@@ -400,8 +399,8 @@ class Win32Sandbox:
     def execute(
         self,
         script_path: str,
-        args: Optional[List[str]] = None,
-        extra_env: Optional[Dict[str, str]] = None,
+        args: list[str] | None = None,
+        extra_env: dict[str, str] | None = None,
     ) -> SandboxResult:
         """
         Executes a Python script inside the configured AppContainer + Job Object sandbox.
@@ -670,7 +669,7 @@ class Win32Sandbox:
         self.cleanup()
 
 
-def probe_win32_boundary() -> Tuple[bool, str]:
+def probe_win32_boundary() -> tuple[bool, str]:
     """
     Behavioural Capability Probe (Fail-Closed, ADR-011 v2.1).
     Conducts live canary tests with positive control and parent-side verification:

@@ -16,7 +16,7 @@ from __future__ import annotations
 import os
 import re
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 try:
     from research.internet_service import (
@@ -55,11 +55,11 @@ def set_factcheck_enabled(enabled: bool) -> None:
 class FactualClaim:
     """A single factual claim extracted from model output."""
     statement: str
-    entities: List[str]
-    keywords: List[str]
+    entities: list[str]
+    keywords: list[str]
     verdict: str  # 'VERIFIED', 'UNVERIFIED', 'CONTRADICTED'
     confidence: float  # 0.0 to 1.0
-    citations: List[Dict[str, str]]  # [{'title': ..., 'url': ..., 'snippet': ...}]
+    citations: list[dict[str, str]]  # [{'title': ..., 'url': ..., 'snippet': ...}]
     notes: str = ""
 
 
@@ -79,7 +79,7 @@ STOPWORDS = {
 }
 
 
-def extract_verifiable_claims(text: str, max_claims: int = 3) -> List[str]:
+def extract_verifiable_claims(text: str, max_claims: int = 3) -> list[str]:
     """Extract candidate factual sentences from generated text.
     
     Filters out greetings, conversational meta-commentary, code blocks,
@@ -95,7 +95,7 @@ def extract_verifiable_claims(text: str, max_claims: int = 3) -> List[str]:
     )
     lines = [ln.strip() for ln in clean_text.splitlines() if ln.strip()]
 
-    candidate_sentences: List[str] = []
+    candidate_sentences: list[str] = []
     for line in lines:
         # Protect single letter initials (e.g. Donald J. Trump, U.S.) and common titles/abbreviations
         safe = re.sub(r'\b([A-Z])\.\s+', r'\1.<PROTECTED_SPACE>', line)
@@ -135,14 +135,14 @@ def extract_verifiable_claims(text: str, max_claims: int = 3) -> List[str]:
     return [s[1] for s in candidate_sentences[:max_claims]]
 
 
-def extract_keywords_and_entities(sentence: str) -> Tuple[List[str], List[str]]:
+def extract_keywords_and_entities(sentence: str) -> tuple[list[str], list[str]]:
     """Extract search terms and named entities from a sentence."""
     tokens = re.findall(r"[A-Za-z0-9_\-]+", sentence)
-    keywords: List[str] = []
+    keywords: list[str] = []
 
     # Proper noun phrases (consecutive capitalized words: e.g. 'Sri Lanka', 'Albert Einstein')
     raw_entities = re.findall(r"\b[A-Z][a-z0-9_\-]+(?:\s+[A-Z][a-z0-9_\-]+)*\b", sentence)
-    entities: List[str] = []
+    entities: list[str] = []
     for e in raw_entities:
         clean_e = re.sub(r"^(The|A|An)\s+", "", e.strip(), flags=re.I).strip()
         if clean_e.lower() not in STOPWORDS and len(clean_e) > 2 and clean_e not in entities:
@@ -159,9 +159,9 @@ def extract_keywords_and_entities(sentence: str) -> Tuple[List[str], List[str]]:
 
 def evaluate_entailment(
     claim: str,
-    evidence_snippets: List[Dict[str, str]],
-    entities: Optional[List[str]] = None,
-) -> Tuple[str, float, List[Dict[str, str]], str]:
+    evidence_snippets: list[dict[str, str]],
+    entities: list[str] | None = None,
+) -> tuple[str, float, list[dict[str, str]], str]:
     """Evaluate whether evidence supports, is neutral towards, or refutes a claim.
     
     Returns:
@@ -178,8 +178,8 @@ def evaluate_entailment(
     claim_entities = [e.lower() for e in (entities or []) if len(e) > 2]
 
     best_score = 0.0
-    matched_citations: List[Dict[str, str]] = []
-    refuting_citations: List[Dict[str, str]] = []
+    matched_citations: list[dict[str, str]] = []
+    refuting_citations: list[dict[str, str]] = []
     conflicting_signals = False
     missing_key_entity = False
     temporal_contradiction = False
@@ -304,7 +304,7 @@ def evaluate_entailment(
     return verdict, confidence, matched_citations[:2], notes
 
 
-def verify_text_claims(text: str, max_claims: int = 3) -> List[FactualClaim]:
+def verify_text_claims(text: str, max_claims: int = 3) -> list[FactualClaim]:
     """Perform full fact-checking workflow on a block of text."""
     if not is_internet_enabled():
         return []
@@ -313,8 +313,8 @@ def verify_text_claims(text: str, max_claims: int = 3) -> List[FactualClaim]:
     if not candidate_statements:
         return []
 
-    results: List[FactualClaim] = []
-    last_known_subject_entities: List[str] = []
+    results: list[FactualClaim] = []
+    last_known_subject_entities: list[str] = []
 
     for stmt in candidate_statements:
         entities, keywords = extract_keywords_and_entities(stmt)
@@ -437,8 +437,8 @@ def verify_text_claims(text: str, max_claims: int = 3) -> List[FactualClaim]:
 
 
 def calculate_information_trust_score(
-    claims: List[FactualClaim],
-    citations: Optional[List[Dict[str, Any]]] = None,
+    claims: list[FactualClaim],
+    citations: list[dict[str, Any]] | None = None,
     is_council: bool = False,
     council_agreement_ratio: float = 1.0,
     is_temporally_unstable: bool = False,
@@ -459,7 +459,7 @@ def calculate_information_trust_score(
             base_trust = min(0.92, base_trust + 0.08)
         return round(base_trust, 2)
 
-    claim_scores: List[float] = []
+    claim_scores: list[float] = []
     contradiction_count = 0
     verified_count = 0
 
@@ -530,7 +530,7 @@ def calculate_information_trust_score(
     return round(clamped_score, 2)
 
 
-def format_factcheck_report(claims: List[FactualClaim], trust_score: Optional[float] = None) -> str:
+def format_factcheck_report(claims: list[FactualClaim], trust_score: float | None = None) -> str:
     """Format verification claims into a readable user-facing audit block."""
     if not claims:
         return ""

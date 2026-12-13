@@ -52,7 +52,7 @@ import urllib.parse
 import urllib.request
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Deque, Dict, List, Optional, Tuple
+from typing import Any
 
 logger = logging.getLogger("pai_setup")
 
@@ -104,26 +104,26 @@ class ModelPullError(SetupError):
 # -----------------------------------------------------------------------------
 @dataclass
 class HardwareProfile:
-    total_ram_mb: Optional[float]
-    avail_ram_mb: Optional[float]
+    total_ram_mb: float | None
+    avail_ram_mb: float | None
     free_disk_bytes: int
     total_disk_bytes: int
     model_drive: str
-    gpu_name: Optional[str]
+    gpu_name: str | None
     dedicated_vram_mb: float
-    gpu_driver_version: Optional[str]
+    gpu_driver_version: str | None
     cpu_cores: int
     cpu_logical: int
-    cpu_name: Optional[str]
+    cpu_name: str | None
     npu_detected: bool
-    npu_name: Optional[str]
+    npu_name: str | None
     ram_source: str = "telemetry"
     npu_note: str = "detected, not used in this version (ADR-012)"
-    windows_version: Optional[str] = None
-    all_gpus: List[Dict[str, Any]] = field(default_factory=list)
+    windows_version: str | None = None
+    all_gpus: list[dict[str, Any]] = field(default_factory=list)
 
 
-def survey_ram_windows() -> Tuple[Optional[float], Optional[float], str]:
+def survey_ram_windows() -> tuple[float | None, float | None, str]:
     """Queries total and available physical RAM using HardwareTelemetry (Finding DR)."""
     try:
         from hardware_telemetry import HardwareTelemetry
@@ -137,7 +137,7 @@ def survey_ram_windows() -> Tuple[Optional[float], Optional[float], str]:
     return None, None, "unavailable"
 
 
-def survey_disk_free(target_path: Optional[str | Path] = None) -> Tuple[int, int, str]:
+def survey_disk_free(target_path: str | Path | None = None) -> tuple[int, int, str]:
     """
     Queries free and total disk bytes on the drive hosting the model store.
     Prioritizes OLLAMA_MODELS env var before defaulting to ~/.ollama/models.
@@ -186,7 +186,7 @@ def probe_nvidia_smi_vram() -> float:
     return 0.0
 
 
-def survey_gpu_windows() -> Tuple[Optional[str], float, Optional[str], List[Dict[str, Any]]]:
+def survey_gpu_windows() -> tuple[str | None, float, str | None, list[dict[str, Any]]]:
     """
     Surveys GPU using Get-CimInstance Win32_VideoController.
     Handles multi-GPU setups, selecting discrete GPU with highest dedicated VRAM.
@@ -215,7 +215,7 @@ def survey_gpu_windows() -> Tuple[Optional[str], float, Optional[str], List[Dict
             raw = json.loads(proc.stdout)
             controllers = raw if isinstance(raw, list) else [raw]
 
-            all_gpus: List[Dict[str, Any]] = []
+            all_gpus: list[dict[str, Any]] = []
             best_gpu = None
             max_vram = 0.0
             best_driver = None
@@ -263,7 +263,7 @@ def survey_gpu_windows() -> Tuple[Optional[str], float, Optional[str], List[Dict
     return None, 0.0, None, []
 
 
-def survey_cpu_windows() -> Tuple[int, int, str]:
+def survey_cpu_windows() -> tuple[int, int, str]:
     """Queries real physical cores and logical processors from Win32_Processor."""
     if sys.platform != "win32":
         cores = os.cpu_count() or 4
@@ -299,7 +299,7 @@ def survey_cpu_windows() -> Tuple[int, int, str]:
     return max(1, cores // 2), cores, os.environ.get("PROCESSOR_IDENTIFIER", "x86_64")
 
 
-def survey_npu_windows() -> Tuple[bool, Optional[str]]:
+def survey_npu_windows() -> tuple[bool, str | None]:
     """
     Detects presence of an NPU (Neural Processing Unit, e.g. AMD XDNA, Intel AI Boost).
     ADR-012: 'detected, not used in this version'.
@@ -335,7 +335,7 @@ def survey_npu_windows() -> Tuple[bool, Optional[str]]:
 
 
 def collect_hardware_survey(
-    model_drive_path: Optional[str | Path] = None,
+    model_drive_path: str | Path | None = None,
     allow_mock: bool = False,
 ) -> HardwareProfile:
     """
@@ -383,14 +383,14 @@ def collect_hardware_survey(
 # -----------------------------------------------------------------------------
 # Signed Catalog Verification (§5, Appendix B, Findings CB, CD, CD2)
 # -----------------------------------------------------------------------------
-def canonical_json_bytes(doc: Dict[str, Any]) -> bytes:
+def canonical_json_bytes(doc: dict[str, Any]) -> bytes:
     """Produces deterministic canonical UTF-8 bytes for cryptographic signing."""
     # Omit signature field during canonical serialization
     d = {k: v for k, v in doc.items() if k != "signature"}
     return json.dumps(d, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
 
 
-def load_trust_keys(trust_path: Optional[Path | str] = None) -> List[Dict[str, Any]]:
+def load_trust_keys(trust_path: Path | str | None = None) -> list[dict[str, Any]]:
     """
     Loads trusted verification keys strictly from trust.json.
     Hard Rules (Findings CB & CK):
@@ -400,7 +400,7 @@ def load_trust_keys(trust_path: Optional[Path | str] = None) -> List[Dict[str, A
       - User-profile locations (%LOCALAPPDATA%\\PAI, ~/.pai) and PAI_TRUST_PATH are strictly ignored.
       - Fails closed if missing, empty, or has no active keys.
     """
-    resolved_path: Optional[Path] = None
+    resolved_path: Path | None = None
 
     if trust_path:
         p = Path(trust_path)
@@ -454,7 +454,7 @@ def get_catalog_state_path() -> Path:
     return user_dir / "catalog_state.json"
 
 
-def get_highest_seen_catalog_version(state_path: Optional[Path | str] = None) -> int:
+def get_highest_seen_catalog_version(state_path: Path | str | None = None) -> int:
     """Reads highest seen catalog version from persistent state file (Finding CD)."""
     p = Path(state_path) if state_path else get_catalog_state_path()
     if not p.is_file():
@@ -466,7 +466,7 @@ def get_highest_seen_catalog_version(state_path: Optional[Path | str] = None) ->
         return 0
 
 
-def record_catalog_version(version: int, state_path: Optional[Path | str] = None) -> None:
+def record_catalog_version(version: int, state_path: Path | str | None = None) -> None:
     """Persists highest accepted catalog version to prevent replay rollbacks (Finding CD)."""
     p = Path(state_path) if state_path else get_catalog_state_path()
     try:
@@ -485,12 +485,12 @@ def record_catalog_version(version: int, state_path: Optional[Path | str] = None
 
 
 def verify_catalog_payload(
-    catalog_data: Dict[str, Any],
-    trust_keys: Optional[List[Dict[str, Any]]] = None,
-    min_version: Optional[int] = None,
-    state_path: Optional[Path | str] = None,
+    catalog_data: dict[str, Any],
+    trust_keys: list[dict[str, Any]] | None = None,
+    min_version: int | None = None,
+    state_path: Path | str | None = None,
     enforce_freshness: bool = True,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """
     Verifies a catalog dictionary against all security policies:
       1. Required fields: kind, catalog_version, issued_utc, models, signature.
@@ -651,11 +651,11 @@ def verify_catalog_payload(
 
 
 def load_and_verify_catalog(
-    catalog_path: Optional[Path | str] = None,
-    min_version: Optional[int] = None,
-    state_path: Optional[Path | str] = None,
-    trust_keys: Optional[List[Dict[str, Any]]] = None,
-) -> Tuple[Dict[str, Any], Path]:
+    catalog_path: Path | str | None = None,
+    min_version: int | None = None,
+    state_path: Path | str | None = None,
+    trust_keys: list[dict[str, Any]] | None = None,
+) -> tuple[dict[str, Any], Path]:
     """
     Loads and verifies a catalog file (Milestone P6, Findings EF & EH).
 
@@ -698,7 +698,7 @@ class ModelFitReport:
     model_id: str
     display_name: str
     family: str
-    tasks: List[str]
+    tasks: list[str]
     download_bytes: int
     disk_bytes: int
     license_status: str
@@ -709,11 +709,11 @@ class ModelFitReport:
     is_preselected: bool
     gpu_estimate_note: str = "GPU tier and 512 MB context allowance are estimates based on model size"
     measured: bool = False
-    rejection_reasons: List[str] = field(default_factory=list)
+    rejection_reasons: list[str] = field(default_factory=list)
 
 
 def evaluate_model_fit(
-    model: Dict[str, Any],
+    model: dict[str, Any],
     survey: HardwareProfile,
     current_selected_disk_bytes: int = 0,
 ) -> ModelFitReport:
@@ -736,7 +736,7 @@ def evaluate_model_fit(
     lic = model.get("license", {})
     lic_status = lic.get("license_status", "unverified")
 
-    rejections: List[str] = []
+    rejections: list[str] = []
 
     # 1. Disk rule: free space must be >= 1.25 * (chosen + model) + 2 GB safety margin
     required_disk_bytes = int(1.25 * (current_selected_disk_bytes + disk_bytes)) + (2 * 1024 * 1024 * 1024)
@@ -808,15 +808,15 @@ def evaluate_model_fit(
 
 
 def plan_model_selection(
-    catalog: Dict[str, Any],
+    catalog: dict[str, Any],
     survey: HardwareProfile,
-) -> List[ModelFitReport]:
+) -> list[ModelFitReport]:
     """
     Evaluates fit across all models in catalog.
     Preselects one primary verified model (best fit for code/chat) and one small fallback if space permits.
     """
     models = catalog.get("models", [])
-    reports: List[ModelFitReport] = []
+    reports: list[ModelFitReport] = []
 
     cum_disk = 0
     primary_selected = False
@@ -853,9 +853,9 @@ OLLAMA_EXPECTED_THUMBPRINT = "716CD3BC8C02361431A18F56F98C72DE88066103"
 
 
 def probe_ollama_daemon(
-    endpoint: Optional[str] = None,
+    endpoint: str | None = None,
     timeout: float = 2.0,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """
     Probes whether Ollama daemon is running locally and returns status/version.
     Enforces loopback-only probe and direct connection bypassing HTTP proxy (Finding CH).
@@ -897,7 +897,7 @@ def verify_authenticode_publisher(
     installer_path: Path | str,
     expected_subject: str = OLLAMA_EXPECTED_SUBJECT,
     expected_thumbprint: str = OLLAMA_EXPECTED_THUMBPRINT,
-    expected_thumbprints: Optional[List[str]] = None,
+    expected_thumbprints: list[str] | None = None,
 ) -> bool:
     """
     Verifies that a Windows binary carries a valid Authenticode signature
@@ -997,16 +997,16 @@ class PullProgressTracker:
     def __init__(
         self,
         model_id: str,
-        known_total_bytes: Optional[int] = None,
+        known_total_bytes: int | None = None,
         speed_window_sec: float = 3.0,
     ) -> None:
         self.model_id = model_id
         self.known_total_bytes = known_total_bytes
         self.speed_window_sec = speed_window_sec
         # Layer tracking by digest: {digest: {"completed": bytes, "total": bytes}}
-        self.layers: Dict[str, Dict[str, int]] = {}
+        self.layers: dict[str, dict[str, int]] = {}
         # History for rolling speed calculation: deque of (timestamp, total_completed)
-        self.history: Deque[Tuple[float, int]] = collections.deque()
+        self.history: collections.deque[tuple[float, int]] = collections.deque()
         self.start_time = time.time()
         self.last_status = "connecting"
         self.is_verifying = False
@@ -1014,9 +1014,9 @@ class PullProgressTracker:
 
     def update_layer(
         self,
-        digest: Optional[str],
-        completed: Optional[int],
-        total: Optional[int],
+        digest: str | None,
+        completed: int | None,
+        total: int | None,
         status: str,
     ) -> None:
         now = time.time()
@@ -1077,7 +1077,7 @@ class PullProgressTracker:
         return int(db / dt)
 
     @property
-    def eta_sec(self) -> Optional[int]:
+    def eta_sec(self) -> int | None:
         speed = self.bytes_per_sec
         if speed <= 0:
             return None
@@ -1096,7 +1096,7 @@ def format_bytes_human(num_bytes: int) -> str:
     return f"{num_bytes} B"
 
 
-def format_eta_human(eta_sec: Optional[int]) -> str:
+def format_eta_human(eta_sec: int | None) -> str:
     """Formats ETA seconds into human-readable minutes and seconds."""
     if eta_sec is None:
         return "--:--"
@@ -1114,7 +1114,7 @@ class ConsoleProgressBar:
     - Prints every 5% threshold when piped or redirected (not a TTY).
     """
 
-    def __init__(self, model_id: str, is_tty: Optional[bool] = None):
+    def __init__(self, model_id: str, is_tty: bool | None = None):
         self.model_id = model_id
         self.is_tty = sys.stdout.isatty() if is_tty is None else is_tty
         self.last_pct_logged = -1
@@ -1166,7 +1166,7 @@ class ConsoleProgressBar:
                 print(f"[{self.model_id}] Download failed: {message}", flush=True)
 
 
-def normalize_digest(digest: Optional[str]) -> Optional[str]:
+def normalize_digest(digest: str | None) -> str | None:
     """
     Finding CT: Normalizes a manifest digest for deterministic cryptographic comparison.
     Strips leading 'sha256:', surrounding whitespace, and converts to lowercase hex.
@@ -1182,7 +1182,7 @@ def normalize_digest(digest: Optional[str]) -> Optional[str]:
     return None
 
 
-def query_ollama_model_digest(endpoint: str, model_id: str, timeout: float = 5.0) -> Optional[str]:
+def query_ollama_model_digest(endpoint: str, model_id: str, timeout: float = 5.0) -> str | None:
     """
     Finding CN, CT: Queries Ollama daemon for the manifest digest of a model.
     Authoritative endpoint: GET /api/tags
@@ -1253,7 +1253,7 @@ def delete_ollama_model(endpoint: str, model_id: str, timeout: float = 10.0) -> 
         return False
 
 
-def _sleep_with_cancel_check(duration_sec: float, cancel_token: Optional[CancelToken]) -> None:
+def _sleep_with_cancel_check(duration_sec: float, cancel_token: CancelToken | None) -> None:
     """
     Finding CO: Sleeps with responsive cancel token checks during retry backoff intervals.
     """
@@ -1266,17 +1266,17 @@ def _sleep_with_cancel_check(duration_sec: float, cancel_token: Optional[CancelT
 
 def pull_model_stream(
     model_id: str,
-    endpoint: Optional[str] = None,
-    total_bytes: Optional[int] = None,
-    expected_manifest_digest: Optional[str] = None,
+    endpoint: str | None = None,
+    total_bytes: int | None = None,
+    expected_manifest_digest: str | None = None,
     allow_unverified: bool = False,
-    cancel_token: Optional[CancelToken] = None,
-    emitter: Optional[ProgressEmitter] = None,
+    cancel_token: CancelToken | None = None,
+    emitter: ProgressEmitter | None = None,
     show_console_bar: bool = True,
     max_retries: int = 3,
     initial_backoff_sec: float = 0.5,
     read_timeout: float = 15.0,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """
     Executes streaming model download via Ollama pull API (POST /api/pull).
     Features (§6, Milestones P4, Findings CO, CN, CR, CT, CU, CX):
@@ -1620,7 +1620,7 @@ def run_setup(args: argparse.Namespace) -> int:
 
     # 3. Catalog loading and verification
     verified_cat = None
-    target_catalog_path: Optional[Path] = None
+    target_catalog_path: Path | None = None
     if getattr(args, "catalog", None):
         target_catalog_path = Path(args.catalog).resolve()
         if not target_catalog_path.is_file():
@@ -1767,7 +1767,7 @@ def run_setup(args: argparse.Namespace) -> int:
     return 0
 
 
-def main(argv: Optional[List[str]] = None) -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = build_setup_parser()
     args = parser.parse_args(argv)
     return run_setup(args)

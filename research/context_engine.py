@@ -18,7 +18,8 @@ import re
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any
+from collections.abc import Callable
 
 if __package__ == "research":
     from research import crash_reasoning_mcp, ingest, mcp_hub, model_resource_manager, prompt_optimizer
@@ -48,16 +49,16 @@ class ContextTelemetry:
     total_tokens_est: int
     utilization_pct: float
     compacted_turns: int
-    sections: Dict[str, int] = field(default_factory=dict)
+    sections: dict[str, int] = field(default_factory=dict)
     context_mode: str = "chat"
     kv_prefix_chars: int = 0
     saved_tokens_est: int = 0
-    ccr_refs: List[str] = field(default_factory=list)
+    ccr_refs: list[str] = field(default_factory=list)
     topic_decision: str = "same_topic"
     topic_id: str = "main"
     workspace_attached: bool = False
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
 
@@ -66,18 +67,18 @@ class ContextWindowAssembler:
 
     @staticmethod
     def compact_history_with_observation_masking(
-        history_turns: List[Dict[str, str]],
+        history_turns: list[dict[str, str]],
         max_chars: int = 5600,
         recent_full_turns: int = 4,
         bulky_threshold: int = 1100,
-    ) -> Tuple[str, int]:
+    ) -> tuple[str, int]:
         """Compacts older verbose tool/code outputs and summarizes prior phases when turns grow long."""
         if not history_turns:
             return "", 0
         compacted_count = 0
         total = len(history_turns)
-        older_summaries: List[str] = []
-        rendered: List[str] = []
+        older_summaries: list[str] = []
+        rendered: list[str] = []
 
         # Strategic phase compaction: keep recent 4 messages (2 exchanges) verbatim; condense earlier turns up to 14 bullets
         use_phase_summary = total >= 5
@@ -104,7 +105,7 @@ class ContextWindowAssembler:
                 compacted_count += 1
             rendered.append(f"{role}: {content}")
 
-        parts_out: List[str] = []
+        parts_out: list[str] = []
         if older_summaries:
             summary_block = "<compacted_phase_summary>\n" + "\n".join(older_summaries[-14:]) + "\n</compacted_phase_summary>"
             parts_out.append(summary_block)
@@ -127,12 +128,12 @@ class ContextWindowAssembler:
         grounding_context: str = "",
         project_context: str = "",
         extra_guidance: str = "",
-        history_turns: Optional[List[Dict[str, str]]] = None,
-        budget_shares: Optional[Dict[str, float]] = None,
+        history_turns: list[dict[str, str]] | None = None,
+        budget_shares: dict[str, float] | None = None,
         context_mode: str = "chat",
         topic_decision: str = "same_topic",
         topic_id: str = "main",
-    ) -> Tuple[str, ContextTelemetry]:
+    ) -> tuple[str, ContextTelemetry]:
         """Assembles prompt sections strictly bounded within `budget.num_ctx` tokens."""
         max_total_chars = max(4000, (budget.num_ctx - min(budget.max_tokens, budget.num_ctx // 3)) * 4)
         sys_str = cognitive_system_prompt.strip()
@@ -142,14 +143,14 @@ class ContextWindowAssembler:
         op_idx = sys_str.find("<operational_parameters>")
         kv_prefix_chars = op_idx if op_idx > 0 else len(sys_str)
 
-        sections: Dict[str, int] = {
+        sections: dict[str, int] = {
             "system_core": estimate_tokens(sys_str),
             "user_query": estimate_tokens(usr_str),
         }
         shares = budget_shares or {}
 
         saved_tokens_est = 0
-        ccr_refs: List[str] = []
+        ccr_refs: list[str] = []
 
         effective_history = [] if topic_decision == "isolated_side_branch" else (history_turns or [])
         # Reserve headroom for recent conversation history before RAG/tools consume the entire budget
@@ -269,7 +270,7 @@ def iterative_retrieve_workspace_context(
         return ""
 
     # Pass 1 (DISPATCH): Discover safe files + extract lightweight symbol indexes
-    candidates: List[Dict[str, Any]] = []
+    candidates: list[dict[str, Any]] = []
     for root, dirs, files in os.walk(folder_path, followlinks=False):
         dirs[:] = [
             d for d in sorted(dirs)
@@ -295,7 +296,7 @@ def iterative_retrieve_workspace_context(
                 if ingest.scan_secret_content(text, file_path=rel_str) is not None:
                     continue
                 symbols = _SYMBOL_DEF_RE.findall(text[:8000])[:24]
-                imports: List[str] = []
+                imports: list[str] = []
                 for im in _IMPORT_REF_RE.findall(text[:4000]):
                     for grp in im:
                         if grp:
@@ -355,7 +356,7 @@ def iterative_retrieve_workspace_context(
     candidates.sort(key=lambda c: (-float(c["score"]), len(c["text"]), c["rel"]))
 
     # Pass 4 (PACK): Budgeted progressive snippet assembly (highest-signal files first)
-    snippets: List[str] = []
+    snippets: list[str] = []
     used = 0
     per_file_cap = 2800 if len(candidates) <= 6 else 2200
     for cand in candidates:
@@ -390,7 +391,7 @@ Once you have enough evidence, reply directly to the user WITHOUT emitting <tool
 class PendingHITLToolAction:
     server: str
     tool: str
-    arguments: Dict[str, Any]
+    arguments: dict[str, Any]
     risk: str
     tainted: bool
     reason: str
@@ -399,9 +400,9 @@ class PendingHITLToolAction:
 @dataclass
 class ToolLoopOutcome:
     final_reply: str
-    tool_trace: List[Dict[str, Any]] = field(default_factory=list)
+    tool_trace: list[dict[str, Any]] = field(default_factory=list)
     context_tainted: bool = False
-    pending_hitl: Optional[PendingHITLToolAction] = None
+    pending_hitl: PendingHITLToolAction | None = None
     turns_used: int = 0
 
 
@@ -411,9 +412,9 @@ class AgentToolLoop:
     def __init__(
         self,
         hub: mcp_hub.MCPHubManager,
-        llm_fn: Callable[[str, str], Tuple[bool, str]],
+        llm_fn: Callable[[str, str], tuple[bool, str]],
         max_turns: int = 5,
-        crash: Optional[crash_reasoning_mcp.CRASHTracker] = None,
+        crash: crash_reasoning_mcp.CRASHTracker | None = None,
     ) -> None:
         self.hub = hub
         self.llm_fn = llm_fn
@@ -421,7 +422,7 @@ class AgentToolLoop:
         self.crash = crash
 
     @staticmethod
-    def parse_tool_call(raw_output: str) -> Optional[Dict[str, Any]]:
+    def parse_tool_call(raw_output: str) -> dict[str, Any] | None:
         m = _TOOL_CALL_RE.search(raw_output or "")
         if not m:
             return None
@@ -438,7 +439,7 @@ class AgentToolLoop:
         system_prompt: str,
         user_prompt: str,
         initial_tainted: bool = False,
-        confirm_fn: Optional[Callable[[ToolRequest], bool]] = None,
+        confirm_fn: Callable[[ToolRequest], bool] | None = None,
     ) -> ToolLoopOutcome:
         """Runs bounded multi-turn discovery + tool execution when live MCP servers exist."""
         live_clients = self.hub.get_live_clients()
@@ -447,8 +448,8 @@ class AgentToolLoop:
             return ToolLoopOutcome(final_reply=reply if ok else "", context_tainted=initial_tainted, turns_used=1)
 
         tainted = bool(initial_tainted)
-        trace: List[Dict[str, Any]] = []
-        scratch: List[str] = []
+        trace: list[dict[str, Any]] = []
+        scratch: list[str] = []
         augmented_sys = f"{system_prompt}\n\n{_META_TOOL_PROTOCOL}"
 
         last_reply = ""

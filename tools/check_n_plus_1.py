@@ -27,7 +27,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any
 
 REQUIRED_ORGANIC_COMPARISONS = 300
 REQUIRED_SPAN_DAYS = 14.0
@@ -70,13 +70,13 @@ def verify_installed_copy(
     pinned_core_tree: str = PINNED_CORE_TREE,
     pinned_research_tree: str = PINNED_RESEARCH_TREE,
     pinned_binary_sha256: str = PINNED_BINARY_SHA256,
-) -> Tuple[bool, Dict[str, Any]]:
+) -> tuple[bool, dict[str, Any]]:
     """
     Verifies that an installed copy of PAI matches recorded release pins:
     - manifest.json exists and its recorded tree hashes match pinned_core_tree and pinned_research_tree.
     - bin/pai-core.exe exists and its SHA-256 digest matches pinned_binary_sha256.
     """
-    res: Dict[str, Any] = {
+    res: dict[str, Any] = {
         "installed_dir": str(installed_dir),
         "manifest_found": False,
         "manifest_version": None,
@@ -155,12 +155,12 @@ def verify_installed_copy(
 
 def check_n_plus_1_progress(
     installed_mode: bool = False,
-    custom_installed_dir: Optional[Path] = None,
+    custom_installed_dir: Path | None = None,
 ) -> int:
     repo_root = Path(__file__).resolve().parent.parent
 
-    installed_dir: Optional[Path] = None
-    installed_check: Optional[Dict[str, Any]] = None
+    installed_dir: Path | None = None
+    installed_check: dict[str, Any] | None = None
     installed_ok: bool = True
 
     if installed_mode or custom_installed_dir is not None:

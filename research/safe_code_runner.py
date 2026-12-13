@@ -16,7 +16,7 @@ import os
 import subprocess
 import sys
 import tempfile
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any
 
 try:
     from research.subprocess_win32 import no_window_kwargs
@@ -159,7 +159,7 @@ def _deserialize_res(val: Any) -> Any:
     return val
 
 
-def get_scrubbed_env(tmp_dir: str) -> Dict[str, str]:
+def get_scrubbed_env(tmp_dir: str) -> dict[str, str]:
     """Returns a minimal clean environment with no user tokens, API keys, or project paths."""
     env = {
         "SYSTEMROOT": os.environ.get("SYSTEMROOT", "C:\\Windows"),
@@ -174,9 +174,9 @@ def get_scrubbed_env(tmp_dir: str) -> Dict[str, str]:
 
 def invoke_isolated_worker(
     tmp_dir: str,
-    payload: Dict[str, Any],
+    payload: dict[str, Any],
     timeout_sec: float = 2.0,
-) -> Tuple[bool, Any, str]:
+) -> tuple[bool, Any, str]:
     """
     Executes a single invocation in the isolated child process.
     Returns: (success: bool, result_or_none: Any, error_message: str)
@@ -263,7 +263,7 @@ class SubprocessClassProxy:
         self.entry_point = entry_point
         self.timeout_sec = timeout_sec
 
-    def execute_steps(self, steps: List[Dict[str, Any]]) -> List[Any]:
+    def execute_steps(self, steps: list[dict[str, Any]]) -> list[Any]:
         payload = {
             "op": "class_ops",
             "entry_point": self.entry_point,
@@ -287,7 +287,7 @@ def run_isolated_task_eval(
     entry_point: str,
     test_evaluator_fn: Any,
     timeout_sec: float = 2.0,
-) -> Tuple[bool, str]:
+) -> tuple[bool, str]:
     """
     Evaluates untrusted model code against a hidden test evaluator in an isolated sandbox.
     

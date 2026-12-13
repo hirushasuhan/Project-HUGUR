@@ -15,7 +15,8 @@ import json
 import re
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any
+from collections.abc import Sequence
 
 try:
     from research import ingest, mcp_client, net_guard
@@ -51,7 +52,7 @@ _SKILL_QUERY_STOPWORDS = frozenset({
 _SHORT_TECH_TOKENS = frozenset({"ui", "ux", "js", "ts", "py", "rs", "go", "ci", "cd", "pr", "qa", "db", "ai", "ml"})
 
 
-def parse_skill_md_frontmatter(skill_text: str) -> tuple[Dict[str, str], str]:
+def parse_skill_md_frontmatter(skill_text: str) -> tuple[dict[str, str], str]:
     """Safely extracts simple YAML frontmatter key/value pairs without arbitrary YAML object loading."""
     txt = str(skill_text or "").lstrip("\ufeff")
     if not txt.startswith("---"):
@@ -66,7 +67,7 @@ def parse_skill_md_frontmatter(skill_text: str) -> tuple[Dict[str, str], str]:
             break
     if end_idx == -1:
         return {}, txt.strip()
-    meta: Dict[str, str] = {}
+    meta: dict[str, str] = {}
     for line in lines[1:end_idx]:
         if ":" not in line or line.lstrip().startswith("#"):
             continue
@@ -86,11 +87,11 @@ def sanitize_skill_slug(raw: str) -> str:
     return (s[:56].strip("-") or "custom-workflow")
 
 
-_ECC_SKILLS_CACHE: Optional[List[Dict[str, Any]]] = None
-_ECC_COMMANDS_CACHE: Optional[List[Dict[str, Any]]] = None
+_ECC_SKILLS_CACHE: list[dict[str, Any]] | None = None
+_ECC_COMMANDS_CACHE: list[dict[str, Any]] | None = None
 
 
-def _find_catalog_file(filename: str) -> Optional[Path]:
+def _find_catalog_file(filename: str) -> Path | None:
     here = Path(__file__).resolve().parent
     for cand in (here / filename, here / "research" / filename, here.parent / "research" / filename):
         if cand.is_file():
@@ -98,7 +99,7 @@ def _find_catalog_file(filename: str) -> Optional[Path]:
     return None
 
 
-def load_ecc_skills_catalog(force_reload: bool = False) -> List[Dict[str, Any]]:
+def load_ecc_skills_catalog(force_reload: bool = False) -> list[dict[str, Any]]:
     """Loads curated ECC skills compiled from affaan-m/ECC (cached)."""
     global _ECC_SKILLS_CACHE
     if _ECC_SKILLS_CACHE is not None and not force_reload:
@@ -115,7 +116,7 @@ def load_ecc_skills_catalog(force_reload: bool = False) -> List[Dict[str, Any]]:
     return _ECC_SKILLS_CACHE
 
 
-def load_ecc_commands_catalog(force_reload: bool = False) -> List[Dict[str, Any]]:
+def load_ecc_commands_catalog(force_reload: bool = False) -> list[dict[str, Any]]:
     """Loads curated ECC slash commands compiled from affaan-m/ECC (cached)."""
     global _ECC_COMMANDS_CACHE
     if _ECC_COMMANDS_CACHE is not None and not force_reload:
@@ -132,7 +133,7 @@ def load_ecc_commands_catalog(force_reload: bool = False) -> List[Dict[str, Any]
     return _ECC_COMMANDS_CACHE
 
 
-def resolve_ecc_slash_command(raw_prompt: str) -> Optional[Dict[str, str]]:
+def resolve_ecc_slash_command(raw_prompt: str) -> dict[str, str] | None:
     """Matches a leading `/cmd [args]` prompt against the imported ECC commands catalog."""
     stripped = (raw_prompt or "").strip()
     if not stripped.startswith("/"):
@@ -161,9 +162,9 @@ class PluginScanResult:
     trust_score: int
     trust_badge: str  # VERIFIED | SCOPED | REVIEW | BLOCKED
     blocked: bool
-    findings: List[str] = field(default_factory=list)
+    findings: list[str] = field(default_factory=list)
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
 
@@ -171,9 +172,9 @@ class PluginScanner:
     """Static security & quality scanner for PAI custom plugins and SKILL.md bundles."""
 
     @staticmethod
-    def scan(manifest: Dict[str, Any], skill_text: str = "") -> PluginScanResult:
+    def scan(manifest: dict[str, Any], skill_text: str = "") -> PluginScanResult:
         score = 100
-        findings: List[str] = []
+        findings: list[str] = []
         critical_block = False
 
         combined_text = "\n".join([
@@ -265,13 +266,13 @@ class PluginBundleManager:
 
     def __init__(
         self,
-        plugins_json_path: Optional[Path] = None,
-        bundles_dir: Optional[Path] = None,
+        plugins_json_path: Path | None = None,
+        bundles_dir: Path | None = None,
     ) -> None:
         self.plugins_json_path = plugins_json_path or (Path.home() / ".pai" / "plugins.json")
         self.bundles_dir = bundles_dir or (Path.home() / ".pai" / "plugins")
 
-    def _load_legacy_plugins(self) -> List[Dict[str, Any]]:
+    def _load_legacy_plugins(self) -> list[dict[str, Any]]:
         if not self.plugins_json_path.is_file():
             return []
         try:
@@ -280,9 +281,9 @@ class PluginBundleManager:
         except Exception:
             return []
 
-    def _list_bundle_resources(self, bundle_dir: Path, root_boundary: Optional[Path] = None) -> List[str]:
+    def _list_bundle_resources(self, bundle_dir: Path, root_boundary: Path | None = None) -> list[str]:
         """Lists Level 3 scripts/ and references/ relative paths safely without traversal or symlinks."""
-        rels: List[str] = []
+        rels: list[str] = []
         try:
             root_real = (root_boundary or bundle_dir).resolve(strict=True)
         except Exception:
@@ -311,7 +312,7 @@ class PluginBundleManager:
         root_boundary: Path,
         default_scope: str = "global",
         workspace_source: str = "",
-    ) -> Optional[Dict[str, Any]]:
+    ) -> dict[str, Any] | None:
         """Loads and scans a SKILL.md (+ optional pai-plugin.json) directory fail-closed."""
         if not sub.is_dir() or ingest._is_symlink_or_reparse(sub):
             return None
@@ -333,7 +334,7 @@ class PluginBundleManager:
             return None
 
         try:
-            manifest: Dict[str, Any] = {}
+            manifest: dict[str, Any] = {}
             if manifest_path.is_file():
                 raw_m = json.loads(manifest_path.read_text(encoding="utf-8"))
                 if not isinstance(raw_m, dict):
@@ -383,10 +384,10 @@ class PluginBundleManager:
         except Exception:
             return None
 
-    def _load_directory_bundles(self) -> List[Dict[str, Any]]:
+    def _load_directory_bundles(self) -> list[dict[str, Any]]:
         if not self.bundles_dir.is_dir():
             return []
-        out: List[Dict[str, Any]] = []
+        out: list[dict[str, Any]] = []
         for sub in sorted(self.bundles_dir.iterdir()):
             item = self._hydrate_bundle_from_dir(sub, root_boundary=self.bundles_dir, default_scope="global")
             if item is not None:
@@ -397,7 +398,7 @@ class PluginBundleManager:
         self,
         workspace_dir: str | Path,
         include_external: bool = False,
-    ) -> List[Dict[str, Any]]:
+    ) -> list[dict[str, Any]]:
         """Discovers project-scoped SKILL.md bundles under <workspace>/.hugur/skills (plus opt-in .claude/.cursor/.agent)."""
         if not workspace_dir:
             return []
@@ -409,7 +410,7 @@ class PluginBundleManager:
         except Exception:
             return []
 
-        roots_to_scan: List[tuple[Path, str]] = [(ws_root / ".hugur" / "skills", ".hugur/skills")]
+        roots_to_scan: list[tuple[Path, str]] = [(ws_root / ".hugur" / "skills", ".hugur/skills")]
         if include_external:
             roots_to_scan.extend([
                 (ws_root / ".claude" / "skills", ".claude/skills"),
@@ -417,7 +418,7 @@ class PluginBundleManager:
                 (ws_root / ".agent" / "skills", ".agent/skills"),
             ])
 
-        out: List[Dict[str, Any]] = []
+        out: list[dict[str, Any]] = []
         seen_slugs: set[str] = set()
         for skills_root, src_label in roots_to_scan:
             if not skills_root.is_dir() or ingest._is_symlink_or_reparse(skills_root):
@@ -449,9 +450,9 @@ class PluginBundleManager:
         self,
         project_path: str = "",
         include_external: bool = False,
-    ) -> List[Dict[str, Any]]:
+    ) -> list[dict[str, Any]]:
         """Loads global bundles, legacy ~/.pai/plugins.json, and optional workspace-scoped skills with Trust Scan."""
-        merged: Dict[str, Dict[str, Any]] = {}
+        merged: dict[str, dict[str, Any]] = {}
         for item in self._load_legacy_plugins():
             pid = str(item.get("id") or "").strip()
             if not pid:
@@ -486,7 +487,7 @@ class PluginBundleManager:
         skill_id: str,
         project_path: str = "",
         include_external: bool = True,
-    ) -> Optional[Dict[str, Any]]:
+    ) -> dict[str, Any] | None:
         """Reads a plugin/skill's full SKILL.md, metadata, and Level 3 resources safely."""
         target = next(
             (
@@ -516,7 +517,7 @@ class PluginBundleManager:
             "skill_dir": target.get("skill_dir", ""),
         }
 
-    def save_workspace_skill(self, workspace_dir: str | Path, plugin: Dict[str, Any]) -> Tuple[bool, PluginScanResult]:
+    def save_workspace_skill(self, workspace_dir: str | Path, plugin: dict[str, Any]) -> tuple[bool, PluginScanResult]:
         """Saves a project-scoped SKILL.md bundle safely under <workspace>/.hugur/skills/<slug>/."""
         skill_text = str(plugin.get("raw_skill_md") or plugin.get("skill_prompt") or "")
         scan = PluginScanner.scan(plugin, skill_text=skill_text)
@@ -565,7 +566,7 @@ class PluginBundleManager:
             (target_dir / "SKILL.md").write_text(skill_text.strip() + "\n", encoding="utf-8")
         return True, scan
 
-    def save_plugin(self, plugin: Dict[str, Any], save_bundle_dir: bool = False) -> Tuple[bool, PluginScanResult]:
+    def save_plugin(self, plugin: dict[str, Any], save_bundle_dir: bool = False) -> tuple[bool, PluginScanResult]:
         """Validates with PluginScanner (rejecting unsafe plugins) and saves safely."""
         skill_text = str(plugin.get("raw_skill_md") or plugin.get("skill_prompt") or "")
         scan = PluginScanner.scan(plugin, skill_text=skill_text)
@@ -634,14 +635,14 @@ class PluginBundleManager:
     def select_active_skills(
         self,
         query: str = "",
-        base_catalog: Optional[Sequence[Dict[str, Any]]] = None,
+        base_catalog: Sequence[dict[str, Any]] | None = None,
         max_items: int = 6,
         project_path: str = "",
-        force_skill_ids: Optional[Sequence[str]] = None,
-    ) -> List[Dict[str, Any]]:
+        force_skill_ids: Sequence[str] | None = None,
+    ) -> list[dict[str, Any]]:
         """Ranks and selects active custom/learned/workspace/ECC skills using stopword-filtered matching & 3-stage disclosure."""
         all_custom = self.load_all_custom_plugins(project_path=project_path, include_external=False)
-        candidates: List[Dict[str, Any]] = []
+        candidates: list[dict[str, Any]] = []
         q_tokens = self._expand_semantic_tokens(query)
         forced_set = {str(fid).strip() for fid in (force_skill_ids or []) if str(fid).strip()}
         ecc_skills = load_ecc_skills_catalog() if (q_tokens or forced_set) else []
@@ -736,10 +737,10 @@ class PluginBundleManager:
     def format_active_skills_context(
         self,
         query: str = "",
-        base_catalog: Optional[Sequence[Dict[str, Any]]] = None,
+        base_catalog: Sequence[dict[str, Any]] | None = None,
         max_chars: int = 2400,
         project_path: str = "",
-        force_skill_ids: Optional[Sequence[str]] = None,
+        force_skill_ids: Sequence[str] | None = None,
     ) -> str:
         """Selects active skills with 3-stage progressive disclosure (Level 1 index -> Level 2 full body -> Level 3 file index)."""
         candidates = self.select_active_skills(
@@ -749,7 +750,7 @@ class PluginBundleManager:
             project_path=project_path,
             force_skill_ids=force_skill_ids,
         )
-        lines: List[str] = []
+        lines: list[str] = []
         used = 0
         expanded_skills = 0
         for c in candidates:
@@ -774,9 +775,9 @@ class PluginBundleManager:
         self,
         project_path: str = "",
         include_external: bool = False,
-    ) -> List[Dict[str, str]]:
+    ) -> list[dict[str, str]]:
         """Exports custom/learned/workspace skill `/slug` commands plus curated ECC slash commands."""
-        cmds: List[Dict[str, str]] = []
+        cmds: list[dict[str, str]] = []
         seen_cmds: set[str] = set()
         for p in self.load_all_custom_plugins(project_path=project_path, include_external=include_external):
             if not p.get("enabled", True) or p.get("scan_blocked"):
@@ -822,7 +823,7 @@ def resolve_skill_slash_command(
     raw_prompt: str,
     plugin_mgr: PluginBundleManager,
     project_path: str = "",
-) -> Optional[Dict[str, Any]]:
+) -> dict[str, Any] | None:
     """Matches `/skill <slug> [args]`, `/skill:<slug> [args]`, or `/<skill-slug> [args]` against active skills."""
     stripped = (raw_prompt or "").strip()
     if not stripped.startswith("/"):

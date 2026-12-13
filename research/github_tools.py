@@ -21,7 +21,7 @@ import sys
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 if __package__ == "research":
     from research import credential_store, ingest, internet_service, net_guard
@@ -46,9 +46,9 @@ def _resolve_repo_dir(project_path: str = "") -> Path:
     return Path.cwd().resolve()
 
 
-def _run_git(argv: List[str], cwd: Path, timeout: float = 20.0) -> Tuple[bool, str, str]:
+def _run_git(argv: list[str], cwd: Path, timeout: float = 20.0) -> tuple[bool, str, str]:
     try:
-        kwargs: Dict[str, Any] = {
+        kwargs: dict[str, Any] = {
             "cwd": str(cwd),
             "capture_output": True,
             "text": True,
@@ -71,7 +71,7 @@ def _github_auth_file() -> Path:
     return base / "github_auth.json"
 
 
-def save_github_token(token: str) -> Tuple[bool, str]:
+def save_github_token(token: str) -> tuple[bool, str]:
     t = (token or "").strip()
     auth_file = _github_auth_file()
     if not t:
@@ -100,7 +100,7 @@ def _read_vault_github_token() -> str:
         return ""
 
 
-def get_github_token_status() -> Dict[str, Any]:
+def get_github_token_status() -> dict[str, Any]:
     tok = _read_vault_github_token()
     if not tok:
         # Check environment cleanly without leaking secret
@@ -120,7 +120,7 @@ def _load_github_token() -> str:
         return env_tok
     # Optional read from Windows Git Credential Manager if user already signed in with Git
     try:
-        kwargs: Dict[str, Any] = {
+        kwargs: dict[str, Any] = {
             "input": "protocol=https\nhost=github.com\n\n",
             "capture_output": True,
             "text": True,
@@ -140,7 +140,7 @@ def _load_github_token() -> str:
     return ""
 
 
-def _parse_github_owner_repo(remote_url: str) -> Optional[Tuple[str, str]]:
+def _parse_github_owner_repo(remote_url: str) -> tuple[str, str] | None:
     u = (remote_url or "").strip()
     m = re.search(r"github\.com[:/](?P<owner>[A-Za-z0-9_.-]+)/(?P<repo>[A-Za-z0-9_.-]+?)(?:\.git)?/?$", u)
     if not m:
@@ -154,9 +154,9 @@ def _parse_github_owner_repo(remote_url: str) -> Optional[Tuple[str, str]]:
 def _github_api_request(
     endpoint: str,
     method: str = "GET",
-    payload: Optional[Dict[str, Any]] = None,
+    payload: dict[str, Any] | None = None,
     require_auth: bool = False,
-) -> Tuple[bool, Any, str]:
+) -> tuple[bool, Any, str]:
     if not internet_service.is_internet_enabled():
         return False, None, "Offline Air-Gap mode is active. Enable Internet access to reach GitHub API."
 
@@ -204,7 +204,7 @@ def _github_api_request(
         return False, None, f"GitHub API request error: {exc}"
 
 
-def get_git_status_report(project_path: str = "") -> Dict[str, Any]:
+def get_git_status_report(project_path: str = "") -> dict[str, Any]:
     """Inspects local Git status, branch, upstream ahead/behind, branches, and remote."""
     cwd = _resolve_repo_dir(project_path)
     ok_top, top_out, _ = _run_git(["rev-parse", "--show-toplevel"], cwd)
@@ -280,7 +280,7 @@ def get_git_status_report(project_path: str = "") -> Dict[str, Any]:
     }
 
 
-def get_github_ci_report(project_path: str = "", owner: str = "", repo: str = "") -> Dict[str, Any]:
+def get_github_ci_report(project_path: str = "", owner: str = "", repo: str = "") -> dict[str, Any]:
     """Fetches GitHub Actions workflow runs + local `.github/workflows` files."""
     cwd = _resolve_repo_dir(project_path)
     if not owner or not repo:
@@ -289,7 +289,7 @@ def get_github_ci_report(project_path: str = "", owner: str = "", repo: str = ""
         if parsed:
             owner, repo = parsed
 
-    local_workflows: List[str] = []
+    local_workflows: list[str] = []
     wf_dir = cwd / ".github" / "workflows"
     if wf_dir.is_dir():
         local_workflows = sorted(p.name for p in wf_dir.glob("*.y*ml") if p.is_file())
@@ -364,7 +364,7 @@ def get_github_ci_report(project_path: str = "", owner: str = "", repo: str = ""
     }
 
 
-def get_github_prs_report(project_path: str = "", owner: str = "", repo: str = "") -> Dict[str, Any]:
+def get_github_prs_report(project_path: str = "", owner: str = "", repo: str = "") -> dict[str, Any]:
     """Lists Pull Requests on GitHub remote cleanly."""
     cwd = _resolve_repo_dir(project_path)
     if not owner or not repo:
@@ -414,7 +414,7 @@ def get_github_prs_report(project_path: str = "", owner: str = "", repo: str = "
     }
 
 
-def execute_github_mutation(action_spec: Dict[str, Any]) -> Dict[str, Any]:
+def execute_github_mutation(action_spec: dict[str, Any]) -> dict[str, Any]:
     """Executes an explicitly approved Git / GitHub mutation cleanly."""
     op = str(action_spec.get("op") or "").lower()
     cwd = _resolve_repo_dir(str(action_spec.get("project_path") or ""))
@@ -567,7 +567,7 @@ def _extract_target_token(raw: str, keyword_pat: str, allowed_slash: bool = Fals
     return ""
 
 
-def detect_github_intent(prompt: str) -> Optional[Dict[str, Any]]:
+def detect_github_intent(prompt: str) -> dict[str, Any] | None:
     """Detects Git / GitHub workflows & slash commands (English + Singlish)."""
     raw = (prompt or "").strip()
     if not raw:
@@ -660,7 +660,7 @@ _ABANDONED_BACKPORTS = frozenset({
 })
 
 
-def get_git_file_archaeology(file_path: str, project_path: Optional[str] = None, limit: int = 12) -> Dict[str, Any]:
+def get_git_file_archaeology(file_path: str, project_path: str | None = None, limit: int = 12) -> dict[str, Any]:
     """Commit Archaeologist (offline local git history): traces origin, edits & co-changed files."""
     cwd = _resolve_repo_dir(project_path or "")
     clean_fp = (file_path or "").strip().strip("\"'`")
@@ -681,8 +681,8 @@ def get_git_file_archaeology(file_path: str, project_path: Optional[str] = None,
     if not ok or not out:
         return {"success": False, "error": err or f"No git history found for '{clean_fp}'."}
 
-    commits: List[Dict[str, str]] = []
-    companion_counts: Dict[str, int] = {}
+    commits: list[dict[str, str]] = []
+    companion_counts: dict[str, int] = {}
     for line in out.splitlines():
         if "|" in line and line.count("|") >= 3:
             parts = line.split("|", 3)
@@ -713,14 +713,14 @@ def get_git_file_archaeology(file_path: str, project_path: Optional[str] = None,
     return {"success": True, "kind": "github", "title": f"Archaeology: {clean_fp}", "commits": commits, "markdown": "\n".join(md)}
 
 
-def analyze_diff_scope_creep(project_path: Optional[str] = None, stated_intent: str = "") -> Dict[str, Any]:
+def analyze_diff_scope_creep(project_path: str | None = None, stated_intent: str = "") -> dict[str, Any]:
     """Scope Creep Detector (offline): inspects git diff against intent and classifies changes."""
     cwd = _resolve_repo_dir(project_path or "")
     ok_st, out_st, err_st = _run_git(["status", "--short"], cwd)
     if not ok_st:
         return {"success": False, "error": err_st or "Not a Git workspace."}
     ok_df, out_df, _ = _run_git(["diff", "--numstat"], cwd)
-    changed_files: List[Dict[str, Any]] = []
+    changed_files: list[dict[str, Any]] = []
     categories = {"code": 0, "tests": 0, "deps": 0, "config_ci": 0, "docs": 0}
     for line in out_df.splitlines():
         parts = line.split("\t")
@@ -743,7 +743,7 @@ def analyze_diff_scope_creep(project_path: Optional[str] = None, stated_intent: 
         categories[cat] += 1
         changed_files.append({"file": fp, "added": adds, "deleted": dels, "category": cat})
 
-    signals: List[str] = []
+    signals: list[str] = []
     if len(changed_files) > 10:
         signals.append(f"Broad diff footprint ({len(changed_files)} modified tracked files)")
     if categories["deps"] > 0 and categories["code"] > 0:
@@ -767,11 +767,11 @@ def analyze_diff_scope_creep(project_path: Optional[str] = None, stated_intent: 
     return {"success": True, "kind": "github", "title": "Scope Creep Audit", "dirty_count": len(out_st.splitlines()), "changed_files": changed_files, "signals": signals, "markdown": "\n".join(md)}
 
 
-def audit_dependency_manifest(project_path: Optional[str] = None) -> Dict[str, Any]:
+def audit_dependency_manifest(project_path: str | None = None) -> dict[str, Any]:
     """Dependency Doctor (offline): audits requirements.txt, pyproject.toml & package.json for footguns."""
     root = _resolve_repo_dir(project_path or "")
-    findings: List[Dict[str, str]] = []
-    scanned: List[str] = []
+    findings: list[dict[str, str]] = []
+    scanned: list[str] = []
 
     req_file = root / "requirements.txt"
     if req_file.is_file():
@@ -827,7 +827,7 @@ def audit_dependency_manifest(project_path: Optional[str] = None) -> Dict[str, A
     return {"success": True, "kind": "github", "title": "Dependency Doctor Report", "scanned": scanned, "findings": findings, "markdown": "\n".join(md)}
 
 
-def get_release_radar_report(project_path: Optional[str] = None, max_repos: int = 4) -> Dict[str, Any]:
+def get_release_radar_report(project_path: str | None = None, max_repos: int = 4) -> dict[str, Any]:
     """Release Radar (Air-Gap Gated): scans local manifest + GitHub releases for breaking/security signals."""
     offline_dep = audit_dependency_manifest(project_path)
     if not internet_service.is_internet_enabled():

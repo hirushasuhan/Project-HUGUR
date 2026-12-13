@@ -18,7 +18,6 @@ from __future__ import annotations
 import ipaddress
 import socket
 import urllib.parse
-from typing import List, Tuple, Union
 
 ALLOWED_SCHEMES = {"http", "https"}
 ALLOWED_PORTS = {80, 443}
@@ -65,7 +64,7 @@ class UrlRejected(ValueError):
     """Raised when a URL violates the outbound policy."""
 
 
-def is_ip_blocked(ip: Union[ipaddress.IPv4Address, ipaddress.IPv6Address]) -> bool:
+def is_ip_blocked(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     """Checks whether an IP address belongs to any blocked CIDR range."""
     if ip.version == 6:
         # Check direct IPv6 blocked networks first (including transition/embedded prefixes)
@@ -78,12 +77,12 @@ def is_ip_blocked(ip: Union[ipaddress.IPv4Address, ipaddress.IPv6Address]) -> bo
     return any(ip in net for net in BLOCKED_IPV4_NETWORKS)
 
 
-def validate_resolved_ips(ips: List[Union[str, ipaddress.IPv4Address, ipaddress.IPv6Address]],
-                          allow_private: bool = False) -> List[str]:
+def validate_resolved_ips(ips: list[str | ipaddress.IPv4Address | ipaddress.IPv6Address],
+                          allow_private: bool = False) -> list[str]:
     """Pure validator for resolved IP addresses."""
     if not ips:
         raise UrlRejected("no addresses resolved")
-    out: List[str] = []
+    out: list[str] = []
     for raw in ips:
         ip = ipaddress.ip_address(raw) if not isinstance(raw, (ipaddress.IPv4Address, ipaddress.IPv6Address)) else raw
         if not allow_private and is_ip_blocked(ip):
@@ -93,7 +92,7 @@ def validate_resolved_ips(ips: List[Union[str, ipaddress.IPv4Address, ipaddress.
     return out
 
 
-def validate_url(url: str, allow_private: bool = False) -> Tuple[urllib.parse.SplitResult, List[str]]:
+def validate_url(url: str, allow_private: bool = False) -> tuple[urllib.parse.SplitResult, list[str]]:
     """Returns (parsed_url, validated_ips) or raises UrlRejected."""
     if not isinstance(url, str) or not url:
         raise UrlRejected("empty URL")
@@ -161,7 +160,7 @@ def validate_url(url: str, allow_private: bool = False) -> Tuple[urllib.parse.Sp
         port = 443 if scheme == "https" else 80
 
     # Host validation: IP literal or DNS name
-    literal_ip: Union[ipaddress.IPv4Address, ipaddress.IPv6Address, None] = None
+    literal_ip: ipaddress.IPv4Address | ipaddress.IPv6Address | None = None
     if is_ipv6:
         try:
             literal_ip = ipaddress.IPv6Address(host_str)
@@ -194,6 +193,6 @@ def validate_url(url: str, allow_private: bool = False) -> Tuple[urllib.parse.Sp
     except socket.gaierror as e:
         raise UrlRejected(f"DNS resolution failed: {e}")
 
-    raw_ips: List[str] = [info[4][0].split("%")[0] for info in infos]
+    raw_ips: list[str] = [info[4][0].split("%")[0] for info in infos]
     validated_ips = validate_resolved_ips(raw_ips, allow_private=allow_private)
     return parts, validated_ips

@@ -33,7 +33,6 @@ import tempfile
 import time
 import uuid
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Tuple
 
 
 @dataclass
@@ -43,7 +42,7 @@ class SandboxResult:
     stdout: str
     stderr: str
     wall_time_sec: float
-    output_files: Dict[str, str] = None
+    output_files: dict[str, str] = None
 
 
 def is_bwrap_available() -> bool:
@@ -130,10 +129,10 @@ class LinuxSandbox:
         self,
         memory_mb: float = 512.0,
         timeout_sec: float = 5.0,
-        scratch_dir: Optional[str] = None,
+        scratch_dir: str | None = None,
         max_output_bytes: int = 65536,
-        extra_ro_binds: Optional[List[str]] = None,
-        extra_writable_dirs: Optional[List[str]] = None,
+        extra_ro_binds: list[str] | None = None,
+        extra_writable_dirs: list[str] | None = None,
     ):
         self.memory_mb = min(float(memory_mb), 2048.0)
         self.timeout_sec = min(float(timeout_sec), 30.0)
@@ -218,8 +217,8 @@ exec(code, {{'__name__': '__main__', '__file__': target}})
         self,
         launcher_path: str,
         script_path: str,
-        extra_args: Optional[List[str]] = None,
-        extra_env: Optional[Dict[str, str]] = None,
+        extra_args: list[str] | None = None,
+        extra_env: dict[str, str] | None = None,
     ) -> list[str]:
         """Constructs the complete bwrap command-line argument list."""
         bwrap_bin = shutil.which("bwrap")
@@ -314,8 +313,8 @@ exec(code, {{'__name__': '__main__', '__file__': target}})
     def execute(
         self,
         script_path: str,
-        args: Optional[List[str]] = None,
-        extra_env: Optional[Dict[str, str]] = None,
+        args: list[str] | None = None,
+        extra_env: dict[str, str] | None = None,
     ) -> SandboxResult:
         """
         Executes a Python script inside the bubblewrap sandbox with resource limits.
@@ -406,7 +405,7 @@ exec(code, {{'__name__': '__main__', '__file__': target}})
             )
 
 
-def probe_linux_boundary() -> Tuple[bool, str]:
+def probe_linux_boundary() -> tuple[bool, str]:
     """
     Behavioural Capability Probe for Linux (Bubblewrap Boundary, ADR-011 v2.1).
     Conducts live canary tests with positive control and parent-side verification:
