@@ -353,8 +353,201 @@ async function waitForBridgeReady(maxAttempts = 12, delayMs = 250) {
   return false;
 }
 
+// Runtime Accessibility Enhancer (WCAG 2.2 AA: H44, ARIA6, ARIA14, G131)
+const CONTROL_ACCESSIBLE_LABELS = Object.freeze({
+  "cid-custom-input": "Custom clarification answer",
+  "chat-file-input": "Attach file",
+  "chat-input": "Chat message",
+  "code-editor-textarea": "Code editor",
+  "mcp-registry-search": "Filter MCP registry",
+  "ecc-skills-search-input": "Search ECC skills",
+  "agency-search-input": "Search Agency and ECC roles",
+  "agency-division-filter": "Filter by division",
+  "github-token-input": "GitHub Personal Access Token",
+  "tool-search-query": "Web search query",
+  "humanizer-voice-sample": "Writing voice sample",
+  "humanizer-file-input": "Upload document for humanizer",
+  "humanizer-input-text": "Input text to analyze or humanize",
+  "humanizer-output-text": "Humanized output text",
+  "hire-role-title": "Specialist role title",
+  "hire-reports-to": "Reports to role",
+  "hire-charter": "Specialist mission charter",
+  "hire-skills": "Specialist skills",
+  "ticket-new-title": "New ticket title",
+  "ticket-new-assignee": "New ticket assignee",
+  "routine-new-title": "Recurring routine title",
+  "routine-new-role": "Recurring routine role",
+  "para-new-cat": "PARA memory category",
+  "para-new-name": "PARA memory topic",
+  "para-new-content": "PARA memory content",
+  "antigravity-task-input": "Antigravity task prompt",
+  "pai-dialog-input": "Dialog input",
+});
+
+let _a11yGeneratedIdCounter = 0;
+let _a11yObserver = null;
+
+function _escapeCssIdent(value) {
+  if (typeof CSS !== "undefined" && typeof CSS.escape === "function") {
+    return CSS.escape(value);
+  }
+  return String(value).replace(/([^\w-])/g, "\\$1");
+}
+
+function _hasProgrammaticLabel(control) {
+  if (!control || control.nodeType !== 1) return true;
+  if ((control.getAttribute("aria-label") || "").trim()) return true;
+  if ((control.getAttribute("aria-labelledby") || "").trim()) return true;
+  if (control.closest("label")) return true;
+  if (control.id) {
+    const escapedId = _escapeCssIdent(control.id);
+    if (document.querySelector(`label[for="${escapedId}"]`)) return true;
+  }
+  return false;
+}
+
+function _isLabelableFormControl(el) {
+  if (!el || el.nodeType !== 1) return false;
+  const tag = el.tagName;
+  if (tag === "SELECT" || tag === "TEXTAREA") return true;
+  if (tag === "INPUT") {
+    const type = (el.getAttribute("type") || "text").toLowerCase();
+    return type !== "hidden" && type !== "submit" && type !== "button" && type !== "reset";
+  }
+  return false;
+}
+
+function _collectMatchingElements(root, selector) {
+  const results = [];
+  if (!root) return results;
+  if (root.nodeType === 1 && typeof root.matches === "function" && root.matches(selector)) {
+    results.push(root);
+  }
+  if (typeof root.querySelectorAll === "function") {
+    root.querySelectorAll(selector).forEach((el) => results.push(el));
+  }
+  return results;
+}
+
+function enhanceControlAccessibility(root = document) {
+  if (!root) return;
+
+  // 1. Pair .form-group <label class="form-label"> missing `for` with its sibling control (H44)
+  const formGroups = _collectMatchingElements(root, ".form-group");
+  formGroups.forEach((group) => {
+    const labels = group.querySelectorAll("label.form-label:not([for])");
+    labels.forEach((label) => {
+      if (label.closest(".form-group") !== group) return;
+      if (label.querySelector("input, select, textarea")) return;
+
+      const candidates = group.querySelectorAll("input, select, textarea");
+      let target = null;
+      for (const candidate of candidates) {
+        if (candidate.closest(".form-group") !== group) continue;
+        if (!_isLabelableFormControl(candidate)) continue;
+        if (_hasProgrammaticLabel(candidate)) continue;
+        target = candidate;
+        break;
+      }
+
+      if (target) {
+        if (!target.id) {
+          _a11yGeneratedIdCounter += 1;
+          target.id = `hugur-a11y-field-${_a11yGeneratedIdCounter}`;
+        }
+        label.htmlFor = target.id;
+      }
+    });
+  });
+
+  // 2. Apply concise labels from central ID map (G131) or fallback for unlabeled controls
+  const controls = _collectMatchingElements(root, "input, select, textarea");
+  controls.forEach((control) => {
+    if (!_isLabelableFormControl(control)) return;
+    if (_hasProgrammaticLabel(control)) return;
+
+    const mappedLabel = control.id ? CONTROL_ACCESSIBLE_LABELS[control.id] : "";
+    if (mappedLabel) {
+      control.setAttribute("aria-label", mappedLabel);
+      return;
+    }
+
+    const fallback = (control.getAttribute("title") || control.getAttribute("placeholder") || "").trim();
+    if (fallback) {
+      control.setAttribute("aria-label", fallback);
+    }
+  });
+
+  // 3. Promote `title` to `aria-label` (ARIA6/ARIA14) and hide inner SVGs on icon-only buttons
+  const buttons = _collectMatchingElements(root, "button");
+  buttons.forEach((btn) => {
+    const visibleText = (btn.textContent || "").trim();
+    const hasReadableText = /[A-Za-z0-9]/.test(visibleText);
+    if (hasReadableText) return;
+
+    if (!(btn.getAttribute("aria-label") || "").trim() && !(btn.getAttribute("aria-labelledby") || "").trim()) {
+      const title = (btn.getAttribute("title") || "").trim();
+      if (title) {
+        btn.setAttribute("aria-label", title);
+      }
+    }
+
+    btn.querySelectorAll("svg").forEach((svg) => {
+      if (!svg.hasAttribute("aria-hidden")) {
+        svg.setAttribute("aria-hidden", "true");
+      }
+    });
+  });
+}
+
+function initAccessibilityEnhancer() {
+  enhanceControlAccessibility(document);
+
+  if (_a11yObserver) {
+    _a11yObserver.disconnect();
+  }
+
+  const chatMessagesEl = document.getElementById("chat-messages");
+  _a11yObserver = new MutationObserver((mutations) => {
+    for (const mutation of mutations) {
+      if (mutation.type !== "childList" || !mutation.addedNodes.length) continue;
+      for (const node of mutation.addedNodes) {
+        if (node.nodeType !== 1) continue;
+        if (chatMessagesEl && (node === chatMessagesEl || chatMessagesEl.contains(node))) continue;
+        enhanceControlAccessibility(node);
+      }
+    }
+  });
+
+  const observedContainers = new Set();
+  const containerIds = [
+    "toast-container",
+    "chat-attachments-tray",
+    "chat-history-list",
+    "cloud-providers-hub",
+    "mcp-servers-list",
+    "skills-grid",
+    "agency-catalog-grid",
+    "team-roster-grid",
+  ];
+  containerIds.forEach((id) => {
+    const el = document.getElementById(id);
+    if (el && el !== chatMessagesEl) observedContainers.add(el);
+  });
+  document.querySelectorAll(".modal-backdrop").forEach((modal) => {
+    if (modal !== chatMessagesEl) observedContainers.add(modal);
+  });
+
+  observedContainers.forEach((container) => {
+    _a11yObserver.observe(container, { childList: true, subtree: true });
+  });
+}
+
+window.enhanceControlAccessibility = enhanceControlAccessibility;
+
 // Initial Setup: Gate main window visibility until core resources finish loading
 document.addEventListener("DOMContentLoaded", async () => {
+  initAccessibilityEnhancer();
   const isTauri = Boolean(window.__TAURI__ || window.__TAURI_INTERNALS__);
   const browserOverlay = document.getElementById("startup-resource-overlay");
   if (!isTauri && browserOverlay) {
@@ -10450,7 +10643,7 @@ function initApiKeyModals() {
   const keyForm = document.getElementById("api-key-modal-form");
   const btnCloseKey = document.getElementById("btn-close-key-modal");
   const btnCancelKey = document.getElementById("btn-cancel-key-modal");
-  const btnToggleVis = document.getElementById("btn-toggle-key-visibility");
+  const btnToggleVis = document.getElementById("btn-toggle-modal-key-visibility");
   const keyInp = document.getElementById("key-modal-input");
 
   btnCloseKey?.addEventListener("click", closeApiKeyModal);

@@ -265,8 +265,11 @@
       // Tuning Profile & Actions Card
       const ctrlCard = _el("div", "hw-panel-card");
       const profRow = _el("div", "hw-panel-row");
-      profRow.appendChild(_el("label", "hw-panel-label", "KV & Context Profile"));
       const profSel = _el("select", "select-field");
+      profSel.id = "mcp-hw-profile-select";
+      const profLabel = _el("label", "hw-panel-label", "KV & Context Profile");
+      profLabel.htmlFor = profSel.id;
+      profRow.appendChild(profLabel);
       profSel.style.cssText = "font-size:12px;padding:4px 8px;min-width:190px;";
       [
         ["auto_balanced", "Auto Balanced"],
