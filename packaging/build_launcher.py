@@ -318,6 +318,29 @@ def _normalize_pe_timestamps(binary_path: Path, timestamp: int = 0) -> None:
     if num_rva_offset + 4 <= opt_offset + opt_size:
         num_dd = min(struct.unpack_from("<I", data, num_rva_offset)[0], 16)
 
+        # 0. Export Directory TimeDateStamp (DataDirectory[0])
+        if num_dd > 0 and dd_offset + 8 <= opt_offset + opt_size:
+            exp_rva, exp_size = struct.unpack_from("<II", data, dd_offset)
+            exp_off = rva_to_off(exp_rva) if (exp_rva and exp_size >= 8) else None
+            if exp_off is not None and exp_off + 8 <= len(data):
+                if struct.unpack_from("<I", data, exp_off + 4)[0] != ts_val:
+                    struct.pack_into("<I", data, exp_off + 4, ts_val)
+                    modified = True
+
+        # 1. Import Directory TimeDateStamp fields (DataDirectory[1])
+        if num_dd > 1 and dd_offset + 16 <= opt_offset + opt_size:
+            imp_rva, imp_size = struct.unpack_from("<II", data, dd_offset + 8)
+            imp_off = rva_to_off(imp_rva) if (imp_rva and imp_size >= 20) else None
+            if imp_off is not None:
+                pos = imp_off
+                while pos + 20 <= len(data) and (pos - imp_off) < imp_size:
+                    if data[pos : pos + 20] == b"\x00" * 20:
+                        break
+                    if struct.unpack_from("<I", data, pos + 4)[0] != ts_val:
+                        struct.pack_into("<I", data, pos + 4, ts_val)
+                        modified = True
+                    pos += 20
+
         # 2. Resource Directory (.rsrc) TimeDateStamp fields (DataDirectory[2])
         if num_dd > 2 and dd_offset + 24 <= opt_offset + opt_size:
             rsrc_rva, rsrc_size = struct.unpack_from("<II", data, dd_offset + 16)
@@ -426,13 +449,18 @@ def build_launcher(
         env = os.environ.copy()
         env["SOURCE_DATE_EPOCH"] = "1767225600"  # 2026-01-01 00:00:00 UTC
 
+        # Stage headers and sources inside isolated tmp_build_dir so compilation uses purely relative paths
+        for hdr in LAUNCHER_DIR.glob("*.h"):
+            if hdr.name != "trust_keys.h":
+                shutil.copy2(str(hdr), str(tmp_build_dir / hdr.name))
+
         # Generate trust_keys.h from trust.json into isolated temporary include dir
         generate_trust_keys_header(trust_src, tmp_build_dir / "trust_keys.h")
 
         if icon_path and Path(icon_path).is_file():
-            ico_resolved = Path(icon_path).resolve()
+            shutil.copy2(str(Path(icon_path).resolve()), str(tmp_build_dir / "pai.ico"))
             rc_file = tmp_build_dir / "launcher.rc"
-            rc_file.write_text(f'1 ICON "{ico_resolved.as_posix()}"\n', encoding="utf-8")
+            rc_file.write_text('1 ICON "pai.ico"\n', encoding="utf-8")
 
             if comp_type in ("gcc", "clang"):
                 windres = shutil.which("windres")
@@ -463,31 +491,35 @@ def build_launcher(
 
         extra_objs = [res_obj_name] if res_obj_name else []
         all_srcs = [src] + extra_srcs
+        rel_srcs: List[str] = []
+        for src_p in all_srcs:
+            shutil.copy2(str(src_p), str(tmp_build_dir / src_p.name))
+            rel_srcs.append(src_p.name)
         staged_out = tmp_build_dir / "pai.exe"
 
         if comp_type in ("gcc", "clang"):
             compile_flags = [f for f in flags if not f.startswith("-Wl,") and f != "-s"]
             link_flags = [f for f in flags if f.startswith("-Wl,") or f in ("-s", "-municode")]
-            inc_flags = ["-I.", f"-I{LAUNCHER_DIR}"]
+            inc_flags = ["-I."]
             repro_flags = [
                 "-frandom-seed=pai-launcher",
                 f"-ffile-prefix-map={tmp_build_dir}=/pai_build",
-                f"-ffile-prefix-map={LAUNCHER_DIR}=/pai_src",
+                f"-ffile-prefix-map={tmp_build_dir.as_posix()}=/pai_build",
             ]
             obj_names: List[str] = []
-            for idx, src_p in enumerate(all_srcs):
-                obj_name = f"obj_{idx}_{src_p.stem}.o"
+            for idx, src_name in enumerate(rel_srcs):
+                obj_name = f"obj_{idx}_{Path(src_name).stem}.o"
                 c_cmd = (
                     [comp_exec]
                     + inc_flags
                     + compile_flags
                     + repro_flags
-                    + ["-c", str(src_p), "-o", obj_name]
+                    + ["-c", src_name, "-o", obj_name]
                 )
                 c_proc = subprocess.run(c_cmd, cwd=str(tmp_build_dir), capture_output=True, text=True, env=env)
                 if c_proc.returncode != 0:
                     raise LauncherBuildError(
-                        f"Launcher compilation failed for {src_p.name} (exit code {c_proc.returncode}):\n"
+                        f"Launcher compilation failed for {src_name} (exit code {c_proc.returncode}):\n"
                         f"{c_proc.stderr}\n{c_proc.stdout}"
                     )
                 obj_names.append(obj_name)
@@ -508,13 +540,13 @@ def build_launcher(
                     f"Launcher link failed with exit code {proc.returncode}:\n{proc.stderr}\n{proc.stdout}"
                 )
         elif comp_type == "cl":
-            inc_flags = ["/I.", f"/I{LAUNCHER_DIR}"]
+            inc_flags = ["/I."]
             cmd = (
                 [comp_exec]
                 + inc_flags
                 + flags
                 + ["/Fo.\\"]
-                + [str(p) for p in all_srcs]
+                + rel_srcs
                 + extra_objs
                 + ["/Fe:pai.exe"]
                 + LINK_FLAGS_MSVC

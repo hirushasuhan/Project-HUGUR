@@ -125,7 +125,7 @@ class TestLauncherAndZipP2(unittest.TestCase):
             )
 
         # Build reference launcher in an isolated class temp directory with an ephemeral test trust root
-        cls.class_tmp = tempfile.mkdtemp(prefix="pai_p2_class_")
+        cls.class_tmp = str(Path(tempfile.mkdtemp(prefix="pai_p2_class_")).resolve())
         cls.core_binary_sha256 = sha256_file(cls.binary_path)
         cls.test_priv = os.urandom(32)
         cls.test_pub = ed25519_ref.secret_to_public(cls.test_priv)
@@ -167,7 +167,7 @@ class TestLauncherAndZipP2(unittest.TestCase):
         shutil.rmtree(cls.class_tmp, ignore_errors=True)
 
     def setUp(self) -> None:
-        self.tmp_dir = tempfile.mkdtemp(prefix="pai_p2_test_")
+        self.tmp_dir = str(Path(tempfile.mkdtemp(prefix="pai_p2_test_")).resolve())
         self.out_dir = Path(self.tmp_dir) / "payload"
         self.isolated_pai_dir = Path(self.tmp_dir) / "isolated_pai_profile"
         self.isolated_pai_dir.mkdir(parents=True, exist_ok=True)
@@ -372,10 +372,10 @@ class TestLauncherAndZipP2(unittest.TestCase):
             self.assertIsNone(env_seen["PYTHONHOME"])
             self.assertIsNone(env_seen["PYTHONSTARTUP"])
 
-            expected_core_bin = str((inst / "bin" / "pai-core.exe").resolve())
-            self.assertEqual(env_seen["PAI_CORE_BIN"], expected_core_bin)
+            expected_core_bin = (inst / "bin" / "pai-core.exe").resolve()
+            self.assertEqual(Path(env_seen["PAI_CORE_BIN"]).resolve(), expected_core_bin)
             self.assertEqual(env_seen["PAI_CORE_SHA256"], self.core_binary_sha256)
-            self.assertEqual(env_seen["PAI_INSTALL_DIR"], str(inst.resolve()))
+            self.assertEqual(Path(env_seen["PAI_INSTALL_DIR"]).resolve(), inst.resolve())
         finally:
             (inst / "research" / "pai.py").write_bytes(orig_pai_py)
             probe_py.unlink(missing_ok=True)
@@ -507,12 +507,22 @@ class TestLauncherAndZipP2(unittest.TestCase):
         bin1 = build_launcher(dir1 / "bin" / "pai.exe")
         bin2 = build_launcher(dir2 / "bin" / "pai.exe")
 
+        b1 = bin1.read_bytes()
+        b2 = bin2.read_bytes()
+        diff_hint = ""
+        if b1 != b2:
+            first_diff = next((i for i, (x, y) in enumerate(zip(b1, b2)) if x != y), min(len(b1), len(b2)))
+            diff_hint = (
+                f" (len1={len(b1)}, len2={len(b2)}, first_diff=0x{first_diff:x}: "
+                f"b1={b1[first_diff:first_diff+16].hex()} vs b2={b2[first_diff:first_diff+16].hex()})"
+            )
+
         self.assertEqual(
             sha256_file(bin1),
             sha256_file(bin2),
-            "Compiler output must be bit-for-bit reproducible via SOURCE_DATE_EPOCH",
+            f"Compiler output must be bit-for-bit reproducible via SOURCE_DATE_EPOCH{diff_hint}",
         )
-        self.assertEqual(bin1.read_bytes(), bin2.read_bytes())
+        self.assertEqual(b1, b2)
 
     def test_13_imported_dlls_safety(self) -> None:
         """

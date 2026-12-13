@@ -72,7 +72,7 @@ class TestInstallerP5(unittest.TestCase):
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
         from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat, PublicFormat
 
-        cls.key_tmp_dir = tempfile.mkdtemp(prefix="pai_p5_keys_")
+        cls.key_tmp_dir = str(Path(tempfile.mkdtemp(prefix="pai_p5_keys_")).resolve())
         priv_key = Ed25519PrivateKey.generate()
         cls.test_sign_key_bytes = priv_key.private_bytes(Encoding.Raw, PrivateFormat.Raw, NoEncryption())
         pub_bytes = priv_key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
@@ -120,7 +120,7 @@ class TestInstallerP5(unittest.TestCase):
                 pass
 
     def setUp(self) -> None:
-        self.tmp_dir = tempfile.mkdtemp(prefix="pai_p5_test_")
+        self.tmp_dir = str(Path(tempfile.mkdtemp(prefix="pai_p5_test_")).resolve())
         self.test_subkeys: List[str] = []
 
     def tearDown(self) -> None:
