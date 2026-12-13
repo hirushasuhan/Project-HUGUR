@@ -4,42 +4,57 @@
  */
 
 let API_BASE = "http://127.0.0.1:8765";
-let PAI_BRIDGE_TOKEN = "";
 
-// Wrap window.fetch to inject X-PAI-Token and rewrite API_BASE if bound port changes
-const _originalFetch = window.fetch;
-window.fetch = async function(resource, init = {}) {
-  let url = resource;
-  if (typeof resource === "string") {
-    if (resource.startsWith("http://127.0.0.1:8765")) {
-      url = resource.replace("http://127.0.0.1:8765", API_BASE);
-    }
-  } else if (resource instanceof Request) {
-    let reqUrl = resource.url;
-    if (reqUrl.startsWith("http://127.0.0.1:8765")) {
-      reqUrl = reqUrl.replace("http://127.0.0.1:8765", API_BASE);
-      resource = new Request(reqUrl, resource);
-    }
-  }
-  init = init || {};
-  init.headers = init.headers || {};
-  if (PAI_BRIDGE_TOKEN) {
-    if (init.headers instanceof Headers) {
-      if (!init.headers.has("X-PAI-Token")) {
-        init.headers.set("X-PAI-Token", PAI_BRIDGE_TOKEN);
+// Keep loopback bridge token in private IIFE closure scope (never exposed on window)
+// and wrap window.fetch to inject X-PAI-Token and rewrite API_BASE if bound port changes.
+const _bridgeAuth = (() => {
+  let _token = "";
+  const _originalFetch = window.fetch;
+
+  window.fetch = async function(resource, init = {}) {
+    let url = resource;
+    if (typeof resource === "string") {
+      if (resource.startsWith("http://127.0.0.1:8765")) {
+        url = resource.replace("http://127.0.0.1:8765", API_BASE);
       }
-    } else if (Array.isArray(init.headers)) {
-      if (!init.headers.some(([k]) => k.toLowerCase() === "x-pai-token")) {
-        init.headers.push(["X-PAI-Token", PAI_BRIDGE_TOKEN]);
-      }
-    } else {
-      if (!init.headers["X-PAI-Token"] && !init.headers["x-pai-token"]) {
-        init.headers["X-PAI-Token"] = PAI_BRIDGE_TOKEN;
+    } else if (resource instanceof Request) {
+      let reqUrl = resource.url;
+      if (reqUrl.startsWith("http://127.0.0.1:8765")) {
+        reqUrl = reqUrl.replace("http://127.0.0.1:8765", API_BASE);
+        resource = new Request(reqUrl, resource);
       }
     }
-  }
-  return _originalFetch.call(this, url, init);
-};
+    init = init || {};
+    init.headers = init.headers || {};
+    if (_token) {
+      if (init.headers instanceof Headers) {
+        if (!init.headers.has("X-PAI-Token")) {
+          init.headers.set("X-PAI-Token", _token);
+        }
+      } else if (Array.isArray(init.headers)) {
+        if (!init.headers.some(([k]) => k.toLowerCase() === "x-pai-token")) {
+          init.headers.push(["X-PAI-Token", _token]);
+        }
+      } else {
+        if (!init.headers["X-PAI-Token"] && !init.headers["x-pai-token"]) {
+          init.headers["X-PAI-Token"] = _token;
+        }
+      }
+    }
+    return _originalFetch.call(this, url, init);
+  };
+
+  return Object.freeze({
+    setToken(nextToken) {
+      if (typeof nextToken === "string" && nextToken) {
+        _token = nextToken;
+      }
+    },
+    hasToken() {
+      return Boolean(_token);
+    },
+  });
+})();
 
 // Sanitizes external URLs before inserting into anchor href attributes (FINDING-09)
 function sanitizeUrl(rawUrl) {
@@ -66,7 +81,7 @@ async function hugurOpenExternalUrl(rawUrl) {
     return false;
   }
   const isTauri = Boolean(window.__TAURI__ || window.__TAURI_INTERNALS__);
-  if (isTauri && API_BASE && PAI_BRIDGE_TOKEN) {
+  if (isTauri && API_BASE && _bridgeAuth.hasToken()) {
     try {
       const resp = await fetch(`${API_BASE}/api/desktop/open_url`, {
         method: "POST",
@@ -122,7 +137,7 @@ async function initBridgeConfig() {
       const params = new URLSearchParams(hash.replace(/^#/, ""));
       const hashToken = params.get("token");
       const hashPort = params.get("port");
-      if (hashToken) PAI_BRIDGE_TOKEN = hashToken;
+      if (hashToken) _bridgeAuth.setToken(hashToken);
       if (hashPort) API_BASE = `http://127.0.0.1:${hashPort}`;
     }
   } catch (_) {}
@@ -132,12 +147,10 @@ async function initBridgeConfig() {
     const cfg = await invokeTauri("get_bridge_config");
     if (cfg && typeof cfg === "object") {
       if (cfg.port) API_BASE = `http://127.0.0.1:${cfg.port}`;
-      if (cfg.token) PAI_BRIDGE_TOKEN = cfg.token;
+      if (cfg.token) _bridgeAuth.setToken(cfg.token);
     }
   } catch (_) {}
 
-  window.PAI_BRIDGE_TOKEN = PAI_BRIDGE_TOKEN;
-  window.__HUGUR_BRIDGE_TOKEN__ = PAI_BRIDGE_TOKEN;
   window.__HUGUR_API_BASE__ = API_BASE;
 }
 
@@ -371,6 +384,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   setupHumanizerTool();
   setupUpdateSystem();
   setupMemoryOptimizer();
+  setupDeveloperLocalServer();
   setupDesktopContextMenu();
 
   await reportStartupProgress("Loading AI models, hardware profile & storage...", 48);
@@ -815,6 +829,7 @@ function switchTab(tab) {
     tools: "Tools",
     search: "Tools › Web Knowledge",
     team: "HUGUR Cowork & AI Team Workstation",
+    developer: "Developer",
     settings: "Settings & System"
   };
   const viewBreadcrumb = document.getElementById("current-view-name");
@@ -865,6 +880,11 @@ function switchTab(tab) {
   if (tab === "settings") {
     loadSystemCapabilities();
     loadDoctorTelemetry();
+  }
+  if (tab === "developer") {
+    if (typeof onEnterDeveloperTab === "function") onEnterDeveloperTab();
+  } else {
+    if (typeof onLeaveDeveloperTab === "function") onLeaveDeveloperTab();
   }
 }
 
@@ -1541,17 +1561,17 @@ function renderChatAttachmentsTray() {
       <svg class="att-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>
       <span class="att-name">${escapeHtml(att.name)}</span>
       <span class="att-size">${att.size_str}</span>
-      <button type="button" class="att-remove" onclick="removeChatAttachment(${idx})" title="Remove attachment">&times;</button>
+      <button type="button" class="att-remove" data-action="remove-chat-attachment" data-att-idx="${idx}" title="Remove attachment">&times;</button>
     </div>
   `).join("");
 }
 
-window.removeChatAttachment = function(idx) {
+function removeChatAttachment(idx) {
   if (idx >= 0 && idx < currentChatAttachments.length) {
     currentChatAttachments.splice(idx, 1);
     renderChatAttachmentsTray();
   }
-};
+}
 
 async function parseAndAddAttachment(file) {
   if (!file) return;
@@ -3254,20 +3274,160 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
   }
 }
 
+const _streamContainerStates = new WeakMap();
+const _hybridSlotStates = new WeakMap();
+
+function resetStreamingContainerState(containerEl) {
+  if (!containerEl) return;
+  _streamContainerStates.delete(containerEl);
+  _hybridSlotStates.delete(containerEl);
+  if (containerEl.children && containerEl.children.length) {
+    for (let i = 0; i < containerEl.children.length; i++) {
+      const child = containerEl.children[i];
+      _streamContainerStates.delete(child);
+      _hybridSlotStates.delete(child);
+    }
+  }
+}
+
+function _advanceMarkdownStreamBoundary(text, state) {
+  const len = text.length;
+  let pos = state.scanPos;
+
+  while (pos < len) {
+    const nlIdx = text.indexOf("\n", pos);
+    if (nlIdx === -1) {
+      break;
+    }
+    const rawEnd = nlIdx > pos && text.charCodeAt(nlIdx - 1) === 13 ? nlIdx - 1 : nlIdx;
+    const line = text.slice(pos, rawEnd);
+    const lineEnd = nlIdx + 1;
+
+    if (state.inFence) {
+      const closeIdx = line.indexOf("```");
+      if (closeIdx !== -1) {
+        state.inFence = false;
+        const afterClose = line.slice(closeIdx + 3);
+        if (/```[a-zA-Z0-9_\-]*$/.test(afterClose)) {
+          state.inFence = true;
+        } else if (!afterClose.trim()) {
+          state.committedEnd = lineEnd;
+        }
+      }
+    } else if (/```[a-zA-Z0-9_\-]*$/.test(line)) {
+      state.inFence = true;
+    } else if (!line.trim()) {
+      state.committedEnd = lineEnd;
+    }
+
+    pos = lineEnd;
+  }
+
+  state.scanPos = pos;
+  state.lastText = text;
+  return state.committedEnd;
+}
+
+function _appendHtmlBefore(containerEl, html, beforeNode) {
+  if (!html) return;
+  const tmp = document.createElement("div");
+  tmp.innerHTML = html;
+  if (typeof document.createDocumentFragment === "function") {
+    const frag = document.createDocumentFragment();
+    while (tmp.firstChild) {
+      frag.appendChild(tmp.firstChild);
+    }
+    containerEl.insertBefore(frag, beforeNode);
+  } else {
+    while (tmp.firstChild) {
+      containerEl.insertBefore(tmp.firstChild, beforeNode);
+    }
+  }
+}
+
+function _renderIncrementalMarkdown(containerEl, raw) {
+  let state = _streamContainerStates.get(containerEl);
+  const needsReset =
+    !state ||
+    state.mode !== "markdown" ||
+    !state.tailEl ||
+    state.tailEl.parentNode !== containerEl ||
+    !raw.startsWith(state.lastText);
+
+  if (needsReset) {
+    containerEl.innerHTML = "";
+    const tailEl = document.createElement("div");
+    tailEl.className = "stream-md-tail";
+    containerEl.appendChild(tailEl);
+    state = {
+      mode: "markdown",
+      committedEnd: 0,
+      scanPos: 0,
+      inFence: false,
+      lastText: "",
+      lastTailText: "",
+      tailEl,
+    };
+    _streamContainerStates.set(containerEl, state);
+  }
+
+  if (raw === state.lastText) {
+    return;
+  }
+
+  const prevCommittedEnd = state.committedEnd;
+  const nextCommittedEnd = _advanceMarkdownStreamBoundary(raw, state);
+  if (nextCommittedEnd > prevCommittedEnd) {
+    const newlyCommitted = raw.slice(prevCommittedEnd, nextCommittedEnd);
+    if (newlyCommitted.trim()) {
+      _appendHtmlBefore(containerEl, formatMarkdown(newlyCommitted), state.tailEl);
+    }
+  }
+
+  const tailText = raw.slice(nextCommittedEnd);
+  if (tailText !== state.lastTailText) {
+    state.tailEl.innerHTML = tailText ? formatMarkdown(tailText) : "";
+    state.lastTailText = tailText;
+  }
+}
+
 function renderHybridContentIntoContainer(containerEl, text, opts = {}) {
   if (!containerEl) return false;
   const raw = String(text || "");
   const host = window.HugurOpenUIHost;
   const isStreaming = !!opts.isStreaming;
+  let containerState = _streamContainerStates.get(containerEl);
 
   if (!host || !host.hasOpenUISegments(raw)) {
+    if (containerState && containerState.mode === "hybrid") {
+      if (host) host.unmountContainer(containerEl);
+      resetStreamingContainerState(containerEl);
+    }
+    if (isStreaming) {
+      _renderIncrementalMarkdown(containerEl, raw);
+      return false;
+    }
     if (host) host.unmountContainer(containerEl);
+    resetStreamingContainerState(containerEl);
     containerEl.innerHTML = formatMarkdown(raw);
     return false;
   }
 
-  const segments = host.parseHybridSegments(raw, isStreaming);
+  if (!containerState || containerState.mode !== "hybrid") {
+    if (containerState) {
+      resetStreamingContainerState(containerEl);
+      containerEl.innerHTML = "";
+    }
+    containerState = {
+      mode: "hybrid",
+      parseState: { committedOffset: 0, committedPrefix: "", committedSegments: [] },
+    };
+    _streamContainerStates.set(containerEl, containerState);
+  }
+
+  const segments = host.parseHybridSegments(raw, isStreaming, containerState.parseState);
   if (!segments.length) {
+    resetStreamingContainerState(containerEl);
     containerEl.innerHTML = formatMarkdown(raw);
     return false;
   }
@@ -3277,6 +3437,7 @@ function renderHybridContentIntoContainer(containerEl, text, opts = {}) {
     const last = containerEl.lastElementChild;
     if (last) {
       host.unmountContainer(last);
+      resetStreamingContainerState(last);
       containerEl.removeChild(last);
     }
   }
@@ -3306,6 +3467,7 @@ function renderHybridContentIntoContainer(containerEl, text, opts = {}) {
     let slot = containerEl.children[idx];
     if (slot && slot.getAttribute("data-seg-type") !== seg.type) {
       host.unmountContainer(slot);
+      resetStreamingContainerState(slot);
       const replacement = document.createElement("div");
       containerEl.replaceChild(replacement, slot);
       slot = replacement;
@@ -3317,16 +3479,19 @@ function renderHybridContentIntoContainer(containerEl, text, opts = {}) {
     slot.setAttribute("data-seg-idx", String(idx));
     slot.setAttribute("data-seg-type", seg.type);
 
+    const prevSlot = _hybridSlotStates.get(slot);
+
     if (seg.type === "openui") {
       hasOpenUI = true;
       slot.className = "hugur-openui-slot";
+      const segStreaming = isStreaming && !seg.complete;
       const segInitial =
         opts.initialState && typeof opts.initialState === "object" && Object.prototype.hasOwnProperty.call(opts.initialState, String(idx))
           ? opts.initialState[String(idx)]
           : (idx === 0 ? opts.initialState : undefined);
       host.mountOrUpdate(slot, {
         response: seg.content,
-        isStreaming: isStreaming && !seg.complete,
+        isStreaming: segStreaming,
         initialState: segInitial || undefined,
         onStateUpdate: typeof opts.onStateUpdate === "function"
           ? (nextState) => opts.onStateUpdate(idx, nextState)
@@ -3334,11 +3499,41 @@ function renderHybridContentIntoContainer(containerEl, text, opts = {}) {
         onContinueChat,
         onConfirmMutation,
       });
+      _hybridSlotStates.set(slot, {
+        type: "openui",
+        content: seg.content,
+        isStreaming: segStreaming,
+      });
     } else {
       slot.className = "hugur-md-seg";
-      slot.innerHTML = formatMarkdown(seg.content);
+      const isTrailingStreamingMd = isStreaming && idx === segments.length - 1;
+      if (prevSlot && prevSlot.type === "markdown" && prevSlot.content === seg.content) {
+        if (prevSlot.isStreaming !== isTrailingStreamingMd) {
+          _hybridSlotStates.set(slot, {
+            type: "markdown",
+            content: seg.content,
+            isStreaming: isTrailingStreamingMd,
+          });
+        }
+        return;
+      }
+      if (isTrailingStreamingMd) {
+        _renderIncrementalMarkdown(slot, seg.content);
+      } else {
+        resetStreamingContainerState(slot);
+        slot.innerHTML = formatMarkdown(seg.content);
+      }
+      _hybridSlotStates.set(slot, {
+        type: "markdown",
+        content: seg.content,
+        isStreaming: isTrailingStreamingMd,
+      });
     }
   });
+
+  if (!isStreaming) {
+    containerState.parseState = { committedOffset: 0, committedPrefix: "", committedSegments: [] };
+  }
 
   return hasOpenUI;
 }
@@ -3349,6 +3544,11 @@ function renderStreamingJobPreview(jobInfo) {
   if (!botMsgEl) return;
   const body = botMsgEl.querySelector(".msg-body");
   if (!body) return;
+
+  // Read scroll proximity strictly before any DOM writes to avoid forced synchronous layout
+  const shouldAutoScroll =
+    !!(jobInfo.streamText && messagesList) &&
+    (messagesList.scrollHeight - messagesList.scrollTop - messagesList.clientHeight) < 220;
 
   let statusLine = body.querySelector(".loading-status-line");
   if (statusLine && jobInfo.lastPhase) {
@@ -3380,11 +3580,8 @@ function renderStreamingJobPreview(jobInfo) {
       }
     }
     renderHybridContentIntoContainer(liveBox, jobInfo.streamText, { isStreaming: true });
-    if (messagesList) {
-      const distFromBottom = messagesList.scrollHeight - messagesList.scrollTop - messagesList.clientHeight;
-      if (distFromBottom < 220) {
-        messagesList.scrollTop = messagesList.scrollHeight;
-      }
+    if (shouldAutoScroll && messagesList) {
+      messagesList.scrollTop = 1e9;
     }
   }
 }
@@ -3544,6 +3741,7 @@ async function streamChatJobUntilComplete(taskId) {
         const liveBox = botMsgEl?.querySelector(".stream-live-content");
         if (liveBox) {
           window.HugurOpenUIHost?.unmountContainer(liveBox);
+          resetStreamingContainerState(liveBox);
           liveBox.innerHTML = "";
         }
         scheduleRender();
@@ -4243,6 +4441,10 @@ function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "",
   if (window.HugurOpenUIHost && typeof window.HugurOpenUIHost.unmountContainer === "function") {
     window.HugurOpenUIHost.unmountContainer(body);
   }
+  const existingLiveBox = body.querySelector(".stream-live-content");
+  if (existingLiveBox) {
+    resetStreamingContainerState(existingLiveBox);
+  }
   body.classList.remove("loading-indicator");
 
   let html = "";
@@ -4812,7 +5014,7 @@ function updateAssistantTeamMessage(id, data, userPrompt = "") {
   if (data.saved_files && data.saved_files.length > 0) {
     filesHtml = `
       <div class="chat-team-files-list">
-        ${data.saved_files.map(f => `<span class="team-file-pill" onclick="switchTab('projects'); openProjectFile('${activeProjectPath}', '${escapeHtml(f)}');">${SVG_ICONS.file} ${escapeHtml(f)}</span>`).join("")}
+        ${data.saved_files.map(f => `<span class="team-file-pill" data-action="open-team-file" data-project-path="${escapeHtml(activeProjectPath)}" data-file-path="${escapeHtml(f)}">${SVG_ICONS.file} ${escapeHtml(f)}</span>`).join("")}
       </div>
     `;
   }
@@ -4924,7 +5126,7 @@ function updateAssistantMessageImage(id, dataUrl, prompt, model, filename) {
   body.innerHTML = `
     <div class="chat-image-card">
       <div class="image-preview-wrap">
-        <img src="${dataUrl}" alt="${escapeHtml(prompt)}" class="generated-chat-image" onclick="window.open('${dataUrl}', '_blank')" />
+        <img src="${escapeHtml(dataUrl)}" alt="${escapeHtml(prompt)}" class="generated-chat-image" data-action="open-generated-image" data-image-url="${escapeHtml(dataUrl)}" />
       </div>
       <div class="image-actions">
         <div class="image-info">
@@ -5613,7 +5815,7 @@ function renderFileTree(files, basePath) {
     fileTreeContainer.innerHTML = `
       <div class="file-tree-empty text-muted">
         <p class="mb-2">No code or text files found in project.</p>
-        <button type="button" class="btn btn-secondary btn-sm" onclick="btnNewFile.click()">Create First File</button>
+        <button type="button" class="btn btn-secondary btn-sm" data-action="create-first-file">Create First File</button>
       </div>
     `;
     return;
@@ -7945,7 +8147,9 @@ function renderSkillsList(skills) {
     const card = document.createElement("div");
     card.className = `skill-card ${skill.enabled ? "active" : ""}`;
 
-    const iconSvg = SVG_ICONS[skill.icon] || SVG_ICONS.zap || SVG_ICONS.shield;
+    const iconSvg = (typeof skill.icon === "string" && Object.prototype.hasOwnProperty.call(SVG_ICONS, skill.icon))
+      ? SVG_ICONS[skill.icon]
+      : (SVG_ICONS.zap || SVG_ICONS.shield);
     const isCore = ["internet", "factcheck", "ai_team", "project_workspace", "image_gen", "antigravity", "router"].includes(skill.id);
     const isCustom = !isCore;
     const deleteBtnHtml = isCustom ? `
@@ -7954,11 +8158,11 @@ function renderSkillsList(skills) {
       </button>
     ` : '';
 
-    const trustScore = typeof skill.trust_score === "number" ? skill.trust_score : 100;
+    const trustScore = Number.isFinite(skill.trust_score) ? skill.trust_score : 100;
     const trustBadge = skill.trust_badge || "CORE";
     const trustClass = trustBadge === "BLOCKED" ? "lockdown" : (trustBadge === "REVIEW" ? "vault" : "live");
     const isAutoLearned = !!(skill.auto_learned || String(skill.id || "").startsWith("learned_"));
-    const usageCount = typeof skill.usage_count === "number" ? skill.usage_count : 0;
+    const usageCount = Number.isFinite(skill.usage_count) ? skill.usage_count : 0;
     const slashCmd = skill.slash_command || (skill.slug ? `/${skill.slug}` : "");
     const scopePill = skill.scope === "project"
       ? `<span class="skill-scope-pill project">${escapeHtml(skill.workspace_source || ".hugur/skills")}</span>`
@@ -7984,7 +8188,7 @@ function renderSkillsList(skills) {
         </div>
         <div class="flex-center-gap">
           <label class="switch">
-            <input type="checkbox" class="skill-toggle-input" data-id="${skill.id}" ${skill.enabled ? "checked" : ""} />
+            <input type="checkbox" class="skill-toggle-input" data-id="${escapeHtml(skill.id)}" ${skill.enabled ? "checked" : ""} />
             <span class="slider"></span>
           </label>
           ${deleteBtnHtml}
@@ -8650,8 +8854,7 @@ async function loadModelStoragePath() {
 
 async function loadInstalledModels() {
   try {
-    const res = await fetch(`${API_BASE}/api/system/preflight`);
-    const data = await res.json();
+    const data = await fetchSystemPreflight();
     if (data.models) {
       availableModels = data.models.installed || [];
       renderInstalledModels(availableModels);
@@ -11947,8 +12150,6 @@ async function loadDoctorTelemetry() {
     if (btnOpenHw && !btnOpenHw._boundHw) {
       btnOpenHw._boundHw = true;
       btnOpenHw.addEventListener("click", async () => {
-        window.PAI_BRIDGE_TOKEN = PAI_BRIDGE_TOKEN;
-        window.__HUGUR_BRIDGE_TOKEN__ = PAI_BRIDGE_TOKEN;
         window.__HUGUR_API_BASE__ = API_BASE;
         if (window.HugurMcpAppHost && typeof window.HugurMcpAppHost.openPane === "function") {
           try {
@@ -12208,6 +12409,18 @@ function initLiveEnvironmentTelemetry() {
 let preflightPollTimer = null;
 let preflightDismissed = false;
 let preflightPollInFlight = false;
+let preflightRequestInFlight = null;
+
+function fetchSystemPreflight() {
+  if (!preflightRequestInFlight) {
+    preflightRequestInFlight = fetch(`${API_BASE}/api/system/preflight`)
+      .then((res) => res.json())
+      .finally(() => {
+        preflightRequestInFlight = null;
+      });
+  }
+  return preflightRequestInFlight;
+}
 
 function stopPreflightPolling() {
   if (preflightPollTimer) {
@@ -12234,8 +12447,7 @@ function startPreflightPolling() {
     if (preflightPollInFlight) return;
     preflightPollInFlight = true;
     try {
-      const res = await fetch(`${API_BASE}/api/system/preflight`);
-      const data = await res.json();
+      const data = await fetchSystemPreflight();
       if (preflightDismissed || !preflightModal || preflightModal.classList.contains("hidden")) {
         stopPreflightPolling();
         return;
@@ -12255,8 +12467,7 @@ function startPreflightPolling() {
 // 10. Startup Preflight Check
 async function checkStartupPreflight(deferModal = false) {
   try {
-    const res = await fetch(`${API_BASE}/api/system/preflight`);
-    const data = await res.json();
+    const data = await fetchSystemPreflight();
     if (data.success && data.models) {
       if (!deferModal && !preflightDismissed && (!data.ready || (data.ollama && !data.ollama.running))) {
         showPreflightModal(data);
@@ -13690,7 +13901,7 @@ function formatMarkdown(text) {
       <div class="code-block-wrapper">
         <div class="code-block-header">
           <span class="code-lang font-mono-target">${language}</span>
-          <button type="button" class="btn-copy-code" onclick="copyCodeBlock(this)" title="Copy code block">
+          <button type="button" class="btn-copy-code" data-action="copy-code-block" title="Copy code block">
             <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
             <span>Copy</span>
           </button>
@@ -13886,11 +14097,46 @@ function copyCodeBlock(btn) {
   copyToClipboard(text, btn);
 }
 
-// Delegated click handler for copy buttons under CSP
+// Delegated click handler for dynamic UI controls under strict script-src 'self' CSP
 document.addEventListener("click", (e) => {
-  const btn = e.target.closest(".btn-copy-code");
-  if (btn) {
-    copyCodeBlock(btn);
+  if (!e.target || typeof e.target.closest !== "function") return;
+
+  const copyBtn = e.target.closest(".btn-copy-code, [data-action='copy-code-block']");
+  if (copyBtn) {
+    copyCodeBlock(copyBtn);
+    return;
+  }
+
+  const removeAttBtn = e.target.closest("[data-action='remove-chat-attachment']");
+  if (removeAttBtn) {
+    const idx = Number(removeAttBtn.dataset.attIdx);
+    if (!Number.isNaN(idx)) {
+      removeChatAttachment(idx);
+    }
+    return;
+  }
+
+  const teamFilePill = e.target.closest("[data-action='open-team-file']");
+  if (teamFilePill) {
+    const projectPath = teamFilePill.dataset.projectPath || "";
+    const filePath = teamFilePill.dataset.filePath || "";
+    switchTab("projects");
+    openProjectFile(projectPath, filePath);
+    return;
+  }
+
+  const genImg = e.target.closest("[data-action='open-generated-image']");
+  if (genImg) {
+    const imgUrl = genImg.dataset.imageUrl || genImg.getAttribute("src") || "";
+    if (imgUrl) {
+      window.open(imgUrl, "_blank");
+    }
+    return;
+  }
+
+  const createFirstFileBtn = e.target.closest("[data-action='create-first-file']");
+  if (createFirstFileBtn) {
+    if (btnNewFile) btnNewFile.click();
   }
 });
 
@@ -14955,4 +15201,522 @@ function setupMemoryOptimizer() {
   if (!_memOptTimer) {
     _memOptTimer = setInterval(() => refreshMemoryOptimizerPill(false), 20000);
   }
+}
+
+// ============================================================================
+// Developer Tab · Local OpenAI-Compatible Loopback Server Controller
+// ============================================================================
+
+const _devServerState = {
+  running: false,
+  host: "127.0.0.1",
+  port: 1234,
+  baseUrl: "http://127.0.0.1:1234/v1",
+  requireAuth: false,
+  apiKey: "",
+  apiKeyMasked: "sk-hugur-••••••••",
+  corsEnabled: false,
+  autoStart: false,
+  suggestedPort: null,
+  snippetTab: "cursor",
+  logFilter: "all",
+  logsPaused: false,
+  pollTimer: null,
+};
+
+function _devDefaultModelName() {
+  if (Array.isArray(availableModels) && availableModels.length > 0) {
+    const first = availableModels.find((m) => m && m.name && m.model_type !== "image");
+    if (first && first.name) return first.name;
+  }
+  return "qwen2.5-coder:7b";
+}
+
+function _devRenderQuickConnectSnippet() {
+  const codeEl = document.getElementById("dev-quick-connect-code");
+  if (!codeEl) return;
+  const baseUrl = _devServerState.baseUrl || `http://127.0.0.1:${_devServerState.port}/v1`;
+  const model = _devDefaultModelName();
+  const keyDisplay = _devServerState.requireAuth
+    ? (_devServerState.apiKeyMasked || "sk-hugur-••••••••")
+    : "hugur-local";
+
+  let text = "";
+  if (_devServerState.snippetTab === "continue") {
+    text = JSON.stringify(
+      {
+        models: [
+          {
+            title: "HUGUR Local",
+            provider: "openai",
+            model,
+            apiBase: baseUrl,
+            apiKey: keyDisplay,
+          },
+        ],
+      },
+      null,
+      2
+    );
+  } else if (_devServerState.snippetTab === "curl") {
+    const authLine = _devServerState.requireAuth
+      ? `  -H "Authorization: Bearer ${keyDisplay}" \\\n`
+      : "";
+    text =
+      `curl ${baseUrl}/chat/completions \\\n` +
+      authLine +
+      `  -H "Content-Type: application/json" \\\n` +
+      `  -d '{"model":"${model}","stream":true,"messages":[{"role":"user","content":"Hello"}]}'`;
+  } else {
+    text = JSON.stringify(
+      {
+        "openai.apiBase": baseUrl,
+        "openai.apiKey": keyDisplay,
+        model,
+      },
+      null,
+      2
+    );
+  }
+  codeEl.textContent = text;
+}
+
+function _devRenderPortConflict(errorMsg, suggestedPort) {
+  const banner = document.getElementById("dev-port-conflict-banner");
+  const msgEl = document.getElementById("dev-port-conflict-msg");
+  const altBtn = document.getElementById("dev-use-alt-port-btn");
+  if (!banner) return;
+  if (errorMsg) {
+    banner.classList.remove("hidden");
+    if (msgEl) msgEl.textContent = errorMsg;
+    if (altBtn) {
+      if (suggestedPort) {
+        altBtn.classList.remove("hidden");
+        altBtn.textContent = `Use Port ${suggestedPort}`;
+        altBtn.dataset.altPort = String(suggestedPort);
+      } else {
+        altBtn.classList.add("hidden");
+      }
+    }
+  } else {
+    banner.classList.add("hidden");
+  }
+}
+
+function _devApplyStatusToUI(data) {
+  if (!data || typeof data !== "object") return;
+  _devServerState.running = Boolean(data.running);
+  if (data.host) _devServerState.host = data.host;
+  if (data.port) _devServerState.port = Number(data.port);
+  _devServerState.baseUrl = data.base_url || `http://${_devServerState.host}:${_devServerState.port}/v1`;
+  if (typeof data.require_auth === "boolean") _devServerState.requireAuth = data.require_auth;
+  if (typeof data.api_key === "string") _devServerState.apiKey = data.api_key;
+  if (typeof data.api_key_masked === "string") _devServerState.apiKeyMasked = data.api_key_masked;
+  if (typeof data.cors_enabled === "boolean") _devServerState.corsEnabled = data.cors_enabled;
+  if (typeof data.auto_start === "boolean") _devServerState.autoStart = data.auto_start;
+  _devServerState.suggestedPort = data.suggested_port || null;
+
+  const toggleBtn = document.getElementById("dev-server-toggle-btn");
+  const toggleLabel = document.getElementById("dev-server-toggle-label");
+  const dot = document.getElementById("dev-endpoint-dot");
+  const urlEl = document.getElementById("dev-endpoint-url");
+  const portInput = document.getElementById("dev-port-input");
+  const authToggle = document.getElementById("dev-auth-toggle");
+  const keyInput = document.getElementById("dev-api-key-input");
+  const corsToggle = document.getElementById("dev-cors-toggle");
+  const autoStartCb = document.getElementById("dev-autostart-checkbox");
+
+  if (toggleBtn) toggleBtn.setAttribute("aria-pressed", String(_devServerState.running));
+  if (toggleLabel) toggleLabel.textContent = _devServerState.running ? "Server Running" : "Server Stopped";
+  if (dot) dot.classList.toggle("running", _devServerState.running);
+  if (urlEl) urlEl.textContent = _devServerState.baseUrl;
+  if (portInput && document.activeElement !== portInput) {
+    portInput.value = String(_devServerState.port);
+  }
+  if (authToggle) authToggle.setAttribute("aria-checked", String(_devServerState.requireAuth));
+  if (keyInput) keyInput.value = _devServerState.apiKeyMasked || "sk-hugur-••••••••";
+  if (corsToggle) corsToggle.setAttribute("aria-checked", String(_devServerState.corsEnabled));
+  if (autoStartCb) autoStartCb.checked = _devServerState.autoStart;
+
+  if (data.last_error) {
+    _devRenderPortConflict(data.last_error, data.suggested_port);
+  } else {
+    _devRenderPortConflict("", null);
+  }
+  _devRenderQuickConnectSnippet();
+}
+
+function _devFormatLatency(ms) {
+  const n = Number(ms || 0);
+  if (n >= 1000) return `${(n / 1000).toFixed(2)}s`;
+  return `${Math.round(n)}ms`;
+}
+
+function _devRenderLogs(payload) {
+  const tbody = document.getElementById("dev-logs-tbody");
+  const countBadge = document.getElementById("dev-logs-count");
+  if (!tbody) return;
+  const logs = Array.isArray(payload?.logs) ? payload.logs : [];
+  const total = Number(payload?.total ?? logs.length);
+  if (countBadge) {
+    countBadge.textContent = `${total} ${total === 1 ? "event" : "events"}`;
+  }
+  tbody.textContent = "";
+  if (logs.length === 0) {
+    const tr = document.createElement("tr");
+    const td = document.createElement("td");
+    td.colSpan = 6;
+    td.className = "dev-logs-empty";
+    td.textContent =
+      _devServerState.logFilter === "all"
+        ? "No API requests recorded yet. Start the Local Server and send a request to /v1/models or /v1/chat/completions."
+        : "No matching server logs for this filter.";
+    tr.appendChild(td);
+    tbody.appendChild(tr);
+    return;
+  }
+
+  for (const entry of logs) {
+    const tr = document.createElement("tr");
+
+    const tdTime = document.createElement("td");
+    tdTime.className = "dev-log-time";
+    tdTime.textContent = entry.time_display || "";
+    tr.appendChild(tdTime);
+
+    const tdMethod = document.createElement("td");
+    const mPill = document.createElement("span");
+    mPill.className = "dev-method-pill";
+    mPill.textContent = entry.method || "GET";
+    tdMethod.appendChild(mPill);
+    tr.appendChild(tdMethod);
+
+    const tdPath = document.createElement("td");
+    tdPath.textContent = entry.path || "";
+    if (entry.error) {
+      const errSpan = document.createElement("span");
+      errSpan.className = "dev-log-error-sub";
+      errSpan.title = entry.error;
+      errSpan.textContent = entry.error;
+      tdPath.appendChild(errSpan);
+    }
+    tr.appendChild(tdPath);
+
+    const tdModel = document.createElement("td");
+    const modelSpan = document.createElement("span");
+    modelSpan.textContent = entry.model || "-";
+    tdModel.appendChild(modelSpan);
+    if (entry.stream) {
+      const streamBadge = document.createElement("span");
+      streamBadge.className = "dev-stream-pill";
+      streamBadge.textContent = "stream";
+      tdModel.appendChild(streamBadge);
+    }
+    tr.appendChild(tdModel);
+
+    const tdStatus = document.createElement("td");
+    const st = Number(entry.status || 0);
+    tdStatus.className = st >= 400 ? "dev-status-err" : "dev-status-ok";
+    tdStatus.textContent = entry.status_text || String(st);
+    tr.appendChild(tdStatus);
+
+    const tdLatency = document.createElement("td");
+    tdLatency.className = "dev-col-right";
+    tdLatency.textContent = _devFormatLatency(entry.latency_ms);
+    tr.appendChild(tdLatency);
+
+    tbody.appendChild(tr);
+  }
+}
+
+async function fetchDeveloperServerStatus() {
+  try {
+    const resp = await fetch(`${API_BASE}/api/local-server/status`);
+    if (!resp.ok) return;
+    const data = await resp.json();
+    _devApplyStatusToUI(data);
+  } catch (_) {}
+}
+
+async function fetchDeveloperServerLogs() {
+  if (_devServerState.logsPaused) return;
+  try {
+    const q = encodeURIComponent(_devServerState.logFilter || "all");
+    const resp = await fetch(`${API_BASE}/api/local-server/logs?status=${q}&limit=200`);
+    if (!resp.ok) return;
+    const data = await resp.json();
+    _devRenderLogs(data);
+  } catch (_) {}
+}
+
+async function updateDeveloperServerConfig(updates) {
+  try {
+    const resp = await fetch(`${API_BASE}/api/local-server/config`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(updates),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (resp.status === 409 && data.port_conflict) {
+      _devRenderPortConflict(data.error, data.suggested_port);
+      showToast(data.error || "Port already in use.", "warning", "Port Conflict");
+      return data;
+    }
+    if (!resp.ok || data.success === false) {
+      showToast(data.error || "Failed to update local server configuration.", "error");
+      return data;
+    }
+    _devApplyStatusToUI(data);
+    return data;
+  } catch (err) {
+    showToast(`Config update failed: ${err.message}`, "error");
+    return null;
+  }
+}
+
+function onEnterDeveloperTab() {
+  fetchDeveloperServerStatus();
+  fetchDeveloperServerLogs();
+  if (_devServerState.pollTimer) clearInterval(_devServerState.pollTimer);
+  _devServerState.pollTimer = setInterval(() => {
+    if (currentTab !== "developer") return;
+    fetchDeveloperServerLogs();
+  }, 1000);
+}
+
+function onLeaveDeveloperTab() {
+  if (_devServerState.pollTimer) {
+    clearInterval(_devServerState.pollTimer);
+    _devServerState.pollTimer = null;
+  }
+}
+
+function setupDeveloperLocalServer() {
+  const toggleBtn = document.getElementById("dev-server-toggle-btn");
+  const copyUrlBtn = document.getElementById("dev-copy-url-btn");
+  const portInput = document.getElementById("dev-port-input");
+  const portApplyBtn = document.getElementById("dev-port-apply-btn");
+  const altPortBtn = document.getElementById("dev-use-alt-port-btn");
+  const authToggle = document.getElementById("dev-auth-toggle");
+  const copyKeyBtn = document.getElementById("dev-copy-key-btn");
+  const rotateKeyBtn = document.getElementById("dev-rotate-key-btn");
+  const corsToggle = document.getElementById("dev-cors-toggle");
+  const autoStartCb = document.getElementById("dev-autostart-checkbox");
+  const copySnippetBtn = document.getElementById("dev-copy-snippet-btn");
+  const pauseBtn = document.getElementById("dev-logs-pause-btn");
+  const clearBtn = document.getElementById("dev-logs-clear-btn");
+
+  if (toggleBtn) {
+    toggleBtn.addEventListener("click", async () => {
+      toggleBtn.disabled = true;
+      try {
+        if (_devServerState.running) {
+          const resp = await fetch(`${API_BASE}/api/local-server/stop`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({}),
+          });
+          const data = await resp.json().catch(() => ({}));
+          _devApplyStatusToUI(data);
+          showToast("Local OpenAI server stopped.", "info", "Developer Server");
+        } else {
+          const reqPort = portInput ? Number(portInput.value || _devServerState.port) : _devServerState.port;
+          const resp = await fetch(`${API_BASE}/api/local-server/start`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ port: reqPort }),
+          });
+          const data = await resp.json().catch(() => ({}));
+          if (resp.status === 409 && data.port_conflict) {
+            _devRenderPortConflict(data.error, data.suggested_port);
+            showToast(data.error || "Port already in use.", "warning", "Port Conflict");
+          } else if (resp.ok && data.running) {
+            _devApplyStatusToUI(data);
+            showToast(`Listening on ${data.base_url}`, "success", "Local Server Running");
+          } else {
+            showToast(data.error || "Failed to start local OpenAI server.", "error");
+          }
+        }
+      } catch (err) {
+        showToast(`Local server error: ${err.message}`, "error");
+      } finally {
+        toggleBtn.disabled = false;
+      }
+    });
+  }
+
+  if (copyUrlBtn) {
+    copyUrlBtn.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(_devServerState.baseUrl);
+        const orig = copyUrlBtn.textContent;
+        copyUrlBtn.textContent = "Copied!";
+        setTimeout(() => { copyUrlBtn.textContent = orig; }, 1400);
+      } catch (_) {
+        showToast("Unable to copy URL to clipboard.", "warning");
+      }
+    });
+  }
+
+  const applyPort = async () => {
+    if (!portInput) return;
+    const p = Number(portInput.value);
+    if (!Number.isInteger(p) || p < 1024 || p > 65535) {
+      showToast("Port must be an integer between 1024 and 65535.", "warning");
+      portInput.value = String(_devServerState.port);
+      return;
+    }
+    const res = await updateDeveloperServerConfig({ port: p });
+    if (res && res.success) {
+      showToast(`Local server port set to ${res.port}.`, "success", "Developer Server");
+    }
+  };
+
+  if (portApplyBtn) portApplyBtn.addEventListener("click", applyPort);
+  if (portInput) {
+    portInput.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        applyPort();
+      }
+    });
+  }
+
+  if (altPortBtn) {
+    altPortBtn.addEventListener("click", async () => {
+      const alt = Number(altPortBtn.dataset.altPort || 0);
+      if (!alt) return;
+      if (portInput) portInput.value = String(alt);
+      const resp = await fetch(`${API_BASE}/api/local-server/start`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ port: alt }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (resp.ok && data.running) {
+        _devApplyStatusToUI(data);
+        showToast(`Switched to ${data.base_url}`, "success", "Local Server Running");
+      } else {
+        showToast(data.error || "Failed to bind alternate port.", "error");
+      }
+    });
+  }
+
+  if (authToggle) {
+    authToggle.addEventListener("click", async () => {
+      const nextVal = !_devServerState.requireAuth;
+      const res = await updateDeveloperServerConfig({ require_auth: nextVal });
+      if (res && res.success) {
+        showToast(
+          nextVal ? "Bearer API key authentication enabled." : "Bearer API key authentication disabled.",
+          "info",
+          "Developer Server"
+        );
+      }
+    });
+  }
+
+  if (copyKeyBtn) {
+    copyKeyBtn.addEventListener("click", async () => {
+      if (!_devServerState.apiKey) return;
+      try {
+        await navigator.clipboard.writeText(_devServerState.apiKey);
+        const orig = copyKeyBtn.textContent;
+        copyKeyBtn.textContent = "Copied";
+        setTimeout(() => { copyKeyBtn.textContent = orig; }, 1400);
+      } catch (_) {
+        showToast("Unable to copy API key to clipboard.", "warning");
+      }
+    });
+  }
+
+  if (rotateKeyBtn) {
+    rotateKeyBtn.addEventListener("click", async () => {
+      const res = await updateDeveloperServerConfig({ rotate_key: true });
+      if (res && res.success) {
+        showToast("Generated a new local Bearer API key.", "success", "Key Rotated");
+      }
+    });
+  }
+
+  if (corsToggle) {
+    corsToggle.addEventListener("click", async () => {
+      const nextVal = !_devServerState.corsEnabled;
+      const res = await updateDeveloperServerConfig({ cors_enabled: nextVal });
+      if (res && res.success) {
+        showToast(
+          nextVal ? "CORS enabled for Local OpenAI Server." : "CORS disabled for Local OpenAI Server.",
+          "info",
+          "Developer Server"
+        );
+      }
+    });
+  }
+
+  if (autoStartCb) {
+    autoStartCb.addEventListener("change", async () => {
+      await updateDeveloperServerConfig({ auto_start: Boolean(autoStartCb.checked) });
+    });
+  }
+
+  document.querySelectorAll("[data-dev-snippet]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("[data-dev-snippet]").forEach((b) => {
+        b.classList.remove("active");
+        b.setAttribute("aria-selected", "false");
+      });
+      btn.classList.add("active");
+      btn.setAttribute("aria-selected", "true");
+      _devServerState.snippetTab = btn.getAttribute("data-dev-snippet") || "cursor";
+      _devRenderQuickConnectSnippet();
+    });
+  });
+
+  if (copySnippetBtn) {
+    copySnippetBtn.addEventListener("click", async () => {
+      const codeEl = document.getElementById("dev-quick-connect-code");
+      if (!codeEl) return;
+      try {
+        await navigator.clipboard.writeText(codeEl.textContent || "");
+        const orig = copySnippetBtn.textContent;
+        copySnippetBtn.textContent = "Copied!";
+        setTimeout(() => { copySnippetBtn.textContent = orig; }, 1400);
+      } catch (_) {
+        showToast("Unable to copy snippet.", "warning");
+      }
+    });
+  }
+
+  document.querySelectorAll("[data-dev-log-filter]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("[data-dev-log-filter]").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      _devServerState.logFilter = btn.getAttribute("data-dev-log-filter") || "all";
+      fetchDeveloperServerLogs();
+    });
+  });
+
+  if (pauseBtn) {
+    pauseBtn.addEventListener("click", () => {
+      _devServerState.logsPaused = !_devServerState.logsPaused;
+      pauseBtn.textContent = _devServerState.logsPaused ? "Resume" : "Pause";
+      pauseBtn.classList.toggle("active", _devServerState.logsPaused);
+      if (!_devServerState.logsPaused) fetchDeveloperServerLogs();
+    });
+  }
+
+  if (clearBtn) {
+    clearBtn.addEventListener("click", async () => {
+      try {
+        await fetch(`${API_BASE}/api/local-server/logs/clear`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({}),
+        });
+        _devRenderLogs({ total: 0, logs: [] });
+      } catch (_) {}
+    });
+  }
+
+  _devRenderQuickConnectSnippet();
 }
