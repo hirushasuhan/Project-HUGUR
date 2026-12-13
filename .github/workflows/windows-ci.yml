@@ -374,9 +374,13 @@ jobs:
         run: |
           cargo build --release --bin pai-core --bin hugur-core --bin pai-launcher
 
-      - name: Install Inno Setup Compiler
+      - name: Ensure Inno Setup Compiler
         run: |
-          choco install innosetup -y --no-progress
+          if (-not (Get-Command ISCC.exe -ErrorAction SilentlyContinue) -and -not (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup -y --no-progress
+          } else {
+            Write-Host "Inno Setup compiler already installed."
+          }
 
       - name: Download and Verify Pinned Embeddable Python Zip
         run: |
@@ -405,29 +409,47 @@ jobs:
         run: |
           python packaging/build_launcher.py --out dist/bin/pai.exe
 
-      - name: Run Packaging, Launcher, Verifier & Installer Test Suites (Zero Skips)
+      - name: Run Rust Verifier & Launcher E2E Suite (Zero Skips)
         run: |
           python -c "
           import sys, unittest
           sys.path.insert(0, 'tools')
-          suites_to_run = [
-              'test_rust_verifier_e2e',
-              'test_build_payload',
-              'test_launcher_and_zip',
-              'test_installer_p5',
-          ]
-          loader = unittest.TestLoader()
-          for mod_name in suites_to_run:
-              print(f'=== RUNNING PACKAGING SUITE: {mod_name} ===', flush=True)
-              suite = loader.loadTestsFromName(mod_name)
-              result = unittest.TextTestRunner(verbosity=2).run(suite)
-              if not result.wasSuccessful():
-                  sys.exit(f'FATAL: {mod_name} failed (failures={len(result.failures)}, errors={len(result.errors)})')
-              if result.testsRun == 0:
-                  sys.exit(f'FATAL: Zero tests executed in {mod_name}')
-              if len(result.skipped) > 0:
-                  reasons = ', '.join(f'{t}: {r}' for t, r in result.skipped)
-                  sys.exit(f'FATAL: {len(result.skipped)} unauthorized skips in {mod_name}: {reasons}')
-              print(f'SUCCESS: {mod_name} passed all {result.testsRun} tests with 0 skips.', flush=True)
+          suite = unittest.TestLoader().loadTestsFromName('test_rust_verifier_e2e')
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          if not result.wasSuccessful() or result.testsRun == 0 or len(result.skipped) > 0:
+              sys.exit(f'FATAL: test_rust_verifier_e2e failed (run={result.testsRun}, failures={len(result.failures)}, errors={len(result.errors)}, skipped={len(result.skipped)})')
+          "
+
+      - name: Run Payload Builder Suite (Zero Skips)
+        run: |
+          python -c "
+          import sys, unittest
+          sys.path.insert(0, 'tools')
+          suite = unittest.TestLoader().loadTestsFromName('test_build_payload')
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          if not result.wasSuccessful() or result.testsRun == 0 or len(result.skipped) > 0:
+              sys.exit(f'FATAL: test_build_payload failed (run={result.testsRun}, failures={len(result.failures)}, errors={len(result.errors)}, skipped={len(result.skipped)})')
+          "
+
+      - name: Run Launcher, Portable Zip & Batch Installer Suite (Zero Skips)
+        run: |
+          python -c "
+          import sys, unittest
+          sys.path.insert(0, 'tools')
+          suite = unittest.TestLoader().loadTestsFromName('test_launcher_and_zip')
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          if not result.wasSuccessful() or result.testsRun == 0 or len(result.skipped) > 0:
+              sys.exit(f'FATAL: test_launcher_and_zip failed (run={result.testsRun}, failures={len(result.failures)}, errors={len(result.errors)}, skipped={len(result.skipped)})')
+          "
+
+      - name: Run Inno Setup Installer P5 Suite (Zero Skips)
+        run: |
+          python -c "
+          import sys, unittest
+          sys.path.insert(0, 'tools')
+          suite = unittest.TestLoader().loadTestsFromName('test_installer_p5')
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          if not result.wasSuccessful() or result.testsRun == 0 or len(result.skipped) > 0:
+              sys.exit(f'FATAL: test_installer_p5 failed (run={result.testsRun}, failures={len(result.failures)}, errors={len(result.errors)}, skipped={len(result.skipped)})')
           "
 

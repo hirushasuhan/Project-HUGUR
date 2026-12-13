@@ -45,6 +45,45 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest().lower()
 
 
+def _populate_windows_mock_python(dest_py_dir: Path) -> None:
+    """Populate a self-contained mock embedded Python directory on Windows that works
+    on portable/hostedtoolcache Python installations without Windows Registry keys."""
+    dest_py_dir.mkdir(parents=True, exist_ok=True)
+    exe_path = Path(sys.executable).resolve()
+    exe_dir = exe_path.parent
+    base_prefix = Path(sys.base_prefix).resolve()
+    prefix = Path(sys.prefix).resolve()
+    ver_tag = f"{sys.version_info.major}{sys.version_info.minor}"
+
+    shutil.copy2(exe_path, dest_py_dir / "python.exe")
+    for dll_name in (
+        f"python{ver_tag}.dll",
+        "python3.dll",
+        "vcruntime140.dll",
+        "vcruntime140_1.dll",
+    ):
+        for search_dir in (exe_dir, base_prefix):
+            cand = search_dir / dll_name
+            if cand.is_file():
+                shutil.copy2(cand, dest_py_dir / dll_name)
+                break
+
+    pth_lines = [
+        ".",
+        "..\\research",
+        str(base_prefix / "Lib"),
+        str(base_prefix / "DLLs"),
+        str(base_prefix / "Lib" / "site-packages"),
+    ]
+    if prefix != base_prefix:
+        venv_site = prefix / "Lib" / "site-packages"
+        if venv_site.is_dir():
+            pth_lines.append(str(venv_site))
+    (dest_py_dir / f"python{ver_tag}._pth").write_text(
+        "\n".join(pth_lines) + "\n", encoding="utf-8"
+    )
+
+
 def sign_manifest(payload_dir: Path, secret: bytes) -> Path:
     manifest_bytes = (payload_dir / "manifest.json").read_bytes()
     sig_hex = ed25519_ref.sign(secret, manifest_bytes).hex()
@@ -154,7 +193,7 @@ class TestRustVerifierAndLauncherE2E(unittest.TestCase):
         if with_embedded_python:
             (rel_dir / "python").mkdir(parents=True, exist_ok=True)
             if IS_WINDOWS:
-                shutil.copy2(sys.executable, rel_dir / "python" / "python.exe")
+                _populate_windows_mock_python(rel_dir / "python")
             else:
                 # Write a small regular executable wrapper so it is not a symlink and works on any Linux venv/sys python
                 py_wrapper = rel_dir / "python" / "python3"

@@ -209,12 +209,33 @@ class TestLauncherAndZipP2(unittest.TestCase):
     ) -> Path:
         """Helper to create a fully assembled (and signed) release payload with pai.exe in bin/."""
         embed_dir = None
+        embed_zip = None
+        allow_unpinned = False
         if with_embedded_python:
-            # Create isolated mock embedded Python runtime
-            embed_dir = Path(self.tmp_dir) / "mock_embed_python"
-            embed_dir.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(sys.executable, embed_dir / "python.exe")
-            (embed_dir / "python314._pth").write_text(".\n..\\research\n", encoding="utf-8")
+            official_zip = Path(tempfile.gettempdir()) / f"python-{PINNED_PYTHON_VERSION}-embed-amd64.zip"
+            if official_zip.is_file():
+                embed_zip = official_zip
+            else:
+                # Fallback isolated mock embedded Python runtime when official zip is not cached
+                embed_dir = Path(self.tmp_dir) / "mock_embed_python"
+                embed_dir.mkdir(parents=True, exist_ok=True)
+                exe_path = Path(sys.executable).resolve()
+                base_prefix = Path(sys.base_prefix).resolve()
+                ver_tag = f"{sys.version_info.major}{sys.version_info.minor}"
+                shutil.copy2(exe_path, embed_dir / "python.exe")
+                for dll_name in (
+                    f"python{ver_tag}.dll",
+                    "python3.dll",
+                    "vcruntime140.dll",
+                    "vcruntime140_1.dll",
+                ):
+                    for search_dir in (exe_path.parent, base_prefix):
+                        cand = search_dir / dll_name
+                        if cand.is_file():
+                            shutil.copy2(cand, embed_dir / dll_name)
+                            break
+                (embed_dir / f"python{ver_tag}._pth").write_text(".\n..\\research\n", encoding="utf-8")
+                allow_unpinned = True
 
         build_payload(
             repo_root=self.repo_root,
@@ -224,7 +245,8 @@ class TestLauncherAndZipP2(unittest.TestCase):
             platform="win-x64",
             launcher_path=self.signed_launcher,
             embed_python_dir=embed_dir,
-            allow_unpinned_python=True,
+            embed_python_zip=embed_zip,
+            allow_unpinned_python=allow_unpinned,
             extra_files={
                 "install.bat": self.repo_root / "packaging" / "install.bat",
                 "uninstall.bat": self.repo_root / "packaging" / "uninstall.bat",
