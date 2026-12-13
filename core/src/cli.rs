@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process;
 
 use crate::conformance::{run_all_conformance, run_differential_validation};
+use crate::updater::{embedded_trust_config, verify_release};
 use crate::win32::{get_system_snapshot, SystemSnapshot};
 
 fn print_help() {
@@ -25,6 +26,10 @@ fn print_help() {
     println!("    --differential <FILE>    Run differential fuzz validation dataset from FILE");
     println!("    --bridge, --json-bridge  Run JSON-in/JSON-out IPC bridge reading stdin, writing stdout");
     println!("    --bridge-stream          Run persistent NDJSON IPC worker reading stdin, writing stdout");
+    println!(
+        "    --verify-release <DIR>   Verify signed release directory against embedded trust root"
+    );
+    println!("    --product <NAME>         Expected manifest product for --verify-release (default: pai-core)");
     println!("    --telemetry              Query and display host hardware telemetry (Win32)");
     println!("    --json                   Emit JSON output (used with --telemetry)");
     println!("    --help, -h               Print this help message and exit");
@@ -88,6 +93,8 @@ pub fn run_cli() {
     let mut i = 1;
     let mut conformance_dir: Option<PathBuf> = None;
     let mut differential_file: Option<PathBuf> = None;
+    let mut verify_release_dir: Option<PathBuf> = None;
+    let mut verify_product = String::from("pai-core");
     let mut telemetry_mode = false;
     let mut json_output = false;
     let mut bridge_mode = false;
@@ -114,6 +121,24 @@ pub fn run_cli() {
             }
             "--json" => {
                 json_output = true;
+            }
+            "--verify-release" => {
+                if i + 1 < args.len() && !args[i + 1].starts_with('-') {
+                    verify_release_dir = Some(PathBuf::from(&args[i + 1]));
+                    i += 1;
+                } else {
+                    eprintln!("Error: --verify-release requires a directory path argument");
+                    process::exit(1);
+                }
+            }
+            "--product" => {
+                if i + 1 < args.len() && !args[i + 1].starts_with('-') {
+                    verify_product = args[i + 1].clone();
+                    i += 1;
+                } else {
+                    eprintln!("Error: --product requires a product name argument");
+                    process::exit(1);
+                }
             }
             "--conformance" => {
                 if i + 1 < args.len() && !args[i + 1].starts_with('-') {
@@ -147,6 +172,48 @@ pub fn run_cli() {
             process::exit(1);
         }
         return;
+    }
+
+    if let Some(ref rel_dir) = verify_release_dir {
+        if !rel_dir.is_dir() {
+            eprintln!(
+                "Error: Release directory does not exist: {}",
+                rel_dir.display()
+            );
+            process::exit(1);
+        }
+        let trust = match embedded_trust_config() {
+            Ok(t) => t,
+            Err(e) => {
+                eprintln!("Error: Failed to load embedded trust root: {}", e);
+                process::exit(1);
+            }
+        };
+        match verify_release(rel_dir, &trust, &verify_product, false, None) {
+            Ok(verified) => {
+                if json_output {
+                    match serde_json::to_string_pretty(&verified) {
+                        Ok(json) => println!("{}", json),
+                        Err(e) => {
+                            eprintln!("Error: Failed to serialize verification result: {}", e);
+                            process::exit(1);
+                        }
+                    }
+                } else {
+                    println!(
+                        "[OK] Release verified (version={}, key_id={}, files={}).",
+                        verified.version,
+                        verified.key_id,
+                        verified.files.len()
+                    );
+                }
+                return;
+            }
+            Err(e) => {
+                eprintln!("Error: Release verification failed: {}", e);
+                process::exit(1);
+            }
+        }
     }
 
     if bridge_mode {
