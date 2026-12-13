@@ -7,6 +7,24 @@ on:
     branches: [ master, main, build-stage ]
 
 jobs:
+  secret-scan:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'  # Pinned CI Python runtime (Finding DZ)
+
+      - name: Run Repository Secret Leak Scanner (Threat T22)
+        run: python tools/check_secrets.py
+
   python-research:
     runs-on: windows-latest
     steps:
