@@ -52,6 +52,7 @@ HARDENING_FLAGS_GCC = [
     "-Wl,--dynamicbase",
     "-Wl,--nxcompat",
     "-Wl,--high-entropy-va",
+    "-Wl,--no-insert-timestamp",
 ]
 LINK_LIBS_GCC = [
     "-lbcrypt",
@@ -66,6 +67,7 @@ HARDENING_FLAGS_MSVC = [
 ]
 LINK_FLAGS_MSVC = [
     "/link",
+    "/BREPRO",
     "/DYNAMICBASE",
     "/NXCOMPAT",
     "/HIGHENTROPYVA",
