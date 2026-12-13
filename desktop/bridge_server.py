@@ -153,6 +153,29 @@ compute_adaptive_context_budget = _thinking_engine_mod.compute_adaptive_context_
 detect_puzzle_or_constraints = _thinking_engine_mod.detect_puzzle_or_constraints
 enforce_commonmark_compliance = _thinking_engine_mod.enforce_commonmark_compliance
 extract_interactive_question = _thinking_engine_mod.extract_interactive_question
+
+try:
+    from desktop.attachment_vault import (
+        AttachmentVault,
+        IMAGE_EXTENSIONS as _VAULT_IMAGE_EXTENSIONS,
+        MAX_ATTACHMENT_FILE_BYTES as _VAULT_MAX_FILE_BYTES,
+        VaultSecurityError,
+        estimate_tokens as _vault_estimate_tokens,
+        get_attachment_vault,
+        parse_document_full as _vault_parse_document_full,
+        verify_mime_and_magic as _vault_verify_mime,
+    )
+except ImportError:
+    from attachment_vault import (  # type: ignore
+        AttachmentVault,
+        IMAGE_EXTENSIONS as _VAULT_IMAGE_EXTENSIONS,
+        MAX_ATTACHMENT_FILE_BYTES as _VAULT_MAX_FILE_BYTES,
+        VaultSecurityError,
+        estimate_tokens as _vault_estimate_tokens,
+        get_attachment_vault,
+        parse_document_full as _vault_parse_document_full,
+        verify_mime_and_magic as _vault_verify_mime,
+    )
 extract_structured_verdict = _thinking_engine_mod.extract_structured_verdict
 format_cognitive_system_prompt = _thinking_engine_mod.format_cognitive_system_prompt
 format_role_cognitive_prompt = _thinking_engine_mod.format_role_cognitive_prompt
@@ -1523,13 +1546,150 @@ def set_installed_image_model(model_tag: str, is_installed: bool = True) -> None
         _log.debug('set_installed_image_model (line 1597) suppressed exception', exc_info=True)
 
 
+_LOCAL_VISION_MODEL_PATTERNS = (
+    "llava",
+    "moondream",
+    "vision",
+    "bakllava",
+    "gemma3",
+    "gemma-3",
+    "qwen2.5vl",
+    "qwen2.5-vl",
+    "qwen2-vl",
+    "qwen2vl",
+    "qwen3-vl",
+    "qwen3vl",
+    "minicpm-v",
+    "pixtral",
+    "mistral-small3.1",
+    "mistral-small-3.1",
+    "internvl",
+    "phi-3.5-vision",
+    "phi3.5-vision",
+    "granite3.2-vision",
+    "llama3.2-vision",
+    "llama-3.2-vision",
+    "llama4",
+    "llama-4",
+    "smolvlm",
+    "paligemma",
+    "yi-vl",
+    "cogvlm",
+    "deepseek-vl",
+    "molmo",
+    "kimi-vl",
+)
+
+_CLOUD_VISION_MODEL_PATTERNS = (
+    "gemini-",
+    "gpt-4o",
+    "gpt-4-turbo",
+    "gpt-4.1",
+    "gpt-4.5",
+    "gpt-5",
+    "o1",
+    "o3",
+    "o4",
+    "claude-3",
+    "claude-4",
+    "claude-sonnet",
+    "claude-opus",
+    "claude-haiku",
+    "llama-3.2-11b-vision",
+    "llama-3.2-90b-vision",
+    "llama-4-scout",
+    "llama-4-maverick",
+    "qwen2.5-vl",
+    "qwen-vl",
+    "pixtral",
+    "grok-2-vision",
+    "grok-vision",
+    "vision",
+)
+
+_OLLAMA_VISION_CAP_CACHE: Dict[str, Tuple[bool, float]] = {}
+_OLLAMA_VISION_CACHE_TTL = 300.0
+
+
+def _probe_ollama_model_vision(model_name: str, timeout: float = 0.8) -> Optional[bool]:
+    """Dynamically inspect an Ollama model via ``POST /api/show`` for vision capabilities."""
+    clean = str(model_name or "").strip()
+    if not clean:
+        return None
+    cache_key = clean.lower()
+    now = time.time()
+    cached = _OLLAMA_VISION_CAP_CACHE.get(cache_key)
+    if cached and (now - cached[1]) < _OLLAMA_VISION_CACHE_TTL:
+        return cached[0]
+
+    try:
+        payload = json.dumps({"name": clean}).encode("utf-8")
+        req = urllib.request.Request(
+            "http://127.0.0.1:11434/api/show",
+            data=payload,
+            headers={"Content-Type": "application/json", "User-Agent": "HUGUR-Desktop/1.5"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            info = json.loads(resp.read().decode("utf-8"))
+        caps = info.get("capabilities")
+        if isinstance(caps, list):
+            has_vis = any(str(c).lower() == "vision" for c in caps)
+            _OLLAMA_VISION_CAP_CACHE[cache_key] = (has_vis, now)
+            return has_vis
+        model_info = info.get("model_info")
+        if isinstance(model_info, dict):
+            has_vis = any(
+                ("vision" in str(k).lower() or "projector" in str(k).lower() or "mmproj" in str(k).lower())
+                for k in model_info.keys()
+            )
+            if has_vis:
+                _OLLAMA_VISION_CAP_CACHE[cache_key] = (True, now)
+                return True
+        details = info.get("details")
+        if isinstance(details, dict):
+            fams = details.get("families") or []
+            if isinstance(fams, list) and any(str(f).lower() in ("clip", "mllama", "qwen2vl", "gemma3") for f in fams):
+                _OLLAMA_VISION_CAP_CACHE[cache_key] = (True, now)
+                return True
+        _OLLAMA_VISION_CAP_CACHE[cache_key] = (False, now)
+        return False
+    except Exception:
+        return None
+
+
+def is_model_vision_capable(model_name: str, *, allow_ollama_probe: bool = True) -> bool:
+    """Return True if ``model_name`` supports multimodal vision via dynamic Ollama inspection or expanded registry."""
+    clean = str(model_name or "").strip()
+    low = clean.lower()
+    if not low:
+        return False
+    # Exclude text-only small gemma3:1b (Google's 1B text-only variant) unless Ollama reports vision
+    if allow_ollama_probe and not is_cloud_model(clean):
+        probed = _probe_ollama_model_vision(clean)
+        if probed is not None:
+            return probed
+    if is_cloud_model(clean):
+        return any(tok in low for tok in _CLOUD_VISION_MODEL_PATTERNS)
+    if low.startswith("gemma3:1b") or low.startswith("gemma-3:1b"):
+        return False
+    return any(tok in low for tok in _LOCAL_VISION_MODEL_PATTERNS)
+
+
 def is_vision_model_installed() -> bool:
-    """Returns True if any multimodal vision model (llava, moondream) is installed locally."""
-    models, _ = get_all_installed_local_models()
+    """Returns True if any local or configured cloud multimodal vision model is available."""
+    models, ollama_online = get_all_installed_local_models()
     for m in models:
-        name = m.get("name", "").lower()
-        if any(tok in name for tok in ("llava", "moondream", "vision", "bakllava")):
+        name = m.get("name", "")
+        if is_model_vision_capable(name, allow_ollama_probe=ollama_online):
             return True
+    if is_internet_enabled() and has_usable_cloud_keys():
+        try:
+            for cm in list_available_cloud_models():
+                if cm.get("has_key") and is_model_vision_capable(cm.get("id") or cm.get("name") or "", allow_ollama_probe=False):
+                    return True
+        except Exception as exc:
+            log_msg(f"[Vision] Cloud model vision capability probe skipped: {exc}")
     return False
 
 
@@ -2705,173 +2865,72 @@ if ($res -eq [System.Windows.Forms.DialogResult]::OK -and $f.SelectedPath) {
     return None
 
 
-def parse_uploaded_file_content(filename: str, raw_bytes: bytes, max_chars: int = 40000) -> Dict[str, Any]:
-    """Extract readable text from txt, md, pdf, docx, xlsx, csv, and code files."""
-    import io
+def parse_uploaded_file_content(
+    filename: str,
+    raw_bytes: bytes,
+    max_chars: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Extract full structured text from txt, md, pdf, docx, xlsx, csv, and code files without 3-sheet or 40k cutoffs."""
+    import base64
     import os
-    import re
-    import xml.etree.ElementTree as ET
-    import zipfile
 
     ext = os.path.splitext(filename)[1].lower().lstrip(".")
-    text = ""
     try:
-        # 1. Plain text, markdown, CSV, JSON, code files
-        if ext in ("txt", "md", "csv", "json", "py", "js", "ts", "html", "css", "xml", "yaml", "yml", "sh", "bat", "log"):
-            try:
-                text = raw_bytes.decode("utf-8")
-            except UnicodeDecodeError:
-                text = raw_bytes.decode("latin-1", errors="replace")
-
-        # 2. Word documents (.docx, .doc)
-        elif ext in ("docx", "doc"):
-            try:
-                _MAX_DECOMP = 10 * 1024 * 1024
-                with zipfile.ZipFile(io.BytesIO(raw_bytes)) as z:
-                    if "word/document.xml" in z.namelist():
-                        info = z.getinfo("word/document.xml")
-                        if info.file_size > _MAX_DECOMP:
-                            raise ValueError("Uncompressed docx entry exceeds 10 MiB cap")
-                        xml_bytes = z.read("word/document.xml")
-                        tree = ET.fromstring(xml_bytes)
-                        paras = []
-                        for p in tree.iter():
-                            if p.tag.endswith("p"):
-                                p_text = "".join(node.text for node in p.iter() if node.text and node.tag.endswith("t"))
-                                if p_text.strip():
-                                    paras.append(p_text.strip())
-                        text = "\n\n".join(paras)
-            except Exception:
-                runs = re.findall(rb'[\x20-\x7E\r\n]{4,}', raw_bytes)
-                text = "\n".join(r.decode("latin-1", errors="ignore") for r in runs if not r.startswith(rb"PK"))
-
-        # 3. Excel Spreadsheets (.xlsx, .xls)
-        elif ext in ("xlsx", "xls"):
-            try:
-                _MAX_DECOMP = 10 * 1024 * 1024
-                with zipfile.ZipFile(io.BytesIO(raw_bytes)) as z:
-                    shared_strings = []
-                    if "xl/sharedStrings.xml" in z.namelist():
-                        info = z.getinfo("xl/sharedStrings.xml")
-                        if info.file_size > _MAX_DECOMP:
-                            raise ValueError("Uncompressed xlsx sharedStrings exceeds 10 MiB cap")
-                        stree = ET.fromstring(z.read("xl/sharedStrings.xml"))
-                        for si in stree.iter():
-                            if si.tag.endswith("si"):
-                                item_text = "".join(t.text for t in si.iter() if t.tag.endswith("t") and t.text)
-                                shared_strings.append(item_text.strip())
-                    
-                    sheets = [n for n in z.namelist() if n.startswith("xl/worksheets/sheet") and n.endswith(".xml")]
-                    sheet_rows = []
-                    for sheet_name in sheets[:3]:  # read up to 3 sheets
-                        info = z.getinfo(sheet_name)
-                        if info.file_size > _MAX_DECOMP:
-                            continue
-                        stree = ET.fromstring(z.read(sheet_name))
-                        for row in stree.iter():
-                            if row.tag.endswith("row"):
-                                cols = []
-                                for c in row.iter():
-                                    if c.tag.endswith("c"):
-                                        t_attr = c.attrib.get("t")
-                                        val = "".join(node.text for node in c.iter() if node.tag.endswith("v") and node.text).strip()
-                                        if t_attr == "s" and val.isdigit() and int(val) < len(shared_strings):
-                                            cols.append(shared_strings[int(val)])
-                                        elif val:
-                                            cols.append(val)
-                                if cols:
-                                    sheet_rows.append(" | ".join(cols))
-                    text = "\n".join(sheet_rows)
-            except Exception:
-                runs = re.findall(rb'[\x20-\x7E\r\n]{4,}', raw_bytes)
-                text = "\n".join(r.decode("latin-1", errors="ignore") for r in runs if not r.startswith(rb"PK"))
-
-        # 4. PDF Documents (.pdf)
-        elif ext == "pdf":
-            def _decode_pdf_str(raw_s: bytes) -> str:
-                raw_s = (
-                    raw_s.replace(rb"\(", b"(")
-                    .replace(rb"\)", b")")
-                    .replace(rb"\\", b"\\")
-                    .replace(rb"\n", b" ")
-                    .replace(rb"\r", b" ")
-                    .replace(rb"\t", b" ")
-                )
-                if raw_s.startswith(b"\xfe\xff"):
-                    return raw_s[2:].decode("utf-16-be", errors="replace")
-                return raw_s.decode("utf-8", errors="replace")
-
-            text_pieces = []
-            streams = re.findall(rb"stream[\r\n]+([\s\S]*?)[\r\n]+endstream", raw_bytes)
-            for s in streams:
-                try:
-                    import zlib
-                    decomp = zlib.decompress(s, max_length=10 * 1024 * 1024)
-                except Exception:
-                    decomp = s[: 10 * 1024 * 1024]
-                # Match both (text) Tj and [(text) -15 (more)] TJ arrays
-                for tok in re.finditer(rb"(\[(?:[^\[\]]|\((?:\\.|[^\)])*\))+\]\s*TJ|\((?:\\.|[^\)\\])*\)\s*T[jJ])", decomp):
-                    seg = tok.group(0)
-                    parts = re.findall(rb"\(([^\)\\]*(?:\\.[^\)\\]*)*)\)", seg)
-                    joined = "".join(_decode_pdf_str(p) for p in parts).strip()
-                    if joined:
-                        text_pieces.append(joined)
-            if text_pieces:
-                text = " ".join(text_pieces)
-                text = re.sub(r"-\s+", "", text)
-            else:
-                runs = re.findall(rb"[\x20-\x7E\r\n]{5,}", raw_bytes)
-                text = "\n".join(
-                    r.decode("latin-1", errors="ignore")
-                    for r in runs
-                    if not r.startswith(rb"%PDF") and not r.startswith(rb"/")
-                )
-
-        # 5. Image Files (.png, .jpg, .jpeg, .webp, .gif, .bmp) for Multimodal Vision (LLaVA / Moondream)
-        elif ext in ("png", "jpg", "jpeg", "webp", "gif", "bmp"):
+        # Image files (.png, .jpg, .jpeg, .webp, .gif, .bmp) for local & cloud multimodal vision
+        if ext in _VAULT_IMAGE_EXTENSIONS:
             if not is_vision_model_installed():
                 return {
                     "success": False,
                     "filename": filename,
                     "error": (
-                        "Image attachment disabled: No Vision Model is currently installed. "
-                        "Please install LLaVA 7B or Moondream 2 from the Local AI Models tab "
-                        "before attaching images."
+                        "Image attachment disabled: No Vision Model is currently available. "
+                        "Install a local vision model (e.g. gemma3:12b, qwen2.5vl, llama3.2-vision, llava) "
+                        "or configure a cloud vision API key before attaching images."
                     ),
                     "code": "VISION_MODEL_REQUIRED",
                 }
-            import base64
+            try:
+                _ext_v, verified_mime = _vault_verify_mime(filename, raw_bytes)
+            except VaultSecurityError as exc:
+                return {"success": False, "filename": filename, "error": str(exc), "code": "INVALID_MIME"}
             b64_img = base64.b64encode(raw_bytes).decode("ascii")
             return {
                 "success": True,
                 "filename": filename,
                 "type": "image",
+                "mime_type": verified_mime,
                 "size": len(raw_bytes),
                 "char_count": len(b64_img),
+                "token_estimate": _vault_estimate_tokens("", is_image=True, byte_size=len(raw_bytes)),
                 "content": f"[ATTACHED IMAGE: {filename} (Multimodal visual data)]",
                 "image_base64": b64_img,
-                "preview": f"[Attached Image: {filename} - {round(len(raw_bytes)/1024, 1)} KB]",
+                "preview": f"[Attached Image: {filename} - {round(len(raw_bytes) / 1024, 1)} KB]",
             }
 
-        else:
-            try:
-                text = raw_bytes.decode("utf-8")
-            except Exception:
-                runs = re.findall(rb'[\x20-\x7E\r\n]{4,}', raw_bytes)
-                text = "\n".join(r.decode("latin-1", errors="ignore") for r in runs)
+        # Documents: parse all sheets and full PDF/document text into structured sections
+        parsed = _vault_parse_document_full(
+            filename,
+            raw_bytes,
+            max_decomp_bytes=_MAX_DECOMPRESSED_ARCHIVE_BYTES,
+        )
+        clean_text = parsed["text"]
+        if max_chars is not None and int(max_chars) > 0:
+            clean_text = clean_text[: max(1000, int(max_chars))]
+        return {
+            "success": True,
+            "filename": parsed["filename"],
+            "type": parsed["ext"],
+            "size": len(raw_bytes),
+            "char_count": len(clean_text),
+            "token_estimate": parsed["token_estimate"],
+            "page_count": parsed["page_count"],
+            "sheet_count": parsed["sheet_count"],
+            "sections": parsed["sections"],
+            "content": clean_text,
+            "preview": clean_text[:240] + ("..." if len(clean_text) > 240 else ""),
+        }
     except Exception as e:
         return {"success": False, "error": f"Failed to parse {filename}: {e}"}
-
-    clean_text = text.strip()[: max(1000, int(max_chars or 40000))]
-    return {
-        "success": True,
-        "filename": filename,
-        "type": ext,
-        "size": len(raw_bytes),
-        "char_count": len(clean_text),
-        "content": clean_text,
-        "preview": clean_text[:200] + ("..." if len(clean_text) > 200 else ""),
-    }
 
 
 def get_system_preflight() -> Dict[str, Any]:
@@ -2898,9 +2957,20 @@ def get_system_preflight() -> Dict[str, Any]:
     models_list, _ = get_all_installed_local_models()
     model_count = len(models_list)
 
-    # 3. Recommended models catalog
+    # 3. Recommended models catalog & vision capability metadata
+    for m in models_list:
+        m["supports_vision"] = is_model_vision_capable(m.get("name", ""), allow_ollama_probe=ollama_online)
     installed_names = {m["name"].lower() for m in models_list}
     recommended_models = load_recommended_catalog(installed_names)
+    active_m = get_current_model()
+    try:
+        active_ctx = _get_adaptive_budget(
+            is_cloud=bool(is_cloud_model(active_m)),
+            deep_mode=False,
+            has_project=False,
+        ).num_ctx
+    except Exception:
+        active_ctx = 16384
 
     # 4. Hardware telemetry
     hw = detect_system_hardware()
@@ -2926,7 +2996,9 @@ def get_system_preflight() -> Dict[str, Any]:
             "count": model_count,
             "installed": models_list,
             "recommended": recommended_models,
-            "active_model": get_current_model(),
+            "active_model": active_m,
+            "vision_ready": is_vision_model_installed(),
+            "active_context_window": active_ctx,
             "storage_path": get_model_storage_path(),
             "storage": get_disk_free_for_path(get_model_storage_path()),
         },
@@ -4256,11 +4328,12 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
             pass
 
-    def _read_json_body(self) -> Dict[str, Any]:
+    def _read_json_body(self, max_bytes: Optional[int] = None) -> Dict[str, Any]:
         """Read and parse JSON body with FINDING-12 body size cap."""
         try:
+            limit = int(max_bytes) if max_bytes is not None else _MAX_REQUEST_BODY
             length = int(self.headers.get("Content-Length", 0))
-            if length > _MAX_REQUEST_BODY:
+            if length > limit:
                 self._send_error_response(413, "Payload Too Large")
                 return {}
             if length > 0:
@@ -4754,6 +4827,42 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._handle_chat_stream(task_id, offset=offset)
         elif path == "/api/chat/jobs":
             self._send_json({"success": True, "jobs": _chat_job_manager.list_jobs()})
+        elif path.startswith("/api/chat/attachments/"):
+            # Authenticated loopback endpoints for cached attachment thumbnails & previews
+            parts = [p for p in path[len("/api/chat/attachments/"):].split("/") if p]
+            if len(parts) == 3 and parts[2] in ("thumbnail", "preview"):
+                sess_id, att_id, kind = parts
+                vault = get_attachment_vault()
+                try:
+                    if kind == "thumbnail":
+                        thumb = vault.load_thumbnail_bytes(sess_id, att_id)
+                        if not thumb:
+                            self._send_json({"success": False, "error": "Attachment thumbnail not found"}, status=404)
+                            return
+                        img_bytes, mime_t = thumb
+                        self.send_response(200)
+                        self.send_header("Content-Type", mime_t)
+                        self.send_header("Content-Length", str(len(img_bytes)))
+                        self.send_header("Cache-Control", "private, max-age=3600")
+                        self._send_cors_headers()
+                        self.end_headers()
+                        self.wfile.write(img_bytes)
+                        return
+                    else:
+                        meta = vault.get_metadata(sess_id, att_id)
+                        if not meta:
+                            self._send_json({"success": False, "error": "Attachment not found"}, status=404)
+                            return
+                        safe_meta = {
+                            k: v for k, v in meta.items()
+                            if k not in ("original_file", "thumb_file")
+                        }
+                        self._send_json({"success": True, "attachment": safe_meta})
+                        return
+                except VaultSecurityError as exc:
+                    self._send_json({"success": False, "error": str(exc)}, status=400)
+                    return
+            self._send_json({"success": False, "error": "Invalid attachment endpoint"}, status=404)
         # 15. Software Updates
         elif path == "/api/update/check":
             channel = query_params.get("channel", ["stable"])[0]
@@ -4782,7 +4891,10 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         if path.startswith("/api/"):
             if not self._validate_api_token():
                 return
-        body = self._read_json_body()
+        # Allow up to 72 MiB JSON body for /api/chat/parse_file (50 MiB raw file base64-encoded),
+        # while keeping _MAX_REQUEST_BODY (16 MiB) for all other endpoints (FINDING-12).
+        body_limit = 72 * 1024 * 1024 if path == "/api/chat/parse_file" else _MAX_REQUEST_BODY
+        body = self._read_json_body(max_bytes=body_limit)
 
         # 1. Chat Completion & Grounding
         if path == "/api/chat":
@@ -4797,10 +4909,14 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             append_log(f"[Chat] Client requested immediate abort/cancellation of chat (task_id={task_id}).")
             self._send_json({"success": True, "aborted": True, "task_id": task_id})
             return
-                # 1b. Parse Uploaded Document Attachment (docs, txt, pdf, excel, md)
+        # 1b. Parse & Persist Uploaded Document/Image Attachment into Local Vault
         elif path == "/api/chat/parse_file":
             import base64
             fname = body.get("name") or body.get("filename") or "document.txt"
+            session_id = body.get("session_id") or "default_session"
+            source = body.get("source") or "picker"
+            declared_mime = body.get("mime_type") or body.get("type") or None
+            req_model = str(body.get("model") or get_current_model() or "").strip()
             b64_data = body.get("base64") or body.get("data") or ""
             if b64_data:
                 if "," in b64_data:
@@ -4814,8 +4930,89 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 raw_text = body.get("content", "")
                 raw_bytes = raw_text.encode("utf-8")
 
-            res = parse_uploaded_file_content(fname, raw_bytes)
-            self._send_json(res)
+            ext = os.path.splitext(fname)[1].lower().lstrip(".")
+            if ext in _VAULT_IMAGE_EXTENSIONS and not is_vision_model_installed():
+                self._send_json({
+                    "success": False,
+                    "filename": fname,
+                    "error": (
+                        "Image attachment disabled: No Vision Model is currently available. "
+                        "Install a local vision model (e.g. gemma3:12b, qwen2.5vl, llama3.2-vision, llava) "
+                        "or configure a cloud vision API key before attaching images."
+                    ),
+                    "code": "VISION_MODEL_REQUIRED",
+                }, status=400)
+                return
+
+            try:
+                active_ctx = _get_adaptive_budget(
+                    is_cloud=bool(is_cloud_model(req_model)),
+                    deep_mode=False,
+                    has_project=False,
+                ).num_ctx
+            except Exception:
+                active_ctx = 16384
+
+            try:
+                vault = get_attachment_vault()
+                meta = vault.save_attachment(
+                    session_id=session_id,
+                    filename=fname,
+                    raw_bytes=raw_bytes,
+                    declared_mime=declared_mime,
+                    context_window=active_ctx,
+                    source=source,
+                )
+                self._send_json({
+                    "success": True,
+                    "attachment_id": meta["attachment_id"],
+                    "session_id": meta["session_id"],
+                    "filename": meta["filename"],
+                    "type": meta["type"],
+                    "mime_type": meta["mime_type"],
+                    "size": meta["size"],
+                    "char_count": meta["char_count"],
+                    "token_estimate": meta["token_estimate"],
+                    "page_count": meta["page_count"],
+                    "sheet_count": meta["sheet_count"],
+                    "chunk_count": meta["chunk_count"],
+                    "fit_mode": meta["fit_mode"],
+                    "recommended_fit_mode": meta["recommended_fit_mode"],
+                    "exceeds_window": meta["exceeds_window"],
+                    "context_window": meta["context_window"],
+                    "thumbnail_url": meta["thumbnail_url"],
+                    "preview_url": meta["preview_url"],
+                    "preview": meta["preview"],
+                    "source": meta["source"],
+                    "vault_saved": True,
+                })
+            except VaultSecurityError as exc:
+                self._send_json({"success": False, "filename": fname, "error": str(exc)}, status=400)
+            except Exception as exc:
+                self._send_json({"success": False, "filename": fname, "error": f"Failed to persist attachment: {exc}"}, status=500)
+        # 1c. Delete / Cleanup Vault Attachments (single attachment, session, or clear all)
+        elif path == "/api/chat/attachments/delete":
+            vault = get_attachment_vault()
+            session_id = body.get("session_id")
+            attachment_id = body.get("attachment_id")
+            clear_all = bool(body.get("clear_all", False))
+            keep_ids = body.get("keep_session_ids")
+            try:
+                if clear_all:
+                    removed = vault.clear_all_sessions(
+                        keep_session_ids=keep_ids if isinstance(keep_ids, list) else None
+                    )
+                    self._send_json({"success": True, "removed_sessions": removed})
+                elif session_id and attachment_id:
+                    deleted = vault.delete_attachment(str(session_id), str(attachment_id))
+                    self._send_json({"success": True, "deleted": deleted})
+                elif session_id:
+                    removed = vault.delete_session(str(session_id))
+                    self._send_json({"success": True, "removed_attachments": removed})
+                else:
+                    self._send_json({"success": False, "error": "Specify session_id, attachment_id, or clear_all"}, status=400)
+            except VaultSecurityError as exc:
+                self._send_json({"success": False, "error": str(exc)}, status=400)
         # 2. Local Model Pull (Download)
         elif path == "/api/models/pull":
             self._handle_pull_model(body)
@@ -6325,24 +6522,54 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
 
     def _handle_status(self) -> None:
         p_data = load_projects_data()
+        active_m = get_current_model()
+        try:
+            active_ctx = _get_adaptive_budget(
+                is_cloud=bool(is_cloud_model(active_m)),
+                deep_mode=False,
+                has_project=bool(p_data.get("active_project", "")),
+            ).num_ctx
+        except Exception:
+            active_ctx = 16384
         self._send_json({
             "version": get_pai_version(),
-            "active_model": get_current_model(),
+            "active_model": active_m,
             "active_project": p_data.get("active_project", ""),
             "internet_enabled": is_internet_enabled(),
             "factcheck_enabled": is_factcheck_enabled(),
+            "vision_ready": is_vision_model_installed(),
+            "active_model_vision": is_model_vision_capable(active_m, allow_ollama_probe=False),
+            "active_context_window": active_ctx,
             "status": "ready",
         })
 
     def _handle_get_models(self) -> None:
         local_models, ollama_online = get_all_installed_local_models()
+        for m in local_models:
+            m["supports_vision"] = is_model_vision_capable(m.get("name", ""), allow_ollama_probe=ollama_online)
         # Return only cloud models that have active API keys configured
         cloud_models = [cm for cm in list_available_cloud_models() if cm.get("has_key")]
+        for cm in cloud_models:
+            cm["supports_vision"] = is_model_vision_capable(cm.get("id") or cm.get("name") or "", allow_ollama_probe=False)
+        active_m = get_current_model()
+        vision_ready = any(m.get("supports_vision") for m in local_models) or (
+            is_internet_enabled() and any(cm.get("supports_vision") for cm in cloud_models)
+        )
+        try:
+            active_ctx = _get_adaptive_budget(
+                is_cloud=bool(is_cloud_model(active_m)),
+                deep_mode=False,
+                has_project=False,
+            ).num_ctx
+        except Exception:
+            active_ctx = 16384
         self._send_json({
             "ollama_online": ollama_online,
             "local_models": local_models,
             "cloud_models": cloud_models,
-            "active_model": get_current_model(),
+            "active_model": active_m,
+            "vision_ready": vision_ready,
+            "active_context_window": active_ctx,
         })
 
     def _handle_get_cloud_config(self) -> None:
@@ -7851,33 +8078,41 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         if not raw_prompt:
             raw_prompt = "Please analyze and summarize the attached document(s)."
 
-        # Inject attached documents & images into prompt context
-        images_for_ollama = []
+        # Resolve attached images server-side from local vault (or legacy inline image_base64)
+        # and stage document attachments for context-budget-aware inline/auto-chunk injection.
+        images_for_ollama: List[str] = []
+        image_att_notes: List[str] = []
+        pending_doc_attachments: List[Dict[str, Any]] = []
         attachments = body.get("attachments", [])
+        req_session_id = str(body.get("session_id") or "default_session")
+        vault = get_attachment_vault()
         if attachments and isinstance(attachments, list):
-            att_blocks = []
             for att in attachments:
+                if not isinstance(att, dict):
+                    continue
                 a_name = att.get("name") or att.get("filename") or "document"
-                a_type = att.get("type", "file")
+                a_type = str(att.get("type") or "file").lower()
+                att_id = att.get("attachment_id") or ""
+                att_sid = str(att.get("session_id") or req_session_id)
                 b64_img = att.get("image_base64")
+                if not b64_img and att_id and (a_type == "image" or a_type in _VAULT_IMAGE_EXTENSIONS):
+                    loaded = vault.load_image_base64(att_sid, att_id)
+                    if loaded:
+                        b64_img = loaded[0]
                 if b64_img:
                     images_for_ollama.append(b64_img)
-                    att_blocks.append(f"[ATTACHED IMAGE: {a_name}] (Visual inspection data)")
+                    image_att_notes.append(f"[ATTACHED IMAGE: {a_name}] (Full-resolution visual inspection data attached)")
                 else:
-                    a_content = (att.get("content") or "").strip()
-                    if a_content:
-                        att_blocks.append(
-                            f"[ATTACHED DOCUMENT: {a_name} (Format: {a_type})]\n"
-                            f"--- Content Begin ---\n"
-                            f"{a_content}\n"
-                            f"--- Content End ---"
-                        )
-            if att_blocks:
-                raw_prompt = (
-                    f"The user has attached the following file(s) for your review:\n\n"
-                    f"{chr(10).join(att_blocks)}\n\n"
-                    f"User Instruction / Query:\n{raw_prompt}"
-                )
+                    pending_doc_attachments.append({
+                        "attachment_id": att_id,
+                        "session_id": att_sid,
+                        "name": a_name,
+                        "type": a_type,
+                        "fit_mode": str(att.get("fit_mode") or att.get("recommended_fit_mode") or "").lower(),
+                        "token_estimate": int(att.get("token_estimate") or 0),
+                        "content": (att.get("content") or "").strip(),
+                    })
+        attachment_retrieval_query = raw_prompt
 
 
         # Resolve ECC workflow slash commands (/tdd, /code-review, /build-fix, /plan, etc.)
@@ -8773,6 +9008,84 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             has_project=bool(project_path),
         )
         ctx_size = ctx_budget.num_ctx
+
+        # Resolve document attachments against ctx_budget.num_ctx (Inline vs Local Auto-Chunk Retrieval)
+        resolved_att_blocks: List[str] = list(image_att_notes)
+        if pending_doc_attachments:
+            total_doc_tokens = 0
+            for d_att in pending_doc_attachments:
+                d_toks = d_att["token_estimate"]
+                if d_toks <= 0:
+                    if d_att["attachment_id"]:
+                        d_meta = vault.get_metadata(d_att["session_id"], d_att["attachment_id"])
+                        if d_meta:
+                            d_toks = int(d_meta.get("token_estimate") or 0)
+                    elif d_att["content"]:
+                        d_toks = _vault_estimate_tokens(d_att["content"])
+                d_att["token_estimate"] = d_toks
+                total_doc_tokens += d_toks
+
+            doc_budget_total = max(1500, int(ctx_size * 0.55))
+            per_doc_budget = max(1000, doc_budget_total // max(1, len(pending_doc_attachments)))
+            exceeds_window_total = total_doc_tokens > ctx_size
+
+            for d_att in pending_doc_attachments:
+                a_name = d_att["name"]
+                a_type = d_att["type"]
+                att_id = d_att["attachment_id"]
+                att_sid = d_att["session_id"]
+                use_chunking = (
+                    d_att["fit_mode"] == "auto_chunk"
+                    or d_att["token_estimate"] > ctx_size
+                    or exceeds_window_total
+                )
+                if att_id and use_chunking:
+                    chunks = vault.retrieve_relevant_chunks(
+                        att_sid,
+                        att_id,
+                        query=attachment_retrieval_query,
+                        token_budget=per_doc_budget,
+                        top_k=8,
+                    )
+                    if chunks:
+                        chunk_texts = []
+                        for ch in chunks:
+                            sec_lbl = ch.get("section") or f"Chunk {ch.get('chunk_id', 0) + 1}"
+                            chunk_texts.append(f"[{sec_lbl}]\n{ch.get('text', '')}")
+                        resolved_att_blocks.append(
+                            f"[ATTACHED DOCUMENT (Auto-Chunk Retrieved {len(chunks)} relevant passages): {a_name} (Format: {a_type})]\n"
+                            f"--- Relevant Excerpts Begin ---\n"
+                            + "\n\n".join(chunk_texts)
+                            + "\n--- Relevant Excerpts End ---"
+                        )
+                        continue
+                # Inline mode (or small document fitting within context budget)
+                a_content = ""
+                if att_id:
+                    a_content = (vault.load_document_text(att_sid, att_id) or "").strip()
+                if not a_content:
+                    a_content = d_att["content"]
+                if a_content:
+                    max_inline_chars = max(4000, per_doc_budget * 4)
+                    if len(a_content) > max_inline_chars and not use_chunking:
+                        a_content = a_content[:max_inline_chars]
+                    resolved_att_blocks.append(
+                        f"[ATTACHED DOCUMENT: {a_name} (Format: {a_type})]\n"
+                        f"--- Content Begin ---\n"
+                        f"{a_content}\n"
+                        f"--- Content End ---"
+                    )
+
+        if resolved_att_blocks:
+            att_prefix = (
+                "The user has attached the following file(s) for your review:\n\n"
+                + "\n\n".join(resolved_att_blocks)
+                + "\n\nUser Instruction / Query:\n"
+            )
+            raw_prompt = f"{att_prefix}{raw_prompt}"
+            if not effective_history:
+                contextual_prompt = f"{att_prefix}{contextual_prompt}"
+
         temp_val = float(body.get("temperature", 0.3))
         deep_graph_mermaid = ""
 
@@ -8929,6 +9242,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     model=model,
                     temperature=temp_val,
                     max_tokens=ctx_budget.max_tokens,
+                    images=images_for_ollama or None,
                     on_token=cb,
                 )
                 if ok_c and str(rep_c).strip():
@@ -9094,6 +9408,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     prompt=prompt,
                     model=model,
                     temperature=temp_val,
+                    images=images_for_ollama or None,
                     on_token=stream_cb,
                     on_reset=reset_cb,
                     abort_fn=abort_cb,
@@ -9109,7 +9424,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             if not used_cloud and not reply_text:
                 # If no cloud keys or cloud failed/throttled or offline: engage Local Model Intelligence Algorithm
                 if installed_names:
-                    if req_model_lower == "fusion" and len(installed_names) >= 2:
+                    if req_model_lower == "fusion" and len(installed_names) >= 2 and not images_for_ollama:
                         fast_m = resolve_local_virtual_model("auto:fast", installed_names)
                         smart_m = resolve_local_virtual_model("auto:smart", installed_names)
                         actual_model_used = f"fusion({fast_m}+{smart_m})"
@@ -9123,6 +9438,13 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                             error_msg = res_f
                     else:
                         local_target = resolve_local_virtual_model(model, installed_names)
+                        if images_for_ollama and not is_model_vision_capable(local_target, allow_ollama_probe=False):
+                            vision_local = next(
+                                (n for n in installed_names if is_model_vision_capable(n, allow_ollama_probe=False)),
+                                None,
+                            )
+                            if vision_local:
+                                local_target = vision_local
                         ok_l, res_l, actual_model_used = _execute_local_with_failover(
                             local_target,
                             installed_names,
@@ -9147,7 +9469,13 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         )
                     else:
                         # Neither cloud keys nor local models installed
-                        ok_cloud, res_cloud = query_cloud_ai(prompt=prompt, model=model, temperature=temp_val, on_token=stream_cb)
+                        ok_cloud, res_cloud = query_cloud_ai(
+                            prompt=prompt,
+                            model=model,
+                            temperature=temp_val,
+                            images=images_for_ollama or None,
+                            on_token=stream_cb,
+                        )
                         if ok_cloud:
                             reply_text = res_cloud
                         else:
@@ -9191,6 +9519,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     prompt=prompt,
                     model=model,
                     temperature=temp_val,
+                    images=images_for_ollama or None,
                     on_token=stream_cb,
                     on_reset=reset_cb,
                     abort_fn=abort_cb,
