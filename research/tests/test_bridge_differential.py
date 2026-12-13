@@ -566,8 +566,15 @@ class TestBridgeDifferential(unittest.TestCase):
         """Verifies that in default mode (no env var), binary present means default-on."""
         from unittest import mock
 
-        old_env = os.environ.pop("PAI_USE_RUST_CORE", None)
-        old_fb = os.environ.pop("PAI_RUST_FALLBACK_PYTHON", None)
+        cleared_keys = (
+            "PAI_USE_RUST_CORE",
+            "HUGUR_USE_RUST_CORE",
+            "PAI_RUST_FALLBACK_PYTHON",
+            "HUGUR_RUST_FALLBACK_PYTHON",
+            "PAI_REQUIRE_RUST_CORE",
+            "HUGUR_REQUIRE_RUST_CORE",
+        )
+        saved = {k: os.environ.pop(k, None) for k in cleared_keys}
         old_flag = pai_core_bridge.PAI_USE_RUST_CORE
         pai_core_bridge.PAI_USE_RUST_CORE = True
         try:
@@ -575,18 +582,24 @@ class TestBridgeDifferential(unittest.TestCase):
                 self.assertTrue(pai_core_bridge.is_rust_core_enabled())
                 self.assertEqual(pai_core_bridge.get_bridge_mode(), "default-on")
         finally:
-            if old_env is not None:
-                os.environ["PAI_USE_RUST_CORE"] = old_env
-            if old_fb is not None:
-                os.environ["PAI_RUST_FALLBACK_PYTHON"] = old_fb
+            for k, v in saved.items():
+                if v is not None:
+                    os.environ[k] = v
             pai_core_bridge.PAI_USE_RUST_CORE = old_flag
 
     def test_default_on_graceful_fallback_when_binary_missing(self):
         """Verifies that in default mode without explicit env var, missing binary gracefully falls back to Python."""
         from unittest import mock
 
-        old_env = os.environ.pop("PAI_USE_RUST_CORE", None)
-        old_fb = os.environ.pop("PAI_RUST_FALLBACK_PYTHON", None)
+        cleared_keys = (
+            "PAI_USE_RUST_CORE",
+            "HUGUR_USE_RUST_CORE",
+            "PAI_RUST_FALLBACK_PYTHON",
+            "HUGUR_RUST_FALLBACK_PYTHON",
+            "PAI_REQUIRE_RUST_CORE",
+            "HUGUR_REQUIRE_RUST_CORE",
+        )
+        saved = {k: os.environ.pop(k, None) for k in cleared_keys}
         old_flag = pai_core_bridge.PAI_USE_RUST_CORE
         pai_core_bridge.PAI_USE_RUST_CORE = True
         pai_core_bridge.reset_fallback_warning()
@@ -599,11 +612,48 @@ class TestBridgeDifferential(unittest.TestCase):
                 stmts = extract_example_assertions(prompt, entry_point="solve")
                 self.assertEqual(stmts, ["assert solve(1) == 2"])
         finally:
-            if old_env is not None:
-                os.environ["PAI_USE_RUST_CORE"] = old_env
-            if old_fb is not None:
-                os.environ["PAI_RUST_FALLBACK_PYTHON"] = old_fb
+            for k, v in saved.items():
+                if v is not None:
+                    os.environ[k] = v
             pai_core_bridge.PAI_USE_RUST_CORE = old_flag
+
+    def test_require_rust_core_env_fails_closed_when_binary_missing(self):
+        """Verifies that PAI_REQUIRE_RUST_CORE=1 and HUGUR_REQUIRE_RUST_CORE=1 fail closed when binary is missing."""
+        from unittest import mock
+
+        cleared_keys = (
+            "PAI_USE_RUST_CORE",
+            "HUGUR_USE_RUST_CORE",
+            "PAI_RUST_FALLBACK_PYTHON",
+            "HUGUR_RUST_FALLBACK_PYTHON",
+            "PAI_REQUIRE_RUST_CORE",
+            "HUGUR_REQUIRE_RUST_CORE",
+        )
+        for strict_var in ("PAI_REQUIRE_RUST_CORE", "HUGUR_REQUIRE_RUST_CORE"):
+            with self.subTest(strict_var=strict_var):
+                saved = {k: os.environ.pop(k, None) for k in cleared_keys}
+                old_flag = pai_core_bridge.PAI_USE_RUST_CORE
+                pai_core_bridge.PAI_USE_RUST_CORE = True
+                os.environ[strict_var] = "1"
+                try:
+                    with mock.patch(
+                        "pai_core_bridge.find_core_binary",
+                        side_effect=pai_core_bridge.CoreBridgeUnavailableError("missing"),
+                    ):
+                        self.assertTrue(pai_core_bridge.is_rust_core_required())
+                        self.assertTrue(pai_core_bridge.is_rust_core_enabled())
+                        self.assertEqual(pai_core_bridge.get_bridge_mode(), "required (fail-closed)")
+                        with self.assertRaises(pai_core_bridge.CoreBridgeUnavailableError):
+                            extract_example_assertions(
+                                "Write `solve(x)`.\nExample:\n  solve(1) -> 2\n",
+                                entry_point="solve",
+                            )
+                finally:
+                    os.environ.pop(strict_var, None)
+                    for k, v in saved.items():
+                        if v is not None:
+                            os.environ[k] = v
+                    pai_core_bridge.PAI_USE_RUST_CORE = old_flag
 
     def test_kill_switch_forces_pure_python(self):
         """Verifies that PAI_RUST_FALLBACK_PYTHON=1 forces pure Python mode regardless of binary."""
