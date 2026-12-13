@@ -18,15 +18,24 @@ import subprocess
 import sys
 import threading
 import time
-import urllib.request
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 try:
     from research import local_sidecars, memory_probe
+    from research.service_manager import (
+        OLLAMA_LOOPBACK_ENDPOINT,
+        evict_ollama_model,
+        fetch_ollama_ps,
+    )
 except ModuleNotFoundError:
     import local_sidecars
     import memory_probe
+    from service_manager import (
+        OLLAMA_LOOPBACK_ENDPOINT,
+        evict_ollama_model,
+        fetch_ollama_ps,
+    )
 
 
 RUNTIME_STATES = ("IDLE", "LOADING", "RESIDENT", "EVICTING", "ERROR")
@@ -60,10 +69,11 @@ def trim_own_and_sidecar_working_sets() -> int:
 def list_loaded_ollama_models_detailed(timeout: float = 1.2) -> List[Dict[str, Any]]:
     """Queries loopback Ollama `/api/ps` for structured VRAM/RAM residency details."""
     try:
-        req = urllib.request.Request("http://127.0.0.1:11434/api/ps", headers={"User-Agent": "PAI-MemOpt/1.0"})
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        with opener.open(req, timeout=timeout) as resp:
-            data = json.loads(resp.read(1024 * 1024).decode("utf-8", errors="replace"))
+        data = fetch_ollama_ps(
+            OLLAMA_LOOPBACK_ENDPOINT,
+            timeout=timeout,
+            headers={"User-Agent": "PAI-MemOpt/1.0"},
+        )
         out: List[Dict[str, Any]] = []
         for m in data.get("models", []):
             if not isinstance(m, dict):
@@ -106,7 +116,6 @@ def evict_ollama_loaded_models(
     """Evicts resident Ollama models from VRAM/RAM immediately using keep_alive=0."""
     loaded = list_loaded_ollama_models(timeout=1.0)
     evicted: List[str] = []
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     except_low = (except_model or "").strip().lower()
     only_low = (only_model or "").strip().lower()
 
@@ -120,15 +129,12 @@ def evict_ollama_loaded_models(
         if only_low and m_name.lower() != only_low:
             continue
         try:
-            payload = json.dumps({"model": m_name, "keep_alive": 0, "prompt": "", "stream": False}).encode("utf-8")
-            req = urllib.request.Request(
-                "http://127.0.0.1:11434/api/generate",
-                data=payload,
-                headers={"Content-Type": "application/json", "User-Agent": "PAI-MemOpt/1.0"},
-                method="POST",
+            evict_ollama_model(
+                m_name,
+                endpoint=OLLAMA_LOOPBACK_ENDPOINT,
+                timeout=timeout,
+                headers={"User-Agent": "PAI-MemOpt/1.0"},
             )
-            with opener.open(req, timeout=timeout):
-                pass
             evicted.append(m_name)
         except Exception:
             pass
