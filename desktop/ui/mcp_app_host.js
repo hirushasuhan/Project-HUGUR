@@ -47,7 +47,7 @@
       return h;
     },
 
-    async _callTool(name, args, confirm) {
+    async _callToolWithStatus(name, args, confirm) {
       const resp = await fetch(this._getApiBase() + "/api/mcp_apps/call", {
         method: "POST",
         headers: this._headers({ "Content-Type": "application/json" }),
@@ -57,7 +57,74 @@
           confirm: !!confirm,
         }),
       });
-      return resp.json();
+      let data = {};
+      try {
+        data = await resp.json();
+      } catch (_) {
+        data = { success: false, error: `HTTP ${resp.status}` };
+      }
+      return { status: resp.status, ok: resp.ok, data: data };
+    },
+
+    async _callTool(name, args, confirm) {
+      const res = await this._callToolWithStatus(name, args, confirm);
+      return res.data;
+    },
+
+    async _confirmIframeToolCall(toolName, toolArgs, respData) {
+      if (typeof global.showPaiConfirm !== "function") {
+        return false;
+      }
+      const activeUri = this._activeUri || "ui://unknown";
+      let formattedArgs = "{}";
+      try {
+        formattedArgs = JSON.stringify(toolArgs || {}, null, 2).slice(0, 4000);
+      } catch (_) {
+        formattedArgs = String(toolArgs || "");
+      }
+      return Boolean(
+        await global.showPaiConfirm({
+          title: "Approve MCP App Action",
+          badge: "MCP App",
+          badgeTone: "warn",
+          message: `Allow external MCP App "${activeUri}" to execute "${toolName}"?`,
+          safety:
+            (respData && respData.error) ||
+            "Sandboxed MCP App requested a mutating host tool. Approve only if you initiated this action.",
+          code: formattedArgs,
+          confirmText: "Approve & Execute",
+          cancelText: "Decline",
+          danger: true,
+        })
+      );
+    },
+
+    _injectCspMeta(rawHtml, cspHeader) {
+      const htmlStr = String(rawHtml || "");
+      const cleaned = htmlStr.replace(/<meta\b(?:[^"'>]|"[^"]*"|'[^']*')*>/gi, (tag) => {
+        return /\bhttp-equiv\s*=\s*(?:"[^"]*content-security-policy[^"]*"|'[^']*content-security-policy[^']*'|content-security-policy(?:-report-only)?\b)/i.test(tag)
+          ? ""
+          : tag;
+      });
+      const policy =
+        String(cspHeader || "").trim() ||
+        "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; frame-src 'none';";
+      const escaped = policy
+        .replace(/&/g, "&amp;")
+        .replace(/"/g, "&quot;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;");
+      const metaTag = `<meta http-equiv="Content-Security-Policy" content="${escaped}">`;
+      if (/<head\b[^>]*>/i.test(cleaned)) {
+        return cleaned.replace(/<head\b[^>]*>/i, (m) => m + metaTag);
+      }
+      if (/<html\b[^>]*>/i.test(cleaned)) {
+        return cleaned.replace(/<html\b[^>]*>/i, (m) => m + "<head>" + metaTag + "</head>");
+      }
+      if (/<!doctype\b[^>]*>/i.test(cleaned)) {
+        return cleaned.replace(/<!doctype\b[^>]*>/i, (m) => m + "<head>" + metaTag + "</head>");
+      }
+      return metaTag + cleaned;
     },
 
     _ensureDrawer() {
@@ -94,14 +161,41 @@
         if (!this._iframeEl || ev.source !== this._iframeEl.contentWindow) return;
         const msg = ev.data || {};
         if (msg.method === "tools/call" && msg.params) {
+          const toolName = String(msg.params.name || "").trim();
+          const toolArgs =
+            msg.params.arguments && typeof msg.params.arguments === "object"
+              ? msg.params.arguments
+              : {};
           try {
-            const data = await this._callTool(msg.params.name, msg.params.arguments || {}, !!msg.params.confirm);
-            this._iframeEl.contentWindow.postMessage({ jsonrpc: "2.0", id: msg.id, result: data }, "*");
+            // T50: Ignore untrusted iframe confirm flag; always send confirm: false first.
+            let { status, data } = await this._callToolWithStatus(toolName, toolArgs, false);
+            if (status === 403 && data && data.needs_confirmation === true) {
+              const approved = await this._confirmIframeToolCall(toolName, toolArgs, data);
+              if (!approved) {
+                if (this._iframeEl && this._iframeEl.contentWindow) {
+                  this._iframeEl.contentWindow.postMessage(
+                    {
+                      jsonrpc: "2.0",
+                      id: msg.id,
+                      error: { code: 403, message: "Action declined by user." },
+                    },
+                    "*"
+                  );
+                }
+                return;
+              }
+              ({ status, data } = await this._callToolWithStatus(toolName, toolArgs, true));
+            }
+            if (this._iframeEl && this._iframeEl.contentWindow) {
+              this._iframeEl.contentWindow.postMessage({ jsonrpc: "2.0", id: msg.id, result: data }, "*");
+            }
           } catch (err) {
-            this._iframeEl.contentWindow.postMessage(
-              { jsonrpc: "2.0", id: msg.id, error: { message: String(err) } },
-              "*"
-            );
+            if (this._iframeEl && this._iframeEl.contentWindow) {
+              this._iframeEl.contentWindow.postMessage(
+                { jsonrpc: "2.0", id: msg.id, error: { message: String(err) } },
+                "*"
+              );
+            }
           }
         }
       });
@@ -377,7 +471,7 @@
             this.pushToolResult(initialPayload);
           }
         };
-        this._iframeEl.srcdoc = res.html;
+        this._iframeEl.srcdoc = this._injectCspMeta(res.html, res.csp_header);
       }
     },
 
