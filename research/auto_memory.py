@@ -14,14 +14,30 @@ Security & Boundaries:
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import html
 import json
 import os
 import re
+import secrets
+import threading
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple
+
+if os.name == "nt":
+    fcntl = None
+    try:
+        import msvcrt
+    except ImportError:  # pragma: no cover
+        msvcrt = None
+else:
+    msvcrt = None
+    try:
+        import fcntl
+    except ImportError:  # pragma: no cover
+        fcntl = None
 
 try:
     from ingest import sanitize_text_content, scan_secret_content, wrap_untrusted_envelope
@@ -29,6 +45,19 @@ except ModuleNotFoundError:
     from research.ingest import sanitize_text_content, scan_secret_content, wrap_untrusted_envelope
 
 VALID_MEMORY_TYPES = ("user", "feedback", "project", "reference")
+
+_LOCK_REGISTRY_GUARD = threading.Lock()
+_LOCK_REGISTRY: Dict[str, threading.RLock] = {}
+_LOCK_DEPTH: Dict[str, int] = {}
+
+
+def _get_thread_lock(lock_key: str) -> threading.RLock:
+    with _LOCK_REGISTRY_GUARD:
+        lock = _LOCK_REGISTRY.get(lock_key)
+        if lock is None:
+            lock = threading.RLock()
+            _LOCK_REGISTRY[lock_key] = lock
+        return lock
 
 
 @dataclass
@@ -77,24 +106,112 @@ class AutoMemoryManager:
             raise ValueError(f"Invalid memory type '{mem_type}'. Must be one of {VALID_MEMORY_TYPES}")
         return self.base_dir / f"{mem_type}.json"
 
-    def _read_type_file(self, mem_type: str) -> Dict[str, Dict[str, Any]]:
+    def _lock_file_for_type(self, mem_type: str) -> Path:
         target_f = self._file_for_type(mem_type)
-        if not target_f.is_file():
+        return target_f.parent / f".{target_f.name}.lock"
+
+    @contextmanager
+    def _type_lock(self, mem_type: str) -> Iterator[None]:
+        lock_path = self._lock_file_for_type(mem_type)
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        lock_key = os.path.normcase(os.path.abspath(str(lock_path)))
+        thread_lock = _get_thread_lock(lock_key)
+
+        with thread_lock:
+            depth = _LOCK_DEPTH.get(lock_key, 0)
+            if depth > 0:
+                _LOCK_DEPTH[lock_key] = depth + 1
+                try:
+                    yield
+                finally:
+                    _LOCK_DEPTH[lock_key] = depth
+                return
+
+            lock_fd = os.open(str(lock_path), os.O_RDWR | os.O_CREAT, 0o600)
+            locked = False
+            try:
+                if os.name != "nt":
+                    try:
+                        os.chmod(str(lock_path), 0o600)
+                    except OSError:
+                        pass
+                    if fcntl is not None:
+                        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+                        locked = True
+                else:
+                    if msvcrt is not None:
+                        os.lseek(lock_fd, 0, os.SEEK_SET)
+                        msvcrt.locking(lock_fd, msvcrt.LK_LOCK, 1)
+                        locked = True
+
+                _LOCK_DEPTH[lock_key] = 1
+                try:
+                    yield
+                finally:
+                    _LOCK_DEPTH.pop(lock_key, None)
+            finally:
+                if locked:
+                    try:
+                        if os.name != "nt":
+                            if fcntl is not None:
+                                fcntl.flock(lock_fd, fcntl.LOCK_UN)
+                        else:
+                            if msvcrt is not None:
+                                os.lseek(lock_fd, 0, os.SEEK_SET)
+                                msvcrt.locking(lock_fd, msvcrt.LK_UNLCK, 1)
+                    except OSError:
+                        pass
+                os.close(lock_fd)
+
+    def _read_type_file(self, mem_type: str, strict: bool = False) -> Dict[str, Dict[str, Any]]:
+        target_f = self._file_for_type(mem_type)
+        try:
+            raw = target_f.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return {}
+        except Exception:
+            if strict:
+                raise
             return {}
         try:
-            return json.loads(target_f.read_text(encoding="utf-8"))
-        except Exception:
+            data = json.loads(raw)
+        except json.JSONDecodeError:
+            if strict:
+                raise
             return {}
+        except Exception:
+            if strict:
+                raise
+            return {}
+        if not isinstance(data, dict):
+            if strict:
+                raise ValueError(f"Corrupt memory file '{target_f.name}': expected JSON object.")
+            return {}
+        return data
 
     def _write_type_file(self, mem_type: str, data: Dict[str, Dict[str, Any]]) -> None:
         target_f = self._file_for_type(mem_type)
         target_f.parent.mkdir(parents=True, exist_ok=True)
-        target_f.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
-        if os.name != "nt":
+        payload = json.dumps(data, indent=2, ensure_ascii=False)
+        tmp_path = target_f.parent / f".{target_f.name}.{os.getpid()}.{secrets.token_hex(6)}.tmp"
+        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+        fd = os.open(str(tmp_path), flags, 0o600)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(payload)
+                handle.flush()
+                os.fsync(handle.fileno())
+            if os.name != "nt":
+                os.chmod(str(tmp_path), 0o600)
+            os.replace(str(tmp_path), str(target_f))
+            if os.name != "nt":
+                os.chmod(str(target_f), 0o600)
+        except Exception:
             try:
-                os.chmod(target_f, 0o600)
+                tmp_path.unlink(missing_ok=True)
             except OSError:
                 pass
+            raise
 
     def save(
         self,
@@ -123,26 +240,27 @@ class AutoMemoryManager:
             if tag_secret is not None:
                 raise ValueError(f"Memory tag rejected: detected sensitive secret ({tag_secret}).")
 
-        records = self._read_type_file(mem_type)
-        now = time.time()
+        with self._type_lock(mem_type):
+            records = self._read_type_file(mem_type, strict=True)
+            now = time.time()
 
-        created_at = now
-        if clean_key in records:
-            created_at = records[clean_key].get("created_at", now)
+            created_at = now
+            if clean_key in records:
+                created_at = records[clean_key].get("created_at", now)
 
-        entry = MemoryEntry(
-            key=clean_key,
-            mem_type=mem_type,
-            content=clean_content,
-            source=source,
-            tags=clean_tags,
-            created_at=created_at,
-            updated_at=now,
-        )
+            entry = MemoryEntry(
+                key=clean_key,
+                mem_type=mem_type,
+                content=clean_content,
+                source=source,
+                tags=clean_tags,
+                created_at=created_at,
+                updated_at=now,
+            )
 
-        records[clean_key] = asdict(entry)
-        self._write_type_file(mem_type, records)
-        return entry
+            records[clean_key] = asdict(entry)
+            self._write_type_file(mem_type, records)
+            return entry
 
     def get(self, mem_type: str, key: str) -> Optional[MemoryEntry]:
         """Retrieves a specific memory entry."""
@@ -156,12 +274,13 @@ class AutoMemoryManager:
     def delete(self, mem_type: str, key: str) -> bool:
         """Deletes a memory entry."""
         clean_key = re.sub(r"[^a-zA-Z0-9_\-]", "_", key.strip().lower())
-        records = self._read_type_file(mem_type)
-        if clean_key in records:
-            del records[clean_key]
-            self._write_type_file(mem_type, records)
-            return True
-        return False
+        with self._type_lock(mem_type):
+            records = self._read_type_file(mem_type, strict=True)
+            if clean_key in records:
+                del records[clean_key]
+                self._write_type_file(mem_type, records)
+                return True
+            return False
 
     def list_all(self, mem_type: Optional[str] = None) -> Dict[str, List[MemoryEntry]]:
         """Lists all memories, grouped by category."""
@@ -184,9 +303,10 @@ class AutoMemoryManager:
         """Clears memories of a specific type or all types."""
         types_to_clear = [mem_type] if mem_type else VALID_MEMORY_TYPES
         for mt in types_to_clear:
-            f = self._file_for_type(mt)
-            if f.exists():
-                f.unlink(missing_ok=True)
+            with self._type_lock(mt):
+                f = self._file_for_type(mt)
+                if f.exists():
+                    f.unlink(missing_ok=True)
 
     @staticmethod
     def _format_safe_entry(entry: MemoryEntry) -> str:
