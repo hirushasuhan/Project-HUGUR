@@ -511,7 +511,7 @@ def save_local_api_config(updates: Dict[str, Any]) -> Dict[str, Any]:
                 if isinstance(loaded, dict):
                     current = loaded
             except Exception:
-                pass
+                _log.debug("save_local_api_config failed to load existing config %s", cfg_path, exc_info=True)
         raw_key = str(current.get("api_key") or "").strip()
         if raw_key and callable(_unprotect_local_secret):
             try:
@@ -553,7 +553,7 @@ def get_preferred_bridge_port() -> int:
             if isinstance(loaded, dict) and "port" in loaded:
                 return _sanitize_port(loaded.get("port"), DEFAULT_BRIDGE_PORT)
         except Exception:
-            pass
+            _log.debug("get_preferred_bridge_port failed to load config %s", cfg_path, exc_info=True)
     return DEFAULT_BRIDGE_PORT
 
 
