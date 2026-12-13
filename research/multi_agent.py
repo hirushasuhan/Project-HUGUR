@@ -18,6 +18,7 @@ import json
 import os
 import re
 import sys
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -82,6 +83,21 @@ except ModuleNotFoundError:
         OfficeControlPlane = None  # type: ignore
         ParaMemoryStore = None  # type: ignore
         TicketBoard = None  # type: ignore
+
+
+_DEFAULT_SKILL_DISTILLER_LOCK = threading.Lock()
+_DEFAULT_SKILL_DISTILLER: Optional[Any] = None
+
+
+def _get_default_skill_distiller() -> Optional[Any]:
+    """Returns a shared default SkillDistiller so PluginBundleManager caches stay warm across team runs."""
+    global _DEFAULT_SKILL_DISTILLER
+    if SkillDistiller is None:
+        return None
+    with _DEFAULT_SKILL_DISTILLER_LOCK:
+        if _DEFAULT_SKILL_DISTILLER is None or not isinstance(_DEFAULT_SKILL_DISTILLER, SkillDistiller):
+            _DEFAULT_SKILL_DISTILLER = SkillDistiller()
+        return _DEFAULT_SKILL_DISTILLER
 
 
 def _is_internet_allowed_safely() -> bool:
@@ -2441,7 +2457,9 @@ class MultiAgentTeam:
         effective_skills_ctx = learned_skills_context
         if not effective_skills_ctx and SkillDistiller is not None:
             try:
-                effective_skills_ctx, _ = SkillDistiller().build_skills_context(query=task_prompt, max_chars=1400)
+                distiller = _get_default_skill_distiller()
+                if distiller is not None:
+                    effective_skills_ctx, _ = distiller.build_skills_context(query=task_prompt, max_chars=1400)
             except Exception:
                 effective_skills_ctx = ""
         if summoned_ctx_xml:
@@ -3200,13 +3218,14 @@ class MultiAgentTeam:
 
         if SkillDistiller is not None and results["code_updates"] and not self._service_offline:
             try:
-                learned = SkillDistiller().learn_from_sprint(
+                distiller = _get_default_skill_distiller()
+                learned = distiller.learn_from_sprint(
                     task_prompt=task_prompt,
                     code_updates=results["code_updates"],
                     qa_verdict=qa_out,
                     plan=plan_out,
                     workspace_dir=str(active_project_dir or ""),
-                )
+                ) if distiller is not None else None
                 if learned is not None:
                     results["learned_skill"] = {
                         "skill_id": learned.skill_id,
