@@ -4878,6 +4878,25 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 self._send_json({"success": True, "active_model": m})
             else:
                 self._send_json({"success": False, "error": "Model name required"}, status=400)
+        # 3b. Targeted Resident Model Eject / Sidecar Stop
+        elif path == "/api/models/eject":
+            eject_all = bool(body.get("eject_all", False))
+            engine = str(body.get("engine") or "ollama").strip().lower()
+            model_name = str(body.get("model") or "").strip()
+            if not eject_all and engine not in ("ollama", "llama.cpp"):
+                self._send_json({"success": False, "error": "Unsupported engine; expected 'ollama' or 'llama.cpp'."}, status=400)
+            elif not eject_all and engine == "ollama" and not model_name:
+                self._send_json({"success": False, "error": "Model name required for targeted Ollama eviction."}, status=400)
+            elif model_name and (len(model_name) > 256 or any(ord(c) < 32 for c in model_name)):
+                self._send_json({"success": False, "error": "Invalid model name."}, status=400)
+            else:
+                res_eject = memory_optimizer.eject_resident_model(
+                    model=model_name,
+                    engine=engine,
+                    eject_all=eject_all,
+                    sidecar_mgr=_get_active_sidecar_manager(),
+                )
+                self._send_json({"success": True, **res_eject})
         # 4. Save Cloud Model (Dynamic Form)
         elif path == "/api/cloud/save_model":
             m_name = body.get("model_name", "").strip()

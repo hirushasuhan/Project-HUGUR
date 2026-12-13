@@ -210,11 +210,51 @@
 
           <!-- Header Utilities & Theme Mode Toggle -->
           <div class="header-utils-box">
-            <!-- Pre-Inference Memory Optimizer Pill -->
-            <button type="button" id="header-memory-pill" class="header-memory-pill" title="Check RAM / VRAM & optimize memory before running 27B or FLUX models">
-              <svg class="btn-icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="2"></rect><rect x="9" y="9" width="6" height="6"></rect><line x1="9" y1="1" x2="9" y2="4"></line><line x1="15" y1="1" x2="15" y2="4"></line><line x1="9" y1="20" x2="9" y2="23"></line><line x1="15" y1="20" x2="15" y2="23"></line><line x1="20" y1="9" x2="23" y2="9"></line><line x1="20" y1="14" x2="23" y2="14"></line><line x1="1" y1="9" x2="4" y2="9"></line><line x1="1" y1="14" x2="4" y2="14"></line></svg>
-              <span id="header-memory-text">RAM --</span>
-            </button>
+            <!-- Live VRAM & Resident Models Pill + Anchored Popover -->
+            <div class="header-memory-anchor" id="header-memory-anchor">
+              <button type="button" id="header-memory-pill" class="header-memory-pill" aria-haspopup="dialog" aria-expanded="false" aria-controls="header-memory-popover" title="Inspect live GPU VRAM, System RAM & eject resident local models">
+                <svg class="btn-icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="2"></rect><rect x="9" y="9" width="6" height="6"></rect><line x1="9" y1="1" x2="9" y2="4"></line><line x1="15" y1="1" x2="15" y2="4"></line><line x1="9" y1="20" x2="9" y2="23"></line><line x1="15" y1="20" x2="15" y2="23"></line><line x1="20" y1="9" x2="23" y2="9"></line><line x1="20" y1="14" x2="23" y2="14"></line><line x1="1" y1="9" x2="4" y2="9"></line><line x1="1" y1="14" x2="4" y2="14"></line></svg>
+                <span id="header-memory-text">VRAM --</span>
+              </button>
+              <div id="header-memory-popover" class="header-memory-popover hidden" role="dialog" aria-label="Live Memory and Resident Models">
+                <div class="mem-pop-header">
+                  <span class="mem-pop-title">Live Memory &amp; Resident Models</span>
+                  <button type="button" id="btn-close-memory-popover" class="mem-pop-close-btn" aria-label="Close popover" title="Close (Esc)">
+                    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+                  </button>
+                </div>
+                <div class="mem-pop-meters">
+                  <div class="mem-pop-meter">
+                    <div class="mem-pop-meter-row">
+                      <span class="mem-pop-meter-label">GPU VRAM</span>
+                      <span id="mem-pop-vram-detail" class="mem-pop-meter-value">Checking...</span>
+                    </div>
+                    <div class="mem-pop-bar-track">
+                      <div id="mem-pop-vram-bar" class="mem-pop-bar-fill" style="width: 0%;"></div>
+                    </div>
+                  </div>
+                  <div class="mem-pop-meter">
+                    <div class="mem-pop-meter-row">
+                      <span class="mem-pop-meter-label">System RAM</span>
+                      <span id="mem-pop-ram-detail" class="mem-pop-meter-value">Checking...</span>
+                    </div>
+                    <div class="mem-pop-bar-track">
+                      <div id="mem-pop-ram-bar" class="mem-pop-bar-fill mem-pop-bar-ram" style="width: 0%;"></div>
+                    </div>
+                  </div>
+                </div>
+                <div class="mem-pop-engines">
+                  <div class="mem-pop-section-label">Resident Engines</div>
+                  <div id="mem-pop-engines-list" class="mem-pop-engines-list">
+                    <div class="mem-pop-empty">Checking resident models...</div>
+                  </div>
+                </div>
+                <div class="mem-pop-footer">
+                  <button type="button" id="btn-open-full-optimizer" class="mem-pop-link-btn">Full Optimizer...</button>
+                  <button type="button" id="btn-eject-all-models" class="mem-pop-eject-all-btn" disabled>Eject All</button>
+                </div>
+              </div>
+            </div>
             <!-- Background Downloading Pill -->
             <button type="button" id="header-downloading-pill" class="header-downloading-pill hidden" title="Click to view live model download progress">
               <span class="pulse-indicator"></span>

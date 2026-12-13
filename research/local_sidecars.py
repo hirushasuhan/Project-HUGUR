@@ -533,31 +533,85 @@ def find_sd_cpp_binary() -> Optional[Path]:
     return _find_pinned_binary(names, "stable-diffusion.cpp")
 
 
-def _detect_nvidia_vram_mb() -> Optional[int]:
-    """Queries nvidia-smi cleanly with short timeout (never shell=True)."""
-    if sys.platform != "win32":
-        return None
-    smi_candidates = [
-        Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "nvidia-smi.exe",
-        Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "NVIDIA Corporation" / "NVSMI" / "nvidia-smi.exe",
-    ]
-    smi = next((p for p in smi_candidates if p.is_file()), None)
+def _find_nvidia_smi_binary() -> Optional[Path]:
+    """Locates nvidia-smi strictly via pinned OS paths (never PATH lookup)."""
+    if sys.platform == "win32":
+        smi_candidates = [
+            Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "nvidia-smi.exe",
+            Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "NVIDIA Corporation" / "NVSMI" / "nvidia-smi.exe",
+        ]
+    else:
+        smi_candidates = [
+            Path("/usr/bin/nvidia-smi"),
+            Path("/usr/local/nvidia/bin/nvidia-smi"),
+        ]
+    for p in smi_candidates:
+        try:
+            if p.is_file() and not ingest._is_symlink_or_reparse(str(p)):
+                return p
+        except Exception:
+            continue
+    return None
+
+
+def _detect_nvidia_vram_stats() -> Optional[Dict[str, Optional[int]]]:
+    """Queries nvidia-smi cleanly for live used, free, and total VRAM in MB (never shell=True)."""
+    smi = _find_nvidia_smi_binary()
     if smi is None:
         return None
+
+    def _parse_mb(raw: str) -> Optional[int]:
+        s = raw.strip()
+        if not s:
+            return None
+        try:
+            val = int(round(float(s)))
+            return val if val >= 0 else None
+        except ValueError:
+            return None
+
     try:
         proc = subprocess.run(
-            [str(smi), "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
+            [str(smi), "--query-gpu=memory.used,memory.free,memory.total", "--format=csv,noheader,nounits"],
             capture_output=True,
             text=True,
             timeout=2.0,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         if proc.returncode == 0 and proc.stdout.strip():
-            vals = [int(x.strip()) for x in proc.stdout.strip().splitlines() if x.strip().isdigit()]
-            if vals:
-                return max(vals)
+            best: Optional[Dict[str, Optional[int]]] = None
+            for line in proc.stdout.strip().splitlines():
+                parts = [p.strip() for p in line.split(",")]
+                if len(parts) < 3:
+                    continue
+                used_mb = _parse_mb(parts[0])
+                free_mb = _parse_mb(parts[1])
+                total_mb = _parse_mb(parts[2])
+                if total_mb is None or total_mb <= 0:
+                    continue
+                if used_mb is not None and free_mb is None:
+                    free_mb = max(0, total_mb - used_mb)
+                elif free_mb is not None and used_mb is None:
+                    used_mb = max(0, total_mb - free_mb)
+                cand = {
+                    "vram_used_mb": used_mb,
+                    "vram_free_mb": free_mb,
+                    "vram_total_mb": total_mb,
+                }
+                if best is None or int(cand["vram_total_mb"] or 0) > int(best["vram_total_mb"] or 0):
+                    best = cand
+            if best is not None:
+                return best
     except Exception:
         pass
+    return None
+
+
+def _detect_nvidia_vram_mb() -> Optional[int]:
+    """Queries nvidia-smi cleanly with short timeout (never shell=True)."""
+    stats = _detect_nvidia_vram_stats()
+    if stats and stats.get("vram_total_mb") is not None:
+        return int(stats["vram_total_mb"])
     return None
 
 
