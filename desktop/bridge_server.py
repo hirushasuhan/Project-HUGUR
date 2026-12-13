@@ -2483,11 +2483,23 @@ def unlink_external_gguf_root(raw_path: str) -> Tuple[int, Dict[str, Any]]:
         return 400, {"success": False, "error": "Folder path is required to unlink."}
 
     existing = get_external_gguf_roots()
-    norm_target = os.path.normcase(os.path.abspath(os.path.expanduser(clean)))
+    target_variants: Set[str] = {
+        os.path.normcase(os.path.abspath(os.path.expanduser(clean)))
+    }
+    try:
+        target_variants.add(os.path.normcase(str(Path(clean).expanduser().resolve())))
+    except OSError:
+        _log.debug("unlink_external_gguf_root: resolve failed for target %r", clean, exc_info=True)
+
     remaining: List[str] = []
     removed: Optional[str] = None
     for r in existing:
-        if os.path.normcase(os.path.abspath(r)) == norm_target:
+        r_variants: Set[str] = {os.path.normcase(os.path.abspath(r))}
+        try:
+            r_variants.add(os.path.normcase(str(Path(r).resolve())))
+        except OSError:
+            _log.debug("unlink_external_gguf_root: resolve failed for root %r", r, exc_info=True)
+        if r_variants & target_variants:
             removed = r
         else:
             remaining.append(r)

@@ -320,9 +320,18 @@ class TestHFGGUFSearchAndLocalImport(unittest.TestCase):
             self.assertTrue(valid_file.is_file())
 
             # 5. DELETE /api/models/gguf_roots unlinks folder while keeping original files intact on disk
+            # Also verify non-canonical path aliases (e.g. Windows 8.3 short paths like RUNNER~1 or parent symlink aliases)
+            unlink_path = str(ext_dir)
+            alias_parent = self.tmp_path / "RUNNER~1_alias"
+            try:
+                alias_parent.symlink_to(ext_dir.parent)
+                unlink_path = str(alias_parent / ext_dir.name)
+            except (OSError, NotImplementedError):
+                unlink_path = str(ext_dir / ".." / ext_dir.name)
+
             st_un, raw_un = self._req(
                 "DELETE",
-                f"/api/models/gguf_roots?path={urllib.parse.quote(str(ext_dir))}",
+                f"/api/models/gguf_roots?path={urllib.parse.quote(unlink_path)}",
             )
             self.assertEqual(st_un, 200)
             un_obj = json.loads(raw_un.decode("utf-8"))
