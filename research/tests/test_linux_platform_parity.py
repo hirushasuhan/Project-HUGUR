@@ -288,27 +288,27 @@ class TestLinuxHardwareDeepProbeAndT53Symlinks(unittest.TestCase):
 
             # Positive: root-owned 0644 SONAME symlink inside allowlisted dir
             with mock.patch.object(hardware_deep_probe.os, "stat", return_value=_make_stat_result(uid=0, mode=stat.S_IFREG | 0o644)):
-                valid = hardware_deep_probe._validate_linux_trusted_path(soname_link, allowlisted_dirs=allow)
+                valid = hardware_deep_probe._resolve_trusted_linux_path(soname_link, trusted_roots=allow)
             self.assertEqual(valid, real_so.resolve())
 
             # Negative 1: symlink escaping outside allowlisted dir
             with mock.patch.object(hardware_deep_probe.os, "stat", return_value=_make_stat_result(uid=0, mode=stat.S_IFREG | 0o644)):
-                self.assertIsNone(hardware_deep_probe._validate_linux_trusted_path(escape_link, allowlisted_dirs=allow))
+                self.assertIsNone(hardware_deep_probe._resolve_trusted_linux_path(escape_link, trusted_roots=allow))
 
             # Negative 2: world-writable target (0666)
             with mock.patch.object(hardware_deep_probe.os, "stat", return_value=_make_stat_result(uid=0, mode=stat.S_IFREG | 0o666)):
-                self.assertIsNone(hardware_deep_probe._validate_linux_trusted_path(soname_link, allowlisted_dirs=allow))
+                self.assertIsNone(hardware_deep_probe._resolve_trusted_linux_path(soname_link, trusted_roots=allow))
 
             # Negative 3: group-writable target (0664)
             with mock.patch.object(hardware_deep_probe.os, "stat", return_value=_make_stat_result(uid=0, mode=stat.S_IFREG | 0o664)):
-                self.assertIsNone(hardware_deep_probe._validate_linux_trusted_path(soname_link, allowlisted_dirs=allow))
+                self.assertIsNone(hardware_deep_probe._resolve_trusted_linux_path(soname_link, trusted_roots=allow))
 
             # Negative 4: non-root owner (uid=1000)
             with mock.patch.object(hardware_deep_probe.os, "stat", return_value=_make_stat_result(uid=1000, mode=stat.S_IFREG | 0o644)):
-                self.assertIsNone(hardware_deep_probe._validate_linux_trusted_path(soname_link, allowlisted_dirs=allow))
+                self.assertIsNone(hardware_deep_probe._resolve_trusted_linux_path(soname_link, trusted_roots=allow))
 
             # Negative 5: relative path rejected
-            self.assertIsNone(hardware_deep_probe._validate_linux_trusted_path(Path("libnvidia-ml.so.1"), allowlisted_dirs=allow))
+            self.assertIsNone(hardware_deep_probe._resolve_trusted_linux_path(Path("libnvidia-ml.so.1"), trusted_roots=allow))
 
     def test_linux_nvml_loading_caches_handle_and_reports_linux_nvml_source(self):
         fake_lib = mock.MagicMock()
@@ -344,8 +344,8 @@ class TestLinuxHardwareDeepProbeAndT53Symlinks(unittest.TestCase):
             with mock.patch.object(hardware_deep_probe.sys, "platform", "linux"):
                 with mock.patch.object(
                     hardware_deep_probe,
-                    "_validate_linux_trusted_path",
-                    side_effect=lambda p: Path("/usr/lib/x86_64-linux-gnu/libnvidia-ml.so.550") if "x86_64" in p.as_posix() else None,
+                    "_resolve_trusted_linux_path",
+                    side_effect=lambda p: Path("/usr/lib/x86_64-linux-gnu/libnvidia-ml.so.550") if "x86_64" in str(p) else None,
                 ):
                     with mock.patch.object(hardware_deep_probe.ctypes, "CDLL", return_value=fake_lib) as mock_cdll:
                         lib1, err1 = hardware_deep_probe._load_nvml_dll()
@@ -378,8 +378,8 @@ class TestLinuxHardwareDeepProbeAndT53Symlinks(unittest.TestCase):
             with mock.patch.object(hardware_deep_probe.sys, "platform", "linux"):
                 with mock.patch.object(
                     hardware_deep_probe,
-                    "_validate_linux_trusted_path",
-                    side_effect=lambda p: Path("/usr/bin/nvidia-smi-real") if p.as_posix() == "/usr/bin/nvidia-smi" else None,
+                    "_resolve_trusted_linux_path",
+                    side_effect=lambda p: Path("/usr/bin/nvidia-smi-real") if str(p) == "/usr/bin/nvidia-smi" else None,
                 ):
                     with mock.patch.object(hardware_deep_probe.subprocess, "run", return_value=ok_proc):
                         res = hardware_deep_probe._query_gpus_via_nvidia_smi()
@@ -388,11 +388,11 @@ class TestLinuxHardwareDeepProbeAndT53Symlinks(unittest.TestCase):
             self.assertEqual(len(res["gpus"]), 1)
             self.assertEqual(res["gpus"][0]["vram_total_mb"], 24576.0)
 
-            # Negative control: when _validate_linux_trusted_path rejects escaping symlink, returns None
+            # Negative control: when _resolve_trusted_linux_path rejects escaping symlink, returns None
             hardware_deep_probe._SMI_CACHE = None
             hardware_deep_probe._SMI_CACHE_TS = 0.0
             with mock.patch.object(hardware_deep_probe.sys, "platform", "linux"):
-                with mock.patch.object(hardware_deep_probe, "_validate_linux_trusted_path", return_value=None):
+                with mock.patch.object(hardware_deep_probe, "_resolve_trusted_linux_path", return_value=None):
                     self.assertIsNone(hardware_deep_probe._query_gpus_via_nvidia_smi())
         finally:
             hardware_deep_probe._SMI_CACHE = old_smi_cache

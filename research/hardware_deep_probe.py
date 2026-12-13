@@ -14,6 +14,7 @@ import ctypes
 import os
 import platform
 import shutil
+import stat
 import subprocess
 import sys
 import threading
@@ -47,6 +48,27 @@ _NVML_LOCK = threading.Lock()
 _NVML_DLL: Any = None
 _NVML_INITIALIZED: bool = False
 _NVML_LOAD_ERROR: str = ""
+
+_TRUSTED_LINUX_ROOTS: Tuple[Path, ...] = (
+    Path("/usr/lib"),
+    Path("/usr/lib64"),
+    Path("/usr/bin"),
+    Path("/usr/local/nvidia"),
+    Path("/lib"),
+    Path("/lib64"),
+)
+_LINUX_NVML_CANDIDATES: Tuple[str, ...] = (
+    "/usr/lib/x86_64-linux-gnu/libnvidia-ml.so.1",
+    "/usr/lib/aarch64-linux-gnu/libnvidia-ml.so.1",
+    "/usr/lib64/libnvidia-ml.so.1",
+    "/usr/lib/libnvidia-ml.so.1",
+    "/usr/local/nvidia/lib64/libnvidia-ml.so.1",
+    "/usr/local/nvidia/lib/libnvidia-ml.so.1",
+)
+_LINUX_NVIDIA_SMI_CANDIDATES: Tuple[str, ...] = (
+    "/usr/bin/nvidia-smi",
+    "/usr/local/nvidia/bin/nvidia-smi",
+)
 
 # Windows IsProcessorFeaturePresent constants
 _PF_XMMI64_INSTRUCTIONS_AVAILABLE = 10  # SSE2
@@ -138,96 +160,83 @@ def _resolve_pinned_system_dll(filename: str, extra_dirs: Tuple[Path, ...] = ())
     return None
 
 
-_LINUX_ALLOWLISTED_SYSTEM_DIRS: Tuple[Path, ...] = (
-    Path("/usr/lib"),
-    Path("/usr/lib64"),
-    Path("/lib"),
-    Path("/usr/bin"),
-    Path("/usr/local/nvidia"),
-)
-
-
-def _validate_linux_trusted_path(
-    candidate: Path,
-    allowlisted_dirs: Tuple[Path, ...] = _LINUX_ALLOWLISTED_SYSTEM_DIRS,
+def _resolve_trusted_linux_path(
+    candidate: str | Path,
+    trusted_roots: Tuple[Path, ...] = _TRUSTED_LINUX_ROOTS,
 ) -> Optional[Path]:
-    """T53 Linux validator: accept symlinks only when canonical target is root-owned, non-writable, and allowlisted."""
-    if sys.platform == "win32":
+    """Resolves a Linux library or binary path (allowing package symlinks) strictly within trusted roots.
+
+    Preserves T53 hardening by verifying the canonical target stays inside trusted system directories,
+    is a regular file owned by root (uid 0), and is neither group-writable nor world-writable.
+    """
+    if not sys.platform.startswith("linux") or not candidate:
         return None
     try:
-        if not candidate.is_absolute():
-            return None
-        resolved = candidate.resolve(strict=True)
-        if not resolved.is_file():
-            return None
-
-        # Verify canonical target stays within one of the allowlisted system directories
-        allowed_roots: List[Path] = []
-        for root in allowlisted_dirs:
-            allowed_roots.append(root)
-            try:
-                if root.exists():
-                    allowed_roots.append(root.resolve(strict=True))
-            except OSError:
-                pass
-
-        in_allowlist = False
-        for root in allowed_roots:
-            try:
-                resolved.relative_to(root)
-                in_allowlist = True
-                break
-            except ValueError:
-                continue
-        if not in_allowlist:
-            return None
-
-        st = os.stat(resolved)
-        if st.st_uid != 0:
-            return None
-        if (st.st_mode & 0o022) != 0:
-            return None
-        return resolved
+        cand = Path(candidate)
     except Exception:
         return None
+    if not cand.is_absolute():
+        return None
+    try:
+        resolved = cand.resolve(strict=True)
+    except (OSError, RuntimeError):
+        return None
+
+    in_trusted_root = False
+    for root in trusted_roots:
+        try:
+            root_resolved = Path(root).resolve()
+        except (OSError, RuntimeError):
+            continue
+        if resolved != root_resolved and resolved.is_relative_to(root_resolved):
+            in_trusted_root = True
+            break
+    if not in_trusted_root:
+        return None
+
+    try:
+        st = os.stat(resolved)
+    except OSError:
+        return None
+    if not stat.S_ISREG(st.st_mode):
+        return None
+    if st.st_uid != 0:
+        return None
+    if st.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+        return None
+    return resolved
 
 
 def _load_nvml_dll() -> Tuple[Optional[Any], str]:
-    """Safely loads NVIDIA NVML using pinned system paths & T53 symlink/ownership validation."""
+    """Safely loads NVIDIA NVML using System32-pinned path (Windows) or trusted root paths (Linux) (T53)."""
     global _NVML_DLL, _NVML_INITIALIZED, _NVML_LOAD_ERROR
+    if sys.platform != "win32" and not sys.platform.startswith("linux"):
+        return None, "nvml_not_present"
+
     with _NVML_LOCK:
         if _NVML_DLL is not None and _NVML_INITIALIZED:
             return _NVML_DLL, ""
         if _NVML_LOAD_ERROR and _NVML_DLL is None:
             return None, _NVML_LOAD_ERROR
 
-        if sys.platform != "win32":
-            linux_candidates = (
-                "/usr/lib/x86_64-linux-gnu/libnvidia-ml.so.1",
-                "/usr/lib/aarch64-linux-gnu/libnvidia-ml.so.1",
-                "/usr/lib64/libnvidia-ml.so.1",
-                "/usr/lib/libnvidia-ml.so.1",
-                "/usr/local/nvidia/lib64/libnvidia-ml.so.1",
-                "/usr/local/nvidia/lib/libnvidia-ml.so.1",
-            )
-            for p in linux_candidates:
-                valid_path = _validate_linux_trusted_path(Path(p))
-                if valid_path is None:
+        if sys.platform.startswith("linux"):
+            last_err = ""
+            for p in _LINUX_NVML_CANDIDATES:
+                resolved = _resolve_trusted_linux_path(p)
+                if resolved is None:
                     continue
                 try:
-                    lib = ctypes.CDLL(str(valid_path))
+                    lib = ctypes.CDLL(str(resolved))
                     rc = lib.nvmlInit_v2() if hasattr(lib, "nvmlInit_v2") else lib.nvmlInit()
-                    if rc != 0:
-                        _NVML_LOAD_ERROR = f"nvml_init_rc_{rc}"
-                        return None, _NVML_LOAD_ERROR
-                    _NVML_DLL = lib
-                    _NVML_INITIALIZED = True
-                    _NVML_LOAD_ERROR = ""
-                    return lib, ""
+                    if rc == 0:
+                        _NVML_DLL = lib
+                        _NVML_INITIALIZED = True
+                        _NVML_LOAD_ERROR = ""
+                        return lib, ""
+                    last_err = f"nvml_init_rc_{rc}"
                 except Exception as exc:
-                    _NVML_LOAD_ERROR = f"nvml_load_error:{type(exc).__name__}"
-                    return None, _NVML_LOAD_ERROR
-            _NVML_LOAD_ERROR = "nvml_not_present"
+                    last_err = f"nvml_load_error:{type(exc).__name__}"
+            _NVML_LOAD_ERROR = last_err or "nvml_not_present"
             return None, _NVML_LOAD_ERROR
 
         prog_files = Path(os.environ.get("ProgramW6432") or os.environ.get("ProgramFiles") or r"C:\Program Files")
@@ -470,7 +479,7 @@ def _query_static_host_metadata() -> Dict[str, Any]:
             "/usr/lib64/libvulkan.so.1",
             "/usr/lib/libvulkan.so.1",
         ):
-            if _validate_linux_trusted_path(Path(vk_cand)) is not None:
+            if _resolve_trusted_linux_path(vk_cand) is not None:
                 meta["vulkan_present"] = True
                 break
 
@@ -725,8 +734,8 @@ def _query_gpus_via_nvml() -> Optional[Dict[str, Any]]:
             "compute_processes": gpu_procs,
         })
 
-    nvml_source = "win32-nvml" if sys.platform == "win32" else "linux-nvml"
-    return {"available": bool(devices), "source": nvml_source, "gpus": devices}
+    source = "win32-nvml" if sys.platform == "win32" else "linux-nvml"
+    return {"available": bool(devices), "source": source, "gpus": devices}
 
 
 def _lookup_process_basename(pid: int, nvml_lib: Any = None) -> str:
@@ -754,11 +763,11 @@ def _query_gpus_via_nvidia_smi() -> Optional[Dict[str, Any]]:
             if cand.is_file() and not ingest._is_symlink_or_reparse(str(cand)):
                 smi_path = cand
                 break
-    else:
-        for cand in (Path("/usr/bin/nvidia-smi"), Path("/usr/local/nvidia/bin/nvidia-smi")):
-            valid_smi = _validate_linux_trusted_path(cand)
-            if valid_smi is not None:
-                smi_path = valid_smi
+    elif sys.platform.startswith("linux"):
+        for cand in _LINUX_NVIDIA_SMI_CANDIDATES:
+            resolved = _resolve_trusted_linux_path(cand)
+            if resolved is not None:
+                smi_path = resolved
                 break
 
     if smi_path is None:
@@ -771,6 +780,7 @@ def _query_gpus_via_nvidia_smi() -> Optional[Dict[str, Any]]:
                 "--query-gpu=index,name,memory.total,memory.used,memory.free,utilization.gpu,temperature.gpu,power.draw,power.limit,clocks.sm,clocks.mem",
                 "--format=csv,noheader,nounits",
             ],
+            shell=False,
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
