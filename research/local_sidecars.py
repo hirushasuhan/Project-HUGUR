@@ -533,32 +533,71 @@ def find_sd_cpp_binary() -> Optional[Path]:
     return _find_pinned_binary(names, "stable-diffusion.cpp")
 
 
-def _detect_nvidia_vram_mb() -> Optional[int]:
-    """Queries nvidia-smi cleanly with short timeout (never shell=True)."""
-    if sys.platform != "win32":
-        return None
-    smi_candidates = [
-        Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "nvidia-smi.exe",
-        Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "NVIDIA Corporation" / "NVSMI" / "nvidia-smi.exe",
-    ]
+def detect_nvidia_vram_metrics() -> Dict[str, Any]:
+    """Queries nvidia-smi cleanly with short timeout for total, used, and free VRAM (MB)."""
+    empty: Dict[str, Any] = {
+        "vram_total_mb": None,
+        "vram_used_mb": None,
+        "vram_free_mb": None,
+        "vram_used_pct": 0.0,
+    }
+    if sys.platform == "win32":
+        smi_candidates = [
+            Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "nvidia-smi.exe",
+            Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "NVIDIA Corporation" / "NVSMI" / "nvidia-smi.exe",
+        ]
+    else:
+        smi_candidates = [
+            Path("/usr/bin/nvidia-smi"),
+            Path("/usr/local/bin/nvidia-smi"),
+        ]
     smi = next((p for p in smi_candidates if p.is_file()), None)
     if smi is None:
-        return None
+        return empty
     try:
         proc = subprocess.run(
-            [str(smi), "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
+            [str(smi), "--query-gpu=memory.total,memory.used,memory.free", "--format=csv,noheader,nounits"],
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             timeout=2.0,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         if proc.returncode == 0 and proc.stdout.strip():
-            vals = [int(x.strip()) for x in proc.stdout.strip().splitlines() if x.strip().isdigit()]
-            if vals:
-                return max(vals)
+            best: Optional[Tuple[int, int, int]] = None
+            for line in proc.stdout.strip().splitlines():
+                parts = [p.strip() for p in line.split(",")]
+                if len(parts) < 3:
+                    continue
+                try:
+                    tot = int(round(float(parts[0])))
+                    used = int(round(float(parts[1])))
+                    free = int(round(float(parts[2])))
+                except ValueError:
+                    continue
+                if tot <= 0:
+                    continue
+                if best is None or tot > best[0]:
+                    best = (tot, max(0, used), max(0, free))
+            if best is not None:
+                tot, used, free = best
+                pct = round(min(100.0, max(0.0, (used / float(tot)) * 100.0)), 1)
+                return {
+                    "vram_total_mb": tot,
+                    "vram_used_mb": used,
+                    "vram_free_mb": free,
+                    "vram_used_pct": pct,
+                }
     except Exception:
         pass
-    return None
+    return empty
+
+
+def _detect_nvidia_vram_mb() -> Optional[int]:
+    """Queries nvidia-smi cleanly with short timeout (never shell=True)."""
+    metrics = detect_nvidia_vram_metrics()
+    val = metrics.get("vram_total_mb")
+    return int(val) if isinstance(val, int) else None
 
 
 @dataclass

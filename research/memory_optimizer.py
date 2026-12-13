@@ -16,6 +16,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -26,6 +27,10 @@ try:
 except ModuleNotFoundError:
     import local_sidecars
     import memory_probe
+
+
+RUNTIME_STATES = ("IDLE", "LOADING", "RESIDENT", "EVICTING", "ERROR")
+VALID_EJECT_ENGINES = frozenset({"", "all", "ollama", "llama.cpp", "sd.cpp", "stable-diffusion.cpp"})
 
 
 def get_host_ram_stats() -> Dict[str, float]:
@@ -52,27 +57,67 @@ def trim_own_and_sidecar_working_sets() -> int:
     return memory_probe.trim_current_process_working_set()
 
 
-def list_loaded_ollama_models(timeout: float = 1.2) -> List[str]:
-    """Queries loopback Ollama `/api/ps` for currently VRAM/RAM-resident models."""
+def list_loaded_ollama_models_detailed(timeout: float = 1.2) -> List[Dict[str, Any]]:
+    """Queries loopback Ollama `/api/ps` for structured VRAM/RAM residency details."""
     try:
         req = urllib.request.Request("http://127.0.0.1:11434/api/ps", headers={"User-Agent": "PAI-MemOpt/1.0"})
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         with opener.open(req, timeout=timeout) as resp:
             data = json.loads(resp.read(1024 * 1024).decode("utf-8", errors="replace"))
-        return [str(m.get("name") or m.get("model") or "").strip() for m in data.get("models", []) if m]
+        out: List[Dict[str, Any]] = []
+        for m in data.get("models", []):
+            if not isinstance(m, dict):
+                continue
+            name = str(m.get("name") or m.get("model") or "").strip()
+            if not name:
+                continue
+            size_bytes = int(m.get("size") or 0)
+            vram_bytes = int(m.get("size_vram") or 0)
+            size_mb = round(size_bytes / (1024.0 * 1024.0), 1) if size_bytes > 0 else 0.0
+            vram_mb = round(vram_bytes / (1024.0 * 1024.0), 1) if vram_bytes > 0 else 0.0
+            gpu_pct = round(min(100.0, (vram_bytes / float(size_bytes)) * 100.0), 0) if size_bytes > 0 else 0.0
+            details = m.get("details") if isinstance(m.get("details"), dict) else {}
+            out.append({
+                "id": f"ollama:{name}",
+                "name": name,
+                "engine": "ollama",
+                "status": "resident",
+                "vram_mb": vram_mb,
+                "size_mb": size_mb,
+                "gpu_offload_pct": int(gpu_pct),
+                "quantization": str(details.get("quantization_level") or ""),
+                "can_unload": True,
+            })
+        return out
     except Exception:
         return []
 
 
-def evict_ollama_loaded_models(except_model: Optional[str] = None, timeout: float = 2.0) -> List[str]:
+def list_loaded_ollama_models(timeout: float = 1.2) -> List[str]:
+    """Queries loopback Ollama `/api/ps` for currently VRAM/RAM-resident models."""
+    return [m["name"] for m in list_loaded_ollama_models_detailed(timeout=timeout)]
+
+
+def evict_ollama_loaded_models(
+    except_model: Optional[str] = None,
+    only_model: Optional[str] = None,
+    timeout: float = 2.0,
+) -> List[str]:
     """Evicts resident Ollama models from VRAM/RAM immediately using keep_alive=0."""
     loaded = list_loaded_ollama_models(timeout=1.0)
     evicted: List[str] = []
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     except_low = (except_model or "").strip().lower()
+    only_low = (only_model or "").strip().lower()
 
-    for m_name in loaded:
+    targets = list(loaded)
+    if only_low and not any(m.lower() == only_low for m in targets):
+        targets.append(only_model.strip())  # type: ignore[union-attr]
+
+    for m_name in targets:
         if except_low and m_name.lower() == except_low:
+            continue
+        if only_low and m_name.lower() != only_low:
             continue
         try:
             payload = json.dumps({"model": m_name, "keep_alive": 0, "prompt": "", "stream": False}).encode("utf-8")
@@ -177,28 +222,422 @@ def prepare_memory_for_engine(
     }
 
 
+def _collect_engine_inventory(
+    sidecar_mgr: Optional[local_sidecars.SidecarRuntimeManager] = None,
+) -> Dict[str, Any]:
+    """Collects live resident state across Ollama, llama.cpp, and sd.cpp engines."""
+    mgr = sidecar_mgr or local_sidecars.SidecarRuntimeManager()
+    llama_up = False
+    try:
+        llama_up = bool(mgr.is_llama_server_running(timeout=0.35))
+    except Exception:
+        llama_up = False
+    sd_proc = getattr(mgr, "_sd_proc", None)
+    sd_up = bool(sd_proc is not None and getattr(sd_proc, "poll", lambda: 0)() is None)
+    ollama_details = list_loaded_ollama_models_detailed(timeout=0.5)
+    ollama_loaded = [m["name"] for m in ollama_details]
+
+    active_engines: List[str] = []
+    engines: List[Dict[str, Any]] = []
+
+    for item in ollama_details:
+        engines.append(item)
+    if ollama_loaded:
+        active_engines.append(f"Ollama ({', '.join(ollama_loaded)})")
+
+    if llama_up:
+        llama_model = str(getattr(mgr, "_active_llama_model", "") or "llama.cpp sidecar")
+        active_engines.append("llama.cpp (Ternary Bonsai 2.5)")
+        engines.append({
+            "id": "llama.cpp",
+            "name": llama_model,
+            "engine": "llama.cpp",
+            "status": "resident",
+            "vram_mb": 0.0,
+            "size_mb": 0.0,
+            "gpu_offload_pct": 0,
+            "quantization": "",
+            "can_unload": True,
+        })
+    else:
+        engines.append({
+            "id": "llama.cpp",
+            "name": "llama.cpp sidecar",
+            "engine": "llama.cpp",
+            "status": "standby",
+            "vram_mb": 0.0,
+            "size_mb": 0.0,
+            "gpu_offload_pct": 0,
+            "quantization": "",
+            "can_unload": False,
+        })
+
+    if sd_up:
+        active_engines.append("sd.cpp (Stable Diffusion)")
+        engines.append({
+            "id": "sd.cpp",
+            "name": "sd.cpp sidecar",
+            "engine": "sd.cpp",
+            "status": "resident",
+            "vram_mb": 0.0,
+            "size_mb": 0.0,
+            "gpu_offload_pct": 0,
+            "quantization": "",
+            "can_unload": True,
+        })
+    else:
+        engines.append({
+            "id": "sd.cpp",
+            "name": "sd.cpp sidecar",
+            "engine": "sd.cpp",
+            "status": "standby",
+            "vram_mb": 0.0,
+            "size_mb": 0.0,
+            "gpu_offload_pct": 0,
+            "quantization": "",
+            "can_unload": False,
+        })
+
+    return {
+        "llama_running": llama_up,
+        "sd_running": sd_up,
+        "ollama_loaded_models": ollama_loaded,
+        "ollama_details": ollama_details,
+        "active_engines": active_engines,
+        "engines": engines,
+    }
+
+
+class RuntimeLifecycleManager:
+    """Thread-safe local inference lifecycle state machine & live telemetry provider.
+
+    Tracks explicit states (`IDLE`, `LOADING`, `RESIDENT`, `EVICTING`, `ERROR`) alongside
+    live GPU VRAM and host RAM metrics, waking SSE listeners immediately on transitions.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self._cond = threading.Condition(self._lock)
+        self._state: str = "IDLE"
+        self._active_model: str = ""
+        self._active_engine: str = ""
+        self._progress_pct: int = 0
+        self._status_message: str = "Standby"
+        self._error: str = ""
+        self._version: int = 1
+        self._updated_at: float = time.time()
+
+    def _transition_locked(
+        self,
+        state: str,
+        *,
+        active_model: Optional[str] = None,
+        active_engine: Optional[str] = None,
+        progress_pct: Optional[int] = None,
+        status_message: Optional[str] = None,
+        error: Optional[str] = None,
+    ) -> int:
+        if state not in RUNTIME_STATES:
+            raise ValueError(f"Invalid runtime lifecycle state: {state!r}")
+        self._state = state
+        if active_model is not None:
+            self._active_model = str(active_model).strip()
+        if active_engine is not None:
+            self._active_engine = str(active_engine).strip()
+        if progress_pct is not None:
+            self._progress_pct = max(0, min(100, int(progress_pct)))
+        if status_message is not None:
+            self._status_message = str(status_message).strip()
+        if error is not None:
+            self._error = str(error).strip()
+        self._version += 1
+        self._updated_at = time.time()
+        self._cond.notify_all()
+        return self._version
+
+    @property
+    def state(self) -> str:
+        with self._lock:
+            return self._state
+
+    @property
+    def version(self) -> int:
+        with self._lock:
+            return self._version
+
+    def begin_load(
+        self,
+        model_name: str,
+        engine: str = "ollama",
+        progress_pct: int = 10,
+        message: str = "",
+    ) -> int:
+        with self._lock:
+            msg = message or f"Loading {model_name}..."
+            return self._transition_locked(
+                "LOADING",
+                active_model=model_name,
+                active_engine=engine,
+                progress_pct=progress_pct,
+                status_message=msg,
+                error="",
+            )
+
+    def update_load_progress(self, progress_pct: int, message: str = "") -> int:
+        with self._lock:
+            if self._state != "LOADING":
+                return self._version
+            return self._transition_locked(
+                "LOADING",
+                progress_pct=progress_pct,
+                status_message=message if message else self._status_message,
+            )
+
+    def mark_resident(
+        self,
+        model_name: str,
+        engine: str = "ollama",
+        message: str = "",
+    ) -> int:
+        with self._lock:
+            msg = message or f"Resident: {model_name}"
+            return self._transition_locked(
+                "RESIDENT",
+                active_model=model_name,
+                active_engine=engine,
+                progress_pct=100,
+                status_message=msg,
+                error="",
+            )
+
+    def begin_evict(
+        self,
+        target_engine: str = "all",
+        model_name: str = "",
+        message: str = "",
+    ) -> int:
+        with self._lock:
+            label = model_name or (target_engine if target_engine and target_engine != "all" else "local engines")
+            msg = message or f"Evicting {label}..."
+            return self._transition_locked(
+                "EVICTING",
+                active_model=model_name or self._active_model,
+                active_engine=target_engine or self._active_engine,
+                progress_pct=50,
+                status_message=msg,
+                error="",
+            )
+
+    def mark_idle(self, message: str = "Standby") -> int:
+        with self._lock:
+            return self._transition_locked(
+                "IDLE",
+                active_model="",
+                active_engine="",
+                progress_pct=0,
+                status_message=message,
+                error="",
+            )
+
+    def mark_error(self, error: str, model_name: Optional[str] = None) -> int:
+        with self._lock:
+            return self._transition_locked(
+                "ERROR",
+                active_model=model_name if model_name is not None else self._active_model,
+                progress_pct=0,
+                status_message=error or "Runtime error",
+                error=error or "Runtime error",
+            )
+
+    def wait_for_change(self, last_version: int, timeout: float = 1.0) -> int:
+        with self._cond:
+            if self._version == last_version:
+                self._cond.wait(timeout=max(0.05, float(timeout)))
+            return self._version
+
+    def get_lifecycle_dict(self) -> Dict[str, Any]:
+        with self._lock:
+            return {
+                "state": self._state,
+                "active_model": self._active_model,
+                "active_engine": self._active_engine,
+                "progress_pct": self._progress_pct,
+                "status_message": self._status_message,
+                "error": self._error,
+                "version": self._version,
+                "updated_at": round(self._updated_at, 3),
+            }
+
+    def get_snapshot(
+        self,
+        sidecar_mgr: Optional[local_sidecars.SidecarRuntimeManager] = None,
+        include_top_apps: bool = False,
+    ) -> Dict[str, Any]:
+        """Builds a complete live telemetry snapshot combining RAM, VRAM, engines, and lifecycle state."""
+        ram = get_host_ram_stats()
+        vram_metrics = local_sidecars.detect_nvidia_vram_metrics()
+        inv = _collect_engine_inventory(sidecar_mgr=sidecar_mgr)
+
+        # Reconcile state with actual resident engines when not mid-transition
+        with self._lock:
+            if self._state in ("IDLE", "RESIDENT"):
+                if inv["ollama_loaded_models"]:
+                    first_model = inv["ollama_loaded_models"][0]
+                    if self._state != "RESIDENT" or not self._active_model:
+                        self._state = "RESIDENT"
+                        self._active_model = first_model
+                        self._active_engine = "ollama"
+                        self._progress_pct = 100
+                        self._status_message = f"Resident: {first_model}"
+                elif inv["llama_running"]:
+                    if self._state != "RESIDENT" or self._active_engine != "llama.cpp":
+                        self._state = "RESIDENT"
+                        self._active_model = "llama.cpp sidecar"
+                        self._active_engine = "llama.cpp"
+                        self._progress_pct = 100
+                        self._status_message = "Resident: llama.cpp sidecar"
+                elif inv["sd_running"]:
+                    if self._state != "RESIDENT" or self._active_engine != "sd.cpp":
+                        self._state = "RESIDENT"
+                        self._active_model = "sd.cpp sidecar"
+                        self._active_engine = "sd.cpp"
+                        self._progress_pct = 100
+                        self._status_message = "Resident: sd.cpp sidecar"
+                elif self._state == "RESIDENT" and (time.time() - self._updated_at) > 5.0:
+                    self._state = "IDLE"
+                    self._active_model = ""
+                    self._active_engine = ""
+                    self._progress_pct = 0
+                    self._status_message = "Standby"
+
+            lc = self.get_lifecycle_dict()
+
+        vram_total_mb = vram_metrics.get("vram_total_mb")
+        vram_used_mb = vram_metrics.get("vram_used_mb")
+        vram_free_mb = vram_metrics.get("vram_free_mb")
+        vram_used_pct = float(vram_metrics.get("vram_used_pct") or 0.0)
+
+        return {
+            **ram,
+            "vram_mb": vram_total_mb,
+            "vram_total_mb": vram_total_mb,
+            "vram_used_mb": vram_used_mb,
+            "vram_free_mb": vram_free_mb,
+            "vram_used_pct": vram_used_pct,
+            "llama_running": inv["llama_running"],
+            "sd_running": inv["sd_running"],
+            "ollama_loaded_models": inv["ollama_loaded_models"],
+            "active_engines": inv["active_engines"],
+            "engines": inv["engines"],
+            "state": lc["state"],
+            "active_model": lc["active_model"],
+            "active_engine": lc["active_engine"],
+            "progress_pct": lc["progress_pct"],
+            "status_message": lc["status_message"],
+            "error": lc["error"],
+            "version": lc["version"],
+            "timestamp": round(time.time(), 3),
+            "top_external_apps": get_top_external_memory_consumers(limit=4) if include_top_apps else [],
+        }
+
+
+_DEFAULT_LIFECYCLE_MGR = RuntimeLifecycleManager()
+
+
+def get_runtime_lifecycle_manager() -> RuntimeLifecycleManager:
+    """Returns the process-wide RuntimeLifecycleManager singleton."""
+    return _DEFAULT_LIFECYCLE_MGR
+
+
+def evict_engine(
+    target_engine: str = "all",
+    model_name: str = "",
+    sidecar_mgr: Optional[local_sidecars.SidecarRuntimeManager] = None,
+    lifecycle_mgr: Optional[RuntimeLifecycleManager] = None,
+) -> Dict[str, Any]:
+    """Evicts a specific local engine/model or all local engines and emits lifecycle events."""
+    engine_norm = (target_engine or "all").strip().lower()
+    if engine_norm not in VALID_EJECT_ENGINES:
+        raise ValueError(f"Unsupported engine target: {target_engine!r}")
+    if not engine_norm:
+        engine_norm = "all"
+
+    mgr = sidecar_mgr or local_sidecars.SidecarRuntimeManager()
+    lc = lifecycle_mgr or _DEFAULT_LIFECYCLE_MGR
+    before_ram = get_host_ram_stats()
+    evicted: List[str] = []
+    actions: List[str] = []
+
+    lc.begin_evict(target_engine=engine_norm, model_name=model_name)
+    try:
+        if engine_norm in ("all", "ollama"):
+            ol_evicted = evict_ollama_loaded_models(only_model=model_name or None)
+            if ol_evicted:
+                evicted.extend(ol_evicted)
+                actions.append(f"Evicted Ollama model(s): {', '.join(ol_evicted)}")
+
+        if engine_norm in ("all", "llama.cpp"):
+            if mgr.is_llama_server_running(timeout=0.35) or getattr(mgr, "_llama_proc", None) is not None:
+                mgr.stop_llama_server()
+                evicted.append("llama.cpp")
+                actions.append("Stopped llama.cpp sidecar server")
+
+        if engine_norm in ("all", "sd.cpp", "stable-diffusion.cpp"):
+            sd_proc = getattr(mgr, "_sd_proc", None)
+            if sd_proc is not None and getattr(sd_proc, "poll", lambda: 0)() is None:
+                try:
+                    sd_proc.terminate()
+                    sd_proc.wait(timeout=3.0)
+                except Exception:
+                    try:
+                        sd_proc.kill()
+                    except Exception:
+                        pass
+                setattr(mgr, "_sd_proc", None)
+                evicted.append("sd.cpp")
+                actions.append("Stopped sd.cpp sidecar process")
+
+        trimmed_n = trim_own_and_sidecar_working_sets()
+        if trimmed_n:
+            actions.append("Trimmed HUGUR runtime working-set buffers")
+
+        if evicted:
+            time.sleep(0.2)
+
+        after_ram = get_host_ram_stats()
+        freed_mb = round(max(0.0, after_ram["avail_ram_mb"] - before_ram["avail_ram_mb"]), 1)
+
+        inv = _collect_engine_inventory(sidecar_mgr=mgr)
+        if inv["ollama_loaded_models"]:
+            lc.mark_resident(inv["ollama_loaded_models"][0], engine="ollama")
+        elif inv["llama_running"]:
+            lc.mark_resident("llama.cpp sidecar", engine="llama.cpp")
+        elif inv["sd_running"]:
+            lc.mark_resident("sd.cpp sidecar", engine="sd.cpp")
+        else:
+            lc.mark_idle("Standby")
+
+        snapshot = lc.get_snapshot(sidecar_mgr=mgr)
+        return {
+            "success": True,
+            "target_engine": engine_norm,
+            "model": model_name,
+            "evicted": evicted,
+            "actions": actions,
+            "freed_mb": freed_mb,
+            "snapshot": snapshot,
+        }
+    except Exception as exc:
+        lc.mark_error(f"Eviction failed: {exc}")
+        raise
+
+
 def get_memory_optimizer_status(
     sidecar_mgr: Optional[local_sidecars.SidecarRuntimeManager] = None,
     include_top_apps: bool = False,
 ) -> Dict[str, Any]:
-    """Returns live RAM, VRAM, active resident engines, and optional heavy-app advisory."""
-    ram = get_host_ram_stats()
-    vram_mb = local_sidecars._detect_nvidia_vram_mb()
-    mgr = sidecar_mgr or local_sidecars.SidecarRuntimeManager()
-    llama_up = mgr.is_llama_server_running(timeout=0.35)
-    ollama_loaded = list_loaded_ollama_models(timeout=0.5)
-    active_engines = []
-    if llama_up:
-        active_engines.append("llama.cpp (Ternary Bonsai 2.5)")
-    if ollama_loaded:
-        active_engines.append(f"Ollama ({', '.join(ollama_loaded)})")
-
-    res = {
-        **ram,
-        "vram_mb": vram_mb,
-        "llama_running": llama_up,
-        "ollama_loaded_models": ollama_loaded,
-        "active_engines": active_engines,
-        "top_external_apps": get_top_external_memory_consumers(limit=4) if include_top_apps else [],
-    }
-    return res
+    """Returns live RAM, VRAM, active resident engines, lifecycle state, and optional heavy-app advisory."""
+    return _DEFAULT_LIFECYCLE_MGR.get_snapshot(
+        sidecar_mgr=sidecar_mgr,
+        include_top_apps=include_top_apps,
+    )

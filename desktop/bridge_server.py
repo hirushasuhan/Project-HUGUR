@@ -27,6 +27,7 @@ import platform
 import re
 import secrets
 import shutil
+import select
 import socket
 import subprocess
 import sys
@@ -868,6 +869,92 @@ _GRAPH_BRIDGE_CACHE: Dict[str, WorkspaceGraphBridge] = {}
 _GRAPH_BRIDGE_LOCK = threading.RLock()
 _mcp_apps_host = McpAppsHostManager()
 _trace_collector = agent_trace_otel.TraceCollector()
+_runtime_lifecycle_mgr = memory_optimizer.get_runtime_lifecycle_manager()
+_RUNTIME_SSE_LOCK = threading.Lock()
+_ACTIVE_RUNTIME_SSE_CLIENTS = 0
+_MAX_RUNTIME_SSE_CLIENTS = 8
+_MODEL_SWITCH_SEQ_LOCK = threading.Lock()
+_MODEL_SWITCH_SEQ = 0
+
+
+def _is_cloud_or_auto_model_name(model_name: str) -> bool:
+    low = (model_name or "").strip().lower()
+    if not low or low == "auto" or low.startswith("cloud:"):
+        return True
+    try:
+        for cm in get_configured_cloud_models():
+            if str(cm.get("model_name") or "").strip().lower() == low:
+                return True
+    except Exception:
+        pass
+    return False
+
+
+def _trigger_local_model_load_lifecycle(model_name: str, preload: bool = True) -> None:
+    """Emits RuntimeLifecycleManager transitions when switching to a local model."""
+    global _MODEL_SWITCH_SEQ
+    with _MODEL_SWITCH_SEQ_LOCK:
+        _MODEL_SWITCH_SEQ += 1
+        my_seq = _MODEL_SWITCH_SEQ
+
+    if _is_cloud_or_auto_model_name(model_name):
+        # Do not attempt Ollama preload for Auto or cloud models; reconcile existing local state
+        _runtime_lifecycle_mgr.get_snapshot(sidecar_mgr=_get_active_sidecar_manager())
+        return
+
+    low = model_name.lower()
+    engine = "llama.cpp" if ("gguf" in low or "bonsai" in low) else "ollama"
+    _runtime_lifecycle_mgr.begin_load(
+        model_name,
+        engine=engine,
+        progress_pct=15,
+        message=f"Loading {model_name}...",
+    )
+
+    if not preload:
+        _runtime_lifecycle_mgr.mark_resident(model_name, engine=engine)
+        return
+
+    def _warmup_worker() -> None:
+        def _is_current() -> bool:
+            with _MODEL_SWITCH_SEQ_LOCK:
+                return _MODEL_SWITCH_SEQ == my_seq
+
+        try:
+            if not _is_current():
+                return
+            _runtime_lifecycle_mgr.update_load_progress(40, f"Checking {engine} residency for {model_name}...")
+            if engine == "ollama":
+                loaded = memory_optimizer.list_loaded_ollama_models(timeout=0.8)
+                if any(m.lower() == low for m in loaded):
+                    if _is_current():
+                        _runtime_lifecycle_mgr.update_load_progress(90, f"{model_name} already resident in VRAM")
+                        _runtime_lifecycle_mgr.mark_resident(model_name, engine="ollama")
+                    return
+                if not _is_current():
+                    return
+                _runtime_lifecycle_mgr.update_load_progress(65, f"Allocating weights for {model_name}...")
+                payload = json.dumps({"model": model_name, "prompt": "", "stream": False}).encode("utf-8")
+                req = urllib.request.Request(
+                    "http://127.0.0.1:11434/api/generate",
+                    data=payload,
+                    headers={"Content-Type": "application/json", "User-Agent": "HUGUR-Runtime/1.0"},
+                    method="POST",
+                )
+                opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+                with opener.open(req, timeout=25.0) as resp:
+                    resp.read(4096)
+                if _is_current():
+                    _runtime_lifecycle_mgr.mark_resident(model_name, engine="ollama")
+            else:
+                if _is_current():
+                    _runtime_lifecycle_mgr.mark_resident(model_name, engine=engine)
+        except Exception as exc:
+            if _is_current():
+                _runtime_lifecycle_mgr.mark_error(f"Load failed for {model_name}: {exc}", model_name=model_name)
+
+    t = threading.Thread(target=_warmup_worker, name=f"hugur-model-load-{my_seq}", daemon=True)
+    t.start()
 
 
 def _mcp_tool_refresh_hw(_args: Dict[str, Any]) -> Dict[str, Any]:
@@ -4677,6 +4764,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 include_top_apps=inc_apps,
             )
             self._send_json({"success": True, **st_mem})
+        elif path == "/api/system/runtime_stream":
+            self._handle_runtime_stream()
         # 11b. Model Storage Path & Telemetry
         elif path == "/api/models/storage":
             target_p = query_params.get("path", [get_model_storage_path()])[0] or get_model_storage_path()
@@ -4875,9 +4964,35 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             m = body.get("model", "").strip()
             if m:
                 set_current_model(m)
-                self._send_json({"success": True, "active_model": m})
+                preload_flag = bool(body.get("preload", True))
+                _trigger_local_model_load_lifecycle(m, preload=preload_flag)
+                self._send_json({
+                    "success": True,
+                    "active_model": m,
+                    "lifecycle": _runtime_lifecycle_mgr.get_lifecycle_dict(),
+                })
             else:
                 self._send_json({"success": False, "error": "Model name required"}, status=400)
+        # 3b. Model / Engine Eject (VRAM & RAM Eviction)
+        elif path == "/api/models/eject":
+            target_engine = str(body.get("engine") or "all").strip().lower()
+            target_model = str(body.get("model") or "").strip()
+            if target_engine not in memory_optimizer.VALID_EJECT_ENGINES:
+                self._send_json(
+                    {"success": False, "error": f"Unsupported engine target: {target_engine}"},
+                    status=400,
+                )
+            else:
+                try:
+                    res_ej = memory_optimizer.evict_engine(
+                        target_engine=target_engine or "all",
+                        model_name=target_model,
+                        sidecar_mgr=_get_active_sidecar_manager(),
+                        lifecycle_mgr=_runtime_lifecycle_mgr,
+                    )
+                    self._send_json(res_ej)
+                except Exception as exc:
+                    self._send_json({"success": False, "error": str(exc)}, status=500)
         # 4. Save Cloud Model (Dynamic Form)
         elif path == "/api/cloud/save_model":
             m_name = body.get("model_name", "").strip()
@@ -5842,12 +5957,15 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 self._send_json({"success": True, "message": msg_act, "plugin": plug_obj, "plugins": load_plugins_list()})
         elif path == "/api/system/optimize_memory":
             stop_all = bool(body.get("stop_all_engines", True))
+            _runtime_lifecycle_mgr.begin_evict(target_engine="all", message="Optimizing RAM & VRAM...")
             res_opt = memory_optimizer.prepare_memory_for_engine(
                 target_engine="manual",
                 sidecar_mgr=_get_active_sidecar_manager(),
                 stop_all_sidecars=stop_all,
             )
+            _runtime_lifecycle_mgr.mark_idle("Standby")
             res_opt["top_external_apps"] = memory_optimizer.get_top_external_memory_consumers(limit=5)
+            res_opt["snapshot"] = _runtime_lifecycle_mgr.get_snapshot(sidecar_mgr=_get_active_sidecar_manager())
             self._send_json({"success": True, **res_opt})
         # 19. Cowork Tasks Create
         elif path == "/api/cowork/tasks/create":
@@ -9660,6 +9778,94 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         res = self._execute_chat_pipeline_sync(body)
         status = 200 if res.get("success", True) else 400
         self._send_json(res, status=status)
+
+    def _handle_runtime_stream(self) -> None:
+        """Streams live GPU VRAM, host RAM, resident engines, and lifecycle state over SSE."""
+        global _ACTIVE_RUNTIME_SSE_CLIENTS
+        with _RUNTIME_SSE_LOCK:
+            if _ACTIVE_RUNTIME_SSE_CLIENTS >= _MAX_RUNTIME_SSE_CLIENTS:
+                self._send_json(
+                    {"success": False, "error": "Too many active runtime telemetry streams"},
+                    status=429,
+                )
+                return
+            _ACTIVE_RUNTIME_SSE_CLIENTS += 1
+
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Connection", "close")
+            self.send_header("X-Accel-Buffering", "no")
+            self._send_cors_headers()
+            self.end_headers()
+            self.close_connection = True
+
+            sc_mgr = _get_active_sidecar_manager()
+            snap = _runtime_lifecycle_mgr.get_snapshot(sidecar_mgr=sc_mgr)
+            last_ver = int(snap.get("version") or 0)
+            last_sig = (
+                snap.get("state"),
+                snap.get("active_model"),
+                snap.get("progress_pct"),
+                snap.get("vram_used_mb"),
+                snap.get("vram_total_mb"),
+                round(float(snap.get("avail_ram_mb") or 0.0) / 64.0),
+                tuple(snap.get("active_engines") or ()),
+            )
+            frame = f"event: telemetry\ndata: {json.dumps(snap, ensure_ascii=False)}\n\n".encode("utf-8")
+            self.wfile.write(frame)
+            self.wfile.flush()
+
+            def _client_disconnected() -> bool:
+                try:
+                    sock = getattr(self, "connection", None)
+                    if sock is None or sock.fileno() < 0:
+                        return True
+                    rlist, _, _ = select.select([sock], [], [], 0)
+                    if rlist:
+                        peek = sock.recv(1, socket.MSG_PEEK)
+                        if not peek:
+                            return True
+                except OSError:
+                    return True
+                except Exception:
+                    return False
+                return False
+
+            while not getattr(self.server, "_BaseServer__shutdown_request", False):
+                if _client_disconnected():
+                    break
+                active_transition = _runtime_lifecycle_mgr.state in ("LOADING", "EVICTING")
+                wait_s = 1.0 if active_transition else 4.0
+                new_ver = _runtime_lifecycle_mgr.wait_for_change(last_ver, timeout=wait_s)
+                if getattr(self.server, "_BaseServer__shutdown_request", False) or _client_disconnected():
+                    break
+
+                snap = _runtime_lifecycle_mgr.get_snapshot(sidecar_mgr=sc_mgr)
+                cur_sig = (
+                    snap.get("state"),
+                    snap.get("active_model"),
+                    snap.get("progress_pct"),
+                    snap.get("vram_used_mb"),
+                    snap.get("vram_total_mb"),
+                    round(float(snap.get("avail_ram_mb") or 0.0) / 64.0),
+                    tuple(snap.get("active_engines") or ()),
+                )
+                if new_ver != last_ver or active_transition or cur_sig != last_sig:
+                    last_ver = max(new_ver, int(snap.get("version") or 0))
+                    last_sig = cur_sig
+                    frame = f"event: telemetry\ndata: {json.dumps(snap, ensure_ascii=False)}\n\n".encode("utf-8")
+                    self.wfile.write(frame)
+                    self.wfile.flush()
+                else:
+                    self.wfile.write(b": heartbeat\n\n")
+                    self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+            return
+        finally:
+            with _RUNTIME_SSE_LOCK:
+                _ACTIVE_RUNTIME_SSE_CLIENTS = max(0, _ACTIVE_RUNTIME_SSE_CLIENTS - 1)
 
     def _handle_chat_stream(self, task_id: str, offset: int = 0) -> None:
         """Stream chat job events (phase, think, token, done, error, aborted) over SSE."""

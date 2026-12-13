@@ -1,0 +1,300 @@
+"""Unit, integration, and security negative-control tests for SSE Runtime Telemetry & VRAM Drawer (T56)."""
+
+from __future__ import annotations
+
+import http.client
+import json
+import sys
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+try:
+    import _bootstrap  # noqa: F401
+except ImportError:
+    try:
+        import tests._bootstrap  # noqa: F401
+    except ImportError:
+        pass
+
+RESEARCH_DIR = Path(__file__).resolve().parent.parent
+REPO_ROOT = RESEARCH_DIR.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+if str(RESEARCH_DIR) not in sys.path:
+    sys.path.insert(0, str(RESEARCH_DIR))
+
+from research import local_sidecars, memory_optimizer
+import desktop.bridge_server as bridge_server
+from desktop.bridge_server import PAIBridgeHandler, PAI_BRIDGE_TOKEN
+
+
+class TestNvidiaVramMetrics(unittest.TestCase):
+    def test_detect_nvidia_vram_metrics_parses_largest_gpu(self):
+        fake_proc = MagicMock(returncode=0, stdout="4096, 1024, 3072\n8192, 4915, 3277\n")
+        with patch.object(Path, "is_file", return_value=True), patch.object(
+            local_sidecars.subprocess, "run", return_value=fake_proc
+        ):
+            m = local_sidecars.detect_nvidia_vram_metrics()
+        self.assertEqual(m["vram_total_mb"], 8192)
+        self.assertEqual(m["vram_used_mb"], 4915)
+        self.assertEqual(m["vram_free_mb"], 3277)
+        self.assertAlmostEqual(m["vram_used_pct"], 60.0, places=1)
+
+    def test_detect_nvidia_vram_metrics_missing_smi_returns_empty(self):
+        with patch.object(Path, "is_file", return_value=False):
+            m = local_sidecars.detect_nvidia_vram_metrics()
+        self.assertIsNone(m["vram_total_mb"])
+        self.assertIsNone(m["vram_used_mb"])
+        self.assertIsNone(m["vram_free_mb"])
+        self.assertEqual(m["vram_used_pct"], 0.0)
+
+
+class TestRuntimeLifecycleManager(unittest.TestCase):
+    def test_explicit_state_transitions_and_wakeup(self):
+        mgr = memory_optimizer.RuntimeLifecycleManager()
+        self.assertEqual(mgr.state, "IDLE")
+
+        v0 = mgr.version
+        woke = threading.Event()
+
+        def _waiter():
+            v1 = mgr.wait_for_change(v0, timeout=2.0)
+            if v1 > v0:
+                woke.set()
+
+        t = threading.Thread(target=_waiter, daemon=True)
+        t.start()
+        time.sleep(0.05)
+
+        mgr.begin_load("qwen2.5-coder:14b", engine="ollama", progress_pct=20)
+        self.assertTrue(woke.wait(timeout=1.0))
+        self.assertEqual(mgr.state, "LOADING")
+        self.assertEqual(mgr.get_lifecycle_dict()["progress_pct"], 20)
+
+        mgr.update_load_progress(140, "Allocating tensors")
+        self.assertEqual(mgr.get_lifecycle_dict()["progress_pct"], 100)
+
+        mgr.mark_resident("qwen2.5-coder:14b", engine="ollama")
+        self.assertEqual(mgr.state, "RESIDENT")
+
+        mgr.begin_evict(target_engine="ollama", model_name="qwen2.5-coder:14b")
+        self.assertEqual(mgr.state, "EVICTING")
+
+        mgr.mark_idle()
+        self.assertEqual(mgr.state, "IDLE")
+
+        mgr.mark_error("CUDA OOM", model_name="qwen2.5-coder:14b")
+        self.assertEqual(mgr.state, "ERROR")
+        self.assertEqual(mgr.get_lifecycle_dict()["error"], "CUDA OOM")
+
+        with self.assertRaises(ValueError):
+            mgr._transition_locked("BOGUS_STATE")
+
+    def test_evict_engine_rejects_invalid_target(self):
+        with self.assertRaises(ValueError):
+            memory_optimizer.evict_engine(target_engine="rm -rf /")
+
+    def test_evict_engine_unloads_ollama_and_sidecars(self):
+        lc = memory_optimizer.RuntimeLifecycleManager()
+        lc.mark_resident("qwen2.5-coder:14b", engine="ollama")
+
+        fake_sidecar = MagicMock()
+        fake_sidecar.is_llama_server_running.side_effect = [True, False, False]
+        fake_sidecar._llama_proc = None
+        fake_sidecar._sd_proc = None
+
+        with patch.object(
+            memory_optimizer, "evict_ollama_loaded_models", return_value=["qwen2.5-coder:14b"]
+        ) as mock_evict_ol, patch.object(
+            memory_optimizer, "list_loaded_ollama_models_detailed", return_value=[]
+        ), patch.object(
+            memory_optimizer, "get_host_ram_stats", return_value={
+                "total_ram_mb": 16384.0,
+                "avail_ram_mb": 9600.0,
+                "memory_load_pct": 41.0,
+                "page_avail_mb": 12000.0,
+            }
+        ), patch.object(
+            local_sidecars, "detect_nvidia_vram_metrics", return_value={
+                "vram_total_mb": 8192,
+                "vram_used_mb": 512,
+                "vram_free_mb": 7680,
+                "vram_used_pct": 6.3,
+            }
+        ):
+            res = memory_optimizer.evict_engine(
+                target_engine="all",
+                sidecar_mgr=fake_sidecar,
+                lifecycle_mgr=lc,
+            )
+
+        self.assertTrue(res["success"])
+        self.assertIn("qwen2.5-coder:14b", res["evicted"])
+        self.assertIn("llama.cpp", res["evicted"])
+        mock_evict_ol.assert_called_once()
+        fake_sidecar.stop_llama_server.assert_called_once()
+        self.assertEqual(lc.state, "IDLE")
+        self.assertEqual(res["snapshot"]["state"], "IDLE")
+
+
+class TestRuntimeTelemetryEndpoints(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), PAIBridgeHandler)
+        cls.port = cls.server.server_address[1]
+        cls.base_url = f"http://127.0.0.1:{cls.port}"
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    def setUp(self):
+        bridge_server._runtime_lifecycle_mgr.mark_idle("Standby")
+
+    def _request_json(self, method: str, path: str, body=None, token: str = PAI_BRIDGE_TOKEN):
+        data = json.dumps(body).encode("utf-8") if body is not None else None
+        headers = {"Content-Type": "application/json"} if data is not None else {}
+        if token is not None:
+            headers["X-PAI-Token"] = token
+        req = urllib.request.Request(f"{self.base_url}{path}", data=data, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=3.0) as resp:
+                return resp.status, json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read().decode("utf-8"))
+
+    def test_unauthenticated_runtime_stream_and_eject_rejected_403(self):
+        st_sse, _ = self._request_json("GET", "/api/system/runtime_stream", token=None)
+        self.assertEqual(st_sse, 403)
+        st_eject, _ = self._request_json("POST", "/api/models/eject", body={"engine": "all"}, token=None)
+        self.assertEqual(st_eject, 403)
+
+    def test_eject_invalid_engine_rejected_400(self):
+        status, payload = self._request_json("POST", "/api/models/eject", body={"engine": "invalid_engine"})
+        self.assertEqual(status, 400)
+        self.assertFalse(payload.get("success", True))
+
+    def test_sse_max_clients_cap_returns_429(self):
+        prev_active = bridge_server._ACTIVE_RUNTIME_SSE_CLIENTS
+        try:
+            with bridge_server._RUNTIME_SSE_LOCK:
+                bridge_server._ACTIVE_RUNTIME_SSE_CLIENTS = bridge_server._MAX_RUNTIME_SSE_CLIENTS
+            status, payload = self._request_json("GET", "/api/system/runtime_stream")
+            self.assertEqual(status, 429)
+            self.assertFalse(payload.get("success", True))
+        finally:
+            with bridge_server._RUNTIME_SSE_LOCK:
+                bridge_server._ACTIVE_RUNTIME_SSE_CLIENTS = prev_active
+
+    def test_sse_stream_lifecycle_transitions_and_clean_disconnect(self):
+        fake_ram = {
+            "total_ram_mb": 16384.0,
+            "avail_ram_mb": 9600.0,
+            "memory_load_pct": 41.0,
+            "page_avail_mb": 12000.0,
+        }
+        fake_vram = {
+            "vram_total_mb": 8192,
+            "vram_used_mb": 4915,
+            "vram_free_mb": 3277,
+            "vram_used_pct": 60.0,
+        }
+        with patch.object(memory_optimizer, "get_host_ram_stats", return_value=fake_ram), patch.object(
+            local_sidecars, "detect_nvidia_vram_metrics", return_value=fake_vram
+        ), patch.object(
+            memory_optimizer, "list_loaded_ollama_models_detailed", return_value=[]
+        ), patch.object(
+            memory_optimizer, "evict_ollama_loaded_models", return_value=["qwen2.5-coder:14b"]
+        ), patch.object(
+            bridge_server, "set_current_model", return_value=None
+        ):
+            conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=3.0)
+            conn.request(
+                "GET",
+                "/api/system/runtime_stream",
+                headers={"X-PAI-Token": PAI_BRIDGE_TOKEN, "Accept": "text/event-stream"},
+            )
+            resp = conn.getresponse()
+            self.assertEqual(resp.status, 200)
+            self.assertIn("text/event-stream", resp.getheader("Content-Type", ""))
+
+            def _read_sse_event():
+                ev_name = None
+                data_lines = []
+                while True:
+                    line = resp.readline().decode("utf-8")
+                    if not line:
+                        break
+                    stripped = line.strip()
+                    if not stripped:
+                        if data_lines:
+                            return ev_name, json.loads("\n".join(data_lines))
+                        continue
+                    if stripped.startswith(":"):
+                        continue
+                    if stripped.startswith("event:"):
+                        ev_name = stripped[6:].strip()
+                    elif stripped.startswith("data:"):
+                        data_lines.append(stripped[5:].strip())
+                return ev_name, None
+
+            # 1. Immediate initial snapshot
+            ev0, snap0 = _read_sse_event()
+            self.assertEqual(ev0, "telemetry")
+            self.assertIsNotNone(snap0)
+            self.assertEqual(snap0["state"], "IDLE")
+            self.assertEqual(snap0["vram_total_mb"], 8192)
+            self.assertEqual(snap0["vram_used_mb"], 4915)
+
+            # 2. Switch local model (preload=False for deterministic fast transition)
+            sw_status, sw_data = self._request_json(
+                "POST",
+                "/api/models/switch",
+                body={"model": "qwen2.5-coder:14b", "preload": False},
+            )
+            self.assertEqual(sw_status, 200)
+            self.assertTrue(sw_data["success"])
+
+            ev1, snap1 = _read_sse_event()
+            self.assertEqual(ev1, "telemetry")
+            self.assertEqual(snap1["state"], "RESIDENT")
+            self.assertEqual(snap1["active_model"], "qwen2.5-coder:14b")
+
+            # 3. Eject model -> reflects IDLE immediately
+            ej_status, ej_data = self._request_json(
+                "POST",
+                "/api/models/eject",
+                body={"engine": "ollama", "model": "qwen2.5-coder:14b"},
+            )
+            self.assertEqual(ej_status, 200)
+            self.assertTrue(ej_data["success"])
+
+            ev2, snap2 = _read_sse_event()
+            self.assertEqual(ev2, "telemetry")
+            self.assertIn(snap2["state"], ("EVICTING", "IDLE"))
+
+            # 4. Close client response & socket and trigger wakeup so handler exits and decrements active count
+            resp.close()
+            conn.close()
+            bridge_server._runtime_lifecycle_mgr.mark_idle("Standby")
+            deadline = time.time() + 2.0
+            while time.time() < deadline:
+                with bridge_server._RUNTIME_SSE_LOCK:
+                    if bridge_server._ACTIVE_RUNTIME_SSE_CLIENTS == 0:
+                        break
+                time.sleep(0.05)
+            with bridge_server._RUNTIME_SSE_LOCK:
+                self.assertEqual(bridge_server._ACTIVE_RUNTIME_SSE_CLIENTS, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
