@@ -6176,7 +6176,206 @@ body.light-theme .cid-option-btn.tone-decline { color: #dc2626; }
 /* Keyboard focus for Settings hardware controls in both monochrome themes. */
 #hw-resource-inline-panel :is(select, button):focus-visible,
 #btn-open-hw-inspector:focus-visible,
+#btn-open-preflight-modal:focus-visible,
 #btn-refresh-diagnostics:focus-visible {
   outline: 2px solid var(--text-main);
   outline-offset: 3px;
 }
+
+/* ==========================================================================
+   Inline Zero-Key Cloud Fallback & Local AI Setup Banner
+   ========================================================================== */
+.zero-key-setup-banner {
+  margin: 14px 28px 0 28px;
+  padding: 10px 16px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-shrink: 0;
+  position: relative;
+  z-index: 15;
+}
+
+.zero-key-setup-banner.hidden {
+  display: none !important;
+}
+
+.zero-key-setup-banner.is-offline {
+  border-color: var(--accent-amber);
+}
+
+.zero-key-banner-copy {
+  min-width: 0;
+  flex: 1;
+}
+
+.zero-key-banner-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  line-height: 1.35;
+}
+
+.zero-key-banner-subtitle {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  line-height: 1.4;
+  margin-top: 2px;
+}
+
+.zero-key-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.zero-key-btn-primary {
+  padding: 6px 12px;
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.zero-key-btn-secondary {
+  padding: 6px 12px;
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  background: transparent;
+  border: 1px solid var(--border-strong);
+  color: var(--text-secondary);
+}
+
+.zero-key-btn-secondary:hover {
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  border-color: var(--border-glow);
+}
+
+.zero-key-banner-dismiss {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-dim);
+  cursor: pointer;
+  transition: color var(--trans-fast), background var(--trans-fast);
+}
+
+.zero-key-banner-dismiss:hover {
+  color: var(--text-primary);
+  background: var(--bg-elevated);
+}
+
+.zero-key-provider-wrap {
+  position: relative;
+}
+
+.zero-key-provider-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  min-width: 310px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  padding: 6px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.zero-key-provider-popover.hidden {
+  display: none !important;
+}
+
+.zero-key-provider-option {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--trans-fast), color var(--trans-fast);
+}
+
+.zero-key-provider-option:hover {
+  background: var(--bg-card-hover);
+  color: var(--text-primary);
+}
+
+.zero-key-provider-option.is-active {
+  background: var(--bg-surface);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.zero-key-provider-meta {
+  font-size: 10.5px;
+  font-family: var(--font-mono);
+  color: var(--text-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 120px;
+}
+
+.zero-key-provider-divider {
+  height: 1px;
+  background: var(--border-subtle);
+  margin: 4px 2px;
+}
+
+.preflight-cmd-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 7px 10px;
+  background: var(--bg-code);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.preflight-cmd-row code {
+  overflow-x: auto;
+  white-space: nowrap;
+}
+
+@media (max-width: 900px) {
+  .zero-key-setup-banner {
+    margin: 10px 14px 0 14px;
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .zero-key-banner-actions {
+    width: 100%;
+    flex-wrap: wrap;
+  }
+}
+
