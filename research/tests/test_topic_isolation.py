@@ -229,6 +229,107 @@ class TestConversationDAGAndTopicIsolation(unittest.TestCase):
         self.assertIn("Kasun from Kandy", prompt)
         self.assertIn("ownership for fearless concurrency", prompt)
 
+    def test_empty_dag_preserves_object_identity_and_session_id(self) -> None:
+        dag = conversation_dag.ConversationDAG(session_id="user_session_42")
+        router = topic_router.SemanticTopicRouter()
+        dec, out_dag = router.route(
+            "Help me plan a weekend hiking trip",
+            dag=dag,
+            has_project=False,
+        )
+        self.assertIs(out_dag, dag)
+        self.assertEqual(out_dag.session_id, "user_session_42")
+        self.assertEqual(dec.decision, "same_topic")
+        self.assertEqual(len(out_dag.branches), 1)
+        self.assertIn(dec.target_topic_id, out_dag.branches)
+
+        with tempfile.TemporaryDirectory() as td:
+            out_dag.append_turn(dec.target_topic_id, "user", "Help me plan a weekend hiking trip")
+            saved_path = out_dag.save(Path(td))
+            self.assertEqual(saved_path.name, "user_session_42_dag.json")
+            self.assertTrue((Path(td) / "user_session_42_dag.json").is_file())
+            self.assertFalse((Path(td) / "legacy_dag.json").exists())
+
+    def test_empty_dag_with_legacy_history_preserves_session_id(self) -> None:
+        dag = conversation_dag.ConversationDAG(session_id="user_session_99")
+        history = [
+            {"role": "user", "content": "How does Bitcoin halving affect supply?"},
+            {"role": "assistant", "content": "Bitcoin halving cuts block rewards by 50% every 210,000 blocks."},
+        ]
+        router = topic_router.SemanticTopicRouter()
+        dec, out_dag = router.route(
+            "Tell me more about it",
+            dag=dag,
+            legacy_history=history,
+            has_project=False,
+        )
+        self.assertEqual(out_dag.session_id, "user_session_99")
+        self.assertEqual(dec.decision, "same_topic")
+        self.assertEqual(len(dec.isolated_history), 2)
+
+        with tempfile.TemporaryDirectory() as td:
+            saved_path = out_dag.save(Path(td))
+            self.assertEqual(saved_path.name, "user_session_99_dag.json")
+            self.assertTrue((Path(td) / "user_session_99_dag.json").is_file())
+            self.assertFalse((Path(td) / "legacy_dag.json").exists())
+
+    def test_memory_recall_gates_workspace_via_should_attach_workspace(self) -> None:
+        dag = conversation_dag.ConversationDAG(session_id="recall_ws_gate")
+        branch = dag.spawn_branch(
+            "FastAPI Auth",
+            domain="software_dev",
+            uses_workspace=True,
+            centroid_terms=["FastAPI", "verify_jwt", "src/auth.py"],
+        )
+        dag.append_turn(branch.topic_id, "user", "Fix verify_jwt in src/auth.py", uses_workspace=True)
+        dag.append_turn(branch.topic_id, "assistant", "Updated leeway handling in verify_jwt.", uses_workspace=True)
+
+        router = topic_router.SemanticTopicRouter()
+
+        # has_project=False must block workspace and project skills even with explicit file mentions and active workspace branch
+        dec_no_proj, _ = router.route(
+            "What did we discuss earlier in src/auth.py?",
+            dag=dag,
+            has_project=False,
+            graph_symbols=["verify_jwt"],
+        )
+        self.assertEqual(dec_no_proj.decision, "same_topic")
+        self.assertFalse(dec_no_proj.attach_workspace)
+        self.assertFalse(dec_no_proj.attach_project_skills)
+
+        # has_project=True with explicit file mention attaches workspace and project skills
+        dec_file, _ = router.route(
+            "What did we discuss earlier in src/auth.py?",
+            dag=dag,
+            has_project=True,
+            graph_symbols=["verify_jwt"],
+        )
+        self.assertEqual(dec_file.decision, "same_topic")
+        self.assertTrue(dec_file.attach_workspace)
+        self.assertTrue(dec_file.attach_project_skills)
+
+        # has_project=True with matching graph symbol attaches workspace and project skills
+        dec_sym, _ = router.route(
+            "Remind me what verify_jwt did earlier",
+            dag=dag,
+            has_project=True,
+            graph_symbols=["verify_jwt"],
+        )
+        self.assertEqual(dec_sym.decision, "same_topic")
+        self.assertTrue(dec_sym.attach_workspace)
+        self.assertTrue(dec_sym.attach_project_skills)
+
+        # has_project=True with generic non-coding recall suppresses unrelated workspace context
+        dec_generic, _ = router.route(
+            "What did we talk about earlier?",
+            dag=dag,
+            has_project=True,
+            graph_symbols=["verify_jwt"],
+        )
+        self.assertEqual(dec_generic.decision, "same_topic")
+        self.assertFalse(dec_generic.attach_workspace)
+        self.assertFalse(dec_generic.attach_project_skills)
+
 
 if __name__ == "__main__":
     unittest.main()
