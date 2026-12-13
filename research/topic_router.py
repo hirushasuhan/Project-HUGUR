@@ -357,7 +357,16 @@ class SemanticTopicRouter:
         graph_symbols: Optional[Sequence[str]] = None,
     ) -> Tuple[TopicRoutingDecision, ConversationDAG]:
         clean_q = (query or "").strip()
-        working_dag = dag if (dag is not None and dag.branches) else build_dag_from_legacy_history(legacy_history or [])
+        if dag is not None and dag.branches:
+            working_dag = dag
+        elif legacy_history:
+            working_dag = build_dag_from_legacy_history(legacy_history)
+            if dag is not None and dag.session_id:
+                working_dag.session_id = dag.session_id
+        elif dag is not None:
+            working_dag = dag
+        else:
+            working_dag = build_dag_from_legacy_history([])
 
         active = working_dag.get_active_branch()
         if active is None:
