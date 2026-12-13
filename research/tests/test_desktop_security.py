@@ -505,7 +505,7 @@ class TestUIAndCSPSecurity(unittest.TestCase):
         for modal_id in ('id="pai-dialog-modal"', 'id="pai-dialog-confirm"', 'id="pai-dialog-cancel"'):
             self.assertIn(modal_id, index_html)
         self.assertIn("#pai-dialog-modal", style_css)
-        self.assertIn("body.light-theme .slash-cmd-pill", style_css)
+        self.assertIn(':root[data-theme="light"] .slash-cmd-pill', style_css)
 
 
 class TestOllamaLifecycleDelegation(unittest.TestCase):
