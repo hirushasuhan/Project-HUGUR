@@ -438,7 +438,6 @@ try:
     ]
     k32.CreateFileW.restype = ctypes.c_void_p
     k32.CloseHandle.argtypes = [ctypes.c_void_p]
-
     h_out = k32.CreateFileW(outside_target, 0x40000000, 0, None, 2, 0x80, None)
     err_out = ctypes.get_last_error()
     if h_out not in (-1, 0, None, 0xFFFFFFFF, 0xFFFFFFFFFFFFFFFF):

@@ -3,13 +3,13 @@ Personal Agentic AI - Rust Core Integration Bridge (Slice 3).
 
 Stateless IPC JSON bridge between Python and pai-core binary.
 Flags:
-- HUGUR_USE_RUST_CORE / PAI_USE_RUST_CORE: os.environ flag ("1" by default; "0" to disable).
-  Default-on when a valid hugur-core / pai-core binary is available (falls back to pure Python
-  with a warning if absent unless explicitly set to "1" in the environment, which fails closed).
-- HUGUR_RUST_FALLBACK_PYTHON / PAI_RUST_FALLBACK_PYTHON: kill-switch ("0" by default; "1" to force pure Python).
+- HUGUR_USE_RUST_CORE / PAI_USE_RUST_CORE: os.environ flag ("1" by default, "0" to disable).
+- HUGUR_REQUIRE_RUST_CORE / PAI_REQUIRE_RUST_CORE: os.environ flag ("0" by default, "1" to fail closed when the binary is missing or fails handshake).
+- HUGUR_RUST_FALLBACK_PYTHON / PAI_RUST_FALLBACK_PYTHON: os.environ kill-switch ("0" by default, "1" to force pure Python reference mode).
 - HUGUR_SHADOW_COMPARE / PAI_SHADOW_COMPARE: shadow differential comparison flag ("1" by default).
-When disabled, pure Python reference implementations are used.
-When enabled, calls Rust pai-core --bridge via JSON-in/JSON-out over stdin/stdout,
+When disabled (or in default-on mode when the binary is missing and strict flags are unset),
+pure Python reference implementations are used.
+When enabled, calls Rust hugur-core / pai-core --bridge via JSON-in/JSON-out over stdin/stdout,
 re-parses every statement with ast.parse, defensively re-validates all shapes,
 and runs in shadow mode comparing with Python reference to refuse on differential mismatch.
 """
@@ -116,6 +116,11 @@ def is_python_fallback_forced() -> bool:
     return (_env_first("HUGUR_RUST_FALLBACK_PYTHON", "PAI_RUST_FALLBACK_PYTHON", "0") or "0").lower() in ("1", "true", "yes")
 
 
+def is_rust_core_required() -> bool:
+    """Returns True if strict fail-closed Rust core execution is required via env."""
+    return (_env_first("HUGUR_REQUIRE_RUST_CORE", "PAI_REQUIRE_RUST_CORE", "0") or "0").lower() in ("1", "true", "yes")
+
+
 def is_core_binary_available() -> bool:
     """Checks whether a valid pai-core binary exists and passes handshake."""
     global _CORE_BIN_NOT_FOUND
@@ -135,6 +140,7 @@ def get_bridge_mode() -> str:
     - 'explicitly-disabled': PAI_USE_RUST_CORE explicitly '0'/'false'
     - 'explicitly-enabled': PAI_USE_RUST_CORE explicitly '1'/'true' in env
     - 'default-on': binary exists and handshake succeeds by default
+    - 'required (fail-closed)': HUGUR_REQUIRE_RUST_CORE / PAI_REQUIRE_RUST_CORE active and binary missing
     - 'binary-missing fallback': defaulted to on, but binary missing/invalid
     """
     if is_python_fallback_forced():
@@ -151,6 +157,8 @@ def get_bridge_mode() -> str:
 
     if is_core_binary_available():
         return "default-on"
+    if is_rust_core_required():
+        return "required (fail-closed)"
     return "binary-missing fallback"
 
 
@@ -162,7 +170,8 @@ def is_rust_core_enabled() -> bool:
     - If PAI_USE_RUST_CORE module flag is False -> False (pure Python).
     - If binary exists and passes handshake -> True.
     - If binary is missing or failed handshake:
-        - If HUGUR_USE_RUST_CORE / PAI_USE_RUST_CORE is explicitly '1' in env -> True (strict mode; fails closed).
+        - If HUGUR_REQUIRE_RUST_CORE / PAI_REQUIRE_RUST_CORE is '1'/'true'/'yes' in env -> True (strict mode; fails closed).
+        - If HUGUR_USE_RUST_CORE / PAI_USE_RUST_CORE is explicitly '1'/'true'/'yes' in env -> True (strict mode; fails closed).
         - Otherwise (default-on): False (graceful fallback to pure Python with warning).
     """
     global _FALLBACK_WARNING_EMITTED
@@ -173,6 +182,9 @@ def is_rust_core_enabled() -> bool:
         return False
 
     if is_core_binary_available():
+        return True
+
+    if is_rust_core_required():
         return True
 
     env_val = _env_first("HUGUR_USE_RUST_CORE", "PAI_USE_RUST_CORE")

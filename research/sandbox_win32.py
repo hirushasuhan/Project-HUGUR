@@ -546,8 +546,8 @@ class Win32Sandbox:
 
         timed_out = False
         while True:
-            # Actively drain available bytes from pipe to prevent buffer deadlock,
-            # retaining only the first self.max_output_bytes bytes.
+            # Drain available bytes from pipe (continue draining and discarding past
+            # max_output_bytes so a flooding child never deadlocks on a full pipe buffer)
             while (time.time() - t0) < self.timeout_sec:
                 avail = wintypes.DWORD(0)
                 if not self.k32.PeekNamedPipe(hReadOut, None, 0, None, ctypes.byref(avail), None):
