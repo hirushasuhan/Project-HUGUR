@@ -330,6 +330,65 @@ def _can_route_model_via_cloud(model_name: str) -> bool:
     return bool(is_cloud_model(model_name))
 
 
+def _call_cloud_chat_with_fallback(
+    model_name: str,
+    prompt: str,
+    history: Optional[List[Dict[str, Any]]] = None,
+    system_prompt: str = "",
+    temperature: float = 0.3,
+    max_tokens: int = 2048,
+    timeout: float = 45.0,
+) -> Tuple[bool, str, str, str]:
+    """Delegate a cloud chat fallback request to query_cloud_ai with policy checks.
+
+    Returns a 4-tuple ``(ok, reply_text, used_model, error_message)``.
+    """
+    req_model = (model_name or "").strip()
+    if not is_internet_enabled():
+        return False, "", req_model, "Internet access is disabled."
+    if not has_usable_cloud_keys():
+        return False, "", req_model, "No usable cloud API keys configured."
+
+    if req_model and (
+        is_cloud_model(req_model)
+        or req_model.lower() in ("auto", "auto:fast", "auto:smart", "fusion")
+    ):
+        target_model = req_model
+    else:
+        target_model = (get_active_cloud_model() or "").strip() or "auto"
+
+    effective_prompt = str(prompt or "")
+    if history:
+        turns: List[str] = []
+        for item in history:
+            if not isinstance(item, dict):
+                continue
+            role = str(item.get("role") or "user").strip().capitalize()
+            content = str(item.get("content") or "").strip()
+            if content:
+                turns.append(f"{role}: {content}")
+        if turns:
+            effective_prompt = "\n".join(turns) + f"\nUser: {effective_prompt}"
+
+    sys_p = (
+        system_prompt
+        if system_prompt
+        else "You are a helpful, accurate engineering AI assistant. Answer the user's request directly."
+    )
+    ok, reply = query_cloud_ai(
+        prompt=effective_prompt,
+        system_prompt=sys_p,
+        model=target_model,
+        temperature=temperature,
+        max_tokens=max_tokens,
+        timeout=timeout,
+    )
+    reply_str = str(reply or "")
+    if ok and reply_str.strip():
+        return True, reply_str, target_model, ""
+    return False, "", target_model, reply_str or "Cloud AI fallback failed."
+
+
 def _build_desktop_model_callbacks(active_model: str):
     """Build planner and vision callbacks strictly matching active model mode (local Ollama vs Cloud)."""
     req_m = (active_model or "").strip()
@@ -1476,6 +1535,19 @@ def _spawn_ollama_daemon(models_path: str, timeout: float = 8.0) -> bool:
         return False
 
 
+def is_ollama_running(timeout: float = 0.8) -> bool:
+    """Fast, read-only loopback probe to check whether Ollama is listening on 127.0.0.1:11434."""
+    for endpoint in ("http://127.0.0.1:11434/api/version", "http://127.0.0.1:11434/api/tags"):
+        try:
+            req = urllib.request.Request(endpoint, headers={"User-Agent": "HUGUR-Desktop/1.5"})
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                if resp.status == 200:
+                    return True
+        except Exception:
+            _log.debug("is_ollama_running probe failed for %s", endpoint, exc_info=True)
+    return False
+
+
 def ensure_ollama_server(timeout: float = 8.0, custom_models_path: Optional[str] = None) -> bool:
     """Ensure Ollama daemon is running on 127.0.0.1:11434 pointing to desired models path."""
     global _CURRENT_ACTIVE_OLLAMA_PATH
@@ -1539,6 +1611,14 @@ def load_projects_data() -> Dict[str, Any]:
 def save_projects_data(data: Dict[str, Any]) -> None:
     cfg = get_projects_config_path()
     cfg.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+def get_current_project_path() -> str:
+    """Return the active project workspace path from projects.json, or an empty string."""
+    data = load_projects_data()
+    if isinstance(data, dict):
+        return str(data.get("active_project") or "").strip()
+    return ""
 
 
 def get_project_codebase_context(folder_path: Path, max_chars: int = 12000, query: str = "") -> str:
@@ -2675,6 +2755,20 @@ def detect_system_hardware() -> Dict[str, Any]:
     }
     _HARDWARE_CACHE = hw
     return hw
+
+
+def get_system_hardware_info() -> Dict[str, Any]:
+    """Return normalized system hardware info with keys expected by pc_diagnostics."""
+    raw = detect_system_hardware()
+    info: Dict[str, Any] = dict(raw) if isinstance(raw, dict) else {}
+    if info.get("cpu_cores") is None:
+        info["cpu_cores"] = info.get("cores", "-")
+    if info.get("cpu_threads") is None:
+        info["cpu_threads"] = info.get("threads", "-")
+    if info.get("ram_available_gb") is None:
+        avail = info.get("ram_avail_gb")
+        info["ram_available_gb"] = avail if avail is not None else "-"
+    return info
 
 
 def _get_or_compile_windows_folder_picker() -> Optional[str]:
@@ -9922,16 +10016,6 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     f"  Statement: {rectified_text.splitlines()[0]}\n"
                     f"  Notes: Deterministically verified by HUGUR Truth Arbiter against live web ground truth."
                 )
-
-        def _safe_asdict(val: Any) -> Any:
-            if val is None:
-                return None
-            try:
-                if is_dataclass(val):
-                    return asdict(val)
-            except Exception:
-                _log.debug('PAIBridgeHandler._execute_chat_pipeline_sync._safe_asdict (line 9549) suppressed exception', exc_info=True)
-            return None
 
         # 4b. Post-LLM Safeguards: recover leaked `generate_image` JSON, proposed terminal permissions, & interactive questions
         pending_question = None
