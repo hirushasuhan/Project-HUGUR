@@ -10062,7 +10062,6 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
         host_hdr = self.headers.get("Host", "")
         if not _is_valid_openai_host(host_hdr, bound_port):
             msg = "Forbidden: invalid Host header"
-            self._send_openai_error(403, msg, err_type="permission_error", code="invalid_host")
             self._owner.record_log(
                 method=method,
                 path=path,
@@ -10071,6 +10070,7 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
                 error=msg,
                 headers=self.headers,
             )
+            self._send_openai_error(403, msg, err_type="permission_error", code="invalid_host")
             return False
         return True
 
@@ -10084,7 +10084,6 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             token = auth_hdr[7:].strip()
         if not token or not expected or not hmac.compare_digest(token, expected):
             msg = "Incorrect API key provided or missing Authorization: Bearer header."
-            self._send_openai_error(401, msg, err_type="invalid_request_error", code="invalid_api_key")
             self._owner.record_log(
                 method=method,
                 path=path,
@@ -10093,6 +10092,7 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
                 error="Invalid or missing Bearer token",
                 headers=self.headers,
             )
+            self._send_openai_error(401, msg, err_type="invalid_request_error", code="invalid_api_key")
             return False
         return True
 
@@ -10103,7 +10103,6 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             return
         if not path.startswith("/v1/"):
             msg = f"Unknown endpoint: {path}"
-            self._send_openai_error(404, msg, code="not_found")
             self._owner.record_log(
                 method="OPTIONS",
                 path=path,
@@ -10112,10 +10111,10 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
                 error=msg,
                 headers=self.headers,
             )
+            self._send_openai_error(404, msg, code="not_found")
             return
         if not self._owner.cors_enabled:
             msg = "CORS is disabled on the HUGUR Local OpenAI Server."
-            self._send_openai_error(403, msg, err_type="permission_error", code="cors_disabled")
             self._owner.record_log(
                 method="OPTIONS",
                 path=path,
@@ -10124,14 +10123,8 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
                 error="CORS disabled",
                 headers=self.headers,
             )
+            self._send_openai_error(403, msg, err_type="permission_error", code="cors_disabled")
             return
-        try:
-            self.send_response(204)
-            self._emit_cors_headers()
-            self.send_header("Connection", "close")
-            self.end_headers()
-        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
-            pass
         self._owner.record_log(
             method="OPTIONS",
             path=path,
@@ -10139,6 +10132,13 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             latency_ms=(time.perf_counter() - started) * 1000.0,
             headers=self.headers,
         )
+        try:
+            self.send_response(204)
+            self._emit_cors_headers()
+            self.send_header("Connection", "close")
+            self.end_headers()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+            pass
 
     def do_GET(self) -> None:
         started = time.perf_counter()
@@ -10149,7 +10149,6 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             if not self._validate_bearer_auth(started, "GET", path):
                 return
             models_payload = self._owner.list_openai_models()
-            self._send_openai_json(models_payload, status=200)
             self._owner.record_log(
                 method="GET",
                 path="/v1/models",
@@ -10157,6 +10156,7 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
                 latency_ms=(time.perf_counter() - started) * 1000.0,
                 headers=self.headers,
             )
+            self._send_openai_json(models_payload, status=200)
             return
         if path.startswith("/v1/models/"):
             if not self._validate_bearer_auth(started, "GET", path):
@@ -10168,7 +10168,6 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
                 None,
             )
             if matched:
-                self._send_openai_json(matched, status=200)
                 self._owner.record_log(
                     method="GET",
                     path=path,
@@ -10177,9 +10176,9 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
                     latency_ms=(time.perf_counter() - started) * 1000.0,
                     headers=self.headers,
                 )
+                self._send_openai_json(matched, status=200)
             else:
                 msg = f"The model '{requested_id}' does not exist."
-                self._send_openai_error(404, msg, code="model_not_found")
                 self._owner.record_log(
                     method="GET",
                     path=path,
@@ -10189,10 +10188,10 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
                     error=msg,
                     headers=self.headers,
                 )
+                self._send_openai_error(404, msg, code="model_not_found")
             return
 
         msg = f"Unknown endpoint: {path}"
-        self._send_openai_error(404, msg, code="not_found")
         self._owner.record_log(
             method="GET",
             path=path,
@@ -10201,6 +10200,7 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             error=msg,
             headers=self.headers,
         )
+        self._send_openai_error(404, msg, code="not_found")
 
     def do_POST(self) -> None:
         started = time.perf_counter()
@@ -10209,7 +10209,6 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             return
         if path not in ("/v1/chat/completions", "/v1/chat/completions/"):
             msg = f"Unknown endpoint: {path}"
-            self._send_openai_error(404, msg, code="not_found")
             self._owner.record_log(
                 method="POST",
                 path=path,
@@ -10218,6 +10217,7 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
                 error=msg,
                 headers=self.headers,
             )
+            self._send_openai_error(404, msg, code="not_found")
             return
         if not self._validate_bearer_auth(started, "POST", "/v1/chat/completions"):
             return
@@ -10228,7 +10228,6 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             length = 0
         if length > _MAX_REQUEST_BODY:
             msg = "Request body exceeds maximum allowed size."
-            self._send_openai_error(413, msg, code="payload_too_large")
             self._owner.record_log(
                 method="POST",
                 path="/v1/chat/completions",
@@ -10237,6 +10236,7 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
                 error=msg,
                 headers=self.headers,
             )
+            self._send_openai_error(413, msg, code="payload_too_large")
             return
 
         try:
@@ -10246,7 +10246,6 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
                 raise ValueError("JSON body must be an object")
         except Exception as exc:
             msg = f"Invalid JSON payload: {exc}"
-            self._send_openai_error(400, msg, code="invalid_json")
             self._owner.record_log(
                 method="POST",
                 path="/v1/chat/completions",
@@ -10255,13 +10254,13 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
                 error="Invalid JSON payload",
                 headers=self.headers,
             )
+            self._send_openai_error(400, msg, code="invalid_json")
             return
 
         model_name = str(body.get("model") or "").strip()
         messages = body.get("messages")
         if not model_name:
             msg = "Missing required parameter: 'model'."
-            self._send_openai_error(400, msg, param="model", code="missing_model")
             self._owner.record_log(
                 method="POST",
                 path="/v1/chat/completions",
@@ -10270,10 +10269,10 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
                 error=msg,
                 headers=self.headers,
             )
+            self._send_openai_error(400, msg, param="model", code="missing_model")
             return
         if not isinstance(messages, list) or len(messages) == 0:
             msg = "Missing or invalid required parameter: 'messages' must be a non-empty list."
-            self._send_openai_error(400, msg, param="messages", code="invalid_messages")
             self._owner.record_log(
                 method="POST",
                 path="/v1/chat/completions",
@@ -10283,6 +10282,7 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
                 error=msg,
                 headers=self.headers,
             )
+            self._send_openai_error(400, msg, param="messages", code="invalid_messages")
             return
 
         try:
@@ -10328,12 +10328,6 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
         if not ok:
             err_msg = str(reply_text or "Local inference backend returned an error.")
             status_code = 404 if "not found" in err_msg.lower() or "not installed" in err_msg.lower() else 502
-            self._send_openai_error(
-                status_code,
-                err_msg,
-                err_type="server_error" if status_code >= 500 else "invalid_request_error",
-                code="model_not_found" if status_code == 404 else "backend_error",
-            )
             self._owner.record_log(
                 method="POST",
                 path="/v1/chat/completions",
@@ -10344,6 +10338,12 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
                 token_estimate=prompt_tokens,
                 error=err_msg[:240],
                 headers=self.headers,
+            )
+            self._send_openai_error(
+                status_code,
+                err_msg,
+                err_type="server_error" if status_code >= 500 else "invalid_request_error",
+                code="model_not_found" if status_code == 404 else "backend_error",
             )
             return
 
@@ -10369,7 +10369,6 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
                 "total_tokens": prompt_tokens + completion_tokens,
             },
         }
-        self._send_openai_json(resp_payload, status=200)
         self._owner.record_log(
             method="POST",
             path="/v1/chat/completions",
@@ -10380,6 +10379,7 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             token_estimate=prompt_tokens + completion_tokens,
             headers=self.headers,
         )
+        self._send_openai_json(resp_payload, status=200)
 
     def _handle_streaming_completion(
         self,
@@ -10481,6 +10481,19 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
                     }
                 )
 
+        completion_tokens = max(1, emitted_chars[0] // 4) if emitted_chars[0] > 0 else 0
+        self._owner.record_log(
+            method="POST",
+            path="/v1/chat/completions",
+            model=model_name,
+            stream=True,
+            status=200 if ok else 502,
+            latency_ms=(time.perf_counter() - started) * 1000.0,
+            token_estimate=prompt_tokens + completion_tokens,
+            error=err_msg[:240] if err_msg else "",
+            headers=self.headers,
+        )
+
         if not disconnected[0]:
             if ok:
                 _write_sse_chunk(
@@ -10503,19 +10516,6 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
                 self.wfile.flush()
             except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
                 disconnected[0] = True
-
-        completion_tokens = max(1, emitted_chars[0] // 4) if emitted_chars[0] > 0 else 0
-        self._owner.record_log(
-            method="POST",
-            path="/v1/chat/completions",
-            model=model_name,
-            stream=True,
-            status=200 if ok else 502,
-            latency_ms=(time.perf_counter() - started) * 1000.0,
-            token_estimate=prompt_tokens + completion_tokens,
-            error=err_msg[:240] if err_msg else "",
-            headers=self.headers,
-        )
 
 
 class OpenAILocalServer:
@@ -10779,11 +10779,11 @@ class OpenAILocalServer:
             try:
                 httpd.shutdown()
             except Exception:
-                pass
+                _log.debug("OpenAILocalServer._unlocked_stop: httpd.shutdown failed", exc_info=True)
             try:
                 httpd.server_close()
             except Exception:
-                pass
+                _log.debug("OpenAILocalServer._unlocked_stop: httpd.server_close failed", exc_info=True)
         if thread is not None and thread.is_alive() and thread is not threading.current_thread():
             thread.join(timeout=2.0)
 
