@@ -480,10 +480,54 @@ test("renderStreamingJobPreview performs zero layout reads after DOM writes", ()
   }
   const fnBody = appJsSrc.slice(fnStart, fnEnd);
 
-  // Static check: no layout-forcing reads inside renderStreamingJobPreview
-  for (const prop of ["scrollHeight", "clientHeight", "offsetHeight", "getBoundingClientRect"]) {
-    assert.equal(fnBody.includes(prop), false, `renderStreamingJobPreview must not read ${prop}`);
-  }
+  // Runtime trap check: verify renderStreamingJobPreview performs ZERO layout reads when passive stickiness is active
+  let previewLayoutReads = 0;
+  let previewScrollWrites = 0;
+  const trappedPreviewMessagesList = {
+    get scrollHeight() {
+      previewLayoutReads++;
+      return 1000;
+    },
+    get clientHeight() {
+      previewLayoutReads++;
+      return 500;
+    },
+    get scrollTop() {
+      previewLayoutReads++;
+      return 0;
+    },
+    set scrollTop(_v) {
+      previewScrollWrites++;
+    },
+  };
+  const liveBox = { className: "stream-live-content" };
+  const msgBody = {
+    querySelector(sel) {
+      if (sel === ".stream-live-content") return liveBox;
+      return null;
+    },
+    appendChild() {},
+    insertBefore() {},
+  };
+  const botEl = {
+    querySelector(sel) {
+      return sel === ".msg-body" ? msgBody : null;
+    },
+  };
+  const previewCtx = {
+    activeSessionId: "s1",
+    isMessagesListSticky: true,
+    messagesList: trappedPreviewMessagesList,
+    document: { getElementById: () => botEl },
+    _getStreamingMarkdownClient: () => null,
+    renderHybridContentIntoContainer: () => false,
+  };
+  vm.runInNewContext(
+    `${fnBody}; renderStreamingJobPreview({ targetSessionId: "s1", botMsgId: "b1", streamText: "Hello **world**" });`,
+    previewCtx
+  );
+  assert.equal(previewLayoutReads, 0, "Zero layout reads allowed in renderStreamingJobPreview when passive stickiness is active");
+  assert.equal(previewScrollWrites, 1, "Sticky messagesList should auto-scroll");
 
   // Runtime trap check: verify _scrollMessagesListIfSticky writes scrollTop without reading layout
   const scrollFnStart = appJsSrc.indexOf("function _scrollMessagesListIfSticky(");
