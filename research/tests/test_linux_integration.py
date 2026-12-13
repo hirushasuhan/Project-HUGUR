@@ -290,15 +290,15 @@ class TestHardwareDeepProbeSchemaV3(unittest.TestCase):
             bad_link.symlink_to(evil_so)
 
             resolved_ok = hardware_deep_probe._resolve_trusted_linux_path(
-                (str(good_link),),
-                allowed_roots=(str(trusted),),
+                good_link,
+                trusted_roots=(trusted,),
                 require_root_owner=False,
             )
             self.assertEqual(resolved_ok, real_so.resolve())
 
             resolved_bad = hardware_deep_probe._resolve_trusted_linux_path(
-                (str(bad_link),),
-                allowed_roots=(str(trusted),),
+                bad_link,
+                trusted_roots=(trusted,),
                 require_root_owner=False,
             )
             self.assertIsNone(resolved_bad, "Symlink escaping trusted root must be rejected (T53)")

@@ -109,6 +109,148 @@ class TestDeepHardwareAndResourcePhysics(unittest.TestCase):
                 self.assertNotIn(proc.get("pid"), (0, 0xFFFFFFFF))
         self.assertIn(snap["budget"]["compute_tier"], ("HIGH", "BALANCED", "COMPRESSED"))
 
+    def test_resolve_trusted_linux_path_allows_trusted_symlinks_and_rejects_escapes(self):
+        import stat
+        from types import SimpleNamespace
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "trusted"
+            untrusted = Path(td) / "untrusted"
+            root.mkdir()
+            untrusted.mkdir()
+
+            real_lib = root / "libnvidia-ml.so.550.54.14"
+            real_lib.write_bytes(b"\x7fELF_FAKE_NVML")
+            evil_lib = untrusted / "evil.so"
+            evil_lib.write_bytes(b"\x7fELF_EVIL")
+
+            good_link = root / "libnvidia-ml.so.1"
+            escape_link = root / "escape.so"
+            broken_link = root / "broken.so"
+            loop_a = root / "loop_a.so"
+            loop_b = root / "loop_b.so"
+            try:
+                os.symlink(real_lib.name, good_link)
+                os.symlink(str(evil_lib), escape_link)
+                os.symlink(str(root / "missing.so"), broken_link)
+                os.symlink(loop_b.name, loop_a)
+                os.symlink(loop_a.name, loop_b)
+            except OSError:
+                self.skipTest("OS lacks symlink creation privileges")
+
+            root_stat = SimpleNamespace(st_mode=stat.S_IFREG | 0o755, st_uid=0)
+            with mock.patch.object(hardware_deep_probe.sys, "platform", "linux"):
+                # Negative controls with real os.stat: broken symlink, circular symlink loop, relative path
+                self.assertIsNone(hardware_deep_probe._resolve_trusted_linux_path(broken_link, trusted_roots=(root,)))
+                self.assertIsNone(hardware_deep_probe._resolve_trusted_linux_path(loop_a, trusted_roots=(root,)))
+                self.assertIsNone(hardware_deep_probe._resolve_trusted_linux_path("libnvidia-ml.so.1", trusted_roots=(root,)))
+
+                with mock.patch.object(hardware_deep_probe.os, "stat", return_value=root_stat):
+                    resolved = hardware_deep_probe._resolve_trusted_linux_path(good_link, trusted_roots=(root,))
+                    self.assertEqual(resolved, real_lib.resolve())
+                    # Negative control: symlink escaping outside trusted roots (e.g. /tmp or untrusted dir)
+                    self.assertIsNone(hardware_deep_probe._resolve_trusted_linux_path(escape_link, trusted_roots=(root,)))
+
+                # Negative controls: non-root owner, group-writable, world-writable, non-regular file
+                for bad_stat in (
+                    SimpleNamespace(st_mode=stat.S_IFREG | 0o755, st_uid=1000),
+                    SimpleNamespace(st_mode=stat.S_IFREG | 0o775, st_uid=0),
+                    SimpleNamespace(st_mode=stat.S_IFREG | 0o757, st_uid=0),
+                    SimpleNamespace(st_mode=stat.S_IFDIR | 0o755, st_uid=0),
+                ):
+                    with mock.patch.object(hardware_deep_probe.os, "stat", return_value=bad_stat):
+                        self.assertIsNone(hardware_deep_probe._resolve_trusted_linux_path(good_link, trusted_roots=(root,)))
+
+    def test_linux_nvml_loading_caching_and_source_label(self):
+        import ctypes
+
+        class _FakeNvml:
+            def nvmlInit_v2(self):
+                return 0
+
+            def nvmlDeviceGetCount_v2(self, count_ptr):
+                count_ptr._obj.value = 1
+                return 0
+
+            def nvmlDeviceGetHandleByIndex_v2(self, idx, handle_ptr):
+                handle_ptr._obj.value = 1234
+                return 0
+
+            def nvmlDeviceGetName(self, handle, buf, size):
+                buf.value = b"NVIDIA RTX 4090"
+                return 0
+
+            def nvmlDeviceGetMemoryInfo(self, handle, mem_ptr):
+                mem_ptr._obj.total = 24576 * hardware_deep_probe.MiB
+                mem_ptr._obj.used = 2048 * hardware_deep_probe.MiB
+                mem_ptr._obj.free = 22528 * hardware_deep_probe.MiB
+                return 0
+
+        fake_nvml = _FakeNvml()
+        resolved_so = Path("/usr/lib/x86_64-linux-gnu/libnvidia-ml.so.550.54.14")
+
+        def _fake_resolve(cand, **_kw):
+            return resolved_so if str(cand) == "/usr/lib/x86_64-linux-gnu/libnvidia-ml.so.1" else None
+
+        with mock.patch.object(hardware_deep_probe.sys, "platform", "linux"), \
+             mock.patch.object(hardware_deep_probe, "_NVML_DLL", None), \
+             mock.patch.object(hardware_deep_probe, "_NVML_INITIALIZED", False), \
+             mock.patch.object(hardware_deep_probe, "_NVML_LOAD_ERROR", ""), \
+             mock.patch.object(hardware_deep_probe, "_resolve_trusted_linux_path", side_effect=_fake_resolve), \
+             mock.patch.object(hardware_deep_probe.ctypes, "CDLL", return_value=fake_nvml) as mock_cdll:
+            lib1, err1 = hardware_deep_probe._load_nvml_dll()
+            lib2, err2 = hardware_deep_probe._load_nvml_dll()
+            self.assertIs(lib1, fake_nvml)
+            self.assertIs(lib2, fake_nvml)
+            self.assertEqual(err1, "")
+            self.assertEqual(err2, "")
+            mock_cdll.assert_called_once_with(str(resolved_so))
+
+            res = hardware_deep_probe._query_gpus_via_nvml()
+            self.assertIsNotNone(res)
+            self.assertTrue(res["available"])
+            self.assertEqual(res["source"], "linux-nvml")
+            self.assertEqual(len(res["gpus"]), 1)
+            self.assertEqual(res["gpus"][0]["name"], "NVIDIA RTX 4090")
+            self.assertEqual(res["gpus"][0]["vram_total_mb"], 24576.0)
+
+    def test_linux_nvidia_smi_symlink_resolution_and_rejection(self):
+        from types import SimpleNamespace
+
+        resolved_smi = Path("/usr/lib/nvidia/current/nvidia-smi")
+        fake_proc = SimpleNamespace(
+            returncode=0,
+            stdout="0, NVIDIA RTX 4090, 24576, 1024, 23552, 12, 48, 35.5, 450.0, 2100, 10501\n",
+            stderr="",
+        )
+        with mock.patch.object(hardware_deep_probe.sys, "platform", "linux"), \
+             mock.patch.object(hardware_deep_probe, "_SMI_CACHE", None), \
+             mock.patch.object(hardware_deep_probe, "_SMI_CACHE_TS", 0.0), \
+             mock.patch.object(
+                 hardware_deep_probe,
+                 "_resolve_trusted_linux_path",
+                 side_effect=lambda p, **_kw: resolved_smi if str(p) == "/usr/bin/nvidia-smi" else None,
+             ), \
+             mock.patch.object(hardware_deep_probe.subprocess, "run", return_value=fake_proc) as mock_run:
+            res = hardware_deep_probe._query_gpus_via_nvidia_smi()
+            self.assertIsNotNone(res)
+            self.assertTrue(res["available"])
+            self.assertEqual(res["source"], "nvidia-smi")
+            self.assertEqual(res["gpus"][0]["vram_total_mb"], 24576.0)
+            args, kwargs = mock_run.call_args
+            self.assertEqual(args[0][0], str(resolved_smi))
+            self.assertIs(kwargs.get("shell"), False)
+            self.assertEqual(kwargs.get("creationflags"), 0)
+
+        # Negative control: untrusted/missing symlink returns None without invoking subprocess
+        with mock.patch.object(hardware_deep_probe.sys, "platform", "linux"), \
+             mock.patch.object(hardware_deep_probe, "_SMI_CACHE", None), \
+             mock.patch.object(hardware_deep_probe, "_SMI_CACHE_TS", 0.0), \
+             mock.patch.object(hardware_deep_probe, "_resolve_trusted_linux_path", return_value=None), \
+             mock.patch.object(hardware_deep_probe.subprocess, "run") as mock_run_blocked:
+            self.assertIsNone(hardware_deep_probe._query_gpus_via_nvidia_smi())
+            mock_run_blocked.assert_not_called()
+
     def test_bridge_adaptive_budget_bugfix(self):
         from desktop import bridge_server
 
