@@ -1,6 +1,6 @@
 //! Win32 Native FFI Helpers for HUGUR Studio Desktop Shell
 //!
-//! Isolates all `unsafe` Win32 FFI calls (`BCryptGenRandom` and `DwmSetWindowAttribute`)
+//! Isolates all `unsafe` Win32 FFI calls (`DwmSetWindowAttribute`)
 //! into a single auditable module, mirroring `core/src/win32.rs` (ADR-009).
 //!
 //! # Safety Invariant Policy
@@ -8,47 +8,6 @@
 //! Every `unsafe` block must document its invariants in a `// SAFETY:` comment.
 
 #![allow(unsafe_code)]
-
-/// Fills `buf` with cryptographically strong random bytes using Windows CNG `BCryptGenRandom`.
-/// Returns `true` on success, or `false` on non-Windows platforms or OS error.
-#[cfg(windows)]
-pub fn generate_random_bytes(buf: &mut [u8]) -> bool {
-    if buf.is_empty() {
-        return true;
-    }
-
-    #[link(name = "bcrypt")]
-    extern "system" {
-        fn BCryptGenRandom(
-            h_algorithm: *mut std::ffi::c_void,
-            pb_buffer: *mut u8,
-            cb_buffer: u32,
-            dw_flags: u32,
-        ) -> i32;
-    }
-
-    let Ok(len) = u32::try_from(buf.len()) else {
-        return false;
-    };
-
-    // SAFETY: `buf.as_mut_ptr()` is valid for writes of `len` bytes, and passing a null
-    // algorithm handle with `BCRYPT_USE_SYSTEM_PREFERRED_RNG` (0x00000002) is documented
-    // by Microsoft CNG to use the system-preferred CSPRNG without opening an algorithm handle.
-    let status = unsafe {
-        BCryptGenRandom(
-            std::ptr::null_mut(),
-            buf.as_mut_ptr(),
-            len,
-            0x0000_0002, // BCRYPT_USE_SYSTEM_PREFERRED_RNG
-        )
-    };
-    status == 0
-}
-
-#[cfg(not(windows))]
-pub fn generate_random_bytes(_buf: &mut [u8]) -> bool {
-    false
-}
 
 /// Applies the HUGUR monochrome dark/light theme to the native Windows 11 title bar
 /// via `DwmSetWindowAttribute`.
@@ -104,26 +63,3 @@ pub fn apply_native_titlebar_theme(window: &tauri::WebviewWindow, dark: bool) {
 
 #[cfg(not(windows))]
 pub fn apply_native_titlebar_theme(_window: &tauri::WebviewWindow, _dark: bool) {}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_generate_random_bytes_behavior() {
-        let mut buf = [0u8; 32];
-        let ok = generate_random_bytes(&mut buf);
-        #[cfg(windows)]
-        {
-            assert!(ok, "BCryptGenRandom should succeed on Windows");
-            assert!(
-                buf.iter().any(|&b| b != 0),
-                "CSPRNG output should not be all zeros"
-            );
-        }
-        #[cfg(not(windows))]
-        {
-            assert!(!ok);
-        }
-    }
-}

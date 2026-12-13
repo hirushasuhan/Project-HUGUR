@@ -588,7 +588,7 @@ class TestUIAndCSPSecurity(unittest.TestCase):
 
         self.assertIn("#![deny(unsafe_code)]", main_rs)
         self.assertIn("mod win32;", main_rs)
-        self.assertIn("BCryptGenRandom", win32_rs)
+        self.assertIn("getrandom::fill", main_rs)
         self.assertIn("DwmSetWindowAttribute", win32_rs)
         self.assertIn("// SAFETY:", win32_rs)
 
