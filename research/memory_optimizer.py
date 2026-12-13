@@ -28,20 +28,55 @@ except ModuleNotFoundError:
     import memory_probe
 
 
+def _read_linux_ram_stats(meminfo_path: Path = Path("/proc/meminfo")) -> Optional[Dict[str, float]]:
+    """Parses Linux /proc/meminfo for physical RAM, load %, and swap availability."""
+    try:
+        info: Dict[str, int] = {}
+        for line in meminfo_path.read_text(encoding="ascii", errors="ignore").splitlines():
+            k, _, rest = line.partition(":")
+            parts = rest.split()
+            if parts and parts[0].isdigit():
+                info[k] = int(parts[0])  # kB
+        total_kb = info.get("MemTotal", 0)
+        if total_kb <= 0:
+            return None
+        avail_kb = info.get("MemAvailable", info.get("MemFree", 0))
+        swap_free_kb = info.get("SwapFree", 0)
+        total_mb = round(total_kb / 1024.0, 1)
+        avail_mb = round(avail_kb / 1024.0, 1)
+        load_pct = round(((total_kb - avail_kb) / total_kb) * 100.0, 1) if total_kb > 0 else 0.0
+        return {
+            "total_ram_mb": total_mb,
+            "avail_ram_mb": avail_mb,
+            "memory_load_pct": max(0.0, min(100.0, load_pct)),
+            "page_avail_mb": round(swap_free_kb / 1024.0, 1),
+        }
+    except Exception:
+        return None
+
+
 def get_host_ram_stats() -> Dict[str, float]:
-    """Reads live physical and pagefile memory metrics cleanly."""
-    win_stats = memory_probe.get_windows_ram_stats()
-    if isinstance(win_stats, dict):
-        return win_stats
+    """Reads live physical and swap/pagefile memory metrics cleanly across Windows and Linux."""
+    if sys.platform == "win32":
+        win_stats = memory_probe.get_windows_ram_stats()
+        if isinstance(win_stats, dict):
+            return win_stats
+    elif sys.platform.startswith("linux"):
+        linux_stats = _read_linux_ram_stats()
+        if isinstance(linux_stats, dict):
+            return linux_stats
     try:
         from research.hardware_telemetry import HardwareTelemetry
     except ModuleNotFoundError:
         from hardware_telemetry import HardwareTelemetry
     snap = HardwareTelemetry().get_system_snapshot()
+    tot = float(snap.get("total_ram_mb") or 0.0)
+    avail = float(snap.get("avail_ram_mb") or 0.0)
+    load_pct = round(((tot - avail) / tot) * 100.0, 1) if tot > 0 else 0.0
     return {
-        "total_ram_mb": float(snap.get("total_ram_mb") or 0.0),
-        "avail_ram_mb": float(snap.get("avail_ram_mb") or 0.0),
-        "memory_load_pct": 0.0,
+        "total_ram_mb": tot,
+        "avail_ram_mb": avail,
+        "memory_load_pct": max(0.0, min(100.0, load_pct)),
         "page_avail_mb": 0.0,
     }
 
@@ -90,8 +125,78 @@ def evict_ollama_loaded_models(except_model: Optional[str] = None, timeout: floa
     return evicted
 
 
+_LINUX_EXCLUDED_PROCS = {
+    "systemd",
+    "init",
+    "kthreadd",
+    "dbus-daemon",
+    "dbus-broker",
+    "systemd-journal",
+    "systemd-udevd",
+    "hugur-desktop",
+    "pai-desktop",
+    "python",
+    "python3",
+    "pythonw",
+}
+
+
+def _get_linux_top_external_memory_consumers(
+    limit: int = 5,
+    proc_root: Path = Path("/proc"),
+    min_mb: float = 120.0,
+) -> List[Dict[str, Any]]:
+    """Read-only Linux /proc/<pid>/comm + /proc/<pid>/statm survey (T53: never reads cmdline)."""
+    try:
+        page_size = os.sysconf("SC_PAGE_SIZE")
+    except Exception:
+        page_size = 4096
+
+    grouped: Dict[str, float] = {}
+    own_pid = os.getpid()
+    try:
+        entries = list(proc_root.iterdir())
+    except OSError:
+        return []
+
+    for entry in entries:
+        if not entry.name.isdigit():
+            continue
+        pid = int(entry.name)
+        if pid == own_pid:
+            continue
+        try:
+            statm_parts = (entry / "statm").read_text(encoding="ascii", errors="ignore").split()
+            if len(statm_parts) < 2:
+                continue
+            rss_pages = int(statm_parts[1])
+            if rss_pages <= 0:
+                continue
+            rss_mb = (rss_pages * page_size) / (1024.0 * 1024.0)
+            comm = (entry / "comm").read_text(encoding="utf-8", errors="replace").strip()
+            if not comm:
+                continue
+            # Sanitize basename only (never cmdline)
+            safe_name = Path(comm).name[:64]
+            if safe_name.lower() in _LINUX_EXCLUDED_PROCS:
+                continue
+            grouped[safe_name] = grouped.get(safe_name, 0.0) + rss_mb
+        except Exception:
+            continue
+
+    rows = [
+        {"name": name, "ram_mb": round(mb, 1)}
+        for name, mb in grouped.items()
+        if mb > min_mb
+    ]
+    rows.sort(key=lambda r: r["ram_mb"], reverse=True)
+    return rows[: max(1, int(limit))]
+
+
 def get_top_external_memory_consumers(limit: int = 5) -> List[Dict[str, Any]]:
-    """Read-only survey of top non-system Windows desktop apps for user advisory (no killing)."""
+    """Read-only survey of top non-system desktop apps for user advisory (no killing)."""
+    if sys.platform.startswith("linux"):
+        return _get_linux_top_external_memory_consumers(limit=limit)
     if sys.platform != "win32":
         return []
     ps_cmd = (

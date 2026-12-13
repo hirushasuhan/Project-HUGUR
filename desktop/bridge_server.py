@@ -1305,6 +1305,15 @@ def set_current_model(m: str) -> None:
 
 
 _CURRENT_ACTIVE_OLLAMA_PATH: Optional[str] = None
+_LAST_OLLAMA_SWITCH_RESULT: Optional[Dict[str, Any]] = None
+
+
+def _get_ollama_service_manager():
+    try:
+        from research.service_manager import OllamaServiceManager
+    except ImportError:
+        from service_manager import OllamaServiceManager
+    return OllamaServiceManager.get_instance()
 
 
 def _spawn_ollama_daemon(models_path: str, timeout: float = 8.0) -> bool:
@@ -1313,11 +1322,7 @@ def _spawn_ollama_daemon(models_path: str, timeout: float = 8.0) -> bool:
     target_dir = str(Path(models_path).resolve())
     os.environ["OLLAMA_MODELS"] = target_dir
     try:
-        try:
-            from research.service_manager import OllamaServiceManager
-        except ImportError:
-            from service_manager import OllamaServiceManager
-        mgr = OllamaServiceManager.get_instance()
+        mgr = _get_ollama_service_manager()
         if mgr.is_running():
             _CURRENT_ACTIVE_OLLAMA_PATH = target_dir
             return True
@@ -1332,9 +1337,10 @@ def _spawn_ollama_daemon(models_path: str, timeout: float = 8.0) -> bool:
 
 def ensure_ollama_server(timeout: float = 8.0, custom_models_path: Optional[str] = None) -> bool:
     """Ensure Ollama daemon is running on 127.0.0.1:11434 pointing to desired models path."""
-    global _CURRENT_ACTIVE_OLLAMA_PATH
+    global _CURRENT_ACTIVE_OLLAMA_PATH, _LAST_OLLAMA_SWITCH_RESULT
     models_dir = custom_models_path or get_model_storage_path()
     resolved_models = str(Path(models_dir).resolve())
+    _LAST_OLLAMA_SWITCH_RESULT = None
 
     # Check if Ollama is currently online
     is_online = False
@@ -1352,18 +1358,36 @@ def ensure_ollama_server(timeout: float = 8.0, custom_models_path: Optional[str]
         except Exception:
             _log.debug("Ollama /api/tags probe failed", exc_info=True)
 
-    # If custom_models_path is provided and different from the currently running daemon path, restart it
+    # If custom_models_path is provided and different from the currently running daemon path, restart cleanly
     if is_online:
-        if _CURRENT_ACTIVE_OLLAMA_PATH is not None and custom_models_path:
-            if _CURRENT_ACTIVE_OLLAMA_PATH != resolved_models:
-                if sys.platform == "win32":
+        if custom_models_path and (_CURRENT_ACTIVE_OLLAMA_PATH is None or _CURRENT_ACTIVE_OLLAMA_PATH != resolved_models):
+            if sys.platform == "win32":
+                if _CURRENT_ACTIVE_OLLAMA_PATH is not None:
                     try:
                         flags = 0x08000000 if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
                         subprocess.run(["taskkill", "/F", "/IM", "ollama.exe"], capture_output=True, creationflags=flags, timeout=3.0)
                     except Exception:
                         _log.debug('ensure_ollama_server (line 1438) suppressed exception', exc_info=True)
                     time.sleep(0.8)
+                    is_online = False
+                else:
+                    _CURRENT_ACTIVE_OLLAMA_PATH = resolved_models
+            elif sys.platform.startswith("linux"):
+                try:
+                    mgr = _get_ollama_service_manager()
+                    switch_res = mgr.switch_model_storage(resolved_models, readiness_timeout=timeout)
+                    _LAST_OLLAMA_SWITCH_RESULT = switch_res
+                    if switch_res.get("ok"):
+                        _CURRENT_ACTIVE_OLLAMA_PATH = resolved_models
+                        return True
+                    # If root-owned systemd or external process requires remediation, do NOT spawn a conflicting daemon
+                    if switch_res.get("requires_remediation"):
+                        return False
+                except Exception as exc:
+                    append_log(f"[Ollama] Linux storage switch failed ({exc}).")
                 is_online = False
+            else:
+                _CURRENT_ACTIVE_OLLAMA_PATH = resolved_models
         else:
             _CURRENT_ACTIVE_OLLAMA_PATH = resolved_models
 
@@ -2427,7 +2451,7 @@ def detect_system_hardware() -> Dict[str, Any]:
                 "gpus": gpu_names or ["Integrated / Dedicated Graphics Adapter"],
                 "ram_total_gb": round(tot_mb / 1024.0, 2),
                 "ram_avail_gb": round(av_mb / 1024.0, 2),
-                "storage": deep.get("storage") or {"drive": "C:", "total_gb": 0.0, "free_gb": 0.0, "used_gb": 0.0},
+                "storage": deep.get("storage") or {"drive": "C:" if sys.platform == "win32" else "/", "total_gb": 0.0, "free_gb": 0.0, "used_gb": 0.0},
             }
             _HARDWARE_CACHE_TS = now
             return _HARDWARE_CACHE
@@ -2500,9 +2524,10 @@ def detect_system_hardware() -> Dict[str, Any]:
             _log.debug('detect_system_hardware (line 2574) suppressed exception', exc_info=True)
 
     # Storage telemetry
+    root_drive = "C:" if sys.platform == "win32" else "/"
     total, used, free = 0, 0, 0
     try:
-        total, used, free = shutil.disk_usage("C:")
+        total, used, free = shutil.disk_usage(root_drive)
     except Exception:
         _log.debug('detect_system_hardware (line 2581) suppressed exception', exc_info=True)
 
@@ -2518,7 +2543,7 @@ def detect_system_hardware() -> Dict[str, Any]:
         "gpus": gpus,
         "ram_total_gb": ram_total_gb,
         "storage": {
-            "drive": "C:",
+            "drive": root_drive,
             "total_gb": round(total / (1024**3), 1),
             "free_gb": round(free / (1024**3), 1),
             "used_gb": round(used / (1024**3), 1),
@@ -2526,6 +2551,86 @@ def detect_system_hardware() -> Dict[str, Any]:
     }
     _HARDWARE_CACHE = hw
     return hw
+
+
+def get_system_capabilities() -> Dict[str, Any]:
+    """Returns host OS, desktop environment, portal, tray, and Ollama service ownership capabilities."""
+    try:
+        ownership = _get_ollama_service_manager().get_ownership_info()
+    except Exception:
+        ownership = {
+            "mode": "stopped",
+            "unit_name": None,
+            "unit_scope": None,
+            "active_state": "inactive",
+            "systemd_available": False,
+            "pid": None,
+        }
+
+    default_models_path = get_model_storage_path()
+
+    if sys.platform.startswith("linux"):
+        try:
+            try:
+                from desktop import linux_portal
+            except ImportError:
+                import linux_portal
+            caps = linux_portal.get_linux_desktop_capabilities()
+        except Exception:
+            caps = {
+                "os_family": "linux",
+                "platform": sys.platform,
+                "desktop_environment": "Linux",
+                "session_type": "headless",
+                "dbus_available": False,
+                "portal_available": False,
+                "folder_picker_backend": "unavailable",
+                "notifications_available": False,
+                "notifications_backend": "unavailable",
+                "tray_supported": False,
+                "tray_reason": "Linux desktop portal helper unavailable.",
+            }
+        return {
+            "success": True,
+            **caps,
+            "ollama_service_ownership": ownership,
+            "default_model_storage_path": default_models_path,
+        }
+
+    if sys.platform == "win32":
+        return {
+            "success": True,
+            "os_family": "windows",
+            "platform": "win32",
+            "desktop_environment": "Windows",
+            "session_type": "win32",
+            "dbus_available": False,
+            "portal_available": False,
+            "folder_picker_backend": "win32-ifiledialog",
+            "notifications_available": True,
+            "notifications_backend": "win32-toast",
+            "tray_supported": True,
+            "tray_reason": "",
+            "ollama_service_ownership": ownership,
+            "default_model_storage_path": default_models_path,
+        }
+
+    return {
+        "success": True,
+        "os_family": "macos" if sys.platform == "darwin" else sys.platform,
+        "platform": sys.platform,
+        "desktop_environment": "macOS" if sys.platform == "darwin" else sys.platform,
+        "session_type": "cocoa" if sys.platform == "darwin" else "unknown",
+        "dbus_available": False,
+        "portal_available": False,
+        "folder_picker_backend": "native",
+        "notifications_available": True,
+        "notifications_backend": "native",
+        "tray_supported": True,
+        "tray_reason": "",
+        "ollama_service_ownership": ownership,
+        "default_model_storage_path": default_models_path,
+    }
 
 
 def _get_or_compile_windows_folder_picker() -> Optional[str]:
@@ -2545,7 +2650,25 @@ def _get_or_compile_windows_folder_picker() -> Optional[str]:
 
 
 def open_native_folder_dialog(title: str = "Select Project Workspace Folder", initial_path: str = "") -> Optional[str]:
-    """Open modern native Windows File Explorer folder picker dialog (IFileOpenDialog with FOS_PICKFOLDERS)."""
+    """Open native OS folder picker (Win32 IFileOpenDialog on Windows; XDG Portal / zenity / kdialog / tkinter on Linux)."""
+    if sys.platform.startswith("linux"):
+        try:
+            try:
+                from desktop import linux_portal
+            except ImportError:
+                import linux_portal
+            selected, _status = linux_portal.open_portal_folder_dialog(
+                title=title,
+                initial_path=initial_path,
+                timeout=180.0,
+            )
+            if selected and os.path.isdir(selected):
+                return os.path.normpath(selected)
+            return None
+        except Exception:
+            _log.debug("Linux portal folder dialog failed", exc_info=True)
+            return None
+
     if sys.platform == "win32":
         # 1. Primary: Native Modern Windows Explorer Dialog (IFileOpenDialog with FOS_PICKFOLDERS)
         try:
@@ -4618,9 +4741,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._send_json(github_tools.get_github_prs_report(proj))
         elif path == "/api/cowork/runbooks":
             self._send_json({"success": True, "runbooks": list(NEXUS_RUNBOOKS.values())})
-        # 11. Doctor / Hardware telemetry
+        # 11. Doctor / Hardware telemetry / System Capabilities
         elif path in ("/api/doctor", "/api/system/hardware"):
             self._handle_doctor()
+        elif path == "/api/system/capabilities":
+            self._send_json(get_system_capabilities())
         elif path == "/api/hardware/deep_status":
             snap = hardware_deep_probe.get_deep_hardware_snapshot(cpu_sample_ms=15)
             mgr = _get_active_sidecar_manager()
@@ -4844,9 +4969,20 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 self._send_json({"success": False, "error": "Storage path is required."}, status=400)
             else:
                 ok_set = set_model_storage_path(custom_p)
-                ensure_ollama_server(custom_models_path=custom_p)
+                ollama_ok = ensure_ollama_server(custom_models_path=custom_p)
+                switch_info = _LAST_OLLAMA_SWITCH_RESULT
                 st = get_disk_free_for_path(custom_p)
-                self._send_json({"success": ok_set, "path": get_model_storage_path(), "storage": st})
+                resp_payload: Dict[str, Any] = {
+                    "success": ok_set,
+                    "path": get_model_storage_path(),
+                    "storage": st,
+                    "ollama_restarted": bool(ollama_ok),
+                }
+                if isinstance(switch_info, dict):
+                    resp_payload["ollama_service"] = switch_info
+                    if switch_info.get("requires_remediation") and switch_info.get("remediation"):
+                        resp_payload["remediation"] = switch_info["remediation"]
+                self._send_json(resp_payload)
         # 2e. Validate or Create Project Directory Path
         elif path == "/api/projects/validate_path":
             target_p = body.get("path", "").strip()

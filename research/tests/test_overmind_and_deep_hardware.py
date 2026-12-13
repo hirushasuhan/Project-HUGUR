@@ -97,7 +97,10 @@ class TestDeepHardwareAndResourcePhysics(unittest.TestCase):
         for _ in range(3):
             snap = hardware_deep_probe.get_deep_hardware_snapshot(cpu_sample_ms=10)
             gc.collect()
-        self.assertEqual(snap["schema_version"], 2)
+        self.assertEqual(snap["schema_version"], 3)
+        self.assertIn("vram_spillover_risk", snap)
+        self.assertIn("wddm_spillover_risk", snap)
+        self.assertEqual(snap["vram_spillover_risk"], snap["wddm_spillover_risk"])
         self.assertIn("cpu", snap)
         self.assertIn("memory", snap)
         self.assertIn("gpu", snap)
@@ -377,7 +380,7 @@ class TestLiveHttpBridgeEndpoints(unittest.TestCase):
         code_doc, doc = self._req("/api/doctor")
         self.assertEqual(code_doc, 200)
         self.assertLessEqual(doc["ram"]["available_gb"], doc["ram"]["total_gb"])
-        self.assertEqual(doc["deep_hardware"]["schema_version"], 2)
+        self.assertEqual(doc["deep_hardware"]["schema_version"], 3)
 
         code_hw, hw = self._req("/api/hardware/deep_status")
         self.assertEqual(code_hw, 200)

@@ -362,7 +362,8 @@ def _hardware_resource_inspector_html() -> str:
     const gpus = (d.gpu && d.gpu.gpus) || [];
     const g0 = gpus[0] || {};
     const budget = d.budget || {};
-    document.getElementById("tier-pill").textContent = (budget.compute_tier || "BALANCED") + (d.wddm_spillover_risk ? " | WDDM SPILL RISK" : "");
+    const spillRisk = (d.vram_spillover_risk != null) ? d.vram_spillover_risk : d.wddm_spillover_risk;
+    document.getElementById("tier-pill").textContent = (budget.compute_tier || "BALANCED") + (spillRisk ? " | VRAM SPILL RISK" : "");
     const isaOn = Object.keys(cpu.isa || {}).filter((k) => cpu.isa[k]).join(",");
     document.getElementById("hw-cpu").textContent = (cpu.physical_cores || "?") + "C/" + (cpu.logical_cores || "?") + "T " + (cpu.load_pct ?? "n/a") + "% [" + (isaOn || "base") + "]";
     document.getElementById("hw-ram").textContent = (mem.avail_phys_mb ?? "?") + " MB free / Commit " + (mem.commit_pct ?? "?") + "%";
