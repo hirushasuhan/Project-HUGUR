@@ -801,6 +801,98 @@ class TestTernaryBonsaiAndImageGeneration(unittest.TestCase):
             self.assertFalse(adm_legacy["allowed"])
             self.assertEqual(adm_legacy["avail_ram_mb"], 0.0)
 
+    def test_admission_preserves_kv_on_gpu_and_llama_server_passes_no_kv_offload(self) -> None:
+        # 1. Primary path preserves kv_on_gpu=False from solve_optimal_runtime_profile
+        cpu_only_deep = {
+            "cpu": {"physical_cores": 8, "logical_cores": 16},
+            "memory": {"avail_phys_mb": 16000.0, "commit_total_mb": 8000.0, "commit_limit_mb": 32000.0},
+            "gpu": {"gpus": []},
+        }
+        fake_sys_snap = {"avail_ram_mb": 16000.0, "budget": SimpleNamespace(compute_tier="HIGH")}
+        with patch.dict(os.environ, {"HUGUR_KV_PHYSICS_ADMISSION": "1"}), \
+             patch.object(local_sidecars.hardware_telemetry.HardwareTelemetry, "get_system_snapshot", return_value=fake_sys_snap), \
+             patch.object(local_sidecars.hardware_deep_probe, "get_deep_hardware_snapshot", return_value=cpu_only_deep):
+            adm_cpu = local_sidecars.check_runtime_admission("qwen3-8b", 4.8)
+            self.assertTrue(adm_cpu["allowed"])
+            self.assertIn("kv_on_gpu", adm_cpu)
+            self.assertFalse(adm_cpu["kv_on_gpu"])
+
+        # 2. Primary path preserves kv_on_gpu=True when GPU VRAM is ample
+        gpu_deep = {
+            "cpu": {"physical_cores": 8, "logical_cores": 16},
+            "memory": {"avail_phys_mb": 16000.0, "commit_total_mb": 8000.0, "commit_limit_mb": 32000.0},
+            "gpu": {"gpus": [{"name": "Test GPU 12GB", "vram_free_mb": 10500.0, "vram_total_mb": 12288.0}]},
+        }
+        with patch.dict(os.environ, {"HUGUR_KV_PHYSICS_ADMISSION": "1"}), \
+             patch.object(local_sidecars.hardware_telemetry.HardwareTelemetry, "get_system_snapshot", return_value=fake_sys_snap), \
+             patch.object(local_sidecars.hardware_deep_probe, "get_deep_hardware_snapshot", return_value=gpu_deep):
+            adm_gpu = local_sidecars.check_runtime_admission("qwen3-8b", 4.8)
+            self.assertTrue(adm_gpu["allowed"])
+            self.assertTrue(adm_gpu["kv_on_gpu"])
+
+        # 3. Fallback path sets kv_on_gpu accurately when KV physics admission is disabled
+        with patch.dict(os.environ, {"HUGUR_KV_PHYSICS_ADMISSION": "0"}), \
+             patch.object(local_sidecars.hardware_telemetry.HardwareTelemetry, "get_system_snapshot", return_value=fake_sys_snap), \
+             patch.object(local_sidecars, "_detect_nvidia_vram_mb", return_value=None):
+            adm_fb_cpu = local_sidecars.check_runtime_admission("qwen3-8b", 4.8)
+            self.assertIn("kv_on_gpu", adm_fb_cpu)
+            self.assertFalse(adm_fb_cpu["kv_on_gpu"])
+
+        with patch.dict(os.environ, {"HUGUR_KV_PHYSICS_ADMISSION": "0"}), \
+             patch.object(local_sidecars.hardware_telemetry.HardwareTelemetry, "get_system_snapshot", return_value=fake_sys_snap), \
+             patch.object(local_sidecars, "_detect_nvidia_vram_mb", return_value=12288):
+            adm_fb_gpu = local_sidecars.check_runtime_admission("qwen3-8b", 4.8)
+            self.assertTrue(adm_fb_gpu["kv_on_gpu"])
+
+        # 4. ensure_llama_server appends --no-kv-offload iff kv_on_gpu is False
+        with tempfile.TemporaryDirectory() as td:
+            gguf_file = Path(td) / "test-model.gguf"
+            gguf_file.write_bytes(b"GGUF" + b"\x00" * 64)
+            fake_bin = Path(td) / "llama-server"
+            fake_bin.write_bytes(b"BIN")
+
+            captured_cmds: list[list[str]] = []
+
+            class _FakeProc:
+                def poll(self):
+                    return None
+
+            def _fake_popen(cmd, **_kwargs):
+                captured_cmds.append(list(cmd))
+                return _FakeProc()
+
+            base_adm = {
+                "allowed": True,
+                "fit_mode": "HYBRID_GPU_RAM_OFFLOAD",
+                "recommended_gpu_layers": 12,
+                "recommended_ctx_size": 4096,
+                "kv_dtype": "q8_0",
+                "n_threads": 4,
+                "cache_ram_mb": 512,
+                "fit_target_mb": 512,
+                "reason": "ok",
+            }
+
+            sc_no_kv = local_sidecars.SidecarRuntimeManager()
+            with patch.object(sc_no_kv, "is_llama_server_running", side_effect=[False, True]), \
+                 patch.object(sc_no_kv, "_start_idle_reaper"), \
+                 patch.object(local_sidecars, "find_llama_server_binary", return_value=fake_bin), \
+                 patch.object(local_sidecars, "check_runtime_admission", return_value={**base_adm, "kv_on_gpu": False}), \
+                 patch.object(local_sidecars.subprocess, "Popen", side_effect=_fake_popen):
+                ok, _ = sc_no_kv.ensure_llama_server(model_path=gguf_file, timeout=5.0)
+                self.assertTrue(ok)
+                self.assertIn("--no-kv-offload", captured_cmds[-1])
+
+            sc_with_kv = local_sidecars.SidecarRuntimeManager()
+            with patch.object(sc_with_kv, "is_llama_server_running", side_effect=[False, True]), \
+                 patch.object(sc_with_kv, "_start_idle_reaper"), \
+                 patch.object(local_sidecars, "find_llama_server_binary", return_value=fake_bin), \
+                 patch.object(local_sidecars, "check_runtime_admission", return_value={**base_adm, "kv_on_gpu": True}), \
+                 patch.object(local_sidecars.subprocess, "Popen", side_effect=_fake_popen):
+                ok2, _ = sc_with_kv.ensure_llama_server(model_path=gguf_file, timeout=5.0)
+                self.assertTrue(ok2)
+                self.assertNotIn("--no-kv-offload", captured_cmds[-1])
+
 
 if __name__ == "__main__":
     unittest.main()

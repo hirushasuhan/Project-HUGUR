@@ -197,6 +197,39 @@ def _skip_or_read_gguf_value(stream: Any, vtype: int, budget_remaining: List[int
     raise ValueError(f"Unknown GGUF metadata type id {vtype}")
 
 
+def _extract_gguf_int(
+    kv: Dict[str, Any],
+    key: str,
+    default: int,
+    *,
+    allow_array: bool = False,
+) -> Tuple[int, Optional[int]]:
+    """Extracts a positive int from GGUF metadata, optionally normalizing a per-layer array.
+
+    Returns ``(value, positive_count)`` where ``positive_count`` is set only when the
+    metadata entry is a list.
+    """
+    val = kv.get(key)
+    if val is None:
+        return default, None
+    if isinstance(val, list):
+        if not allow_array:
+            raise TypeError(f"Unexpected array GGUF metadata for {key}")
+        parsed: List[int] = []
+        for elem in val:
+            if isinstance(elem, bool) or not isinstance(elem, (int, float)):
+                raise TypeError(f"Expected numeric element in GGUF array {key}, got {type(elem).__name__}")
+            parsed.append(int(elem))
+        positive = [x for x in parsed if x > 0]
+        if not positive:
+            return default, 0
+        return max(positive), len(positive)
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        raise TypeError(f"Expected numeric GGUF metadata for {key}, got {type(val).__name__}")
+    iv = int(val)
+    return (iv if iv > 0 else default), None
+
+
 def inspect_gguf_metadata(gguf_path: str | Path) -> Dict[str, Any]:
     """Bounded pure-Python GGUF binary header parser (T52 fail-closed)."""
     p = Path(gguf_path)
@@ -241,24 +274,30 @@ def inspect_gguf_metadata(gguf_path: str | Path) -> Dict[str, Any]:
                 val = _skip_or_read_gguf_value(f, vtype, budget, keep=keep)
                 if keep and val is not None:
                     kv[key] = val
-    except ValueError as exc:
+
+        arch = str(kv.get("general.architecture") or "llama").lower()
+        layers, _ = _extract_gguf_int(kv, f"{arch}.block_count", 32)
+        heads, _ = _extract_gguf_int(kv, f"{arch}.attention.head_count", 32, allow_array=True)
+        kv_heads, kv_positive_layers = _extract_gguf_int(
+            kv, f"{arch}.attention.head_count_kv", heads, allow_array=True
+        )
+        head_dim, _ = _extract_gguf_int(kv, f"{arch}.attention.key_length", 0, allow_array=True)
+        if head_dim <= 0:
+            emb, _ = _extract_gguf_int(kv, f"{arch}.embedding_length", 4096)
+            head_dim = max(64, emb // max(1, heads))
+        native_ctx, _ = _extract_gguf_int(kv, f"{arch}.context_length", 8192)
+        full_interval_raw = kv.get(f"{arch}.full_attention_interval")
+        full_layers = layers
+        if full_interval_raw is not None:
+            full_interval, _ = _extract_gguf_int(kv, f"{arch}.full_attention_interval", 0)
+            if full_interval > 1:
+                full_layers = max(1, layers // full_interval)
+        elif kv_positive_layers is not None and kv_positive_layers > 0:
+            full_layers = kv_positive_layers
+    except (ValueError, TypeError, OverflowError) as exc:
         return {"valid": False, "error": str(exc)}
     except OSError as exc:
         return {"valid": False, "error": f"IO error reading GGUF: {exc}"}
-
-    arch = str(kv.get("general.architecture") or "llama").lower()
-    layers = int(kv.get(f"{arch}.block_count") or 32)
-    heads = int(kv.get(f"{arch}.attention.head_count") or 32)
-    kv_heads = int(kv.get(f"{arch}.attention.head_count_kv") or heads)
-    head_dim = int(kv.get(f"{arch}.attention.key_length") or 0)
-    if head_dim <= 0:
-        emb = int(kv.get(f"{arch}.embedding_length") or 4096)
-        head_dim = max(64, emb // max(1, heads))
-    native_ctx = int(kv.get(f"{arch}.context_length") or 8192)
-    full_interval = kv.get(f"{arch}.full_attention_interval")
-    full_layers = layers
-    if isinstance(full_interval, int) and full_interval > 1:
-        full_layers = max(1, layers // full_interval)
 
     return {
         "valid": True,
@@ -412,21 +451,33 @@ def solve_optimal_runtime_profile(
         # Keep KV cache VRAM-resident first if GPU has room beyond KV + 2 layers
         if usable_vram_mb >= (kv_mb + per_layer_mb * 2):
             vram_for_weights = usable_vram_mb - kv_mb
-            ngl = min(arch.num_layers, max(0, int(vram_for_weights // per_layer_mb)))
             kv_on_gpu = True
+            if vram_for_weights >= weight_mb:
+                full_gpu = True
+                ngl = arch.num_layers
+            else:
+                full_gpu = False
+                ngl = min(max(0, arch.num_layers - 1), max(0, int(vram_for_weights // per_layer_mb)))
         elif usable_vram_mb >= 512.0:
-            ngl = min(arch.num_layers, max(0, int(usable_vram_mb // per_layer_mb)))
+            vram_for_weights = usable_vram_mb
             kv_on_gpu = False
+            full_gpu = False
+            max_hybrid_ngl = arch.num_layers if vram_for_weights >= weight_mb else max(0, arch.num_layers - 1)
+            ngl = min(max_hybrid_ngl, max(0, int(vram_for_weights // per_layer_mb)))
         else:
             ngl = 0
             kv_on_gpu = False
+            full_gpu = False
 
-        gpu_weight_mb = min(weight_mb, ngl * per_layer_mb)
-        cpu_weight_mb = max(0.0, weight_mb - gpu_weight_mb) + (0.0 if kv_on_gpu else kv_mb)
+        if full_gpu:
+            gpu_weight_mb = weight_mb
+            cpu_weight_mb = 0.0
+        else:
+            gpu_weight_mb = min(weight_mb, ngl * per_layer_mb)
+            cpu_weight_mb = max(0.0, weight_mb - gpu_weight_mb) + (0.0 if kv_on_gpu else kv_mb)
         os_ram_reserve_mb = 1280.0
 
         ram_fits = (effective_ram_mb - os_ram_reserve_mb) >= cpu_weight_mb
-        full_gpu = (ngl >= arch.num_layers) and kv_on_gpu
         if prof == "max_speed" and not full_gpu and vram_free_mb > 0 and n_ctx > candidate_ctxs[-1]:
             continue
         if ram_fits or n_ctx == candidate_ctxs[-1]:
