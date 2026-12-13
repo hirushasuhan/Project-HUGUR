@@ -419,6 +419,16 @@ jobs:
         run: |
           python -m unittest tools/test_launcher_and_zip.py -v
 
+      - name: Ensure Inno Setup Compiler (ISCC.exe) is Available
+        shell: pwsh
+        run: |
+          python -c "from packaging.build_installer import find_iscc_compiler; print('ISCC:', find_iscc_compiler())" 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "ISCC.exe not found; installing Inno Setup via Chocolatey..."
+            choco install innosetup -y --no-progress
+            python -c "from packaging.build_installer import find_iscc_compiler; print('ISCC:', find_iscc_compiler())"
+          }
+
       - name: Run Inno Setup Installer Tests (tools/test_installer_p5.py)
         run: |
           python -m unittest tools/test_installer_p5.py -v

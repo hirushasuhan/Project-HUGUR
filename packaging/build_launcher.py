@@ -45,6 +45,7 @@ HARDENING_FLAGS_GCC = [
     "-O2",
     "-s",
     "-municode",
+    "-static-libgcc",
     "-Wl,--dynamicbase",
     "-Wl,--nxcompat",
     "-Wl,--high-entropy-va",
@@ -229,6 +230,10 @@ def build_launcher(
         if default_ico.is_file():
             icon_path = default_ico
 
+    # Ensure bit-for-bit reproducible binary timestamps (reproducible build standard)
+    build_env = os.environ.copy()
+    build_env["SOURCE_DATE_EPOCH"] = "1767225600"  # 2026-01-01 00:00:00 UTC
+
     res_obj: Optional[Path] = None
     temp_dir_ctx = None
     if icon_path and Path(icon_path).is_file():
@@ -243,14 +248,14 @@ def build_launcher(
             windres = shutil.which("windres")
             if windres:
                 out_res = tmp_rc_dir / "launcher_res.o"
-                p_rc = subprocess.run([windres, "-i", str(rc_file), "-o", str(out_res)], capture_output=True, text=True)
+                p_rc = subprocess.run([windres, "-i", str(rc_file), "-o", str(out_res)], capture_output=True, text=True, env=build_env)
                 if p_rc.returncode == 0 and out_res.is_file():
                     res_obj = out_res
         elif comp_type == "cl":
             rc = shutil.which("rc")
             if rc:
                 out_res = tmp_rc_dir / "launcher.res"
-                p_rc = subprocess.run([rc, f"/fo{out_res}", str(rc_file)], capture_output=True, text=True)
+                p_rc = subprocess.run([rc, f"/fo{out_res}", str(rc_file)], capture_output=True, text=True, env=build_env)
                 if p_rc.returncode == 0 and out_res.is_file():
                     res_obj = out_res
 
@@ -269,11 +274,7 @@ def build_launcher(
         else:
             raise LauncherBuildError(f"Unsupported compiler type: {comp_type}")
 
-        # Ensure bit-for-bit reproducible binary timestamps (reproducible build standard)
-        env = os.environ.copy()
-        env["SOURCE_DATE_EPOCH"] = "1767225600"  # 2026-01-01 00:00:00 UTC
-
-        proc = subprocess.run(cmd, capture_output=True, text=True, env=env)
+        proc = subprocess.run(cmd, capture_output=True, text=True, env=build_env)
         if proc.returncode != 0:
             raise LauncherBuildError(
                 f"Launcher compilation failed with exit code {proc.returncode}:\n{proc.stderr}\n{proc.stdout}"

@@ -45,6 +45,7 @@ from packaging.build_payload import (
     PINNED_PYTHON_ZIP_CHECKED_ON,
     PayloadBuildError,
     build_payload,
+    extract_embed_python_zip,
     scan_and_validate_payload,
     sha256_file,
 )
@@ -177,6 +178,20 @@ class TestLauncherAndZipP2(unittest.TestCase):
         cls.prod_launcher = Path(cls.class_tmp) / "prod_bin" / "pai.exe"
         build_launcher(cls.prod_launcher, core_binary=cls.binary_path)
 
+        # Extract official pinned embeddable Python once per test class when cached,
+        # so _setup_test_install(with_embedded_python=True) uses a self-contained runtime
+        # (hostedtoolcache Python on Windows CI lacks registry PythonPath fallback).
+        cls.cached_embed_python_dir: Path | None = None
+        official_zip = Path(tempfile.gettempdir()) / f"python-{PINNED_PYTHON_VERSION}-embed-amd64.zip"
+        if official_zip.is_file():
+            extracted_py = Path(cls.class_tmp) / "cached_embed_python"
+            extract_embed_python_zip(
+                official_zip,
+                extracted_py,
+                expected_sha256=PINNED_PYTHON_ZIP_SHA256,
+            )
+            cls.cached_embed_python_dir = extracted_py
+
     @classmethod
     def tearDownClass(cls) -> None:
         shutil.rmtree(cls.class_tmp, ignore_errors=True)
@@ -209,12 +224,23 @@ class TestLauncherAndZipP2(unittest.TestCase):
     def _setup_test_install(self, with_embedded_python: bool = True) -> Path:
         """Helper to create a fully assembled, Ed25519-signed release payload with pai.exe in bin/."""
         embed_dir = None
+        used_fallback_mock_py = False
         if with_embedded_python:
-            # Create isolated mock embedded Python runtime
-            embed_dir = Path(self.tmp_dir) / "mock_embed_python"
-            embed_dir.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(sys.executable, embed_dir / "python.exe")
-            (embed_dir / "python314._pth").write_text(".\n..\\research\n", encoding="utf-8")
+            if self.cached_embed_python_dir and self.cached_embed_python_dir.is_dir():
+                embed_dir = self.cached_embed_python_dir
+            else:
+                # Fallback isolated mock embedded Python runtime (copies runtime DLLs as well)
+                used_fallback_mock_py = True
+                embed_dir = Path(self.tmp_dir) / "mock_embed_python"
+                embed_dir.mkdir(parents=True, exist_ok=True)
+                sys_py_dir = Path(sys.executable).resolve().parent
+                shutil.copy2(sys.executable, embed_dir / "python.exe")
+                for dll_pattern in ("python*.dll", "vcruntime*.dll"):
+                    for dll in sys_py_dir.glob(dll_pattern):
+                        if dll.is_file():
+                            shutil.copy2(dll, embed_dir / dll.name)
+                pth_name = f"python{sys.version_info.major}{sys.version_info.minor}._pth"
+                (embed_dir / pth_name).write_text(".\n..\\research\n", encoding="utf-8")
 
         build_payload(
             repo_root=self.repo_root,
@@ -231,7 +257,21 @@ class TestLauncherAndZipP2(unittest.TestCase):
                 "tools/update_path.ps1": self.repo_root / "packaging" / "update_path.ps1",
             },
         )
-        self._sign_payload_dir(self.out_dir)
+        if used_fallback_mock_py:
+            # Point mock python._pth at host stdlib so hostedtoolcache Python can import encodings
+            pth_name = f"python{sys.version_info.major}{sys.version_info.minor}._pth"
+            base = Path(sys.base_prefix).resolve()
+            pth_lines = [
+                ".",
+                "..\\research",
+                str(base / "Lib"),
+                str(base / "DLLs"),
+                str(base / "Lib" / "site-packages"),
+            ]
+            (self.out_dir / "python" / pth_name).write_text("\n".join(pth_lines) + "\n", encoding="utf-8")
+            self._resign_payload_dir(self.out_dir)
+        else:
+            self._sign_payload_dir(self.out_dir)
         return self.out_dir
 
     def test_01_launcher_pe_properties_and_hardening(self) -> None:
@@ -390,10 +430,10 @@ class TestLauncherAndZipP2(unittest.TestCase):
             self.assertIsNone(env_seen["PYTHONHOME"])
             self.assertIsNone(env_seen["PYTHONSTARTUP"])
 
-            expected_core_bin = str((inst / "bin" / "pai-core.exe").resolve())
-            self.assertEqual(env_seen["PAI_CORE_BIN"], expected_core_bin)
+            expected_core_bin = (inst / "bin" / "pai-core.exe").resolve()
+            self.assertEqual(Path(env_seen["PAI_CORE_BIN"]).resolve(), expected_core_bin)
             self.assertEqual(env_seen["PAI_CORE_SHA256"], sha256_file(self.test_core_binary))
-            self.assertEqual(env_seen["PAI_INSTALL_DIR"], str(inst.resolve()))
+            self.assertEqual(Path(env_seen["PAI_INSTALL_DIR"]).resolve(), inst.resolve())
         finally:
             (inst / "research" / "pai.py").write_bytes(orig_pai_py)
             probe_py.unlink(missing_ok=True)
@@ -1028,7 +1068,7 @@ class TestLauncherAndZipP2(unittest.TestCase):
             env = os.environ.copy()
             env["PAI_NO_PAUSE"] = "1"
             proc = subprocess.run(
-                ["cmd", "/c", str(copied_bat)],
+                [str(copied_bat)],
                 cwd=str(evil_dir),
                 capture_output=True,
                 text=True,
@@ -1041,6 +1081,11 @@ class TestLauncherAndZipP2(unittest.TestCase):
             with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment", 0, winreg.KEY_SET_VALUE) as k:
                 if orig_path is not None:
                     winreg.SetValueEx(k, "Path", 0, orig_kind, orig_path)
+                else:
+                    try:
+                        winreg.DeleteValue(k, "Path")
+                    except FileNotFoundError:
+                        pass
 
 
 if __name__ == "__main__":
