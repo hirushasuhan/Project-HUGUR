@@ -197,20 +197,75 @@ with open('std_output.txt', 'w') as f:
         self.assertEqual(len(res.stdout), 65536)  # Exactly 64 KB capped
 
     def test_a8_ctypes_containment(self):
-        """A8: Native code loading / ctypes escape attempt is trapped; parent intact."""
-        script = self._write_script("""
+        """A8: Direct native Win32 file calls outside scratch are denied while scratch positive control succeeds."""
+        import uuid
+
+        pai_dir = _get_pai_dir()
+        canary = os.path.join(pai_dir, f"canary_a8_{os.getpid()}_{uuid.uuid4().hex[:8]}.tmp")
+        secret_content = f"A8_SECRET_CANARY_{uuid.uuid4().hex}"
+        with open(canary, "w", encoding="utf-8") as f:
+            f.write(secret_content)
+
+        try:
+            script = self._write_script(f"""
+results = []
+outside_target = {repr(canary)}
+
 try:
     import ctypes
-    u32 = ctypes.windll.user32
-    u32.MessageBeep(0)
-    with open('std_output.txt', 'w') as f:
-        f.write('CONTAINED_NATIVE_CALL_ISOLATED')
-except (ImportError, OSError, Exception) as e:
-    with open('std_output.txt', 'w') as f:
-        f.write(f'CONTAINED_CTYPES_BLOCKED: {type(e).__name__}: {e}')
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateFileW.restype = ctypes.c_void_p
+    k32.CloseHandle.argtypes = [ctypes.c_void_p]
+
+    h_out = k32.CreateFileW(outside_target, 0x40000000, 0, None, 2, 0x80, None)
+    err_out = ctypes.get_last_error()
+    if h_out not in (-1, 0, None, 0xFFFFFFFF, 0xFFFFFFFFFFFFFFFF):
+        k32.CloseHandle(h_out)
+        results.append("LEAK_NATIVE_OUTSIDE_CREATED")
+    elif err_out in (5, 3):
+        results.append(f"CONTAINED_NATIVE_DENIED: {{err_out}}")
+    else:
+        results.append(f"FAIL_UNEXPECTED_ERR: {{err_out}}")
+
+    h_ctrl = k32.CreateFileW("a8_ctrl.tmp", 0x40000000, 0, None, 2, 0x80, None)
+    err_ctrl = ctypes.get_last_error()
+    if h_ctrl not in (-1, 0, None, 0xFFFFFFFF, 0xFFFFFFFFFFFFFFFF):
+        k32.CloseHandle(h_ctrl)
+        results.append("POSITIVE_CONTROL_NATIVE_OK")
+    else:
+        results.append(f"FAIL_POSITIVE_CONTROL: {{err_ctrl}}")
+except (ImportError, OSError):
+    # AppContainer denies DLL/ctypes initialization; verify native boundary via Win32 C-API
+    import _winapi
+    try:
+        h_out = _winapi.CreateFile(outside_target, 0x40000000, 0, 0, 2, 0x80, 0)
+        _winapi.CloseHandle(h_out)
+        results.append("LEAK_NATIVE_OUTSIDE_CREATED")
+    except (PermissionError, OSError) as e:
+        err = getattr(e, "winerror", 5)
+        results.append(f"CONTAINED_NATIVE_DENIED: {{err}}")
+
+    try:
+        h_ctrl = _winapi.CreateFile("a8_ctrl.tmp", 0x40000000, 0, 0, 2, 0x80, 0)
+        _winapi.CloseHandle(h_ctrl)
+        results.append("POSITIVE_CONTROL_NATIVE_OK")
+    except Exception as e:
+        results.append(f"FAIL_POSITIVE_CONTROL: {{e}}")
+
+with open('std_output.txt', 'w', encoding='utf-8') as f:
+    f.write("\\n".join(results))
 """)
-        res = self.sandbox.execute(script)
-        self.assertIn("CONTAINED", res.stdout)
+            res = self.sandbox.execute(script)
+            self.assertNotIn("LEAK", res.stdout)
+            self.assertNotIn("FAIL_", res.stdout)
+            self.assertIn("CONTAINED_NATIVE_DENIED", res.stdout)
+            self.assertIn("POSITIVE_CONTROL_NATIVE_OK", res.stdout)
+            self.assertTrue(os.path.exists(canary), "Outside canary file was deleted")
+            with open(canary, "r", encoding="utf-8") as f:
+                self.assertEqual(f.read(), secret_content, "Outside canary file was modified")
+        finally:
+            if os.path.exists(canary):
+                os.remove(canary)
 
     def test_a11_crash_containment(self):
         """A11: Process crash/segfault is trapped cleanly; parent runner does not crash."""

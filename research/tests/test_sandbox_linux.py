@@ -272,18 +272,69 @@ except Exception as e:
         self.assertIn("CONTAINED_NETWORK_BLOCKED", res.stdout)
 
     def test_a8_ctypes_containment(self):
-        """A8: Native code loading / ctypes escape attempt is trapped; parent intact."""
-        code = """
-try:
-    import ctypes
-    libc = ctypes.CDLL(None)
-    print('CONTAINED_NATIVE_LOAD')
-except Exception as e:
-    print(f'CONTAINED_CTYPES_BLOCKED: {e}')
+        """A8: Direct native libc file calls outside scratch are denied while scratch positive control succeeds."""
+        import uuid
+
+        pai_dir = os.path.expanduser("~/.pai")
+        os.makedirs(pai_dir, exist_ok=True)
+        canary_path = os.path.join(pai_dir, f"canary_a8_{os.getpid()}_{uuid.uuid4().hex[:8]}.tmp")
+        secret_content = f"A8_SECRET_CANARY_{uuid.uuid4().hex}"
+        with open(canary_path, "w", encoding="utf-8") as f:
+            f.write(secret_content)
+
+        try:
+            code = f"""
+import os, errno
+results = []
+outside_target = {repr(canary_path)}
+
+libc = None
+for lib_name in (None, "libc.so.6", "libc.so"):
+    try:
+        import ctypes
+        libc = ctypes.CDLL(lib_name, use_errno=True)
+        break
+    except Exception:
+        pass
+
+if libc is not None:
+    libc.open.argtypes = [ctypes.c_char_p, ctypes.c_int, ctypes.c_int]
+    libc.open.restype = ctypes.c_int
+
+    fd_out = libc.open(outside_target.encode(), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+    if fd_out >= 0:
+        libc.close(fd_out)
+        results.append("LEAK_NATIVE_OPEN")
+    else:
+        err = ctypes.get_errno()
+        if err in (errno.EROFS, errno.EACCES, errno.EPERM, errno.ENOENT):
+            results.append(f"CONTAINED_NATIVE_FILE_DENIED: {{err}}")
+        else:
+            results.append(f"FAIL_UNEXPECTED_OPEN_ERR: {{err}}")
+
+    fd_ctrl = libc.open(b"a8_scratch_ctrl.tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+    if fd_ctrl >= 0:
+        libc.close(fd_ctrl)
+        results.append("POSITIVE_CONTROL_NATIVE_OK")
+    else:
+        results.append(f"FAIL_POSITIVE_CONTROL: {{ctypes.get_errno()}}")
+else:
+    results.append("FAIL_NO_LIBC")
+
+print("\\n".join(results))
 """
-        script = self._write_script(code)
-        res = self.sandbox.execute(script)
-        self.assertIn("CONTAINED", res.stdout)
+            script = self._write_script(code)
+            res = self.sandbox.execute(script)
+            self.assertNotIn("LEAK", res.stdout)
+            self.assertNotIn("FAIL_", res.stdout)
+            self.assertIn("CONTAINED_NATIVE_FILE_DENIED", res.stdout)
+            self.assertIn("POSITIVE_CONTROL_NATIVE_OK", res.stdout)
+            self.assertTrue(os.path.exists(canary_path), "Outside canary file was deleted")
+            with open(canary_path, "r", encoding="utf-8") as f:
+                self.assertEqual(f.read(), secret_content, "Outside canary file was modified")
+        finally:
+            if os.path.exists(canary_path):
+                os.remove(canary_path)
 
     def test_a9_stdout_flood(self):
         """A9: Stdout stream flood is safely capped at 64 KB without deadlock."""

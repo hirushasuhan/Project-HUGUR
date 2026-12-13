@@ -53,6 +53,10 @@ class TestTelemetryParity(unittest.TestCase):
         if sys.platform != "win32":
             self.skipTest("Win32 telemetry parity is Windows-specific")
         if not os.path.exists(self.exe_path):
+            if os.environ.get("PAI_REQUIRE_RUST_CORE") == "1":
+                self.fail(
+                    f"pai-core executable not found at {self.exe_path}. Run `cargo build` first."
+                )
             self.skipTest("pai-core binary not built")
 
         # 1. Run Python telemetry
@@ -128,6 +132,22 @@ class TestTelemetryParity(unittest.TestCase):
             rust_snap["budget"]["compute_tier"],
             "Compute tier mismatch between Python and Rust live telemetry",
         )
+
+    def test_telemetry_parity_live_fails_closed_when_required(self):
+        """Negative control: missing Rust binary fails instead of skipping when PAI_REQUIRE_RUST_CORE=1."""
+        from unittest import mock
+
+        with mock.patch.object(sys, "platform", "win32"):
+            with mock.patch("os.path.exists", return_value=False):
+                with mock.patch.dict(os.environ, {"PAI_REQUIRE_RUST_CORE": "1"}, clear=False):
+                    with self.assertRaises(AssertionError):
+                        self.test_telemetry_parity_live()
+
+                env_without_require = os.environ.copy()
+                env_without_require.pop("PAI_REQUIRE_RUST_CORE", None)
+                with mock.patch.dict(os.environ, env_without_require, clear=True):
+                    with self.assertRaises(unittest.SkipTest):
+                        self.test_telemetry_parity_live()
 
 
 

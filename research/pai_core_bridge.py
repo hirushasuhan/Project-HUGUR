@@ -3,7 +3,11 @@ Personal Agentic AI - Rust Core Integration Bridge (Slice 3).
 
 Stateless IPC JSON bridge between Python and pai-core binary.
 Flags:
-- PAI_USE_RUST_CORE: os.environ flag ("0" by default, "1" to enable).
+- HUGUR_USE_RUST_CORE / PAI_USE_RUST_CORE: os.environ flag ("1" by default; "0" to disable).
+  Default-on when a valid hugur-core / pai-core binary is available (falls back to pure Python
+  with a warning if absent unless explicitly set to "1" in the environment, which fails closed).
+- HUGUR_RUST_FALLBACK_PYTHON / PAI_RUST_FALLBACK_PYTHON: kill-switch ("0" by default; "1" to force pure Python).
+- HUGUR_SHADOW_COMPARE / PAI_SHADOW_COMPARE: shadow differential comparison flag ("1" by default).
 When disabled, pure Python reference implementations are used.
 When enabled, calls Rust pai-core --bridge via JSON-in/JSON-out over stdin/stdout,
 re-parses every statement with ast.parse, defensively re-validates all shapes,

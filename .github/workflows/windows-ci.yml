@@ -27,6 +27,64 @@ jobs:
           if (Test-Path requirements.txt) { pip install -r requirements.txt }
           pip install cryptography
 
+      - name: Verify Win32 Sandbox Behavioural Probe (Fail-closed gate)
+        working-directory: research
+        run: |
+          python -c "
+          import sys
+          from sandbox_win32 import probe_win32_boundary
+          ok, msg = probe_win32_boundary()
+          if not ok:
+              sys.exit(f'FATAL: probe_win32_boundary() failed on Windows CI: {msg}')
+          print('Win32 sandbox behavioural probe verified successfully on Windows CI:', msg)
+          "
+
+      - name: Run Win32 Sandbox Adversarial Test Suite (Assert Zero Skips)
+        working-directory: research
+        run: |
+          python -c "
+          import unittest, sys
+          loader = unittest.TestLoader()
+          suite = loader.loadTestsFromName('tests.test_sandbox_win32')
+          runner = unittest.TextTestRunner(verbosity=2)
+          result = runner.run(suite)
+          if not result.wasSuccessful():
+              sys.exit(f'FATAL: Win32 sandbox tests failed (failures={len(result.failures)}, errors={len(result.errors)})')
+          if result.testsRun == 0:
+              sys.exit('FATAL: Zero Win32 sandbox tests were executed!')
+          if len(result.skipped) > 0:
+              sys.exit(f'FATAL: {len(result.skipped)} Win32 sandbox tests were skipped on Windows CI! Zero skips allowed on Windows host.')
+          print(f'All {result.testsRun} Win32 sandbox tests ran and passed with ZERO skips.')
+          "
+
+      - name: Execute M2a Adversarial Containment Matrix on Windows CI
+        working-directory: research
+        run: |
+          python run_m2a_matrix.py
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "=== M2A MATRIX EXECUTION LOG ON FAILURE ==="
+            if (Test-Path ..\docs\evidence\m2a_sandbox_raw.log) { Get-Content ..\docs\evidence\m2a_sandbox_raw.log }
+            exit $LASTEXITCODE
+          }
+          if (-not (Test-Path ..\docs\evidence\m2a_sandbox_results.json) -or (Get-Item ..\docs\evidence\m2a_sandbox_results.json).Length -eq 0) {
+            Write-Error "FATAL: m2a_sandbox_results.json is missing or empty"
+            exit 1
+          }
+          if (-not (Test-Path ..\docs\evidence\m2a_sandbox_raw.log) -or (Get-Item ..\docs\evidence\m2a_sandbox_raw.log).Length -eq 0) {
+            Write-Error "FATAL: m2a_sandbox_raw.log is missing or empty"
+            exit 1
+          }
+
+      - name: Upload Windows M2a Sandbox Evidence Artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-m2a-sandbox-evidence
+          path: |
+            docs/evidence/m2a_sandbox_results.json
+            docs/evidence/m2a_sandbox_raw.log
+          if-no-files-found: error
+
       - name: Set up Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
@@ -35,10 +93,42 @@ jobs:
         run: |
           cargo build --release
 
-      - name: Run Full Python Test Suite (All 37 Modules)
+      - name: Run Full Python Test Suite (Strict Floor & Skip Allowlist)
         working-directory: research
+        env:
+          PAI_USE_RUST_CORE: "1"
+          PAI_REQUIRE_RUST_CORE: "1"
         run: |
-          python -m unittest discover -s tests -v
+          python -c "
+          import sys, unittest
+
+          MIN_TESTS = 950
+          ALLOWED_SKIP_REASONS = [
+              'Linux sandbox tests run only on Linux',
+              'symlinks need privileges on Windows',
+              'symlink creation needs privileges on Windows',
+              'Symlink creation requires administrative privilege on Windows',
+              'Symlinks require privilege on Windows',
+              'Symlinks not supported on this user/platform',
+              'needs a non-root POSIX user',
+              'mklink /J not permitted in current environment',
+              'mklink /J failed',
+          ]
+
+          loader = unittest.TestLoader()
+          suite = loader.discover('tests')
+          runner = unittest.TextTestRunner(verbosity=2)
+          result = runner.run(suite)
+          if not result.wasSuccessful():
+              sys.exit(f'FATAL: Windows full test suite failed (failures={len(result.failures)}, errors={len(result.errors)})')
+          if result.testsRun < MIN_TESTS:
+              sys.exit(f'FATAL: Expected at least {MIN_TESTS} tests on Windows, but only {result.testsRun} were executed!')
+          for test_case, reason in result.skipped:
+              reason_str = str(reason).strip()
+              if not any(allowed in reason_str for allowed in ALLOWED_SKIP_REASONS):
+                  sys.exit(f'FATAL: Windows test \'{test_case}\' skipped with unauthorized reason: {reason_str}')
+          print(f'SUCCESS: All {result.testsRun} Windows tests passed ({len(result.skipped)} allowed skips).')
+          "
 
       - name: Run Shadow BA & BB Gate Tests
         run: |
@@ -281,8 +371,39 @@ jobs:
 
       - name: Run Full Test Suite on Linux (Procfs Telemetry & Bubblewrap Sandbox)
         working-directory: research
+        env:
+          PAI_USE_RUST_CORE: "1"
+          PAI_REQUIRE_RUST_CORE: "1"
         run: |
-          python -m unittest discover -s tests -v
+          python -c "
+          import sys, unittest
+
+          MIN_TESTS = 950
+          ALLOWED_SKIP_REASONS = [
+              'Win32 sandbox tests run only on Windows',
+              'Win32 telemetry parity is Windows-specific',
+              'Windows DPAPI roundtrip requires Win32 host',
+              'Hardware survey is Windows-only (ADR-012)',
+              'Real hardware telemetry survey requires Windows',
+              'Directory junctions are Windows-specific',
+              'Windows %LOCALAPPDATA% official path check requires Windows',
+              'Process tree kill test requires Windows taskkill',
+          ]
+
+          loader = unittest.TestLoader()
+          suite = loader.discover('tests')
+          runner = unittest.TextTestRunner(verbosity=2)
+          result = runner.run(suite)
+          if not result.wasSuccessful():
+              sys.exit(f'FATAL: Linux full test suite failed (failures={len(result.failures)}, errors={len(result.errors)})')
+          if result.testsRun < MIN_TESTS:
+              sys.exit(f'FATAL: Expected at least {MIN_TESTS} tests on Linux, but only {result.testsRun} were executed!')
+          for test_case, reason in result.skipped:
+              reason_str = str(reason).strip()
+              if not any(allowed in reason_str for allowed in ALLOWED_SKIP_REASONS):
+                  sys.exit(f'FATAL: Linux test \'{test_case}\' skipped with unauthorized reason: {reason_str}')
+          print(f'SUCCESS: All {result.testsRun} Linux tests passed ({len(result.skipped)} allowed skips).')
+          "
 
       - name: Run Shadow BA & BB Gate Tests on Linux
         run: |
