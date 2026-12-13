@@ -6,8 +6,41 @@ on:
   pull_request:
     branches: [ master, main, build-stage ]
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  build-rust-core-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core
+
+      - name: Build Release Rust Core Binary
+        working-directory: core
+        run: |
+          cargo build --release
+
+      - name: Upload Windows Rust Core Release Binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-rust-core-release
+          path: |
+            core/target/release/hugur-core.exe
+            core/target/release/pai-core.exe
+          if-no-files-found: error
+
   python-research:
+    needs: build-rust-core-windows
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -19,6 +52,8 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'  # Pinned CI Python runtime (Finding DZ)
+          cache: 'pip'
+          cache-dependency-path: 'research/requirements.txt'
 
       - name: Install dependencies
         working-directory: research
@@ -27,13 +62,11 @@ jobs:
           if (Test-Path requirements.txt) { pip install -r requirements.txt }
           pip install cryptography
 
-      - name: Set up Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Build Release Rust Core Binary
-        working-directory: core
-        run: |
-          cargo build --release
+      - name: Download Windows Rust Core Release Binaries
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-rust-core-release
+          path: core/target/release
 
       - name: Run Full Python Test Suite (All 37 Modules)
         working-directory: research
@@ -61,6 +94,7 @@ jobs:
           python main.py --ask "Summarize" --topic "Rust (programming language)" --transport raw
 
   rust-core:
+    needs: build-rust-core-windows
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -73,10 +107,17 @@ jobs:
         with:
           components: rustfmt, clippy
 
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core
+
       - name: Set up Python for conformance drift check
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+          cache: 'pip'
+          cache-dependency-path: 'research/requirements.txt'
 
       - name: Install Python dependencies
         working-directory: research
@@ -84,6 +125,12 @@ jobs:
           python -m pip install --upgrade pip
           if (Test-Path requirements.txt) { pip install -r requirements.txt }
           pip install cryptography
+
+      - name: Download Windows Rust Core Release Binaries
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-rust-core-release
+          path: core/target/release
 
       - name: Conformance Drift Check
         run: |
@@ -126,7 +173,6 @@ jobs:
       - name: Rust Win32 Telemetry Check
         working-directory: core
         run: |
-          cargo build
           cargo run -- --telemetry
           cargo run -- --telemetry --json
 
@@ -141,11 +187,6 @@ jobs:
         working-directory: research
         run: |
           python -m unittest tests/test_m1_code.py
-
-      - name: Build Release Rust Core Binary
-        working-directory: core
-        run: |
-          cargo build --release
 
       - name: Differential Integration Test Suites (Rust Core vs Python Reference)
         working-directory: research
@@ -202,6 +243,8 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'  # Pinned CI Python runtime (Finding DZ)
+          cache: 'pip'
+          cache-dependency-path: 'research/requirements.txt'
 
       - name: Install dependencies
         working-directory: research
@@ -273,6 +316,11 @@ jobs:
 
       - name: Set up Rust toolchain for Linux Differential Gate
         uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core
 
       - name: Build Release Rust Core Binary on Linux
         working-directory: core
