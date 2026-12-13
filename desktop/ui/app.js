@@ -810,6 +810,7 @@ function switchTab(tab) {
     chat: "Chat & Reasoning",
     cowork: "HUGUR Cowork & AI Team Workstation",
     projects: "Project Workspaces",
+    skills: "Plugins & MCPs",
     models: "Models & Hardware",
     cloud: "Cloud Models",
     tools: "Tools",
@@ -971,13 +972,13 @@ const SLASH_COMMANDS = [
   { cmd: "/network", desc: "Show network adapters, IPv4, gateway, DNS & link speed", cat: "PC Diagnostics" },
   { cmd: "/battery", desc: "Show battery charge level, AC status & active Windows power plan", cat: "PC Diagnostics" },
   { cmd: "/processes", desc: "Show top running processes by RAM & CPU usage", cat: "PC Diagnostics" },
-  { cmd: "/ps", desc: "Run PowerShell command on host/project (read-only instant, mutating HITL approved)", cat: "Terminal" },
-  { cmd: "/cmd", desc: "Run CMD terminal command (read-only instant, general commands HITL approved)", cat: "Terminal" },
+  { cmd: "/ps", desc: "Run PowerShell command on host/project (read-only instant, changes require your approval)", cat: "Terminal" },
+  { cmd: "/cmd", desc: "Run CMD terminal command (read-only instant, general commands require your approval)", cat: "Terminal" },
   { cmd: "/github status", desc: "Inspect Git branch, modified files, ahead/behind & recent commits", cat: "GitHub" },
-  { cmd: "/github create repo", desc: "Create a new GitHub repository and connect origin remote (HITL confirmed)", cat: "GitHub" },
+  { cmd: "/github create repo", desc: "Create a new GitHub repository and connect origin remote (requires your approval)", cat: "GitHub" },
   { cmd: "/branch", desc: "Create and checkout a new Git branch (e.g. /branch feat/auth)", cat: "GitHub" },
-  { cmd: "/push", desc: "Push current branch commits to GitHub origin (HITL confirmed)", cat: "GitHub" },
-  { cmd: "/pull", desc: "Pull latest commits from GitHub origin (HITL confirmed)", cat: "GitHub" },
+  { cmd: "/push", desc: "Push current branch commits to GitHub origin (requires your approval)", cat: "GitHub" },
+  { cmd: "/pull", desc: "Pull latest commits from GitHub origin (requires your approval)", cat: "GitHub" },
   { cmd: "/ci", desc: "Check GitHub Actions CI/CD workflow runs & local workflow files", cat: "GitHub" },
   { cmd: "/pr", desc: "List or inspect GitHub Pull Requests for current repository", cat: "GitHub" },
   { cmd: "/deps", desc: "Run offline Dependency Doctor audit (requirements.txt, package.json)", cat: "Developer" },
@@ -1077,7 +1078,7 @@ function setupPcControlBar() {
         badge: "Desktop Control",
         badgeTone: "warn",
         message:
-          "HUGUR AI will be allowed to inspect Windows UI elements and control mouse/keyboard on your desktop.",
+          "HUGUR Studio will be allowed to inspect Windows UI elements and control mouse/keyboard on your desktop.",
         safety:
           "Safety: Outbound Send actions always pause for Approve & Send, and moving your mouse to the top-left corner (0,0) triggers an immediate emergency stop.",
         confirmText: "Enable PC Control",
@@ -1730,11 +1731,11 @@ function createNewChatSession(render = true) {
     <div class="message assistant welcome">
       <div class="msg-header">
         <span class="avatar-badge">HUGUR</span>
-        <span class="msg-author">HUGUR AI Assistant</span>
+        <span class="msg-author">HUGUR Studio Assistant</span>
         <span class="msg-time">Just now</span>
       </div>
       <div class="msg-body">
-        <p>Hello! I am your native <strong>HUGUR AI</strong> companion.</p>
+        <p>Hello! I am your native <strong>HUGUR Studio</strong> companion.</p>
         <p>I can solve complex coding problems, manage project files, orchestrate an autonomous 7-role AI engineering team, verify claims against real-time web knowledge, and synthesize images.</p>
       </div>
     </div>
@@ -1769,11 +1770,11 @@ function loadSessionMessages(session) {
       <div class="message assistant welcome">
         <div class="msg-header">
           <span class="avatar-badge">HUGUR</span>
-          <span class="msg-author">HUGUR AI Assistant</span>
+          <span class="msg-author">HUGUR Studio Assistant</span>
           <span class="msg-time">Just now</span>
         </div>
         <div class="msg-body">
-          <p>Hello! I am your native <strong>HUGUR AI</strong> companion.</p>
+          <p>Hello! I am your native <strong>HUGUR Studio</strong> companion.</p>
           <p>I can solve complex coding problems, manage project files, orchestrate an autonomous 7-role AI engineering team, verify claims against real-time web knowledge, and synthesize images.</p>
         </div>
       </div>
@@ -2109,7 +2110,7 @@ function setupChat() {
         <div class="message assistant welcome">
           <div class="msg-header">
             <span class="avatar-badge">HUGUR</span>
-            <span class="msg-author">HUGUR AI Assistant</span>
+            <span class="msg-author">HUGUR Studio Assistant</span>
             <span class="msg-time">Just now</span>
           </div>
           <div class="msg-body">
@@ -3237,7 +3238,7 @@ function appendAssistantPlaceholder(id, isTeam = false) {
   msg.id = id;
   const title = isTeam ? "Autonomous AI Team (4 Roles)" : "HUGUR Assistant";
   const badge = isTeam ? "TEAM" : "HUGUR";
-  const statusNote = isTeam ? "Reviewing codebase, planning WBS & synthesizing code..." : "Thinking & grounding...";
+  const statusNote = isTeam ? "Reviewing codebase, building task plan & writing code..." : "Thinking & grounding...";
 
   msg.innerHTML = `
     <div class="msg-header">
@@ -5246,7 +5247,7 @@ function renderOfficeControlPanes(data) {
         `);
       });
     }
-    paraEl.innerHTML = rows.length > 0 ? rows.join("") : `<div class="text-xs text-muted">PARA memory stores durable project facts across sessions (~/.pai/virtual_office).</div>`;
+    paraEl.innerHTML = rows.length > 0 ? rows.join("") : `<div class="text-xs text-muted">Team Memory stores durable project facts across sessions in local app data.</div>`;
   }
 }
 
@@ -5382,10 +5383,10 @@ function bindOfficeControlPlaneEvents() {
     const d = await res.json().catch(() => ({}));
     if (d.success) {
       if (bodyEl) bodyEl.value = "";
-      showToast("Saved sanitized note to PARA org memory.", "success", "PARA Memory");
+      showToast("Saved note to Team Memory.", "success", "Team Memory");
       fetchOfficeControlPlane();
     } else {
-      showToast(d.error || "Could not save PARA memory (secret guard active).", "error");
+      showToast(d.error || "Could not save to Team Memory (secret protection active).", "error");
     }
   });
 }
@@ -6007,7 +6008,7 @@ function renderTeamRoster(roster, availableModels) {
 function renderTeamMessages(messages) {
   teamActivityFeed.innerHTML = "";
   if (!messages || messages.length === 0) {
-    teamActivityFeed.innerHTML = `<div class="text-muted feed-placeholder">Sprint completed without FIPA-ACL log.</div>`;
+    teamActivityFeed.innerHTML = `<div class="text-muted feed-placeholder">Sprint completed without agent activity log.</div>`;
     return;
   }
 
@@ -6029,7 +6030,7 @@ function renderTeamMessages(messages) {
 
 function renderDeliverableTab(tab) {
   if (tab === "plan") {
-    let html = `<pre>${escapeHtml(currentDeliverables.plan || "No WBS plan generated yet.")}</pre>`;
+    let html = `<pre>${escapeHtml(currentDeliverables.plan || "No task plan generated yet.")}</pre>`;
     const crit = currentDeliverables.critical_files || [];
     if (crit.length > 0) {
       html = `<div class="mb-3"><h4>Critical Files for Implementation (${crit.length}):</h4><ul>` +
@@ -6154,7 +6155,7 @@ const MCP_PRESETS = {
     toolsets: "",
     read_only: true,
     lockdown_mode: true,
-    desc: "Remote Streamable HTTP / SSE MCP capability provider"
+    desc: "Remote tool server (HTTP/SSE)"
   },
   context7: {
     name: "context7-docs",
@@ -6556,7 +6557,7 @@ function renderMcpVerifiedRegistry() {
           if (roEl) roEl.checked = !!item.supports_read_only;
           if (ldEl) ldEl.checked = item.supports_lockdown !== false;
           secEl?.focus();
-          showToast(`Loaded "${item.title}". Enter ${item.secret_env_var || "API token"} above (encrypted via DPAPI) and click Save & Connect.`, "info");
+          showToast(`Loaded "${item.title}". Enter ${item.secret_env_var || "API token"} above (stored encrypted on this device) and click Save & Connect.`, "info");
           return;
         }
         const ok = await showPaiConfirm({
@@ -6564,7 +6565,7 @@ function renderMcpVerifiedRegistry() {
           badge: item.trust_tier || "Verified",
           badgeTone: "info",
           message: `Register "${item.title}" (${item.source}) into HUGUR's capability firewall?`,
-          safetyNote: `Command: ${item.command}${item.supports_lockdown ? " [Lockdown Guard Active]" : ""}`,
+          safetyNote: `Command: ${item.command}${item.supports_lockdown ? " [External Data Approval Active]" : ""}`,
           confirmText: "Approve & Add",
           cancelText: "Cancel",
         });
@@ -6678,13 +6679,13 @@ function renderMcpServers(servers) {
     const card = document.createElement("div");
     card.className = `mcp-server-card ${srv.enabled ? "active" : ""}`;
     const transportBadge = srv.transport === "sse" || srv.transport === "http"
-      ? `<span class="transport-badge sse">HTTP/SSE</span>`
-      : `<span class="transport-badge stdio">STDIO</span>`;
+      ? `<span class="transport-badge sse">Remote</span>`
+      : `<span class="transport-badge stdio">Local</span>`;
     const policyBadges = [
       srv.live_connected ? `<span class="mcp-policy-pill live">LIVE (${Number(srv.tools_count || 0)} tools)</span>` : "",
       srv.read_only ? `<span class="mcp-policy-pill readonly">READ-ONLY</span>` : "",
-      srv.lockdown_mode ? `<span class="mcp-policy-pill lockdown">LOCKDOWN</span>` : "",
-      srv.has_vault_secret ? `<span class="mcp-policy-pill vault">DPAPI VAULT</span>` : "",
+      srv.lockdown_mode ? `<span class="mcp-policy-pill lockdown">APPROVAL GUARD</span>` : "",
+      srv.has_vault_secret ? `<span class="mcp-policy-pill vault">ENCRYPTED TOKEN</span>` : "",
     ].filter(Boolean).join(" ");
 
     card.innerHTML = `
@@ -6720,7 +6721,7 @@ function renderMcpServers(servers) {
           badge: "MCP",
           badgeTone: "info",
           message: `Start and discover live tools/resources/prompts from "${srv.name}"?`,
-          safetyNote: "Child environment variables are scrubbed to strict allowlists; any vaulted token stays encrypted in DPAPI.",
+          safetyNote: "Subprocess environment variables are restricted to an allowlist; any saved access token stays encrypted on this device.",
           confirmText: "Connect Live",
           cancelText: "Cancel",
         });
@@ -7439,7 +7440,7 @@ function setupFineTuneLab() {
       title: "Launch Local 4-bit QLoRA Training",
       badge: "Fine-Tune Lab",
       badgeTone: "warn",
-      message: "Start Unsloth QLoRA training inside isolated '~/.pai/finetune_venv'?",
+      message: "Start local fine-tuning inside the isolated local app data environment?",
       safetyNote: "Executes only the curated, generated script in isolated venv with local GPU headroom.",
       confirmText: "Approve & Train",
       cancelText: "Cancel",
@@ -10393,10 +10394,10 @@ function setupHumanizerTool() {
 
     if (ecodEl) ecodEl.textContent = `${m.ecod_score ?? "--"} / ${m.copod_score ?? "--"}`;
     if (knnEl) knnEl.textContent = m.logprob_model
-      ? `Logprob Top-5: ${Math.round((m.logprob_top5_rate || 0) * 100)}% (${m.logprob_model})`
-      : `KNN Margin: ${m.knn_ai_margin ?? "--"}`;
+      ? `Model Predictability Top-5: ${Math.round((m.logprob_top5_rate || 0) * 100)}% (${m.logprob_model})`
+      : `Style Margin: ${m.knn_ai_margin ?? "--"}`;
     if (burstEl) burstEl.textContent = `CV ${m.burstiness_cv ?? "--"}`;
-    if (zippyEl) zippyEl.textContent = `ZipPy: ${m.zippy_entropy ?? "--"} | Tells: ${m.ai_tell_count ?? 0}`;
+    if (zippyEl) zippyEl.textContent = `Pattern Entropy: ${m.zippy_entropy ?? "--"} | Tells: ${m.ai_tell_count ?? 0}`;
 
     const sents = Array.isArray(report?.sentence_analysis) ? report.sentence_analysis : [];
     if (heatmapBox) {
@@ -10767,7 +10768,7 @@ function setupHumanizerTool() {
     }
     setHumanizerBusy(true, "detect");
     if (statusEl) statusEl.textContent = "Analyzing...";
-    if (noteBar) noteBar.textContent = "Running PyOD stylometry, ZipPy entropy & Ollama log-probability detector...";
+    if (noteBar) noteBar.textContent = "Analyzing writing patterns, text entropy & local model predictability...";
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 90000);
     try {
@@ -10786,7 +10787,7 @@ function setupHumanizerTool() {
         const wm = data.watermark_stats?.total_removed || 0;
         noteBar.textContent = wm > 0
           ? `Warning: ${wm} hidden zero-width/tracking character(s) found in source text.`
-          : "Analyzed with PyOD ECOD/COPOD stylometry + ZipPy compression + Ollama logprobs.";
+          : "Analyzed with statistical pattern scoring, text entropy, and local model predictability.";
       }
       document.querySelector('.humanizer-subtab[data-hm-tab="heatmap"]')?.click();
     } catch (err) {
@@ -11987,8 +11988,8 @@ function openSoftwareUpdateModal() {
   const data = currentCachedUpdate || {};
   const targetVer = data.latest_version || data.target_version || "1.4.3";
   const currVer = data.current_version || window.__pai_active_version || "1.5.0-beta.4";
-  const relName = data.release_name || `HUGUR AI v${targetVer}`;
-  const relNotes = data.release_notes || `### What's New in HUGUR AI v${targetVer}\n\n- Tauri 2.0 Native Auto-Updater & background atomic swap\n- Memory-safe stateless reasoning engine\n- ADR-005 Ed25519 cryptographic security verification\n- Real-time hardware telemetry and background download progress strip`;
+  const relName = data.release_name || `HUGUR Studio v${targetVer}`;
+  const relNotes = data.release_notes || `### What's New in HUGUR Studio v${targetVer}\n\n- Native desktop auto-updater & background atomic swap\n- Memory-safe stateless reasoning engine\n- Ed25519 cryptographic signature verification\n- Real-time hardware telemetry and background download progress strip`;
 
   const currEl = document.getElementById("modal-curr-ver");
   const targetEl = document.getElementById("modal-target-ver");
@@ -12069,7 +12070,7 @@ async function simulateSoftwareUpdateFlow() {
       const tag = document.getElementById("callout-version-tag");
       const notes = document.getElementById("callout-release-notes");
       if (tag) tag.textContent = `v${data.latest_version || "1.4.3"} Available (${data.release_name || "Preview Build"})`;
-      if (notes) notes.textContent = data.release_notes || "A new verified release is available for HUGUR AI.";
+      if (notes) notes.textContent = data.release_notes || "A new signed release is available for HUGUR Studio.";
     }
 
     openSoftwareUpdateModal();
@@ -12371,8 +12372,8 @@ async function pollSoftwareUpdateProgress() {
     }
 
     if (state.status === "verifying") {
-      if (progressLabel) progressLabel.textContent = "Verifying cryptographic signatures (ADR-005)...";
-      if (modalProgressLabel) modalProgressLabel.textContent = "Verifying ADR-005 signatures...";
+      if (progressLabel) progressLabel.textContent = "Verifying cryptographic signatures...";
+      if (modalProgressLabel) modalProgressLabel.textContent = "Verifying release signatures...";
       if (floatingTitle) floatingTitle.textContent = `Verifying HUGUR v${targetVer}...`;
       if (headerText) headerText.textContent = "Verifying...";
     }
@@ -12411,7 +12412,7 @@ async function pollSoftwareUpdateProgress() {
         floatingPct.textContent = "100%";
         floatingPct.style.color = "#10b981";
       }
-      if (floatingBytes) floatingBytes.textContent = "Verified ADR-005 • Restart to finish";
+      if (floatingBytes) floatingBytes.textContent = "Signature verified • Restart to finish";
       if (floatingRestartBtn) floatingRestartBtn.classList.remove("hidden");
       if (floatingPulse) {
         floatingPulse.style.background = "#10b981";

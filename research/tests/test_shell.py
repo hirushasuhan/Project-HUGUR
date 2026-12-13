@@ -263,7 +263,7 @@ class TestInteractiveShellADR014(unittest.TestCase):
                 exit_code = pai_main([])
                 self.assertEqual(exit_code, 0)
                 out = mock_stdout.getvalue()
-                self.assertIn("Personal Agentic AI (PAI)", out)
+                self.assertIn("HUGUR CLI", out)
                 self.assertIn("subcommands", out.lower())
 
         # Case B: Interactive terminal -> enters shell

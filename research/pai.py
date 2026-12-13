@@ -696,7 +696,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         f"(Max files: {ingest_limits['max_file_count']}, Max depth: {ingest_limits['max_depth']})"
     )
 
-    print("\n--- Sandbox Execution Boundary (Milestone M2a) ---")
+    print("\n--- Sandbox Execution Boundary ---")
     sb_info = doc_data.get("sandbox", {})
     if sb_info.get("verified"):
         print(f"Sandbox Boundary     : [VERIFIED FAIL-CLOSED] {sb_info.get('message')}")
@@ -1259,12 +1259,8 @@ def enforce_sandbox_boundary() -> None:
 
 
 def build_parser(prog: Optional[str] = None) -> argparse.ArgumentParser:
-    resolved_prog = prog or os.environ.get("HUGUR_CLI_PROG") or "pai"
-    desc = (
-        "HUGUR AI - Privacy-First Local Assistant CLI"
-        if resolved_prog == "hugur"
-        else "Personal Agentic AI (PAI) - Privacy-First Local Assistant CLI"
-    )
+    resolved_prog = prog or os.environ.get("HUGUR_CLI_PROG") or "hugur"
+    desc = "HUGUR CLI - Privacy-First Local Assistant CLI"
     parser = argparse.ArgumentParser(
         prog=resolved_prog,
         description=desc,
@@ -3947,8 +3943,8 @@ def main(argv: Optional[List[str]] = None, prog: Optional[str] = None) -> int:
 
     try:
         if args.subcommand in ("generate",):
-            cli_prog = "hugur" if (prog == "hugur" or os.environ.get("HUGUR_CLI_PROG") == "hugur") else "pai"
-            print(f"Notice: Direct command execution '{args.subcommand}' is deferred to Milestone M6+.")
+            cli_prog = prog or os.environ.get("HUGUR_CLI_PROG") or "hugur"
+            print(f"Notice: Direct command execution '{args.subcommand}' is not yet enabled.")
             print(f"        Use '{cli_prog} route {args.subcommand}' to evaluate adaptive routing decisions.")
             return 0
 

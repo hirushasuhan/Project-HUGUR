@@ -315,18 +315,81 @@
 
       const slots = Array.isArray(data.sidecar_slots) ? data.sidecar_slots : [];
       if (slots.length > 0) {
-        matCard.appendChild(_el("strong", "hw-panel-label", "Live llama.cpp Runtime Slots (/slots)"));
-        const pre = _el("pre", "hw-fit-meta", JSON.stringify(slots, null, 2));
-        pre.style.whiteSpace = "pre-wrap";
-        matCard.appendChild(pre);
+        matCard.appendChild(_el("strong", "hw-panel-label", "Active Model Runtime Slots"));
+        slots.forEach((slot, idx) => {
+          const slotId = slot && slot.id != null ? slot.id : idx;
+          const stateStr = slot && typeof slot.is_processing === "boolean"
+            ? (slot.is_processing ? "Processing" : "Idle")
+            : (slot && slot.state ? String(slot.state) : "Ready");
+          const ctxPart = slot && slot.n_ctx ? ` · Context ${slot.n_ctx}` : "";
+          const modelPart = slot && slot.model ? ` · ${slot.model}` : "";
+          matCard.appendChild(_row(`Slot ${slotId}`, `${stateStr}${ctxPart}${modelPart}`));
+        });
+        matCard.appendChild(this._buildRawJsonDisclosure(slots, "View raw JSON"));
       }
       container.appendChild(matCard);
+    },
+
+    _humanizeUriTitle(uri) {
+      const known = {
+        "ui://hugur/desktop-autonomy-live": "Desktop Automation Status",
+        "ui://hugur/hardware-resource-inspector": "Hardware Resource Inspector",
+        "ui://hugur/tool-firewall": "Tool Safety Log",
+        "ui://hugur/mcp-status": "Connected Tool Server Status",
+      };
+      const raw = String(uri || "").trim();
+      if (known[raw]) return known[raw];
+      const slug = raw.replace(/^ui:\/\/hugur\//i, "").replace(/^ui:\/\//i, "");
+      if (!slug) return "Workstation Diagnostics";
+      return slug
+        .split(/[\/_-]+/)
+        .filter(Boolean)
+        .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+        .join(" ");
+    },
+
+    _humanizeKey(key) {
+      return String(key || "")
+        .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+        .replace(/[_-]+/g, " ")
+        .trim()
+        .replace(/\b\w/g, (c) => c.toUpperCase());
+    },
+
+    _formatSummaryValue(val) {
+      if (val === null || val === undefined || val === "") return "None";
+      if (typeof val === "boolean") return val ? "Yes" : "No";
+      if (typeof val === "number" || typeof val === "string") return String(val);
+      if (Array.isArray(val)) {
+        if (val.length === 0) return "None";
+        if (val.every((v) => v === null || ["string", "number", "boolean"].includes(typeof v))) {
+          return val.slice(0, 5).join(", ") + (val.length > 5 ? ` (+${val.length - 5} more)` : "");
+        }
+        return `${val.length} item${val.length === 1 ? "" : "s"}`;
+      }
+      if (typeof val === "object") {
+        const keys = Object.keys(val);
+        if (keys.length === 0) return "Empty";
+        if (keys.length <= 3 && keys.every((k) => val[k] === null || ["string", "number", "boolean"].includes(typeof val[k]))) {
+          return keys.map((k) => `${this._humanizeKey(k)}: ${val[k]}`).join(" · ");
+        }
+        return `${keys.length} field${keys.length === 1 ? "" : "s"}`;
+      }
+      return String(val);
+    },
+
+    _buildRawJsonDisclosure(data, summaryLabel) {
+      const details = _el("details", "aux-raw-json-details");
+      details.appendChild(_el("summary", "", summaryLabel || "View raw JSON"));
+      const pre = _el("pre", "hw-fit-meta", JSON.stringify(data, null, 2));
+      details.appendChild(pre);
+      return details;
     },
 
     _renderBuiltinJsonPane(container, uri, payload) {
       container.replaceChildren();
       const card = _el("div", "hw-panel-card");
-      card.appendChild(_el("strong", "hw-panel-label", uri));
+      card.appendChild(_el("strong", "hw-panel-label", this._humanizeUriTitle(uri)));
       if (uri === "ui://hugur/desktop-autonomy-live") {
         const stopBtn = _el("button", "btn btn-secondary btn-sm", "Emergency Abort Loop");
         stopBtn.type = "button";
@@ -336,10 +399,26 @@
         });
         card.appendChild(stopBtn);
       }
-      const pre = _el("pre", "hw-fit-meta", JSON.stringify(payload || {}, null, 2));
-      pre.style.whiteSpace = "pre-wrap";
-      pre.style.wordBreak = "break-word";
-      card.appendChild(pre);
+
+      const data = payload && typeof payload === "object" ? payload : {};
+      const entries = Object.entries(data);
+      if (entries.length === 0) {
+        card.appendChild(_el("div", "hw-fit-meta", "No active diagnostic data yet."));
+      } else {
+        entries.slice(0, 12).forEach(([k, v]) => {
+          card.appendChild(_row(this._humanizeKey(k), this._formatSummaryValue(v)));
+        });
+        if (entries.length > 12) {
+          card.appendChild(_el("div", "hw-fit-meta", `+${entries.length - 12} additional fields available in raw JSON below.`));
+        }
+      }
+
+      card.appendChild(
+        this._buildRawJsonDisclosure(
+          { resource: uri, data: data },
+          "View raw JSON"
+        )
+      );
       container.appendChild(card);
     },
 
