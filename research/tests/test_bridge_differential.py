@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 
 import _bootstrap  # noqa: F401
@@ -1310,8 +1311,15 @@ class TestBridgeDifferential(unittest.TestCase):
 
                 # Modify binary bytes on disk (size changes -> stat invalidates cache immediately)
                 pai_core_bridge._shutdown_bridge_worker()
-                with open(bin_copy, "ab") as f:
-                    f.write(b"\x00tampered")
+                for attempt in range(10):
+                    try:
+                        with open(bin_copy, "ab") as f:
+                            f.write(b"\x00tampered")
+                        break
+                    except PermissionError:
+                        if attempt == 9:
+                            raise
+                        time.sleep(0.05)
 
                 with self.assertRaises(pai_core_bridge.CoreBridgeUnavailableError) as ctx:
                     pai_core_bridge.find_core_binary()

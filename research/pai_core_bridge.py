@@ -306,7 +306,7 @@ def _get_discrepancy_log_path() -> Path:
     home_dir = Path.home()
     cache_key = (override, pai_dir_env, str(home_dir))
     cached = _DISCREPANCY_LOG_PATH_CACHE.get(cache_key)
-    if cached is not None:
+    if cached is not None and (override or pai_dir_env or cached.parent.is_dir()):
         return cached
 
     if override:
@@ -1165,6 +1165,7 @@ class _BridgeWorker:
 
     def _close_locked(self, force_kill: bool = False) -> str:
         proc = self._proc
+        reader_thread = self._reader_thread
         self._proc = None
         self._binary = None
         self._resp_queue = None
@@ -1219,6 +1220,12 @@ class _BridgeWorker:
         err_msg = ""
         if proc.poll() is not None:
             err_msg = self._collect_stderr_locked(proc)
+
+        if reader_thread is not None and reader_thread is not threading.current_thread():
+            try:
+                reader_thread.join(timeout=1.0)
+            except Exception:
+                pass
 
         for pipe in (proc.stdout, proc.stderr):
             if pipe is not None:
