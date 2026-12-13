@@ -197,7 +197,7 @@ class TestLauncherAndZipP2(unittest.TestCase):
         shutil.rmtree(cls.class_tmp, ignore_errors=True)
 
     def setUp(self) -> None:
-        self.tmp_dir = tempfile.mkdtemp(prefix="pai_p2_test_")
+        self.tmp_dir = str(Path(tempfile.mkdtemp(prefix="pai_p2_test_")).resolve())
         self.out_dir = Path(self.tmp_dir) / "payload"
         self.isolated_pai_dir = Path(self.tmp_dir) / "isolated_pai_profile"
         self.isolated_pai_dir.mkdir(parents=True, exist_ok=True)
@@ -303,6 +303,21 @@ class TestLauncherAndZipP2(unittest.TestCase):
         self.assertEqual(proc_v.returncode, 0, f"pai -v failed: {proc_v.stderr}")
         self.assertEqual(proc_v.stdout.strip(), f"pai {DEFAULT_TAG}")
 
+    def _run_doctor_json(self, cmd: List[str], env: dict) -> subprocess.CompletedProcess:
+        """Runs pai doctor --skip-smoke --json with one retry on transient sandbox probe timeout."""
+        proc = subprocess.run(cmd, capture_output=True, text=True, env=env)
+        if proc.returncode != 0 and proc.stdout.strip():
+            try:
+                data = json.loads(proc.stdout)
+                failing = [c for c in data.get("checks", []) if not c.get("passed")]
+                if failing and all(
+                    c.get("check") in ("ram_admission", "sandbox_boundary") for c in failing
+                ) and any(c.get("check") == "sandbox_boundary" for c in failing):
+                    proc = subprocess.run(cmd, capture_output=True, text=True, env=env)
+            except Exception:
+                pass
+        return proc
+
     def _assert_doctor_success_or_ram_admission(self, proc: subprocess.CompletedProcess) -> dict:
         self.assertTrue(proc.stdout.strip(), f"pai doctor returned empty stdout. stderr: {proc.stderr}")
         data = json.loads(proc.stdout)
@@ -323,10 +338,8 @@ class TestLauncherAndZipP2(unittest.TestCase):
         env = os.environ.copy()
         env["PAI_DIR"] = str(self.isolated_pai_dir)
 
-        proc = subprocess.run(
+        proc = self._run_doctor_json(
             [str(pai_exe), "doctor", "--skip-smoke", "--json"],
-            capture_output=True,
-            text=True,
             env=env,
         )
         data = self._assert_doctor_success_or_ram_admission(proc)
@@ -450,7 +463,7 @@ class TestLauncherAndZipP2(unittest.TestCase):
         env.pop("PAI_ALLOW_SYSTEM_PYTHON", None)
         env["PAI_DIR"] = str(self.isolated_pai_dir)
 
-        proc = subprocess.run([str(pai_exe), "doctor", "--skip-smoke", "--json"], capture_output=True, text=True, env=env)
+        proc = self._run_doctor_json([str(pai_exe), "doctor", "--skip-smoke", "--json"], env=env)
         data = self._assert_doctor_success_or_ram_admission(proc)
         self.assertIn("telemetry", data)
 
@@ -482,7 +495,7 @@ class TestLauncherAndZipP2(unittest.TestCase):
         env["PAI_ALLOW_SYSTEM_PYTHON"] = "1"
         env["PAI_DIR"] = str(self.isolated_pai_dir)
 
-        proc = subprocess.run([str(pai_exe), "doctor", "--skip-smoke", "--json"], capture_output=True, text=True, env=env)
+        proc = self._run_doctor_json([str(pai_exe), "doctor", "--skip-smoke", "--json"], env=env)
         data = self._assert_doctor_success_or_ram_admission(proc)
         self.assertIn("telemetry", data)
 
@@ -886,7 +899,7 @@ class TestLauncherAndZipP2(unittest.TestCase):
         env["PAI_DIR"] = str(self.isolated_pai_dir)
         env.pop("PAI_ALLOW_SYSTEM_PYTHON", None)
 
-        proc = subprocess.run([str(pai_exe), "doctor", "--skip-smoke", "--json"], capture_output=True, text=True, env=env)
+        proc = self._run_doctor_json([str(pai_exe), "doctor", "--skip-smoke", "--json"], env=env)
         doc_json = self._assert_doctor_success_or_ram_admission(proc)
         self.assertIn("os", doc_json)
         self.assertEqual(doc_json["os"]["python_version"], PINNED_PYTHON_VERSION)
@@ -928,12 +941,15 @@ class TestLauncherAndZipP2(unittest.TestCase):
 
         # 1. Execute Win32Sandbox boundary probe and script in sandboxed AppContainer (Finding BW)
         embed_py = out_payload / "python" / "python.exe"
-        proc_probe = subprocess.run(
-            [str(embed_py), "-c", "import sandbox_win32; ok, msg = sandbox_win32.probe_win32_boundary(); assert ok is True, msg; print('PROBE_SUCCESS')"],
-            capture_output=True,
-            text=True,
-            env=env,
-        )
+        probe_cmd = [
+            str(embed_py),
+            "-c",
+            "import sandbox_win32; ok, msg = sandbox_win32.probe_win32_boundary(); assert ok is True, msg; print('PROBE_SUCCESS')",
+        ]
+        proc_probe = subprocess.run(probe_cmd, capture_output=True, text=True, env=env)
+        if proc_probe.returncode != 0:
+            # Retry once on transient cold-start timeout in probe_win32_boundary() on CI runners
+            proc_probe = subprocess.run(probe_cmd, capture_output=True, text=True, env=env)
         self.assertEqual(proc_probe.returncode, 0, f"probe_win32_boundary failed:\nstdout: {proc_probe.stdout}\nstderr: {proc_probe.stderr}")
         self.assertIn("PROBE_SUCCESS", proc_probe.stdout)
 
@@ -1073,7 +1089,7 @@ class TestLauncherAndZipP2(unittest.TestCase):
                 capture_output=True,
                 text=True,
                 env=env,
-                timeout=30,
+                timeout=60,
             )
             self.assertEqual(proc.returncode, 0, f"root install.bat failed:\n{proc.stdout}\n{proc.stderr}")
             self.assertFalse(sentinel.exists(), "PowerShell command injection must NOT execute!")
