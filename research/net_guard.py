@@ -301,13 +301,16 @@ class GuardedRedirect(urllib.request.HTTPRedirectHandler):
         self.allow_loopback = bool(allow_loopback)
         self._validator = validator
 
+    def _resolve_validator(self) -> Callable[..., Any]:
+        return self._validator or validate_url
+
     def _validate_target(self, url: str) -> None:
         if not is_internet_enabled() and not (self.allow_loopback and is_loopback_url(url)):
             raise OfflineModeRejected(
                 "Internet access is disabled (offline mode): outbound redirect blocked"
             )
         _call_validator(
-            self._validator or validate_url,
+            self._resolve_validator(),
             url,
             allow_private=self.allow_private,
             allow_loopback=self.allow_loopback,
@@ -361,6 +364,7 @@ def guarded_urlopen(
     redirect_allow_private: Optional[bool] = None,
     allow_loopback: bool = False,
     validator: Optional[Callable[..., Any]] = None,
+    opener: Optional[urllib.request.OpenerDirector] = None,
 ) -> Any:
     """Enforce offline air-gap + net_guard validation before opening, preserving mocked urlopen."""
     target_url = req_or_url.full_url if isinstance(req_or_url, urllib.request.Request) else str(req_or_url)
@@ -376,14 +380,15 @@ def guarded_urlopen(
     )
     if getattr(urllib.request.urlopen, "__module__", None) != "urllib.request":
         return urllib.request.urlopen(req_or_url, timeout=timeout)
-    handler = (
-        GuardedRedirect(
-            allow_private=allow_private if redirect_allow_private is None else redirect_allow_private,
-            allow_loopback=allow_loopback,
-            validator=validator,
+    if opener is None:
+        handler = (
+            GuardedRedirect(
+                allow_private=allow_private if redirect_allow_private is None else redirect_allow_private,
+                allow_loopback=allow_loopback,
+                validator=validator,
+            )
+            if allow_redirects
+            else NoRedirect()
         )
-        if allow_redirects
-        else NoRedirect()
-    )
-    opener = urllib.request.build_opener(handler)
+        opener = urllib.request.build_opener(handler)
     return opener.open(req_or_url, timeout=timeout)

@@ -9813,7 +9813,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         if not task_prompt:
             self._send_json({"error": "Task prompt required"}, status=400)
             return
-        if body.get("confirm") is False:
+        if body.get("confirm") is not True:
             self._send_json({"error": "Explicit user confirmation required (confirm: true)"}, status=403)
             return
 
