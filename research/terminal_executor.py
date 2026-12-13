@@ -42,10 +42,11 @@ else:
     from subprocess_win32 import no_window_kwargs
 
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
-_CHAIN_TOKENS = ("&&", "&", "||", ";", ">", "<", "`", "$(", "@(", "${", "{", "}", "^", "\n", "\r", "\0")
-_FORBIDDEN_SINGLE_CHARS = frozenset({"&", ";", ">", "<", "`", "{", "}", "^"})
+_CHAIN_TOKENS = ("&&", "&", "||", ";", ">", "<", "`", "$(", "@(", "${", "{", "}", "^", "%", "!", "\n", "\r", "\0")
+_FORBIDDEN_SINGLE_CHARS = frozenset({"&", ";", ">", "<", "`", "{", "}", "^", "%", "!"})
 _FORBIDDEN_MULTI_TOKENS = ("$(", "@(", "${", "||")
 _UNICODE_LINE_SEPS = frozenset({"\u0085", "\u2028", "\u2029"})
+_SAFE_CMD_ARGS_RE = re.compile(r"^[A-Za-z0-9 \t_./:=,-]+$")
 
 _BARE_INTERPRETERS = frozenset({
     "python", "python3", "py", "node", "powershell", "pwsh", "cmd", "sh", "bash",
@@ -61,7 +62,7 @@ _SAFE_PS_PIPE_STAGES = frozenset({
     "format-list", "fl",
     "where-object", "where",
 })
-_PS_UNSAFE_STAGE_CHARS = frozenset({"(", ")", "{", "}", "@", "$"})
+_PS_UNSAFE_STAGE_CHARS = frozenset({"(", ")", "{", "}", "@", "$", '"', "'"})
 
 
 @dataclass(frozen=True)
@@ -419,17 +420,29 @@ def assess_terminal_command(shell_kind: str, command: str, cwd: Optional[str] = 
     if not parsed.ok:
         return "confirm_required", f"Command requires user approval ({parsed.reason})"
 
+    has_quotes = ('"' in raw_cmd) or ("'" in raw_cmd)
     if len(parsed.stages) == 1:
         stage0 = parsed.stages[0]
         canonical = " ".join(stage0).lower()
-        has_ps_grouping = is_ps and any(ch in tok for tok in stage0 for ch in ("(", ")"))
-        if not has_ps_grouping and any(canonical == p or canonical.startswith(p + " ") for p in _SAFE_CMD_EXACT_PREFIXES):
+        has_grouping = any(ch in tok for tok in stage0 for ch in ("(", ")"))
+        if (
+            not has_grouping
+            and not has_quotes
+            and any(
+                canonical == p
+                or (
+                    canonical.startswith(p + " ")
+                    and bool(_SAFE_CMD_ARGS_RE.fullmatch(canonical[len(p):]))
+                )
+                for p in _SAFE_CMD_EXACT_PREFIXES
+            )
+        ):
             return "readonly", "Allowlisted read-only diagnostic command."
-        if is_ps and _is_safe_ps_readonly_stage(stage0, is_first=True):
+        if is_ps and not has_quotes and _is_safe_ps_readonly_stage(stage0, is_first=True):
             return "readonly", "Read-only PowerShell Get-* cmdlet."
         if is_session_allowed(shell_kind, raw_cmd, cwd=cwd):
             return "session_allowed", "Approved for this workspace session."
-    elif is_ps and _is_safe_ps_readonly_stage(parsed.stages[0], is_first=True):
+    elif is_ps and not has_quotes and _is_safe_ps_readonly_stage(parsed.stages[0], is_first=True):
         if all(_is_safe_ps_readonly_stage(st, is_first=False) for st in parsed.stages[1:]):
             return "readonly", "Read-only PowerShell inspection pipeline."
 
