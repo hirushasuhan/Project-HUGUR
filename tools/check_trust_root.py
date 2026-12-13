@@ -44,10 +44,20 @@ import updater as pai_updater  # noqa: E402
 DEFAULT_TRUST_JSON = REPO_ROOT / "research" / "trust.json"
 DEFAULT_CONSTITUTION = REPO_ROOT / "docs" / "CONSTITUTION.md"
 
-PROTECTED_TRUST_ROOT_FILES: Tuple[str, ...] = (
+CODEOWNERS_REL_PATH = ".github/CODEOWNERS"
+REQUIRED_CODEOWNER = "@hirushasuhan"
+REQUIRED_CODEOWNERS_PATHS: Tuple[str, ...] = (
     "docs/CONSTITUTION.md",
     "research/trust.json",
     ".github/CODEOWNERS",
+    ".github/workflows/",
+    "tools/check_trust_root.py",
+)
+
+PROTECTED_TRUST_ROOT_FILES: Tuple[str, ...] = (
+    "docs/CONSTITUTION.md",
+    "research/trust.json",
+    CODEOWNERS_REL_PATH,
 )
 REQUIRED_APPROVAL_LABEL = "trust-root-approved"
 
@@ -191,6 +201,60 @@ def get_pr_changed_files(base_ref: str, repo_root: Path = REPO_ROOT) -> List[str
     return changed
 
 
+def file_exists_in_git_ref(
+    git_ref: str,
+    repo_rel_path: str,
+    repo_root: Path = REPO_ROOT,
+) -> bool:
+    """Returns True if repo_rel_path exists in git_ref (fails closed on git error)."""
+    if not git_ref or not git_ref.strip():
+        raise RuntimeError("Git reference must be non-empty.")
+    norm_path = _normalize_repo_path(repo_rel_path)
+    cmd = ["git", "ls-tree", "--name-only", git_ref, "--", norm_path]
+    proc = subprocess.run(
+        cmd,
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        stderr = proc.stderr.strip() or f"exit code {proc.returncode}"
+        raise RuntimeError(
+            f"Failed to inspect '{norm_path}' at git ref '{git_ref}' (failing closed): {stderr}"
+        )
+    return bool(proc.stdout.strip())
+
+
+def verify_codeowners_rules(
+    codeowners_path: Path = REPO_ROOT / CODEOWNERS_REL_PATH,
+    required_paths: Sequence[str] = REQUIRED_CODEOWNERS_PATHS,
+    required_owner: str = REQUIRED_CODEOWNER,
+) -> Tuple[bool, List[str]]:
+    """Verifies that CODEOWNERS assigns required_owner to all required trust-root paths."""
+    errors: List[str] = []
+    path = Path(codeowners_path)
+    if not path.is_file():
+        return False, [f"CODEOWNERS file not found at {path}"]
+
+    entries: dict[str, List[str]] = {}
+    for raw_line in path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split()
+        if len(parts) >= 2:
+            entries[_normalize_repo_path(parts[0].lstrip("/"))] = parts[1:]
+
+    for req in required_paths:
+        norm_req = _normalize_repo_path(req.lstrip("/"))
+        owners = entries.get(norm_req)
+        if not owners or required_owner not in owners:
+            errors.append(f"Missing CODEOWNERS rule assigning {required_owner} to {norm_req}")
+
+    return len(errors) == 0, errors
+
+
 def parse_pr_labels(
     pr_labels_arg: Optional[str] = None,
     env: Optional[dict] = None,
@@ -231,18 +295,24 @@ def check_pr_diff_guard(
     pr_labels: Iterable[str],
     protected_files: Sequence[str] = PROTECTED_TRUST_ROOT_FILES,
     required_label: str = REQUIRED_APPROVAL_LABEL,
+    bootstrap_allowed_files: Iterable[str] = (),
 ) -> Tuple[bool, List[str]]:
     """
     Fails closed if any protected trust-root file was modified without the required PR label.
+    Files in bootstrap_allowed_files (e.g. initial creation of a verified .github/CODEOWNERS
+    that did not exist in the PR base ref) are exempt from the label requirement.
     """
     protected_set = {_normalize_repo_path(p) for p in protected_files}
-    touched = sorted(
+    bootstrap_set = {_normalize_repo_path(p) for p in bootstrap_allowed_files}
+    all_protected_touched = sorted(
         {
             _normalize_repo_path(path)
             for path in changed_files
             if _normalize_repo_path(path) in protected_set
         }
     )
+    bootstrapped = [p for p in all_protected_touched if p in bootstrap_set]
+    touched = [p for p in all_protected_touched if p not in bootstrap_set]
     label_set = {label.strip() for label in pr_labels if label and label.strip()}
 
     lines: List[str] = []
@@ -252,7 +322,13 @@ def check_pr_diff_guard(
 
     if not touched:
         lines.append("PR DIFF GUARD: PASS")
-        lines.append("   [PASS    ] protected trust-root files    : no protected files modified")
+        if bootstrapped:
+            lines.append(
+                f"   [PASS    ] bootstrapped governance files : {', '.join(bootstrapped)} "
+                "(initial creation verified)"
+            )
+        else:
+            lines.append("   [PASS    ] protected trust-root files    : no protected files modified")
         lines.append("=" * 80)
         return True, lines
 
@@ -338,7 +414,22 @@ def main(argv: Optional[List[str]] = None) -> int:
         if args.pr_base_ref is not None:
             changed_files = get_pr_changed_files(args.pr_base_ref, repo_root=REPO_ROOT)
             labels = parse_pr_labels(pr_labels_arg=args.pr_labels)
-            diff_ok, diff_lines = check_pr_diff_guard(changed_files, labels)
+            bootstrap_allowed: List[str] = []
+            if CODEOWNERS_REL_PATH in changed_files:
+                existed_in_base = file_exists_in_git_ref(
+                    args.pr_base_ref,
+                    CODEOWNERS_REL_PATH,
+                    repo_root=REPO_ROOT,
+                )
+                if not existed_in_base:
+                    codeowners_ok, _ = verify_codeowners_rules(REPO_ROOT / CODEOWNERS_REL_PATH)
+                    if codeowners_ok:
+                        bootstrap_allowed.append(CODEOWNERS_REL_PATH)
+            diff_ok, diff_lines = check_pr_diff_guard(
+                changed_files,
+                labels,
+                bootstrap_allowed_files=bootstrap_allowed,
+            )
             print("\n".join(diff_lines))
             if not diff_ok:
                 all_passed = False

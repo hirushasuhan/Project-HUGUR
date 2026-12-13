@@ -275,6 +275,89 @@ class TestTrustRootNegativeControls(unittest.TestCase):
         )
         self.assertEqual(empty_labels, set())
 
+    def test_initial_codeowners_bootstrap_passes_when_valid_and_fails_when_existing_or_invalid(self):
+        # 1. Initial bootstrap of valid .github/CODEOWNERS (did not exist in base ref) passes
+        with (
+            mock.patch.object(
+                check_trust_root,
+                "get_pr_changed_files",
+                return_value=[".github/CODEOWNERS", "tools/check_trust_root.py"],
+            ),
+            mock.patch.object(
+                check_trust_root,
+                "file_exists_in_git_ref",
+                return_value=False,
+            ),
+        ):
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = check_trust_root.main(["--pr-base-ref", "origin/master", "--pr-labels", ""])
+            self.assertEqual(rc, 0, buf.getvalue())
+            self.assertIn("bootstrapped governance files", buf.getvalue())
+
+        # 2. Modifying an existing .github/CODEOWNERS (exists in base ref) fails closed without label
+        with (
+            mock.patch.object(
+                check_trust_root,
+                "get_pr_changed_files",
+                return_value=[".github/CODEOWNERS"],
+            ),
+            mock.patch.object(
+                check_trust_root,
+                "file_exists_in_git_ref",
+                return_value=True,
+            ),
+        ):
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = check_trust_root.main(["--pr-base-ref", "origin/master", "--pr-labels", ""])
+            self.assertEqual(rc, 1, buf.getvalue())
+            self.assertIn("PR DIFF GUARD: FAIL", buf.getvalue())
+
+        # 3. Initial bootstrap with invalid/incomplete .github/CODEOWNERS fails closed without label
+        with (
+            mock.patch.object(
+                check_trust_root,
+                "get_pr_changed_files",
+                return_value=[".github/CODEOWNERS"],
+            ),
+            mock.patch.object(
+                check_trust_root,
+                "file_exists_in_git_ref",
+                return_value=False,
+            ),
+            mock.patch.object(
+                check_trust_root,
+                "verify_codeowners_rules",
+                return_value=(False, ["Missing CODEOWNERS rule"]),
+            ),
+        ):
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = check_trust_root.main(["--pr-base-ref", "origin/master", "--pr-labels", ""])
+            self.assertEqual(rc, 1, buf.getvalue())
+            self.assertIn("PR DIFF GUARD: FAIL", buf.getvalue())
+
+        # 4. Initial bootstrap cannot exempt docs/CONSTITUTION.md or research/trust.json
+        with (
+            mock.patch.object(
+                check_trust_root,
+                "get_pr_changed_files",
+                return_value=[".github/CODEOWNERS", "docs/CONSTITUTION.md"],
+            ),
+            mock.patch.object(
+                check_trust_root,
+                "file_exists_in_git_ref",
+                return_value=False,
+            ),
+        ):
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = check_trust_root.main(["--pr-base-ref", "origin/master", "--pr-labels", ""])
+            self.assertEqual(rc, 1, buf.getvalue())
+            self.assertIn("docs/CONSTITUTION.md", buf.getvalue())
+            self.assertIn("PR DIFF GUARD: FAIL", buf.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()
