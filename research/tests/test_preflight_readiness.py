@@ -16,11 +16,11 @@ from desktop.bridge_server import (
 
 
 class TestPreflightAndReadiness(unittest.TestCase):
-    @patch("urllib.request.urlopen")
-    def test_ensure_ollama_server_online(self, mock_urlopen):
+    @patch("urllib.request.build_opener")
+    def test_ensure_ollama_server_online(self, mock_build_opener):
         mock_resp = MagicMock()
         mock_resp.status = 200
-        mock_urlopen.return_value.__enter__.return_value = mock_resp
+        mock_build_opener.return_value.open.return_value.__enter__.return_value = mock_resp
 
         self.assertTrue(ensure_ollama_server())
 
