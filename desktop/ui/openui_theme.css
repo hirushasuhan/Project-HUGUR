@@ -64,9 +64,9 @@ body.dark-theme .hugur-openui-root,
 body.dark-theme .hugur-openui-root > *,
 :root[data-theme="dark"] .hugur-openui-root,
 :root[data-theme="dark"] .hugur-openui-root > * {
-  --openui-background: #000000;
-  --openui-foreground: #0a0a0a;
-  --openui-popover-background: #121212;
+  --openui-background: var(--bg-base);
+  --openui-foreground: var(--bg-surface);
+  --openui-popover-background: var(--bg-card-hover);
   --openui-sunk-light: rgba(255, 255, 255, 0.03);
   --openui-sunk: rgba(255, 255, 255, 0.05);
   --openui-sunk-deep: rgba(255, 255, 255, 0.09);
@@ -77,26 +77,26 @@ body.dark-theme .hugur-openui-root > *,
   --openui-highlight-subtle: rgba(255, 255, 255, 0.04);
   --openui-highlight: rgba(255, 255, 255, 0.08);
   --openui-highlight-strong: rgba(255, 255, 255, 0.14);
-  --openui-inverted-background: #ffffff;
+  --openui-inverted-background: var(--btn-primary-bg);
 
-  --openui-text-neutral-primary: #ffffff;
-  --openui-text-neutral-secondary: #a3a3a3;
-  --openui-text-neutral-tertiary: #737373;
-  --openui-text-neutral-link: #ffffff;
-  --openui-text-brand: #ffffff;
-  --openui-text-accent-primary: #000000;
-  --openui-text-accent-secondary: #262626;
-  --openui-text-accent-tertiary: #525252;
+  --openui-text-neutral-primary: var(--text-primary);
+  --openui-text-neutral-secondary: var(--text-muted);
+  --openui-text-neutral-tertiary: var(--text-dim);
+  --openui-text-neutral-link: var(--text-primary);
+  --openui-text-brand: var(--text-primary);
+  --openui-text-accent-primary: var(--btn-primary-fg);
+  --openui-text-accent-secondary: var(--border-subtle);
+  --openui-text-accent-tertiary: var(--border-strong);
 
-  --openui-interactive-accent-default: #ffffff;
-  --openui-interactive-accent-hover: #e5e5e5;
-  --openui-interactive-accent-pressed: #d4d4d4;
+  --openui-interactive-accent-default: var(--btn-primary-bg);
+  --openui-interactive-accent-hover: var(--btn-primary-hover);
+  --openui-interactive-accent-pressed: var(--text-secondary);
   --openui-interactive-accent-disabled: rgba(255, 255, 255, 0.3);
 
-  --openui-border-default: #222222;
-  --openui-border-interactive: #2e2e2e;
-  --openui-border-interactive-emphasis: #525252;
-  --openui-border-interactive-selected: #ffffff;
+  --openui-border-default: var(--border-subtle);
+  --openui-border-interactive: var(--border-frost);
+  --openui-border-interactive-emphasis: var(--border-strong);
+  --openui-border-interactive-selected: var(--border-glow);
   --openui-border-accent: rgba(255, 255, 255, 0.18);
   --openui-border-accent-emphasis: rgba(255, 255, 255, 0.4);
 
@@ -105,10 +105,10 @@ body.dark-theme .hugur-openui-root > *,
   --openui-alert-background: rgba(234, 179, 8, 0.12);
   --openui-danger-background: rgba(239, 68, 68, 0.12);
 
-  --openui-text-info-primary: #e5e5e5;
-  --openui-text-success-primary: #4ade80;
-  --openui-text-alert-primary: #facc15;
-  --openui-text-danger-primary: #f87171;
+  --openui-text-info-primary: var(--text-secondary);
+  --openui-text-success-primary: var(--accent-green);
+  --openui-text-alert-primary: var(--accent-amber);
+  --openui-text-danger-primary: var(--accent-red);
 
   --openui-font-body: var(--font-sans);
   --openui-font-heading: var(--font-sans);
@@ -122,9 +122,9 @@ body.light-theme .hugur-openui-root,
 body.light-theme .hugur-openui-root > *,
 :root[data-theme="light"] .hugur-openui-root,
 :root[data-theme="light"] .hugur-openui-root > * {
-  --openui-background: #ffffff;
-  --openui-foreground: #fafafa;
-  --openui-popover-background: #ffffff;
+  --openui-background: var(--bg-base);
+  --openui-foreground: var(--bg-sidebar);
+  --openui-popover-background: var(--bg-elevated);
   --openui-sunk-light: rgba(0, 0, 0, 0.02);
   --openui-sunk: rgba(0, 0, 0, 0.04);
   --openui-sunk-deep: rgba(0, 0, 0, 0.08);
@@ -135,26 +135,26 @@ body.light-theme .hugur-openui-root > *,
   --openui-highlight-subtle: rgba(0, 0, 0, 0.03);
   --openui-highlight: rgba(0, 0, 0, 0.06);
   --openui-highlight-strong: rgba(0, 0, 0, 0.1);
-  --openui-inverted-background: #000000;
+  --openui-inverted-background: var(--btn-primary-bg);
 
-  --openui-text-neutral-primary: #000000;
-  --openui-text-neutral-secondary: #525252;
-  --openui-text-neutral-tertiary: #737373;
-  --openui-text-neutral-link: #000000;
-  --openui-text-brand: #000000;
-  --openui-text-accent-primary: #ffffff;
-  --openui-text-accent-secondary: #e5e5e5;
-  --openui-text-accent-tertiary: #a3a3a3;
+  --openui-text-neutral-primary: var(--text-primary);
+  --openui-text-neutral-secondary: var(--text-muted);
+  --openui-text-neutral-tertiary: var(--text-dim);
+  --openui-text-neutral-link: var(--text-primary);
+  --openui-text-brand: var(--text-primary);
+  --openui-text-accent-primary: var(--btn-primary-fg);
+  --openui-text-accent-secondary: var(--border-subtle);
+  --openui-text-accent-tertiary: var(--border-strong);
 
-  --openui-interactive-accent-default: #000000;
-  --openui-interactive-accent-hover: #262626;
-  --openui-interactive-accent-pressed: #404040;
+  --openui-interactive-accent-default: var(--btn-primary-bg);
+  --openui-interactive-accent-hover: var(--btn-primary-hover);
+  --openui-interactive-accent-pressed: var(--text-muted);
   --openui-interactive-accent-disabled: rgba(0, 0, 0, 0.3);
 
-  --openui-border-default: #e5e5e5;
-  --openui-border-interactive: #d4d4d4;
-  --openui-border-interactive-emphasis: #737373;
-  --openui-border-interactive-selected: #000000;
+  --openui-border-default: var(--border-subtle);
+  --openui-border-interactive: var(--border-frost);
+  --openui-border-interactive-emphasis: var(--text-dim);
+  --openui-border-interactive-selected: var(--border-glow);
   --openui-border-accent: rgba(0, 0, 0, 0.12);
   --openui-border-accent-emphasis: rgba(0, 0, 0, 0.35);
 
@@ -163,10 +163,10 @@ body.light-theme .hugur-openui-root > *,
   --openui-alert-background: rgba(202, 138, 4, 0.12);
   --openui-danger-background: rgba(220, 38, 38, 0.1);
 
-  --openui-text-info-primary: #262626;
-  --openui-text-success-primary: #15803d;
-  --openui-text-alert-primary: #a16207;
-  --openui-text-danger-primary: #b91c1c;
+  --openui-text-info-primary: var(--text-secondary);
+  --openui-text-success-primary: var(--accent-green);
+  --openui-text-alert-primary: var(--accent-amber);
+  --openui-text-danger-primary: var(--accent-red);
 
   --openui-font-body: var(--font-sans);
   --openui-font-heading: var(--font-sans);
@@ -184,7 +184,7 @@ body.light-theme .hugur-openui-root > *,
   border: 1px solid var(--border-subtle) !important;
   background: var(--bg-card) !important;
   box-shadow: 0 2px 10px rgba(0, 0, 0, 0.04) !important;
-  border-radius: 10px !important;
+  border-radius: var(--radius-lg) !important;
   overflow: visible !important;
 }
 
@@ -200,7 +200,7 @@ body.light-theme .hugur-openui-root > *,
 .hugur-openui-root .openui-radar-chart-container {
   padding: 12px 14px;
   border: 1px solid var(--openui-border-default);
-  border-radius: 8px;
+  border-radius: var(--radius-lg);
   background: var(--openui-sunk-light);
   min-height: 220px;
   box-sizing: border-box;
@@ -210,7 +210,7 @@ body.light-theme .hugur-openui-root > *,
 .hugur-openui-root .openui-table-container {
   margin: 4px 0 !important;
   border: 1px solid var(--openui-border-default) !important;
-  border-radius: 8px !important;
+  border-radius: var(--radius-lg) !important;
   background: var(--openui-background);
 }
 
@@ -225,7 +225,7 @@ body.light-theme .hugur-openui-root > *,
   gap: 14px;
   padding: 14px 16px;
   border: 1px solid var(--openui-border-default);
-  border-radius: 8px;
+  border-radius: var(--radius-lg);
   background: var(--openui-sunk-light);
 }
 
