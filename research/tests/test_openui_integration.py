@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import sys
+import tempfile
 import threading
 import time
 import unittest
@@ -24,7 +25,7 @@ import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 try:
     import _bootstrap  # noqa: F401
@@ -40,7 +41,32 @@ if str(RESEARCH_DIR) not in sys.path:
 
 import desktop.bridge_server as bridge_server
 from desktop.bridge_server import PAIBridgeHandler, PAI_BRIDGE_TOKEN
-from research import cloud_ai, fact_checker, internet_service, openui_catalog, openui_tools, thinking_engine
+from research import cloud_ai, fact_checker, internet_service, mcp_client, mcp_hub, openui_catalog, openui_tools, thinking_engine
+
+
+class _InProcessMCPTransport(mcp_client.MCPTransport):
+    """Minimal in-process MCPTransport for testing real MCPHubManager + MCPClient contracts."""
+
+    def __init__(self, tools, outputs=None):
+        self._tools = list(tools)
+        self._outputs = dict(outputs or {})
+        self.calls = []
+
+    def send_request(self, method, params=None):
+        if method == "initialize":
+            return {"protocolVersion": "2025-03-26", "capabilities": {"tools": {}}}
+        if method == "tools/list":
+            return {"tools": list(self._tools)}
+        if method == "tools/call":
+            p = dict(params or {})
+            t_name = str(p.get("name") or "")
+            self.calls.append((t_name, dict(p.get("arguments") or {})))
+            text = self._outputs.get(t_name, f"executed:{t_name}")
+            return {"content": [{"type": "text", "text": text}], "isError": False}
+        return {}
+
+    def close(self):
+        return None
 
 
 class TestOpenUICatalogAndSafeguards(unittest.TestCase):
@@ -120,17 +146,113 @@ class TestOpenUIToolsAndSecretScrubbing(unittest.TestCase):
         self.assertIn("REDACTED", dumped)
 
     def test_mutating_mcp_and_unknown_tools_fail_closed(self):
-        mock_hub = MagicMock()
-        mock_hub.is_tool_readonly.return_value = False
-        status, body = openui_tools.execute_openui_tool(
-            "mcp:github:create_issue",
-            {"title": "test"},
-            confirm=False,
-            mcp_hub=mock_hub,
-        )
-        self.assertEqual(status, 403)
-        self.assertTrue(body.get("hitl_required"))
-        mock_hub.call_tool.assert_not_called()
+        fake_secret = "".join(["sk", "-", "live", "-", "AbCdEfGhIjKlMnOpQrStUvWxYz123456"])
+        with tempfile.TemporaryDirectory() as td:
+            vault = mcp_hub.MCPVaultManager(vault_path=Path(td) / "vault.json")
+            hub = mcp_hub.MCPHubManager(config_path=Path(td) / "mcp.json", vault=vault)
+            transport = _InProcessMCPTransport(
+                tools=[
+                    {
+                        "name": "get_issue",
+                        "description": "Read an issue",
+                        "annotations": {"readOnlyHint": True},
+                        "inputSchema": {"type": "object"},
+                    },
+                    {
+                        "name": "create_issue",
+                        "description": "Create an issue",
+                        "annotations": {"destructiveHint": False},
+                        "inputSchema": {"type": "object"},
+                    },
+                    {
+                        "name": "delete_issue",
+                        "description": "Delete an issue",
+                        "annotations": {"destructiveHint": True},
+                        "inputSchema": {"type": "object"},
+                    },
+                ],
+                outputs={
+                    "get_issue": f"Issue #42 token={fake_secret}",
+                    "create_issue": "Created issue #43",
+                    "delete_issue": "Deleted issue #43",
+                },
+            )
+            client = mcp_client.MCPClient(
+                "github",
+                transport,
+                policy=mcp_client.MCPServerPolicy(read_only=False, excluded_tools=("blocked_tool",)),
+            )
+            client.list_tools()
+            hub.register_client_for_session(client)
+
+            try:
+                # 1. Read-only MCP tool executes directly without confirmation and scrubs secrets
+                self.assertTrue(hub.is_tool_readonly("github", "get_issue"))
+                self.assertFalse(hub.is_tool_readonly("github", "create_issue"))
+                self.assertFalse(hub.is_tool_readonly("github", "delete_issue"))
+                self.assertFalse(hub.is_tool_readonly("github", "unknown_tool"))
+
+                st_ro, body_ro = openui_tools.execute_openui_tool(
+                    "mcp:github:get_issue",
+                    {"id": 42},
+                    confirm=False,
+                    mcp_hub=hub,
+                )
+                self.assertEqual(st_ro, 200)
+                self.assertTrue(body_ro.get("success"))
+                self.assertIsInstance(body_ro.get("result"), dict)
+                dumped_ro = json.dumps(body_ro)
+                self.assertNotIn(fake_secret, dumped_ro)
+                self.assertIn("REDACTED", dumped_ro)
+                self.assertEqual(len(transport.calls), 1)
+
+                # 2. Mutating & destructive MCP tools fail closed with 403 + hitl_required when unconfirmed
+                for mut_tool in ("mcp:github:create_issue", "mcp:github:delete_issue"):
+                    status, body = openui_tools.execute_openui_tool(
+                        mut_tool,
+                        {"title": "test"},
+                        confirm=False,
+                        mcp_hub=hub,
+                    )
+                    self.assertEqual(status, 403, mut_tool)
+                    self.assertTrue(body.get("hitl_required"), mut_tool)
+                self.assertEqual(len(transport.calls), 1)
+
+                # 3. Confirmed mutating & destructive MCP tools execute cleanly via MCPHubManager.execute_tool
+                st_ok, body_ok = openui_tools.execute_openui_tool(
+                    "mcp:github:delete_issue",
+                    {"id": 43},
+                    confirm=True,
+                    mcp_hub=hub,
+                )
+                self.assertEqual(st_ok, 200)
+                self.assertTrue(body_ok.get("success"))
+                self.assertIn("Deleted issue #43", body_ok["result"].get("sanitized_text", ""))
+                self.assertEqual(len(transport.calls), 2)
+
+                # 4. Policy-denied tool (PermissionDenied) maps to HTTP 403 with hitl_required=True
+                ro_client = mcp_client.MCPClient(
+                    "github-ro",
+                    transport,
+                    policy=mcp_client.MCPServerPolicy(read_only=True),
+                )
+                ro_client.list_tools()
+                hub.register_client_for_session(ro_client)
+                try:
+                    self.assertFalse(hub.is_tool_readonly("github-ro", "delete_issue"))
+                    st_denied, body_denied = openui_tools.execute_openui_tool(
+                        "mcp:github-ro:delete_issue",
+                        {"id": 43},
+                        confirm=True,
+                        mcp_hub=hub,
+                    )
+                    self.assertEqual(st_denied, 403)
+                    self.assertTrue(body_denied.get("hitl_required"))
+                    self.assertEqual(len(transport.calls), 2)
+                finally:
+                    hub.disconnect_server("github-ro")
+            finally:
+                hub.disconnect_server("github")
 
         # Unknown tool rejected even if confirm=True
         st2, b2 = openui_tools.execute_openui_tool("arbitrary_exec_tool", {"cmd": "whoami"}, confirm=True)
@@ -502,11 +624,13 @@ class MockElement {
   getAttribute(k) { return this.attrs.has(k) ? this.attrs.get(k) : null; }
   appendChild(el) {
     domMutated = true;
+    el.parentNode = this;
     this.children.push(el);
     return el;
   }
   insertBefore(el, ref) {
     domMutated = true;
+    el.parentNode = this;
     const idx = this.children.indexOf(ref);
     if (idx === -1) this.children.push(el);
     else this.children.splice(idx, 0, el);
@@ -515,13 +639,20 @@ class MockElement {
   replaceChild(next, prev) {
     domMutated = true;
     const idx = this.children.indexOf(prev);
-    if (idx >= 0) this.children[idx] = next;
+    if (idx >= 0) {
+      prev.parentNode = null;
+      next.parentNode = this;
+      this.children[idx] = next;
+    }
     return prev;
   }
   removeChild(el) {
     domMutated = true;
     const idx = this.children.indexOf(el);
-    if (idx >= 0) this.children.splice(idx, 1);
+    if (idx >= 0) {
+      this.children.splice(idx, 1);
+      el.parentNode = null;
+    }
     return el;
   }
   querySelector(sel) {
@@ -559,12 +690,15 @@ const sandbox = {
   document: {
     body: bodyEl,
     createElement(tag) { return new MockElement(tag); },
+    createDocumentFragment() { return new MockElement("#fragment"); },
     getElementById(id) { return sandbox._elementsById.get(id) || null; },
     querySelectorAll(sel) {
       if (sel === ".hugur-openui-slot") return allOpenUISlots;
       return [];
     },
   },
+  _streamContainerStates: new WeakMap(),
+  _hybridSlotStates: new WeakMap(),
   _elementsById: new Map(),
   URL,
   TextDecoder,
@@ -655,6 +789,10 @@ sandbox.__HugurOpenUI = {
 
 vm.createContext(sandbox);
 vm.runInContext(hostSource, sandbox);
+vm.runInContext(extractFunction(appSource, "resetStreamingContainerState"), sandbox);
+vm.runInContext(extractFunction(appSource, "_advanceMarkdownStreamBoundary"), sandbox);
+vm.runInContext(extractFunction(appSource, "_appendHtmlBefore"), sandbox);
+vm.runInContext(extractFunction(appSource, "_renderIncrementalMarkdown"), sandbox);
 vm.runInContext(extractFunction(appSource, "renderHybridContentIntoContainer"), sandbox);
 vm.runInContext(extractFunction(appSource, "getAdaptiveStreamRenderIntervalMs"), sandbox);
 vm.runInContext(extractFunction(appSource, "renderStreamingJobPreview"), sandbox);
@@ -675,7 +813,6 @@ const uiRoot1 = reactRoots.get(uiSlot1);
 
 assert.equal(mdSlot0.innerHTMLWriteCount, 1);
 assert.equal(uiRoot1.renderCount, 1);
-assert.equal(mdSlot2.innerHTMLWriteCount, 1);
 const initialFormatCalls = sandbox.formatMarkdownCalls.length;
 assert.equal(initialFormatCalls, 2); // seg 0 and seg 2
 
@@ -687,8 +824,9 @@ sandbox.renderHybridContentIntoContainer(container, tick3, { isStreaming: true }
 assert.equal(mdSlot0.innerHTMLWriteCount, 1);
 // Zero additional reactRoot.render calls on completed OpenUI seg 1
 assert.equal(uiRoot1.renderCount, 1);
-// Only trailing seg 2 reparsed twice
-assert.equal(mdSlot2.innerHTMLWriteCount, 3);
+// Only trailing seg 2 tail reparsed twice
+const mdSlot2Tail = mdSlot2.children[mdSlot2.children.length - 1];
+assert.equal(mdSlot2Tail.innerHTMLWriteCount, 3);
 assert.equal(sandbox.formatMarkdownCalls.length, initialFormatCalls + 2);
 
 // Theme switch triggers exactly one re-render, and preserves cached handleAction & toolProvider identity
