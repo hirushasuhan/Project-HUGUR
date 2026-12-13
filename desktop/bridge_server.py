@@ -1353,8 +1353,8 @@ def _resolve_local_model_runtime(
             if memory_optimizer._model_names_match(str(entry.get("name") or ""), clean):
                 p = Path(str(entry.get("path") or ""))
                 return "llama.cpp", p if p.is_file() else None
-    except Exception:
-        pass
+    except Exception as exc:
+        append_log(f"[Preload] Failed to inspect installed GGUF models for '{clean}': {exc}")
     if "ternary-bonsai" in clean.lower() or clean.lower().endswith(".gguf"):
         return "llama.cpp", None
     return "ollama", None
