@@ -40,11 +40,29 @@ mod imp {
     use std::thread::sleep;
     use std::time::Duration;
     use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
+    use windows_sys::Win32::System::LibraryLoader::{
+        SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32,
+    };
     use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
     use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
     use windows_sys::Win32::System::Threading::GetSystemTimes;
 
     use crate::tier::BatteryInfo;
+
+    /// Restricts the process DLL search order to System32 to mitigate DLL hijacking (Finding BS).
+    pub fn harden_process_dll_search_order() {
+        // SAFETY: `SetDefaultDllDirectories` takes a bitmask constant (`LOAD_LIBRARY_SEARCH_SYSTEM32`)
+        // with no pointer arguments or aliasing invariants.
+        let _ = unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) };
+    }
+
+    /// Ignores Ctrl-C in the launcher process so the child Python process handles KeyboardInterrupt (Finding BT).
+    pub fn ignore_console_ctrl_c() {
+        // SAFETY: Passing `None` and `1` (TRUE) to `SetConsoleCtrlHandler` is explicitly defined
+        // by Win32 to mark the calling process as ignoring CTRL_C_EVENT.
+        let _ = unsafe { SetConsoleCtrlHandler(None, 1) };
+    }
 
     /// Reads system memory stats via `GlobalMemoryStatusEx`.
     /// Returns `(total_bytes, avail_bytes, load_pct)` if successful, or `None` if failed.
@@ -140,6 +158,10 @@ mod imp {
 mod imp {
     use crate::tier::BatteryInfo;
 
+    pub fn harden_process_dll_search_order() {}
+
+    pub fn ignore_console_ctrl_c() {}
+
     pub fn read_memory() -> Option<(u64, u64, u32)> {
         None
     }
@@ -156,6 +178,16 @@ mod imp {
     pub fn read_battery() -> Option<BatteryInfo> {
         None
     }
+}
+
+/// Restricts the process DLL search order to System32 on Windows (no-op on other OSes).
+pub fn harden_process_dll_search_order() {
+    imp::harden_process_dll_search_order();
+}
+
+/// Ignores Ctrl-C in the current process on Windows so a child process handles it (no-op on other OSes).
+pub fn ignore_console_ctrl_c() {
+    imp::ignore_console_ctrl_c();
 }
 
 /// Gathers a complete system hardware telemetry snapshot matching Schema v1.
