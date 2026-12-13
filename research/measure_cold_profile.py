@@ -12,15 +12,15 @@ import urllib.error
 from hardware_telemetry import HardwareTelemetry
 
 
+try:
+    from research.service_manager import evict_ollama_model, fetch_ollama_ps
+except ImportError:
+    from service_manager import evict_ollama_model, fetch_ollama_ps
+
+
 def unload_model(model_name: str, base_url: str = "http://127.0.0.1:11434"):
-    req = urllib.request.Request(
-        f"{base_url}/api/generate",
-        data=json.dumps({"model": model_name, "keep_alive": 0}).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-    )
     try:
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            resp.read()
+        evict_ollama_model(model_name, endpoint=base_url, timeout=5.0)
     except Exception as e:
         print(f"Warning on unload: {e}")
     time.sleep(1.0)
@@ -28,9 +28,8 @@ def unload_model(model_name: str, base_url: str = "http://127.0.0.1:11434"):
 
 def get_loaded_models(base_url: str = "http://127.0.0.1:11434"):
     try:
-        with urllib.request.urlopen(f"{base_url}/api/ps", timeout=2) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-            return data.get("models", [])
+        data = fetch_ollama_ps(base_url, timeout=2.0)
+        return data.get("models", [])
     except Exception:
         return []
 
