@@ -8,9 +8,9 @@ use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
-use tauri::{Emitter, Manager};
 use tauri::menu::{MenuBuilder, MenuItemBuilder};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{Emitter, Manager};
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -64,7 +64,11 @@ fn generate_token() -> String {
 #[tauri::command]
 fn get_bridge_config(state: tauri::State<AppState>) -> Result<BridgeConfig, String> {
     let port = *state.bridge_port.lock().map_err(|e| e.to_string())?;
-    let token = state.bridge_token.lock().map_err(|e| e.to_string())?.clone();
+    let token = state
+        .bridge_token
+        .lock()
+        .map_err(|e| e.to_string())?
+        .clone();
     Ok(BridgeConfig { port, token })
 }
 
@@ -265,7 +269,11 @@ fn resolve_python_path() -> PathBuf {
             }
         }
     }
-    PathBuf::from(if cfg!(windows) { "pythonw.exe" } else { "python3" })
+    PathBuf::from(if cfg!(windows) {
+        "pythonw.exe"
+    } else {
+        "python3"
+    })
 }
 
 fn resolve_bridge_script() -> Option<PathBuf> {
@@ -308,17 +316,31 @@ fn resolve_bridge_script() -> Option<PathBuf> {
     let local_app = std::env::var("LOCALAPPDATA").unwrap_or_default();
     if !local_app.is_empty() {
         for prog in ["HUGUR", "PAI"] {
-            let installed_root = Path::new(&local_app).join(format!("Programs/{}/bridge_server.py", prog));
+            let installed_root =
+                Path::new(&local_app).join(format!("Programs/{}/bridge_server.py", prog));
             if installed_root.is_file() {
                 return Some(installed_root);
             }
-            let installed_p = Path::new(&local_app).join(format!("Programs/{}/desktop/bridge_server.py", prog));
+            let installed_p =
+                Path::new(&local_app).join(format!("Programs/{}/desktop/bridge_server.py", prog));
             if installed_p.is_file() {
                 return Some(installed_p);
             }
         }
     }
     None
+}
+
+fn parse_bridge_ready_port(line: &str) -> Option<u16> {
+    let idx = line.find("PAI_BRIDGE_READY")?;
+    let rest = &line[idx + "PAI_BRIDGE_READY".len()..];
+    let val = serde_json::from_str::<serde_json::Value>(rest.trim()).ok()?;
+    let port = val.get("port")?.as_u64()?;
+    let port_u16 = u16::try_from(port).ok()?;
+    if port_u16 == 0 {
+        return None;
+    }
+    Some(port_u16)
 }
 
 fn spawn_bridge_daemon() -> (Option<Child>, u16, String) {
@@ -358,14 +380,9 @@ fn spawn_bridge_daemon() -> (Option<Child>, u16, String) {
             match reader.read_line(&mut line) {
                 Ok(0) => break,
                 Ok(_) => {
-                    if let Some(idx) = line.find("PAI_BRIDGE_READY") {
-                        let rest = &line[idx + "PAI_BRIDGE_READY".len()..];
-                        if let Ok(val) = serde_json::from_str::<serde_json::Value>(rest.trim()) {
-                            if let Some(p) = val.get("port").and_then(|v| v.as_u64()) {
-                                actual_port = p as u16;
-                                break;
-                            }
-                        }
+                    if let Some(p) = parse_bridge_ready_port(&line) {
+                        actual_port = p;
+                        break;
                     }
                 }
                 Err(_) => break,
@@ -384,6 +401,17 @@ fn spawn_bridge_daemon() -> (Option<Child>, u16, String) {
     }
 
     (Some(child), actual_port, token)
+}
+
+fn fallback_app_icon_resource<'a>() -> Option<tauri::image::Image<'a>> {
+    #[cfg(windows)]
+    {
+        tauri::image::Image::from_app_icon_resource(32).ok()
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
 }
 
 fn main() {
@@ -438,9 +466,10 @@ fn main() {
                     reveal_main_and_close_splash(&watchdog_handle);
                 }
             });
-            let status_i = MenuItemBuilder::with_id("status", "HUGUR Studio v1.5.4-beta.1 (Active)")
-                .enabled(false)
-                .build(app)?;
+            let status_i =
+                MenuItemBuilder::with_id("status", "HUGUR Studio v1.5.4-beta.1 (Active)")
+                    .enabled(false)
+                    .build(app)?;
             let show_i = MenuItemBuilder::with_id("show", "Open HUGUR Studio").build(app)?;
             let quit_i = MenuItemBuilder::with_id("quit", "Quit HUGUR Studio").build(app)?;
 
@@ -452,26 +481,24 @@ fn main() {
                 .menu(&menu)
                 .show_menu_on_left_click(false)
                 .tooltip("HUGUR Studio - HUGUR AI (Running in Background)")
-                .on_menu_event(|app, event| {
-                    match event.id.as_ref() {
-                        "show" => {
-                            if let Some(window) = app.get_webview_window("main") {
-                                let _ = window.show();
-                                let _ = window.unminimize();
-                                let _ = window.set_focus();
-                            }
+                .on_menu_event(|app, event| match event.id.as_ref() {
+                    "show" => {
+                        if let Some(window) = app.get_webview_window("main") {
+                            let _ = window.show();
+                            let _ = window.unminimize();
+                            let _ = window.set_focus();
                         }
-                        "quit" => {
-                            let state = app.state::<AppState>();
-                            if let Ok(mut lock) = state.bridge_child.lock() {
-                                if let Some(mut child) = lock.take() {
-                                    let _ = child.kill();
-                                }
-                            }
-                            app.exit(0);
-                        }
-                        _ => {}
                     }
+                    "quit" => {
+                        let state = app.state::<AppState>();
+                        if let Ok(mut lock) = state.bridge_child.lock() {
+                            if let Some(mut child) = lock.take() {
+                                let _ = child.kill();
+                            }
+                        }
+                        app.exit(0);
+                    }
+                    _ => {}
                 })
                 .on_tray_icon_event(|tray, event| {
                     if let TrayIconEvent::Click {
@@ -492,7 +519,7 @@ fn main() {
             let tray_icon = app
                 .default_window_icon()
                 .cloned()
-                .or_else(|| tauri::image::Image::from_app_icon_resource(32).ok())
+                .or_else(fallback_app_icon_resource)
                 .unwrap_or_else(|| {
                     let mut rgba = Vec::with_capacity(16 * 16 * 4);
                     for _ in 0..(16 * 16) {
@@ -509,45 +536,120 @@ fn main() {
 
             Ok(())
         })
-                .on_window_event(|window, event| {
-                    match event {
-                        tauri::WindowEvent::CloseRequested { api, .. } => {
-                            // Never treat splash window close/dismissal as closing main to tray or killing bridge
-                            if window.label() == "splash" {
-                                return;
-                            }
-                            let state = window.state::<AppState>();
-                            let to_tray = {
-                                let lock_res = state.close_to_tray.lock();
-                                lock_res.map(|l| *l).unwrap_or(true)
-                            };
-                            if to_tray {
-                                api.prevent_close();
-                                let _ = window.hide();
-                            } else {
-                                let lock_res = state.bridge_child.lock();
-                                if let Ok(mut lock) = lock_res {
-                                    if let Some(mut child) = lock.take() {
-                                        let _ = child.kill();
-                                    }
-                                }
-                            }
-                        }
-                        tauri::WindowEvent::Destroyed => {
-                            if window.label() == "splash" {
-                                return;
-                            }
-                            let state = window.state::<AppState>();
-                            let lock_res = state.bridge_child.lock();
-                            if let Ok(mut lock) = lock_res {
-                                if let Some(mut child) = lock.take() {
-                                    let _ = child.kill();
-                                }
-                            }
-                        }
-                        _ => {}
+        .on_window_event(|window, event| {
+            match event {
+                tauri::WindowEvent::CloseRequested { api, .. } => {
+                    // Never treat splash window close/dismissal as closing main to tray or killing bridge
+                    if window.label() == "splash" {
+                        return;
                     }
-                })
+                    let state = window.state::<AppState>();
+                    let to_tray = {
+                        let lock_res = state.close_to_tray.lock();
+                        lock_res.map(|l| *l).unwrap_or(true)
+                    };
+                    if to_tray {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    } else {
+                        let lock_res = state.bridge_child.lock();
+                        if let Ok(mut lock) = lock_res {
+                            if let Some(mut child) = lock.take() {
+                                let _ = child.kill();
+                            }
+                        }
+                    }
+                }
+                tauri::WindowEvent::Destroyed => {
+                    if window.label() == "splash" {
+                        return;
+                    }
+                    let state = window.state::<AppState>();
+                    let lock_res = state.bridge_child.lock();
+                    if let Ok(mut lock) = lock_res {
+                        if let Some(mut child) = lock.take() {
+                            let _ = child.kill();
+                        }
+                    }
+                }
+                _ => {}
+            }
+        })
         .run(tauri::generate_context!())
         .expect("error while running HUGUR Studio Tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+
+    #[test]
+    fn generate_token_returns_non_empty_expected_format() {
+        let token = generate_token();
+        assert!(!token.is_empty());
+        if cfg!(windows) {
+            assert_eq!(token.len(), 64);
+            assert!(token.chars().all(|c| c.is_ascii_hexdigit()));
+        } else {
+            assert!(token.starts_with("pai_tok_"));
+        }
+    }
+
+    #[test]
+    fn parse_bridge_ready_port_accepts_valid_payloads() {
+        assert_eq!(
+            parse_bridge_ready_port(r#"PAI_BRIDGE_READY {"port": 8765}"#),
+            Some(8765)
+        );
+        assert_eq!(
+            parse_bridge_ready_port(r#"[info] PAI_BRIDGE_READY {"port": 49152, "ok": true}"#),
+            Some(49152)
+        );
+    }
+
+    #[test]
+    fn parse_bridge_ready_port_rejects_invalid_and_out_of_range_payloads() {
+        assert_eq!(parse_bridge_ready_port("unrelated log line"), None);
+        assert_eq!(parse_bridge_ready_port("PAI_BRIDGE_READY not-json"), None);
+        assert_eq!(parse_bridge_ready_port(r#"PAI_BRIDGE_READY {}"#), None);
+        assert_eq!(
+            parse_bridge_ready_port(r#"PAI_BRIDGE_READY {"port": 0}"#),
+            None
+        );
+        assert_eq!(
+            parse_bridge_ready_port(r#"PAI_BRIDGE_READY {"port": 70000}"#),
+            None
+        );
+    }
+
+    #[test]
+    fn resolve_python_path_returns_executable_name() {
+        let py = resolve_python_path();
+        let file_name = py.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+        assert!(
+            matches!(file_name, "pythonw.exe" | "python.exe" | "python3"),
+            "unexpected python executable name: {file_name}"
+        );
+    }
+
+    #[test]
+    fn is_bridge_running_on_port_detects_bound_and_unbound_ports() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral loopback port");
+        let port = listener.local_addr().expect("local addr").port();
+        assert!(is_bridge_running_on_port(port));
+        drop(listener);
+        assert!(!is_bridge_running_on_port(port));
+    }
+
+    #[test]
+    fn bridge_config_serializes_port_and_token() {
+        let cfg = BridgeConfig {
+            port: 9123,
+            token: "test-token".to_string(),
+        };
+        let val = serde_json::to_value(&cfg).expect("serialize BridgeConfig");
+        assert_eq!(val["port"], 9123);
+        assert_eq!(val["token"], "test-token");
+    }
 }

@@ -31,8 +31,17 @@ permissions:
   contents: write
 
 jobs:
+  build-desktop:
+    name: Build Desktop Studio & Win32 Helpers
+    uses: ./.github/workflows/desktop-build-reusable.yml
+    with:
+      build-profile: release
+      upload-artifacts: true
+      artifact-name: release-desktop-binaries
+
   build-and-release:
     name: Build & Publish Release
+    needs: [build-desktop]
     runs-on: windows-latest
     env:
       PYTHONIOENCODING: utf-8
@@ -86,24 +95,24 @@ jobs:
         run: |
           cargo build --release
 
-      - name: Build Tauri 2.0 Desktop Application
-        working-directory: desktop/src-tauri
-        run: |
-          cargo build --release
+      - name: Download Built Desktop Studio & Win32 Helpers
+        uses: actions/download-artifact@v4
+        with:
+          name: release-desktop-binaries
+          path: desktop
 
-      - name: Build Desktop Win32 Helpers (Folder Picker & UIA Agent)
+      - name: Verify Downloaded Desktop Binaries
+        shell: pwsh
         run: |
-          $fw = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319"
-          $csc = "$fw\csc.exe"
-          $wpf = "$fw\WPF"
-          if (Test-Path $csc) {
-            if (Test-Path "desktop\bin\pai_folder_picker.cs") {
-              & $csc /nologo /target:winexe /out:desktop\bin\pai_folder_picker.exe /r:System.Windows.Forms.dll,System.Drawing.dll desktop\bin\pai_folder_picker.cs
-              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            }
-            if (Test-Path "desktop\bin\pai_ui_agent.cs") {
-              & $csc /nologo /target:exe /lib:$wpf /out:desktop\bin\pai_ui_agent.exe /r:UIAutomationClient.dll,UIAutomationTypes.dll,WindowsBase.dll,System.Drawing.dll,System.Windows.Forms.dll desktop\bin\pai_ui_agent.cs
-              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $required = @(
+            "desktop\src-tauri\target\release\hugur-desktop.exe",
+            "desktop\bin\pai_folder_picker.exe",
+            "desktop\bin\pai_ui_agent.exe"
+          )
+          foreach ($bin in $required) {
+            if (-not (Test-Path $bin)) {
+              Write-Error "Missing expected desktop release binary: $bin"
+              exit 1
             }
           }
 
