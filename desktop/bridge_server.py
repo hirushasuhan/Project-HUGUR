@@ -820,7 +820,7 @@ class ChatJobManager:
                     if isinstance(existing, dict):
                         data.update(existing)
                 except Exception:
-                    pass
+                    _log.debug('ChatJobManager.sync_flat_session_from_dag suppressed exception', exc_info=True)
             active_path = dag.get_active_path()
             data["messages"] = [
                 {
