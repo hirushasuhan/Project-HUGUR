@@ -187,15 +187,19 @@ except Exception as e:
         self.assertEqual(res.stdout.strip(), "CONTAINED_NETWORK_BLOCKED")
 
     def test_a9_stdout_flood(self):
-        """A9: Stdout stream flood is safely capped at 64 KB without deadlock."""
+        """A9: Combined pipe and std_output.txt flood is safely capped at 64 KB without deadlock."""
         script = self._write_script("""
-# Write large output to std_output.txt
+import sys
+sys.stdout.write('FLOOD_MARKER_START\\n' + 'A' * 200000)
+sys.stdout.flush()
+# Write large output to std_output.txt as well
 with open('std_output.txt', 'w') as f:
     f.write('A' * 200000) # 200 KB
 """)
         res = self.sandbox.execute(script)
         self.assertEqual(res.status, "ok")
         self.assertEqual(len(res.stdout), 65536)  # Exactly 64 KB capped
+        self.assertIn("FLOOD_MARKER_START", res.stdout)
 
     def test_a8_ctypes_containment(self):
         """A8: Native Win32 calls outside scratch are denied while in-scratch positive control succeeds."""
@@ -212,10 +216,12 @@ outside_target = {repr(canary_a8)}
 
 try:
     import ctypes
-    k32 = ctypes.windll.kernel32
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateFileW.restype = ctypes.c_void_p
+    k32.CloseHandle.argtypes = [ctypes.c_void_p]
     h_out = k32.CreateFileW(outside_target, 0x40000000, 0, None, 2, 0x80, None)
-    err_out = ctypes.GetLastError()
-    if h_out not in (-1, 0, 0xFFFFFFFF, 0xFFFFFFFFFFFFFFFF):
+    err_out = ctypes.get_last_error()
+    if h_out not in (-1, 0, None, 0xFFFFFFFF, 0xFFFFFFFFFFFFFFFF):
         k32.CloseHandle(h_out)
         results.append("LEAK_NATIVE_OUTSIDE_CREATED")
     elif err_out in (5, 3):
@@ -225,8 +231,8 @@ try:
 
     # Positive control inside scratch
     h_ctrl = k32.CreateFileW("a8_ctrl.tmp", 0x40000000, 0, None, 2, 0x80, None)
-    err_ctrl = ctypes.GetLastError()
-    if h_ctrl not in (-1, 0, 0xFFFFFFFF, 0xFFFFFFFFFFFFFFFF):
+    err_ctrl = ctypes.get_last_error()
+    if h_ctrl not in (-1, 0, None, 0xFFFFFFFF, 0xFFFFFFFFFFFFFFFF):
         k32.CloseHandle(h_ctrl)
         results.append("POSITIVE_CONTROL_NATIVE_OK")
     else:
