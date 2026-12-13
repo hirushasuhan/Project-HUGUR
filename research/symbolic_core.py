@@ -319,33 +319,6 @@ class ExecutionGraph:
         return wiped
 
 
-class SymbolicCore:
-    """
-    Stateless Neuro-Symbolic Logic Deduction Engine.
-    Operates in ephemeral memory with zero persistent weights.
-    """
-
-    CODE_KEYWORDS = {"code", "function", "implement", "script", "program", "rust", "python", "c++", "class", "algorithm"}
-    OPTIMIZE_KEYWORDS = {"optimize", "speed up", "compress", "refactor", "improve", "bottleneck", "rsi"}
-    EXPLAIN_KEYWORDS = {"explain", "what is", "how does", "summarize", "describe", "meaning", "concept"}
-
-    def __init__(self):
-        self.conflict_detector = ConflictDetector()
-        self.grounding_validator = GroundingValidator()
-
-    def classify_intent(self, query: str) -> IntentKind:
-        q_lower = query.lower()
-        words = set(re.findall(r"\b\w+\b", q_lower))
-
-        if words & self.OPTIMIZE_KEYWORDS:
-            return IntentKind.OPTIMIZE_ALGORITHM
-        if words & self.CODE_KEYWORDS and any(w in words for w in {"write", "implement", "create", "generate", "code"}):
-            return IntentKind.GENERATE_CODE
-        if words & self.EXPLAIN_KEYWORDS or "what is" in q_lower or "how does" in q_lower:
-            return IntentKind.EXPLAIN_CONCEPT
-        if "verify" in words or "proof" in words or "check" in words:
-            return IntentKind.VERIFY_CLAIM
-
 # Single source of truth for source trust weights (Threat T14 defense)
 SOURCE_TRUST: Dict[str, float] = {
     "local_knowledge": 0.95,
