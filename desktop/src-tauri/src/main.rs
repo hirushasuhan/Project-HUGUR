@@ -83,20 +83,26 @@ impl AppState {
     }
 }
 
-fn format_token_hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{:02x}", b)).collect()
+fn generate_token_with_rng<F, E>(fill_bytes: F) -> Result<String, String>
+where
+    F: FnOnce(&mut [u8]) -> Result<(), E>,
+    E: std::fmt::Display,
+{
+    use std::fmt::Write;
+
+    let mut buf = [0u8; 32];
+    fill_bytes(&mut buf)
+        .map_err(|err| format!("OS CSPRNG failed while generating bridge token: {err}"))?;
+
+    let mut token = String::with_capacity(buf.len() * 2);
+    for b in buf {
+        let _ = write!(&mut token, "{:02x}", b);
+    }
+    Ok(token)
 }
 
-fn generate_token() -> String {
-    let mut buf = [0u8; 32];
-    if win32::fill_random_bytes(&mut buf) {
-        return format_token_hex(&buf);
-    }
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(123456789);
-    format!("pai_tok_{:x}_{:x}", nanos, std::process::id())
+fn generate_token() -> Result<String, String> {
+    generate_token_with_rng(getrandom::fill)
 }
 
 fn resolve_version_from_base_dir(local_app: Option<&Path>) -> String {
@@ -340,7 +346,9 @@ fn resolve_bridge_script() -> Option<PathBuf> {
 }
 
 fn spawn_bridge_daemon() -> (Option<Child>, u16, String) {
-    let token = generate_token();
+    let token = generate_token().unwrap_or_else(|err| {
+        panic!("Fatal: cannot start HUGUR bridge without a cryptographically random token: {err}");
+    });
     let py_bin = resolve_python_path();
     let script = match resolve_bridge_script() {
         Some(s) => s,
@@ -551,24 +559,68 @@ mod tests {
     use std::io::Cursor;
 
     #[test]
-    fn format_token_hex_encodes_lowercase_bytes() {
-        assert_eq!(format_token_hex(&[0x00, 0x0f, 0xa5, 0xff]), "000fa5ff");
-        assert_eq!(format_token_hex(&[0xab; 32]).len(), 64);
+    fn test_generate_token_format_and_uniqueness() {
+        let tok1 = generate_token().expect("OS CSPRNG should produce a bridge token");
+        let tok2 = generate_token().expect("OS CSPRNG should produce a second bridge token");
+
+        assert_eq!(
+            tok1.len(),
+            64,
+            "bridge token must be 64 hex characters (256 bits)"
+        );
+        assert_eq!(
+            tok2.len(),
+            64,
+            "bridge token must be 64 hex characters (256 bits)"
+        );
+        assert!(
+            tok1.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+            "bridge token must contain only lowercase hex characters"
+        );
+        assert!(
+            tok2.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+            "bridge token must contain only lowercase hex characters"
+        );
+        assert!(
+            !tok1.starts_with("pai_tok_"),
+            "bridge token must never use the legacy predictable pai_tok_ prefix"
+        );
+        assert!(
+            !tok2.starts_with("pai_tok_"),
+            "bridge token must never use the legacy predictable pai_tok_ prefix"
+        );
+        assert_ne!(tok1, tok2, "consecutive bridge tokens must be distinct");
     }
 
     #[test]
-    fn generate_token_returns_non_empty_valid_format() {
-        let token = generate_token();
-        assert!(!token.is_empty());
-        #[cfg(windows)]
-        {
-            assert_eq!(token.len(), 64);
-            assert!(token.chars().all(|c| c.is_ascii_hexdigit()));
-        }
-        #[cfg(not(windows))]
-        {
-            assert!(token.starts_with("pai_tok_"));
-        }
+    fn test_generate_token_fails_closed_on_rng_error() {
+        let err = generate_token_with_rng(|_buf| Err::<(), _>("simulated CSPRNG failure"))
+            .expect_err("generate_token must fail closed when the OS CSPRNG returns an error");
+
+        assert!(
+            err.contains("OS CSPRNG failed"),
+            "error message should explain the CSPRNG failure: {err}"
+        );
+        assert!(
+            err.contains("simulated CSPRNG failure"),
+            "error message should preserve the underlying RNG error: {err}"
+        );
+    }
+
+    #[test]
+    fn test_generate_token_hex_encoding() {
+        let tok = generate_token_with_rng(|buf| {
+            for (i, byte) in buf.iter_mut().enumerate() {
+                *byte = i as u8;
+            }
+            Ok::<(), std::convert::Infallible>(())
+        })
+        .expect("deterministic RNG fill should succeed");
+
+        assert_eq!(
+            tok,
+            "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+        );
     }
 
     #[test]
@@ -600,7 +652,8 @@ mod tests {
 
     #[test]
     fn read_bridge_port_from_reader_parses_stream_and_respects_bounds() {
-        let output = "starting python bridge...\nloading modules\nPAI_BRIDGE_READY {\"port\": 51234}\nextra\n";
+        let output =
+            "starting python bridge...\nloading modules\nPAI_BRIDGE_READY {\"port\": 51234}\nextra\n";
         let mut cursor = Cursor::new(output.as_bytes());
         assert_eq!(
             read_bridge_port_from_reader(&mut cursor, DEFAULT_BRIDGE_PORT),

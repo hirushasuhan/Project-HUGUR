@@ -1,7 +1,6 @@
 //! Win32 Native FFI Boundary for HUGUR Studio Desktop Shell
 //!
 //! Provides isolated Windows FFI calls:
-//! - `BCryptGenRandom` for CSPRNG bridge token generation
 //! - `DwmSetWindowAttribute` for native Win32 dark/light titlebar theming
 //!
 //! # Safety Invariant Policy (ADR-009)
@@ -19,45 +18,6 @@ pub fn titlebar_colors_for_theme(dark: bool) -> (i32, u32, u32, u32) {
     } else {
         (0, 0x00E5_E5E5, 0x00FF_FFFF, 0x0000_0000)
     }
-}
-
-/// Fills `buf` with cryptographically secure random bytes using Windows `BCryptGenRandom`.
-/// Returns `true` on success, or `false` if unavailable or if the OS call fails.
-#[cfg(windows)]
-pub fn fill_random_bytes(buf: &mut [u8]) -> bool {
-    #[link(name = "bcrypt")]
-    extern "system" {
-        fn BCryptGenRandom(
-            h_algorithm: *mut std::ffi::c_void,
-            pb_buffer: *mut u8,
-            cb_buffer: u32,
-            dw_flags: u32,
-        ) -> i32;
-    }
-
-    if buf.is_empty() {
-        return true;
-    }
-    let Ok(len) = u32::try_from(buf.len()) else {
-        return false;
-    };
-
-    // SAFETY: `buf.as_mut_ptr()` points to a valid writable buffer of `len` bytes, and
-    // `BCRYPT_USE_SYSTEM_PREFERRED_RNG` (0x00000002) permits a null algorithm handle.
-    let status = unsafe {
-        BCryptGenRandom(
-            std::ptr::null_mut(),
-            buf.as_mut_ptr(),
-            len,
-            0x0000_0002, // BCRYPT_USE_SYSTEM_PREFERRED_RNG
-        )
-    };
-    status == 0
-}
-
-#[cfg(not(windows))]
-pub fn fill_random_bytes(_buf: &mut [u8]) -> bool {
-    false
 }
 
 /// Applies native Windows 11 DWM titlebar colors and dark mode attributes to `window`.
@@ -125,20 +85,5 @@ mod tests {
             titlebar_colors_for_theme(false),
             (0, 0x00E5_E5E5, 0x00FF_FFFF, 0x0000_0000)
         );
-    }
-
-    #[test]
-    fn fill_random_bytes_behaves_per_platform() {
-        let mut buf = [0u8; 32];
-        let ok = fill_random_bytes(&mut buf);
-        #[cfg(windows)]
-        {
-            assert!(ok);
-            assert!(buf.iter().any(|&b| b != 0));
-        }
-        #[cfg(not(windows))]
-        {
-            assert!(!ok);
-        }
     }
 }
