@@ -8,6 +8,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
@@ -143,6 +144,139 @@ class TestGraphifyAndHeavyMemory(unittest.TestCase):
                     os.environ.pop("HUGUR_MAX_GRAPH_BYTES", None)
                 else:
                     os.environ["HUGUR_MAX_GRAPH_BYTES"] = prev_env
+
+    def test_single_pass_nested_scope_call_attribution_and_dedup(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td)
+            (ws / "helpers.py").write_text(
+                "def leaf_helper(x):\n    return x\n\n"
+                "def arg_helper(y):\n    return y\n",
+                encoding="utf-8",
+            )
+            (ws / "nested.py").write_text(
+                "from helpers import leaf_helper, arg_helper\n\n"
+                "class Service:\n"
+                "    async def run(self):\n"
+                "        def inner():\n"
+                "            leaf_helper(arg_helper(1))\n"
+                "            leaf_helper(2)\n"
+                "            leaf_helper(3)\n"
+                "        return inner()\n",
+                encoding="utf-8",
+            )
+            gb = graph_bridge.WorkspaceGraphBridge(ws)
+            nodes, raw_edges = gb._extract_python_file(
+                "nested.py",
+                (ws / "nested.py").read_text(encoding="utf-8"),
+            )
+            node_ids = {n["id"] for n in nodes}
+            self.assertIn("nested.py::Service", node_ids)
+            self.assertIn("nested.py::run", node_ids)
+            self.assertIn("nested.py::inner", node_ids)
+
+            call_edges = [(e["source"], e["target_name"].lower()) for e in raw_edges if e["relation"] == "calls"]
+            # leaf_helper is called 3 times inside inner(), but must be deduplicated once per enclosing scope
+            for scope in ("nested.py::Service", "nested.py::run", "nested.py::inner"):
+                self.assertEqual(call_edges.count((scope, "leaf_helper")), 1)
+                self.assertEqual(call_edges.count((scope, "arg_helper")), 1)
+            # inner() is called inside run() and Service, not inside inner() itself
+            self.assertEqual(call_edges.count(("nested.py::Service", "inner")), 1)
+            self.assertEqual(call_edges.count(("nested.py::run", "inner")), 1)
+            self.assertEqual(call_edges.count(("nested.py::inner", "inner")), 0)
+
+            gb.ensure_index(incremental=False)
+            resolved_calls = {(e["source"], e["target"]) for e in gb.edges if e["relation"] == "calls"}
+            for scope in ("nested.py::Service", "nested.py::run", "nested.py::inner"):
+                self.assertIn((scope, "helpers.py::leaf_helper"), resolved_calls)
+                self.assertIn((scope, "helpers.py::arg_helper"), resolved_calls)
+
+    def test_zero_change_incremental_fast_path_skips_writes_and_secret_scans(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td)
+            mod_a = ws / "mod_a.py"
+            mod_b = ws / "mod_b.py"
+            mod_a.write_text("def alpha():\n    return 1\n", encoding="utf-8")
+            mod_b.write_text("from mod_a import alpha\n\ndef beta():\n    return alpha()\n", encoding="utf-8")
+            old_ts = time.time() - 10.0
+            os.utime(mod_a, (old_ts, old_ts))
+            os.utime(mod_b, (old_ts, old_ts))
+
+            gb = graph_bridge.WorkspaceGraphBridge(ws)
+            rep1 = gb.ensure_index(incremental=False)
+            self.assertEqual(rep1.parsed_files, 2)
+
+            with mock.patch.object(graph_bridge.ingest, "scan_secret_content", wraps=graph_bridge.ingest.scan_secret_content) as scan_spy, \
+                 mock.patch.object(graph_bridge, "_atomic_write_json", wraps=graph_bridge._atomic_write_json) as write_spy:
+                rep2 = gb.ensure_index(incremental=True)
+                self.assertEqual(rep2.parsed_files, 0)
+                self.assertEqual(rep2.cached_files, 2)
+                self.assertEqual(rep2.total_nodes, rep1.total_nodes)
+                self.assertEqual(rep2.total_edges, rep1.total_edges)
+                self.assertEqual(scan_spy.call_count, 0)
+                self.assertEqual(write_spy.call_count, 0)
+
+    def test_same_size_inplace_secret_injection_within_safety_window_detected(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td)
+            target = ws / "config_loader.py"
+            secret_val = _fake_secret_key()
+            benign_val = "ok-" + ("A" * (len(secret_val) - 3))
+            self.assertEqual(len(benign_val), len(secret_val))
+
+            clean_src = f'TOKEN = "{benign_val}"\n\ndef load_cfg():\n    return TOKEN\n'
+            dirty_src = f'TOKEN = "{secret_val}"\n\ndef load_cfg():\n    return TOKEN\n'
+            self.assertEqual(len(clean_src.encode("utf-8")), len(dirty_src.encode("utf-8")))
+
+            target.write_text(clean_src, encoding="utf-8")
+            orig_st = os.lstat(target)
+
+            gb = graph_bridge.WorkspaceGraphBridge(ws)
+            rep1 = gb.ensure_index(incremental=True)
+            self.assertIn("config_loader.py::load_cfg", gb.nodes)
+            self.assertEqual(rep1.parsed_files, 1)
+
+            # Overwrite with same byte length and preserve exact mtime_ns within the 2s safety window
+            target.write_text(dirty_src, encoding="utf-8")
+            os.utime(target, ns=(orig_st.st_atime_ns, orig_st.st_mtime_ns))
+
+            rep2 = gb.ensure_index(incremental=True)
+            self.assertEqual(rep2.parsed_files, 0)
+            self.assertGreaterEqual(rep2.skipped_files, 1)
+            self.assertNotIn("config_loader.py::load_cfg", gb.nodes)
+            self.assertNotIn("file::config_loader.py", gb.nodes)
+            self.assertNotIn("config_loader.py", gb._file_cache)
+
+    def test_negative_control_t49_rejects_symlinks_and_secret_files_during_walk(self) -> None:
+        with tempfile.TemporaryDirectory() as td_ws, tempfile.TemporaryDirectory() as td_out:
+            ws = Path(td_ws)
+            outside = Path(td_out) / "outside.py"
+            outside.write_text("def leaked_outside():\n    return 42\n", encoding="utf-8")
+            (ws / "safe.py").write_text("def safe_fn():\n    return 1\n", encoding="utf-8")
+            (ws / "credentials.json").write_text('{"api_key": "placeholder"}\n', encoding="utf-8")
+            (ws / ".env").write_text(f"API_KEY={_fake_secret_key()}\n", encoding="utf-8")
+
+            link_created = False
+            try:
+                os.symlink(outside, ws / "escape_link.py")
+                link_created = True
+            except OSError:
+                pass
+
+            gb = graph_bridge.WorkspaceGraphBridge(ws)
+            gb.ensure_index(incremental=True)
+            self.assertIn("safe.py::safe_fn", gb.nodes)
+            self.assertNotIn("file::.env", gb.nodes)
+            self.assertNotIn("file::credentials.json", gb.nodes)
+            if link_created:
+                self.assertNotIn("file::escape_link.py", gb.nodes)
+                self.assertNotIn("escape_link.py::leaked_outside", gb.nodes)
+
+            # Second incremental pass must continue rejecting symlink and secret files
+            gb.ensure_index(incremental=True)
+            self.assertNotIn("file::.env", gb.nodes)
+            self.assertNotIn("file::credentials.json", gb.nodes)
+            if link_created:
+                self.assertNotIn("file::escape_link.py", gb.nodes)
 
 
 if __name__ == "__main__":
