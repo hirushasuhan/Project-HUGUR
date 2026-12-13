@@ -49,18 +49,6 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 _log = logging.getLogger(__name__)
 
-
-def _safe_asdict(val: Any) -> Any:
-    if val is None:
-        return None
-    try:
-        if is_dataclass(val):
-            return asdict(val)
-    except Exception:
-        _log.debug("_safe_asdict: dataclass conversion failed", exc_info=True)
-    return None
-
-
 # Add app directory, research directory and repository root to sys.path
 CURR_DIR = Path(__file__).resolve().parent
 RESEARCH_DIR = (
@@ -97,6 +85,17 @@ def append_log(msg: str) -> None:
         sys.stderr.flush()
     except Exception:
         pass
+
+
+def _safe_asdict(val: Any) -> Any:
+    if val is None:
+        return None
+    try:
+        if is_dataclass(val):
+            return asdict(val)
+    except Exception:
+        _log.debug("_safe_asdict: dataclass conversion failed", exc_info=True)
+    return None
 
 
 def _import_research_module(module_name: str) -> Any:

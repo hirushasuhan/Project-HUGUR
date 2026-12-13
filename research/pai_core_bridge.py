@@ -47,7 +47,16 @@ from ingest import (
     _is_invalid_filename,
 )
 from ingest import (
+    assemble_untrusted_context as assemble_untrusted_context,
+)
+from ingest import (
     defang_envelope_markers as py_defang_envelope_markers,
+)
+from ingest import (
+    format_untrusted_context as format_untrusted_context,
+)
+from ingest import (
+    generate_envelope_nonce as generate_envelope_nonce,
 )
 from ingest import (
     get_ingest_limits as py_get_ingest_limits,
