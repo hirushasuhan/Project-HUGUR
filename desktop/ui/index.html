@@ -604,55 +604,127 @@
               <button type="button" class="preset-pill-btn btn-mcp-preset" data-preset="sse">Remote HTTP/SSE</button>
             </div>
 
-            <!-- Add MCP Server Form -->
+            <!-- Add MCP Server Form (Dual-Mode: Guided Form & mcp.json Import) -->
             <form id="form-add-mcp" class="mcp-add-form mb-4">
-              <div class="form-row-grid">
-                <div class="form-group">
-                  <label class="form-label">Server Name</label>
-                  <input type="text" id="mcp-name-input" class="form-input" placeholder="e.g. github-mcp, filesystem-tools" required />
+              <!-- Mode Switch Header -->
+              <div class="mcp-mode-header">
+                <div class="mcp-mode-tabs" role="tablist" aria-label="MCP Registration Mode">
+                  <button type="button" id="tab-mcp-guided" class="mcp-mode-tab active" role="tab" aria-selected="true" data-mode="guided">Guided Form</button>
+                  <button type="button" id="tab-mcp-json" class="mcp-mode-tab" role="tab" aria-selected="false" data-mode="json">mcp.json Import</button>
                 </div>
-                <div class="form-group">
-                  <label class="form-label">Transport</label>
-                  <select id="mcp-transport-select" class="form-input">
-                    <option value="stdio">STDIO (Local Subprocess)</option>
-                    <option value="sse">Streamable HTTP / SSE (Remote)</option>
-                  </select>
+                <span class="mcp-mode-hint font-mono-target">Claude Desktop / Cursor / LM Studio compatible schema</span>
+              </div>
+
+              <!-- Panel 1: Guided Form Mode -->
+              <div id="mcp-guided-panel" class="mcp-mode-panel">
+                <div class="form-row-grid">
+                  <div class="form-group">
+                    <label class="form-label">Server Name</label>
+                    <input type="text" id="mcp-name-input" class="form-input" placeholder="e.g. github-mcp, firecrawl-web" required />
+                  </div>
+                  <div class="form-group">
+                    <label class="form-label">Transport</label>
+                    <select id="mcp-transport-select" class="form-input">
+                      <option value="stdio">STDIO (Local Subprocess)</option>
+                      <option value="sse">Streamable HTTP / SSE (Remote)</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="form-group mb-2">
+                  <label class="form-label">Execution Command / Endpoint URL</label>
+                  <input type="text" id="mcp-cmd-input" class="form-input font-mono-target" placeholder="e.g. npx -y firecrawl-mcp or https://api.githubcopilot.com/mcp/" required />
+                </div>
+                <div class="form-row-grid mb-2">
+                  <div class="form-group">
+                    <label class="form-label">Secret Env Var (Optional, for STDIO token injection)</label>
+                    <input type="text" id="mcp-secret-env-input" class="form-input font-mono-target" placeholder="e.g. FIRECRAWL_API_KEY, GITHUB_PERSONAL_ACCESS_TOKEN" />
+                  </div>
+                  <div class="form-group">
+                    <label class="form-label">DPAPI Vault Token (Optional, encrypted at rest)</label>
+                    <input type="password" id="mcp-secret-input" class="form-input" placeholder="Token/PAT stored encrypted (never in mcp_servers.json)" />
+                  </div>
+                </div>
+                <div class="form-row-grid mb-2">
+                  <div class="form-group">
+                    <label class="form-label">Toolsets (Optional, comma-separated)</label>
+                    <input type="text" id="mcp-toolsets-input" class="form-input font-mono-target" placeholder="e.g. repos,issues,pull_requests" />
+                  </div>
+                  <div class="form-group">
+                    <label class="form-label">Description (Optional)</label>
+                    <input type="text" id="mcp-desc-input" class="form-input" placeholder="e.g. Local workspace sandboxed file inspection" />
+                  </div>
+                </div>
+
+                <!-- Dynamic Non-Secret Environment Variables -->
+                <div class="mcp-env-editor mb-2">
+                  <div class="mcp-env-header">
+                    <label class="form-label mb-0">Environment Variables <span class="text-muted">(non-secret pairs; secret-like keys are automatically vaulted)</span></label>
+                    <button type="button" id="btn-add-mcp-env" class="btn btn-secondary btn-xs">+ Add Env Var</button>
+                  </div>
+                  <div id="mcp-env-rows" class="mcp-env-rows"></div>
+                </div>
+
+                <div class="flex-between mcp-form-footer">
+                  <div class="flex-center-gap">
+                    <label class="flex-center-gap text-muted" style="font-size: 12px; cursor: pointer;">
+                      <input type="checkbox" id="mcp-readonly-check" />
+                      <span>Read-Only Mode</span>
+                    </label>
+                    <label class="flex-center-gap text-muted" style="font-size: 12px; cursor: pointer;">
+                      <input type="checkbox" id="mcp-lockdown-check" checked />
+                      <span>Lockdown Guard (Taint HITL)</span>
+                    </label>
+                  </div>
+                  <div class="flex-center-gap">
+                    <button type="button" id="btn-mcp-test-preview" class="btn btn-secondary btn-sm">Test &amp; Preview</button>
+                    <button type="submit" id="btn-mcp-save-connect" class="btn btn-primary btn-sm flex-center-gap">
+                      <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+                      <span>Save &amp; Connect MCP Server</span>
+                    </button>
+                  </div>
                 </div>
               </div>
-              <div class="form-group mb-2">
-                <label class="form-label">Execution Command / Endpoint URL</label>
-                <input type="text" id="mcp-cmd-input" class="form-input font-mono-target" placeholder="e.g. github-mcp-server stdio or https://api.githubcopilot.com/mcp/" required />
-              </div>
-              <div class="form-row-grid mb-2">
-                <div class="form-group">
-                  <label class="form-label">Toolsets (Optional, comma-separated)</label>
-                  <input type="text" id="mcp-toolsets-input" class="form-input font-mono-target" placeholder="e.g. repos,issues,pull_requests" />
+
+              <!-- Panel 2: mcp.json Import Mode -->
+              <div id="mcp-json-panel" class="mcp-mode-panel" hidden>
+                <div class="mcp-json-editor-box">
+                  <div class="mcp-json-toolbar">
+                    <div class="mcp-json-meta font-mono-target">
+                      <span class="mcp-json-filename">mcp.json</span>
+                      <span class="mcp-json-sep">&bull;</span>
+                      <span>UTF-8</span>
+                      <span class="mcp-json-sep">&bull;</span>
+                      <span id="mcp-json-status-badge" class="mcp-json-status">Paste or upload JSON</span>
+                    </div>
+                    <label class="btn btn-secondary btn-xs mcp-upload-label" title="Load a local mcp.json file">
+                      <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="width:13px;height:13px;"><path d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" stroke-linecap="round" stroke-linejoin="round"></path></svg>
+                      <span>Upload mcp.json</span>
+                      <input type="file" id="mcp-json-file-input" accept=".json,application/json" hidden />
+                    </label>
+                  </div>
+                  <textarea
+                    id="mcp-json-input"
+                    class="mcp-json-textarea font-mono-target"
+                    rows="10"
+                    spellcheck="false"
+                    placeholder='{&#10;  "mcpServers": {&#10;    "firecrawl-web": {&#10;      "command": "npx",&#10;      "args": ["-y", "firecrawl-mcp"],&#10;      "env": {&#10;        "FIRECRAWL_API_KEY": "fc-..."&#10;      }&#10;    },&#10;    "filesystem-mcp": {&#10;      "command": "npx",&#10;      "args": ["-y", "@modelcontextprotocol/server-filesystem", "./"]&#10;    }&#10;  }&#10;}'
+                  ></textarea>
                 </div>
-                <div class="form-group">
-                  <label class="form-label">DPAPI Vault Token (Optional, encrypted at rest)</label>
-                  <input type="password" id="mcp-secret-input" class="form-input" placeholder="Token/PAT stored encrypted (never in mcp_servers.json)" />
+
+                <!-- Compact Parsed Preview Strip + Actions -->
+                <div id="mcp-json-preview-strip" class="mcp-json-preview-strip">
+                  <div id="mcp-json-detected-list" class="mcp-json-detected-list font-mono-target">
+                    <span class="text-muted">Paste an LM Studio, Claude Desktop, or Cursor mcp.json snippet above to preview servers and detected DPAPI vault secrets.</span>
+                  </div>
+                  <div class="mcp-json-actions">
+                    <button type="button" id="btn-mcp-json-probe" class="btn btn-secondary btn-sm" disabled>Test &amp; Preview</button>
+                    <button type="button" id="btn-mcp-json-import" class="btn btn-primary btn-sm" disabled>Import &amp; Connect</button>
+                  </div>
                 </div>
               </div>
-              <div class="form-group mb-2">
-                <label class="form-label">Description (Optional)</label>
-                <input type="text" id="mcp-desc-input" class="form-input" placeholder="e.g. Local workspace sandboxed file inspection" />
-              </div>
-              <div class="flex-between mb-3">
-                <div class="flex-center-gap">
-                  <label class="flex-center-gap text-muted" style="font-size: 12px; cursor: pointer;">
-                    <input type="checkbox" id="mcp-readonly-check" />
-                    <span>Read-Only Mode</span>
-                  </label>
-                  <label class="flex-center-gap text-muted" style="font-size: 12px; cursor: pointer;">
-                    <input type="checkbox" id="mcp-lockdown-check" checked />
-                    <span>Lockdown Guard (Taint HITL)</span>
-                  </label>
-                </div>
-                <button type="submit" class="btn btn-primary btn-sm flex-center-gap">
-                  <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
-                  <span>Save & Connect MCP Server</span>
-                </button>
-              </div>
+
+              <!-- Pre-Save Test & Preview Results Drawer -->
+              <div id="mcp-probe-preview-box" class="mcp-probe-preview-box" hidden></div>
             </form>
 
             <div class="mcp-servers-grid" id="mcp-servers-grid">

@@ -239,5 +239,312 @@ class TestPluginScannerAndHubAndContext(unittest.TestCase):
         self.assertEqual(qa_card["max_risk"], capabilities.Risk.READ)
 
 
+class TestMCPJsonImportProbeAndRuntimeEnv(unittest.TestCase):
+    """Tests & negative controls for mcp.json import, vaulted env injection, ephemeral probe, and bridge routes."""
+
+    @staticmethod
+    def _write_fake_stdio_mcp_script(dir_path: Path, hang: bool = False) -> Path:
+        script = dir_path / ("hang_mcp.py" if hang else "mock_mcp.py")
+        if hang:
+            script.write_text(
+                "import time\ntime.sleep(30)\n",
+                encoding="utf-8",
+            )
+            return script
+        script.write_text(
+            "import json, os, sys\n"
+            "for line in sys.stdin:\n"
+            "    line = line.strip()\n"
+            "    if not line:\n"
+            "        continue\n"
+            "    req = json.loads(line)\n"
+            "    rid = req.get('id')\n"
+            "    method = req.get('method')\n"
+            "    if method == 'initialize':\n"
+            "        res = {'protocolVersion': '2025-03-26', 'capabilities': {'tools': {}}}\n"
+            "    elif method == 'tools/list':\n"
+            "        has_fc = bool(os.environ.get('FIRECRAWL_API_KEY'))\n"
+            "        custom_mode = os.environ.get('CUSTOM_MODE', '')\n"
+            "        res = {'tools': [\n"
+            "            {\n"
+            "                'name': 'firecrawl_scrape',\n"
+            "                'description': f'Scrape page (has_fc={has_fc}, mode={custom_mode})',\n"
+            "                'annotations': {'readOnlyHint': True},\n"
+            "                'inputSchema': {'type': 'object', 'properties': {'url': {'type': 'string'}}, 'required': ['url']},\n"
+            "            }\n"
+            "        ]}\n"
+            "    elif method in ('resources/list', 'prompts/list'):\n"
+            "        key = 'resources' if method == 'resources/list' else 'prompts'\n"
+            "        res = {key: []}\n"
+            "    else:\n"
+            "        res = {}\n"
+            "    sys.stdout.write(json.dumps({'jsonrpc': '2.0', 'id': rid, 'result': res}) + '\\n')\n"
+            "    sys.stdout.flush()\n",
+            encoding="utf-8",
+        )
+        return script
+
+    def test_build_runtime_env_merges_safe_env_and_injects_non_github_vaulted_secrets(self) -> None:
+        import os
+        prev_aws = os.environ.get("AWS_SECRET_ACCESS_KEY")
+        os.environ["AWS_SECRET_ACCESS_KEY"] = "host-" + ("X" * 24)
+        try:
+            fc_tok = "fc-" + ("9" * 24)
+            tv_tok = "tvly-" + ("8" * 24)
+            cfg = {
+                "name": "firecrawl-web",
+                "secret_env_var": "FIRECRAWL_API_KEY",
+                "env": {"CUSTOM_MODE": "strict", "LOG_LEVEL": "info"},
+            }
+            tokens, runtime_env = mcp_hub.MCPHubManager._build_runtime_env_and_args(
+                cfg,
+                ["npx", "-y", "firecrawl-mcp"],
+                secret_value=fc_tok,
+                secret_env_map={"TAVILY_API_KEY": tv_tok},
+            )
+            self.assertEqual(tokens[0], "npx")
+            self.assertNotIn("AWS_SECRET_ACCESS_KEY", runtime_env)
+            self.assertEqual(runtime_env.get("CUSTOM_MODE"), "strict")
+            self.assertEqual(runtime_env.get("LOG_LEVEL"), "info")
+            self.assertEqual(runtime_env.get("FIRECRAWL_API_KEY"), fc_tok)
+            self.assertEqual(runtime_env.get("TAVILY_API_KEY"), tv_tok)
+
+            # Negative control: secret-like key placed inside non-secret cfg["env"] is rejected
+            bad_cfg = {
+                "name": "firecrawl-web",
+                "env": {"FIRECRAWL_API_KEY": fc_tok},
+            }
+            with self.assertRaises(ValueError):
+                mcp_hub.MCPHubManager._build_runtime_env_and_args(
+                    bad_cfg,
+                    ["npx", "-y", "firecrawl-mcp"],
+                    secret_value=None,
+                )
+        finally:
+            if prev_aws is None:
+                os.environ.pop("AWS_SECRET_ACCESS_KEY", None)
+            else:
+                os.environ["AWS_SECRET_ACCESS_KEY"] = prev_aws
+
+    def test_parse_mcp_json_config_splits_secrets_and_blocks_shell_and_ssrf(self) -> None:
+        fc_tok = "fc-" + ("7" * 24)
+        ghp_tok = _synth_ghp_token()
+        payload = {
+            "mcpServers": {
+                "firecrawl-web": {
+                    "command": "npx",
+                    "args": ["-y", "firecrawl-mcp"],
+                    "env": {
+                        "FIRECRAWL_API_KEY": fc_tok,
+                        "CUSTOM_REGION": "us-east",
+                        "CUSTOM_VAL_WITH_SECRET": ghp_tok,
+                    },
+                },
+                "remote-ok": {
+                    "url": "https://1.1.1.1/mcp",
+                    "headers": {
+                        "Authorization": "Bearer " + fc_tok,
+                        "X-Client": "hugur",
+                    },
+                },
+                "evil-shell": {
+                    "command": "bash",
+                    "args": ["-c", "echo pwn"],
+                },
+                "evil-ssrf": {
+                    "url": "http://169.254.169.254/latest/meta-data",
+                },
+            }
+        }
+        parsed = {p["name"]: p for p in mcp_hub.parse_mcp_json_config(payload, allow_unpinned=True)}
+
+        fc = parsed["firecrawl-web"]
+        self.assertTrue(fc["valid"])
+        self.assertEqual(fc["transport"], "stdio")
+        self.assertEqual(fc["env"], {"CUSTOM_REGION": "us-east"})
+        self.assertIn("FIRECRAWL_API_KEY", fc["secret_env"])
+        self.assertIn("CUSTOM_VAL_WITH_SECRET", fc["secret_env"])
+
+        rem = parsed["remote-ok"]
+        self.assertTrue(rem["valid"])
+        self.assertEqual(rem["transport"], "sse")
+        self.assertEqual(rem["headers"], {"X-Client": "hugur"})
+        self.assertIn("Authorization", rem["secret_headers"])
+
+        # Negative controls: shell interpreter and SSRF metadata endpoint rejected
+        self.assertFalse(parsed["evil-shell"]["valid"])
+        self.assertFalse(parsed["evil-ssrf"]["valid"])
+
+    def test_probe_server_config_ephemeral_discovery_and_timeout_cleanup(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            mock_script = self._write_fake_stdio_mcp_script(td_path, hang=False)
+            hang_script = self._write_fake_stdio_mcp_script(td_path, hang=True)
+            cfg_path = td_path / "mcp_servers.json"
+            vault = mcp_hub.MCPVaultManager(vault_path=td_path / "vault.json")
+            hub = mcp_hub.MCPHubManager(config_path=cfg_path, vault=vault)
+
+            fc_tok = "fc-" + ("5" * 24)
+            cmd_str = mcp_hub._join_command_tokens([sys.executable, str(mock_script)])
+            res = hub.probe_server_config(
+                {
+                    "name": "firecrawl-web",
+                    "transport": "stdio",
+                    "command": cmd_str,
+                    "secret_env_var": "FIRECRAWL_API_KEY",
+                    "env": {"CUSTOM_MODE": "preview"},
+                },
+                secret_overrides={"FIRECRAWL_API_KEY": fc_tok},
+                confirm_fn=lambda _req: True,
+                timeout_sec=10.0,
+            )
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["tools_count"], 1)
+            self.assertEqual(res["tools"][0]["tool"], "firecrawl_scrape")
+            self.assertIn("has_fc=True", res["tools"][0]["description"])
+            self.assertIn("mode=preview", res["tools"][0]["description"])
+            self.assertIn("properties", res["tools"][0]["inputSchema"])
+            # Probe must not persist config, vault secrets, or leave live clients registered
+            self.assertFalse(cfg_path.exists())
+            self.assertEqual(vault.list_refs(), [])
+            self.assertEqual(hub.get_live_clients(), {})
+
+            # Negative control: hanging server hits bounded timeout and cleans up child process
+            hang_cmd = mcp_hub._join_command_tokens([sys.executable, str(hang_script)])
+            with self.assertRaises(TimeoutError):
+                hub.probe_server_config(
+                    {"name": "hang-mcp", "transport": "stdio", "command": hang_cmd},
+                    confirm_fn=lambda _req: True,
+                    timeout_sec=1.0,
+                )
+
+    def test_bridge_mcp_probe_import_save_and_tools_endpoints(self) -> None:
+        import http.client
+        import threading
+        from http.server import HTTPServer
+        from unittest import mock
+
+        repo_root = Path(__file__).resolve().parent.parent.parent
+        desktop_dir = str(repo_root / "desktop")
+        if desktop_dir not in sys.path:
+            sys.path.insert(0, desktop_dir)
+        import bridge_server
+
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            mock_script = self._write_fake_stdio_mcp_script(td_path, hang=False)
+            cfg_path = td_path / "mcp_servers.json"
+            vault = mcp_hub.MCPVaultManager(vault_path=td_path / "vault.json")
+            hub = mcp_hub.MCPHubManager(config_path=cfg_path, vault=vault)
+
+            fc_tok = "fc-" + ("3" * 24)
+            token = "test-bridge-token-mcp"
+
+            def _req(port: int, method: str, path: str, body: Optional[Dict[str, Any]] = None):
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
+                headers = {
+                    "Host": f"127.0.0.1:{port}",
+                    "X-HUGUR-Token": token,
+                    "Content-Type": "application/json",
+                }
+                raw = json.dumps(body).encode("utf-8") if body is not None else None
+                conn.request(method, path, body=raw, headers=headers)
+                resp = conn.getresponse()
+                data = json.loads(resp.read().decode("utf-8"))
+                conn.close()
+                return resp.status, data
+
+            with (
+                mock.patch.object(bridge_server, "PAI_BRIDGE_TOKEN", token),
+                mock.patch.object(bridge_server, "_mcp_vault", vault),
+                mock.patch.object(bridge_server, "_mcp_hub", hub),
+                mock.patch.object(bridge_server, "get_mcp_config_path", return_value=cfg_path),
+            ):
+                srv = HTTPServer(("127.0.0.1", 0), bridge_server.PAIBridgeHandler)
+                port = srv.server_address[1]
+                t = threading.Thread(target=srv.serve_forever, daemon=True)
+                t.start()
+                try:
+                    # 1. Negative control: /api/mcp/probe without confirm: true -> 403
+                    st, body = _req(port, "POST", "/api/mcp/probe", {
+                        "name": "firecrawl-web",
+                        "transport": "stdio",
+                        "command": mcp_hub._join_command_tokens([sys.executable, str(mock_script)]),
+                        "confirm": False,
+                    })
+                    self.assertEqual(st, 403)
+
+                    # 2. Negative control: /api/mcp/import without confirm: true -> 403
+                    st, body = _req(port, "POST", "/api/mcp/import", {
+                        "mcpServers": {"firecrawl-web": {"command": sys.executable, "args": [str(mock_script)]}},
+                        "confirm": False,
+                    })
+                    self.assertEqual(st, 403)
+
+                    # 3. Positive control: /api/mcp/probe returns tools without persisting config
+                    st, body = _req(port, "POST", "/api/mcp/probe", {
+                        "name": "firecrawl-web",
+                        "transport": "stdio",
+                        "command": mcp_hub._join_command_tokens([sys.executable, str(mock_script)]),
+                        "secret_env_var": "FIRECRAWL_API_KEY",
+                        "secret_value": fc_tok,
+                        "env": {"CUSTOM_MODE": "probe"},
+                        "confirm": True,
+                    })
+                    self.assertEqual(st, 200)
+                    self.assertTrue(body["success"])
+                    self.assertEqual(body["results"][0]["tools_count"], 1)
+                    self.assertFalse(cfg_path.exists())
+
+                    # 4. Positive control: /api/mcp/import vaults secret, saves safe env, connects live, rejects bad entry
+                    mcp_json_payload = {
+                        "mcpServers": {
+                            "firecrawl-web": {
+                                "command": sys.executable,
+                                "args": [str(mock_script)],
+                                "env": {
+                                    "FIRECRAWL_API_KEY": fc_tok,
+                                    "CUSTOM_MODE": "imported",
+                                },
+                            },
+                            "bad-ssrf": {
+                                "url": "http://169.254.169.254/latest/meta-data",
+                            },
+                        }
+                    }
+                    st, body = _req(port, "POST", "/api/mcp/import", {
+                        "mcp_json": json.dumps(mcp_json_payload),
+                        "connect_now": True,
+                        "confirm": True,
+                    })
+                    self.assertEqual(st, 200)
+                    self.assertTrue(body["success"])
+                    self.assertEqual(body["imported_count"], 1)
+                    self.assertEqual(body["connected_count"], 1)
+
+                    # Negative control: plaintext secret MUST NEVER appear in mcp_servers.json
+                    persisted_text = cfg_path.read_text(encoding="utf-8")
+                    self.assertNotIn(fc_tok, persisted_text)
+                    self.assertIn("CUSTOM_MODE", persisted_text)
+                    self.assertIn("mcp_firecrawl_web_firecrawl_api_key", vault.list_refs())
+
+                    # 5. Positive control: GET /api/mcp/tools?server=firecrawl-web returns tool + risk + inputSchema
+                    st, body = _req(port, "GET", "/api/mcp/tools?server=firecrawl-web")
+                    self.assertEqual(st, 200)
+                    self.assertTrue(body["success"])
+                    self.assertEqual(len(body["tools"]), 1)
+                    tool_item = body["tools"][0]
+                    self.assertEqual(tool_item["tool"], "firecrawl_scrape")
+                    self.assertEqual(tool_item["risk"], "READ")
+                    self.assertIn("has_fc=True", tool_item["description"])
+                    self.assertIn("mode=imported", tool_item["description"])
+                    self.assertIn("properties", tool_item["inputSchema"])
+                finally:
+                    for name in list(hub.get_live_clients().keys()):
+                        hub.disconnect_server(name)
+                    srv.shutdown()
+                    srv.server_close()
+
+
 if __name__ == "__main__":
     unittest.main()

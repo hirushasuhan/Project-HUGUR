@@ -6098,6 +6098,7 @@ const MCP_PRESETS = {
     transport: "stdio",
     cmd: "github-mcp-server stdio",
     toolsets: "context,repos,issues,pull_requests",
+    secret_env_var: "GITHUB_PERSONAL_ACCESS_TOKEN",
     read_only: true,
     lockdown_mode: true,
     desc: "Official GitHub MCP Server with modular toolsets, Read-Only & Lockdown guardrails"
@@ -6297,14 +6298,17 @@ function setupSkills() {
       const presetKey = btn.dataset.preset;
       const p = MCP_PRESETS[presetKey];
       if (!p) return;
+      setMcpFormMode("guided");
       mcpNameInput.value = p.name;
       mcpTransportSelect.value = p.transport;
       mcpCmdInput.value = p.cmd;
       mcpDescInput.value = p.desc;
       const tsEl = document.getElementById("mcp-toolsets-input");
+      const secEnvEl = document.getElementById("mcp-secret-env-input");
       const roEl = document.getElementById("mcp-readonly-check");
       const ldEl = document.getElementById("mcp-lockdown-check");
       if (tsEl) tsEl.value = p.toolsets || "";
+      if (secEnvEl) secEnvEl.value = p.secret_env_var || "";
       if (roEl) roEl.checked = !!p.read_only;
       if (ldEl) ldEl.checked = p.lockdown_mode !== false;
       showToast(`Applied preset: ${p.name}`, "info", "MCP Preset Loaded");
@@ -6544,15 +6548,18 @@ function renderMcpVerifiedRegistry() {
       btnAdd.addEventListener("click", async () => {
         if (item.requires_secret_ref) {
           // Pre-fill form so user can enter encrypted DPAPI secret cleanly
+          setMcpFormMode("guided");
           if (mcpNameInput) mcpNameInput.value = item.name || "";
           if (mcpTransportSelect) mcpTransportSelect.value = item.transport || "stdio";
           if (mcpCmdInput) mcpCmdInput.value = item.command || "";
           if (mcpDescInput) mcpDescInput.value = item.description || "";
           const tsEl = document.getElementById("mcp-toolsets-input");
+          const secEnvEl = document.getElementById("mcp-secret-env-input");
           const roEl = document.getElementById("mcp-readonly-check");
           const ldEl = document.getElementById("mcp-lockdown-check");
           const secEl = document.getElementById("mcp-secret-input");
           if (tsEl) tsEl.value = Array.isArray(item.toolsets) ? item.toolsets.join(",") : "";
+          if (secEnvEl) secEnvEl.value = item.secret_env_var || "";
           if (roEl) roEl.checked = !!item.supports_read_only;
           if (ldEl) ldEl.checked = item.supports_lockdown !== false;
           secEl?.focus();
@@ -6655,6 +6662,99 @@ async function loadMcpServers() {
   }
 }
 
+const _mcpExpandedToolDrawers = new Set();
+const _MCP_SECRET_ENV_KEY_RE = /^(?:AWS_.*|PAI_(?:BRIDGE_TOKEN|HMAC_KEY|SESSION_NONCE)|.*(?:API_?KEY|TOKEN|SECRET|PASSWORD|PASSWD|PRIVATE_KEY|CREDENTIAL).*)$/i;
+const _MCP_SECRET_HDR_KEY_RE = /^(?:authorization|proxy-authorization|x-api-key|api-key|x-auth-token|x-access-token|cookie)$/i;
+
+function _formatMcpRiskLabel(risk) {
+  const r = String(risk || "WRITE").toUpperCase();
+  if (r === "READ") return "READ_ONLY";
+  return r;
+}
+
+function _buildMcpToolsListHtml(tools, idPrefix) {
+  if (!Array.isArray(tools) || tools.length === 0) {
+    return `<div class="text-muted text-xs">No tools exposed by this MCP server under its active policy.</div>`;
+  }
+  return tools.map((t, idx) => {
+    const riskRaw = String(t.risk || "WRITE").toLowerCase();
+    const riskLabel = _formatMcpRiskLabel(t.risk);
+    const schemaId = `${idPrefix}-schema-${idx}`;
+    const schemaObj = t.inputSchema && typeof t.inputSchema === "object"
+      ? t.inputSchema
+      : { type: "object", properties: {} };
+    let schemaText = "{}";
+    try {
+      schemaText = JSON.stringify(schemaObj, null, 2);
+    } catch (_) {
+      schemaText = "{}";
+    }
+    return `
+      <div class="mcp-tool-item">
+        <div class="mcp-tool-item-head">
+          <div class="mcp-tool-item-title">
+            <span class="mcp-tool-name">${escapeHtml(t.tool || t.name || "unnamed_tool")}</span>
+            <span class="mcp-risk-badge ${escapeHtml(riskRaw)}">${escapeHtml(riskLabel)}</span>
+            ${t.toolset && t.toolset !== "default" ? `<span class="mcp-policy-pill">${escapeHtml(t.toolset)}</span>` : ""}
+          </div>
+          <button type="button" class="mcp-schema-toggle-btn" data-schema-target="${escapeHtml(schemaId)}" aria-expanded="false">
+            <span>Parameters</span>
+            <span>&#9662;</span>
+          </button>
+        </div>
+        <p class="mcp-tool-desc">${escapeHtml(t.description || "No description provided.")}</p>
+        <div class="mcp-tool-schema-wrap" id="${escapeHtml(schemaId)}" hidden>
+          <pre class="mcp-tool-schema-pre"><code>${escapeHtml(schemaText)}</code></pre>
+        </div>
+      </div>
+    `;
+  }).join("");
+}
+
+function _wireMcpSchemaToggles(containerEl) {
+  if (!containerEl) return;
+  containerEl.querySelectorAll(".mcp-schema-toggle-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const targetId = btn.dataset.schemaTarget;
+      const target = targetId ? document.getElementById(targetId) : null;
+      if (!target) return;
+      const willShow = target.hidden;
+      target.hidden = !willShow;
+      btn.setAttribute("aria-expanded", willShow ? "true" : "false");
+    });
+  });
+}
+
+async function _loadAndRenderServerToolDrawer(card, srv, drawerEl) {
+  if (!drawerEl) return;
+  drawerEl.hidden = false;
+  card.classList.add("drawer-open");
+  drawerEl.innerHTML = `<div class="text-muted text-xs font-mono-target">Loading discovered tools for ${escapeHtml(srv.name)}...</div>`;
+  try {
+    const res = await fetch(`${API_BASE}/api/mcp/tools?server=${encodeURIComponent(srv.name)}`);
+    const data = await res.json();
+    if (!data.success) {
+      drawerEl.innerHTML = `<div class="text-muted text-xs">Failed to load tools: ${escapeHtml(data.error || "Unknown error")}</div>`;
+      return;
+    }
+    const tools = Array.isArray(data.tools) ? data.tools : [];
+    const safeIdPrefix = `mcp-card-${String(srv.name || "srv").replace(/[^a-zA-Z0-9_-]/g, "_")}`;
+    const guardStatus = srv.lockdown_mode
+      ? "Lockdown Guard: Active"
+      : (srv.read_only ? "Read-Only Mode: Active" : "Standard Capability Guard");
+    drawerEl.innerHTML = `
+      <div class="mcp-tool-drawer-head">
+        <span>Discovered Tools (${tools.length})</span>
+        <span>${escapeHtml(guardStatus)}</span>
+      </div>
+      ${_buildMcpToolsListHtml(tools, safeIdPrefix)}
+    `;
+    _wireMcpSchemaToggles(drawerEl);
+  } catch (err) {
+    drawerEl.innerHTML = `<div class="text-muted text-xs">Failed to load tools: ${escapeHtml(err.message)}</div>`;
+  }
+}
+
 function renderMcpServers(servers) {
   if (!mcpServersGrid) return;
   const enabledCount = servers.filter((s) => s.enabled).length;
@@ -6676,16 +6776,26 @@ function renderMcpServers(servers) {
 
   servers.forEach((srv) => {
     const card = document.createElement("div");
-    card.className = `mcp-server-card ${srv.enabled ? "active" : ""}`;
+    const isExpanded = srv.live_connected && _mcpExpandedToolDrawers.has(srv.name);
+    card.className = `mcp-server-card ${srv.enabled ? "active" : ""} ${isExpanded ? "drawer-open" : ""}`;
     const transportBadge = srv.transport === "sse" || srv.transport === "http"
       ? `<span class="transport-badge sse">HTTP/SSE</span>`
       : `<span class="transport-badge stdio">STDIO</span>`;
     const policyBadges = [
-      srv.live_connected ? `<span class="mcp-policy-pill live">LIVE (${Number(srv.tools_count || 0)} tools)</span>` : "",
+      srv.live_connected
+        ? `<button type="button" class="mcp-policy-pill live live-clickable btn-toggle-mcp-tools" title="Inspect discovered tools">LIVE (${Number(srv.tools_count || 0)} tools)</button>`
+        : "",
       srv.read_only ? `<span class="mcp-policy-pill readonly">READ-ONLY</span>` : "",
       srv.lockdown_mode ? `<span class="mcp-policy-pill lockdown">LOCKDOWN</span>` : "",
       srv.has_vault_secret ? `<span class="mcp-policy-pill vault">DPAPI VAULT</span>` : "",
     ].filter(Boolean).join(" ");
+
+    const vaultedKeys = Array.isArray(srv.vaulted_env_keys) && srv.vaulted_env_keys.length > 0
+      ? srv.vaulted_env_keys
+      : (srv.has_vault_secret && srv.secret_env_var ? [srv.secret_env_var] : []);
+    const envHintHtml = vaultedKeys.length > 0
+      ? `<span class="mcp-cmd-env-hint">[env: ${escapeHtml(vaultedKeys.map((k) => `${k}=***`).join(", "))}]</span>`
+      : "";
 
     card.innerHTML = `
       <div class="mcp-card-header">
@@ -6693,11 +6803,14 @@ function renderMcpServers(servers) {
           <div class="mcp-icon-wrap">${SVG_ICONS.cpu || SVG_ICONS.shield}</div>
           <div class="mcp-title-wrap">
             <span class="mcp-name font-mono-target">${escapeHtml(srv.name)}</span>
-            ${transportBadge}
-            ${policyBadges}
+            <div class="flex-center-gap" style="flex-wrap: wrap; gap: 4px; margin-top: 2px;">
+              ${transportBadge}
+              ${policyBadges}
+            </div>
           </div>
         </div>
         <div class="mcp-actions">
+          ${srv.live_connected ? `<button type="button" class="btn btn-secondary btn-xs btn-inspect-mcp-tools" data-name="${escapeHtml(srv.name)}">${isExpanded ? "Hide Tools" : "Inspect Tools"}</button>` : ""}
           <button type="button" class="btn btn-secondary btn-xs btn-connect-mcp" data-name="${escapeHtml(srv.name)}" title="Connect Live">${srv.live_connected ? "Refresh" : "Connect"}</button>
           <label class="switch">
             <input type="checkbox" class="mcp-toggle-input" data-name="${escapeHtml(srv.name)}" ${srv.enabled ? "checked" : ""} />
@@ -6709,8 +6822,32 @@ function renderMcpServers(servers) {
         </div>
       </div>
       <div class="mcp-desc">${escapeHtml(srv.description || "Custom MCP Tool Server")}</div>
-      <div class="mcp-cmd-box font-mono-target">${escapeHtml(srv.command)}</div>
+      <div class="mcp-cmd-box font-mono-target">${escapeHtml(srv.command)}${envHintHtml}</div>
+      <div class="mcp-tool-drawer" hidden></div>
     `;
+
+    const drawerEl = card.querySelector(".mcp-tool-drawer");
+    const btnInspect = card.querySelector(".btn-inspect-mcp-tools");
+    const toggleToolDrawer = async () => {
+      if (!srv.live_connected || !drawerEl) return;
+      if (_mcpExpandedToolDrawers.has(srv.name) && !drawerEl.hidden) {
+        _mcpExpandedToolDrawers.delete(srv.name);
+        drawerEl.hidden = true;
+        card.classList.remove("drawer-open");
+        if (btnInspect) btnInspect.textContent = "Inspect Tools";
+      } else {
+        _mcpExpandedToolDrawers.add(srv.name);
+        if (btnInspect) btnInspect.textContent = "Hide Tools";
+        await _loadAndRenderServerToolDrawer(card, srv, drawerEl);
+      }
+    };
+
+    card.querySelector(".btn-toggle-mcp-tools")?.addEventListener("click", toggleToolDrawer);
+    btnInspect?.addEventListener("click", toggleToolDrawer);
+
+    if (isExpanded && drawerEl) {
+      _loadAndRenderServerToolDrawer(card, srv, drawerEl);
+    }
 
     const btnConn = card.querySelector(".btn-connect-mcp");
     if (btnConn) {
@@ -6800,6 +6937,7 @@ function renderMcpServers(servers) {
         });
         const d = await res.json();
         if (d.success) {
+          _mcpExpandedToolDrawers.delete(srv.name);
           showToast(`Disconnected MCP Server "${srv.name}"`, "success");
           loadMcpServers();
         }
@@ -6812,19 +6950,449 @@ function renderMcpServers(servers) {
   });
 }
 
+let _mcpFormMode = "guided";
+
+function setMcpFormMode(mode) {
+  const nextMode = mode === "json" ? "json" : "guided";
+  _mcpFormMode = nextMode;
+  const tabGuided = document.getElementById("tab-mcp-guided");
+  const tabJson = document.getElementById("tab-mcp-json");
+  const guidedPanel = document.getElementById("mcp-guided-panel");
+  const jsonPanel = document.getElementById("mcp-json-panel");
+
+  if (tabGuided) {
+    tabGuided.classList.toggle("active", nextMode === "guided");
+    tabGuided.setAttribute("aria-selected", nextMode === "guided" ? "true" : "false");
+  }
+  if (tabJson) {
+    tabJson.classList.toggle("active", nextMode === "json");
+    tabJson.setAttribute("aria-selected", nextMode === "json" ? "true" : "false");
+  }
+  if (guidedPanel) guidedPanel.hidden = nextMode !== "guided";
+  if (jsonPanel) jsonPanel.hidden = nextMode !== "json";
+  if (mcpNameInput) mcpNameInput.required = nextMode === "guided";
+  if (mcpCmdInput) mcpCmdInput.required = nextMode === "guided";
+}
+
+function addMcpEnvRow(key = "", val = "") {
+  const rowsEl = document.getElementById("mcp-env-rows");
+  if (!rowsEl) return;
+  const row = document.createElement("div");
+  row.className = "mcp-env-row";
+  row.innerHTML = `
+    <input type="text" class="form-input font-mono-target mcp-env-key" placeholder="ENV_KEY (e.g. NODE_ENV)" value="${escapeHtml(key)}" />
+    <input type="text" class="form-input font-mono-target mcp-env-val" placeholder="Value" value="${escapeHtml(val)}" />
+    <button type="button" class="btn btn-secondary btn-xs btn-remove-mcp-env" title="Remove variable">&times;</button>
+  `;
+  row.querySelector(".btn-remove-mcp-env")?.addEventListener("click", () => row.remove());
+  rowsEl.appendChild(row);
+}
+
+function collectMcpEnvRows() {
+  const env = {};
+  const rowsEl = document.getElementById("mcp-env-rows");
+  if (!rowsEl) return env;
+  rowsEl.querySelectorAll(".mcp-env-row").forEach((row) => {
+    const k = (row.querySelector(".mcp-env-key")?.value || "").trim();
+    const v = (row.querySelector(".mcp-env-val")?.value || "");
+    if (k) env[k] = v;
+  });
+  return env;
+}
+
+function clearMcpEnvRows() {
+  const rowsEl = document.getElementById("mcp-env-rows");
+  if (rowsEl) rowsEl.innerHTML = "";
+}
+
+function _renderMcpProbePreview(results) {
+  const box = document.getElementById("mcp-probe-preview-box");
+  if (!box) return;
+  const items = Array.isArray(results) ? results : [];
+  if (items.length === 0) {
+    box.hidden = true;
+    box.innerHTML = "";
+    return;
+  }
+  const totalTools = items.reduce((acc, it) => acc + Number(it.tools_count || 0), 0);
+  box.hidden = false;
+  box.innerHTML = `
+    <div class="mcp-probe-header">
+      <span>PRE-SAVE PROBE PREVIEW &bull; ${items.length} server(s), ${totalTools} tool(s) discovered (not saved)</span>
+      <button type="button" class="btn btn-secondary btn-xs" id="btn-close-mcp-probe">Close Preview</button>
+    </div>
+    ${items.map((r, sIdx) => {
+      const statusPill = r.ok
+        ? `<span class="mcp-policy-pill live">${Number(r.tools_count || 0)} Tools</span>`
+        : `<span class="mcp-detected-err-badge">Probe Failed</span>`;
+      const bodyHtml = r.ok
+        ? _buildMcpToolsListHtml(r.tools || [], `mcp-probe-${sIdx}`)
+        : `<div class="text-xs" style="color: var(--accent-red);">${escapeHtml(r.error || "Unable to connect to server.")}</div>`;
+      return `
+        <div class="mcp-probe-server-block">
+          <div class="flex-between">
+            <div class="flex-center-gap">
+              <strong class="font-mono-target" style="font-size: 12.5px;">${escapeHtml(r.name || "server")}</strong>
+              <span class="transport-badge">${escapeHtml(String(r.transport || "stdio").toUpperCase())}</span>
+              ${statusPill}
+            </div>
+            ${r.protocol_version ? `<span class="text-muted font-mono-target" style="font-size: 11px;">MCP ${escapeHtml(r.protocol_version)}</span>` : ""}
+          </div>
+          ${bodyHtml}
+        </div>
+      `;
+    }).join("")}
+  `;
+  box.querySelector("#btn-close-mcp-probe")?.addEventListener("click", () => {
+    box.hidden = true;
+    box.innerHTML = "";
+  });
+  _wireMcpSchemaToggles(box);
+}
+
+function _parseMcpJsonForPreview(rawText) {
+  const txt = String(rawText || "").trim();
+  if (!txt) {
+    return { empty: true, valid: false, error: "", servers: [] };
+  }
+  let obj;
+  try {
+    obj = JSON.parse(txt);
+  } catch (err) {
+    return { empty: false, valid: false, error: `Invalid JSON: ${err.message}`, servers: [] };
+  }
+  if (!obj || typeof obj !== "object" || !obj.mcpServers || typeof obj.mcpServers !== "object" || Array.isArray(obj.mcpServers)) {
+    return { empty: false, valid: false, error: 'Root object must contain a "mcpServers" map.', servers: [] };
+  }
+  const entries = Object.entries(obj.mcpServers);
+  if (entries.length === 0) {
+    return { empty: false, valid: false, error: '"mcpServers" has no server entries.', servers: [] };
+  }
+  const servers = entries.map(([name, cfg]) => {
+    if (!cfg || typeof cfg !== "object") {
+      return { name, valid: false, transport: "STDIO", secretKeys: [], safeEnvKeys: [], error: "Invalid entry" };
+    }
+    const url = String(cfg.url || cfg.serverUrl || cfg.httpUrl || "").trim();
+    const isHttp = Boolean(url) || ["http", "sse", "streamable_http", "streamable-http"].includes(String(cfg.transport || cfg.type || "").toLowerCase());
+    const cmd = String(cfg.command || "").trim();
+    const valid = isHttp ? Boolean(url) : Boolean(cmd);
+    const secretKeys = [];
+    const safeEnvKeys = [];
+    if (cfg.env && typeof cfg.env === "object") {
+      Object.entries(cfg.env).forEach(([k, v]) => {
+        if (_MCP_SECRET_ENV_KEY_RE.test(k) || /^(?:ghp_|gho_|github_pat_|sk-|fc-|tvly-|xox[baprs]-)/i.test(String(v || ""))) {
+          secretKeys.push(k);
+        } else {
+          safeEnvKeys.push(k);
+        }
+      });
+    }
+    if (cfg.headers && typeof cfg.headers === "object") {
+      Object.keys(cfg.headers).forEach((hk) => {
+        if (_MCP_SECRET_HDR_KEY_RE.test(hk)) {
+          secretKeys.push(`header:${hk}`);
+        }
+      });
+    }
+    return {
+      name,
+      valid,
+      transport: isHttp ? "HTTP/SSE" : "STDIO",
+      secretKeys,
+      safeEnvKeys,
+      error: valid ? "" : (isHttp ? "Missing url" : "Missing command"),
+    };
+  });
+  return { empty: false, valid: servers.some((s) => s.valid), error: "", servers };
+}
+
+function updateMcpJsonPreview() {
+  const ta = document.getElementById("mcp-json-input");
+  const statusBadge = document.getElementById("mcp-json-status-badge");
+  const detectedEl = document.getElementById("mcp-json-detected-list");
+  const btnProbe = document.getElementById("btn-mcp-json-probe");
+  const btnImport = document.getElementById("btn-mcp-json-import");
+  if (!ta || !statusBadge || !detectedEl) return;
+
+  const parsed = _parseMcpJsonForPreview(ta.value);
+  if (parsed.empty) {
+    statusBadge.textContent = "Paste or upload JSON";
+    statusBadge.className = "mcp-json-status";
+    detectedEl.innerHTML = `<span class="text-muted">Paste an LM Studio, Claude Desktop, or Cursor mcp.json snippet above to preview servers and detected DPAPI vault secrets.</span>`;
+    if (btnProbe) btnProbe.disabled = true;
+    if (btnImport) {
+      btnImport.disabled = true;
+      btnImport.textContent = "Import & Connect";
+    }
+    return;
+  }
+
+  if (parsed.error) {
+    statusBadge.textContent = "Invalid JSON";
+    statusBadge.className = "mcp-json-status invalid";
+    detectedEl.innerHTML = `<span class="mcp-detected-err-badge">${escapeHtml(parsed.error)}</span>`;
+    if (btnProbe) btnProbe.disabled = true;
+    if (btnImport) {
+      btnImport.disabled = true;
+      btnImport.textContent = "Import & Connect";
+    }
+    return;
+  }
+
+  const validCount = parsed.servers.filter((s) => s.valid).length;
+  statusBadge.textContent = "Valid JSON";
+  statusBadge.className = "mcp-json-status valid";
+  detectedEl.innerHTML = `
+    <span class="mcp-detected-label">Detected (${parsed.servers.length}):</span>
+    ${parsed.servers.map((srv) => {
+      let badgeHtml = `<span class="mcp-detected-safe-badge">Safe Env</span>`;
+      if (!srv.valid) {
+        badgeHtml = `<span class="mcp-detected-err-badge">${escapeHtml(srv.error || "Invalid")}</span>`;
+      } else if (srv.secretKeys.length > 0) {
+        const previewKeys = srv.secretKeys.slice(0, 2).join(", ") + (srv.secretKeys.length > 2 ? ` +${srv.secretKeys.length - 2}` : "");
+        badgeHtml = `<span class="mcp-detected-secret-badge">${srv.secretKeys.length} secret${srv.secretKeys.length === 1 ? "" : "s"} -&gt; DPAPI Vault: ${escapeHtml(previewKeys)}</span>`;
+      }
+      return `
+        <div class="mcp-detected-chip ${srv.valid ? "" : "invalid"}">
+          <span class="mcp-detected-name">${escapeHtml(srv.name)}</span>
+          <span class="transport-badge">${escapeHtml(srv.transport)}</span>
+          ${badgeHtml}
+        </div>
+      `;
+    }).join("")}
+  `;
+
+  if (btnProbe) btnProbe.disabled = validCount === 0;
+  if (btnImport) {
+    btnImport.disabled = validCount === 0;
+    btnImport.textContent = validCount > 0 ? `Import & Connect ${validCount} Server${validCount === 1 ? "" : "s"}` : "Import & Connect";
+  }
+}
+
 function setupMcpForm() {
   if (!formAddMcp) return;
+
+  // Dual-mode tabs
+  document.getElementById("tab-mcp-guided")?.addEventListener("click", () => setMcpFormMode("guided"));
+  document.getElementById("tab-mcp-json")?.addEventListener("click", () => setMcpFormMode("json"));
+  setMcpFormMode("guided");
+
+  // Dynamic non-secret env rows
+  document.getElementById("btn-add-mcp-env")?.addEventListener("click", () => addMcpEnvRow());
+
+  // mcp.json live preview & file upload
+  const jsonInput = document.getElementById("mcp-json-input");
+  const jsonFileInput = document.getElementById("mcp-json-file-input");
+  jsonInput?.addEventListener("input", updateMcpJsonPreview);
+  jsonFileInput?.addEventListener("change", (ev) => {
+    const file = ev.target?.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (jsonInput) {
+        jsonInput.value = String(reader.result || "");
+        updateMcpJsonPreview();
+      }
+      showToast(`Loaded "${file.name}" into mcp.json editor.`, "info");
+    };
+    reader.onerror = () => showToast(`Failed to read "${file.name}"`, "error");
+    reader.readAsText(file);
+    ev.target.value = "";
+  });
+
+  // Guided Form: Test & Preview (ephemeral probe, zero persistence)
+  const btnGuidedProbe = document.getElementById("btn-mcp-test-preview");
+  btnGuidedProbe?.addEventListener("click", async () => {
+    const name = (mcpNameInput?.value || "").trim() || "preview-mcp";
+    const transport = mcpTransportSelect?.value || "stdio";
+    const command = (mcpCmdInput?.value || "").trim();
+    const toolsetsRaw = (document.getElementById("mcp-toolsets-input")?.value || "").trim();
+    const secretEnvVar = (document.getElementById("mcp-secret-env-input")?.value || "").trim();
+    const secretVal = (document.getElementById("mcp-secret-input")?.value || "").trim();
+    const readOnly = !!document.getElementById("mcp-readonly-check")?.checked;
+    const lockdownMode = !!document.getElementById("mcp-lockdown-check")?.checked;
+    const toolsets = toolsetsRaw ? toolsetsRaw.split(",").map((s) => s.trim()).filter(Boolean) : [];
+    const env = collectMcpEnvRows();
+
+    if (!command) {
+      showToast("Enter a command or endpoint URL to Test & Preview.", "warning");
+      return;
+    }
+
+    const ok = await showPaiConfirm({
+      title: "Test & Preview MCP Server",
+      badge: "Probe (15s)",
+      badgeTone: "info",
+      message: `Start a temporary ephemeral session for "${name}" (${transport.toUpperCase()}) to discover tools?`,
+      safetyNote: `Command/Endpoint: ${command}. Nothing is saved to mcp_servers.json; child processes terminate immediately after discovery.`,
+      confirmText: "Run Test & Preview",
+      cancelText: "Cancel",
+    });
+    if (!ok) return;
+
+    btnGuidedProbe.disabled = true;
+    const prevText = btnGuidedProbe.textContent;
+    btnGuidedProbe.textContent = "Probing...";
+    try {
+      const res = await fetch(`${API_BASE}/api/mcp/probe`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name,
+          transport,
+          command,
+          toolsets,
+          read_only: readOnly,
+          lockdown_mode: lockdownMode,
+          secret_env_var: secretEnvVar,
+          secret_value: secretVal,
+          env,
+          confirm: true,
+        }),
+      });
+      const data = await res.json();
+      if (data.success && Array.isArray(data.results)) {
+        _renderMcpProbePreview(data.results);
+        const cnt = Number(data.results[0]?.tools_count || 0);
+        showToast(`Probe succeeded: discovered ${cnt} tool(s) from "${name}".`, "success", "MCP Probe");
+      } else {
+        _renderMcpProbePreview([{ name, transport, ok: false, tools_count: 0, tools: [], error: data.error || "Probe failed" }]);
+        showToast(`Probe failed: ${data.error || "Unknown error"}`, "error");
+      }
+    } catch (err) {
+      showToast(`Probe error: ${err.message}`, "error");
+    } finally {
+      btnGuidedProbe.disabled = false;
+      btnGuidedProbe.textContent = prevText;
+    }
+  });
+
+  // mcp.json Import: Test & Preview
+  const btnJsonProbe = document.getElementById("btn-mcp-json-probe");
+  btnJsonProbe?.addEventListener("click", async () => {
+    const rawJson = (jsonInput?.value || "").trim();
+    const parsed = _parseMcpJsonForPreview(rawJson);
+    if (!parsed.valid) {
+      showToast(parsed.error || "Enter valid mcp.json first.", "warning");
+      return;
+    }
+    const validServers = parsed.servers.filter((s) => s.valid);
+    const ok = await showPaiConfirm({
+      title: "Test & Preview mcp.json Servers",
+      badge: "Probe (15s)",
+      badgeTone: "info",
+      message: `Probe ${validServers.length} server(s) from mcp.json in ephemeral sessions to preview tools?`,
+      safetyNote: "No configuration or secrets are persisted during Test & Preview; all child processes terminate after discovery.",
+      confirmText: `Probe ${validServers.length} Server(s)`,
+      cancelText: "Cancel",
+    });
+    if (!ok) return;
+
+    btnJsonProbe.disabled = true;
+    const prevText = btnJsonProbe.textContent;
+    btnJsonProbe.textContent = "Probing...";
+    try {
+      const res = await fetch(`${API_BASE}/api/mcp/probe`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mcp_json: rawJson, confirm: true }),
+      });
+      const data = await res.json();
+      if (Array.isArray(data.results)) {
+        _renderMcpProbePreview(data.results);
+        const okCount = data.results.filter((r) => r.ok).length;
+        showToast(`Probed ${okCount}/${data.results.length} server(s) successfully.`, okCount > 0 ? "success" : "warning", "mcp.json Probe");
+      } else {
+        showToast(`Probe failed: ${data.error || "Unknown error"}`, "error");
+      }
+    } catch (err) {
+      showToast(`Probe error: ${err.message}`, "error");
+    } finally {
+      btnJsonProbe.disabled = false;
+      btnJsonProbe.textContent = prevText;
+      updateMcpJsonPreview();
+    }
+  });
+
+  // mcp.json Import: Import & Connect
+  const btnJsonImport = document.getElementById("btn-mcp-json-import");
+  btnJsonImport?.addEventListener("click", async () => {
+    const rawJson = (jsonInput?.value || "").trim();
+    const parsed = _parseMcpJsonForPreview(rawJson);
+    if (!parsed.valid) {
+      showToast(parsed.error || "Enter valid mcp.json first.", "warning");
+      return;
+    }
+    const validServers = parsed.servers.filter((s) => s.valid);
+    const totalSecrets = validServers.reduce((acc, s) => acc + s.secretKeys.length, 0);
+    const ok = await showPaiConfirm({
+      title: "Import & Connect mcp.json Servers",
+      badge: "mcp.json",
+      badgeTone: "warn",
+      message: `Import and connect ${validServers.length} MCP server(s) into HUGUR's capability firewall?`,
+      safetyNote: totalSecrets > 0
+        ? `${totalSecrets} detected secret(s) will be encrypted in DPAPI Vault and stripped from mcp_servers.json.`
+        : "All commands and endpoint URLs are validated before launching; child environments are scrubbed.",
+      confirmText: `Import & Connect ${validServers.length} Server(s)`,
+      cancelText: "Cancel",
+    });
+    if (!ok) return;
+
+    btnJsonImport.disabled = true;
+    const prevText = btnJsonImport.textContent;
+    btnJsonImport.textContent = "Importing...";
+    try {
+      const res = await fetch(`${API_BASE}/api/mcp/import`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mcp_json: rawJson, connect_now: true, confirm: true }),
+      });
+      const data = await res.json();
+      if (data.success) {
+        const failedConn = (data.results || []).filter((r) => r.saved && !r.connected);
+        if (failedConn.length > 0) {
+          showToast(
+            `Imported ${data.imported_count} server(s), connected ${data.connected_count}. ${failedConn.map((r) => `${r.name}: ${r.error}`).join("; ")}`,
+            "warning",
+            "mcp.json Imported"
+          );
+        } else {
+          showToast(`Imported & connected ${data.connected_count}/${data.imported_count} MCP server(s)!`, "success", "mcp.json Imported");
+          if (jsonInput) jsonInput.value = "";
+          _renderMcpProbePreview([]);
+        }
+        loadMcpServers();
+        syncDynamicMcpPromptsToSlashCommands();
+      } else {
+        showToast(`Import failed: ${data.error || "No valid servers imported"}`, "error");
+      }
+    } catch (err) {
+      showToast(`Import error: ${err.message}`, "error");
+    } finally {
+      btnJsonImport.disabled = false;
+      btnJsonImport.textContent = prevText;
+      updateMcpJsonPreview();
+    }
+  });
+
+  // Guided Form Submit: Save & Auto-Connect
   formAddMcp.addEventListener("submit", async (e) => {
     e.preventDefault();
+    if (_mcpFormMode === "json") {
+      btnJsonImport?.click();
+      return;
+    }
     const name = mcpNameInput.value.trim();
     const transport = mcpTransportSelect.value;
     const command = mcpCmdInput.value.trim();
     const description = mcpDescInput.value.trim();
     const toolsetsRaw = (document.getElementById("mcp-toolsets-input")?.value || "").trim();
+    const secretEnvVar = (document.getElementById("mcp-secret-env-input")?.value || "").trim();
     const secretVal = (document.getElementById("mcp-secret-input")?.value || "").trim();
     const readOnly = !!document.getElementById("mcp-readonly-check")?.checked;
     const lockdownMode = !!document.getElementById("mcp-lockdown-check")?.checked;
     const toolsets = toolsetsRaw ? toolsetsRaw.split(",").map((s) => s.trim()).filter(Boolean) : [];
+    const env = collectMcpEnvRows();
 
     if (!name || !command) {
       showToast("Server name and command/URL are required", "warning");
@@ -6832,16 +7400,18 @@ function setupMcpForm() {
     }
 
     const ok = await showPaiConfirm({
-      title: "Register MCP Server",
+      title: "Register & Connect MCP Server",
       badge: "MCP",
       badgeTone: "warn",
-      message: `Register "${name}" (${transport.toUpperCase()}) with HUGUR's capability firewall?`,
-      safetyNote: `Command/Endpoint: ${command}${readOnly ? " [Read-Only]" : ""}${lockdownMode ? " [Lockdown]" : ""}`,
-      confirmText: "Approve & Save",
+      message: `Register and connect "${name}" (${transport.toUpperCase()}) with HUGUR's capability firewall?`,
+      safetyNote: `Command/Endpoint: ${command}${secretEnvVar ? ` [Vault Env: ${secretEnvVar}]` : ""}${readOnly ? " [Read-Only]" : ""}${lockdownMode ? " [Lockdown]" : ""}`,
+      confirmText: "Approve, Save & Connect",
       cancelText: "Cancel",
     });
     if (!ok) return;
 
+    const btnSubmit = document.getElementById("btn-mcp-save-connect");
+    if (btnSubmit) btnSubmit.disabled = true;
     try {
       const res = await fetch(`${API_BASE}/api/mcp/save`, {
         method: "POST",
@@ -6854,26 +7424,42 @@ function setupMcpForm() {
           toolsets,
           read_only: readOnly,
           lockdown_mode: lockdownMode,
+          secret_env_var: secretEnvVar,
           secret_value: secretVal,
+          env,
+          connect_now: true,
           confirm: true,
         }),
       });
       const data = await res.json();
       if (data.success) {
-        showToast(`MCP Server "${name}" saved safely!`, "success", "MCP Registered");
+        if (data.live && data.live.connected) {
+          showToast(`MCP Server "${name}" saved and live (${Number(data.live.tools_count || 0)} tools)!`, "success", "MCP Connected");
+          syncDynamicMcpPromptsToSlashCommands();
+        } else if (data.live && data.live.error) {
+          showToast(`Saved "${name}", but live connect failed: ${data.live.error}`, "warning", "Saved (Offline)");
+        } else {
+          showToast(`MCP Server "${name}" saved safely!`, "success", "MCP Registered");
+        }
         mcpNameInput.value = "";
         mcpCmdInput.value = "";
         mcpDescInput.value = "";
         const tsEl = document.getElementById("mcp-toolsets-input");
+        const secEnvEl = document.getElementById("mcp-secret-env-input");
         const secEl = document.getElementById("mcp-secret-input");
         if (tsEl) tsEl.value = "";
+        if (secEnvEl) secEnvEl.value = "";
         if (secEl) secEl.value = "";
+        clearMcpEnvRows();
+        _renderMcpProbePreview([]);
         loadMcpServers();
       } else {
-        showToast(`Failed to connect MCP server: ${data.error || "Unknown error"}`, "error");
+        showToast(`Failed to save MCP server: ${data.error || "Unknown error"}`, "error");
       }
     } catch (err) {
       showToast(`Connection error: ${err.message}`, "error");
+    } finally {
+      if (btnSubmit) btnSubmit.disabled = false;
     }
   });
 }

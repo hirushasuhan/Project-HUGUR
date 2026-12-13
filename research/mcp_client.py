@@ -468,12 +468,6 @@ class StdioMCPTransport(MCPTransport):
 
     def close(self) -> None:
         if self._proc:
-            for pipe in (self._proc.stdin, self._proc.stdout, self._proc.stderr):
-                if pipe is not None:
-                    try:
-                        pipe.close()
-                    except Exception:
-                        pass
             try:
                 self._proc.terminate()
                 self._proc.wait(timeout=2)
@@ -482,6 +476,12 @@ class StdioMCPTransport(MCPTransport):
                     self._proc.kill()
                 except Exception:
                     pass
+            for pipe in (self._proc.stdin, self._proc.stdout, self._proc.stderr):
+                if pipe is not None:
+                    try:
+                        pipe.close()
+                    except Exception:
+                        pass
             self._proc = None
 
 
