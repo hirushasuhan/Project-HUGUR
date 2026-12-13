@@ -107,7 +107,7 @@ jobs:
 
       - name: Verify Unsafe Isolation (win32.rs only per ADR-009)
         run: |
-          $unsafe_matches = Get-ChildItem -Path core/src -Filter "*.rs" | Where-Object { $_.Name -ne "win32.rs" } | Select-String -Pattern "unsafe\s*(\{|fn|trait|impl)"
+          $unsafe_matches = Get-ChildItem -Path core/src -Filter "*.rs" -Recurse | Where-Object { $_.Name -ne "win32.rs" } | Select-String -Pattern "unsafe\s*(\{|fn|trait|impl)"
           if ($unsafe_matches) {
             Write-Error "CRITICAL: Unsafe code detected outside win32.rs: $unsafe_matches"
             exit 1
@@ -339,5 +339,95 @@ jobs:
                   if not any(allowed in reason_str for allowed in ALLOWED_SKIP_REASONS):
                       sys.exit(f'FATAL: Linux differential test \'{test_case}\' skipped with unauthorized reason: {reason_str}')
               print(f'SUCCESS: All {result.testsRun} differential tests passed on Linux with PAI_USE_RUST_CORE={flag_val} ({len(result.skipped)} allowed skips).')
+          "
+
+      - name: Run Cross-Platform Rust Verifier, Launcher & Payload Suites on Linux
+        run: |
+          python tools/test_rust_verifier_e2e.py -v
+          python tools/test_build_payload.py -v
+
+  packaging-ci:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'  # Pinned CI Python runtime (Finding DZ)
+
+      - name: Install Python dependencies
+        working-directory: research
+        run: |
+          python -m pip install --upgrade pip
+          if (Test-Path requirements.txt) { pip install -r requirements.txt }
+          pip install cryptography
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build Release Rust Binaries (pai-core, hugur-core, pai-launcher)
+        working-directory: core
+        run: |
+          cargo build --release --bin pai-core --bin hugur-core --bin pai-launcher
+
+      - name: Install Inno Setup Compiler
+        run: |
+          choco install innosetup -y --no-progress
+
+      - name: Download and Verify Pinned Embeddable Python Zip
+        run: |
+          python -c "
+          import hashlib, json, os, tempfile, urllib.request
+          from pathlib import Path
+          pins = json.loads(Path('packaging/release_pins.json').read_text(encoding='utf-8'))['python_embed']
+          version = pins['version']
+          url = pins['source_url']
+          expected_sha = pins['sha256'].lower()
+          dest = Path(tempfile.gettempdir()) / f'python-{version}-embed-amd64.zip'
+          print(f'Downloading {url} -> {dest}')
+          urllib.request.urlretrieve(url, dest)
+          h = hashlib.sha256()
+          with open(dest, 'rb') as f:
+              while chunk := f.read(65536):
+                  h.update(chunk)
+          actual = h.hexdigest().lower()
+          if actual != expected_sha:
+              dest.unlink(missing_ok=True)
+              raise SystemExit(f'FATAL: Python embed zip SHA-256 mismatch: got {actual}, expected {expected_sha}')
+          print(f'Verified {dest.name} SHA-256: {actual}')
+          "
+
+      - name: Build Rust Standalone Launcher (dist/bin/pai.exe)
+        run: |
+          python packaging/build_launcher.py --out dist/bin/pai.exe
+
+      - name: Run Packaging, Launcher, Verifier & Installer Test Suites (Zero Skips)
+        run: |
+          python -c "
+          import sys, unittest
+          sys.path.insert(0, 'tools')
+          suites_to_run = [
+              'test_rust_verifier_e2e',
+              'test_build_payload',
+              'test_launcher_and_zip',
+              'test_installer_p5',
+          ]
+          loader = unittest.TestLoader()
+          for mod_name in suites_to_run:
+              print(f'=== RUNNING PACKAGING SUITE: {mod_name} ===', flush=True)
+              suite = loader.loadTestsFromName(mod_name)
+              result = unittest.TextTestRunner(verbosity=2).run(suite)
+              if not result.wasSuccessful():
+                  sys.exit(f'FATAL: {mod_name} failed (failures={len(result.failures)}, errors={len(result.errors)})')
+              if result.testsRun == 0:
+                  sys.exit(f'FATAL: Zero tests executed in {mod_name}')
+              if len(result.skipped) > 0:
+                  reasons = ', '.join(f'{t}: {r}' for t, r in result.skipped)
+                  sys.exit(f'FATAL: {len(result.skipped)} unauthorized skips in {mod_name}: {reasons}')
+              print(f'SUCCESS: {mod_name} passed all {result.testsRun} tests with 0 skips.', flush=True)
           "
 

@@ -13,6 +13,10 @@ path = "src/main.rs"
 name = "pai-core"
 path = "src/main.rs"
 
+[[bin]]
+name = "pai-launcher"
+path = "src/bin/pai_launcher.rs"
+
 [dependencies]
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["arbitrary_precision"] }
@@ -20,6 +24,8 @@ serde_json = { version = "1.0", features = ["arbitrary_precision"] }
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.52", features = [
     "Win32_Foundation",
+    "Win32_System_Console",
+    "Win32_System_LibraryLoader",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
     "Win32_System_Power",
@@ -27,4 +33,10 @@ windows-sys = { version = "0.52", features = [
 
 [dev-dependencies]
 serde_json = { version = "1.0", features = ["arbitrary_precision"] }
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+strip = "symbols"
+
 
