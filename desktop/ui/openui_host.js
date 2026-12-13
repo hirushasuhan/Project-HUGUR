@@ -19,6 +19,9 @@
    * Strip any `]]>openui:scripts` blocks (HUGUR blocks dynamic script payloads).
    */
   function stripScriptsMarker(dsl) {
+    if (global.HugurMarkdownCore && typeof global.HugurMarkdownCore.stripScriptsMarker === "function") {
+      return global.HugurMarkdownCore.stripScriptsMarker(dsl);
+    }
     if (!dsl) return "";
     return String(dsl).replace(_SCRIPTS_MARKER_RE, "").trim();
   }
@@ -29,6 +32,9 @@
    * and bare top-level `root = Card(...)` programs if the model omits fences.
    */
   function parseHybridSegments(rawText, isStreaming) {
+    if (global.HugurMarkdownCore && typeof global.HugurMarkdownCore.parseHybridSegments === "function") {
+      return global.HugurMarkdownCore.parseHybridSegments(rawText, isStreaming);
+    }
     const text = String(rawText || "");
     if (!text.trim()) return [];
 
@@ -109,6 +115,9 @@
   }
 
   function hasOpenUISegments(rawText) {
+    if (global.HugurMarkdownCore && typeof global.HugurMarkdownCore.hasOpenUISegments === "function") {
+      return global.HugurMarkdownCore.hasOpenUISegments(rawText);
+    }
     if (!rawText) return false;
     if (/```(?:openui-lang|openui)\b/i.test(rawText)) return true;
     if (!rawText.includes("```") && /^\s*root\s*=\s*(?:Card|Stack)\s*\(/m.test(rawText)) return true;
@@ -188,26 +197,19 @@
     );
   }
 
-  function _createOpenUIElement(opts) {
-    const OUI = global.__HugurOpenUI;
-    if (!OUI) return null;
-    const { React, Renderer, ThemeProvider, hugurFullLibrary } = OUI;
-    const {
-      response,
-      isStreaming,
-      initialState,
-      onStateUpdate,
-      onContinueChat,
-      onError,
-      onConfirmMutation,
-    } = opts;
-
-    const handleAction = (ev) => {
+  function _createHandleAction(callbacksRef) {
+    return (ev) => {
       if (!ev || typeof ev !== "object") return;
+      const OUI = global.__HugurOpenUI;
       const t = String(ev.type || "").toLowerCase();
       if (t === "open_url") {
         const rawUrl = ev.params?.url || ev.url || "";
-        const safe = typeof global.sanitizeUrl === "function" ? global.sanitizeUrl(rawUrl) : OUI.sanitizeHref(rawUrl);
+        const safe =
+          typeof global.sanitizeUrl === "function"
+            ? global.sanitizeUrl(rawUrl)
+            : OUI && typeof OUI.sanitizeHref === "function"
+              ? OUI.sanitizeHref(rawUrl)
+              : "#";
         if (safe && safe !== "#") {
           try {
             if (typeof global.hugurOpenExternalUrl === "function" && /^https?:\/\//i.test(safe)) {
@@ -229,17 +231,28 @@
         t === "custom"
       ) {
         const msg = _formatFormSubmissionMessage(ev);
+        const onContinueChat = callbacksRef && callbacksRef.onContinueChat;
         if (msg && typeof onContinueChat === "function") {
           onContinueChat(msg, ev);
         }
       }
     };
+  }
 
-    const toolProvider = _buildToolProvider(onConfirmMutation);
+  function _createOpenUIElement(opts, record, themeMode) {
+    const OUI = global.__HugurOpenUI;
+    if (!OUI) return null;
+    const { React, Renderer, ThemeProvider, hugurFullLibrary } = OUI;
+    const { response, isStreaming, initialState } = opts;
+
+    const handleAction = record ? record.handleAction : _createHandleAction(opts);
+    const toolProvider = record ? record.toolProvider : _buildToolProvider(opts.onConfirmMutation);
+    const onStateUpdate = record ? record.onStateUpdate : opts.onStateUpdate;
+    const onError = record ? record.onError : opts.onError;
 
     return React.createElement(
       ThemeProvider,
-      { mode: _currentThemeMode() },
+      { mode: themeMode || _currentThemeMode() },
       React.createElement(
         "div",
         { className: "hugur-openui-root" },
@@ -268,11 +281,24 @@
     mountOrUpdate(containerEl, opts) {
       if (!containerEl) return false;
       const OUI = global.__HugurOpenUI;
+      const safeOpts = opts || {};
+      const normalizedResponse = stripScriptsMarker(safeOpts.response || "");
+      const streamingFlag = !!safeOpts.isStreaming;
+      const themeMode = _currentThemeMode();
+      const initialState = safeOpts.initialState || undefined;
+
       if (!this.isAvailable()) {
         // Fallback when bundle failed to load: render preformatted openui-lang source cleanly
-        containerEl.innerHTML = `<pre class="hugur-openui-source-pre"></pre>`;
-        const pre = containerEl.querySelector("pre");
-        if (pre) pre.textContent = stripScriptsMarker(opts.response || "");
+        const existingPre = containerEl.querySelector("pre.hugur-openui-source-pre");
+        if (existingPre) {
+          if (existingPre.textContent !== normalizedResponse) {
+            existingPre.textContent = normalizedResponse;
+          }
+        } else {
+          containerEl.innerHTML = `<pre class="hugur-openui-source-pre"></pre>`;
+          const pre = containerEl.querySelector("pre");
+          if (pre) pre.textContent = normalizedResponse;
+        }
         return false;
       }
 
@@ -280,14 +306,75 @@
       if (!record) {
         containerEl.classList.add("hugur-openui-slot");
         const reactRoot = OUI.createRoot(containerEl);
-        record = { reactRoot, lastOpts: opts };
+        const callbacksRef = {
+          onContinueChat: safeOpts.onContinueChat,
+          onConfirmMutation: safeOpts.onConfirmMutation,
+          onStateUpdate: safeOpts.onStateUpdate,
+          onError: safeOpts.onError,
+        };
+        record = {
+          reactRoot,
+          callbacksRef,
+          handleAction: _createHandleAction(callbacksRef),
+          toolProvider: _buildToolProvider((toolName, args, data) => {
+            if (typeof callbacksRef.onConfirmMutation === "function") {
+              return callbacksRef.onConfirmMutation(toolName, args, data);
+            }
+            return false;
+          }),
+          onStateUpdate: (nextState) => {
+            if (typeof callbacksRef.onStateUpdate === "function") {
+              return callbacksRef.onStateUpdate(nextState);
+            }
+          },
+          onError: (err) => {
+            if (typeof callbacksRef.onError === "function") {
+              return callbacksRef.onError(err);
+            }
+          },
+          lastOpts: safeOpts,
+          lastResponse: null,
+          lastIsStreaming: null,
+          lastThemeMode: null,
+          lastInitialState: undefined,
+          hasRendered: false,
+        };
         _mountedRoots.set(containerEl, record);
       } else {
-        record.lastOpts = opts;
+        record.lastOpts = safeOpts;
+        record.callbacksRef.onContinueChat = safeOpts.onContinueChat;
+        record.callbacksRef.onConfirmMutation = safeOpts.onConfirmMutation;
+        record.callbacksRef.onStateUpdate = safeOpts.onStateUpdate;
+        record.callbacksRef.onError = safeOpts.onError;
       }
       containerEl._hugurOpenUIOwner = true;
 
-      const el = _createOpenUIElement(opts);
+      // Memoize renders: skip redundant React render when DSL, streaming flag, theme, and initialState are unchanged
+      if (
+        record.hasRendered &&
+        record.lastResponse === normalizedResponse &&
+        record.lastIsStreaming === streamingFlag &&
+        record.lastThemeMode === themeMode &&
+        record.lastInitialState === initialState
+      ) {
+        return true;
+      }
+
+      record.lastResponse = normalizedResponse;
+      record.lastIsStreaming = streamingFlag;
+      record.lastThemeMode = themeMode;
+      record.lastInitialState = initialState;
+      record.hasRendered = true;
+
+      const el = _createOpenUIElement(
+        {
+          response: normalizedResponse,
+          isStreaming: streamingFlag,
+          initialState,
+        },
+        record,
+        themeMode
+      );
       if (el) {
         record.reactRoot.render(el);
       }
@@ -311,10 +398,20 @@
     },
 
     refreshAllThemes() {
+      const themeMode = _currentThemeMode();
       document.querySelectorAll(".hugur-openui-slot").forEach((slot) => {
         const record = _mountedRoots.get(slot);
-        if (record && record.reactRoot && record.lastOpts) {
-          const el = _createOpenUIElement(record.lastOpts);
+        if (record && record.reactRoot && record.hasRendered && record.lastThemeMode !== themeMode) {
+          record.lastThemeMode = themeMode;
+          const el = _createOpenUIElement(
+            {
+              response: record.lastResponse,
+              isStreaming: record.lastIsStreaming,
+              initialState: record.lastInitialState,
+            },
+            record,
+            themeMode
+          );
           if (el) record.reactRoot.render(el);
         }
       });

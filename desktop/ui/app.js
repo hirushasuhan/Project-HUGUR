@@ -43,6 +43,9 @@ window.fetch = async function(resource, init = {}) {
 
 // Sanitizes external URLs before inserting into anchor href attributes (FINDING-09)
 function sanitizeUrl(rawUrl) {
+  if (window.HugurMarkdownCore && typeof window.HugurMarkdownCore.sanitizeUrl === "function") {
+    return window.HugurMarkdownCore.sanitizeUrl(rawUrl);
+  }
   if (!rawUrl || typeof rawUrl !== "string") return "#";
   const trimmed = rawUrl.trim();
   const lower = trimmed.toLowerCase();
@@ -190,6 +193,17 @@ const btnOpenSettings = document.getElementById("btn-open-settings");
 
 // Chat DOM
 const messagesList = document.getElementById("messages-list");
+let isMessagesListSticky = true;
+if (messagesList) {
+  messagesList.addEventListener(
+    "scroll",
+    () => {
+      const distFromBottom = messagesList.scrollHeight - messagesList.scrollTop - messagesList.clientHeight;
+      isMessagesListSticky = distFromBottom < 220;
+    },
+    { passive: true }
+  );
+}
 const chatForm = document.getElementById("chat-form");
 const chatInput = document.getElementById("chat-input");
 const btnSend = document.getElementById("btn-send");
@@ -1752,6 +1766,8 @@ function createNewChatSession(render = true) {
 
 function loadSessionMessages(session) {
   if (!session) return;
+  _invalidateStreamingMarkdownAll();
+  isMessagesListSticky = true;
   if (currentChatTitle) {
     currentChatTitle.textContent = session.title || "New Conversation";
   }
@@ -1836,6 +1852,7 @@ function switchChatSession(id) {
   if (id === activeSessionId) return;
   const session = chatSessions.find(s => s.id === id);
   if (!session) return;
+  _invalidateStreamingMarkdownAll();
   activeSessionId = id;
   localStorage.setItem("pai_active_chat_session_id", id);
   loadSessionMessages(session);
@@ -2355,6 +2372,7 @@ function stopCurrentChatGeneration() {
         body: JSON.stringify({ task_id: activeJob.taskId })
       }).catch(() => {});
     } catch (_) {}
+    _cancelStreamingMarkdownJob(activeJob.taskId);
     activeChatJobs.delete(activeJob.taskId);
     isGeneratingResponse = false;
     currentGeneratingBotId = null;
@@ -2607,58 +2625,160 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
   }
 }
 
-function renderHybridContentIntoContainer(containerEl, text, opts = {}) {
+const _mdBlockPatchCache = new WeakMap();
+let _streamingMarkdownClient = null;
+
+function _getStreamingMarkdownClient() {
+  if (!_streamingMarkdownClient && window.HugurMarkdownCore && typeof window.HugurMarkdownCore.createStreamingParseClient === "function") {
+    _streamingMarkdownClient = window.HugurMarkdownCore.createStreamingParseClient({
+      workerUrl: "markdown_worker.js",
+    });
+  }
+  return _streamingMarkdownClient;
+}
+
+function _invalidateStreamingMarkdownJob(taskId) {
+  if (_streamingMarkdownClient && taskId) {
+    _streamingMarkdownClient.invalidate(taskId);
+  }
+}
+
+function _cancelStreamingMarkdownJob(taskId) {
+  if (_streamingMarkdownClient && taskId) {
+    _streamingMarkdownClient.cancel(taskId);
+  }
+}
+
+function _invalidateStreamingMarkdownAll() {
+  if (_streamingMarkdownClient) {
+    _streamingMarkdownClient.invalidateAll();
+  }
+}
+
+/**
+ * Incrementally patch top-level Markdown block HTML fragments into containerEl
+ * so unchanged leading DOM nodes are preserved instead of replacing innerHTML wholesale.
+ */
+function patchMarkdownBlocks(containerEl, blocks) {
+  if (!containerEl) return;
+  const nextBlocks = Array.isArray(blocks) ? blocks.filter((b) => typeof b === "string" && b.trim().length > 0) : [];
+
+  if (!nextBlocks.length) {
+    if (containerEl.childNodes.length > 0) {
+      containerEl.textContent = "";
+    }
+    _mdBlockPatchCache.set(containerEl, []);
+    return;
+  }
+
+  let prevBlocks = _mdBlockPatchCache.get(containerEl);
+  if (!Array.isArray(prevBlocks) || prevBlocks.length !== containerEl.children.length) {
+    containerEl.textContent = "";
+    prevBlocks = [];
+  }
+
+  const tpl = document.createElement("template");
+  let fallbackToFull = false;
+
+  for (let i = 0; i < nextBlocks.length; i++) {
+    const html = nextBlocks[i];
+    if (i < prevBlocks.length && prevBlocks[i] === html && i < containerEl.children.length) {
+      continue;
+    }
+
+    tpl.innerHTML = html;
+    if (tpl.content.childElementCount !== 1) {
+      fallbackToFull = true;
+      break;
+    }
+    const newNode = tpl.content.firstElementChild;
+    if (i < containerEl.children.length) {
+      containerEl.replaceChild(newNode, containerEl.children[i]);
+    } else {
+      containerEl.appendChild(newNode);
+    }
+  }
+
+  if (fallbackToFull) {
+    containerEl.innerHTML = nextBlocks.join("\n");
+    _mdBlockPatchCache.set(containerEl, nextBlocks.slice());
+    return;
+  }
+
+  while (containerEl.children.length > nextBlocks.length) {
+    containerEl.removeChild(containerEl.lastElementChild);
+  }
+
+  _mdBlockPatchCache.set(containerEl, nextBlocks.slice());
+}
+
+function _getOpenUIActionCallbacks() {
+  return {
+    onContinueChat: (msgText) => {
+      if (!msgText || isSessionGenerating(activeSessionId)) return;
+      if (chatInput) {
+        chatInput.value = msgText;
+        chatForm?.requestSubmit();
+      }
+    },
+    onConfirmMutation: async (toolName, args, hitlInfo) => {
+      return showPaiConfirm({
+        title: "Approve OpenUI Action",
+        badge: "ToolBroker",
+        badgeTone: "warn",
+        message: `Execute "${toolName}" from interactive card?`,
+        safetyNote: (hitlInfo && hitlInfo.reason) || "Mutating action requires explicit confirmation.",
+        code: JSON.stringify(args || {}, null, 2),
+        confirmText: "Approve & Execute",
+        cancelText: "Decline",
+      });
+    },
+  };
+}
+
+function applyParsedHybridContent(containerEl, parsed, opts = {}) {
   if (!containerEl) return false;
-  const raw = String(text || "");
   const host = window.HugurOpenUIHost;
   const isStreaming = !!opts.isStreaming;
+  const payload = parsed || { hasOpenUI: false, blocks: [], segments: [] };
 
-  if (!host || !host.hasOpenUISegments(raw)) {
-    if (host) host.unmountContainer(containerEl);
-    containerEl.innerHTML = formatMarkdown(raw);
+  if (!host || !payload.hasOpenUI || !Array.isArray(payload.segments) || !payload.segments.length) {
+    if (containerEl.dataset && containerEl.dataset.renderMode === "hybrid") {
+      if (host) host.unmountContainer(containerEl);
+      containerEl.textContent = "";
+      _mdBlockPatchCache.delete(containerEl);
+    }
+    if (containerEl.dataset) containerEl.dataset.renderMode = "markdown";
+    patchMarkdownBlocks(containerEl, payload.blocks || []);
     return false;
   }
 
-  const segments = host.parseHybridSegments(raw, isStreaming);
-  if (!segments.length) {
-    containerEl.innerHTML = formatMarkdown(raw);
-    return false;
+  if (containerEl.dataset && containerEl.dataset.renderMode !== "hybrid") {
+    containerEl.textContent = "";
+    _mdBlockPatchCache.delete(containerEl);
+    containerEl.dataset.renderMode = "hybrid";
   }
+
+  const segments = payload.segments;
 
   // Remove excess trailing nodes if segment count shrank
   while (containerEl.children.length > segments.length) {
     const last = containerEl.lastElementChild;
     if (last) {
       host.unmountContainer(last);
+      _mdBlockPatchCache.delete(last);
       containerEl.removeChild(last);
     }
   }
 
   let hasOpenUI = false;
-  const onContinueChat = (msgText) => {
-    if (!msgText || isSessionGenerating(activeSessionId)) return;
-    if (chatInput) {
-      chatInput.value = msgText;
-      chatForm?.requestSubmit();
-    }
-  };
-  const onConfirmMutation = async (toolName, args, hitlInfo) => {
-    return showPaiConfirm({
-      title: "Approve OpenUI Action",
-      badge: "ToolBroker",
-      badgeTone: "warn",
-      message: `Execute "${toolName}" from interactive card?`,
-      safetyNote: (hitlInfo && hitlInfo.reason) || "Mutating action requires explicit confirmation.",
-      code: JSON.stringify(args || {}, null, 2),
-      confirmText: "Approve & Execute",
-      cancelText: "Decline",
-    });
-  };
+  const { onContinueChat, onConfirmMutation } = _getOpenUIActionCallbacks();
 
   segments.forEach((seg, idx) => {
     let slot = containerEl.children[idx];
     if (slot && slot.getAttribute("data-seg-type") !== seg.type) {
       host.unmountContainer(slot);
+      _mdBlockPatchCache.delete(slot);
       const replacement = document.createElement("div");
       containerEl.replaceChild(replacement, slot);
       slot = replacement;
@@ -2689,11 +2809,57 @@ function renderHybridContentIntoContainer(containerEl, text, opts = {}) {
       });
     } else {
       slot.className = "hugur-md-seg";
-      slot.innerHTML = formatMarkdown(seg.content);
+      const segBlocks = Array.isArray(seg.blocks)
+        ? seg.blocks
+        : window.HugurMarkdownCore && typeof window.HugurMarkdownCore.formatMarkdownBlocks === "function"
+          ? window.HugurMarkdownCore.formatMarkdownBlocks(seg.content)
+          : [formatMarkdown(seg.content)];
+      patchMarkdownBlocks(slot, segBlocks);
     }
   });
 
   return hasOpenUI;
+}
+
+function renderHybridContentIntoContainer(containerEl, text, opts = {}) {
+  if (!containerEl) return false;
+  const raw = String(text || "");
+  const isStreaming = !!opts.isStreaming;
+
+  if (window.HugurMarkdownCore && typeof window.HugurMarkdownCore.parseStreamingPayload === "function") {
+    const parsed = window.HugurMarkdownCore.parseStreamingPayload(raw, isStreaming);
+    return applyParsedHybridContent(containerEl, parsed, opts);
+  }
+
+  const host = window.HugurOpenUIHost;
+  if (!host || !host.hasOpenUISegments(raw)) {
+    if (host) host.unmountContainer(containerEl);
+    containerEl.innerHTML = formatMarkdown(raw);
+    return false;
+  }
+
+  const segments = host.parseHybridSegments(raw, isStreaming);
+  if (!segments.length) {
+    containerEl.innerHTML = formatMarkdown(raw);
+    return false;
+  }
+
+  return applyParsedHybridContent(
+    containerEl,
+    {
+      hasOpenUI: segments.some((s) => s.type === "openui"),
+      blocks: [],
+      segments,
+    },
+    opts
+  );
+}
+
+function _scrollMessagesListIfSticky() {
+  // Write-only auto-scroll guarded by passive scroll listener stickiness state (zero forced layout reads)
+  if (messagesList && isMessagesListSticky) {
+    messagesList.scrollTop = 1e9;
+  }
 }
 
 function renderStreamingJobPreview(jobInfo) {
@@ -2732,17 +2898,29 @@ function renderStreamingJobPreview(jobInfo) {
         body.appendChild(liveBox);
       }
     }
-    renderHybridContentIntoContainer(liveBox, jobInfo.streamText, { isStreaming: true });
-    if (messagesList) {
-      const distFromBottom = messagesList.scrollHeight - messagesList.scrollTop - messagesList.clientHeight;
-      if (distFromBottom < 220) {
-        messagesList.scrollTop = messagesList.scrollHeight;
-      }
+
+    const client = _getStreamingMarkdownClient();
+    if (client) {
+      const taskKey = jobInfo.taskId || jobInfo.botMsgId;
+      client.requestParse(taskKey, jobInfo.streamText, true, (parsed) => {
+        if (activeSessionId !== jobInfo.targetSessionId) return;
+        if (jobInfo.taskId && activeChatJobs.get(jobInfo.taskId) !== jobInfo) return;
+        const currentBotEl = document.getElementById(jobInfo.botMsgId);
+        if (!currentBotEl) return;
+        const currentLiveBox = currentBotEl.querySelector(".stream-live-content");
+        if (!currentLiveBox) return;
+        applyParsedHybridContent(currentLiveBox, parsed, { isStreaming: true });
+        _scrollMessagesListIfSticky();
+      });
+    } else {
+      renderHybridContentIntoContainer(liveBox, jobInfo.streamText, { isStreaming: true });
+      _scrollMessagesListIfSticky();
     }
   }
 }
 
 function finalizeCompletedChatJob(taskId, jobInfo, result) {
+  _cancelStreamingMarkdownJob(taskId);
   activeChatJobs.delete(taskId);
   const res = result || {};
   const assistantMsgRecord = {
@@ -2875,12 +3053,14 @@ async function streamChatJobUntilComplete(taskId) {
         jobInfo.lastPhase = payload.phase;
         scheduleRender();
       } else if (evName === "reset") {
+        _invalidateStreamingMarkdownJob(taskId);
         jobInfo.streamText = "";
         jobInfo.streamThink = "";
         const botMsgEl = document.getElementById(jobInfo.botMsgId);
         const liveBox = botMsgEl?.querySelector(".stream-live-content");
         if (liveBox) {
           window.HugurOpenUIHost?.unmountContainer(liveBox);
+          _mdBlockPatchCache.delete(liveBox);
           liveBox.innerHTML = "";
         }
         scheduleRender();
@@ -2892,15 +3072,18 @@ async function streamChatJobUntilComplete(taskId) {
         scheduleRender();
       } else if (evName === "done") {
         finished = true;
+        _cancelStreamingMarkdownJob(taskId);
         finalizeCompletedChatJob(taskId, jobInfo, payload.result || {});
       } else if (evName === "aborted") {
         finished = true;
+        _cancelStreamingMarkdownJob(taskId);
         activeChatJobs.delete(taskId);
         renderGenerationStopped(jobInfo.botMsgId, jobInfo.promptToSend);
         renderChatHistorySidebar();
         setSendButtonState("idle");
       } else if (evName === "error") {
         finished = true;
+        _cancelStreamingMarkdownJob(taskId);
         activeChatJobs.delete(taskId);
         const errText = payload.error || "Execution error in background engine";
         const errorRecord = {
@@ -2944,6 +3127,7 @@ async function streamChatJobUntilComplete(taskId) {
     }
   } catch (err) {
     if (err && err.name === "AbortError") {
+      _cancelStreamingMarkdownJob(taskId);
       activeChatJobs.delete(taskId);
       renderGenerationStopped(jobInfo.botMsgId, jobInfo.promptToSend);
       setSendButtonState("idle");
@@ -2976,6 +3160,7 @@ function pollChatJobUntilComplete(taskId) {
 
         if (!isGeneratingResponse && currentChatAbortController?.signal?.aborted) {
           clearInterval(interval);
+          _cancelStreamingMarkdownJob(taskId);
           activeChatJobs.delete(taskId);
           renderGenerationStopped(jobInfo.botMsgId, jobInfo.promptToSend);
           resolve();
@@ -2984,6 +3169,7 @@ function pollChatJobUntilComplete(taskId) {
 
         if (status === "aborted") {
           clearInterval(interval);
+          _cancelStreamingMarkdownJob(taskId);
           activeChatJobs.delete(taskId);
           renderGenerationStopped(jobInfo.botMsgId, jobInfo.promptToSend);
           renderChatHistorySidebar();
@@ -3007,6 +3193,7 @@ function pollChatJobUntilComplete(taskId) {
           resolve();
         } else if (status === "error") {
           clearInterval(interval);
+          _cancelStreamingMarkdownJob(taskId);
           activeChatJobs.delete(taskId);
 
           const errText = task.error || "Execution error in background engine";
@@ -12468,6 +12655,9 @@ async function applySoftwareUpdateAndRestart() {
 
 // Helpers
 function escapeHtml(text) {
+  if (window.HugurMarkdownCore && typeof window.HugurMarkdownCore.escapeHtml === "function") {
+    return window.HugurMarkdownCore.escapeHtml(text);
+  }
   if (!text) return "";
   return String(text)
     .replace(/&/g, "&amp;")
@@ -12708,6 +12898,9 @@ function _renderColorProgressBar(pct, inverse = false, note = "") {
 }
 
 function _applyInlineMd(rawEscaped) {
+  if (window.HugurMarkdownCore && typeof window.HugurMarkdownCore._applyInlineMd === "function") {
+    return window.HugurMarkdownCore._applyInlineMd(rawEscaped);
+  }
   let s = rawEscaped;
   // Convert legacy `[#####]` / `[###..]` or colored emoji percentage badges to crisp Red/Yellow/Green bars
   const barSpans = [];
@@ -12767,6 +12960,9 @@ function _splitTableCells(line) {
 }
 
 function formatMarkdown(text) {
+  if (window.HugurMarkdownCore && typeof window.HugurMarkdownCore.formatMarkdown === "function") {
+    return window.HugurMarkdownCore.formatMarkdown(text);
+  }
   if (!text) return "";
   // Extract fenced code blocks before escaping/block parsing
   const codeBlocks = [];

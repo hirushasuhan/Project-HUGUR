@@ -302,6 +302,8 @@ class TestOpenUIBridgeAuthAndSSEStreaming(unittest.TestCase):
         for rel, ctype_sub in (
             ("/openui_theme.css", "text/css"),
             ("/openui_host.js", "javascript"),
+            ("/markdown_core.js", "javascript"),
+            ("/markdown_worker.js", "javascript"),
             ("/assets/openui/openui-styles.css", "text/css"),
             ("/assets/openui/openui-bundle.min.js", "javascript"),
         ):
@@ -309,6 +311,12 @@ class TestOpenUIBridgeAuthAndSSEStreaming(unittest.TestCase):
             with urllib.request.urlopen(req, timeout=5) as resp:
                 self.assertEqual(resp.status, 200, rel)
                 self.assertIn(ctype_sub, resp.headers.get("Content-Type", "").lower(), rel)
+
+        # Verify worker script has no network/host API calls
+        worker_js = (REPO_ROOT / "desktop" / "ui" / "markdown_worker.js").read_text(encoding="utf-8")
+        self.assertIn('importScripts("markdown_core.js")', worker_js)
+        for forbidden in ("fetch(", "XMLHttpRequest", "WebSocket", "__TAURI__"):
+            self.assertNotIn(forbidden, worker_js)
 
         # Negative control: traversal under /assets/ rejected
         req_bad = urllib.request.Request(f"{self.base_url}/assets/../bridge_server.py")
