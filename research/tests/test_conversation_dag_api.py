@@ -7,6 +7,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest import mock
 import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
@@ -140,6 +141,27 @@ class TestConversationDAGTreeOperations(unittest.TestCase):
         # Switch back to forked branch
         dag.switch_active_branch(b_fork.topic_id)
         self.assertEqual([n.turn_id for n in dag.get_active_path()], [u1.turn_id, a1.turn_id, u_fork.turn_id, a_fork.turn_id])
+
+    def test_coarse_clock_preserves_deterministic_sibling_ordering(self) -> None:
+        """Verifies sibling ordering stays deterministic under Windows-like coarse time.time() ticks."""
+        with mock.patch.object(conversation_dag.time, "time", return_value=1700000000.0):
+            for _ in range(10):
+                dag = conversation_dag.ConversationDAG(session_id="coarse_clock_test")
+                branch = dag.spawn_branch("Coarse Clock Branch")
+                u1 = dag.append_turn(branch.topic_id, "user", "Prompt v1")
+                a1 = dag.append_turn(branch.topic_id, "assistant", "Reply v1")
+                a2 = dag.append_turn(branch.topic_id, "assistant", "Reply v2", parent_turn_id=u1.turn_id)
+                u2 = dag.append_turn(branch.topic_id, "user", "Prompt v2", parent_turn_id=u1.parent_turn_id)
+
+                self.assertEqual([s.turn_id for s in dag.get_siblings(a1.turn_id)], [a1.turn_id, a2.turn_id])
+                self.assertEqual([s.turn_id for s in dag.get_siblings(u1.turn_id)], [u1.turn_id, u2.turn_id])
+                self.assertGreater(a2.created_at, a1.created_at)
+                self.assertGreater(u2.created_at, u1.created_at)
+
+                # Even if persisted timestamps are manually flattened to equal values, insertion order wins
+                a1.created_at = 1700000000.0
+                a2.created_at = 1700000000.0
+                self.assertEqual([s.turn_id for s in dag.get_siblings(a1.turn_id)], [a1.turn_id, a2.turn_id])
 
 
 class TestSessionDAGHttpEndpoints(unittest.TestCase):

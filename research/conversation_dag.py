@@ -118,6 +118,29 @@ class ConversationDAG:
         self.active_topic_id: Optional[str] = None
         self.branches: Dict[str, TopicBranch] = {}
         self.turns: Dict[str, ChatTurnNode] = {}
+        self._last_timestamp: float = 0.0
+
+    def _next_timestamp(self) -> float:
+        """Returns a strictly monotonic wall-clock timestamp within this DAG.
+
+        Prevents timestamp ties on platforms with coarse `time.time()` resolution
+        (such as ~15.6 ms ticks on Windows), keeping sibling and branch ordering
+        deterministic without relying on random UUID tie-breaking.
+        """
+        now = time.time()
+        max_seen = self._last_timestamp
+        if self.turns:
+            max_seen = max(max_seen, max(t.created_at for t in self.turns.values()))
+        if self.branches:
+            max_seen = max(max_seen, max(b.last_active_at for b in self.branches.values()))
+        if now <= max_seen:
+            now = max_seen + 1e-6
+        self._last_timestamp = now
+        return now
+
+    def _turn_order_map(self) -> Dict[str, int]:
+        """Returns insertion-order indices for turns to break equal-timestamp ties deterministically."""
+        return {tid: idx for idx, tid in enumerate(self.turns.keys())}
 
     @staticmethod
     def _parent_key(parent_turn_id: Optional[str]) -> str:
@@ -157,7 +180,7 @@ class ConversationDAG:
             domain=domain or "general_knowledge",
             centroid_terms=list(dict.fromkeys([str(t) for t in (centroid_terms or ()) if t]))[:12],
             uses_workspace=bool(uses_workspace),
-            last_active_at=time.time(),
+            last_active_at=self._next_timestamp(),
             root_turn_id=root_turn_id,
             active_leaf_turn_id=root_turn_id,
         )
@@ -173,7 +196,7 @@ class ConversationDAG:
             self.branches[self.active_topic_id].status = "dormant"
         target = self.branches[topic_id]
         target.status = "active"
-        target.last_active_at = time.time()
+        target.last_active_at = self._next_timestamp()
         self.active_topic_id = topic_id
         self._sync_branch_path(target)
         return target
@@ -233,16 +256,25 @@ class ConversationDAG:
             if parent_id is None and candidate.topic_id != node.topic_id:
                 continue
             siblings.append(candidate)
-        siblings.sort(key=lambda t: (t.created_at, t.turn_id))
+        order_map = self._turn_order_map()
+        siblings.sort(key=lambda t: (t.created_at, order_map.get(t.turn_id, 0), t.turn_id))
         return siblings
 
     def _children_of(self, parent_turn_id: Optional[str], prefer_topic_id: Optional[str] = None) -> List[ChatTurnNode]:
+        order_map = self._turn_order_map()
         children = [
             t for t in self.turns.values()
             if t.parent_turn_id == parent_turn_id
             and (parent_turn_id is not None or not prefer_topic_id or t.topic_id == prefer_topic_id)
         ]
-        children.sort(key=lambda t: (0 if (prefer_topic_id and t.topic_id == prefer_topic_id) else 1, -t.created_at, t.turn_id))
+        children.sort(
+            key=lambda t: (
+                0 if (prefer_topic_id and t.topic_id == prefer_topic_id) else 1,
+                -t.created_at,
+                -order_map.get(t.turn_id, 0),
+                t.turn_id,
+            )
+        )
         return children
 
     def switch_to_turn(self, turn_id: str, topic_id: Optional[str] = None) -> List[ChatTurnNode]:
@@ -287,7 +319,7 @@ class ConversationDAG:
             cur = next_node
 
         branch.active_leaf_turn_id = cur.turn_id
-        branch.last_active_at = time.time()
+        branch.last_active_at = self._next_timestamp()
         return self._sync_branch_path(branch)
 
     def fork_from_turn(
@@ -336,7 +368,7 @@ class ConversationDAG:
 
         turn.content = safe_content
         turn.edited = True
-        turn.updated_at = time.time()
+        turn.updated_at = self._next_timestamp()
         turn.key_entities = _extract_topic_salience_terms(safe_content, max_terms=6)[:8]
         if turn.role == "assistant":
             turn.distilled_conclusion = extract_distilled_conclusion(safe_content)
@@ -363,12 +395,13 @@ class ConversationDAG:
         parent_key = self._parent_key(parent_id)
 
         # Re-parent all direct children to the deleted turn's parent
+        order_map = self._turn_order_map()
         reparented_children: List[ChatTurnNode] = []
         for candidate in self.turns.values():
             if candidate.parent_turn_id == turn_id:
                 candidate.parent_turn_id = parent_id
                 reparented_children.append(candidate)
-        reparented_children.sort(key=lambda t: (t.created_at, t.turn_id))
+        reparented_children.sort(key=lambda t: (t.created_at, order_map.get(t.turn_id, 0), t.turn_id))
 
         # Remove the turn before syncing branch paths
         del self.turns[turn_id]
@@ -388,7 +421,7 @@ class ConversationDAG:
                         and (parent_id is not None or t.topic_id == branch.topic_id)
                     ]
                     if remaining_siblings:
-                        remaining_siblings.sort(key=lambda t: (t.created_at, t.turn_id))
+                        remaining_siblings.sort(key=lambda t: (t.created_at, order_map.get(t.turn_id, 0), t.turn_id))
                         branch.selected_children[parent_key] = remaining_siblings[-1].turn_id
                     else:
                         branch.selected_children.pop(parent_key, None)
@@ -448,7 +481,7 @@ class ConversationDAG:
             distilled_conclusion=safe_conclusion,
             key_entities=entities[:8],
             touched_files=[str(f) for f in (touched_files or ())][:12],
-            created_at=time.time(),
+            created_at=self._next_timestamp(),
         )
         self.turns[turn.turn_id] = turn
         branch.active_leaf_turn_id = turn.turn_id
