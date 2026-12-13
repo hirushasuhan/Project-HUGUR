@@ -1746,6 +1746,7 @@ def set_installed_image_model(model_tag: str, is_installed: bool = True) -> None
         cur = [m for m in cur if m.get("tag", "").lower() != clean_tag]
     try:
         p.write_text(json.dumps(cur, indent=2), encoding="utf-8")
+        invalidate_local_models_cache()
     except Exception:
         _log.debug('set_installed_image_model (line 1597) suppressed exception', exc_info=True)
 
@@ -1760,7 +1761,31 @@ def is_vision_model_installed() -> bool:
     return False
 
 
-def get_all_installed_local_models() -> Tuple[List[Dict[str, Any]], bool]:
+_LOCAL_MODELS_CACHE_LOCK = threading.Lock()
+_LOCAL_MODELS_CACHE: Optional[Tuple[List[Dict[str, Any]], bool]] = None
+_LOCAL_MODELS_CACHE_TS: float = 0.0
+_LOCAL_MODELS_CACHE_TTL: float = 10.0
+_LOCAL_MODELS_NEGATIVE_TTL: float = 3.0
+_LOCAL_MODELS_INFLIGHT: Optional[threading.Event] = None
+_LOCAL_MODELS_GENERATION: int = 0
+
+
+def invalidate_local_models_cache() -> None:
+    """Invalidate cached local model discovery results so the next read rescans."""
+    global _LOCAL_MODELS_CACHE, _LOCAL_MODELS_CACHE_TS, _LOCAL_MODELS_GENERATION
+    with _LOCAL_MODELS_CACHE_LOCK:
+        _LOCAL_MODELS_CACHE = None
+        _LOCAL_MODELS_CACHE_TS = 0.0
+        _LOCAL_MODELS_GENERATION += 1
+
+
+def _materialize_local_models(models: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Return fresh shallow copies of cached model dicts with up-to-date is_active flags."""
+    current = get_current_model()
+    return [{**m, "is_active": m.get("name", "") == current} for m in models]
+
+
+def _scan_installed_local_models() -> Tuple[List[Dict[str, Any]], bool]:
     """Scan local models from Ollama /api/tags, disk manifests (~/.ollama/models/manifests), and local image models."""
     models_dict: Dict[str, Dict[str, Any]] = {}
     ollama_online = False
@@ -1781,15 +1806,17 @@ def get_all_installed_local_models() -> Tuple[List[Dict[str, Any]], bool]:
                 "name": name,
                 "size_gb": size_gb,
                 "modified_at": m.get("modified_at", ""),
-                "is_active": name == get_current_model(),
+                "is_active": False,
             }
         ollama_online = True
     except Exception:
         _log.debug('get_all_installed_local_models (line 1633) suppressed exception', exc_info=True)
 
     # 2. Disk manifest scanning across active configured directory + known persistent roots
-    manifest_dirs = [Path(get_model_storage_path()) / "manifests"]
-    for extra_r in get_known_storage_roots():
+    storage_path = get_model_storage_path()
+    known_roots = get_known_storage_roots()
+    manifest_dirs = [Path(storage_path) / "manifests"]
+    for extra_r in known_roots:
         manifest_dirs.append(Path(extra_r) / "manifests")
     manifest_dirs.append(Path.home() / ".ollama" / "models" / "manifests")
     seen_dirs = set()
@@ -1833,7 +1860,7 @@ def get_all_installed_local_models() -> Tuple[List[Dict[str, Any]], bool]:
                                 "name": full_name,
                                 "size_gb": size_gb,
                                 "modified_at": m_time,
-                                "is_active": full_name == get_current_model(),
+                                "is_active": False,
                             }
                     except Exception:
                         _log.debug('get_all_installed_local_models (line 1684) suppressed exception', exc_info=True)
@@ -1841,7 +1868,7 @@ def get_all_installed_local_models() -> Tuple[List[Dict[str, Any]], bool]:
             _log.debug('get_all_installed_local_models (line 1686) suppressed exception', exc_info=True)
 
     # 3. Merge locally installed image synthesis models (stable-diffusion.cpp GGUF/safetensors + free presets)
-    active_sc = SidecarRuntimeManager(storage_root=get_model_storage_path(), extra_roots=get_known_storage_roots())
+    active_sc = SidecarRuntimeManager(storage_root=storage_path, extra_roots=known_roots)
     disk_img_models = active_sc.list_installed_local_image_models()
     disk_img_tags = {im.get("tag", "").lower() for im in disk_img_models if im.get("tag")}
     local_catalog_img_tags = {m["name"].lower() for m in LOCAL_IMAGE_MODEL_CATALOG}
@@ -1856,7 +1883,7 @@ def get_all_installed_local_models() -> Tuple[List[Dict[str, Any]], bool]:
                 "name": tag,
                 "size_gb": im.get("size_gb", 0.0 if "pollinations" in tag.lower() or "hf-flux" in tag.lower() or "cloudflare" in tag.lower() else 2.3),
                 "modified_at": "",
-                "is_active": tag == get_current_model(),
+                "is_active": False,
                 "model_type": "image",
                 "runtime": im.get("runtime", "stable-diffusion.cpp"),
                 "category": im.get("category", "Image Synthesis (Local)"),
@@ -1870,7 +1897,7 @@ def get_all_installed_local_models() -> Tuple[List[Dict[str, Any]], bool]:
                 "name": gname,
                 "size_gb": gm.get("size_gb", 7.67),
                 "modified_at": "",
-                "is_active": gname == get_current_model(),
+                "is_active": False,
                 "model_type": "text",
                 "runtime": gm.get("runtime", "llama.cpp"),
                 "category": gm.get("category", "Coding & Agentic Reasoning (Ternary 27B)"),
@@ -1878,6 +1905,50 @@ def get_all_installed_local_models() -> Tuple[List[Dict[str, Any]], bool]:
 
     model_list = sorted(list(models_dict.values()), key=lambda x: x["name"])
     return model_list, ollama_online
+
+
+def get_all_installed_local_models(force_refresh: bool = False) -> Tuple[List[Dict[str, Any]], bool]:
+    """Return locally installed models and Ollama online status with TTL caching and single-flight coalescing."""
+    global _LOCAL_MODELS_CACHE, _LOCAL_MODELS_CACHE_TS, _LOCAL_MODELS_INFLIGHT
+
+    while True:
+        wait_event: Optional[threading.Event] = None
+        cached_hit: Optional[Tuple[List[Dict[str, Any]], bool]] = None
+        with _LOCAL_MODELS_CACHE_LOCK:
+            if not force_refresh and _LOCAL_MODELS_CACHE is not None:
+                cached_models, cached_online = _LOCAL_MODELS_CACHE
+                ttl = _LOCAL_MODELS_CACHE_TTL if cached_online else _LOCAL_MODELS_NEGATIVE_TTL
+                if (time.monotonic() - _LOCAL_MODELS_CACHE_TS) < ttl:
+                    cached_hit = (cached_models, cached_online)
+            if cached_hit is None:
+                if _LOCAL_MODELS_INFLIGHT is not None:
+                    wait_event = _LOCAL_MODELS_INFLIGHT
+                else:
+                    inflight_event = threading.Event()
+                    _LOCAL_MODELS_INFLIGHT = inflight_event
+                    scan_gen = _LOCAL_MODELS_GENERATION
+                    break
+        if cached_hit is not None:
+            return _materialize_local_models(cached_hit[0]), cached_hit[1]
+        if wait_event is not None:
+            wait_event.wait()
+
+    model_list: List[Dict[str, Any]] = []
+    ollama_online = False
+    scan_ok = False
+    try:
+        model_list, ollama_online = _scan_installed_local_models()
+        scan_ok = True
+    finally:
+        with _LOCAL_MODELS_CACHE_LOCK:
+            if scan_ok and _LOCAL_MODELS_GENERATION == scan_gen:
+                _LOCAL_MODELS_CACHE = (model_list, ollama_online)
+                _LOCAL_MODELS_CACHE_TS = time.monotonic()
+            if _LOCAL_MODELS_INFLIGHT is inflight_event:
+                _LOCAL_MODELS_INFLIGHT = None
+            inflight_event.set()
+
+    return _materialize_local_models(model_list), ollama_online
 
 
 def delete_local_model(model_name: str) -> Tuple[bool, str]:
@@ -2058,6 +2129,8 @@ def delete_local_model(model_name: str) -> Tuple[bool, str]:
     if clean_target in ("sd-turbo", "stable-diffusion-v1-5", "sdxl-turbo", "flux-1-schnell-q4", "pollinations-flux", "cloudflare-flux-schnell", "hf-flux-schnell"):
         set_installed_image_model(clean_target, is_installed=False)
 
+    invalidate_local_models_cache()
+
     # 6. Active model fallback if the uninstalled model was active
     cur_m = get_current_model()
     if cur_m and (cur_m.lower() == clean_target or cur_m.lower() == pure_model):
@@ -2225,6 +2298,7 @@ def refresh_recommended_catalog() -> List[Dict[str, Any]]:
     except Exception:
         _log.debug('refresh_recommended_catalog (line 2071) suppressed exception', exc_info=True)
 
+    invalidate_local_models_cache()
     return load_recommended_catalog()
 
 
@@ -2437,6 +2511,7 @@ def set_model_storage_path(new_path: str) -> bool:
                 known.insert(0, str(p_dir))
             data["known_storage_roots"] = known[:8]
         cfg_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        invalidate_local_models_cache()
         if sys.platform == "win32" and os.environ.get("PAI_DISABLE_WINREG") != "1":
             try:
                 import winreg
@@ -7949,6 +8024,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 return
             set_installed_image_model(clean_model, is_installed=True)
             create_physical_model_folder(target_storage, clean_model, model_type="image")
+            invalidate_local_models_cache()
             has_hf = bool(get_provider_key("huggingface"))
             has_cf = bool(get_provider_key("cloudflare") and os.environ.get("CLOUDFLARE_ACCOUNT_ID", "").strip())
             if clean_model == "hf-flux-schnell" and not has_hf:
@@ -7999,6 +8075,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 create_physical_model_folder(target_storage, clean_model, model_type=m_type)
                 if m_type == "image":
                     set_installed_image_model(clean_model, is_installed=True)
+                invalidate_local_models_cache()
                 _emit_sse({"status": "success", "message": msg_prov})
             elif not dl_abort.is_set():
                 _emit_sse({"status": "error", "error": msg_prov})
@@ -8046,6 +8123,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                             self.wfile.flush()
             if has_succeeded:
                 create_physical_model_folder(target_storage, model_name, model_type="text")
+                invalidate_local_models_cache()
             else:
                 err_data = json.dumps({"status": "error", "error": "Download stream ended before Ollama confirmed completion."})
                 self.wfile.write(f"data: {err_data}\n\n".encode("utf-8"))
