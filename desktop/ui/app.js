@@ -10124,6 +10124,15 @@ function renderConfiguredCloudModels(customModels, activeModel, cloudProviders) 
 // 8. Continuous Supervisor (Antigravity) invoked from Unified Run Composer
 async function runContinuousSupervisor({ task, project_path = "", use_team = true }) {
   if (!task) return;
+  const ok = await showPaiConfirm({
+    title: "Start Autonomous Antigravity Supervisor",
+    badge: "Antigravity",
+    message: `Start autonomous execution for "${task}"?`,
+    confirmText: "Start Supervisor",
+    cancelText: "Cancel",
+  });
+  if (!ok) return;
+
   if (antigravityLog) antigravityLog.classList.remove("hidden");
   appendLog(`[START] Running continuous supervisor: "${task}"`);
   if (use_team) {
@@ -10138,6 +10147,7 @@ async function runContinuousSupervisor({ task, project_path = "", use_team = tru
         task,
         project_path: project_path || activeProjectPath || "",
         use_team,
+        confirm: true,
       }),
     });
     const data = await res.json();
