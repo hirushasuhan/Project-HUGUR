@@ -405,8 +405,11 @@ document.addEventListener("DOMContentLoaded", async () => {
   await invokeTauri("app_window_ready");
 
   if (deferredPreflight && deferredPreflight.success && deferredPreflight.models) {
-    if (!preflightDismissed && (!deferredPreflight.ready || (deferredPreflight.ollama && !deferredPreflight.ollama.running))) {
-      showPreflightModal(deferredPreflight);
+    latestPreflightData = deferredPreflight;
+    const mdCount = deferredPreflight.models.count || 0;
+    const olRunning = Boolean(deferredPreflight.ollama && deferredPreflight.ollama.running);
+    if (!preflightDismissed && (mdCount === 0 || !olRunning)) {
+      renderInlineSetupCard(deferredPreflight);
     }
   }
 
@@ -1738,7 +1741,9 @@ function createNewChatSession(render = true) {
         <p>I can solve complex coding problems, manage project files, orchestrate an autonomous 7-role AI engineering team, verify claims against real-time web knowledge, and synthesize images.</p>
       </div>
     </div>
+    ${buildStarterCardsHtml()}
   `;
+  maybeAttachPendingInlineSetupCard();
 
   if (currentChatTitle) {
     currentChatTitle.textContent = "New Conversation";
@@ -1777,7 +1782,9 @@ function loadSessionMessages(session) {
           <p>I can solve complex coding problems, manage project files, orchestrate an autonomous 7-role AI engineering team, verify claims against real-time web knowledge, and synthesize images.</p>
         </div>
       </div>
+      ${buildStarterCardsHtml()}
     `;
+    maybeAttachPendingInlineSetupCard();
     setSendButtonState("idle");
     return;
   }
@@ -2116,7 +2123,9 @@ function setupChat() {
             <p>Conversation cleared. Ready for your next instruction!</p>
           </div>
         </div>
+        ${buildStarterCardsHtml()}
       `;
+      maybeAttachPendingInlineSetupCard();
       chatInput.value = "";
       showToast("Conversation cleared", "info");
       return;
@@ -3068,6 +3077,7 @@ function bindUserMessageActions(msg, text, attachments = []) {
 }
 
 function appendUserMessage(text, attachments = []) {
+  messagesList?.querySelector(".starter-prompts-grid")?.remove();
   const msg = document.createElement("div");
   msg.className = "message user";
   msg.setAttribute("data-raw-prompt", text);
@@ -7966,6 +7976,7 @@ let isDownloadPaused = false;
 let activeDownloadingModelTag = null;
 let activeDownloadPct = 0;
 let activeDownloadBytes = "0 MB / 0 MB";
+let activeDownloadSpeed = "";
 let activeDownloadStatus = "";
 let activeDownloadAbortController = null;
 
@@ -8039,10 +8050,11 @@ function renderRecommendedModels(recs) {
   });
 }
 
-function syncDownloadUI(pct, statusText, bytesText, isPaused = false) {
+function syncDownloadUI(pct, statusText, bytesText, isPaused = false, speedText = undefined) {
   if (pct !== undefined && pct !== null) activeDownloadPct = pct;
   if (statusText) activeDownloadStatus = statusText;
   if (bytesText) activeDownloadBytes = bytesText;
+  if (speedText !== undefined) activeDownloadSpeed = speedText;
 
   const tag = activeDownloadingModelTag || "Model";
 
@@ -8149,6 +8161,9 @@ function syncDownloadUI(pct, statusText, bytesText, isPaused = false) {
   if (pullProgressBar) pullProgressBar.style.width = `${activeDownloadPct}%`;
   if (pullPercentText) pullPercentText.textContent = `${activeDownloadPct}%`;
   if (pullStatusText && activeDownloadStatus) pullStatusText.textContent = activeDownloadStatus;
+
+  // 7. Inline chat first-run setup card progress
+  syncInlineSetupDownloadUI(isPaused);
 }
 
 function hideDownloadWidgets() {
@@ -8207,9 +8222,11 @@ function cancelActiveDownload() {
   activeDownloadingModelTag = null;
   activeDownloadPct = 0;
   activeDownloadBytes = "0 MB / 0 MB";
+  activeDownloadSpeed = "";
   activeDownloadStatus = "";
 
   hideDownloadWidgets();
+  resetInlineSetupDownloadUI("");
 
   const progressSec = document.getElementById("install-modal-progress-section");
   if (progressSec) progressSec.classList.add("hidden");
@@ -8919,8 +8936,9 @@ function handleDownloadSuccess(modelName) {
   activeDownloadingModelTag = null;
   activeDownloadAbortController = null;
   activeDownloadPct = 100;
+  activeDownloadSpeed = "";
 
-  syncDownloadUI(100, `Successfully installed ${modelName}!`, activeDownloadBytes, false);
+  syncDownloadUI(100, `Successfully installed ${modelName}!`, activeDownloadBytes, false, "");
 
   const confirmLabel = document.getElementById("btn-confirm-install-label");
   const cancelBtn = document.getElementById("btn-cancel-install-modal");
@@ -8933,8 +8951,15 @@ function handleDownloadSuccess(modelName) {
   }
 
   hideDownloadWidgets();
+  dismissInlineSetupCard();
   showToast(`Successfully downloaded and installed ${modelName}!`, "success", "Download Complete");
-  loadInstalledModels();
+  Promise.resolve(loadInstalledModels())
+    .then(() => {
+      if (modelName) {
+        return switchModel(modelName);
+      }
+    })
+    .catch(() => {});
   loadRecommendedModels();
   loadModelStoragePath();
 }
@@ -8991,9 +9016,11 @@ function handleDownloadFailure(errorMsg) {
   activeDownloadAbortController = null;
 
   const friendlyError = formatDownloadError(errorMsg);
+  activeDownloadSpeed = "";
 
-  syncDownloadUI(0, `Download failed: ${friendlyError}`, "0 MB / 0 MB", false);
+  syncDownloadUI(0, `Download failed: ${friendlyError}`, "0 MB / 0 MB", false, "");
   hideDownloadWidgets();
+  resetInlineSetupDownloadUI(friendlyError);
 
   const confirmLabel = document.getElementById("btn-confirm-install-label");
   const cancelBtn = document.getElementById("btn-cancel-install-modal");
@@ -9021,6 +9048,9 @@ function startModelDownload(modelInfo, targetPath = "") {
   activeDownloadAbortController = new AbortController();
   activeDownloadPct = 0;
   activeDownloadBytes = "0 MB / 0 MB";
+  activeDownloadSpeed = "";
+  let lastSpeedSampleTime = Date.now();
+  let lastSpeedSampleBytes = 0;
 
   const progressSec = document.getElementById("install-modal-progress-section");
   const targetEl = document.getElementById("install-modal-save-target");
@@ -9113,10 +9143,26 @@ function startModelDownload(modelInfo, targetPath = "") {
 
               let statusMsg = d.status || "";
               let bytesStr = activeDownloadBytes;
+              let speedStr = activeDownloadSpeed;
               let pct = activeDownloadPct || 0;
 
               const isRuntimePhase = d.phase === "runtime" || /runtime|cudart|extracting|\.zip|llama\.cpp|stable-diffusion\.cpp/i.test(statusMsg);
               if (typeof d.total === "number" && d.total > 0 && typeof d.completed === "number") {
+                const nowMs = Date.now();
+                const deltaMs = nowMs - lastSpeedSampleTime;
+                if (d.completed < lastSpeedSampleBytes) {
+                  lastSpeedSampleBytes = d.completed;
+                  lastSpeedSampleTime = nowMs;
+                } else if (deltaMs >= 450 && d.completed > lastSpeedSampleBytes) {
+                  const bytesPerSec = ((d.completed - lastSpeedSampleBytes) * 1000) / deltaMs;
+                  if (bytesPerSec >= 1024 * 1024) {
+                    speedStr = `${(bytesPerSec / (1024 * 1024)).toFixed(1)} MB/s`;
+                  } else if (bytesPerSec >= 1024) {
+                    speedStr = `${Math.round(bytesPerSec / 1024)} KB/s`;
+                  }
+                  lastSpeedSampleBytes = d.completed;
+                  lastSpeedSampleTime = nowMs;
+                }
                 if (isRuntimePhase) {
                   pct = Math.max(pct, Math.max(1, Math.min(12, Math.round((d.completed / d.total) * 12))));
                   const completedMB = (d.completed / (1024 * 1024)).toFixed(1);
@@ -9143,9 +9189,10 @@ function startModelDownload(modelInfo, targetPath = "") {
               if (hasCompletedSuccess) {
                 pct = 100;
                 statusMsg = `Successfully installed ${modelName}!`;
+                speedStr = "";
               }
 
-              syncDownloadUI(pct, statusMsg, bytesStr, false);
+              syncDownloadUI(pct, statusMsg, bytesStr, false, speedStr);
 
               if (hasCompletedSuccess) {
                 handleDownloadSuccess(modelName);
@@ -11339,14 +11386,397 @@ function startPreflightPolling() {
   }, 1500);
 }
 
-// 10. Startup Preflight Check
+// 10. Startup Preflight Check & Inline Chat Onboarding
+let latestPreflightData = null;
+
+const STARTER_PROMPTS = [
+  {
+    title: "Debug a code snippet",
+    desc: "Find the root cause and propose a clean fix",
+    prompt: "Debug a code snippet: Find the root cause and propose a clean fix",
+  },
+  {
+    title: "Summarize a document",
+    desc: "Extract key decisions, risks, and action items",
+    prompt: "Summarize a document: Extract key decisions, risks, and action items",
+  },
+  {
+    title: "Compare architectures",
+    desc: "Evaluate tradeoffs across performance and cost",
+    prompt: "Compare architectures: Evaluate tradeoffs across performance and cost",
+  },
+  {
+    title: "Draft a quick script",
+    desc: "Write a tested Python utility for local files",
+    prompt: "Draft a quick script: Write a tested Python utility for local files",
+  },
+];
+
+function buildStarterCardsHtml() {
+  const cards = STARTER_PROMPTS.map((item) => `
+    <button type="button" class="starter-prompt-card" data-prompt="${escapeHtml(item.prompt)}">
+      <span class="starter-prompt-title">${escapeHtml(item.title)}</span>
+      <span class="starter-prompt-desc">${escapeHtml(item.desc)}</span>
+    </button>
+  `).join("");
+  return `<div class="starter-prompts-grid" id="starter-prompts-grid" role="group" aria-label="Starter prompt suggestions">${cards}</div>`;
+}
+
+if (messagesList) {
+  messagesList.addEventListener("click", (e) => {
+    const card = e.target.closest(".starter-prompt-card");
+    if (!card || !chatInput) return;
+    const promptText = card.getAttribute("data-prompt") || "";
+    if (!promptText) return;
+    chatInput.value = promptText;
+    chatInput.dispatchEvent(new Event("input", { bubbles: true }));
+    chatInput.focus();
+    chatInput.setSelectionRange(chatInput.value.length, chatInput.value.length);
+  });
+}
+
+function dismissInlineSetupCard() {
+  preflightDismissed = true;
+  stopPreflightPolling();
+  document.getElementById("inline-setup-card")?.remove();
+}
+
+function maybeAttachPendingInlineSetupCard() {
+  if (preflightDismissed || !latestPreflightData || !latestPreflightData.success) return;
+  const mdCount = (latestPreflightData.models && latestPreflightData.models.count) || 0;
+  const olRunning = Boolean(latestPreflightData.ollama && latestPreflightData.ollama.running);
+  if (mdCount === 0 || !olRunning) {
+    renderInlineSetupCard(latestPreflightData);
+  }
+}
+
+function formatInlineHardwareSummary(data) {
+  const hw = (data && data.hardware) || {};
+  const parts = [];
+  if (hw.ram_total_gb) {
+    parts.push(`${Math.round(Number(hw.ram_total_gb))} GB RAM`);
+  }
+  if (hw.vram_total_gb && Number(hw.vram_total_gb) > 0) {
+    parts.push(`${Number(hw.vram_total_gb).toFixed(Number(hw.vram_total_gb) % 1 === 0 ? 0 : 1)} GB VRAM`);
+  } else if (Array.isArray(hw.gpus) && hw.gpus.length > 0) {
+    const m = String(hw.gpus[0]).match(/(\d+(?:\.\d+)?)\s*GB\s*VRAM/i);
+    if (m) parts.push(`${m[1]} GB VRAM`);
+  }
+  const freeGb = (data && data.models && data.models.storage && data.models.storage.free_gb)
+    ?? (hw.storage && hw.storage.free_gb);
+  if (freeGb !== undefined && freeGb !== null && Number(freeGb) > 0) {
+    parts.push(`${Math.round(Number(freeGb))} GB Free`);
+  }
+  if (parts.length === 0) {
+    return "Detected: Local workstation hardware";
+  }
+  return `Detected: ${parts.join(" · ")}`;
+}
+
+function syncInlineSetupDownloadUI(isPaused = false) {
+  const card = document.getElementById("inline-setup-card");
+  if (!card) return;
+  const actionsEl = card.querySelector("#inline-setup-actions");
+  const progressEl = card.querySelector("#inline-setup-progress");
+  const errorEl = card.querySelector("#inline-setup-error");
+  if (!progressEl) return;
+
+  if (isModelDownloading || isDownloadPaused) {
+    if (actionsEl) actionsEl.classList.add("hidden");
+    if (errorEl) errorEl.classList.add("hidden");
+    progressEl.classList.remove("hidden");
+
+    const statusEl = card.querySelector("#inline-setup-dl-status");
+    const pctEl = card.querySelector("#inline-setup-dl-pct");
+    const barEl = card.querySelector("#inline-setup-dl-bar");
+    const metaEl = card.querySelector("#inline-setup-dl-meta");
+
+    const tag = activeDownloadingModelTag || "model";
+    if (statusEl) {
+      statusEl.textContent = activeDownloadStatus || (isPaused ? `Paused ${tag}` : `Downloading ${tag}...`);
+    }
+    if (pctEl) pctEl.textContent = `${activeDownloadPct}%`;
+    if (barEl) barEl.style.width = `${activeDownloadPct}%`;
+    if (metaEl) {
+      const metaParts = [];
+      if (activeDownloadBytes) metaParts.push(activeDownloadBytes);
+      if (activeDownloadSpeed) metaParts.push(activeDownloadSpeed);
+      metaEl.textContent = metaParts.join(" · ") || "Preparing...";
+    }
+  }
+}
+
+function resetInlineSetupDownloadUI(errorMsg = "") {
+  const card = document.getElementById("inline-setup-card");
+  if (!card) return;
+  const actionsEl = card.querySelector("#inline-setup-actions");
+  const progressEl = card.querySelector("#inline-setup-progress");
+  const errorEl = card.querySelector("#inline-setup-error");
+  if (progressEl) progressEl.classList.add("hidden");
+  if (actionsEl) actionsEl.classList.remove("hidden");
+  if (errorEl) {
+    if (errorMsg) {
+      errorEl.textContent = errorMsg;
+      errorEl.classList.remove("hidden");
+    } else {
+      errorEl.textContent = "";
+      errorEl.classList.add("hidden");
+    }
+  }
+}
+
+async function activateZeroKeyCloudSetup(btnEl) {
+  const cloudCfg = (latestPreflightData && latestPreflightData.zero_key_cloud) || {
+    provider: "pollinations",
+    display_name: "Pollinations.ai",
+    model_name: "openai",
+    provider_url: "https://text.pollinations.ai/openai/chat/completions",
+    privacy_note: "Zero-key cloud routes via Pollinations.ai (prompts leave device).",
+  };
+
+  const origLabel = btnEl ? btnEl.textContent : "";
+  if (btnEl) {
+    btnEl.disabled = true;
+    btnEl.innerHTML = `<span class="spinner-inline"></span> <span>Activating Zero-Key Cloud...</span>`;
+  }
+
+  try {
+    const saveRes = await fetch(`${API_BASE}/api/cloud/save_model`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model_name: cloudCfg.model_name || "openai",
+        provider_url: cloudCfg.provider_url || "https://text.pollinations.ai/openai/chat/completions",
+        provider: cloudCfg.provider || "pollinations",
+        api_key: "",
+        model_type: "chat",
+      }),
+    });
+    const saveData = await saveRes.json();
+    if (!saveRes.ok || !saveData.success) {
+      throw new Error(saveData.error || "Could not activate zero-key cloud provider.");
+    }
+
+    if (toggleInternet && !toggleInternet.checked) {
+      await applyInternetState(true);
+    }
+
+    await loadCloudModels();
+    const targetModel = (saveData.model && saveData.model.model_name) || cloudCfg.model_name || "openai";
+    await switchModel(targetModel);
+    selectCustomModel(targetModel);
+
+    dismissInlineSetupCard();
+    showToast(
+      `Zero-key cloud chat active via ${cloudCfg.display_name || "Pollinations.ai"} (${targetModel}). Prompts leave your device.`,
+      "success",
+      "Cloud Chat Ready"
+    );
+    chatInput?.focus();
+  } catch (err) {
+    if (btnEl) {
+      btnEl.disabled = false;
+      btnEl.textContent = origLabel || "Start with Free Zero-Key Cloud";
+    }
+    resetInlineSetupDownloadUI(err.message || "Zero-key cloud activation failed.");
+    showToast(`Zero-key cloud activation failed: ${err.message}`, "error");
+  }
+}
+
+function renderInlineSetupCard(data) {
+  if (!messagesList || preflightDismissed || !data || !data.success) return;
+  const mdCount = (data.models && data.models.count) || 0;
+  const olRunning = Boolean(data.ollama && data.ollama.running);
+  const olInstalled = Boolean(data.ollama && data.ollama.installed);
+
+  if (mdCount > 0 && olRunning) {
+    document.getElementById("inline-setup-card")?.remove();
+    return;
+  }
+
+  const existing = document.getElementById("inline-setup-card");
+  if (existing) existing.remove();
+
+  const rec = data.recommended_first_model || {
+    name: "llama3.2:3b",
+    tag: "llama3.2:3b",
+    size: "2.0 GB",
+    desc: "Compact local chat model",
+    fit_tier: "cpu",
+    fit_label: "CPU Fit",
+    fit_reason: "Compact fallback",
+  };
+  const cloudCfg = data.zero_key_cloud || {
+    provider: "pollinations",
+    display_name: "Pollinations.ai",
+    model_name: "openai",
+    provider_url: "https://text.pollinations.ai/openai/chat/completions",
+    privacy_note: "Zero-key cloud routes via Pollinations.ai (prompts leave device).",
+  };
+  const downloadUrl = (data.ollama && data.ollama.download_url) || "https://ollama.com/download/windows";
+  const fitTierClass = rec.fit_tier === "full" ? "fit-full" : (rec.fit_tier === "partial" ? "fit-partial" : "fit-cpu");
+  const fitBadgeText = rec.fit_label || (rec.fit_tier === "full" ? "Full GPU Fit" : (rec.fit_tier === "partial" ? "Partial GPU Offload" : "CPU Fit"));
+  const hwSummary = formatInlineHardwareSummary(data);
+
+  const card = document.createElement("section");
+  card.id = "inline-setup-card";
+  card.className = "inline-setup-card";
+  card.setAttribute("aria-label", "First-run AI engine setup");
+
+  let recRowHtml = "";
+  let actionsHtml = "";
+
+  if (olRunning && mdCount === 0) {
+    recRowHtml = `
+      <div class="inline-setup-rec-row">
+        <span>Recommended for your PC:</span>
+        <span class="inline-setup-rec-model">${escapeHtml(rec.name || rec.tag)} (${escapeHtml(rec.size || "Compact")})</span>
+        <span>&middot;</span>
+        <span class="inline-setup-fit-badge ${fitTierClass}" title="${escapeHtml(rec.fit_reason || fitBadgeText)}">${escapeHtml(fitBadgeText)}</span>
+      </div>
+    `;
+    actionsHtml = `
+      <button type="button" class="inline-setup-btn-primary" id="btn-inline-download-rec">
+        Download &amp; Start Chatting (1-Click)
+      </button>
+      <button type="button" class="inline-setup-btn-secondary" id="btn-inline-zero-key-cloud">
+        Start Instantly with Free Zero-Key Cloud
+      </button>
+    `;
+  } else {
+    const statusLabel = olInstalled
+      ? "Ollama is installed on this PC but currently offline (127.0.0.1:11434)."
+      : "Ollama local engine is not installed yet. Chat right away with zero-key cloud or install Ollama for private local models.";
+    recRowHtml = `
+      <div class="inline-setup-rec-row">
+        <span>${escapeHtml(statusLabel)}</span>
+      </div>
+    `;
+    const secondaryAction = olInstalled
+      ? `
+        <button type="button" class="inline-setup-btn-secondary" id="btn-inline-boot-ollama">
+          Start Ollama Engine
+        </button>
+        <a href="${escapeHtml(downloadUrl)}" target="_blank" rel="noopener noreferrer" class="inline-setup-btn-secondary" id="link-inline-download-ollama">
+          Download Ollama
+        </a>
+      `
+      : `
+        <a href="${escapeHtml(downloadUrl)}" target="_blank" rel="noopener noreferrer" class="inline-setup-btn-secondary" id="link-inline-download-ollama">
+          Download Ollama
+        </a>
+      `;
+    actionsHtml = `
+      <button type="button" class="inline-setup-btn-primary" id="btn-inline-zero-key-cloud">
+        Start with Free Zero-Key Cloud
+      </button>
+      ${secondaryAction}
+    `;
+  }
+
+  card.innerHTML = `
+    <button type="button" class="inline-setup-dismiss" id="btn-dismiss-inline-setup" aria-label="Dismiss setup card" title="Dismiss setup card">
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M6 18L18 6M6 6l12 12" stroke-linecap="round" stroke-linejoin="round"></path></svg>
+    </button>
+    <div class="inline-setup-header">
+      <h2 class="inline-setup-title">Ready to set up your AI engine</h2>
+      <p class="inline-setup-hw">${escapeHtml(hwSummary)}</p>
+    </div>
+    ${recRowHtml}
+    <div class="inline-setup-actions" id="inline-setup-actions">
+      ${actionsHtml}
+    </div>
+    <div class="inline-setup-progress hidden" id="inline-setup-progress" aria-live="polite">
+      <div class="inline-setup-progress-top">
+        <span class="inline-setup-dl-status" id="inline-setup-dl-status">Initializing download...</span>
+        <span class="inline-setup-dl-pct" id="inline-setup-dl-pct">0%</span>
+      </div>
+      <div class="inline-setup-progress-track">
+        <div class="inline-setup-progress-fill" id="inline-setup-dl-bar"></div>
+      </div>
+      <div class="inline-setup-progress-bottom">
+        <span class="inline-setup-dl-meta" id="inline-setup-dl-meta">0 MB / 0 MB</span>
+        <button type="button" class="inline-setup-cancel-btn" id="btn-inline-cancel-dl">Cancel</button>
+      </div>
+    </div>
+    <div class="inline-setup-error hidden" id="inline-setup-error" role="alert"></div>
+    <p class="inline-setup-privacy">${escapeHtml(cloudCfg.privacy_note || "Zero-key cloud routes via Pollinations.ai (prompts leave device).")}</p>
+  `;
+
+  // Insert right before the starter cards grid (or at the top of #messages-list)
+  const starterGrid = messagesList.querySelector(".starter-prompts-grid");
+  if (starterGrid) {
+    messagesList.insertBefore(card, starterGrid);
+  } else {
+    messagesList.prepend(card);
+  }
+
+  card.querySelector("#btn-dismiss-inline-setup")?.addEventListener("click", () => {
+    dismissInlineSetupCard();
+    chatInput?.focus();
+  });
+
+  card.querySelector("#btn-inline-download-rec")?.addEventListener("click", () => {
+    startModelDownload({
+      tag: rec.tag || rec.name || "llama3.2:3b",
+      name: rec.name || rec.tag || "llama3.2:3b",
+      size: rec.size || "2.0 GB",
+      desc: rec.desc || "Hardware-matched local AI model.",
+    });
+    syncInlineSetupDownloadUI(false);
+  });
+
+  card.querySelector("#btn-inline-zero-key-cloud")?.addEventListener("click", (e) => {
+    activateZeroKeyCloudSetup(e.currentTarget);
+  });
+
+  card.querySelector("#btn-inline-boot-ollama")?.addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    btn.innerHTML = `<span class="spinner-inline"></span> <span>Starting Ollama...</span>`;
+    try {
+      const updated = await checkStartupPreflight(false);
+      if (updated && updated.success) {
+        renderInlineSetupCard(updated);
+      }
+    } catch (_) {
+      btn.disabled = false;
+      btn.textContent = "Start Ollama Engine";
+    }
+  });
+
+  card.querySelector("#btn-inline-cancel-dl")?.addEventListener("click", () => {
+    cancelActiveDownload();
+  });
+
+  if (isModelDownloading || isDownloadPaused) {
+    syncInlineSetupDownloadUI(isDownloadPaused);
+  }
+}
+
+async function openSystemPreflightDiagnostics() {
+  try {
+    const res = await fetch(`${API_BASE}/api/system/preflight`);
+    const data = await res.json();
+    if (data && data.success) {
+      latestPreflightData = data;
+      showPreflightModal(data, true);
+    }
+  } catch (err) {
+    showToast(`Failed to load system diagnostics: ${err.message}`, "error");
+  }
+}
+
 async function checkStartupPreflight(deferModal = false) {
   try {
     const res = await fetch(`${API_BASE}/api/system/preflight`);
     const data = await res.json();
     if (data.success && data.models) {
-      if (!deferModal && !preflightDismissed && (!data.ready || (data.ollama && !data.ollama.running))) {
-        showPreflightModal(data);
+      latestPreflightData = data;
+      const mdCount = data.models.count || 0;
+      const olRunning = Boolean(data.ollama && data.ollama.running);
+      if (!deferModal && !preflightDismissed && (mdCount === 0 || !olRunning)) {
+        renderInlineSetupCard(data);
       }
       availableModels = data.models.installed || [];
       renderInstalledModels(availableModels);
@@ -11367,8 +11797,8 @@ async function checkStartupPreflight(deferModal = false) {
   }
 }
 
-function showPreflightModal(data) {
-  if (preflightDismissed) return;
+function showPreflightModal(data, forceOpen = false) {
+  if (!forceOpen && preflightDismissed) return;
   preflightStatusItems.innerHTML = "";
 
   const pyItem = document.createElement("div");
@@ -11456,17 +11886,22 @@ function showPreflightModal(data) {
     });
     startPreflightPolling();
   } else if (mdCount === 0) {
+    const rec = data.recommended_first_model || { tag: "llama3.2:3b", name: "llama3.2:3b", size: "2.0 GB", fit_label: "CPU Fit" };
     preflightActionBox.classList.remove("hidden");
-    preflightActionText.textContent = "No local models are currently installed. We recommend installing Meta Llama 3.2 3B (2.0 GB) for fast, lightweight local reasoning.";
+    preflightActionText.textContent = `No local models are currently installed. Recommended for your hardware: ${rec.name || rec.tag} (${rec.size || "Compact"}) · ${rec.fit_label || "CPU Fit"}.`;
     preflightActionButtons.innerHTML = `
       <button type="button" class="btn btn-primary btn-sm" id="btn-preflight-pull-llama">
-        ${SVG_ICONS.cpu} Download llama3.2:3b (Recommended)
+        ${SVG_ICONS.cpu} Download ${escapeHtml(rec.name || rec.tag)} (Recommended)
       </button>
     `;
     document.getElementById("btn-preflight-pull-llama")?.addEventListener("click", () => {
       dismissPreflightModal();
-      switchTab("models");
-      pullModel("llama3.2:3b");
+      startModelDownload({
+        tag: rec.tag || rec.name || "llama3.2:3b",
+        name: rec.name || rec.tag || "llama3.2:3b",
+        size: rec.size || "2.0 GB",
+        desc: rec.desc || "Hardware-matched local AI model.",
+      });
     });
     stopPreflightPolling();
   } else {
@@ -11484,7 +11919,7 @@ function showPreflightModal(data) {
     }
   }
 
-  if (!preflightDismissed) {
+  if (forceOpen || !preflightDismissed) {
     preflightModal.classList.remove("hidden");
   }
 }
@@ -11604,6 +12039,10 @@ function setupSettings() {
         showToast("Window will quit HUGUR Studio completely on close", "info", "Exit Mode");
       }
     });
+  });
+
+  document.getElementById("btn-open-preflight-diagnostics")?.addEventListener("click", () => {
+    openSystemPreflightDiagnostics();
   });
 
   document.getElementById("btn-refresh-diagnostics")?.addEventListener("click", () => {
