@@ -372,6 +372,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   setupHumanizerTool();
   setupUpdateSystem();
   setupMemoryOptimizer();
+  setupDeveloperLocalServer();
   setupDesktopContextMenu();
 
   await reportStartupProgress("Checking AI engine & cloud readiness...", 62);
@@ -818,6 +819,7 @@ function switchTab(tab) {
     tools: "Tools",
     search: "Tools › Web Knowledge",
     team: "HUGUR Cowork & AI Team Workstation",
+    developer: "Developer",
     settings: "Settings & System"
   };
   const viewBreadcrumb = document.getElementById("current-view-name");
@@ -866,6 +868,11 @@ function switchTab(tab) {
     }
   }
   if (tab === "settings") loadDoctorTelemetry();
+  if (tab === "developer") {
+    if (typeof onEnterDeveloperTab === "function") onEnterDeveloperTab();
+  } else {
+    if (typeof onLeaveDeveloperTab === "function") onLeaveDeveloperTab();
+  }
 }
 
 // 2. Chat System with Native AI Team & Slash Commands Integration
@@ -1710,6 +1717,603 @@ function initChatHistory() {
       localStorage.setItem("pai_history_collapsed", chatHistorySidebar.classList.contains("collapsed"));
     }
   });
+
+  initBranchesDrawer();
+}
+
+// ==========================================================================
+// ConversationDAG: Branch Drawer, Version Switcher & Non-Destructive Actions
+// ==========================================================================
+
+let activeDagState = {
+  sessionId: null,
+  activeTopicId: null,
+  branches: [],
+  activePath: [],
+};
+
+function resetActiveDagState(sessionId = null) {
+  activeDagState = {
+    sessionId,
+    activeTopicId: null,
+    branches: [],
+    activePath: [],
+  };
+  renderBranchesDrawer();
+}
+
+function toggleBranchesDrawer(forceOpen) {
+  const drawer = document.getElementById("branches-drawer");
+  const btn = document.getElementById("btn-toggle-branches-drawer");
+  if (!drawer) return;
+  const shouldOpen = typeof forceOpen === "boolean"
+    ? forceOpen
+    : drawer.classList.contains("collapsed");
+  drawer.classList.toggle("collapsed", !shouldOpen);
+  if (btn) {
+    btn.classList.toggle("active", shouldOpen);
+    btn.setAttribute("aria-pressed", shouldOpen ? "true" : "false");
+  }
+}
+
+function initBranchesDrawer() {
+  const btnToggle = document.getElementById("btn-toggle-branches-drawer");
+  const btnClose = document.getElementById("btn-close-branches-drawer");
+  if (btnToggle && !btnToggle.dataset.bound) {
+    btnToggle.dataset.bound = "1";
+    btnToggle.addEventListener("click", () => {
+      toggleBranchesDrawer();
+      if (activeSessionId && !document.getElementById("branches-drawer")?.classList.contains("collapsed")) {
+        fetchAndHydrateSessionDag(activeSessionId, { updateBranchesOnly: true });
+      }
+    });
+  }
+  if (btnClose && !btnClose.dataset.bound) {
+    btnClose.dataset.bound = "1";
+    btnClose.addEventListener("click", () => toggleBranchesDrawer(false));
+  }
+  renderBranchesDrawer();
+}
+
+function renderBranchesDrawer() {
+  const badge = document.getElementById("branches-count-badge");
+  const subtitle = document.getElementById("branches-drawer-subtitle");
+  const listEl = document.getElementById("branches-drawer-list");
+  const branches = Array.isArray(activeDagState.branches) ? activeDagState.branches : [];
+  const count = branches.length;
+
+  if (badge) badge.textContent = String(count);
+  if (subtitle) {
+    subtitle.textContent = `ConversationDAG · ${count} ${count === 1 ? "branch" : "branches"}`;
+  }
+  if (!listEl) return;
+
+  if (count === 0) {
+    listEl.innerHTML = `<div class="branches-drawer-empty">No conversation branches yet. Send a message or fork any turn to create a branch.</div>`;
+    return;
+  }
+
+  listEl.innerHTML = "";
+  branches.forEach((b) => {
+    const isActive = b.topic_id === activeDagState.activeTopicId || b.status === "active";
+    const turnCount = Number(b.turn_count || 0);
+    const card = document.createElement("button");
+    card.type = "button";
+    card.className = `branch-card${isActive ? " active" : ""}`;
+    card.setAttribute("data-topic-id", b.topic_id || "");
+    card.setAttribute("aria-current", isActive ? "true" : "false");
+
+    const head = document.createElement("div");
+    head.className = "branch-card-head";
+
+    const labelSpan = document.createElement("span");
+    labelSpan.className = "branch-card-label";
+    labelSpan.textContent = b.label || "Untitled Branch";
+    head.appendChild(labelSpan);
+
+    if (isActive) {
+      const dot = document.createElement("span");
+      dot.className = "branch-status-dot";
+      dot.title = "Active branch";
+      head.appendChild(dot);
+    }
+
+    const meta = document.createElement("div");
+    meta.className = "branch-card-meta";
+    meta.textContent = `${isActive ? "Active" : "Dormant"} · ${turnCount} ${turnCount === 1 ? "turn" : "turns"}`;
+
+    const summary = document.createElement("p");
+    summary.className = "branch-card-summary";
+    summary.textContent = b.summary || "No summary recorded yet.";
+
+    card.appendChild(head);
+    card.appendChild(meta);
+    card.appendChild(summary);
+
+    card.addEventListener("click", () => {
+      if (!b.topic_id) return;
+      switchDagBranch({ topic_id: b.topic_id });
+    });
+
+    listEl.appendChild(card);
+  });
+}
+
+function renderVersionSwitcherHtml(turnMeta) {
+  if (!turnMeta || Number(turnMeta.sibling_count || 1) <= 1) return "";
+  const idx = Number(turnMeta.sibling_index || 0);
+  const count = Number(turnMeta.sibling_count || 1);
+  return `
+    <span class="msg-version-switcher" data-turn-id="${escapeHtml(turnMeta.turn_id || "")}" title="Switch between sibling versions">
+      <button type="button" class="btn-version-nav btn-version-prev" ${idx <= 0 ? "disabled" : ""} title="Previous version" aria-label="Previous version">&lt;</button>
+      <span class="msg-version-label">${idx + 1} / ${count}</span>
+      <button type="button" class="btn-version-nav btn-version-next" ${idx >= count - 1 ? "disabled" : ""} title="Next version" aria-label="Next version">&gt;</button>
+    </span>
+  `;
+}
+
+function bindVersionSwitcher(rootEl, turnMeta) {
+  if (!rootEl || !turnMeta || Number(turnMeta.sibling_count || 1) <= 1) return;
+  const switcher = rootEl.querySelector(".msg-version-switcher");
+  if (!switcher) return;
+  const idx = Number(turnMeta.sibling_index || 0);
+  const siblingIds = Array.isArray(turnMeta.sibling_ids) ? turnMeta.sibling_ids : [];
+  const btnPrev = switcher.querySelector(".btn-version-prev");
+  const btnNext = switcher.querySelector(".btn-version-next");
+  if (btnPrev && idx > 0 && siblingIds[idx - 1]) {
+    btnPrev.addEventListener("click", (e) => {
+      e.stopPropagation();
+      switchDagBranch({ turn_id: siblingIds[idx - 1] });
+    });
+  }
+  if (btnNext && idx < siblingIds.length - 1 && siblingIds[idx + 1]) {
+    btnNext.addEventListener("click", (e) => {
+      e.stopPropagation();
+      switchDagBranch({ turn_id: siblingIds[idx + 1] });
+    });
+  }
+}
+
+function syncLocalSessionFromDagPath(sessionId, activePath) {
+  const session = chatSessions.find((s) => s.id === sessionId);
+  if (!session || !Array.isArray(activePath)) return;
+  const oldByTurnId = new Map();
+  const oldByRoleText = new Map();
+  (session.messages || []).forEach((m) => {
+    if (m && m.turn_id) oldByTurnId.set(m.turn_id, m);
+    if (m && m.role && m.text) oldByRoleText.set(`${m.role}::${m.text}`, m);
+  });
+
+  let lastUserPrompt = "";
+  session.messages = activePath.map((node) => {
+    const prev = oldByTurnId.get(node.turn_id) || oldByRoleText.get(`${node.role}::${node.content}`) || {};
+    if (node.role === "user") {
+      lastUserPrompt = node.content || "";
+    }
+    return {
+      ...prev,
+      role: node.role,
+      text: node.content || "",
+      turn_id: node.turn_id,
+      parent_turn_id: node.parent_turn_id || null,
+      topic_id: node.topic_id || "",
+      edited: !!node.edited,
+      sibling_index: node.sibling_index || 0,
+      sibling_count: node.sibling_count || 1,
+      sibling_ids: Array.isArray(node.sibling_ids) ? node.sibling_ids : [node.turn_id],
+      userPrompt: node.role === "assistant" ? (lastUserPrompt || prev.userPrompt || "") : undefined,
+      timestamp: prev.timestamp || new Date((node.created_at || Date.now() / 1000) * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+    };
+  });
+  saveChatSessions();
+}
+
+function applyDagTreeToUi(sessionId, dagData, options = {}) {
+  if (!dagData || activeSessionId !== sessionId) return;
+  activeDagState = {
+    sessionId,
+    activeTopicId: dagData.active_topic_id || null,
+    branches: Array.isArray(dagData.branches) ? dagData.branches : [],
+    activePath: Array.isArray(dagData.active_path) ? dagData.active_path : [],
+  };
+  renderBranchesDrawer();
+
+  if (options.updateBranchesOnly) return;
+
+  const ongoingJob = Array.from(activeChatJobs.values()).find((j) => j.targetSessionId === sessionId);
+  if (ongoingJob) return;
+
+  const hasBackendTurns = activeDagState.activePath.length > 0 || Object.keys(dagData.turns || {}).length > 0;
+  const session = chatSessions.find((s) => s.id === sessionId);
+  if (!hasBackendTurns && session && Array.isArray(session.messages) && session.messages.length > 0 && !options.forceEmpty) {
+    // Keep localStorage fallback if backend has no persisted turns yet
+    return;
+  }
+
+  syncLocalSessionFromDagPath(sessionId, activeDagState.activePath);
+
+  if (window.HugurOpenUIHost && typeof window.HugurOpenUIHost.unmountContainer === "function") {
+    window.HugurOpenUIHost.unmountContainer(messagesList);
+  }
+  messagesList.innerHTML = "";
+  chatHistory = [];
+
+  if (activeDagState.activePath.length === 0) {
+    messagesList.innerHTML = `
+      <div class="message assistant welcome">
+        <div class="msg-header">
+          <span class="avatar-badge">HUGUR</span>
+          <span class="msg-author">HUGUR AI Assistant</span>
+          <span class="msg-time">Just now</span>
+        </div>
+        <div class="msg-body">
+          <p>Hello! I am your native <strong>HUGUR AI</strong> companion.</p>
+          <p>I can solve complex coding problems, manage project files, orchestrate an autonomous 7-role AI engineering team, verify claims against real-time web knowledge, and synthesize images.</p>
+        </div>
+      </div>
+    `;
+    setSendButtonState("idle");
+    return;
+  }
+
+  const hydratedSession = chatSessions.find((s) => s.id === sessionId);
+  const metaByTurnId = new Map();
+  (hydratedSession?.messages || []).forEach((m) => {
+    if (m && m.turn_id) metaByTurnId.set(m.turn_id, m);
+  });
+
+  let lastUserPrompt = "";
+  activeDagState.activePath.forEach((node) => {
+    const localMeta = metaByTurnId.get(node.turn_id) || {};
+    const turnMeta = {
+      turn_id: node.turn_id,
+      parent_turn_id: node.parent_turn_id || null,
+      topic_id: node.topic_id || "",
+      sibling_index: Number(node.sibling_index || 0),
+      sibling_count: Number(node.sibling_count || 1),
+      sibling_ids: Array.isArray(node.sibling_ids) ? node.sibling_ids : [node.turn_id],
+      edited: !!node.edited,
+    };
+
+    if (node.role === "user") {
+      lastUserPrompt = node.content || "";
+      appendUserMessage(node.content || "", localMeta.attachments || [], turnMeta);
+      chatHistory.push({ role: "user", content: node.content || "" });
+    } else if (node.role === "assistant") {
+      const botId = "dag-msg-" + (node.turn_id || Math.random().toString(36).substring(2, 8));
+      appendAssistantPlaceholder(botId, !!localMeta.is_team);
+      if (localMeta.is_image) {
+        updateAssistantMessageImage(botId, localMeta.image_url, node.content || localMeta.text, localMeta.model, localMeta.filename);
+      } else if (localMeta.is_team && localMeta.teamData) {
+        updateAssistantTeamMessage(botId, localMeta.teamData, lastUserPrompt || localMeta.userPrompt || "");
+      } else {
+        updateAssistantMessage(
+          botId,
+          node.content || "",
+          localMeta.factcheck || null,
+          localMeta.grounding || [],
+          lastUserPrompt || localMeta.userPrompt || "",
+          localMeta.thinking || "",
+          {
+            visual_data: localMeta.visual_data || null,
+            pending_confirmation: localMeta.pending_confirmation || null,
+            workflow_worthy: localMeta.workflow_worthy,
+            applied_skills: localMeta.applied_skills,
+            summoned_agents: localMeta.summoned_agents,
+            learned_skill: localMeta.learned_skill,
+            openui_state: localMeta.openui_state || null,
+            sessionMsgRef: localMeta,
+            turnMeta,
+          }
+        );
+      }
+      chatHistory.push({ role: "assistant", content: node.content || "" });
+    }
+  });
+
+  setSendButtonState("idle");
+  const scrollContainer = document.getElementById("messages-scroll");
+  if (scrollContainer) {
+    scrollContainer.scrollTop = scrollContainer.scrollHeight;
+  }
+}
+
+async function fetchAndHydrateSessionDag(sessionId, options = {}) {
+  if (!sessionId) return null;
+  try {
+    const res = await fetch(`${API_BASE}/api/sessions/${encodeURIComponent(sessionId)}/dag`);
+    if (!res.ok) return null;
+    const data = await res.json();
+    if (data && data.success) {
+      applyDagTreeToUi(sessionId, data, options);
+      return data;
+    }
+  } catch (err) {
+    console.debug("Session DAG hydration skipped (using localStorage fallback):", err);
+  }
+  return null;
+}
+
+async function switchDagBranch({ topic_id = "", turn_id = "" } = {}) {
+  if (!activeSessionId) return;
+  if (isGeneratingResponse) {
+    showToast("Please wait or stop current generation before switching branches", "info");
+    return;
+  }
+  try {
+    const res = await fetch(`${API_BASE}/api/sessions/${encodeURIComponent(activeSessionId)}/branches/switch`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        ...(topic_id ? { topic_id } : {}),
+        ...(turn_id ? { turn_id } : {}),
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.success) {
+      showToast(data.error || "Failed to switch branch", "error");
+      return;
+    }
+    applyDagTreeToUi(activeSessionId, data, { forceEmpty: true });
+  } catch (err) {
+    showToast(`Branch switch error: ${err.message}`, "error");
+  }
+}
+
+async function forkFromTurnId(turnId, previewText = "") {
+  if (!activeSessionId || !turnId) {
+    showToast("Save or reload this turn before forking a branch", "info");
+    return;
+  }
+  if (isGeneratingResponse) {
+    showToast("Please wait or stop current generation before forking", "info");
+    return;
+  }
+  const cleanPreview = String(previewText || "").replace(/\s+/g, " ").trim().slice(0, 36);
+  const defaultLabel = cleanPreview ? `Fork: ${cleanPreview}` : "Forked Branch";
+  const label = await showPaiPrompt({
+    title: "Fork Conversation Branch",
+    badge: "ConversationDAG",
+    message: "Create a new branch rooted at this turn without modifying the original thread.",
+    placeholder: "Branch label (e.g., Index Optimization)",
+    defaultValue: defaultLabel,
+    confirmText: "Create Fork",
+    cancelText: "Cancel",
+  });
+  if (label === null) return;
+
+  try {
+    const res = await fetch(`${API_BASE}/api/sessions/${encodeURIComponent(activeSessionId)}/branches/fork`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ turn_id: turnId, label: String(label || "").trim() || defaultLabel }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.success) {
+      showToast(data.error || "Failed to fork branch", "error");
+      return;
+    }
+    applyDagTreeToUi(activeSessionId, data, { forceEmpty: true });
+    toggleBranchesDrawer(true);
+    showToast(`Forked branch "${data.branch?.label || label}"`, "success");
+  } catch (err) {
+    showToast(`Fork failed: ${err.message}`, "error");
+  }
+}
+
+async function deleteTurnId(turnId, msgEl = null) {
+  if (!activeSessionId) return;
+  if (isGeneratingResponse) {
+    showToast("Please wait or stop current generation before deleting", "info");
+    return;
+  }
+  const ok = await showPaiConfirm({
+    title: "Delete Message",
+    badge: "Single Turn",
+    badgeTone: "danger",
+    message: "Delete only this message? Subsequent turns in the conversation will be preserved and re-linked.",
+    confirmText: "Delete",
+    cancelText: "Cancel",
+    danger: true,
+  });
+  if (!ok) return;
+
+  if (!turnId) {
+    // Offline/localStorage-only fallback if turn was never persisted to backend DAG
+    if (msgEl) {
+      const idx = Array.from(messagesList.querySelectorAll(".message:not(.welcome)")).indexOf(msgEl);
+      msgEl.remove();
+      const ses = chatSessions.find((s) => s.id === activeSessionId);
+      if (ses && Array.isArray(ses.messages) && idx >= 0 && idx < ses.messages.length) {
+        ses.messages.splice(idx, 1);
+        saveChatSessions();
+      }
+      if (idx >= 0 && idx < chatHistory.length) {
+        chatHistory.splice(idx, 1);
+      }
+    }
+    return;
+  }
+
+  try {
+    const res = await fetch(
+      `${API_BASE}/api/sessions/${encodeURIComponent(activeSessionId)}/turns/${encodeURIComponent(turnId)}`,
+      { method: "DELETE" }
+    );
+    const data = await res.json();
+    if (!res.ok || !data.success) {
+      showToast(data.error || "Failed to delete message", "error");
+      return;
+    }
+    applyDagTreeToUi(activeSessionId, data, { forceEmpty: true });
+    showToast("Message deleted", "info");
+  } catch (err) {
+    showToast(`Delete failed: ${err.message}`, "error");
+  }
+}
+
+function enterAssistantMessageEditMode(msgEl, currentText, extra = {}) {
+  if (isGeneratingResponse) {
+    showToast("Please wait or stop current generation before editing", "info");
+    return;
+  }
+  const bodyEl = msgEl?.querySelector(".msg-body");
+  if (!bodyEl || bodyEl.querySelector(".assistant-msg-edit-container")) return;
+
+  const turnId = msgEl.getAttribute("data-turn-id") || (extra?.turnMeta?.turn_id) || "";
+  const originalHtml = bodyEl.innerHTML;
+  const rawText = msgEl.getAttribute("data-raw-content") || currentText || "";
+
+  bodyEl.innerHTML = `
+    <div class="assistant-msg-edit-container">
+      <textarea class="edit-msg-textarea" rows="5" placeholder="Edit assistant response...">${escapeHtml(rawText)}</textarea>
+      <div class="edit-msg-footer">
+        <span class="edit-shortcut-hint">Esc to cancel • Ctrl+Enter to save</span>
+        <div class="edit-btn-group">
+          <button type="button" class="btn-edit-cancel">Cancel</button>
+          <button type="button" class="btn-edit-submit">Save</button>
+        </div>
+      </div>
+    </div>
+  `;
+
+  const textarea = bodyEl.querySelector(".edit-msg-textarea");
+  const btnCancel = bodyEl.querySelector(".btn-edit-cancel");
+  const btnSubmit = bodyEl.querySelector(".btn-edit-submit");
+
+  if (textarea) {
+    textarea.focus();
+    textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+    textarea.style.height = "auto";
+    textarea.style.height = Math.max(96, textarea.scrollHeight) + "px";
+    textarea.addEventListener("input", () => {
+      textarea.style.height = "auto";
+      textarea.style.height = Math.max(96, textarea.scrollHeight) + "px";
+    });
+  }
+
+  function cancelEdit() {
+    bodyEl.innerHTML = originalHtml;
+    const curSes = chatSessions.find((s) => s.id === activeSessionId);
+    if (activeDagState.sessionId === activeSessionId && activeDagState.activePath.length > 0) {
+      applyDagTreeToUi(activeSessionId, {
+        active_topic_id: activeDagState.activeTopicId,
+        branches: activeDagState.branches,
+        active_path: activeDagState.activePath,
+      });
+    } else if (curSes) {
+      loadSessionMessages(curSes);
+    }
+  }
+
+  async function saveEdit() {
+    const newText = (textarea?.value || "").trim();
+    if (!newText) {
+      showToast("Assistant response cannot be empty", "warning");
+      return;
+    }
+    if (btnSubmit) btnSubmit.disabled = true;
+
+    if (turnId && activeSessionId) {
+      try {
+        const res = await fetch(
+          `${API_BASE}/api/sessions/${encodeURIComponent(activeSessionId)}/turns/${encodeURIComponent(turnId)}`,
+          {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ content: newText }),
+          }
+        );
+        const data = await res.json();
+        if (!res.ok || !data.success) {
+          if (btnSubmit) btnSubmit.disabled = false;
+          showToast(data.error || "Failed to save edited reply", "error");
+          return;
+        }
+        applyDagTreeToUi(activeSessionId, data, { forceEmpty: true });
+        showToast("Assistant reply updated", "success");
+        return;
+      } catch (err) {
+        if (btnSubmit) btnSubmit.disabled = false;
+        showToast(`Edit failed: ${err.message}`, "error");
+        return;
+      }
+    }
+
+    // Fallback when turn is only in localStorage
+    if (extra && extra.sessionMsgRef) {
+      extra.sessionMsgRef.text = newText;
+      saveChatSessions();
+    }
+    const idx = Array.from(messagesList.querySelectorAll(".message:not(.welcome)")).indexOf(msgEl);
+    if (idx >= 0 && idx < chatHistory.length) {
+      chatHistory[idx] = { role: "assistant", content: newText };
+    }
+    const curSes = chatSessions.find((s) => s.id === activeSessionId);
+    if (curSes) loadSessionMessages(curSes);
+  }
+
+  btnCancel?.addEventListener("click", cancelEdit);
+  btnSubmit?.addEventListener("click", saveEdit);
+  textarea?.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      cancelEdit();
+    } else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+      e.preventDefault();
+      saveEdit();
+    }
+  });
+}
+
+function regenerateAssistantMessage(msgEl, promptForRetry) {
+  if (isGeneratingResponse) {
+    stopCurrentChatGeneration();
+  }
+  const parentUserTurnId = msgEl?.getAttribute("data-parent-turn-id") || "";
+  if (!parentUserTurnId) {
+    regeneratePrompt(promptForRetry);
+    return;
+  }
+
+  // Compute ancestor history before this user turn from activeDagState
+  let historyBeforeUser = [];
+  if (Array.isArray(activeDagState.activePath) && activeDagState.activePath.length > 0) {
+    const userIdx = activeDagState.activePath.findIndex((t) => t.turn_id === parentUserTurnId);
+    if (userIdx > 0) {
+      historyBeforeUser = activeDagState.activePath
+        .slice(0, userIdx)
+        .map((t) => ({ role: t.role, content: t.content || "" }));
+    }
+  }
+
+  // Visually clear this assistant message and any downstream messages for the new sibling reply
+  let cur = msgEl;
+  while (cur) {
+    const next = cur.nextElementSibling;
+    cur.remove();
+    cur = next;
+  }
+
+  const isTeam = toggleTeamMode.checked;
+  const botMsgId = "msg-" + Date.now();
+  appendAssistantPlaceholder(botMsgId, isTeam);
+
+  const userMsgRecord = {
+    role: "user",
+    text: promptForRetry,
+    turn_id: parentUserTurnId,
+    timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+  };
+
+  lastSentPrompt = promptForRetry;
+  dispatchChatRequest(promptForRetry, botMsgId, [], userMsgRecord, isTeam, {
+    parentTurnId: parentUserTurnId,
+    hasExplicitParent: true,
+    topicId: activeDagState.activeTopicId || "",
+    regenerate: true,
+    historyOverride: historyBeforeUser,
+  });
 }
 
 function createNewChatSession(render = true) {
@@ -1746,6 +2350,7 @@ function createNewChatSession(render = true) {
   if (currentChatTitle) {
     currentChatTitle.textContent = "New Conversation";
   }
+  resetActiveDagState(newId);
 
   if (render) {
     renderChatHistorySidebar();
@@ -1765,6 +2370,10 @@ function loadSessionMessages(session) {
   messagesList.innerHTML = "";
   chatHistory = [];
 
+  if (activeDagState.sessionId !== session.id) {
+    resetActiveDagState(session.id);
+  }
+
   const ongoingJob = Array.from(activeChatJobs.values()).find(j => j.targetSessionId === session.id);
 
   if ((!session.messages || session.messages.length === 0) && !ongoingJob) {
@@ -1782,13 +2391,23 @@ function loadSessionMessages(session) {
       </div>
     `;
     setSendButtonState("idle");
+    fetchAndHydrateSessionDag(session.id);
     return;
   }
 
   if (session.messages && session.messages.length > 0) {
     session.messages.forEach(item => {
+      const turnMeta = item.turn_id ? {
+        turn_id: item.turn_id,
+        parent_turn_id: item.parent_turn_id || null,
+        topic_id: item.topic_id || "",
+        sibling_index: Number(item.sibling_index || 0),
+        sibling_count: Number(item.sibling_count || 1),
+        sibling_ids: Array.isArray(item.sibling_ids) ? item.sibling_ids : [item.turn_id],
+        edited: !!item.edited,
+      } : null;
       if (item.role === "user") {
-        appendUserMessage(item.text, item.attachments || []);
+        appendUserMessage(item.text, item.attachments || [], turnMeta);
         chatHistory.push({ role: "user", content: item.text });
       } else if (item.role === "assistant") {
         const botId = "hist-msg-" + Math.random().toString(36).substring(2, 8);
@@ -1807,6 +2426,7 @@ function loadSessionMessages(session) {
             learned_skill: item.learned_skill,
             openui_state: item.openui_state || null,
             sessionMsgRef: item,
+            turnMeta,
           });
         }
         chatHistory.push({ role: "assistant", content: item.text });
@@ -1825,8 +2445,10 @@ function loadSessionMessages(session) {
       renderStreamingJobPreview(ongoingJob);
     }
     setSendButtonState("generating");
+    fetchAndHydrateSessionDag(session.id, { updateBranchesOnly: true });
   } else {
     setSendButtonState("idle");
+    fetchAndHydrateSessionDag(session.id);
   }
 
   const scrollContainer = document.getElementById("messages-scroll");
@@ -2426,7 +3048,7 @@ function renderGenerationStopped(id, userPrompt = "") {
 // -----------------------------------------------------------------------------
 const activeChatJobs = new Map();
 
-async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, userMsgRecord, isTeam) {
+async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, userMsgRecord, isTeam, dagOptions = {}) {
   isGeneratingResponse = true;
   currentGeneratingBotId = botMsgId;
   currentChatAbortController = new AbortController();
@@ -2441,19 +3063,23 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
   const isPcControl = !!(chkPcControlMode && chkPcControlMode.checked);
   const targetSessionId = activeSessionId;
 
-  // Build reliable history directly from active session (excluding the just-appended current userMsgRecord)
-  let effectiveHistory = Array.isArray(chatHistory) ? [...chatHistory] : [];
-  try {
-    const activeSesObj = chatSessions.find(s => s.id === targetSessionId);
-    if (activeSesObj && Array.isArray(activeSesObj.messages) && activeSesObj.messages.length > 0) {
-      const priorMsgs = activeSesObj.messages.filter(m => m !== userMsgRecord);
-      if (priorMsgs.length > effectiveHistory.length) {
-        effectiveHistory = priorMsgs
-          .filter(m => m && (m.role === "user" || m.role === "assistant") && (m.text || m.content))
-          .map(m => ({ role: m.role, content: m.text || m.content }));
+  // Build reliable history directly from active session (or explicit DAG ancestor history)
+  let effectiveHistory = Array.isArray(dagOptions.historyOverride)
+    ? [...dagOptions.historyOverride]
+    : (Array.isArray(chatHistory) ? [...chatHistory] : []);
+  if (!Array.isArray(dagOptions.historyOverride)) {
+    try {
+      const activeSesObj = chatSessions.find(s => s.id === targetSessionId);
+      if (activeSesObj && Array.isArray(activeSesObj.messages) && activeSesObj.messages.length > 0) {
+        const priorMsgs = activeSesObj.messages.filter(m => m !== userMsgRecord);
+        if (priorMsgs.length > effectiveHistory.length) {
+          effectiveHistory = priorMsgs
+            .filter(m => m && (m.role === "user" || m.role === "assistant") && (m.text || m.content))
+            .map(m => ({ role: m.role, content: m.text || m.content }));
+        }
       }
-    }
-  } catch (_) {}
+    } catch (_) {}
+  }
 
   try {
     const uiModeSelect = document.getElementById("select-openui-mode");
@@ -2472,6 +3098,15 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
       client_surface: "desktop_studio",
       attachments: sentAttachments,
     };
+    if (dagOptions.hasExplicitParent) {
+      payload.parent_turn_id = dagOptions.parentTurnId ?? null;
+    }
+    if (dagOptions.topicId) {
+      payload.topic_id = dagOptions.topicId;
+    }
+    if (dagOptions.regenerate) {
+      payload.regenerate = true;
+    }
 
     let isAsync = false;
     let taskId = null;
@@ -2571,9 +3206,25 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
         learned_skill: data.learned_skill || null,
         workflow_worthy: !!data.workflow_worthy,
         userPrompt: promptToSend,
+        turn_id: data.assistant_turn_id || undefined,
+        parent_turn_id: data.user_turn_id || undefined,
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
       };
+      if (data.user_turn_id && userMsgRecord) {
+        userMsgRecord.turn_id = data.user_turn_id;
+      }
       saveTurnToSessionById(targetSessionId, userMsgRecord, assistantMsgRecord);
+      if (Array.isArray(data.dag_active_path) && data.dag_active_path.length > 0) {
+        applyDagTreeToUi(targetSessionId, {
+          active_topic_id: data.topic_routing?.topic_id || activeDagState.activeTopicId,
+          branches: data.topic_routing?.branches || activeDagState.branches,
+          active_path: data.dag_active_path,
+        });
+      } else if (data.topic_routing?.branches) {
+        activeDagState.branches = data.topic_routing.branches;
+        activeDagState.activeTopicId = data.topic_routing.topic_id || activeDagState.activeTopicId;
+        renderBranchesDrawer();
+      }
     } else {
       if (data.aborted) {
         renderGenerationStopped(botMsgId, promptToSend);
@@ -2768,8 +3419,13 @@ function finalizeCompletedChatJob(taskId, jobInfo, result) {
     workflow_worthy: !!res.workflow_worthy,
     openui_profile: res.openui_profile || "off",
     openui_state: null,
+    turn_id: res.assistant_turn_id || undefined,
+    parent_turn_id: res.user_turn_id || undefined,
     timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
   };
+  if (res.user_turn_id && jobInfo.userMsgRecord) {
+    jobInfo.userMsgRecord.turn_id = res.user_turn_id;
+  }
 
   saveTurnToSessionById(jobInfo.targetSessionId, jobInfo.userMsgRecord, assistantMsgRecord);
 
@@ -2824,6 +3480,17 @@ function finalizeCompletedChatJob(taskId, jobInfo, result) {
       }
     }
     setSendButtonState("idle");
+    if (Array.isArray(res.dag_active_path) && res.dag_active_path.length > 0) {
+      applyDagTreeToUi(jobInfo.targetSessionId, {
+        active_topic_id: res.topic_routing?.topic_id || activeDagState.activeTopicId,
+        branches: res.topic_routing?.branches || activeDagState.branches,
+        active_path: res.dag_active_path,
+      });
+    } else if (res.topic_routing?.branches) {
+      activeDagState.branches = res.topic_routing.branches;
+      activeDagState.activeTopicId = res.topic_routing.topic_id || activeDagState.activeTopicId;
+      renderBranchesDrawer();
+    }
   }
 
   renderChatHistorySidebar();
@@ -3059,7 +3726,7 @@ function renderAttachmentsHtml(attachments = []) {
   `;
 }
 
-function bindUserMessageActions(msg, text, attachments = []) {
+function bindUserMessageActions(msg, text, attachments = [], turnMeta = null) {
   const btnCopy = msg.querySelector(".btn-copy-msg");
   if (btnCopy) {
     btnCopy.addEventListener("click", () => copyToClipboard(text, btnCopy));
@@ -3068,28 +3735,61 @@ function bindUserMessageActions(msg, text, attachments = []) {
   if (btnEdit) {
     btnEdit.addEventListener("click", () => enterUserMessageEditMode(msg, attachments));
   }
+  const btnFork = msg.querySelector(".btn-fork-msg");
+  if (btnFork) {
+    btnFork.addEventListener("click", () => {
+      const tid = msg.getAttribute("data-turn-id") || turnMeta?.turn_id || "";
+      forkFromTurnId(tid, text);
+    });
+  }
+  const btnDelete = msg.querySelector(".btn-delete-msg");
+  if (btnDelete) {
+    btnDelete.addEventListener("click", () => {
+      const tid = msg.getAttribute("data-turn-id") || turnMeta?.turn_id || "";
+      deleteTurnId(tid, msg);
+    });
+  }
+  bindVersionSwitcher(msg, turnMeta);
 }
 
-function appendUserMessage(text, attachments = []) {
+function appendUserMessage(text, attachments = [], turnMeta = null) {
   const msg = document.createElement("div");
   msg.className = "message user";
   msg.setAttribute("data-raw-prompt", text);
+  if (turnMeta && turnMeta.turn_id) {
+    msg.setAttribute("data-turn-id", turnMeta.turn_id);
+  }
+  if (turnMeta && turnMeta.parent_turn_id) {
+    msg.setAttribute("data-parent-turn-id", turnMeta.parent_turn_id);
+  } else {
+    msg.setAttribute("data-parent-turn-id", "");
+  }
 
   let attachmentsHtml = renderAttachmentsHtml(attachments);
+  const versionSwitcherHtml = renderVersionSwitcherHtml(turnMeta);
 
   msg.innerHTML = `
     <div class="msg-header">
       <span class="avatar-badge">YOU</span>
       <span class="msg-author">User</span>
       <span class="msg-time">${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+      ${versionSwitcherHtml}
       <div class="msg-actions">
-        <button type="button" class="btn-msg-action btn-edit-msg" title="Edit this instruction and regenerate response">
+        <button type="button" class="btn-msg-action btn-edit-msg" title="Edit this instruction and create a new version">
           <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path></svg>
           <span>Edit</span>
         </button>
         <button type="button" class="btn-msg-action btn-copy-msg" title="Copy instruction to clipboard">
           <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
           <span>Copy</span>
+        </button>
+        <button type="button" class="btn-msg-action btn-fork-msg" title="Fork a new branch from this turn">
+          <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="6" y1="3" x2="6" y2="15"></line><circle cx="18" cy="6" r="3"></circle><circle cx="6" cy="18" r="3"></circle><path d="M18 9a9 9 0 0 1-9 9"></path></svg>
+          <span>Fork</span>
+        </button>
+        <button type="button" class="btn-msg-action btn-delete-msg" title="Delete only this turn">
+          <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
+          <span>Delete</span>
         </button>
       </div>
     </div>
@@ -3100,7 +3800,7 @@ function appendUserMessage(text, attachments = []) {
       </div>
     </div>
   `;
-  bindUserMessageActions(msg, text, attachments);
+  bindUserMessageActions(msg, text, attachments, turnMeta);
   messagesList.appendChild(msg);
   messagesList.scrollTop = messagesList.scrollHeight;
   return msg;
@@ -3184,7 +3884,39 @@ function executeEditAndRegenerate(userMsgEl, newPrompt, attachments = []) {
     stopCurrentChatGeneration();
   }
 
-  // 1. Update this user message in DOM
+  const editedTurnId = userMsgEl.getAttribute("data-turn-id") || "";
+  const rawParentTurnId = userMsgEl.getAttribute("data-parent-turn-id");
+  const parentTurnId = rawParentTurnId ? rawParentTurnId : null;
+
+  // Compute non-destructive ancestor history strictly prior to this user turn
+  let ancestorHistory = [];
+  if (editedTurnId && Array.isArray(activeDagState.activePath) && activeDagState.activePath.length > 0) {
+    const idx = activeDagState.activePath.findIndex((t) => t.turn_id === editedTurnId);
+    if (idx > 0) {
+      ancestorHistory = activeDagState.activePath
+        .slice(0, idx)
+        .map((t) => ({ role: t.role, content: t.content || "" }));
+    }
+  } else {
+    const priorEls = [];
+    let prev = userMsgEl.previousElementSibling;
+    while (prev) {
+      if (prev.classList.contains("message") && !prev.classList.contains("welcome")) {
+        priorEls.unshift(prev);
+      }
+      prev = prev.previousElementSibling;
+    }
+    ancestorHistory = priorEls
+      .map((el) => {
+        if (el.classList.contains("user")) {
+          return { role: "user", content: el.getAttribute("data-raw-prompt") || el.querySelector(".user-msg-text")?.innerText || "" };
+        }
+        return { role: "assistant", content: el.getAttribute("data-raw-content") || el.querySelector(".msg-body")?.innerText || "" };
+      })
+      .filter((m) => m.content);
+  }
+
+  // 1. Update this user message preview in DOM (prior sibling remains preserved in backend ConversationDAG)
   userMsgEl.setAttribute("data-raw-prompt", newPrompt);
   const attachmentsHtml = renderAttachmentsHtml(attachments);
   userMsgEl.querySelector(".msg-body").innerHTML = `
@@ -3195,7 +3927,7 @@ function executeEditAndRegenerate(userMsgEl, newPrompt, attachments = []) {
   `;
   bindUserMessageActions(userMsgEl, newPrompt, attachments);
 
-  // 2. Remove all subsequent siblings in messagesList (clearing the old assistant answer and any later turns)
+  // 2. Visually hide/clear downstream nodes for the new branch view while generating
   let nextEl = userMsgEl.nextElementSibling;
   while (nextEl) {
     const toRemove = nextEl;
@@ -3203,35 +3935,29 @@ function executeEditAndRegenerate(userMsgEl, newPrompt, attachments = []) {
     toRemove.remove();
   }
 
-  // 3. Truncate chatHistory up to this turn
-  const allUserMsgs = Array.from(messagesList.querySelectorAll(".message.user"));
-  const userIndex = allUserMsgs.indexOf(userMsgEl);
-  if (userIndex !== -1) {
-    const turnsToKeep = userIndex * 2;
-    chatHistory = chatHistory.slice(0, turnsToKeep);
+  chatHistory = [...ancestorHistory];
 
-    let activeSession = chatSessions.find(s => s.id === activeSessionId);
-    if (activeSession && activeSession.messages) {
-      activeSession.messages = activeSession.messages.slice(0, turnsToKeep);
-      saveChatSessions();
-    }
-  }
-
-  // 4. Create new Assistant placeholder
+  // 3. Create new Assistant placeholder
   const isTeam = toggleTeamMode.checked;
   const botMsgId = "msg-" + Date.now();
   appendAssistantPlaceholder(botMsgId, isTeam);
 
-  // 5. Build user record & dispatch
+  // 4. Build user record & dispatch non-destructively with explicit parent_turn_id
   const userMsgRecord = {
     role: "user",
     text: newPrompt,
     attachments: attachments,
+    parent_turn_id: parentTurnId,
     timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
   };
 
   lastSentPrompt = newPrompt;
-  dispatchChatRequest(newPrompt, botMsgId, attachments, userMsgRecord, isTeam);
+  dispatchChatRequest(newPrompt, botMsgId, attachments, userMsgRecord, isTeam, {
+    parentTurnId,
+    hasExplicitParent: true,
+    topicId: activeDagState.activeTopicId || "",
+    historyOverride: ancestorHistory,
+  });
 }
 
 function appendAssistantPlaceholder(id, isTeam = false) {
@@ -3820,25 +4546,49 @@ function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "",
     `;
   }
 
+  const turnMeta = (extra && extra.turnMeta) || null;
+  msg.setAttribute("data-raw-content", String(text || ""));
+  if (turnMeta && turnMeta.turn_id) {
+    msg.setAttribute("data-turn-id", turnMeta.turn_id);
+  }
+  if (turnMeta && turnMeta.parent_turn_id) {
+    msg.setAttribute("data-parent-turn-id", turnMeta.parent_turn_id);
+  }
+  const versionSwitcherHtml = renderVersionSwitcherHtml(turnMeta);
   const showSaveSkillBtn = !!(promptForRetry && isResponseWorkflowWorthy(text, promptForRetry, extra));
   html += `
     <div class="msg-footer-actions">
-      <button type="button" class="btn-msg-action btn-copy-msg" title="Copy response to clipboard">
-        <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
-        <span>Copy</span>
-      </button>
-      ${promptForRetry ? `
-        <button type="button" class="btn-msg-action btn-regenerate-msg" title="Regenerate answer with active model">
-          <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
-          <span>Regenerate</span>
+      ${versionSwitcherHtml}
+      <div class="msg-footer-btn-group">
+        <button type="button" class="btn-msg-action btn-copy-msg" title="Copy response to clipboard">
+          <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
+          <span>Copy</span>
         </button>
-      ` : ""}
-      ${showSaveSkillBtn ? `
-        <button type="button" class="btn-msg-action btn-save-chat-skill" title="Distill this reusable workflow into a SKILL.md bundle">
-          <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>
-          <span>Save Skill</span>
+        <button type="button" class="btn-msg-action btn-edit-assistant-msg" title="Edit assistant reply in place">
+          <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path></svg>
+          <span>Edit</span>
         </button>
-      ` : ""}
+        ${promptForRetry ? `
+          <button type="button" class="btn-msg-action btn-regenerate-msg" title="Generate a new sibling reply under the same prompt">
+            <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
+            <span>Regenerate</span>
+          </button>
+        ` : ""}
+        <button type="button" class="btn-msg-action btn-fork-msg" title="Fork a new branch from this reply">
+          <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="6" y1="3" x2="6" y2="15"></line><circle cx="18" cy="6" r="3"></circle><circle cx="6" cy="18" r="3"></circle><path d="M18 9a9 9 0 0 1-9 9"></path></svg>
+          <span>Fork</span>
+        </button>
+        <button type="button" class="btn-msg-action btn-delete-msg" title="Delete only this reply">
+          <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
+          <span>Delete</span>
+        </button>
+        ${showSaveSkillBtn ? `
+          <button type="button" class="btn-msg-action btn-save-chat-skill" title="Distill this reusable workflow into a SKILL.md bundle">
+            <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>
+            <span>Save Skill</span>
+          </button>
+        ` : ""}
+      </div>
     </div>
   `;
 
@@ -4015,10 +4765,33 @@ function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "",
     btnCopy.addEventListener("click", () => copyToClipboard(text, btnCopy));
   }
 
+  const btnEditAssistant = body.querySelector(".btn-edit-assistant-msg");
+  if (btnEditAssistant) {
+    btnEditAssistant.addEventListener("click", () => enterAssistantMessageEditMode(msg, text, extra));
+  }
+
   const btnRegen = body.querySelector(".btn-regenerate-msg");
   if (btnRegen) {
-    btnRegen.addEventListener("click", () => regeneratePrompt(promptForRetry));
+    btnRegen.addEventListener("click", () => regenerateAssistantMessage(msg, promptForRetry));
   }
+
+  const btnFork = body.querySelector(".btn-fork-msg");
+  if (btnFork) {
+    btnFork.addEventListener("click", () => {
+      const tid = msg.getAttribute("data-turn-id") || turnMeta?.turn_id || "";
+      forkFromTurnId(tid, promptForRetry || text);
+    });
+  }
+
+  const btnDelete = body.querySelector(".btn-delete-msg");
+  if (btnDelete) {
+    btnDelete.addEventListener("click", () => {
+      const tid = msg.getAttribute("data-turn-id") || turnMeta?.turn_id || "";
+      deleteTurnId(tid, msg);
+    });
+  }
+
+  bindVersionSwitcher(body, turnMeta);
 
   const btnSaveSkill = body.querySelector(".btn-save-chat-skill");
   if (btnSaveSkill && promptForRetry) {
@@ -10068,6 +10841,15 @@ function setupAntigravity() {
     if (!task) return;
 
     const useTeam = toggleAgTeamMode ? toggleAgTeamMode.checked : true;
+    const ok = await showPaiConfirm({
+      title: "Start Autonomous Antigravity Supervisor",
+      badge: "Antigravity",
+      message: `Start autonomous execution for "${task}"?`,
+      confirmText: "Start Supervisor",
+      cancelText: "Cancel",
+    });
+    if (!ok) return;
+
     appendLog(`[START] Running autonomous task supervisor: "${task}"`);
     if (useTeam) {
       appendLog(`[AI TEAM] Delegating execution steps to PM, Architect, Specialist & QA...`);
@@ -10081,6 +10863,7 @@ function setupAntigravity() {
           task,
           project_path: activeProjectPath,
           use_team: useTeam,
+          confirm: true,
         }),
       });
       const data = await res.json();
@@ -14537,4 +15320,522 @@ function setupMemoryOptimizer() {
   if (!_memOptTimer) {
     _memOptTimer = setInterval(() => refreshMemoryOptimizerPill(false), 20000);
   }
+}
+
+// ============================================================================
+// Developer Tab · Local OpenAI-Compatible Loopback Server Controller
+// ============================================================================
+
+const _devServerState = {
+  running: false,
+  host: "127.0.0.1",
+  port: 1234,
+  baseUrl: "http://127.0.0.1:1234/v1",
+  requireAuth: false,
+  apiKey: "",
+  apiKeyMasked: "sk-hugur-••••••••",
+  corsEnabled: false,
+  autoStart: false,
+  suggestedPort: null,
+  snippetTab: "cursor",
+  logFilter: "all",
+  logsPaused: false,
+  pollTimer: null,
+};
+
+function _devDefaultModelName() {
+  if (Array.isArray(availableModels) && availableModels.length > 0) {
+    const first = availableModels.find((m) => m && m.name && m.model_type !== "image");
+    if (first && first.name) return first.name;
+  }
+  return "qwen2.5-coder:7b";
+}
+
+function _devRenderQuickConnectSnippet() {
+  const codeEl = document.getElementById("dev-quick-connect-code");
+  if (!codeEl) return;
+  const baseUrl = _devServerState.baseUrl || `http://127.0.0.1:${_devServerState.port}/v1`;
+  const model = _devDefaultModelName();
+  const keyDisplay = _devServerState.requireAuth
+    ? (_devServerState.apiKeyMasked || "sk-hugur-••••••••")
+    : "hugur-local";
+
+  let text = "";
+  if (_devServerState.snippetTab === "continue") {
+    text = JSON.stringify(
+      {
+        models: [
+          {
+            title: "HUGUR Local",
+            provider: "openai",
+            model,
+            apiBase: baseUrl,
+            apiKey: keyDisplay,
+          },
+        ],
+      },
+      null,
+      2
+    );
+  } else if (_devServerState.snippetTab === "curl") {
+    const authLine = _devServerState.requireAuth
+      ? `  -H "Authorization: Bearer ${keyDisplay}" \\\n`
+      : "";
+    text =
+      `curl ${baseUrl}/chat/completions \\\n` +
+      authLine +
+      `  -H "Content-Type: application/json" \\\n` +
+      `  -d '{"model":"${model}","stream":true,"messages":[{"role":"user","content":"Hello"}]}'`;
+  } else {
+    text = JSON.stringify(
+      {
+        "openai.apiBase": baseUrl,
+        "openai.apiKey": keyDisplay,
+        model,
+      },
+      null,
+      2
+    );
+  }
+  codeEl.textContent = text;
+}
+
+function _devRenderPortConflict(errorMsg, suggestedPort) {
+  const banner = document.getElementById("dev-port-conflict-banner");
+  const msgEl = document.getElementById("dev-port-conflict-msg");
+  const altBtn = document.getElementById("dev-use-alt-port-btn");
+  if (!banner) return;
+  if (errorMsg) {
+    banner.classList.remove("hidden");
+    if (msgEl) msgEl.textContent = errorMsg;
+    if (altBtn) {
+      if (suggestedPort) {
+        altBtn.classList.remove("hidden");
+        altBtn.textContent = `Use Port ${suggestedPort}`;
+        altBtn.dataset.altPort = String(suggestedPort);
+      } else {
+        altBtn.classList.add("hidden");
+      }
+    }
+  } else {
+    banner.classList.add("hidden");
+  }
+}
+
+function _devApplyStatusToUI(data) {
+  if (!data || typeof data !== "object") return;
+  _devServerState.running = Boolean(data.running);
+  if (data.host) _devServerState.host = data.host;
+  if (data.port) _devServerState.port = Number(data.port);
+  _devServerState.baseUrl = data.base_url || `http://${_devServerState.host}:${_devServerState.port}/v1`;
+  if (typeof data.require_auth === "boolean") _devServerState.requireAuth = data.require_auth;
+  if (typeof data.api_key === "string") _devServerState.apiKey = data.api_key;
+  if (typeof data.api_key_masked === "string") _devServerState.apiKeyMasked = data.api_key_masked;
+  if (typeof data.cors_enabled === "boolean") _devServerState.corsEnabled = data.cors_enabled;
+  if (typeof data.auto_start === "boolean") _devServerState.autoStart = data.auto_start;
+  _devServerState.suggestedPort = data.suggested_port || null;
+
+  const toggleBtn = document.getElementById("dev-server-toggle-btn");
+  const toggleLabel = document.getElementById("dev-server-toggle-label");
+  const dot = document.getElementById("dev-endpoint-dot");
+  const urlEl = document.getElementById("dev-endpoint-url");
+  const portInput = document.getElementById("dev-port-input");
+  const authToggle = document.getElementById("dev-auth-toggle");
+  const keyInput = document.getElementById("dev-api-key-input");
+  const corsToggle = document.getElementById("dev-cors-toggle");
+  const autoStartCb = document.getElementById("dev-autostart-checkbox");
+
+  if (toggleBtn) toggleBtn.setAttribute("aria-pressed", String(_devServerState.running));
+  if (toggleLabel) toggleLabel.textContent = _devServerState.running ? "Server Running" : "Server Stopped";
+  if (dot) dot.classList.toggle("running", _devServerState.running);
+  if (urlEl) urlEl.textContent = _devServerState.baseUrl;
+  if (portInput && document.activeElement !== portInput) {
+    portInput.value = String(_devServerState.port);
+  }
+  if (authToggle) authToggle.setAttribute("aria-checked", String(_devServerState.requireAuth));
+  if (keyInput) keyInput.value = _devServerState.apiKeyMasked || "sk-hugur-••••••••";
+  if (corsToggle) corsToggle.setAttribute("aria-checked", String(_devServerState.corsEnabled));
+  if (autoStartCb) autoStartCb.checked = _devServerState.autoStart;
+
+  if (data.last_error) {
+    _devRenderPortConflict(data.last_error, data.suggested_port);
+  } else {
+    _devRenderPortConflict("", null);
+  }
+  _devRenderQuickConnectSnippet();
+}
+
+function _devFormatLatency(ms) {
+  const n = Number(ms || 0);
+  if (n >= 1000) return `${(n / 1000).toFixed(2)}s`;
+  return `${Math.round(n)}ms`;
+}
+
+function _devRenderLogs(payload) {
+  const tbody = document.getElementById("dev-logs-tbody");
+  const countBadge = document.getElementById("dev-logs-count");
+  if (!tbody) return;
+  const logs = Array.isArray(payload?.logs) ? payload.logs : [];
+  const total = Number(payload?.total ?? logs.length);
+  if (countBadge) {
+    countBadge.textContent = `${total} ${total === 1 ? "event" : "events"}`;
+  }
+  tbody.textContent = "";
+  if (logs.length === 0) {
+    const tr = document.createElement("tr");
+    const td = document.createElement("td");
+    td.colSpan = 6;
+    td.className = "dev-logs-empty";
+    td.textContent =
+      _devServerState.logFilter === "all"
+        ? "No API requests recorded yet. Start the Local Server and send a request to /v1/models or /v1/chat/completions."
+        : "No matching server logs for this filter.";
+    tr.appendChild(td);
+    tbody.appendChild(tr);
+    return;
+  }
+
+  for (const entry of logs) {
+    const tr = document.createElement("tr");
+
+    const tdTime = document.createElement("td");
+    tdTime.className = "dev-log-time";
+    tdTime.textContent = entry.time_display || "";
+    tr.appendChild(tdTime);
+
+    const tdMethod = document.createElement("td");
+    const mPill = document.createElement("span");
+    mPill.className = "dev-method-pill";
+    mPill.textContent = entry.method || "GET";
+    tdMethod.appendChild(mPill);
+    tr.appendChild(tdMethod);
+
+    const tdPath = document.createElement("td");
+    tdPath.textContent = entry.path || "";
+    if (entry.error) {
+      const errSpan = document.createElement("span");
+      errSpan.className = "dev-log-error-sub";
+      errSpan.title = entry.error;
+      errSpan.textContent = entry.error;
+      tdPath.appendChild(errSpan);
+    }
+    tr.appendChild(tdPath);
+
+    const tdModel = document.createElement("td");
+    const modelSpan = document.createElement("span");
+    modelSpan.textContent = entry.model || "-";
+    tdModel.appendChild(modelSpan);
+    if (entry.stream) {
+      const streamBadge = document.createElement("span");
+      streamBadge.className = "dev-stream-pill";
+      streamBadge.textContent = "stream";
+      tdModel.appendChild(streamBadge);
+    }
+    tr.appendChild(tdModel);
+
+    const tdStatus = document.createElement("td");
+    const st = Number(entry.status || 0);
+    tdStatus.className = st >= 400 ? "dev-status-err" : "dev-status-ok";
+    tdStatus.textContent = entry.status_text || String(st);
+    tr.appendChild(tdStatus);
+
+    const tdLatency = document.createElement("td");
+    tdLatency.className = "dev-col-right";
+    tdLatency.textContent = _devFormatLatency(entry.latency_ms);
+    tr.appendChild(tdLatency);
+
+    tbody.appendChild(tr);
+  }
+}
+
+async function fetchDeveloperServerStatus() {
+  try {
+    const resp = await fetch(`${API_BASE}/api/local-server/status`);
+    if (!resp.ok) return;
+    const data = await resp.json();
+    _devApplyStatusToUI(data);
+  } catch (_) {}
+}
+
+async function fetchDeveloperServerLogs() {
+  if (_devServerState.logsPaused) return;
+  try {
+    const q = encodeURIComponent(_devServerState.logFilter || "all");
+    const resp = await fetch(`${API_BASE}/api/local-server/logs?status=${q}&limit=200`);
+    if (!resp.ok) return;
+    const data = await resp.json();
+    _devRenderLogs(data);
+  } catch (_) {}
+}
+
+async function updateDeveloperServerConfig(updates) {
+  try {
+    const resp = await fetch(`${API_BASE}/api/local-server/config`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(updates),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (resp.status === 409 && data.port_conflict) {
+      _devRenderPortConflict(data.error, data.suggested_port);
+      showToast(data.error || "Port already in use.", "warning", "Port Conflict");
+      return data;
+    }
+    if (!resp.ok || data.success === false) {
+      showToast(data.error || "Failed to update local server configuration.", "error");
+      return data;
+    }
+    _devApplyStatusToUI(data);
+    return data;
+  } catch (err) {
+    showToast(`Config update failed: ${err.message}`, "error");
+    return null;
+  }
+}
+
+function onEnterDeveloperTab() {
+  fetchDeveloperServerStatus();
+  fetchDeveloperServerLogs();
+  if (_devServerState.pollTimer) clearInterval(_devServerState.pollTimer);
+  _devServerState.pollTimer = setInterval(() => {
+    if (currentTab !== "developer") return;
+    fetchDeveloperServerLogs();
+  }, 1000);
+}
+
+function onLeaveDeveloperTab() {
+  if (_devServerState.pollTimer) {
+    clearInterval(_devServerState.pollTimer);
+    _devServerState.pollTimer = null;
+  }
+}
+
+function setupDeveloperLocalServer() {
+  const toggleBtn = document.getElementById("dev-server-toggle-btn");
+  const copyUrlBtn = document.getElementById("dev-copy-url-btn");
+  const portInput = document.getElementById("dev-port-input");
+  const portApplyBtn = document.getElementById("dev-port-apply-btn");
+  const altPortBtn = document.getElementById("dev-use-alt-port-btn");
+  const authToggle = document.getElementById("dev-auth-toggle");
+  const copyKeyBtn = document.getElementById("dev-copy-key-btn");
+  const rotateKeyBtn = document.getElementById("dev-rotate-key-btn");
+  const corsToggle = document.getElementById("dev-cors-toggle");
+  const autoStartCb = document.getElementById("dev-autostart-checkbox");
+  const copySnippetBtn = document.getElementById("dev-copy-snippet-btn");
+  const pauseBtn = document.getElementById("dev-logs-pause-btn");
+  const clearBtn = document.getElementById("dev-logs-clear-btn");
+
+  if (toggleBtn) {
+    toggleBtn.addEventListener("click", async () => {
+      toggleBtn.disabled = true;
+      try {
+        if (_devServerState.running) {
+          const resp = await fetch(`${API_BASE}/api/local-server/stop`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({}),
+          });
+          const data = await resp.json().catch(() => ({}));
+          _devApplyStatusToUI(data);
+          showToast("Local OpenAI server stopped.", "info", "Developer Server");
+        } else {
+          const reqPort = portInput ? Number(portInput.value || _devServerState.port) : _devServerState.port;
+          const resp = await fetch(`${API_BASE}/api/local-server/start`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ port: reqPort }),
+          });
+          const data = await resp.json().catch(() => ({}));
+          if (resp.status === 409 && data.port_conflict) {
+            _devRenderPortConflict(data.error, data.suggested_port);
+            showToast(data.error || "Port already in use.", "warning", "Port Conflict");
+          } else if (resp.ok && data.running) {
+            _devApplyStatusToUI(data);
+            showToast(`Listening on ${data.base_url}`, "success", "Local Server Running");
+          } else {
+            showToast(data.error || "Failed to start local OpenAI server.", "error");
+          }
+        }
+      } catch (err) {
+        showToast(`Local server error: ${err.message}`, "error");
+      } finally {
+        toggleBtn.disabled = false;
+      }
+    });
+  }
+
+  if (copyUrlBtn) {
+    copyUrlBtn.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(_devServerState.baseUrl);
+        const orig = copyUrlBtn.textContent;
+        copyUrlBtn.textContent = "Copied!";
+        setTimeout(() => { copyUrlBtn.textContent = orig; }, 1400);
+      } catch (_) {
+        showToast("Unable to copy URL to clipboard.", "warning");
+      }
+    });
+  }
+
+  const applyPort = async () => {
+    if (!portInput) return;
+    const p = Number(portInput.value);
+    if (!Number.isInteger(p) || p < 1024 || p > 65535) {
+      showToast("Port must be an integer between 1024 and 65535.", "warning");
+      portInput.value = String(_devServerState.port);
+      return;
+    }
+    const res = await updateDeveloperServerConfig({ port: p });
+    if (res && res.success) {
+      showToast(`Local server port set to ${res.port}.`, "success", "Developer Server");
+    }
+  };
+
+  if (portApplyBtn) portApplyBtn.addEventListener("click", applyPort);
+  if (portInput) {
+    portInput.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        applyPort();
+      }
+    });
+  }
+
+  if (altPortBtn) {
+    altPortBtn.addEventListener("click", async () => {
+      const alt = Number(altPortBtn.dataset.altPort || 0);
+      if (!alt) return;
+      if (portInput) portInput.value = String(alt);
+      const resp = await fetch(`${API_BASE}/api/local-server/start`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ port: alt }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (resp.ok && data.running) {
+        _devApplyStatusToUI(data);
+        showToast(`Switched to ${data.base_url}`, "success", "Local Server Running");
+      } else {
+        showToast(data.error || "Failed to bind alternate port.", "error");
+      }
+    });
+  }
+
+  if (authToggle) {
+    authToggle.addEventListener("click", async () => {
+      const nextVal = !_devServerState.requireAuth;
+      const res = await updateDeveloperServerConfig({ require_auth: nextVal });
+      if (res && res.success) {
+        showToast(
+          nextVal ? "Bearer API key authentication enabled." : "Bearer API key authentication disabled.",
+          "info",
+          "Developer Server"
+        );
+      }
+    });
+  }
+
+  if (copyKeyBtn) {
+    copyKeyBtn.addEventListener("click", async () => {
+      if (!_devServerState.apiKey) return;
+      try {
+        await navigator.clipboard.writeText(_devServerState.apiKey);
+        const orig = copyKeyBtn.textContent;
+        copyKeyBtn.textContent = "Copied";
+        setTimeout(() => { copyKeyBtn.textContent = orig; }, 1400);
+      } catch (_) {
+        showToast("Unable to copy API key to clipboard.", "warning");
+      }
+    });
+  }
+
+  if (rotateKeyBtn) {
+    rotateKeyBtn.addEventListener("click", async () => {
+      const res = await updateDeveloperServerConfig({ rotate_key: true });
+      if (res && res.success) {
+        showToast("Generated a new local Bearer API key.", "success", "Key Rotated");
+      }
+    });
+  }
+
+  if (corsToggle) {
+    corsToggle.addEventListener("click", async () => {
+      const nextVal = !_devServerState.corsEnabled;
+      const res = await updateDeveloperServerConfig({ cors_enabled: nextVal });
+      if (res && res.success) {
+        showToast(
+          nextVal ? "CORS enabled for Local OpenAI Server." : "CORS disabled for Local OpenAI Server.",
+          "info",
+          "Developer Server"
+        );
+      }
+    });
+  }
+
+  if (autoStartCb) {
+    autoStartCb.addEventListener("change", async () => {
+      await updateDeveloperServerConfig({ auto_start: Boolean(autoStartCb.checked) });
+    });
+  }
+
+  document.querySelectorAll("[data-dev-snippet]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("[data-dev-snippet]").forEach((b) => {
+        b.classList.remove("active");
+        b.setAttribute("aria-selected", "false");
+      });
+      btn.classList.add("active");
+      btn.setAttribute("aria-selected", "true");
+      _devServerState.snippetTab = btn.getAttribute("data-dev-snippet") || "cursor";
+      _devRenderQuickConnectSnippet();
+    });
+  });
+
+  if (copySnippetBtn) {
+    copySnippetBtn.addEventListener("click", async () => {
+      const codeEl = document.getElementById("dev-quick-connect-code");
+      if (!codeEl) return;
+      try {
+        await navigator.clipboard.writeText(codeEl.textContent || "");
+        const orig = copySnippetBtn.textContent;
+        copySnippetBtn.textContent = "Copied!";
+        setTimeout(() => { copySnippetBtn.textContent = orig; }, 1400);
+      } catch (_) {
+        showToast("Unable to copy snippet.", "warning");
+      }
+    });
+  }
+
+  document.querySelectorAll("[data-dev-log-filter]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("[data-dev-log-filter]").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      _devServerState.logFilter = btn.getAttribute("data-dev-log-filter") || "all";
+      fetchDeveloperServerLogs();
+    });
+  });
+
+  if (pauseBtn) {
+    pauseBtn.addEventListener("click", () => {
+      _devServerState.logsPaused = !_devServerState.logsPaused;
+      pauseBtn.textContent = _devServerState.logsPaused ? "Resume" : "Pause";
+      pauseBtn.classList.toggle("active", _devServerState.logsPaused);
+      if (!_devServerState.logsPaused) fetchDeveloperServerLogs();
+    });
+  }
+
+  if (clearBtn) {
+    clearBtn.addEventListener("click", async () => {
+      try {
+        await fetch(`${API_BASE}/api/local-server/logs/clear`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({}),
+        });
+        _devRenderLogs({ total: 0, logs: [] });
+      } catch (_) {}
+    });
+  }
+
+  _devRenderQuickConnectSnippet();
 }
