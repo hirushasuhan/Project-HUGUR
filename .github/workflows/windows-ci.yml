@@ -407,7 +407,18 @@ jobs:
 
       - name: Build Rust Standalone Launcher (dist/bin/pai.exe)
         run: |
-          python packaging/build_launcher.py --out dist/bin/pai.exe
+          python -c "
+          import subprocess, sys
+          proc = subprocess.run([sys.executable, 'packaging/build_launcher.py', '--out', 'dist/bin/pai.exe'], capture_output=True, text=True)
+          if proc.stdout:
+              print(proc.stdout, end='')
+          if proc.stderr:
+              print(proc.stderr, end='', file=sys.stderr)
+          if proc.returncode != 0:
+              tail = ' | '.join((proc.stderr or proc.stdout).strip().splitlines()[-10:])[:800]
+              print(f'::error title=build_launcher failed::{tail}')
+              sys.exit(proc.returncode)
+          "
 
       - name: Run Rust Verifier & Launcher E2E Suite (Zero Skips)
         run: |
@@ -417,6 +428,11 @@ jobs:
           suite = unittest.TestLoader().loadTestsFromName('test_rust_verifier_e2e')
           result = unittest.TextTestRunner(verbosity=2).run(suite)
           if not result.wasSuccessful() or result.testsRun == 0 or len(result.skipped) > 0:
+              for test, tb in result.failures + result.errors:
+                  msg = ' | '.join(tb.strip().splitlines()[-4:])[:500]
+                  print(f'::error title=test_rust_verifier_e2e {test}::{msg}')
+              for test, reason in result.skipped:
+                  print(f'::error title=test_rust_verifier_e2e skipped {test}::{reason}')
               sys.exit(f'FATAL: test_rust_verifier_e2e failed (run={result.testsRun}, failures={len(result.failures)}, errors={len(result.errors)}, skipped={len(result.skipped)})')
           "
 
@@ -430,6 +446,11 @@ jobs:
           result = unittest.TextTestRunner(verbosity=2).run(suite)
           bad_skips = [(t, r) for t, r in result.skipped if not any(a in str(r) for a in ALLOWED_SKIPS)]
           if not result.wasSuccessful() or result.testsRun == 0 or bad_skips:
+              for test, tb in result.failures + result.errors:
+                  msg = ' | '.join(tb.strip().splitlines()[-4:])[:500]
+                  print(f'::error title=test_build_payload {test}::{msg}')
+              for test, reason in bad_skips:
+                  print(f'::error title=test_build_payload skipped {test}::{reason}')
               sys.exit(f'FATAL: test_build_payload failed (run={result.testsRun}, failures={len(result.failures)}, errors={len(result.errors)}, bad_skips={bad_skips})')
           "
 
@@ -441,6 +462,11 @@ jobs:
           suite = unittest.TestLoader().loadTestsFromName('test_launcher_and_zip')
           result = unittest.TextTestRunner(verbosity=2).run(suite)
           if not result.wasSuccessful() or result.testsRun == 0 or len(result.skipped) > 0:
+              for test, tb in result.failures + result.errors:
+                  msg = ' | '.join(tb.strip().splitlines()[-4:])[:500]
+                  print(f'::error title=test_launcher_and_zip {test}::{msg}')
+              for test, reason in result.skipped:
+                  print(f'::error title=test_launcher_and_zip skipped {test}::{reason}')
               sys.exit(f'FATAL: test_launcher_and_zip failed (run={result.testsRun}, failures={len(result.failures)}, errors={len(result.errors)}, skipped={len(result.skipped)})')
           "
 
@@ -452,6 +478,11 @@ jobs:
           suite = unittest.TestLoader().loadTestsFromName('test_installer_p5')
           result = unittest.TextTestRunner(verbosity=2).run(suite)
           if not result.wasSuccessful() or result.testsRun == 0 or len(result.skipped) > 0:
+              for test, tb in result.failures + result.errors:
+                  msg = ' | '.join(tb.strip().splitlines()[-4:])[:500]
+                  print(f'::error title=test_installer_p5 {test}::{msg}')
+              for test, reason in result.skipped:
+                  print(f'::error title=test_installer_p5 skipped {test}::{reason}')
               sys.exit(f'FATAL: test_installer_p5 failed (run={result.testsRun}, failures={len(result.failures)}, errors={len(result.errors)}, skipped={len(result.skipped)})')
           "
 
