@@ -55,6 +55,66 @@ class TestTernaryBonsaiAndImageGeneration(unittest.TestCase):
         self.assertIn(fit.fit_mode, ("GPU_FULL", "HYBRID_GPU_RAM_OFFLOAD", "CPU_RAM_ONLY", "LOW_HEADROOM_WARN"))
         self.assertTrue(len(fit.advisory) > 10)
 
+    def test_linux_nvidia_vram_detection_and_cuda_backend_fit(self) -> None:
+        import subprocess
+
+        resolved_smi = Path("/usr/lib/nvidia/current/nvidia-smi")
+        ok_proc = SimpleNamespace(returncode=0, stdout="8192\n24576.5\n[N/A]\n", stderr="")
+
+        with patch.object(local_sidecars.sys, "platform", "linux"), \
+             patch.object(
+                 local_sidecars.hardware_deep_probe,
+                 "_resolve_trusted_linux_path",
+                 side_effect=lambda p, **_kw: resolved_smi if str(p) == "/usr/bin/nvidia-smi" else None,
+             ), \
+             patch.object(local_sidecars.subprocess, "run", return_value=ok_proc) as mock_run:
+            vram = local_sidecars._detect_nvidia_vram_mb()
+            self.assertEqual(vram, 24576)
+            self.assertIsInstance(vram, int)
+            args, kwargs = mock_run.call_args
+            self.assertEqual(args[0][0], str(resolved_smi))
+            self.assertIs(kwargs.get("shell"), False)
+            self.assertEqual(kwargs.get("creationflags"), 0)
+
+            backend = local_sidecars.detect_gpu_backend()
+            self.assertEqual(backend["backend"], "cuda")
+            self.assertEqual(backend["vram_mb"], 24576)
+            self.assertIn("CUDA", backend["label"])
+
+            fake_snap = {"avail_ram_mb": 16000.0}
+            with patch.object(local_sidecars.hardware_telemetry.HardwareTelemetry, "get_system_snapshot", return_value=fake_snap):
+                fit = local_sidecars.assess_model_hardware_fit("ternary-bonsai-2.5-27b-q2_0", 7.67)
+                self.assertEqual(fit.fit_mode, "GPU_FULL")
+                self.assertEqual(fit.vram_mb, 24576)
+                self.assertEqual(fit.recommended_gpu_layers, 99)
+
+        # Edge cases: [N/A] rows, non-zero exit code, timeout, untrusted symlink, and macOS
+        with patch.object(local_sidecars.sys, "platform", "linux"), \
+             patch.object(local_sidecars.hardware_deep_probe, "_resolve_trusted_linux_path", return_value=resolved_smi):
+            with patch.object(
+                local_sidecars.subprocess,
+                "run",
+                return_value=SimpleNamespace(returncode=0, stdout="[N/A]\n[Not Supported]\n", stderr=""),
+            ):
+                self.assertIsNone(local_sidecars._detect_nvidia_vram_mb())
+            with patch.object(
+                local_sidecars.subprocess,
+                "run",
+                return_value=SimpleNamespace(returncode=1, stdout="", stderr="failed"),
+            ):
+                self.assertIsNone(local_sidecars._detect_nvidia_vram_mb())
+            with patch.object(
+                local_sidecars.subprocess,
+                "run",
+                side_effect=subprocess.TimeoutExpired(cmd=[str(resolved_smi)], timeout=2.0),
+            ):
+                self.assertIsNone(local_sidecars._detect_nvidia_vram_mb())
+
+        with patch.object(local_sidecars.sys, "platform", "darwin"), \
+             patch.object(local_sidecars.subprocess, "run") as mock_darwin_run:
+            self.assertIsNone(local_sidecars._detect_nvidia_vram_mb())
+            mock_darwin_run.assert_not_called()
+
     def test_router_and_multi_agent_prefer_bonsai_when_available(self) -> None:
         installed = ["llama3.2:3b", "qwen2.5-coder:7b", "deepseek-r1:7b", "ternary-bonsai-2.5-27b-q2_0"]
         chosen = cloud_ai.resolve_local_virtual_model("auto:smart", installed)
