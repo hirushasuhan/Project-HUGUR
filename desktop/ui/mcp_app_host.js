@@ -22,12 +22,109 @@
     return r;
   }
 
+  const DRAWER_FOCUSABLE_SELECTOR = [
+    "a[href]",
+    "area[href]",
+    "button:not([disabled])",
+    'input:not([disabled]):not([type="hidden"])',
+    "select:not([disabled])",
+    "textarea:not([disabled])",
+    "iframe",
+    "object",
+    "embed",
+    '[contenteditable]:not([contenteditable="false"])',
+    '[tabindex]:not([tabindex="-1"])',
+  ].join(", ");
+
   const Host = {
     _panelEl: null,
     _nativeEl: null,
     _iframeEl: null,
     _activeUri: null,
     _latestPayload: null,
+    _previousFocus: null,
+    _keydownBound: false,
+
+    _isOpen() {
+      return !!(this._panelEl && this._panelEl.style.display && this._panelEl.style.display !== "none");
+    },
+
+    _hasOpenModalBackdrop() {
+      const modals = document.querySelectorAll(".modal-backdrop");
+      for (let i = 0; i < modals.length; i++) {
+        const m = modals[i];
+        if (!m.classList.contains("hidden") && m.style.display !== "none") {
+          return true;
+        }
+      }
+      return false;
+    },
+
+    _getFocusableElements() {
+      if (!this._panelEl) return [];
+      const nodes = Array.from(this._panelEl.querySelectorAll(DRAWER_FOCUSABLE_SELECTOR));
+      return nodes.filter((el) => {
+        if (!el || !el.isConnected) return false;
+        if (el.hasAttribute("hidden") || el.classList.contains("hidden")) return false;
+        if (el.closest(".hidden")) return false;
+        if (el.getAttribute("aria-hidden") === "true") return false;
+        if (el.style && (el.style.display === "none" || el.style.visibility === "hidden")) return false;
+        if (typeof global.getComputedStyle === "function") {
+          const cs = global.getComputedStyle(el);
+          if (cs && (cs.display === "none" || cs.visibility === "hidden")) return false;
+        }
+        return true;
+      });
+    },
+
+    _focusDrawer() {
+      if (!this._panelEl) return;
+      const focusables = this._getFocusableElements();
+      const target = focusables.length > 0 ? focusables[0] : this._panelEl;
+      if (target && typeof target.focus === "function") {
+        try { target.focus(); } catch (_) {}
+      }
+    },
+
+    _handleKeyDown(e) {
+      if (!this._isOpen()) return;
+      if (this._hasOpenModalBackdrop()) return;
+
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        this.closePane();
+        return;
+      }
+
+      if (e.key === "Tab") {
+        const focusables = this._getFocusableElements();
+        if (focusables.length === 0) {
+          e.preventDefault();
+          if (this._panelEl && typeof this._panelEl.focus === "function") {
+            try { this._panelEl.focus(); } catch (_) {}
+          }
+          return;
+        }
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const active = document.activeElement;
+        if (!this._panelEl.contains(active)) {
+          e.preventDefault();
+          (e.shiftKey ? last : first).focus();
+          return;
+        }
+        if (e.shiftKey) {
+          if (active === first || active === this._panelEl) {
+            e.preventDefault();
+            last.focus();
+          }
+        } else if (active === last) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    },
 
     _getToken() {
       return global.PAI_BRIDGE_TOKEN || global.__HUGUR_BRIDGE_TOKEN__ || "";
@@ -64,6 +161,10 @@
       if (this._panelEl) return this._panelEl;
       const drawer = _el("aside", "hugur-aux-drawer");
       drawer.id = "hugur-mcp-app-drawer";
+      drawer.setAttribute("role", "dialog");
+      drawer.setAttribute("aria-modal", "true");
+      drawer.setAttribute("aria-labelledby", "hugur-mcp-app-title");
+      drawer.setAttribute("tabindex", "-1");
 
       const hdr = _el("div", "hugur-aux-drawer-hdr");
       const titleSpan = _el("strong", "hugur-aux-drawer-title", "Workstation Aux Pane");
@@ -89,6 +190,11 @@
       this._panelEl = drawer;
       this._nativeEl = nativeBody;
       this._iframeEl = frame;
+
+      if (!this._keydownBound) {
+        this._keydownBound = true;
+        document.addEventListener("keydown", (ev) => this._handleKeyDown(ev));
+      }
 
       global.addEventListener("message", async (ev) => {
         if (!this._iframeEl || ev.source !== this._iframeEl.contentWindow) return;
@@ -348,6 +454,8 @@
     },
 
     async openPane(uri, initialPayload) {
+      const wasOpen = this._isOpen();
+      const triggerEl = document.activeElement;
       const drawer = this._ensureDrawer();
       const resp = await fetch(this._getApiBase() + "/api/mcp_apps/resource?uri=" + encodeURIComponent(uri), {
         headers: this._headers(),
@@ -359,6 +467,9 @@
       document.getElementById("hugur-mcp-app-title").textContent = res.title || uri;
       this._activeUri = uri;
       this._latestPayload = initialPayload || null;
+      if (!wasOpen) {
+        this._previousFocus = triggerEl;
+      }
       drawer.style.display = "flex";
 
       if (String(uri).startsWith("ui://hugur/")) {
@@ -379,6 +490,8 @@
         };
         this._iframeEl.srcdoc = res.html;
       }
+
+      this._focusDrawer();
     },
 
     pushToolResult(structuredContent) {
@@ -403,10 +516,20 @@
     },
 
     closePane() {
+      const wasOpen = this._isOpen();
       if (this._panelEl) {
         this._panelEl.style.display = "none";
       }
       this._activeUri = null;
+      if (wasOpen) {
+        const prev = this._previousFocus;
+        this._previousFocus = null;
+        if (prev && prev.isConnected && typeof prev.focus === "function") {
+          try { prev.focus(); } catch (_) {}
+        } else if (document.body && typeof document.body.focus === "function") {
+          try { document.body.focus(); } catch (_) {}
+        }
+      }
     },
   };
 
