@@ -11,6 +11,7 @@ Covers:
 
 from __future__ import annotations
 
+import ast
 import json
 import os
 import struct
@@ -106,6 +107,148 @@ class TestDeepHardwareAndResourcePhysics(unittest.TestCase):
                 self.assertNotIn(proc.get("pid"), (0, 0xFFFFFFFF))
         self.assertIn(snap["budget"]["compute_tier"], ("HIGH", "BALANCED", "COMPRESSED"))
 
+    def test_resolve_trusted_linux_path_allows_trusted_symlinks_and_rejects_escapes(self):
+        import stat
+        from types import SimpleNamespace
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "trusted"
+            untrusted = Path(td) / "untrusted"
+            root.mkdir()
+            untrusted.mkdir()
+
+            real_lib = root / "libnvidia-ml.so.550.54.14"
+            real_lib.write_bytes(b"\x7fELF_FAKE_NVML")
+            evil_lib = untrusted / "evil.so"
+            evil_lib.write_bytes(b"\x7fELF_EVIL")
+
+            good_link = root / "libnvidia-ml.so.1"
+            escape_link = root / "escape.so"
+            broken_link = root / "broken.so"
+            loop_a = root / "loop_a.so"
+            loop_b = root / "loop_b.so"
+            try:
+                os.symlink(real_lib.name, good_link)
+                os.symlink(str(evil_lib), escape_link)
+                os.symlink(str(root / "missing.so"), broken_link)
+                os.symlink(loop_b.name, loop_a)
+                os.symlink(loop_a.name, loop_b)
+            except OSError:
+                self.skipTest("OS lacks symlink creation privileges")
+
+            root_stat = SimpleNamespace(st_mode=stat.S_IFREG | 0o755, st_uid=0)
+            with mock.patch.object(hardware_deep_probe.sys, "platform", "linux"):
+                # Negative controls with real os.stat: broken symlink, circular symlink loop, relative path
+                self.assertIsNone(hardware_deep_probe._resolve_trusted_linux_path(broken_link, trusted_roots=(root,)))
+                self.assertIsNone(hardware_deep_probe._resolve_trusted_linux_path(loop_a, trusted_roots=(root,)))
+                self.assertIsNone(hardware_deep_probe._resolve_trusted_linux_path("libnvidia-ml.so.1", trusted_roots=(root,)))
+
+                with mock.patch.object(hardware_deep_probe.os, "stat", return_value=root_stat):
+                    resolved = hardware_deep_probe._resolve_trusted_linux_path(good_link, trusted_roots=(root,))
+                    self.assertEqual(resolved, real_lib.resolve())
+                    # Negative control: symlink escaping outside trusted roots (e.g. /tmp or untrusted dir)
+                    self.assertIsNone(hardware_deep_probe._resolve_trusted_linux_path(escape_link, trusted_roots=(root,)))
+
+                # Negative controls: non-root owner, group-writable, world-writable, non-regular file
+                for bad_stat in (
+                    SimpleNamespace(st_mode=stat.S_IFREG | 0o755, st_uid=1000),
+                    SimpleNamespace(st_mode=stat.S_IFREG | 0o775, st_uid=0),
+                    SimpleNamespace(st_mode=stat.S_IFREG | 0o757, st_uid=0),
+                    SimpleNamespace(st_mode=stat.S_IFDIR | 0o755, st_uid=0),
+                ):
+                    with mock.patch.object(hardware_deep_probe.os, "stat", return_value=bad_stat):
+                        self.assertIsNone(hardware_deep_probe._resolve_trusted_linux_path(good_link, trusted_roots=(root,)))
+
+    def test_linux_nvml_loading_caching_and_source_label(self):
+        import ctypes
+
+        class _FakeNvml:
+            def nvmlInit_v2(self):
+                return 0
+
+            def nvmlDeviceGetCount_v2(self, count_ptr):
+                count_ptr._obj.value = 1
+                return 0
+
+            def nvmlDeviceGetHandleByIndex_v2(self, idx, handle_ptr):
+                handle_ptr._obj.value = 1234
+                return 0
+
+            def nvmlDeviceGetName(self, handle, buf, size):
+                buf.value = b"NVIDIA RTX 4090"
+                return 0
+
+            def nvmlDeviceGetMemoryInfo(self, handle, mem_ptr):
+                mem_ptr._obj.total = 24576 * hardware_deep_probe.MiB
+                mem_ptr._obj.used = 2048 * hardware_deep_probe.MiB
+                mem_ptr._obj.free = 22528 * hardware_deep_probe.MiB
+                return 0
+
+        fake_nvml = _FakeNvml()
+        resolved_so = Path("/usr/lib/x86_64-linux-gnu/libnvidia-ml.so.550.54.14")
+
+        def _fake_resolve(cand, **_kw):
+            return resolved_so if str(cand) == "/usr/lib/x86_64-linux-gnu/libnvidia-ml.so.1" else None
+
+        with mock.patch.object(hardware_deep_probe.sys, "platform", "linux"), \
+             mock.patch.object(hardware_deep_probe, "_NVML_DLL", None), \
+             mock.patch.object(hardware_deep_probe, "_NVML_INITIALIZED", False), \
+             mock.patch.object(hardware_deep_probe, "_NVML_LOAD_ERROR", ""), \
+             mock.patch.object(hardware_deep_probe, "_resolve_trusted_linux_path", side_effect=_fake_resolve), \
+             mock.patch.object(hardware_deep_probe.ctypes, "CDLL", return_value=fake_nvml) as mock_cdll:
+            lib1, err1 = hardware_deep_probe._load_nvml_dll()
+            lib2, err2 = hardware_deep_probe._load_nvml_dll()
+            self.assertIs(lib1, fake_nvml)
+            self.assertIs(lib2, fake_nvml)
+            self.assertEqual(err1, "")
+            self.assertEqual(err2, "")
+            mock_cdll.assert_called_once_with(str(resolved_so))
+
+            res = hardware_deep_probe._query_gpus_via_nvml()
+            self.assertIsNotNone(res)
+            self.assertTrue(res["available"])
+            self.assertEqual(res["source"], "linux-nvml")
+            self.assertEqual(len(res["gpus"]), 1)
+            self.assertEqual(res["gpus"][0]["name"], "NVIDIA RTX 4090")
+            self.assertEqual(res["gpus"][0]["vram_total_mb"], 24576.0)
+
+    def test_linux_nvidia_smi_symlink_resolution_and_rejection(self):
+        from types import SimpleNamespace
+
+        resolved_smi = Path("/usr/lib/nvidia/current/nvidia-smi")
+        fake_proc = SimpleNamespace(
+            returncode=0,
+            stdout="0, NVIDIA RTX 4090, 24576, 1024, 23552, 12, 48, 35.5, 450.0, 2100, 10501\n",
+            stderr="",
+        )
+        with mock.patch.object(hardware_deep_probe.sys, "platform", "linux"), \
+             mock.patch.object(hardware_deep_probe, "_SMI_CACHE", None), \
+             mock.patch.object(hardware_deep_probe, "_SMI_CACHE_TS", 0.0), \
+             mock.patch.object(
+                 hardware_deep_probe,
+                 "_resolve_trusted_linux_path",
+                 side_effect=lambda p, **_kw: resolved_smi if str(p) == "/usr/bin/nvidia-smi" else None,
+             ), \
+             mock.patch.object(hardware_deep_probe.subprocess, "run", return_value=fake_proc) as mock_run:
+            res = hardware_deep_probe._query_gpus_via_nvidia_smi()
+            self.assertIsNotNone(res)
+            self.assertTrue(res["available"])
+            self.assertEqual(res["source"], "nvidia-smi")
+            self.assertEqual(res["gpus"][0]["vram_total_mb"], 24576.0)
+            args, kwargs = mock_run.call_args
+            self.assertEqual(args[0][0], str(resolved_smi))
+            self.assertIs(kwargs.get("shell"), False)
+            self.assertEqual(kwargs.get("creationflags"), 0)
+
+        # Negative control: untrusted/missing symlink returns None without invoking subprocess
+        with mock.patch.object(hardware_deep_probe.sys, "platform", "linux"), \
+             mock.patch.object(hardware_deep_probe, "_SMI_CACHE", None), \
+             mock.patch.object(hardware_deep_probe, "_SMI_CACHE_TS", 0.0), \
+             mock.patch.object(hardware_deep_probe, "_resolve_trusted_linux_path", return_value=None), \
+             mock.patch.object(hardware_deep_probe.subprocess, "run") as mock_run_blocked:
+            self.assertIsNone(hardware_deep_probe._query_gpus_via_nvidia_smi())
+            mock_run_blocked.assert_not_called()
+
     def test_bridge_adaptive_budget_bugfix(self):
         from desktop import bridge_server
 
@@ -178,6 +321,143 @@ class TestDeepHardwareAndResourcePhysics(unittest.TestCase):
         over = model_resource_manager.solve_optimal_runtime_profile("ternary-bonsai-2.5-27b-q2_0", weight_gb=7.67, hw_snapshot=tight_hw)
         self.assertEqual(over["fit_mode"], "LOW_HEADROOM_WARN")
         self.assertFalse(over["allowed"])
+
+    def test_gguf_hybrid_array_metadata_and_malformed_types(self):
+        def _wstr(s: str) -> bytes:
+            b = s.encode("utf-8")
+            return struct.pack("<Q", len(b)) + b
+
+        def _u32_array(vals: list[int]) -> bytes:
+            return struct.pack("<IQ", 4, len(vals)) + b"".join(struct.pack("<I", v) for v in vals)
+
+        def _str_array(vals: list[str]) -> bytes:
+            return struct.pack("<IQ", 8, len(vals)) + b"".join(_wstr(v) for v in vals)
+
+        def _write_gguf(path: Path, kvs: list[tuple[str, int, bytes]]) -> None:
+            buf = bytearray(b"GGUF")
+            buf += struct.pack("<IQQ", 3, 0, len(kvs))
+            for k, vt, vbytes in kvs:
+                buf += _wstr(k) + struct.pack("<I", vt) + vbytes
+            path.write_bytes(bytes(buf))
+
+        with tempfile.TemporaryDirectory() as td:
+            # Hybrid GGUF v3 with per-layer arrays (e.g. Jamba / Qwen hybrid)
+            hybrid_path = Path(td) / "hybrid_jamba.gguf"
+            _write_gguf(hybrid_path, [
+                ("general.architecture", 8, _wstr("jamba")),
+                ("jamba.block_count", 4, struct.pack("<I", 6)),
+                ("jamba.attention.head_count", 9, _u32_array([0, 0, 32, 0, 0, 32])),
+                ("jamba.attention.head_count_kv", 9, _u32_array([0, 0, 8, 0, 0, 8])),
+                ("jamba.attention.key_length", 9, _u32_array([0, 0, 128, 0, 0, 128])),
+                ("jamba.context_length", 4, struct.pack("<I", 32768)),
+            ])
+            meta = model_resource_manager.inspect_gguf_metadata(hybrid_path)
+            self.assertTrue(meta["valid"])
+            self.assertEqual(meta["arch"], "jamba")
+            self.assertEqual(meta["num_layers"], 6)
+            self.assertEqual(meta["num_full_attn_layers"], 2)
+            self.assertEqual(meta["num_heads"], 32)
+            self.assertEqual(meta["num_kv_heads"], 8)
+            self.assertEqual(meta["head_dim"], 128)
+            self.assertEqual(meta["native_ctx"], 32768)
+
+            spec = model_resource_manager.resolve_model_arch("jamba-hybrid", gguf_path=hybrid_path)
+            self.assertEqual(spec.source, "gguf-header")
+            self.assertEqual(spec.arch, "jamba")
+            self.assertEqual(spec.num_layers, 6)
+            self.assertEqual(spec.num_full_attn_layers, 2)
+            self.assertEqual(spec.num_kv_heads, 8)
+            self.assertEqual(spec.head_dim, 128)
+
+            # Negative control: non-numeric string in numeric field must fail closed without raising
+            bad_scalar = Path(td) / "bad_scalar.gguf"
+            _write_gguf(bad_scalar, [
+                ("general.architecture", 8, _wstr("qwen3")),
+                ("qwen3.block_count", 8, _wstr("not-a-number")),
+            ])
+            res_scalar = model_resource_manager.inspect_gguf_metadata(bad_scalar)
+            self.assertFalse(res_scalar["valid"])
+            self.assertIn("error", res_scalar)
+            # resolve_model_arch falls back cleanly instead of raising TypeError/ValueError
+            fallback_spec = model_resource_manager.resolve_model_arch("qwen3-8b", gguf_path=bad_scalar)
+            self.assertEqual(fallback_spec.source, "curated-arch")
+
+            # Negative control: non-numeric elements inside per-layer array fail closed
+            bad_arr = Path(td) / "bad_arr.gguf"
+            _write_gguf(bad_arr, [
+                ("general.architecture", 8, _wstr("jamba")),
+                ("jamba.block_count", 4, struct.pack("<I", 4)),
+                ("jamba.attention.head_count_kv", 9, _str_array(["bad", "vals"])),
+            ])
+            res_arr = model_resource_manager.inspect_gguf_metadata(bad_arr)
+            self.assertFalse(res_arr["valid"])
+            self.assertIn("error", res_arr)
+
+    def test_solver_zero_ram_fails_closed_and_tight_vram_avoids_full_gpu_overcommit(self):
+        # 1. Zero free physical RAM must stay 0.0 MB and fail closed (not substitute 4096 MB)
+        zero_ram_cpu_hw = {
+            "cpu": {"physical_cores": 4, "logical_cores": 8},
+            "memory": {"avail_phys_mb": 0.0},
+            "gpu": {"gpus": []},
+        }
+        zero_cpu = model_resource_manager.solve_optimal_runtime_profile(
+            "qwen3-8b", weight_gb=4.8, hw_snapshot=zero_ram_cpu_hw
+        )
+        self.assertEqual(zero_cpu["fit_mode"], "LOW_HEADROOM_WARN")
+        self.assertFalse(zero_cpu["allowed"])
+        self.assertEqual(zero_cpu["effective_ram_mb"], 0.0)
+
+        zero_ram_gpu_hw = {
+            "cpu": {"physical_cores": 4, "logical_cores": 8},
+            "memory": {"avail_phys_mb": 0.0},
+            "gpu": {"gpus": [{"name": "Big GPU 24GB", "vram_free_mb": 20000.0, "vram_total_mb": 24576.0}]},
+        }
+        zero_gpu = model_resource_manager.solve_optimal_runtime_profile(
+            "qwen3-8b", weight_gb=4.8, hw_snapshot=zero_ram_gpu_hw
+        )
+        self.assertEqual(zero_gpu["fit_mode"], "LOW_HEADROOM_WARN")
+        self.assertFalse(zero_gpu["allowed"])
+        self.assertEqual(zero_gpu["effective_ram_mb"], 0.0)
+
+        # 2. Tight VRAM where vram_for_weights is in [num_layers * per_layer_mb, weight_mb)
+        #    must NOT select GPU_FULL (n_gpu_layers=999) and must leave remaining weights on CPU RAM.
+        arch = model_resource_manager.resolve_model_arch("qwen3-8b")
+        weight_gb = 4.8
+        weight_mb = weight_gb * 1024.0  # 4915.2 MB
+        dwm_reserve_mb = 640.0 if model_resource_manager.sys_is_windows() else 256.0
+        compute_scratch_mb = max(320.0, min(1024.0, weight_gb * 96.0))
+        kv_4096_mb = model_resource_manager.kv_cache_gb(arch, 4096, kv_dtype="q8_0") * 1024.0
+        # Target vram_for_weights = 4750 MB (< 4915.2 MB weight_mb, but > 36 * (4915.2 / 38) = 4656.5 MB)
+        target_vram_free_mb = 4750.0 + kv_4096_mb + dwm_reserve_mb + compute_scratch_mb
+        tight_vram_hw = {
+            "cpu": {"physical_cores": 8, "logical_cores": 16},
+            "memory": {"avail_phys_mb": 16000.0, "commit_total_mb": 8000.0, "commit_limit_mb": 32000.0},
+            "gpu": {"gpus": [{"name": "Tight GPU", "vram_free_mb": target_vram_free_mb, "vram_total_mb": 8192.0}]},
+        }
+        hybrid = model_resource_manager.solve_optimal_runtime_profile(
+            "qwen3-8b", weight_gb=weight_gb, hw_snapshot=tight_vram_hw, requested_ctx=4096
+        )
+        self.assertTrue(hybrid["allowed"])
+        self.assertNotEqual(hybrid["fit_mode"], "GPU_FULL")
+        self.assertNotEqual(hybrid["n_gpu_layers"], 999)
+        self.assertEqual(hybrid["fit_mode"], "HYBRID_GPU_RAM_OFFLOAD")
+        self.assertLess(hybrid["n_gpu_layers"], arch.num_layers)
+        self.assertGreater(hybrid["ram_weights_gb"], 0.0)
+
+        # 3. When vram_for_weights >= weight_mb, GPU_FULL accounts full weight_mb on GPU and 0.0 on RAM
+        exact_vram_free_mb = weight_mb + kv_4096_mb + dwm_reserve_mb + compute_scratch_mb + 64.0
+        exact_vram_hw = {
+            "cpu": {"physical_cores": 8, "logical_cores": 16},
+            "memory": {"avail_phys_mb": 16000.0, "commit_total_mb": 8000.0, "commit_limit_mb": 32000.0},
+            "gpu": {"gpus": [{"name": "Exact GPU", "vram_free_mb": exact_vram_free_mb, "vram_total_mb": 8192.0}]},
+        }
+        full = model_resource_manager.solve_optimal_runtime_profile(
+            "qwen3-8b", weight_gb=weight_gb, hw_snapshot=exact_vram_hw, requested_ctx=4096
+        )
+        self.assertEqual(full["fit_mode"], "GPU_FULL")
+        self.assertEqual(full["n_gpu_layers"], 999)
+        self.assertEqual(full["gpu_weights_gb"], round(weight_mb / 1024.0, 2))
+        self.assertEqual(full["ram_weights_gb"], 0.0)
 
     def test_reserve_output_cascade_and_t54_canonical_prefix(self):
         sec_str = f"API key is {_dynamic_fake_secret()}"
@@ -322,6 +602,71 @@ class TestLeakageSafeFineTuneAndMcpApps(unittest.TestCase):
             fail = finetune_studio.classify_training_failure(log_p)
             self.assertEqual(fail["code"], "gpu_memory_exhausted")
 
+    def test_generate_finetune_artifacts_rejects_control_chars_and_encodes_literals(self):
+        def _extract_top_level_assigns(src: str) -> dict[str, list[ast.Assign]]:
+            tree = ast.parse(src)
+            found: dict[str, list[ast.Assign]] = {}
+            for node in tree.body:
+                if isinstance(node, ast.Assign):
+                    for tgt in node.targets:
+                        if isinstance(tgt, ast.Name):
+                            found.setdefault(tgt.id, []).append(node)
+            return found
+
+        with tempfile.TemporaryDirectory() as td:
+            # 1. Control characters (\n, \r, \x00) must fail closed before writing artifacts
+            bad_inputs = [
+                'dataset.jsonl"\nHUGUR_INJECTION_MARKER = "inert_marker"\n_tail = "',
+                "dataset.jsonl\n",
+                "dataset.jsonl\rtrain.jsonl",
+                "dataset.jsonl\x00.jsonl",
+            ]
+            for idx, bad_ds in enumerate(bad_inputs):
+                job_dir = Path(td) / f"bad_job_{idx}"
+                res = finetune_studio.generate_finetune_artifacts(
+                    "gemma3-270m",
+                    bad_ds,
+                    output_name=f"bad-case-{idx}",
+                    output_dir=job_dir,
+                    enable_grpo_stage=True,
+                )
+                self.assertFalse(res["success"])
+                self.assertFalse(job_dir.exists())
+
+            # 2. Valid edge-case paths (empty default, Windows backslashes/spaces/single quotes, POSIX double quotes)
+            cases = [
+                ("   ", "dataset.jsonl"),
+                (r"  C:\datasets\my 'quoted' dir\train.jsonl  ", r"C:\datasets\my 'quoted' dir\train.jsonl"),
+                ('/tmp/datasets/my "quoted" `md` train.jsonl', '/tmp/datasets/my "quoted" `md` train.jsonl'),
+            ]
+            for idx, (raw_ds, expected_ds) in enumerate(cases):
+                job_dir = Path(td) / f"ok_job_{idx}"
+                art = finetune_studio.generate_finetune_artifacts(
+                    "gemma3-270m",
+                    raw_ds,
+                    output_name=f"ok-case-{idx}",
+                    output_dir=job_dir,
+                    enable_grpo_stage=True,
+                )
+                self.assertTrue(art["success"], msg=f"Unexpected failure for {raw_ds!r}: {art}")
+
+                script_src = Path(art["script_path"]).read_text(encoding="utf-8")
+                grpo_src = Path(art["grpo_script_path"]).read_text(encoding="utf-8")
+                nb = json.loads(Path(art["notebook_path"]).read_text(encoding="utf-8"))
+                nb_code_src = "".join(nb["cells"][2]["source"])
+                nb_md_src = "".join(nb["cells"][0]["source"])
+
+                for src in (script_src, grpo_src, nb_code_src):
+                    assigns = _extract_top_level_assigns(src)
+                    self.assertEqual(len(assigns.get("DATASET_PATH", [])), 1)
+                    val_node = assigns["DATASET_PATH"][0].value
+                    self.assertIsInstance(val_node, ast.Constant)
+                    self.assertEqual(val_node.value, expected_ds)
+                    self.assertNotIn("HUGUR_INJECTION_MARKER", assigns)
+
+                # Markdown header cell must not contain raw backticks inside the inline code span
+                self.assertEqual(nb_md_src.count("`"), 2)
+
     def test_mcp_apps_host_includes_hardware_and_eval_panes(self):
         mgr = mcp_apps_host.McpAppsHostManager()
         uris = {r["uri"] for r in mgr.list_resources()}
@@ -447,6 +792,57 @@ class TestLiveHttpBridgeEndpoints(unittest.TestCase):
         c_call_mut, call_mut = self._req("/api/mcp_apps/call", method="POST", payload={"name": "reclaim_idle_memory", "confirm": False})
         self.assertEqual(c_call_mut, 403)
         self.assertTrue(call_mut["needs_confirmation"])
+
+    def test_finetune_generate_rejects_dataset_path_injection_and_encodes_quotes(self):
+        with tempfile.TemporaryDirectory() as td, mock.patch.dict(os.environ, {"PAI_CONFIG_DIR": td}):
+            dataset_input = 'dataset.jsonl"\nHUGUR_INJECTION_MARKER = "inert_marker"\n_tail = "'
+            code_inj, res_inj = self._req("/api/finetune/generate", method="POST", payload={
+                "recipe_id": "gemma3-270m",
+                "dataset_path": dataset_input,
+                "output_name": "inj-test-lora",
+                "enable_grpo_stage": True,
+            })
+            self.assertEqual(code_inj, 400)
+            self.assertFalse(res_inj["success"])
+
+            code_trail, res_trail = self._req("/api/finetune/generate", method="POST", payload={
+                "recipe_id": "gemma3-270m",
+                "dataset_path": "dataset.jsonl\n",
+                "output_name": "trail-nl-lora",
+                "enable_grpo_stage": True,
+            })
+            self.assertEqual(code_trail, 400)
+            self.assertFalse(res_trail["success"])
+
+            quoted_input = 'dataset.jsonl"; HUGUR_INJECTION_MARKER = "inert_marker"; _tail = "'
+            code_q, res_q = self._req("/api/finetune/generate", method="POST", payload={
+                "recipe_id": "gemma3-270m",
+                "dataset_path": quoted_input,
+                "output_name": "quoted-ds-lora",
+                "enable_grpo_stage": True,
+            })
+            self.assertEqual(code_q, 200)
+            self.assertTrue(res_q["success"])
+
+            nb = json.loads(Path(res_q["notebook_path"]).read_text(encoding="utf-8"))
+            sources = [
+                Path(res_q["script_path"]).read_text(encoding="utf-8"),
+                Path(res_q["grpo_script_path"]).read_text(encoding="utf-8"),
+                "".join(nb["cells"][2]["source"]),
+            ]
+            for src in sources:
+                tree = ast.parse(src)
+                assigns = [
+                    (tgt.id, node.value)
+                    for node in tree.body
+                    if isinstance(node, ast.Assign)
+                    for tgt in node.targets
+                    if isinstance(tgt, ast.Name)
+                ]
+                names = [n for n, _ in assigns]
+                self.assertNotIn("HUGUR_INJECTION_MARKER", names)
+                ds_vals = [v.value for n, v in assigns if n == "DATASET_PATH" and isinstance(v, ast.Constant)]
+                self.assertEqual(ds_vals, [quoted_input])
 
 
 if __name__ == "__main__":

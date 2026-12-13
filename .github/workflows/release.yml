@@ -57,38 +57,68 @@ jobs:
 
       - name: Determine Version & Channel
         id: vars
+        shell: python
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+          INPUT_CHANNEL: ${{ github.event.inputs.channel }}
+          INPUT_RELEASE_TITLE: ${{ github.event.inputs.release_title }}
+          INPUT_RELEASE_NOTES: ${{ github.event.inputs.release_notes }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          python -c "
-          import os, re
-          event_name = '${{ github.event_name }}'
+          import os
+          import re
+          import secrets
+
+          def validate_single_line(value: str, name: str) -> str:
+              if '\r' in value or '\n' in value:
+                  raise ValueError(f'{name} must not contain CR or LF characters')
+              return value
+
+          event_name = os.environ.get('EVENT_NAME', '')
           if event_name == 'workflow_dispatch':
-              ver = '${{ github.event.inputs.version }}'.strip().lstrip('vV')
-              chan = '${{ github.event.inputs.channel }}'.strip()
-              title = '${{ github.event.inputs.release_title }}'.strip() or f'HUGUR AI v{ver}'
-              notes = '''${{ github.event.inputs.release_notes }}'''.strip() or f'Automated release of HUGUR AI (formerly PAI) v{ver}.'
+              ver = os.environ.get('INPUT_VERSION', '').strip().lstrip('vV')
+              chan = os.environ.get('INPUT_CHANNEL', '').strip()
+              title = os.environ.get('INPUT_RELEASE_TITLE', '').strip() or f'HUGUR AI v{ver}'
+              notes = os.environ.get('INPUT_RELEASE_NOTES', '').strip() or f'Automated release of HUGUR AI (formerly PAI) v{ver}.'
           else:
-              tag = '${{ github.ref_name }}'.strip()
+              tag = os.environ.get('REF_NAME', '').strip()
               ver = tag.lstrip('vV')
               chan = 'beta' if re.search(r'(beta|rc|preview|alpha)', ver, re.I) else 'stable'
               title = f'HUGUR AI v{ver}'
               notes = f'Automated release of HUGUR AI (formerly PAI) v{ver}.'
-          is_pre = 'true' if (chan == 'beta' or bool(re.search(r'(beta|rc|preview|alpha)', ver, re.I))) else 'false'
+
+          ver = validate_single_line(ver, 'VERSION')
+          chan = validate_single_line(chan, 'CHANNEL')
+          is_pre = validate_single_line(
+              'true' if (chan == 'beta' or bool(re.search(r'(beta|rc|preview|alpha)', ver, re.I))) else 'false',
+              'IS_PRERELEASE',
+          )
+          tag_out = validate_single_line(f'v{ver}', 'TAG')
+
           gh_out = os.environ.get('GITHUB_OUTPUT')
           if gh_out:
-              with open(gh_out, 'a', encoding='utf-8') as f:
+              with open(gh_out, 'a', encoding='utf-8', newline='\n') as f:
                   f.write(f'VERSION={ver}\n')
                   f.write(f'CHANNEL={chan}\n')
                   f.write(f'IS_PRERELEASE={is_pre}\n')
-                  f.write(f'TITLE={title}\n')
-                  f.write(f'NOTES={notes}\n')
-                  f.write(f'TAG=v{ver}\n')
-          print(f'Configured Release: Version={ver}, Channel={chan}, IsPrerelease={is_pre}, Tag=v{ver}')
-          "
+                  f.write(f'TAG={tag_out}\n')
+                  for key, value in (('TITLE', title), ('NOTES', notes)):
+                      delimiter = f'EOF_{secrets.token_hex(16)}'
+                      while delimiter in value:
+                          delimiter = f'EOF_{secrets.token_hex(16)}'
+                      f.write(f'{key}<<{delimiter}\n{value}\n{delimiter}\n')
 
-      - name: Build Rust Policy Core Binary
+          print(f'Configured Release: Version={ver}, Channel={chan}, IsPrerelease={is_pre}, Tag={tag_out}')
+
+      - name: Build Rust Policy Core & Native Launcher Binaries
         working-directory: core
         run: |
-          cargo build --release
+          cargo build --release --bin pai-core --bin hugur-core --bin pai-launcher
+          if (-not (Test-Path "target\release\pai-launcher.exe")) {
+            Write-Error "FATAL: core/target/release/pai-launcher.exe was not produced"
+            exit 1
+          }
 
       - name: Build Tauri 2.0 Desktop Application
         working-directory: desktop/src-tauri
@@ -112,8 +142,11 @@ jobs:
           }
 
       - name: Package Desktop Standalone & Payload
+        env:
+          RELEASE_VERSION: ${{ steps.vars.outputs.VERSION }}
+          RELEASE_CHANNEL: ${{ steps.vars.outputs.CHANNEL }}
         run: |
-          python tools/package_release.py --version "${{ steps.vars.outputs.VERSION }}" --channel "${{ steps.vars.outputs.CHANNEL }}" --output-dir dist
+          python tools/package_release.py --version $env:RELEASE_VERSION --channel $env:RELEASE_CHANNEL --output-dir dist
 
       - name: Generate SLSA Build Provenance Attestations
         uses: actions/attest-build-provenance@v2
