@@ -1612,6 +1612,446 @@ async function parseAndAddAttachment(file) {
 }
 
 // ==========================================================================
+// ==========================================================================
+// Client-Side Message Tree Engine (localStorage Branching & Version Controls)
+// ==========================================================================
+
+let _treeNodeCounter = 0;
+function createTreeNodeId() {
+  _treeNodeCounter = (_treeNodeCounter + 1) % 100000;
+  return "node_" + Date.now() + "_" + _treeNodeCounter + "_" + Math.random().toString(36).substring(2, 6);
+}
+
+function resolveLeafFromNode(session, startNodeId) {
+  if (!session || !session.nodes || !startNodeId || !session.nodes[startNodeId]) return null;
+  let curId = startNodeId;
+  const visited = new Set();
+  while (curId && session.nodes[curId] && !visited.has(curId)) {
+    visited.add(curId);
+    const node = session.nodes[curId];
+    const validChildren = Array.isArray(node.childrenIds)
+      ? node.childrenIds.filter(cid => cid && session.nodes[cid] && !visited.has(cid))
+      : [];
+    if (validChildren.length === 0) {
+      return curId;
+    }
+    if (node.activeChildId && validChildren.includes(node.activeChildId)) {
+      curId = node.activeChildId;
+    } else {
+      curId = validChildren[validChildren.length - 1];
+      node.activeChildId = curId;
+    }
+  }
+  return curId;
+}
+
+function ensureSessionTree(session) {
+  if (!session || typeof session !== "object") return false;
+  let mutated = false;
+
+  // Case 1: Already has tree structure — validate and repair invariants
+  if (session.nodes && typeof session.nodes === "object" && !Array.isArray(session.nodes) && Array.isArray(session.rootIds)) {
+    const nodes = session.nodes;
+    const cleanRootIds = [];
+    const seenRoots = new Set();
+    for (const rid of session.rootIds) {
+      if (rid && nodes[rid] && !seenRoots.has(rid)) {
+        seenRoots.add(rid);
+        cleanRootIds.push(rid);
+        if (nodes[rid].parentId !== null) {
+          nodes[rid].parentId = null;
+          mutated = true;
+        }
+      } else {
+        mutated = true;
+      }
+    }
+    session.rootIds = cleanRootIds;
+
+    // Validate childrenIds and activeChildId on every node
+    for (const nid of Object.keys(nodes)) {
+      const n = nodes[nid];
+      if (!n || typeof n !== "object") {
+        delete nodes[nid];
+        mutated = true;
+        continue;
+      }
+      if (!n.id) {
+        n.id = nid;
+        mutated = true;
+      }
+      if (n.parentId !== null && (!nodes[n.parentId] || n.parentId === nid)) {
+        n.parentId = null;
+        if (!seenRoots.has(nid)) {
+          seenRoots.add(nid);
+          session.rootIds.push(nid);
+        }
+        mutated = true;
+      }
+      const rawChildren = Array.isArray(n.childrenIds) ? n.childrenIds : [];
+      const cleanChildren = [];
+      const seenC = new Set();
+      for (const cid of rawChildren) {
+        if (cid && cid !== nid && nodes[cid] && !seenC.has(cid)) {
+          seenC.add(cid);
+          cleanChildren.push(cid);
+          if (nodes[cid].parentId !== nid) {
+            nodes[cid].parentId = nid;
+            mutated = true;
+          }
+        } else {
+          mutated = true;
+        }
+      }
+      n.childrenIds = cleanChildren;
+      if (n.activeChildId && !cleanChildren.includes(n.activeChildId)) {
+        n.activeChildId = cleanChildren.length > 0 ? cleanChildren[cleanChildren.length - 1] : null;
+        mutated = true;
+      } else if (!n.activeChildId && cleanChildren.length > 0) {
+        n.activeChildId = cleanChildren[cleanChildren.length - 1];
+        mutated = true;
+      }
+    }
+
+    if (session.activeRootId && !session.rootIds.includes(session.activeRootId)) {
+      session.activeRootId = session.rootIds.length > 0 ? session.rootIds[session.rootIds.length - 1] : null;
+      mutated = true;
+    } else if (!session.activeRootId && session.rootIds.length > 0) {
+      session.activeRootId = session.rootIds[session.rootIds.length - 1];
+      mutated = true;
+    }
+
+    if (!session.activeLeafId || !nodes[session.activeLeafId]) {
+      session.activeLeafId = session.activeRootId ? resolveLeafFromNode(session, session.activeRootId) : null;
+      mutated = true;
+    }
+
+    if (Object.prototype.hasOwnProperty.call(session, "messages")) {
+      delete session.messages;
+      mutated = true;
+    }
+    return mutated;
+  }
+
+  // Case 2: Legacy flat session.messages array -> lazy migration
+  const flatMessages = Array.isArray(session.messages) ? session.messages : [];
+  const nodes = {};
+  const rootIds = [];
+  let prevId = null;
+
+  for (const item of flatMessages) {
+    if (!item || typeof item !== "object") continue;
+    const nodeId = (typeof item.id === "string" && item.id && !nodes[item.id]) ? item.id : createTreeNodeId();
+    const cloned = { ...item };
+    if (Array.isArray(item.attachments)) {
+      cloned.attachments = item.attachments.map(a => (a && typeof a === "object" ? { ...a } : a));
+    }
+    cloned.id = nodeId;
+    cloned.parentId = prevId;
+    cloned.childrenIds = [];
+    cloned.activeChildId = null;
+
+    nodes[nodeId] = cloned;
+    if (prevId === null) {
+      rootIds.push(nodeId);
+    } else if (nodes[prevId]) {
+      nodes[prevId].childrenIds.push(nodeId);
+      nodes[prevId].activeChildId = nodeId;
+    }
+    prevId = nodeId;
+  }
+
+  session.nodes = nodes;
+  session.rootIds = rootIds;
+  session.activeRootId = rootIds.length > 0 ? rootIds[rootIds.length - 1] : null;
+  session.activeLeafId = prevId;
+  if (Object.prototype.hasOwnProperty.call(session, "messages")) {
+    delete session.messages;
+  }
+  return true;
+}
+
+function getAncestorPathNodes(session, targetNodeId) {
+  if (!session || !targetNodeId) return [];
+  ensureSessionTree(session);
+  const path = [];
+  const visited = new Set();
+  let curId = targetNodeId;
+  while (curId && session.nodes[curId] && !visited.has(curId)) {
+    visited.add(curId);
+    const node = session.nodes[curId];
+    path.push(node);
+    curId = node.parentId || null;
+  }
+  path.reverse();
+  return path;
+}
+
+function getActivePathNodes(session) {
+  if (!session) return [];
+  ensureSessionTree(session);
+  if (!session.activeLeafId || !session.nodes[session.activeLeafId]) {
+    if (!session.rootIds || session.rootIds.length === 0) return [];
+    const rootId = (session.activeRootId && session.nodes[session.activeRootId])
+      ? session.activeRootId
+      : session.rootIds[session.rootIds.length - 1];
+    session.activeRootId = rootId;
+    session.activeLeafId = resolveLeafFromNode(session, rootId);
+  }
+  return getAncestorPathNodes(session, session.activeLeafId);
+}
+
+function getSiblingInfo(session, nodeId) {
+  if (!session || !nodeId) return { siblings: [], index: -1, total: 0 };
+  ensureSessionTree(session);
+  const node = session.nodes[nodeId];
+  if (!node) return { siblings: [], index: -1, total: 0 };
+  const rawSiblings = node.parentId && session.nodes[node.parentId]
+    ? session.nodes[node.parentId].childrenIds
+    : session.rootIds;
+  const siblings = Array.isArray(rawSiblings) ? rawSiblings.filter(id => !!session.nodes[id]) : [];
+  const index = siblings.indexOf(nodeId);
+  return { siblings, index, total: siblings.length };
+}
+
+function appendNodeToSession(session, parentId, record) {
+  ensureSessionTree(session);
+  const validParentId = (parentId && session.nodes[parentId]) ? parentId : null;
+  const nodeId = (record && typeof record.id === "string" && record.id && !session.nodes[record.id])
+    ? record.id
+    : createTreeNodeId();
+
+  const node = {
+    ...record,
+    id: nodeId,
+    parentId: validParentId,
+    childrenIds: [],
+    activeChildId: null,
+  };
+  session.nodes[nodeId] = node;
+
+  if (validParentId) {
+    const parent = session.nodes[validParentId];
+    if (!Array.isArray(parent.childrenIds)) parent.childrenIds = [];
+    parent.childrenIds.push(nodeId);
+    parent.activeChildId = nodeId;
+  } else {
+    session.rootIds.push(nodeId);
+    session.activeRootId = nodeId;
+  }
+
+  // Ensure ancestor activeChildId pointers point along this newly activated path
+  let walkId = nodeId;
+  const visited = new Set();
+  while (walkId && session.nodes[walkId] && !visited.has(walkId)) {
+    visited.add(walkId);
+    const cur = session.nodes[walkId];
+    if (cur.parentId && session.nodes[cur.parentId]) {
+      session.nodes[cur.parentId].activeChildId = walkId;
+      walkId = cur.parentId;
+    } else {
+      session.activeRootId = walkId;
+      break;
+    }
+  }
+
+  session.activeLeafId = nodeId;
+  session.updatedAt = new Date().toISOString();
+  return node;
+}
+
+function switchSiblingVersion(session, nodeId, delta) {
+  if (!session || !nodeId) return null;
+  ensureSessionTree(session);
+  const node = session.nodes[nodeId];
+  if (!node) return null;
+  const { siblings, index, total } = getSiblingInfo(session, nodeId);
+  const nextIndex = index + delta;
+  if (index === -1 || nextIndex < 0 || nextIndex >= total) return null;
+
+  const targetId = siblings[nextIndex];
+  if (!targetId || !session.nodes[targetId]) return null;
+
+  if (node.parentId && session.nodes[node.parentId]) {
+    session.nodes[node.parentId].activeChildId = targetId;
+  } else {
+    session.activeRootId = targetId;
+  }
+
+  // Sync upward activeChildId pointers so path is consistent from root
+  let walkId = targetId;
+  const visited = new Set();
+  while (walkId && session.nodes[walkId] && !visited.has(walkId)) {
+    visited.add(walkId);
+    const cur = session.nodes[walkId];
+    if (cur.parentId && session.nodes[cur.parentId]) {
+      session.nodes[cur.parentId].activeChildId = walkId;
+      walkId = cur.parentId;
+    } else {
+      session.activeRootId = walkId;
+      break;
+    }
+  }
+
+  session.activeLeafId = resolveLeafFromNode(session, targetId);
+  session.updatedAt = new Date().toISOString();
+  return session.activeLeafId;
+}
+
+function editNodeTextInSession(session, nodeId, newText) {
+  if (!session || !nodeId) return null;
+  ensureSessionTree(session);
+  const node = session.nodes[nodeId];
+  if (!node) return null;
+  node.text = newText;
+  if (node.is_team && node.teamData && typeof node.teamData === "object") {
+    node.teamData.response = newText;
+  }
+  node.editedAt = new Date().toISOString();
+  session.updatedAt = new Date().toISOString();
+  return node;
+}
+
+function deleteNodeFromSession(session, nodeId) {
+  if (!session || !nodeId) return false;
+  ensureSessionTree(session);
+  const node = session.nodes[nodeId];
+  if (!node) return false;
+
+  const parentId = node.parentId && session.nodes[node.parentId] ? node.parentId : null;
+  const children = Array.isArray(node.childrenIds)
+    ? node.childrenIds.filter(cid => cid && cid !== nodeId && !!session.nodes[cid])
+    : [];
+  const preferredChildId = (node.activeChildId && children.includes(node.activeChildId))
+    ? node.activeChildId
+    : (children.length > 0 ? children[children.length - 1] : null);
+
+  // Re-parent direct children to this node's parent
+  for (const cid of children) {
+    session.nodes[cid].parentId = parentId;
+  }
+
+  if (parentId) {
+    const parent = session.nodes[parentId];
+    const idx = parent.childrenIds.indexOf(nodeId);
+    if (idx !== -1) {
+      parent.childrenIds.splice(idx, 1, ...children);
+    } else {
+      parent.childrenIds = parent.childrenIds.filter(id => id !== nodeId).concat(children);
+    }
+    if (parent.activeChildId === nodeId) {
+      if (preferredChildId) {
+        parent.activeChildId = preferredChildId;
+      } else if (parent.childrenIds.length > 0) {
+        parent.activeChildId = parent.childrenIds[Math.min(Math.max(idx, 0), parent.childrenIds.length - 1)];
+      } else {
+        parent.activeChildId = null;
+      }
+    }
+  } else {
+    const idx = session.rootIds.indexOf(nodeId);
+    if (idx !== -1) {
+      session.rootIds.splice(idx, 1, ...children);
+    } else {
+      session.rootIds = session.rootIds.filter(id => id !== nodeId).concat(children);
+    }
+    if (session.activeRootId === nodeId) {
+      if (preferredChildId) {
+        session.activeRootId = preferredChildId;
+      } else if (session.rootIds.length > 0) {
+        session.activeRootId = session.rootIds[Math.min(Math.max(idx, 0), session.rootIds.length - 1)];
+      } else {
+        session.activeRootId = null;
+      }
+    }
+  }
+
+  delete session.nodes[nodeId];
+
+  // Recompute activeLeafId so it never points to a deleted or orphaned node
+  if (session.activeLeafId === nodeId || !session.nodes[session.activeLeafId]) {
+    if (preferredChildId && session.nodes[preferredChildId]) {
+      session.activeLeafId = resolveLeafFromNode(session, preferredChildId);
+    } else if (parentId && session.nodes[parentId]) {
+      session.activeLeafId = resolveLeafFromNode(session, parentId);
+    } else if (session.activeRootId && session.nodes[session.activeRootId]) {
+      session.activeLeafId = resolveLeafFromNode(session, session.activeRootId);
+    } else if (session.rootIds.length > 0) {
+      session.activeRootId = session.rootIds[session.rootIds.length - 1];
+      session.activeLeafId = resolveLeafFromNode(session, session.activeRootId);
+    } else {
+      session.activeRootId = null;
+      session.activeLeafId = null;
+    }
+  }
+
+  session.updatedAt = new Date().toISOString();
+  return true;
+}
+
+function forkSessionAtNode(sourceSession, nodeId) {
+  if (!sourceSession || !nodeId) return null;
+  ensureSessionTree(sourceSession);
+  const pathNodes = getAncestorPathNodes(sourceSession, nodeId);
+  if (pathNodes.length === 0) return null;
+
+  const baseTitle = (sourceSession.title || "Conversation").trim();
+  const forkTitle = `${baseTitle} (Fork)`;
+  const nowIso = new Date().toISOString();
+  const newSession = {
+    id: "session_" + Date.now() + "_" + Math.random().toString(36).substring(2, 6),
+    title: forkTitle,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+    isFork: true,
+    forkedFromId: sourceSession.id || null,
+    nodes: {},
+    rootIds: [],
+    activeRootId: null,
+    activeLeafId: null,
+  };
+
+  let prevNewId = null;
+  for (const srcNode of pathNodes) {
+    let cloned;
+    try {
+      cloned = JSON.parse(JSON.stringify(srcNode));
+    } catch (_) {
+      cloned = { ...srcNode };
+    }
+    const newId = createTreeNodeId();
+    cloned.id = newId;
+    cloned.parentId = prevNewId;
+    cloned.childrenIds = [];
+    cloned.activeChildId = null;
+    newSession.nodes[newId] = cloned;
+    if (prevNewId === null) {
+      newSession.rootIds.push(newId);
+      newSession.activeRootId = newId;
+    } else {
+      newSession.nodes[prevNewId].childrenIds.push(newId);
+      newSession.nodes[prevNewId].activeChildId = newId;
+    }
+    prevNewId = newId;
+  }
+  newSession.activeLeafId = prevNewId;
+  return newSession;
+}
+
+// Expose tree primitives for automated verification & diagnostics
+window.HugurChatTree = {
+  ensureSessionTree,
+  getActivePathNodes,
+  getAncestorPathNodes,
+  getSiblingInfo,
+  appendNodeToSession,
+  switchSiblingVersion,
+  editNodeTextInSession,
+  deleteNodeFromSession,
+  forkSessionAtNode,
+};
+
+// ==========================================================================
 // Chat History & Saved Conversation Sessions Engine
 // ==========================================================================
 
@@ -1624,6 +2064,20 @@ function initChatHistory() {
   } catch (e) {
     console.warn("Could not read stored chat sessions:", e);
     chatSessions = [];
+  }
+
+  if (!Array.isArray(chatSessions)) {
+    chatSessions = [];
+  }
+
+  let anyMigrated = false;
+  for (const ses of chatSessions) {
+    if (ensureSessionTree(ses)) {
+      anyMigrated = true;
+    }
+  }
+  if (anyMigrated) {
+    saveChatSessions();
   }
 
   const savedActiveId = localStorage.getItem("pai_active_chat_session_id");
@@ -1716,7 +2170,10 @@ function createNewChatSession(render = true) {
     title: "New Conversation",
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
-    messages: []
+    nodes: {},
+    rootIds: [],
+    activeRootId: null,
+    activeLeafId: null
   };
   chatSessions.unshift(newSession);
   activeSessionId = newId;
@@ -1752,6 +2209,9 @@ function createNewChatSession(render = true) {
 
 function loadSessionMessages(session) {
   if (!session) return;
+  if (ensureSessionTree(session)) {
+    saveChatSessions();
+  }
   if (currentChatTitle) {
     currentChatTitle.textContent = session.title || "New Conversation";
   }
@@ -1763,8 +2223,9 @@ function loadSessionMessages(session) {
   chatHistory = [];
 
   const ongoingJob = Array.from(activeChatJobs.values()).find(j => j.targetSessionId === session.id);
+  const activePath = getActivePathNodes(session);
 
-  if ((!session.messages || session.messages.length === 0) && !ongoingJob) {
+  if (activePath.length === 0 && !ongoingJob) {
     messagesList.innerHTML = `
       <div class="message assistant welcome">
         <div class="msg-header">
@@ -1782,18 +2243,34 @@ function loadSessionMessages(session) {
     return;
   }
 
-  if (session.messages && session.messages.length > 0) {
-    session.messages.forEach(item => {
+  if (activePath.length > 0) {
+    activePath.forEach(item => {
       if (item.role === "user") {
-        appendUserMessage(item.text, item.attachments || []);
+        appendUserMessage(item.text, item.attachments || [], {
+          nodeId: item.id,
+          timestamp: item.timestamp,
+          session,
+        });
         chatHistory.push({ role: "user", content: item.text });
       } else if (item.role === "assistant") {
         const botId = "hist-msg-" + Math.random().toString(36).substring(2, 8);
-        appendAssistantPlaceholder(botId, item.is_team);
+        appendAssistantPlaceholder(botId, item.is_team, {
+          nodeId: item.id,
+          timestamp: item.timestamp,
+          session,
+        });
         if (item.is_image) {
-          updateAssistantMessageImage(botId, item.image_url, item.text, item.model, item.filename);
+          updateAssistantMessageImage(botId, item.image_url, item.text, item.model, item.filename, {
+            nodeId: item.id,
+            parentUserNodeId: item.parentId,
+            sessionMsgRef: item,
+          });
         } else if (item.is_team && item.teamData) {
-          updateAssistantTeamMessage(botId, item.teamData, item.userPrompt || "");
+          updateAssistantTeamMessage(botId, item.teamData, item.userPrompt || "", {
+            nodeId: item.id,
+            parentUserNodeId: item.parentId,
+            sessionMsgRef: item,
+          });
         } else {
           updateAssistantMessage(botId, item.text, item.factcheck, item.grounding, item.userPrompt || "", item.thinking || "", {
             visual_data: item.visual_data || null,
@@ -1804,6 +2281,8 @@ function loadSessionMessages(session) {
             learned_skill: item.learned_skill,
             openui_state: item.openui_state || null,
             sessionMsgRef: item,
+            nodeId: item.id,
+            parentUserNodeId: item.parentId,
           });
         }
         chatHistory.push({ role: "assistant", content: item.text });
@@ -1826,7 +2305,7 @@ function loadSessionMessages(session) {
     setSendButtonState("idle");
   }
 
-  const scrollContainer = document.getElementById("messages-scroll");
+  const scrollContainer = document.getElementById("messages-scroll") || messagesList;
   if (scrollContainer) {
     scrollContainer.scrollTop = scrollContainer.scrollHeight;
   }
@@ -1866,14 +2345,38 @@ function clearAllChatSessions() {
   showToast("All chat history cleared", "info");
 }
 
+let _lastQuotaWarnTs = 0;
 function saveChatSessions() {
   try {
     localStorage.setItem("pai_chat_sessions", JSON.stringify(chatSessions));
     if (activeSessionId) {
       localStorage.setItem("pai_active_chat_session_id", activeSessionId);
     }
+    return true;
   } catch (e) {
+    const isQuota = !!(
+      e && (
+        e.name === "QuotaExceededError" ||
+        e.name === "NS_ERROR_DOM_QUOTA_REACHED" ||
+        e.code === 22 ||
+        e.code === 1014 ||
+        /quota/i.test(String(e.message || ""))
+      )
+    );
     console.warn("Could not save chat sessions:", e);
+    if (isQuota && typeof showToast === "function") {
+      const now = Date.now();
+      if (now - _lastQuotaWarnTs > 3000) {
+        _lastQuotaWarnTs = now;
+        showToast(
+          "Browser localStorage quota reached. Delete older conversations or unused branches to keep saving history.",
+          "warning",
+          "Storage Limit Reached",
+          6500
+        );
+      }
+    }
+    return false;
   }
 }
 
@@ -1921,32 +2424,47 @@ function saveTurnToSessionById(sessionId, userRecord, assistantRecord) {
       title: "New Conversation",
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
-      messages: []
+      nodes: {},
+      rootIds: [],
+      activeRootId: null,
+      activeLeafId: null
     };
     chatSessions.unshift(session);
   }
+  ensureSessionTree(session);
 
-  const msgs = session.messages;
-  const alreadyHasUser = msgs && msgs.length > 0 && msgs.some(m => m.role === "user" && m.text === userRecord.text);
-  if (!alreadyHasUser) {
-    session.messages.push(userRecord);
+  let parentUserNodeId = null;
+  if (userRecord && userRecord.id && session.nodes[userRecord.id]) {
+    parentUserNodeId = userRecord.id;
+  } else if (userRecord) {
+    const addedUser = appendNodeToSession(session, session.activeLeafId, userRecord);
+    parentUserNodeId = addedUser.id;
+    userRecord.id = addedUser.id;
+  } else {
+    parentUserNodeId = session.activeLeafId;
   }
-  session.messages.push(assistantRecord);
+
+  const assistantNode = appendNodeToSession(session, parentUserNodeId, assistantRecord);
   session.updatedAt = new Date().toISOString();
 
-  if (session.title === "New Conversation" || session.messages.filter(m => m.role === 'user').length <= 1) {
-    let clean = (userRecord.text || "").replace(/^[\/\#\*\-\s]+/, "").trim();
+  const userNodeCount = Object.values(session.nodes).filter(n => n && n.role === "user").length;
+  if (session.title === "New Conversation" || userNodeCount <= 1) {
+    const titleSource = (userRecord && userRecord.text) || (assistantRecord && assistantRecord.userPrompt) || "";
+    let clean = titleSource.replace(/^[\/\#\*\-\s]+/, "").trim();
     if (clean.length > 28) {
       clean = clean.substring(0, 28) + "...";
     }
-    session.title = clean || "Conversation";
-    if (currentChatTitle && session.id === activeSessionId) {
-      currentChatTitle.textContent = session.title;
+    if (clean) {
+      session.title = clean;
+      if (currentChatTitle && session.id === activeSessionId) {
+        currentChatTitle.textContent = session.title;
+      }
     }
   }
 
   saveChatSessions();
   renderChatHistorySidebar();
+  return assistantNode;
 }
 
 function saveTurnToActiveSession(userRecord, assistantRecord) {
@@ -1968,15 +2486,19 @@ function renderChatHistorySidebar() {
 
   chatSessions.forEach(session => {
     const isRunning = isSessionGenerating(session.id);
+    const isForked = !!(session.isFork || (session.title && /\(Fork\)$/.test(session.title)));
     const item = document.createElement("div");
     item.className = `chat-history-item ${session.id === activeSessionId ? "active" : ""}`;
+    item.setAttribute("data-session-id", session.id);
     item.title = session.title || "Conversation";
+
+    const iconSvg = isForked
+      ? `<svg class="chat-history-item-icon fork-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="18" r="3"></circle><circle cx="6" cy="6" r="3"></circle><circle cx="18" cy="6" r="3"></circle><path d="M18 9v1a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V9"></path><line x1="12" y1="12" x2="12" y2="15"></line></svg>`
+      : `<svg class="chat-history-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>`;
 
     item.innerHTML = `
       <div class="chat-history-item-content">
-        <svg class="chat-history-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
-        </svg>
+        ${iconSvg}
         <span class="chat-history-item-title">${escapeHtml(session.title || "New Conversation")}</span>
       </div>
       <div class="chat-history-item-actions">
@@ -2098,7 +2620,11 @@ function setupChat() {
       chatHistory = [];
       const actSession = chatSessions.find(s => s.id === activeSessionId);
       if (actSession) {
-        actSession.messages = [];
+        actSession.nodes = {};
+        actSession.rootIds = [];
+        actSession.activeRootId = null;
+        actSession.activeLeafId = null;
+        delete actSession.messages;
         actSession.updatedAt = new Date().toISOString();
         saveChatSessions();
       }
@@ -2249,16 +2775,15 @@ function setupChat() {
 
     lastSentPrompt = promptToSend;
     chatInput.value = "";
-    appendUserMessage(promptToSend, sentAttachments);
 
-    const userMsgRecord = {
+    const userMsgInput = {
       role: "user",
       text: promptToSend,
       attachments: sentAttachments,
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
     };
 
-    // Save user message immediately to session so switching chats retains it
+    // Save user message immediately to session tree so switching chats retains it
     let currentSession = chatSessions.find(s => s.id === activeSessionId);
     if (!currentSession) {
       currentSession = {
@@ -2266,13 +2791,18 @@ function setupChat() {
         title: promptToSend.substring(0, 28) || "New Conversation",
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
-        messages: []
+        nodes: {},
+        rootIds: [],
+        activeRootId: null,
+        activeLeafId: null
       };
       chatSessions.unshift(currentSession);
+      activeSessionId = currentSession.id;
     }
-    currentSession.messages.push(userMsgRecord);
-    currentSession.updatedAt = new Date().toISOString();
-    if (currentSession.title === "New Conversation" || currentSession.messages.filter(m => m.role === 'user').length <= 1) {
+    ensureSessionTree(currentSession);
+    const userMsgRecord = appendNodeToSession(currentSession, currentSession.activeLeafId, userMsgInput);
+    const userNodeCount = Object.values(currentSession.nodes).filter(n => n && n.role === "user").length;
+    if (currentSession.title === "New Conversation" || userNodeCount <= 1) {
       let clean = promptToSend.replace(/^[\/\#\*\-\s]+/, "").trim();
       if (clean.length > 28) clean = clean.substring(0, 28) + "...";
       currentSession.title = clean || "Conversation";
@@ -2280,6 +2810,12 @@ function setupChat() {
     }
     saveChatSessions();
     renderChatHistorySidebar();
+
+    appendUserMessage(promptToSend, sentAttachments, {
+      nodeId: userMsgRecord.id,
+      timestamp: userMsgRecord.timestamp,
+      session: currentSession,
+    });
 
     const botMsgId = "msg-" + Date.now();
     appendAssistantPlaceholder(botMsgId, isTeam);
@@ -2384,7 +2920,7 @@ function stopCurrentChatGeneration() {
   showToast("Generation stopped by user", "info");
 }
 
-function renderGenerationStopped(id, userPrompt = "") {
+function renderGenerationStopped(id, userPrompt = "", parentUserNodeId = null) {
   const msg = document.getElementById(id);
   if (!msg) return;
   const body = msg.querySelector(".msg-body");
@@ -2414,7 +2950,13 @@ function renderGenerationStopped(id, userPrompt = "") {
 
   const btnRegen = body.querySelector(".btn-regenerate-msg");
   if (btnRegen && promptForRetry) {
-    btnRegen.addEventListener("click", () => regeneratePrompt(promptForRetry));
+    btnRegen.addEventListener("click", () => {
+      if (parentUserNodeId) {
+        regenerateAssistantNode(null, promptForRetry, parentUserNodeId);
+      } else {
+        regeneratePrompt(promptForRetry);
+      }
+    });
   }
 }
 
@@ -2438,19 +2980,28 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
   const isPcControl = !!(chkPcControlMode && chkPcControlMode.checked);
   const targetSessionId = activeSessionId;
 
-  // Build reliable history directly from active session (excluding the just-appended current userMsgRecord)
-  let effectiveHistory = Array.isArray(chatHistory) ? [...chatHistory] : [];
+  // Build reliable history by walking the active root-to-parent path (excluding current userMsgRecord)
+  let effectiveHistory = [];
   try {
     const activeSesObj = chatSessions.find(s => s.id === targetSessionId);
-    if (activeSesObj && Array.isArray(activeSesObj.messages) && activeSesObj.messages.length > 0) {
-      const priorMsgs = activeSesObj.messages.filter(m => m !== userMsgRecord);
-      if (priorMsgs.length > effectiveHistory.length) {
-        effectiveHistory = priorMsgs
-          .filter(m => m && (m.role === "user" || m.role === "assistant") && (m.text || m.content))
-          .map(m => ({ role: m.role, content: m.text || m.content }));
+    if (activeSesObj) {
+      ensureSessionTree(activeSesObj);
+      let priorNodes = [];
+      if (userMsgRecord && userMsgRecord.id && activeSesObj.nodes[userMsgRecord.id]) {
+        const uNode = activeSesObj.nodes[userMsgRecord.id];
+        priorNodes = uNode.parentId ? getAncestorPathNodes(activeSesObj, uNode.parentId) : [];
+      } else {
+        priorNodes = getActivePathNodes(activeSesObj).filter(n => n !== userMsgRecord);
       }
+      effectiveHistory = priorNodes
+        .filter(m => m && (m.role === "user" || m.role === "assistant") && (m.text || m.content))
+        .map(m => ({ role: m.role, content: m.text || m.content }));
+    } else if (Array.isArray(chatHistory)) {
+      effectiveHistory = [...chatHistory];
     }
-  } catch (_) {}
+  } catch (_) {
+    effectiveHistory = Array.isArray(chatHistory) ? [...chatHistory] : [];
+  }
 
   try {
     const uiModeSelect = document.getElementById("select-openui-mode");
@@ -2520,10 +3071,45 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
 
     const data = await res.json();
     if (data.success) {
+      const assistantMsgRecord = {
+        role: "assistant",
+        text: data.response || (data.is_image ? `[Generated Image: ${data.prompt}]` : `[Action Completed]`),
+        factcheck: data.factcheck,
+        grounding: data.grounding,
+        is_image: !!data.is_image,
+        image_url: data.image_url,
+        model: data.model,
+        filename: data.filename,
+        is_team: !!data.is_team,
+        teamData: data.is_team ? data : null,
+        visual_data: data.visual_data || null,
+        applied_skills: data.applied_skills || [],
+        summoned_agents: data.summoned_agents || [],
+        learned_skill: data.learned_skill || null,
+        workflow_worthy: !!data.workflow_worthy,
+        thinking: data.thinking || "",
+        userPrompt: promptToSend,
+        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+      };
+      const savedAssistantNode = saveTurnToSessionById(targetSessionId, userMsgRecord, assistantMsgRecord);
+      const targetSes = chatSessions.find(s => s.id === targetSessionId);
+      const botMsgEl = document.getElementById(botMsgId);
+      if (botMsgEl && savedAssistantNode) {
+        botMsgEl.setAttribute("data-node-id", savedAssistantNode.id);
+      }
+
       if (data.is_image) {
-        updateAssistantMessageImage(botMsgId, data.image_url, data.prompt, data.model, data.filename);
+        updateAssistantMessageImage(botMsgId, data.image_url, data.prompt, data.model, data.filename, {
+          nodeId: savedAssistantNode?.id,
+          parentUserNodeId: savedAssistantNode?.parentId || userMsgRecord?.id,
+          sessionMsgRef: savedAssistantNode,
+        });
       } else if (data.is_team) {
-        updateAssistantTeamMessage(botMsgId, data, promptToSend);
+        updateAssistantTeamMessage(botMsgId, data, promptToSend, {
+          nodeId: savedAssistantNode?.id,
+          parentUserNodeId: savedAssistantNode?.parentId || userMsgRecord?.id,
+          sessionMsgRef: savedAssistantNode,
+        });
         if (activeProjectPath) {
           loadProjectFiles(activeProjectPath);
         }
@@ -2546,58 +3132,68 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
           context_budget: data.context_budget,
           context_telemetry: data.context_telemetry,
           visual_data: data.visual_data || null,
+          nodeId: savedAssistantNode?.id,
+          parentUserNodeId: savedAssistantNode?.parentId || userMsgRecord?.id,
+          sessionMsgRef: savedAssistantNode,
         });
       }
-      chatHistory.push({ role: "user", content: promptToSend });
-      chatHistory.push({ role: "assistant", content: data.response || `[Action Completed]` });
-
-      const assistantMsgRecord = {
-        role: "assistant",
-        text: data.response || (data.is_image ? `[Generated Image: ${data.prompt}]` : `[Action Completed]`),
-        factcheck: data.factcheck,
-        grounding: data.grounding,
-        is_image: !!data.is_image,
-        image_url: data.image_url,
-        model: data.model,
-        filename: data.filename,
-        is_team: !!data.is_team,
-        teamData: data.is_team ? data : null,
-        visual_data: data.visual_data || null,
-        applied_skills: data.applied_skills || [],
-        summoned_agents: data.summoned_agents || [],
-        learned_skill: data.learned_skill || null,
-        workflow_worthy: !!data.workflow_worthy,
-        userPrompt: promptToSend,
-        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-      };
-      saveTurnToSessionById(targetSessionId, userMsgRecord, assistantMsgRecord);
+      if (botMsgEl && targetSes && savedAssistantNode) {
+        renderMessageVersionControls(botMsgEl, targetSes, savedAssistantNode.id);
+      }
+      if (targetSes && targetSes.id === activeSessionId) {
+        chatHistory = getActivePathNodes(targetSes)
+          .filter(n => n && (n.role === "user" || n.role === "assistant"))
+          .map(n => ({ role: n.role, content: n.text || "" }));
+      }
     } else {
       if (data.aborted) {
-        renderGenerationStopped(botMsgId, promptToSend);
+        renderGenerationStopped(botMsgId, promptToSend, userMsgRecord?.id || null);
         return;
       }
-      updateAssistantError(botMsgId, data.error || "Execution error", promptToSend);
       const errorRecord = {
         role: "assistant",
         text: `Error: ${data.error || "Execution error"}`,
         userPrompt: promptToSend,
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
       };
-      saveTurnToSessionById(targetSessionId, userMsgRecord, errorRecord);
+      const savedErrNode = saveTurnToSessionById(targetSessionId, userMsgRecord, errorRecord);
+      const targetSes = chatSessions.find(s => s.id === targetSessionId);
+      const botMsgEl = document.getElementById(botMsgId);
+      if (botMsgEl && savedErrNode) {
+        botMsgEl.setAttribute("data-node-id", savedErrNode.id);
+      }
+      updateAssistantError(botMsgId, data.error || "Execution error", promptToSend, {
+        nodeId: savedErrNode?.id,
+        parentUserNodeId: savedErrNode?.parentId || userMsgRecord?.id,
+      });
+      if (botMsgEl && targetSes && savedErrNode) {
+        renderMessageVersionControls(botMsgEl, targetSes, savedErrNode.id);
+      }
     }
   } catch (err) {
     if (err.name === "AbortError" || !isGeneratingResponse) {
-      renderGenerationStopped(botMsgId, promptToSend);
+      renderGenerationStopped(botMsgId, promptToSend, userMsgRecord?.id || null);
       return;
     }
-    updateAssistantError(botMsgId, `Server connection error: ${err.message}`, promptToSend);
     const connErrRecord = {
       role: "assistant",
       text: `Server connection error: ${err.message}`,
       userPrompt: promptToSend,
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
     };
-    saveTurnToSessionById(targetSessionId, userMsgRecord, connErrRecord);
+    const savedConnErrNode = saveTurnToSessionById(targetSessionId, userMsgRecord, connErrRecord);
+    const targetSes = chatSessions.find(s => s.id === targetSessionId);
+    const botMsgEl = document.getElementById(botMsgId);
+    if (botMsgEl && savedConnErrNode) {
+      botMsgEl.setAttribute("data-node-id", savedConnErrNode.id);
+    }
+    updateAssistantError(botMsgId, `Server connection error: ${err.message}`, promptToSend, {
+      nodeId: savedConnErrNode?.id,
+      parentUserNodeId: savedConnErrNode?.parentId || userMsgRecord?.id,
+    });
+    if (botMsgEl && targetSes && savedConnErrNode) {
+      renderMessageVersionControls(botMsgEl, targetSes, savedConnErrNode.id);
+    }
   } finally {
     isGeneratingResponse = false;
     currentGeneratingBotId = null;
@@ -2768,23 +3364,34 @@ function finalizeCompletedChatJob(taskId, jobInfo, result) {
     timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
   };
 
-  saveTurnToSessionById(jobInfo.targetSessionId, jobInfo.userMsgRecord, assistantMsgRecord);
+  const savedAssistantNode = saveTurnToSessionById(jobInfo.targetSessionId, jobInfo.userMsgRecord, assistantMsgRecord);
 
   if (activeSessionId === jobInfo.targetSessionId) {
-    chatHistory.push({ role: "user", content: jobInfo.promptToSend });
-    chatHistory.push({
-      role: "assistant",
-      content: res.response || (res.is_image ? `[Generated Image: ${res.prompt}]` : `[Action Completed]`),
-    });
+    const curSes = chatSessions.find((s) => s.id === activeSessionId);
+    if (curSes) {
+      chatHistory = getActivePathNodes(curSes)
+        .filter(n => n && (n.role === "user" || n.role === "assistant"))
+        .map(n => ({ role: n.role, content: n.text || "" }));
+    }
     const botMsgEl = document.getElementById(jobInfo.botMsgId);
     if (!botMsgEl) {
-      const curSes = chatSessions.find((s) => s.id === activeSessionId);
       if (curSes) loadSessionMessages(curSes);
     } else {
+      if (savedAssistantNode) {
+        botMsgEl.setAttribute("data-node-id", savedAssistantNode.id);
+      }
       if (res.is_image) {
-        updateAssistantMessageImage(jobInfo.botMsgId, res.image_url, res.prompt, res.model, res.filename);
+        updateAssistantMessageImage(jobInfo.botMsgId, res.image_url, res.prompt, res.model, res.filename, {
+          nodeId: savedAssistantNode?.id,
+          parentUserNodeId: savedAssistantNode?.parentId || jobInfo.userMsgRecord?.id,
+          sessionMsgRef: savedAssistantNode,
+        });
       } else if (res.is_team) {
-        updateAssistantTeamMessage(jobInfo.botMsgId, res, jobInfo.promptToSend);
+        updateAssistantTeamMessage(jobInfo.botMsgId, res, jobInfo.promptToSend, {
+          nodeId: savedAssistantNode?.id,
+          parentUserNodeId: savedAssistantNode?.parentId || jobInfo.userMsgRecord?.id,
+          sessionMsgRef: savedAssistantNode,
+        });
         if (activeProjectPath) {
           loadProjectFiles(activeProjectPath);
         }
@@ -2814,10 +3421,15 @@ function finalizeCompletedChatJob(taskId, jobInfo, result) {
             context_budget: res.context_budget,
             context_telemetry: res.context_telemetry,
             visual_data: res.visual_data || null,
-            openui_state: assistantMsgRecord.openui_state,
-            sessionMsgRef: assistantMsgRecord,
+            openui_state: savedAssistantNode?.openui_state || null,
+            sessionMsgRef: savedAssistantNode,
+            nodeId: savedAssistantNode?.id,
+            parentUserNodeId: savedAssistantNode?.parentId || jobInfo.userMsgRecord?.id,
           }
         );
+      }
+      if (curSes && savedAssistantNode) {
+        renderMessageVersionControls(botMsgEl, curSes, savedAssistantNode.id);
       }
     }
     setSendButtonState("idle");
@@ -2909,9 +3521,20 @@ async function streamChatJobUntilComplete(taskId) {
           userPrompt: jobInfo.promptToSend,
           timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
         };
-        saveTurnToSessionById(jobInfo.targetSessionId, jobInfo.userMsgRecord, errorRecord);
+        const savedErrNode = saveTurnToSessionById(jobInfo.targetSessionId, jobInfo.userMsgRecord, errorRecord);
         if (activeSessionId === jobInfo.targetSessionId) {
-          updateAssistantError(jobInfo.botMsgId, errText, jobInfo.promptToSend);
+          const botMsgEl = document.getElementById(jobInfo.botMsgId);
+          if (botMsgEl && savedErrNode) {
+            botMsgEl.setAttribute("data-node-id", savedErrNode.id);
+          }
+          updateAssistantError(jobInfo.botMsgId, errText, jobInfo.promptToSend, {
+            nodeId: savedErrNode?.id,
+            parentUserNodeId: savedErrNode?.parentId || jobInfo.userMsgRecord?.id,
+          });
+          const curSes = chatSessions.find(s => s.id === activeSessionId);
+          if (botMsgEl && curSes && savedErrNode) {
+            renderMessageVersionControls(botMsgEl, curSes, savedErrNode.id);
+          }
           setSendButtonState("idle");
         }
         renderChatHistorySidebar();
@@ -3016,15 +3639,24 @@ function pollChatJobUntilComplete(taskId) {
             userPrompt: jobInfo.promptToSend,
             timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
           };
-          saveTurnToSessionById(jobInfo.targetSessionId, jobInfo.userMsgRecord, errorRecord);
+          const savedErrNode = saveTurnToSessionById(jobInfo.targetSessionId, jobInfo.userMsgRecord, errorRecord);
 
           if (activeSessionId === jobInfo.targetSessionId) {
+            const curSes = chatSessions.find(s => s.id === activeSessionId);
             const botMsgEl = document.getElementById(jobInfo.botMsgId);
             if (!botMsgEl) {
-              const curSes = chatSessions.find(s => s.id === activeSessionId);
               if (curSes) loadSessionMessages(curSes);
             } else {
-              updateAssistantError(jobInfo.botMsgId, errText, jobInfo.promptToSend);
+              if (savedErrNode) {
+                botMsgEl.setAttribute("data-node-id", savedErrNode.id);
+              }
+              updateAssistantError(jobInfo.botMsgId, errText, jobInfo.promptToSend, {
+                nodeId: savedErrNode?.id,
+                parentUserNodeId: savedErrNode?.parentId || jobInfo.userMsgRecord?.id,
+              });
+              if (curSes && savedErrNode) {
+                renderMessageVersionControls(botMsgEl, curSes, savedErrNode.id);
+              }
             }
             setSendButtonState("idle");
           }
@@ -3056,29 +3688,246 @@ function renderAttachmentsHtml(attachments = []) {
   `;
 }
 
-function bindUserMessageActions(msg, text, attachments = []) {
-  const btnCopy = msg.querySelector(".btn-copy-msg");
-  if (btnCopy) {
-    btnCopy.addEventListener("click", () => copyToClipboard(text, btnCopy));
+function renderMessageVersionControls(msgEl, session, nodeId) {
+  if (!msgEl || !session || !nodeId) return;
+  const { index, total } = getSiblingInfo(session, nodeId);
+  const header = msgEl.querySelector(".msg-header");
+  if (!header) return;
+
+  let actionsEl = header.querySelector(".msg-actions");
+  if (!actionsEl) {
+    actionsEl = document.createElement("div");
+    actionsEl.className = "msg-actions";
+    header.appendChild(actionsEl);
   }
-  const btnEdit = msg.querySelector(".btn-edit-msg");
-  if (btnEdit) {
-    btnEdit.addEventListener("click", () => enterUserMessageEditMode(msg, attachments));
+
+  const existing = actionsEl.querySelector(".msg-version-switcher");
+  if (existing) existing.remove();
+
+  if (total <= 1 || index < 0) return;
+
+  const switcher = document.createElement("div");
+  switcher.className = "msg-version-switcher";
+  switcher.setAttribute("data-node-id", nodeId);
+  switcher.innerHTML = `
+    <button type="button" class="btn-version-nav btn-version-prev" title="Previous version" ${index <= 0 ? "disabled" : ""}>&lt;</button>
+    <span class="version-counter">${index + 1} / ${total}</span>
+    <button type="button" class="btn-version-nav btn-version-next" title="Next version" ${index >= total - 1 ? "disabled" : ""}>&gt;</button>
+  `;
+
+  const btnPrev = switcher.querySelector(".btn-version-prev");
+  const btnNext = switcher.querySelector(".btn-version-next");
+  btnPrev?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (isGeneratingResponse || isSessionGenerating(activeSessionId)) {
+      showToast("Wait or stop current generation before switching versions", "info");
+      return;
+    }
+    const actSes = chatSessions.find(s => s.id === activeSessionId);
+    if (!actSes) return;
+    if (switchSiblingVersion(actSes, nodeId, -1)) {
+      saveChatSessions();
+      loadSessionMessages(actSes);
+    }
+  });
+  btnNext?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (isGeneratingResponse || isSessionGenerating(activeSessionId)) {
+      showToast("Wait or stop current generation before switching versions", "info");
+      return;
+    }
+    const actSes = chatSessions.find(s => s.id === activeSessionId);
+    if (!actSes) return;
+    if (switchSiblingVersion(actSes, nodeId, 1)) {
+      saveChatSessions();
+      loadSessionMessages(actSes);
+    }
+  });
+
+  actionsEl.insertBefore(switcher, actionsEl.firstChild);
+}
+
+function handleDeleteMessageNode(nodeId) {
+  if (isGeneratingResponse || isSessionGenerating(activeSessionId)) {
+    showToast("Please wait or stop current generation before deleting messages", "info");
+    return;
+  }
+  const activeSession = chatSessions.find(s => s.id === activeSessionId);
+  if (!activeSession || !nodeId) return;
+  if (deleteNodeFromSession(activeSession, nodeId)) {
+    saveChatSessions();
+    loadSessionMessages(activeSession);
+    renderChatHistorySidebar();
+    showToast("Message deleted", "info");
   }
 }
 
-function appendUserMessage(text, attachments = []) {
+function handleForkMessageNode(nodeId) {
+  if (isGeneratingResponse || isSessionGenerating(activeSessionId)) {
+    showToast("Please wait or stop current generation before forking", "info");
+    return;
+  }
+  const activeSession = chatSessions.find(s => s.id === activeSessionId);
+  if (!activeSession || !nodeId) return;
+  const forked = forkSessionAtNode(activeSession, nodeId);
+  if (!forked) return;
+  chatSessions.unshift(forked);
+  activeSessionId = forked.id;
+  saveChatSessions();
+  loadSessionMessages(forked);
+  renderChatHistorySidebar();
+  showToast(`Forked into "${forked.title}"`, "success");
+}
+
+function regenerateAssistantNode(assistantNodeId, promptFallback = "", parentUserNodeId = null) {
+  if (isGeneratingResponse || isSessionGenerating(activeSessionId)) {
+    stopCurrentChatGeneration();
+  }
+  const activeSession = chatSessions.find(s => s.id === activeSessionId);
+  if (activeSession) {
+    ensureSessionTree(activeSession);
+    let userNode = null;
+    if (assistantNodeId && activeSession.nodes[assistantNodeId]) {
+      const aNode = activeSession.nodes[assistantNodeId];
+      if (aNode.parentId && activeSession.nodes[aNode.parentId]) {
+        userNode = activeSession.nodes[aNode.parentId];
+      }
+    } else if (parentUserNodeId && activeSession.nodes[parentUserNodeId]) {
+      userNode = activeSession.nodes[parentUserNodeId];
+    }
+
+    if (userNode && userNode.role === "user") {
+      // Point activeLeafId to the parent user node so we render up to it without deleting old sibling replies
+      activeSession.activeLeafId = userNode.id;
+      saveChatSessions();
+      loadSessionMessages(activeSession);
+
+      const isTeam = toggleTeamMode.checked;
+      const botMsgId = "msg-" + Date.now();
+      appendAssistantPlaceholder(botMsgId, isTeam);
+
+      const promptToUse = userNode.text || promptFallback || lastSentPrompt;
+      lastSentPrompt = promptToUse;
+      dispatchChatRequest(promptToUse, botMsgId, userNode.attachments || [], userNode, isTeam);
+      return;
+    }
+  }
+  regeneratePrompt(promptFallback);
+}
+
+function enterAssistantMessageEditMode(msgEl, nodeId) {
+  if (isGeneratingResponse || isSessionGenerating(activeSessionId)) {
+    showToast("Please wait or stop current generation before editing", "info");
+    return;
+  }
+  const activeSession = chatSessions.find(s => s.id === activeSessionId);
+  if (!activeSession || !nodeId) return;
+  ensureSessionTree(activeSession);
+  const node = activeSession.nodes[nodeId];
+  if (!node) return;
+
+  const bodyEl = msgEl.querySelector(".msg-body");
+  if (!bodyEl || bodyEl.querySelector(".assistant-msg-edit-container")) return;
+
+  const currentText = String(node.text || "");
+  msgEl.classList.add("editing");
+
+  bodyEl.innerHTML = `
+    <div class="assistant-msg-edit-container">
+      <textarea class="edit-msg-textarea assistant-edit-textarea" aria-label="Edit assistant response" rows="6" placeholder="Edit assistant response...">${escapeHtml(currentText)}</textarea>
+      <div class="edit-msg-footer">
+        <span class="edit-shortcut-hint">Esc to cancel • Ctrl+Enter to save</span>
+        <div class="edit-btn-group">
+          <button type="button" class="btn-edit-cancel">Cancel</button>
+          <button type="button" class="btn-edit-submit">Save</button>
+        </div>
+      </div>
+    </div>
+  `;
+
+  const textarea = bodyEl.querySelector(".assistant-edit-textarea");
+  const btnCancel = bodyEl.querySelector(".btn-edit-cancel");
+  const btnSave = bodyEl.querySelector(".btn-edit-submit");
+
+  if (textarea) {
+    textarea.focus();
+    textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+    textarea.style.height = "auto";
+    textarea.style.height = Math.max(120, Math.min(480, textarea.scrollHeight)) + "px";
+    textarea.addEventListener("input", () => {
+      textarea.style.height = "auto";
+      textarea.style.height = Math.max(120, Math.min(480, textarea.scrollHeight)) + "px";
+    });
+  }
+
+  function cancelEdit() {
+    msgEl.classList.remove("editing");
+    loadSessionMessages(activeSession);
+  }
+
+  function saveEdit() {
+    const newText = (textarea?.value || "").trim();
+    if (!newText) {
+      showToast("Assistant response cannot be empty", "warning");
+      return;
+    }
+    editNodeTextInSession(activeSession, nodeId, newText);
+    saveChatSessions();
+    msgEl.classList.remove("editing");
+    loadSessionMessages(activeSession);
+    showToast("Assistant reply updated", "success");
+  }
+
+  btnCancel?.addEventListener("click", cancelEdit);
+  btnSave?.addEventListener("click", saveEdit);
+  textarea?.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      cancelEdit();
+    } else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+      e.preventDefault();
+      saveEdit();
+    }
+  });
+}
+
+function bindUserMessageActions(msg, text, attachments = [], nodeId = null) {
+  const effectiveNodeId = nodeId || msg.getAttribute("data-node-id");
+  const btnCopy = msg.querySelector(".btn-copy-msg");
+  if (btnCopy) {
+    btnCopy.onclick = () => copyToClipboard(text, btnCopy);
+  }
+  const btnEdit = msg.querySelector(".btn-edit-msg");
+  if (btnEdit) {
+    btnEdit.onclick = () => enterUserMessageEditMode(msg, attachments);
+  }
+  const btnFork = msg.querySelector(".btn-fork-msg");
+  if (btnFork) {
+    btnFork.onclick = () => handleForkMessageNode(effectiveNodeId);
+  }
+  const btnDelete = msg.querySelector(".btn-delete-msg");
+  if (btnDelete) {
+    btnDelete.onclick = () => handleDeleteMessageNode(effectiveNodeId);
+  }
+}
+
+function appendUserMessage(text, attachments = [], nodeMeta = null) {
   const msg = document.createElement("div");
   msg.className = "message user";
   msg.setAttribute("data-raw-prompt", text);
+  const nodeId = nodeMeta && nodeMeta.nodeId ? nodeMeta.nodeId : null;
+  if (nodeId) {
+    msg.setAttribute("data-node-id", nodeId);
+  }
 
   let attachmentsHtml = renderAttachmentsHtml(attachments);
+  const timeStr = (nodeMeta && nodeMeta.timestamp) || new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
   msg.innerHTML = `
     <div class="msg-header">
       <span class="avatar-badge">YOU</span>
       <span class="msg-author">User</span>
-      <span class="msg-time">${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+      <span class="msg-time">${escapeHtml(timeStr)}</span>
       <div class="msg-actions">
         <button type="button" class="btn-msg-action btn-edit-msg" title="Edit this instruction and regenerate response">
           <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path></svg>
@@ -3088,6 +3937,16 @@ function appendUserMessage(text, attachments = []) {
           <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
           <span>Copy</span>
         </button>
+        ${nodeId ? `
+        <button type="button" class="btn-msg-action btn-fork-msg" title="Fork conversation from this message into a new chat">
+          <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="18" r="3"></circle><circle cx="6" cy="6" r="3"></circle><circle cx="18" cy="6" r="3"></circle><path d="M18 9v1a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V9"></path><line x1="12" y1="12" x2="12" y2="15"></line></svg>
+          <span>Fork</span>
+        </button>
+        <button type="button" class="btn-msg-action btn-delete-msg" title="Delete this message">
+          <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
+          <span>Delete</span>
+        </button>
+        ` : ""}
       </div>
     </div>
     <div class="msg-body">
@@ -3097,7 +3956,10 @@ function appendUserMessage(text, attachments = []) {
       </div>
     </div>
   `;
-  bindUserMessageActions(msg, text, attachments);
+  bindUserMessageActions(msg, text, attachments, nodeId);
+  if (nodeId && nodeMeta && nodeMeta.session) {
+    renderMessageVersionControls(msg, nodeMeta.session, nodeId);
+  }
   messagesList.appendChild(msg);
   messagesList.scrollTop = messagesList.scrollHeight;
   return msg;
@@ -3111,8 +3973,13 @@ function enterUserMessageEditMode(msg, attachments = []) {
   const bodyEl = msg.querySelector(".msg-body");
   if (!bodyEl || bodyEl.querySelector(".user-msg-edit-container")) return;
 
+  const nodeId = msg.getAttribute("data-node-id");
+  const activeSession = chatSessions.find(s => s.id === activeSessionId);
+  const storedNode = (activeSession && nodeId && activeSession.nodes) ? activeSession.nodes[nodeId] : null;
+  const effectiveAttachments = (attachments && attachments.length > 0) ? attachments : (storedNode?.attachments || []);
+
   const currentPrompt = msg.getAttribute("data-raw-prompt") || msg.querySelector(".user-msg-text")?.innerText || "";
-  const attachmentsHtml = renderAttachmentsHtml(attachments);
+  const attachmentsHtml = renderAttachmentsHtml(effectiveAttachments);
 
   bodyEl.innerHTML = `
     ${attachmentsHtml}
@@ -3150,7 +4017,7 @@ function enterUserMessageEditMode(msg, attachments = []) {
         <p class="user-msg-text">${escapeHtml(currentPrompt)}</p>
       </div>
     `;
-    bindUserMessageActions(msg, currentPrompt, attachments);
+    bindUserMessageActions(msg, currentPrompt, effectiveAttachments, nodeId);
   }
 
   function submitEdit() {
@@ -3159,7 +4026,7 @@ function enterUserMessageEditMode(msg, attachments = []) {
       showToast("Please enter an instruction", "warning");
       return;
     }
-    executeEditAndRegenerate(msg, newText, attachments);
+    executeEditAndRegenerate(msg, newText, effectiveAttachments);
   }
 
   btnCancel?.addEventListener("click", cancelEdit);
@@ -3181,69 +4048,65 @@ function executeEditAndRegenerate(userMsgEl, newPrompt, attachments = []) {
     stopCurrentChatGeneration();
   }
 
-  // 1. Update this user message in DOM
-  userMsgEl.setAttribute("data-raw-prompt", newPrompt);
-  const attachmentsHtml = renderAttachmentsHtml(attachments);
-  userMsgEl.querySelector(".msg-body").innerHTML = `
-    ${attachmentsHtml}
-    <div class="user-msg-content">
-      <p class="user-msg-text">${escapeHtml(newPrompt)}</p>
-    </div>
-  `;
-  bindUserMessageActions(userMsgEl, newPrompt, attachments);
+  const activeSession = chatSessions.find(s => s.id === activeSessionId);
+  const oldNodeId = userMsgEl.getAttribute("data-node-id");
 
-  // 2. Remove all subsequent siblings in messagesList (clearing the old assistant answer and any later turns)
-  let nextEl = userMsgEl.nextElementSibling;
-  while (nextEl) {
-    const toRemove = nextEl;
-    nextEl = nextEl.nextElementSibling;
-    toRemove.remove();
+  let userMsgRecord = null;
+  if (activeSession) {
+    ensureSessionTree(activeSession);
+    const oldNode = oldNodeId && activeSession.nodes[oldNodeId] ? activeSession.nodes[oldNodeId] : null;
+    const parentId = oldNode ? oldNode.parentId : null;
+    const effectiveAttachments = (attachments && attachments.length > 0)
+      ? attachments
+      : (oldNode && Array.isArray(oldNode.attachments) ? oldNode.attachments : []);
+
+    // Non-destructive sibling insertion under the same parent node
+    userMsgRecord = appendNodeToSession(activeSession, parentId, {
+      role: "user",
+      text: newPrompt,
+      attachments: effectiveAttachments,
+      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+    });
+    saveChatSessions();
+    loadSessionMessages(activeSession);
+    renderChatHistorySidebar();
+  } else {
+    userMsgRecord = {
+      role: "user",
+      text: newPrompt,
+      attachments: attachments,
+      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+    };
   }
 
-  // 3. Truncate chatHistory up to this turn
-  const allUserMsgs = Array.from(messagesList.querySelectorAll(".message.user"));
-  const userIndex = allUserMsgs.indexOf(userMsgEl);
-  if (userIndex !== -1) {
-    const turnsToKeep = userIndex * 2;
-    chatHistory = chatHistory.slice(0, turnsToKeep);
-
-    let activeSession = chatSessions.find(s => s.id === activeSessionId);
-    if (activeSession && activeSession.messages) {
-      activeSession.messages = activeSession.messages.slice(0, turnsToKeep);
-      saveChatSessions();
-    }
-  }
-
-  // 4. Create new Assistant placeholder
+  // Create new Assistant placeholder and dispatch on the new sibling branch
   const isTeam = toggleTeamMode.checked;
   const botMsgId = "msg-" + Date.now();
   appendAssistantPlaceholder(botMsgId, isTeam);
 
-  // 5. Build user record & dispatch
-  const userMsgRecord = {
-    role: "user",
-    text: newPrompt,
-    attachments: attachments,
-    timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-  };
-
   lastSentPrompt = newPrompt;
-  dispatchChatRequest(newPrompt, botMsgId, attachments, userMsgRecord, isTeam);
+  dispatchChatRequest(newPrompt, botMsgId, userMsgRecord.attachments || [], userMsgRecord, isTeam);
 }
 
-function appendAssistantPlaceholder(id, isTeam = false) {
+function appendAssistantPlaceholder(id, isTeam = false, nodeMeta = null) {
   const msg = document.createElement("div");
   msg.className = "message assistant";
   msg.id = id;
+  const nodeId = nodeMeta && nodeMeta.nodeId ? nodeMeta.nodeId : null;
+  if (nodeId) {
+    msg.setAttribute("data-node-id", nodeId);
+  }
   const title = isTeam ? "Autonomous AI Team (4 Roles)" : "HUGUR Assistant";
   const badge = isTeam ? "TEAM" : "HUGUR";
   const statusNote = isTeam ? "Reviewing codebase, planning WBS & synthesizing code..." : "Thinking & grounding...";
+  const timeStr = (nodeMeta && nodeMeta.timestamp) || new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
   msg.innerHTML = `
     <div class="msg-header">
       <span class="avatar-badge">${badge}</span>
       <span class="msg-author">${title}</span>
-      <span class="msg-time">${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+      <span class="msg-time">${escapeHtml(timeStr)}</span>
+      <div class="msg-actions"></div>
     </div>
     <div class="msg-body loading-indicator">
       <div class="loading-status-line">
@@ -3256,6 +4119,9 @@ function appendAssistantPlaceholder(id, isTeam = false) {
       </button>
     </div>
   `;
+  if (nodeId && nodeMeta && nodeMeta.session) {
+    renderMessageVersionControls(msg, nodeMeta.session, nodeId);
+  }
   const btnCancel = msg.querySelector(".btn-cancel-generating");
   if (btnCancel) {
     btnCancel.addEventListener("click", () => stopCurrentChatGeneration());
@@ -3817,17 +4683,38 @@ function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "",
     `;
   }
 
+  const nodeId = (extra && extra.nodeId) || msg.getAttribute("data-node-id") || (extra && extra.sessionMsgRef && extra.sessionMsgRef.id) || null;
+  const parentUserNodeId = (extra && extra.parentUserNodeId) || (extra && extra.sessionMsgRef && extra.sessionMsgRef.parentId) || null;
+  if (nodeId) {
+    msg.setAttribute("data-node-id", nodeId);
+  }
   const showSaveSkillBtn = !!(promptForRetry && isResponseWorkflowWorthy(text, promptForRetry, extra));
   html += `
     <div class="msg-footer-actions">
+      ${nodeId ? `
+        <button type="button" class="btn-msg-action btn-edit-msg" title="Edit assistant response inline">
+          <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path></svg>
+          <span>Edit</span>
+        </button>
+      ` : ""}
       <button type="button" class="btn-msg-action btn-copy-msg" title="Copy response to clipboard">
         <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
         <span>Copy</span>
       </button>
       ${promptForRetry ? `
-        <button type="button" class="btn-msg-action btn-regenerate-msg" title="Regenerate answer with active model">
+        <button type="button" class="btn-msg-action btn-regenerate-msg" title="Regenerate answer as a new version">
           <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
           <span>Regenerate</span>
+        </button>
+      ` : ""}
+      ${nodeId ? `
+        <button type="button" class="btn-msg-action btn-fork-msg" title="Fork conversation from this response into a new chat">
+          <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="18" r="3"></circle><circle cx="6" cy="6" r="3"></circle><circle cx="18" cy="6" r="3"></circle><path d="M18 9v1a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V9"></path><line x1="12" y1="12" x2="12" y2="15"></line></svg>
+          <span>Fork</span>
+        </button>
+        <button type="button" class="btn-msg-action btn-delete-msg" title="Delete this message">
+          <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
+          <span>Delete</span>
         </button>
       ` : ""}
       ${showSaveSkillBtn ? `
@@ -4007,6 +4894,11 @@ function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "",
     });
   }
 
+  const btnEdit = body.querySelector(".btn-edit-msg");
+  if (btnEdit && nodeId) {
+    btnEdit.addEventListener("click", () => enterAssistantMessageEditMode(msg, nodeId));
+  }
+
   const btnCopy = body.querySelector(".btn-copy-msg");
   if (btnCopy) {
     btnCopy.addEventListener("click", () => copyToClipboard(text, btnCopy));
@@ -4014,7 +4906,17 @@ function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "",
 
   const btnRegen = body.querySelector(".btn-regenerate-msg");
   if (btnRegen) {
-    btnRegen.addEventListener("click", () => regeneratePrompt(promptForRetry));
+    btnRegen.addEventListener("click", () => regenerateAssistantNode(nodeId, promptForRetry, parentUserNodeId));
+  }
+
+  const btnFork = body.querySelector(".btn-fork-msg");
+  if (btnFork && nodeId) {
+    btnFork.addEventListener("click", () => handleForkMessageNode(nodeId));
+  }
+
+  const btnDelete = body.querySelector(".btn-delete-msg");
+  if (btnDelete && nodeId) {
+    btnDelete.addEventListener("click", () => handleDeleteMessageNode(nodeId));
   }
 
   const btnSaveSkill = body.querySelector(".btn-save-chat-skill");
@@ -4033,11 +4935,17 @@ function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "",
   messagesList.scrollTop = messagesList.scrollHeight;
 }
 
-function updateAssistantTeamMessage(id, data, userPrompt = "") {
+function updateAssistantTeamMessage(id, data, userPrompt = "", extra = {}) {
   const msg = document.getElementById(id);
   if (!msg) return;
   const body = msg.querySelector(".msg-body");
   body.classList.remove("loading-indicator");
+
+  const nodeId = (extra && extra.nodeId) || msg.getAttribute("data-node-id") || (extra && extra.sessionMsgRef && extra.sessionMsgRef.id) || null;
+  const parentUserNodeId = (extra && extra.parentUserNodeId) || (extra && extra.sessionMsgRef && extra.sessionMsgRef.parentId) || null;
+  if (nodeId) {
+    msg.setAttribute("data-node-id", nodeId);
+  }
 
   let filesHtml = "";
   if (data.saved_files && data.saved_files.length > 0) {
@@ -4059,6 +4967,12 @@ function updateAssistantTeamMessage(id, data, userPrompt = "") {
       <div>${formatMarkdown(data.response)}</div>
       ${filesHtml ? `<div class="mt-2"><strong>Saved Code Files (Click to inspect):</strong>${filesHtml}</div>` : ""}
       <div class="msg-footer-actions">
+        ${nodeId ? `
+          <button type="button" class="btn-msg-action btn-edit-msg" title="Edit team summary inline">
+            <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path></svg>
+            <span>Edit</span>
+          </button>
+        ` : ""}
         <button type="button" class="btn-msg-action btn-copy-msg" title="Copy team summary">
           <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
           <span>Copy</span>
@@ -4067,6 +4981,16 @@ function updateAssistantTeamMessage(id, data, userPrompt = "") {
           <button type="button" class="btn-msg-action btn-regenerate-msg" title="Re-run collaborative team workflow">
             <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
             <span>Regenerate</span>
+          </button>
+        ` : ""}
+        ${nodeId ? `
+          <button type="button" class="btn-msg-action btn-fork-msg" title="Fork conversation from this response">
+            <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="18" r="3"></circle><circle cx="6" cy="6" r="3"></circle><circle cx="18" cy="6" r="3"></circle><path d="M18 9v1a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V9"></path><line x1="12" y1="12" x2="12" y2="15"></line></svg>
+            <span>Fork</span>
+          </button>
+          <button type="button" class="btn-msg-action btn-delete-msg" title="Delete this message">
+            <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
+            <span>Delete</span>
           </button>
         ` : ""}
         ${showTeamSaveSkill ? `
@@ -4079,13 +5003,25 @@ function updateAssistantTeamMessage(id, data, userPrompt = "") {
     </div>
   `;
 
+  const btnEdit = body.querySelector(".btn-edit-msg");
+  if (btnEdit && nodeId) {
+    btnEdit.addEventListener("click", () => enterAssistantMessageEditMode(msg, nodeId));
+  }
   const btnCopy = body.querySelector(".btn-copy-msg");
   if (btnCopy) {
     btnCopy.addEventListener("click", () => copyToClipboard(data.response, btnCopy));
   }
   const btnRegen = body.querySelector(".btn-regenerate-msg");
   if (btnRegen) {
-    btnRegen.addEventListener("click", () => regeneratePrompt(promptForRetry));
+    btnRegen.addEventListener("click", () => regenerateAssistantNode(nodeId, promptForRetry, parentUserNodeId));
+  }
+  const btnFork = body.querySelector(".btn-fork-msg");
+  if (btnFork && nodeId) {
+    btnFork.addEventListener("click", () => handleForkMessageNode(nodeId));
+  }
+  const btnDelete = body.querySelector(".btn-delete-msg");
+  if (btnDelete && nodeId) {
+    btnDelete.addEventListener("click", () => handleDeleteMessageNode(nodeId));
   }
 
   const btnSaveSkill = body.querySelector(".btn-save-chat-skill");
@@ -4146,11 +5082,17 @@ async function saveGeneratedImageAs(dataUrl, filename, btnEl) {
   }
 }
 
-function updateAssistantMessageImage(id, dataUrl, prompt, model, filename) {
+function updateAssistantMessageImage(id, dataUrl, prompt, model, filename, extra = {}) {
   const msg = document.getElementById(id);
   if (!msg) return;
   const body = msg.querySelector(".msg-body");
   body.classList.remove("loading-indicator");
+
+  const nodeId = (extra && extra.nodeId) || msg.getAttribute("data-node-id") || (extra && extra.sessionMsgRef && extra.sessionMsgRef.id) || null;
+  const parentUserNodeId = (extra && extra.parentUserNodeId) || (extra && extra.sessionMsgRef && extra.sessionMsgRef.parentId) || null;
+  if (nodeId) {
+    msg.setAttribute("data-node-id", nodeId);
+  }
 
   body.innerHTML = `
     <div class="chat-image-card">
@@ -4172,6 +5114,16 @@ function updateAssistantMessageImage(id, dataUrl, prompt, model, filename) {
           <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
           <span>Regenerate</span>
         </button>
+        ${nodeId ? `
+          <button type="button" class="btn-msg-action btn-fork-msg" title="Fork conversation from this message">
+            <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="18" r="3"></circle><circle cx="6" cy="6" r="3"></circle><circle cx="18" cy="6" r="3"></circle><path d="M18 9v1a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V9"></path><line x1="12" y1="12" x2="12" y2="15"></line></svg>
+            <span>Fork</span>
+          </button>
+          <button type="button" class="btn-msg-action btn-delete-msg" title="Delete this message">
+            <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
+            <span>Delete</span>
+          </button>
+        ` : ""}
       </div>
     </div>
   `;
@@ -4182,7 +5134,15 @@ function updateAssistantMessageImage(id, dataUrl, prompt, model, filename) {
   }
   const btnRegen = body.querySelector(".btn-regenerate-msg");
   if (btnRegen) {
-    btnRegen.addEventListener("click", () => regeneratePrompt(`/image ${prompt}`));
+    btnRegen.addEventListener("click", () => regenerateAssistantNode(nodeId, `/image ${prompt}`, parentUserNodeId));
+  }
+  const btnFork = body.querySelector(".btn-fork-msg");
+  if (btnFork && nodeId) {
+    btnFork.addEventListener("click", () => handleForkMessageNode(nodeId));
+  }
+  const btnDelete = body.querySelector(".btn-delete-msg");
+  if (btnDelete && nodeId) {
+    btnDelete.addEventListener("click", () => handleDeleteMessageNode(nodeId));
   }
 
   messagesList.scrollTop = messagesList.scrollHeight;
@@ -4211,29 +5171,54 @@ function formatFriendlyChatError(rawErr) {
   return msg;
 }
 
-function updateAssistantError(id, errText, promptForRetry = "") {
+function updateAssistantError(id, errText, promptForRetry = "", extra = {}) {
   const msg = document.getElementById(id);
   if (!msg) return;
   const body = msg.querySelector(".msg-body");
   body.classList.remove("loading-indicator");
+  const nodeId = (extra && extra.nodeId) || msg.getAttribute("data-node-id") || null;
+  const parentUserNodeId = (extra && extra.parentUserNodeId) || null;
+  if (nodeId) {
+    msg.setAttribute("data-node-id", nodeId);
+  }
   const p = promptForRetry || lastSentPrompt;
   const friendly = formatFriendlyChatError(errText);
   body.innerHTML = `
     <div class="friendly-error-card">
       <p class="error-text">${escapeHtml(friendly)}</p>
     </div>
-    ${p ? `
+    ${(p || nodeId) ? `
       <div class="msg-footer-actions">
-        <button type="button" class="btn-msg-action btn-regenerate-msg" title="Retry this request">
-          <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
-          <span>Retry / Regenerate</span>
-        </button>
+        ${p ? `
+          <button type="button" class="btn-msg-action btn-regenerate-msg" title="Retry this request">
+            <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
+            <span>Retry / Regenerate</span>
+          </button>
+        ` : ""}
+        ${nodeId ? `
+          <button type="button" class="btn-msg-action btn-fork-msg" title="Fork conversation from this message">
+            <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="18" r="3"></circle><circle cx="6" cy="6" r="3"></circle><circle cx="18" cy="6" r="3"></circle><path d="M18 9v1a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V9"></path><line x1="12" y1="12" x2="12" y2="15"></line></svg>
+            <span>Fork</span>
+          </button>
+          <button type="button" class="btn-msg-action btn-delete-msg" title="Delete this message">
+            <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
+            <span>Delete</span>
+          </button>
+        ` : ""}
       </div>
     ` : ""}
   `;
   const btnRegen = body.querySelector(".btn-regenerate-msg");
   if (btnRegen) {
-    btnRegen.addEventListener("click", () => regeneratePrompt(p));
+    btnRegen.addEventListener("click", () => regenerateAssistantNode(nodeId, p, parentUserNodeId));
+  }
+  const btnFork = body.querySelector(".btn-fork-msg");
+  if (btnFork && nodeId) {
+    btnFork.addEventListener("click", () => handleForkMessageNode(nodeId));
+  }
+  const btnDelete = body.querySelector(".btn-delete-msg");
+  if (btnDelete && nodeId) {
+    btnDelete.addEventListener("click", () => handleDeleteMessageNode(nodeId));
   }
   messagesList.scrollTop = messagesList.scrollHeight;
 }
