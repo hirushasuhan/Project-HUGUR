@@ -9965,7 +9965,7 @@ def _start_parent_watchdog(
                     server.shutdown()
                     server.server_close()
                 except Exception:
-                    pass
+                    _log.debug("Parent watchdog server shutdown failed", exc_info=True)
                 os._exit(0)
             time.sleep(poll_interval)
 
