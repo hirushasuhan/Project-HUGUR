@@ -83,10 +83,14 @@ jobs:
         run: |
           python tools/resolve_release_vars.py
 
-      - name: Build Rust Policy Core Binary
+      - name: Build Rust Policy Core & Native Launcher Binaries
         working-directory: core
         run: |
           cargo build --workspace --release
+          if (-not (Test-Path "target\release\pai-launcher.exe")) {
+            Write-Error "FATAL: core/target/release/pai-launcher.exe was not produced"
+            exit 1
+          }
 
       - name: Build Tauri 2.0 Desktop Application
         working-directory: desktop/src-tauri

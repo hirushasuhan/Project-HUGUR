@@ -4,3 +4,8 @@ members = [
     "pai-core",
     "win32-telemetry",
 ]
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+strip = "symbols"

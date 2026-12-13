@@ -38,6 +38,10 @@ class TestCheckUnsafeIsolation(unittest.TestCase):
             "#![forbid(unsafe_code)]\nfn main() {}\n",
             encoding="utf-8",
         )
+        (core / "pai-core" / "src" / "bin" / "pai_launcher.rs").write_text(
+            "#![forbid(unsafe_code)]\nfn main() {}\n",
+            encoding="utf-8",
+        )
         (core / "pai-core" / "build.rs").write_text(
             "#![forbid(unsafe_code)]\nfn main() {}\n",
             encoding="utf-8",

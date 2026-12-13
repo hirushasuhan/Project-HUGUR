@@ -7,6 +7,8 @@ description = "Isolated Win32 hardware telemetry FFI crate for HUGUR AI (ADR-009
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.52", features = [
     "Win32_Foundation",
+    "Win32_System_Console",
+    "Win32_System_LibraryLoader",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
     "Win32_System_Power",

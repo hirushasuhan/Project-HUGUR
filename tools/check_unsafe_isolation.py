@@ -80,6 +80,7 @@ def audit_core_unsafe_isolation(core_dir: Path) -> Tuple[bool, List[str]]:
         "src/lib.rs",
         "src/bin/hugur-core.rs",
         "src/bin/pai-core.rs",
+        "src/bin/pai_launcher.rs",
         "build.rs",
     ):
         fpath = pai_core_dir / rel_required

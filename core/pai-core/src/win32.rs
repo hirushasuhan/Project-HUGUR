@@ -26,6 +26,16 @@ pub struct SystemSnapshot {
     pub budget: HardwareBudget,
 }
 
+/// Restricts the process DLL search order to System32 on Windows (no-op on other OSes).
+pub fn harden_process_dll_search_order() {
+    win32_telemetry::harden_process_dll_search_order();
+}
+
+/// Ignores Ctrl-C in the current process on Windows so a child process handles it (no-op on other OSes).
+pub fn ignore_console_ctrl_c() {
+    win32_telemetry::ignore_console_ctrl_c();
+}
+
 /// Gathers a complete system hardware telemetry snapshot matching Schema v1.
 pub fn get_system_snapshot(cpu_sample_ms: u64) -> SystemSnapshot {
     let now = SystemTime::now()

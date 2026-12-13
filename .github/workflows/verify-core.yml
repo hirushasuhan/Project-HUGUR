@@ -105,43 +105,8 @@ jobs:
           cargo build --workspace --release
 
       - name: Differential Integration Test Suites (Rust Core vs Python Reference)
-        working-directory: research
         run: |
-          python -c "
-          import sys, os, unittest
-          sys.path.insert(0, 'tests')
-          sys.path.insert(0, '.')
-
-          ALLOWED_SKIP_REASONS = [
-              'Directory junctions are Windows-specific',
-              'Symlinks require privilege on Windows',
-              'Symlinks not supported on this user/platform',
-              'mklink /J not permitted in current environment',
-              'mklink /J failed',
-          ]
-
-          for flag_val in ('0', '1'):
-              os.environ['PAI_USE_RUST_CORE'] = flag_val
-              print(f'=== RUNNING DIFFERENTIAL SUITES WITH PAI_USE_RUST_CORE={flag_val} ===')
-              loader = unittest.TestLoader()
-              suites = [
-                  loader.loadTestsFromName('test_bridge_differential'),
-                  loader.loadTestsFromName('test_ingest_differential'),
-                  loader.loadTestsFromName('test_updater_differential'),
-              ]
-              all_suite = unittest.TestSuite(suites)
-              runner = unittest.TextTestRunner(verbosity=2)
-              result = runner.run(all_suite)
-              if not result.wasSuccessful():
-                  sys.exit(f'FATAL: Differential tests failed with PAI_USE_RUST_CORE={flag_val} (failures={len(result.failures)}, errors={len(result.errors)})')
-              if result.testsRun < 45:
-                  sys.exit(f'FATAL: Expected at least 45 differential tests, but only {result.testsRun} were executed!')
-              for test_case, reason in result.skipped:
-                  reason_str = str(reason).strip()
-                  if not any(allowed in reason_str for allowed in ALLOWED_SKIP_REASONS):
-                      sys.exit(f'FATAL: Differential test \'{test_case}\' skipped with unauthorized reason: {reason_str}')
-              print(f'SUCCESS: All {result.testsRun} differential tests passed with PAI_USE_RUST_CORE={flag_val} ({len(result.skipped)} allowed skips).')
-          "
+          python tools/ci_gate_runner.py differential
 
       - name: Windows Real-Tree Parity Regression Gate (Adversarial Hazards & Shadow Verification)
         run: |
