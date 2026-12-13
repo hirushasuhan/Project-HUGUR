@@ -2910,7 +2910,7 @@ def _extract_image_dimensions(raw_bytes: bytes, ext: str) -> Optional[Tuple[int,
                     break
                 idx += seg_len
     except Exception:
-        pass
+        _log.debug("_extract_image_dimensions: failed to parse %s header", ext, exc_info=True)
     return None
 
 
@@ -2952,7 +2952,7 @@ def _extract_pdf_text_structured(raw_bytes: bytes) -> Optional[str]:
                 if pages:
                     return "\n\n".join(pages)
         except Exception:
-            pass
+            _log.debug("_extract_pdf_text_structured: %s unavailable or failed", mod_name, exc_info=True)
     # 2. PyMuPDF (fitz)
     try:
         fitz = __import__("fitz")
@@ -2965,7 +2965,7 @@ def _extract_pdf_text_structured(raw_bytes: bytes) -> Optional[str]:
         finally:
             doc.close()
     except Exception:
-        pass
+        _log.debug("_extract_pdf_text_structured: fitz unavailable or failed", exc_info=True)
     # 3. pdfplumber
     try:
         pdfplumber = __import__("pdfplumber")
@@ -2975,7 +2975,7 @@ def _extract_pdf_text_structured(raw_bytes: bytes) -> Optional[str]:
             if pages:
                 return "\n\n".join(pages)
     except Exception:
-        pass
+        _log.debug("_extract_pdf_text_structured: pdfplumber unavailable or failed", exc_info=True)
     return None
 
 
