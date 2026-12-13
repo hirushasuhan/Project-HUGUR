@@ -399,7 +399,7 @@ class TestTernaryBonsaiAndImageGeneration(unittest.TestCase):
         with patch.object(ls_mod, "find_llama_server_binary", return_value=Path("llama-server.exe")), \
              patch.object(ls_mod.SidecarRuntimeManager, "is_llama_server_running", return_value=False), \
              patch.object(ls_mod.SidecarRuntimeManager, "list_installed_gguf_models", return_value=[{"name": "ternary-bonsai-2.5-27b-q2_0"}]):
-            with patch("urllib.request.urlopen", side_effect=OSError("offline")):
+            with patch("urllib.request.build_opener", side_effect=OSError("offline")):
                 found = multi_agent.discover_available_models()
                 self.assertIn("ternary-bonsai-2.5-27b-q2_0", found)
 
@@ -660,7 +660,7 @@ class TestTernaryBonsaiAndImageGeneration(unittest.TestCase):
             self.assertEqual(Path(bridge_server.get_model_storage_path()).resolve(), saved_dir.resolve())
 
             # 2. Recommended catalog marks all installed GGUF + local image models as is_installed=True
-            with patch("urllib.request.urlopen", side_effect=OSError("offline")), \
+            with patch("urllib.request.build_opener", side_effect=OSError("offline")), \
                  patch.object(local_sidecars, "assess_model_hardware_fit", return_value=SimpleNamespace(to_dict=lambda: {"fit_mode": "OK", "advisory": "ok"})):
                 recs = bridge_server.load_recommended_catalog()
             by_tag = {r["tag"].lower(): r for r in recs}
