@@ -11,7 +11,7 @@ Provides:
      shard bundles (-00001-of-00003.gguf), mmproj vision projectors, SHA-256 digest
      verification, and SSE progress event fan-out.
 
-Security guardrails (Threat T56):
+Security guardrails (Threat T57):
   - All remote API calls and weight downloads enforce is_internet_enabled() and
     net_guard.validate_url(url, allow_private=False), including on HTTP redirects.
   - All local directory scans reject symlinks/reparse points (ingest._is_symlink_or_reparse),
