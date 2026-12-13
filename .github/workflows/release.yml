@@ -112,10 +112,14 @@ jobs:
         run: |
           python conformance.py --fuzz 10000 --seed 42
 
-      - name: Build Rust Policy Core Binary
+      - name: Build Rust Policy Core & Native Launcher Binaries
         working-directory: core
         run: |
-          cargo build --release
+          cargo build --release --bin pai-core --bin hugur-core --bin pai-launcher
+          if (-not (Test-Path "target\release\pai-launcher.exe")) {
+            Write-Error "FATAL: core/target/release/pai-launcher.exe was not produced"
+            exit 1
+          }
 
       - name: Run Full Python Test Suite
         working-directory: research
