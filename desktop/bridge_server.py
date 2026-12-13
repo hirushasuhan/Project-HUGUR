@@ -297,6 +297,8 @@ webapp_verifier = _import_research_module("webapp_verifier")
 _desktop_control_enabled: bool = False
 _desktop_abort_event = threading.Event()
 _pending_hitl_actions: Dict[str, Dict[str, Any]] = {}
+_resolved_hitl_actions: Dict[str, Dict[str, Any]] = {}
+_MAX_RESOLVED_HITL_ACTIONS = 100
 _pending_hitl_lock = threading.Lock()
 _LOCAL_VISION_HINTS = ("llava", "qwen2.5vl", "qwen3-vl", "moondream", "minicpm-v", "llama3.2-vision", "bakllava", "gemma3", "vision")
 
@@ -309,6 +311,23 @@ def _store_pending_hitl(action: Optional[Dict[str, Any]]) -> None:
             oldest_key = next(iter(_pending_hitl_actions))
             _pending_hitl_actions.pop(oldest_key, None)
         _pending_hitl_actions[action["action_id"]] = action
+
+
+def _record_resolved_hitl(action_id: str, outcome: Dict[str, Any]) -> None:
+    if not action_id:
+        return
+    with _pending_hitl_lock:
+        if action_id in _resolved_hitl_actions:
+            _resolved_hitl_actions.pop(action_id, None)
+        elif len(_resolved_hitl_actions) >= _MAX_RESOLVED_HITL_ACTIONS:
+            oldest_key = next(iter(_resolved_hitl_actions))
+            _resolved_hitl_actions.pop(oldest_key, None)
+        _resolved_hitl_actions[action_id] = {
+            "status": outcome.get("status") or "resolved",
+            "summary": outcome.get("summary") or "Action already resolved.",
+            "success": bool(outcome.get("success", True)),
+            "resolved_at": time.time(),
+        }
 
 
 def _can_route_model_via_cloud(model_name: str) -> bool:
@@ -3315,6 +3334,7 @@ class PAIUpdateManager:
             "release_notes": None,
             "staged_path": None,
             "is_simulated": False,
+            "verification_mode": "unverified",  # "ed25519_verified", "sha256_only", "simulated", "unverified"
         }
         self._download_thread: Optional[threading.Thread] = None
 
@@ -3639,6 +3659,7 @@ class PAIUpdateManager:
             "has_signature": sig_url is not None,
             "manifest_url": manifest_url,
             "signature_url": sig_url,
+            "verification_mode": "unverified" if sig_url is not None else ("sha256_only" if manifest_url is not None else "unverified"),
             "last_checked": time.strftime("%Y-%m-%d %H:%M:%S"),
         }
 
@@ -3662,7 +3683,7 @@ class PAIUpdateManager:
             "- **Stateless Vector Reasoning**: 35% faster cognitive grammar decomposition.\n"
             "- **Enhanced AI Team Orchestration**: Unified multi-agent workspace synthesis.\n"
             "- **Hardware Self-Awareness Daemon**: Dynamic precision throttling under RAM pressure.\n"
-            "- **Security (ADR-005)**: Full offline Ed25519 signature validation & Constitution SHA-256 lock."
+            "- **Simulation Mode Notice**: Developer test update (no cryptographic signature verified)."
         )
         info = {
             "success": True,
@@ -3676,16 +3697,18 @@ class PAIUpdateManager:
             "html_url": f"https://github.com/{self.owner}/{self.repo}/releases/tag/v{sim_version}",
             "download_url": f"https://github.com/{self.owner}/{self.repo}/releases/download/v{sim_version}/hugur-payload-win-x64.zip",
             "size_bytes": 68420112,
-            "has_manifest": True,
-            "has_signature": True,
+            "has_manifest": False,
+            "has_signature": False,
             "manifest_url": None,
             "signature_url": None,
             "is_simulated": True,
+            "verification_mode": "simulated",
             "last_checked": time.strftime("%Y-%m-%d %H:%M:%S"),
         }
         with self.lock:
             self.cached_update_info = info
             self.download_state["status"] = "idle"
+            self.download_state["verification_mode"] = "simulated"
         return info
 
     def pause_download(self) -> Dict[str, Any]:
@@ -3724,6 +3747,7 @@ class PAIUpdateManager:
                 "bytes_downloaded": 0,
                 "speed_mbps": 0.0,
                 "error_message": None,
+                "verification_mode": "unverified",
             })
             append_log("[Updater] Software update download cancelled by user.")
 
@@ -3777,6 +3801,7 @@ class PAIUpdateManager:
                 "signature_path": None,
                 "expected_sha256": None,
                 "is_simulated": is_simulated,
+                "verification_mode": "simulated" if is_simulated else "unverified",
             })
 
         def _worker():
@@ -3814,7 +3839,10 @@ class PAIUpdateManager:
                     with self.lock:
                         self.download_state["status"] = "ready"
                         self.download_state["staged_path"] = f"%LOCALAPPDATA%\\Programs\\PAI\\releases\\v{target_version}"
-                    append_log(f"[Updater] Simulated update package v{target_version} staged.")
+                        self.download_state["verification_mode"] = "simulated"
+                        if isinstance(self.cached_update_info, dict):
+                            self.cached_update_info["verification_mode"] = "simulated"
+                    append_log(f"[Updater] Simulated update package v{target_version} staged (verification_mode=simulated).")
                 else:
                     # Validate download URL cleanly before fetching
                     parsed_dl = urllib.parse.urlparse(download_url)
@@ -3954,13 +3982,66 @@ class PAIUpdateManager:
                         if not _zipfile.is_zipfile(pkg_path):
                             raise ValueError("Downloaded update payload is not a valid zip archive")
 
+                        # Mirror desktop/apply_pending_update.py verification_mode contract:
+                        # Only claim ed25519_verified when manifest.sig is cryptographically verified
+                        # against trust.json; otherwise sha256_only or unverified.
+                        require_signed = os.environ.get("PAI_REQUIRE_SIGNED_UPDATE", "").strip() == "1"
+                        has_signature = bool(sig_local_path and os.path.isfile(sig_local_path))
+                        has_manifest_in_zip = False
+                        with _zipfile.ZipFile(pkg_path, "r") as zf_probe:
+                            names = zf_probe.namelist()
+                            for info_m in zf_probe.infolist():
+                                nm = info_m.filename.replace("\\", "/")
+                                if nm.startswith("/") or ".." in Path(nm).parts:
+                                    raise ValueError(f"Unsafe zip path entry rejected: {info_m.filename}")
+                            if "manifest.sig" in names:
+                                has_signature = True
+                            if "manifest.json" in names:
+                                has_manifest_in_zip = True
+
+                        computed_verification_mode = "unverified"
+                        if require_signed or has_signature:
+                            trust_candidates = [
+                                Path(__file__).resolve().parent.parent / "research" / "trust.json",
+                                Path(__file__).resolve().parent / "research" / "trust.json",
+                                Path(__file__).resolve().parent / "trust.json",
+                            ]
+                            trust_root = next((p for p in trust_candidates if p.is_file()), None)
+                            if not trust_root:
+                                raise ValueError("Signed update verification failed: trust.json not found.")
+                            try:
+                                from research.updater import Updater as _PaiUpdater
+                            except ImportError:
+                                from updater import Updater as _PaiUpdater
+                            install_root = Path(__file__).resolve().parent.parent
+                            upd = _PaiUpdater(str(trust_root.parent), str(install_root), product="pai-desktop")
+                            with tempfile.TemporaryDirectory(prefix="pai_sig_verify_") as verify_tmp:
+                                with _zipfile.ZipFile(pkg_path, "r") as zf_ex:
+                                    zf_ex.extractall(verify_tmp)
+                                if sig_local_path and os.path.isfile(sig_local_path) and not (Path(verify_tmp) / "manifest.sig").is_file():
+                                    shutil.copy2(sig_local_path, Path(verify_tmp) / "manifest.sig")
+                                if manifest_local_path and os.path.isfile(manifest_local_path) and not (Path(verify_tmp) / "manifest.json").is_file():
+                                    shutil.copy2(manifest_local_path, Path(verify_tmp) / "manifest.json")
+                                upd.verify_release(verify_tmp, check_rollback=True)
+                            computed_verification_mode = "ed25519_verified"
+                        elif expected_sha256 or manifest_local_path or has_manifest_in_zip:
+                            computed_verification_mode = "sha256_only"
+                        else:
+                            computed_verification_mode = "unverified"
+
                         with self.lock:
                             self.download_state["status"] = "ready"
                             self.download_state["staged_path"] = pkg_path
                             self.download_state["manifest_path"] = manifest_local_path
                             self.download_state["signature_path"] = sig_local_path
                             self.download_state["expected_sha256"] = actual_sha256
-                        append_log(f"[Updater] Update package v{target_version} downloaded & verified (sha256={actual_sha256[:12]}...).")
+                            self.download_state["verification_mode"] = computed_verification_mode
+                            if isinstance(self.cached_update_info, dict):
+                                self.cached_update_info["verification_mode"] = computed_verification_mode
+                        append_log(
+                            f"[Updater] Update package v{target_version} downloaded & verified "
+                            f"(mode={computed_verification_mode}, sha256={actual_sha256[:12]}...)."
+                        )
                     except Exception as net_err:
                         if os.path.isfile(pkg_path):
                             try:
@@ -3992,8 +4073,9 @@ class PAIUpdateManager:
             sig_p = self.download_state.get("signature_path")
             exp_sha = self.download_state.get("expected_sha256")
             is_sim = bool(self.download_state.get("is_simulated", False))
+            verif_mode = self.download_state.get("verification_mode") or ("simulated" if is_sim else "unverified")
 
-        append_log(f"[Updater] Applying update to version {target_v}. Staging atomic swap.")
+        append_log(f"[Updater] Applying update to version {target_v} (verification_mode={verif_mode}). Staging atomic swap.")
         try:
             local_app = os.environ.get("LOCALAPPDATA", "")
             if local_app:
@@ -4018,6 +4100,7 @@ class PAIUpdateManager:
                     "signature_path": sig_p,
                     "expected_sha256": exp_sha,
                     "is_simulated": is_sim,
+                    "verification_mode": verif_mode,
                     "bridge_pid": os.getpid(),
                     "ready": True,
                 }, indent=2),
@@ -5217,26 +5300,44 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 self._send_json({"success": False, "error": "action_id is required."}, status=400)
                 return
             with _pending_hitl_lock:
-                pending = _pending_hitl_actions.pop(action_id, None)
+                if action_id in _pending_hitl_actions:
+                    if approved and not body.get("confirm") and not body.get("confirmed"):
+                        self._send_json({"success": False, "error": "Explicit confirm: true required."}, status=403)
+                        return
+                    pending = _pending_hitl_actions.pop(action_id, None)
+                    resolved_prev = None
+                else:
+                    pending = None
+                    resolved_prev = _resolved_hitl_actions.get(action_id)
             if pending is None:
+                if resolved_prev is not None:
+                    self._send_json({
+                        "success": True,
+                        "already_resolved": True,
+                        "status": "already_resolved",
+                        "previous_status": resolved_prev.get("status", "resolved"),
+                        "summary": resolved_prev.get("summary", "This action has already been resolved."),
+                    })
+                    return
                 self._send_json({"success": False, "error": "Pending action not found or already resolved."}, status=404)
                 return
             if not approved:
-                self._send_json({"success": True, "status": "cancelled", "summary": "Action cancelled by user."})
-                return
-            if not body.get("confirm") and not body.get("confirmed"):
-                self._send_json({"success": False, "error": "Explicit confirm: true required."}, status=403)
+                cancel_payload = {"success": True, "status": "cancelled", "summary": "Action cancelled by user."}
+                _record_resolved_hitl(action_id, cancel_payload)
+                self._send_json(cancel_payload)
                 return
             if pending.get("kind") == "github_action":
                 gh_res = github_tools.execute_github_mutation(pending.get("spec") or {})
-                self._send_json({
+                gh_payload = {
                     "success": bool(gh_res.get("success", False)),
                     "status": "completed" if gh_res.get("success") else "failed",
                     "summary": gh_res.get("summary") or gh_res.get("error") or "GitHub operation finished.",
                     "markdown": gh_res.get("markdown") or "",
                     "visual_data": gh_res if gh_res.get("success") else None,
                     "error": gh_res.get("error"),
-                })
+                }
+                _record_resolved_hitl(action_id, gh_payload)
+                self._send_json(gh_payload)
                 return
             if pending.get("kind") == "terminal_command":
                 spec = pending.get("spec") or {}
@@ -5254,7 +5355,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 allowed_prefix = ""
                 if term_res.get("success") and session_allow and not term_res.get("blocked"):
                     allowed_prefix = terminal_executor.allow_prefix_for_session(cwd_val, cmd_to_run) or ""
-                self._send_json({
+                term_payload = {
                     "success": bool(term_res.get("success", False)),
                     "status": "completed" if term_res.get("success") else "failed",
                     "summary": term_res.get("summary") or term_res.get("error") or "Terminal task finished.",
@@ -5262,19 +5363,23 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     "visual_data": term_res,
                     "session_allowed_prefix": allowed_prefix,
                     "error": term_res.get("error"),
-                })
+                }
+                _record_resolved_hitl(action_id, term_payload)
+                self._send_json(term_payload)
                 return
             _desktop_abort_event.clear()
             ctrl = DesktopController(confirm=lambda _r: True, abort_event=_desktop_abort_event)
             orch = DesktopOrchestrator(controller=ctrl)
             res = orch.execute_confirmed_action(pending)
-            self._send_json({
+            orch_payload = {
                 "success": res.ok,
                 "status": res.status,
                 "summary": res.summary,
                 "steps": res.steps,
                 "error": res.error or None,
-            })
+            }
+            _record_resolved_hitl(action_id, orch_payload)
+            self._send_json(orch_payload)
         elif path == "/api/desktop/stop_dev_server":
             sid = str(body.get("server_id") or "").strip()
             res_stop = terminal_executor.stop_dev_server(sid)
