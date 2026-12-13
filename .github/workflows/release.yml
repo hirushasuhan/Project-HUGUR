@@ -51,6 +51,13 @@ jobs:
       - name: Set up Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: desktop/openui_bundle/package-lock.json
+
       - name: Determine Version & Channel
         id: vars
         run: |
@@ -81,6 +88,12 @@ jobs:
           print(f'Configured Release: Version={ver}, Channel={chan}, IsPrerelease={is_pre}, Tag=v{ver}')
           "
 
+      - name: Build OpenUI Bundle & Spec
+        working-directory: desktop/openui_bundle
+        run: |
+          npm ci
+          npm run build
+
       - name: Build Rust Policy Core Binary
         working-directory: core
         run: |
@@ -96,16 +109,45 @@ jobs:
           $fw = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319"
           $csc = "$fw\csc.exe"
           $wpf = "$fw\WPF"
-          if (Test-Path $csc) {
-            if (Test-Path "desktop\bin\pai_folder_picker.cs") {
-              & $csc /nologo /target:winexe /out:desktop\bin\pai_folder_picker.exe /r:System.Windows.Forms.dll,System.Drawing.dll desktop\bin\pai_folder_picker.cs
-              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            }
-            if (Test-Path "desktop\bin\pai_ui_agent.cs") {
-              & $csc /nologo /target:exe /lib:$wpf /out:desktop\bin\pai_ui_agent.exe /r:UIAutomationClient.dll,UIAutomationTypes.dll,WindowsBase.dll,System.Drawing.dll,System.Windows.Forms.dll desktop\bin\pai_ui_agent.cs
-              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path $csc)) {
+            Write-Error "FATAL: Required C# compiler not found at $csc"
+            exit 1
+          }
+          $folderPickerSrc = "desktop\bin\pai_folder_picker.cs"
+          $uiAgentSrc = "desktop\bin\pai_ui_agent.cs"
+          foreach ($src in @($folderPickerSrc, $uiAgentSrc)) {
+            if (-not (Test-Path $src)) {
+              Write-Error "FATAL: Required Win32 helper source file not found: $src"
+              exit 1
             }
           }
+          & $csc /nologo /target:winexe /out:desktop\bin\pai_folder_picker.exe /r:System.Windows.Forms.dll,System.Drawing.dll $folderPickerSrc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $csc /nologo /target:exe /lib:$wpf /out:desktop\bin\pai_ui_agent.exe /r:UIAutomationClient.dll,UIAutomationTypes.dll,WindowsBase.dll,System.Drawing.dll,System.Windows.Forms.dll $uiAgentSrc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($outExe in @("desktop\bin\pai_folder_picker.exe", "desktop\bin\pai_ui_agent.exe")) {
+            if (-not (Test-Path $outExe) -or ((Get-Item $outExe).Length -le 0)) {
+              Write-Error "FATAL: Expected Win32 helper binary missing or empty: $outExe"
+              exit 1
+            }
+          }
+
+      - name: Verify C Compiler Toolchain for Native CLI Launchers
+        run: |
+          $compilers = @("gcc", "clang", "cl")
+          $found = $null
+          foreach ($cc in $compilers) {
+            $cmd = Get-Command $cc -ErrorAction SilentlyContinue
+            if ($cmd) {
+              $found = $cmd
+              break
+            }
+          }
+          if (-not $found) {
+            Write-Error "FATAL: No compatible C compiler (gcc, clang, or cl) found on PATH for packaging/build_launcher.py"
+            exit 1
+          }
+          Write-Host "Verified C compiler on PATH: $($found.Name) ($($found.Source))"
 
       - name: Package Desktop Standalone & Payload
         run: |

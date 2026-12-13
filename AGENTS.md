@@ -89,6 +89,21 @@ python tools/test_shadow_ba_gate.py                  # Shadow BA/BB gate tests
 python tools/windows_parity_run.py                   # Windows real-tree parity regression gate
 ```
 
+### Release Packaging & Negative-Control Checks (run from repo root)
+```powershell
+# Negative-control unit tests for fail-closed release packaging & release workflow
+python -m unittest discover -s tools -p "test_package_release.py" -v
+
+# Rebuild OpenUI bundle & research/openui_spec.json before local release packaging
+cd desktop/openui_bundle
+npm ci
+npm run build
+cd ../..
+
+# Local release packaging dry-run (fails closed if any binary, helper, OpenUI asset, or research JSON is missing)
+python tools/package_release.py --version 0.0.0-local --channel beta --output-dir dist
+```
+
 ### Differential Rust-vs-Python Integration Suites (from `research/`)
 Run both `$env:PAI_USE_RUST_CORE="0"` and `$env:PAI_USE_RUST_CORE="1"` against:
 - `tests/test_bridge_differential.py`
