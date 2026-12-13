@@ -322,6 +322,143 @@ class TestDeepHardwareAndResourcePhysics(unittest.TestCase):
         self.assertEqual(over["fit_mode"], "LOW_HEADROOM_WARN")
         self.assertFalse(over["allowed"])
 
+    def test_gguf_hybrid_array_metadata_and_malformed_types(self):
+        def _wstr(s: str) -> bytes:
+            b = s.encode("utf-8")
+            return struct.pack("<Q", len(b)) + b
+
+        def _u32_array(vals: list[int]) -> bytes:
+            return struct.pack("<IQ", 4, len(vals)) + b"".join(struct.pack("<I", v) for v in vals)
+
+        def _str_array(vals: list[str]) -> bytes:
+            return struct.pack("<IQ", 8, len(vals)) + b"".join(_wstr(v) for v in vals)
+
+        def _write_gguf(path: Path, kvs: list[tuple[str, int, bytes]]) -> None:
+            buf = bytearray(b"GGUF")
+            buf += struct.pack("<IQQ", 3, 0, len(kvs))
+            for k, vt, vbytes in kvs:
+                buf += _wstr(k) + struct.pack("<I", vt) + vbytes
+            path.write_bytes(bytes(buf))
+
+        with tempfile.TemporaryDirectory() as td:
+            # Hybrid GGUF v3 with per-layer arrays (e.g. Jamba / Qwen hybrid)
+            hybrid_path = Path(td) / "hybrid_jamba.gguf"
+            _write_gguf(hybrid_path, [
+                ("general.architecture", 8, _wstr("jamba")),
+                ("jamba.block_count", 4, struct.pack("<I", 6)),
+                ("jamba.attention.head_count", 9, _u32_array([0, 0, 32, 0, 0, 32])),
+                ("jamba.attention.head_count_kv", 9, _u32_array([0, 0, 8, 0, 0, 8])),
+                ("jamba.attention.key_length", 9, _u32_array([0, 0, 128, 0, 0, 128])),
+                ("jamba.context_length", 4, struct.pack("<I", 32768)),
+            ])
+            meta = model_resource_manager.inspect_gguf_metadata(hybrid_path)
+            self.assertTrue(meta["valid"])
+            self.assertEqual(meta["arch"], "jamba")
+            self.assertEqual(meta["num_layers"], 6)
+            self.assertEqual(meta["num_full_attn_layers"], 2)
+            self.assertEqual(meta["num_heads"], 32)
+            self.assertEqual(meta["num_kv_heads"], 8)
+            self.assertEqual(meta["head_dim"], 128)
+            self.assertEqual(meta["native_ctx"], 32768)
+
+            spec = model_resource_manager.resolve_model_arch("jamba-hybrid", gguf_path=hybrid_path)
+            self.assertEqual(spec.source, "gguf-header")
+            self.assertEqual(spec.arch, "jamba")
+            self.assertEqual(spec.num_layers, 6)
+            self.assertEqual(spec.num_full_attn_layers, 2)
+            self.assertEqual(spec.num_kv_heads, 8)
+            self.assertEqual(spec.head_dim, 128)
+
+            # Negative control: non-numeric string in numeric field must fail closed without raising
+            bad_scalar = Path(td) / "bad_scalar.gguf"
+            _write_gguf(bad_scalar, [
+                ("general.architecture", 8, _wstr("qwen3")),
+                ("qwen3.block_count", 8, _wstr("not-a-number")),
+            ])
+            res_scalar = model_resource_manager.inspect_gguf_metadata(bad_scalar)
+            self.assertFalse(res_scalar["valid"])
+            self.assertIn("error", res_scalar)
+            # resolve_model_arch falls back cleanly instead of raising TypeError/ValueError
+            fallback_spec = model_resource_manager.resolve_model_arch("qwen3-8b", gguf_path=bad_scalar)
+            self.assertEqual(fallback_spec.source, "curated-arch")
+
+            # Negative control: non-numeric elements inside per-layer array fail closed
+            bad_arr = Path(td) / "bad_arr.gguf"
+            _write_gguf(bad_arr, [
+                ("general.architecture", 8, _wstr("jamba")),
+                ("jamba.block_count", 4, struct.pack("<I", 4)),
+                ("jamba.attention.head_count_kv", 9, _str_array(["bad", "vals"])),
+            ])
+            res_arr = model_resource_manager.inspect_gguf_metadata(bad_arr)
+            self.assertFalse(res_arr["valid"])
+            self.assertIn("error", res_arr)
+
+    def test_solver_zero_ram_fails_closed_and_tight_vram_avoids_full_gpu_overcommit(self):
+        # 1. Zero free physical RAM must stay 0.0 MB and fail closed (not substitute 4096 MB)
+        zero_ram_cpu_hw = {
+            "cpu": {"physical_cores": 4, "logical_cores": 8},
+            "memory": {"avail_phys_mb": 0.0},
+            "gpu": {"gpus": []},
+        }
+        zero_cpu = model_resource_manager.solve_optimal_runtime_profile(
+            "qwen3-8b", weight_gb=4.8, hw_snapshot=zero_ram_cpu_hw
+        )
+        self.assertEqual(zero_cpu["fit_mode"], "LOW_HEADROOM_WARN")
+        self.assertFalse(zero_cpu["allowed"])
+        self.assertEqual(zero_cpu["effective_ram_mb"], 0.0)
+
+        zero_ram_gpu_hw = {
+            "cpu": {"physical_cores": 4, "logical_cores": 8},
+            "memory": {"avail_phys_mb": 0.0},
+            "gpu": {"gpus": [{"name": "Big GPU 24GB", "vram_free_mb": 20000.0, "vram_total_mb": 24576.0}]},
+        }
+        zero_gpu = model_resource_manager.solve_optimal_runtime_profile(
+            "qwen3-8b", weight_gb=4.8, hw_snapshot=zero_ram_gpu_hw
+        )
+        self.assertEqual(zero_gpu["fit_mode"], "LOW_HEADROOM_WARN")
+        self.assertFalse(zero_gpu["allowed"])
+        self.assertEqual(zero_gpu["effective_ram_mb"], 0.0)
+
+        # 2. Tight VRAM where vram_for_weights is in [num_layers * per_layer_mb, weight_mb)
+        #    must NOT select GPU_FULL (n_gpu_layers=999) and must leave remaining weights on CPU RAM.
+        arch = model_resource_manager.resolve_model_arch("qwen3-8b")
+        weight_gb = 4.8
+        weight_mb = weight_gb * 1024.0  # 4915.2 MB
+        dwm_reserve_mb = 640.0 if model_resource_manager.sys_is_windows() else 256.0
+        compute_scratch_mb = max(320.0, min(1024.0, weight_gb * 96.0))
+        kv_4096_mb = model_resource_manager.kv_cache_gb(arch, 4096, kv_dtype="q8_0") * 1024.0
+        # Target vram_for_weights = 4750 MB (< 4915.2 MB weight_mb, but > 36 * (4915.2 / 38) = 4656.5 MB)
+        target_vram_free_mb = 4750.0 + kv_4096_mb + dwm_reserve_mb + compute_scratch_mb
+        tight_vram_hw = {
+            "cpu": {"physical_cores": 8, "logical_cores": 16},
+            "memory": {"avail_phys_mb": 16000.0, "commit_total_mb": 8000.0, "commit_limit_mb": 32000.0},
+            "gpu": {"gpus": [{"name": "Tight GPU", "vram_free_mb": target_vram_free_mb, "vram_total_mb": 8192.0}]},
+        }
+        hybrid = model_resource_manager.solve_optimal_runtime_profile(
+            "qwen3-8b", weight_gb=weight_gb, hw_snapshot=tight_vram_hw, requested_ctx=4096
+        )
+        self.assertTrue(hybrid["allowed"])
+        self.assertNotEqual(hybrid["fit_mode"], "GPU_FULL")
+        self.assertNotEqual(hybrid["n_gpu_layers"], 999)
+        self.assertEqual(hybrid["fit_mode"], "HYBRID_GPU_RAM_OFFLOAD")
+        self.assertLess(hybrid["n_gpu_layers"], arch.num_layers)
+        self.assertGreater(hybrid["ram_weights_gb"], 0.0)
+
+        # 3. When vram_for_weights >= weight_mb, GPU_FULL accounts full weight_mb on GPU and 0.0 on RAM
+        exact_vram_free_mb = weight_mb + kv_4096_mb + dwm_reserve_mb + compute_scratch_mb + 64.0
+        exact_vram_hw = {
+            "cpu": {"physical_cores": 8, "logical_cores": 16},
+            "memory": {"avail_phys_mb": 16000.0, "commit_total_mb": 8000.0, "commit_limit_mb": 32000.0},
+            "gpu": {"gpus": [{"name": "Exact GPU", "vram_free_mb": exact_vram_free_mb, "vram_total_mb": 8192.0}]},
+        }
+        full = model_resource_manager.solve_optimal_runtime_profile(
+            "qwen3-8b", weight_gb=weight_gb, hw_snapshot=exact_vram_hw, requested_ctx=4096
+        )
+        self.assertEqual(full["fit_mode"], "GPU_FULL")
+        self.assertEqual(full["n_gpu_layers"], 999)
+        self.assertEqual(full["gpu_weights_gb"], round(weight_mb / 1024.0, 2))
+        self.assertEqual(full["ram_weights_gb"], 0.0)
+
     def test_reserve_output_cascade_and_t54_canonical_prefix(self):
         sec_str = f"API key is {_dynamic_fake_secret()}"
         canon = model_resource_manager.canonicalize_zone_blocks([
