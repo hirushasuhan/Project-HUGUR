@@ -60,6 +60,7 @@ _BUILTIN_NAMES: Set[str] = set(dir(builtins)) | {
     "__annotations__",
     "__builtins__",
     "__cached__",
+    "__conditional_annotations__",
     "__doc__",
     "__file__",
     "__loader__",

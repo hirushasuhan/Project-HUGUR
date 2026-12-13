@@ -67,6 +67,12 @@ class TestLocalModelsCache(unittest.TestCase):
         self.prev_ttl = bs._LOCAL_MODELS_CACHE_TTL
         self.prev_neg_ttl = bs._LOCAL_MODELS_NEGATIVE_TTL
         self.prev_env_models = os.environ.get("OLLAMA_MODELS")
+        os.environ.pop("OLLAMA_MODELS", None)
+        fake_home = self.temp_dir / "fake_home"
+        fake_home.mkdir(parents=True, exist_ok=True)
+        home_patch = patch.object(Path, "home", return_value=fake_home)
+        home_patch.start()
+        self.addCleanup(home_patch.stop)
         bs.invalidate_local_models_cache()
 
     def tearDown(self):
