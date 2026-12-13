@@ -3023,13 +3023,13 @@ if ($res -eq [System.Windows.Forms.DialogResult]::OK -and $f.FileName) {
                 if os.path.isfile(ps1_file):
                     os.remove(ps1_file)
             except Exception:
-                pass
+                _log.debug('open_native_file_dialog failed to remove temp ps1_file', exc_info=True)
             if proc.returncode == 0 and os.path.isfile(out_txt):
                 selected = Path(out_txt).read_text(encoding="utf-8").strip()
                 try:
                     os.remove(out_txt)
                 except Exception:
-                    pass
+                    _log.debug('open_native_file_dialog failed to remove temp out_txt', exc_info=True)
                 if selected and os.path.isfile(selected):
                     return os.path.normpath(selected)
         except Exception:
@@ -3049,7 +3049,7 @@ if ($res -eq [System.Windows.Forms.DialogResult]::OK -and $f.FileName) {
                     if selected and os.path.isfile(selected):
                         return os.path.normpath(selected)
             except Exception:
-                pass
+                _log.debug('open_native_file_dialog posix picker failed', exc_info=True)
             break
     return None
 
