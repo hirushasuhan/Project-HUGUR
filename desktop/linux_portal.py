@@ -24,6 +24,7 @@ import tempfile
 import threading
 import time
 import urllib.parse
+import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -382,7 +383,7 @@ def _parse_portal_response_output(output: str) -> Tuple[Optional[str], str]:
 
     raw_uri = "file://" + m_uri.group(1)
     parsed = urllib.parse.urlsplit(raw_uri)
-    local_path = urllib.parse.unquote(parsed.path)
+    local_path = urllib.request.url2pathname(parsed.path)
     if local_path and os.path.isdir(local_path):
         return os.path.normpath(local_path), "ok"
     return None, "unavailable"

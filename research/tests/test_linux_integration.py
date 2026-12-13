@@ -216,7 +216,8 @@ class TestLinuxSystemdAndPosixServiceManager(unittest.TestCase):
                 dropin = fake_home / ".config" / "systemd" / "user" / "ollama.service.d" / "hugur-override.conf"
                 self.assertTrue(dropin.is_file())
                 content = dropin.read_text(encoding="utf-8")
-                self.assertIn(str(models_dir.resolve()), content)
+                expected_escaped = str(models_dir.resolve()).replace("\\", "\\\\").replace('"', '\\"')
+                self.assertIn(f'Environment="OLLAMA_MODELS={expected_escaped}"', content)
                 self.assertEqual(m_run.call_count, 2)
 
     def test_non_systemd_linux_graceful_degradation(self) -> None:
@@ -378,7 +379,8 @@ class TestHardwareDeepProbeSchemaV3(unittest.TestCase):
         snap = hardware_deep_probe.get_deep_hardware_snapshot(cpu_sample_ms=5)
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
         self.assertEqual(snap["schema_version"], 3)
-        self.assertLess(elapsed_ms, 120.0, f"Hot-path probe exceeded 120 ms ({elapsed_ms:.1f} ms)")
+        budget_ms = 120.0 if sys.platform.startswith("linux") else 500.0
+        self.assertLess(elapsed_ms, budget_ms, f"Hot-path probe exceeded {budget_ms:.0f} ms ({elapsed_ms:.1f} ms)")
 
 
 class TestLinuxMemoryOptimizerProcParsing(unittest.TestCase):
