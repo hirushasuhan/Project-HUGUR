@@ -405,9 +405,11 @@ document.addEventListener("DOMContentLoaded", async () => {
     loadAgencyCatalog(),
     loadMcpServers(),
     syncDynamicMcpPromptsToSlashCommands(),
+    TrustStateStore.syncFromServer(),
   ]);
   await Promise.race([catalogTasks, new Promise((r) => setTimeout(r, 7000))]);
 
+  initSecurityDrawer();
   initLiveEnvironmentTelemetry();
   await reportStartupProgress("Workstation ready.", 100);
 
@@ -2437,6 +2439,7 @@ function loadSessionMessages(session) {
             openui_state: item.openui_state || null,
             sessionMsgRef: item,
             turnMeta,
+            fromHistoryReload: true,
           });
         }
         chatHistory.push({ role: "assistant", content: item.text });
@@ -4713,19 +4716,29 @@ function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "",
   const promptForRetry = userPrompt || lastSentPrompt;
   const pending = extra && extra.pending_confirmation;
   if (pending && pending.action_id) {
+    const isResolved = TrustStateStore.getResolved(pending.action_id);
+    const isActivePending = !isResolved && (
+      !extra.fromHistoryReload || TrustStateStore.isPending(pending.action_id)
+    );
+    const stripStateClass = isResolved
+      ? (isResolved.status === "cancelled" ? "cancelled" : (isResolved.status === "failed" ? "failed" : "resolved"))
+      : (isActivePending ? "pending" : "resolved");
+    const stripLabel = isResolved
+      ? `${isResolved.status === "cancelled" ? "Action declined" : (isResolved.status === "failed" ? "Action failed" : "Approved & executed")}: ${isResolved.summary || pending.step_description || "Resolved"}`
+      : (isActivePending
+        ? (pending.kind === "terminal_command"
+          ? "Terminal command awaiting approval in Security Drawer"
+          : `${pending.app || "Action"} awaiting approval in Security Drawer`)
+        : "Action already resolved in previous session");
     html += `
-      <div class="hitl-confirm-card" data-action-id="${escapeHtml(pending.action_id)}">
-        <div class="hitl-confirm-header">
-          <span>Human-in-the-Loop Confirmation Required</span>
-          <span>${escapeHtml(pending.app || "Desktop Action")}</span>
+      <div class="security-status-strip ${stripStateClass}" data-action-id="${escapeHtml(pending.action_id)}" data-purpose="security-status-strip">
+        <div class="security-status-strip-left">
+          <span class="sd-indicator-dot ${stripStateClass === "pending" ? "amber" : ""}"></span>
+          <span class="security-status-strip-text">${escapeHtml(stripLabel)}</span>
         </div>
-        <div class="hitl-confirm-desc">${escapeHtml(pending.step_description || "Review and approve before continuing.")}</div>
-        <div class="hitl-confirm-actions">
-          <button type="button" class="btn-hitl-approve">${pending.kind === "github_action" || pending.kind === "terminal_command" ? "Approve &amp; Execute" : "Approve &amp; Send"}</button>
-          <button type="button" class="btn-hitl-cancel">Cancel</button>
-        </div>
-        <div class="hitl-status-note"></div>
+        <button type="button" class="security-status-strip-link btn-inspect-security-action" data-action-id="${escapeHtml(pending.action_id)}">${stripStateClass === "pending" ? "Inspect" : "View Log"}</button>
       </div>
+      <div class="security-status-result hitl-status-note" data-action-result-id="${escapeHtml(pending.action_id)}"></div>
     `;
   } else if (extra && extra.requires_pc_control && promptForRetry) {
     html += `
@@ -4856,68 +4869,20 @@ function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "",
     });
   }
 
-  const hitlCard = body.querySelector(".hitl-confirm-card[data-action-id]");
-  if (hitlCard) {
-    const actionId = hitlCard.getAttribute("data-action-id");
-    const btnApprove = hitlCard.querySelector(".btn-hitl-approve");
-    const btnCancel = hitlCard.querySelector(".btn-hitl-cancel");
-    const statusNote = hitlCard.querySelector(".hitl-status-note");
-
-    const submitDecision = async (approved, decisionOpts = {}) => {
-      if (btnApprove) btnApprove.disabled = true;
-      if (btnCancel) btnCancel.disabled = true;
-      if (statusNote) statusNote.textContent = approved ? "Executing approved action..." : "Cancelling...";
-      try {
-        const res = await fetch(`${API_BASE}/api/desktop/confirm_action`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action_id: actionId,
-            approved: approved,
-            confirm: approved,
-            session_allow: !!decisionOpts.session_allow,
-            custom_command: decisionOpts.custom_command || "",
-          }),
-        });
-        const resp = await res.json();
-        if (resp.session_allowed_prefix) {
-          showToast(`Allowed "${resp.session_allowed_prefix}" for this project session.`, "success", "Session Permission");
-        }
-        if (statusNote) {
-          if (resp.visual_data) {
-            statusNote.innerHTML = renderRichVisualCard(resp.visual_data);
-            wireDevServerStopButtons(statusNote);
-            const vd = resp.visual_data;
-            if (vd.kind === "terminal_dev_server") {
-              if (vd.url) {
-                const safeLink = sanitizeUrl(vd.url);
-                const prevInfo = vd.preview && vd.preview.ok ? ` (HTTP ${vd.preview.status_code} · ${escapeHtml(vd.preview.title || "Ready")})` : "";
-                const noteDiv = document.createElement("div");
-                noteDiv.className = "text-xs mt-2";
-                noteDiv.innerHTML = `<strong>Running Link:</strong> <a href="${escapeHtml(safeLink)}" target="_blank" rel="noopener noreferrer">${escapeHtml(vd.url)}</a>${prevInfo}`;
-                statusNote.appendChild(noteDiv);
-              } else if (vd.server_id) {
-                setTimeout(() => {
-                  const chkBtn = statusNote.querySelector(".btn-refresh-dev-preview");
-                  if (chkBtn) chkBtn.click();
-                }, 1600);
-              }
-            }
-          } else if (resp.markdown) {
-            statusNote.innerHTML = formatMarkdown(resp.markdown);
-          } else {
-            statusNote.textContent = resp.summary || (resp.success ? "Completed." : (resp.error || "Failed."));
-          }
-        }
-      } catch (err) {
-        if (statusNote) statusNote.textContent = `Error: ${err.message}`;
-      }
-    };
-    if (btnApprove) btnApprove.addEventListener("click", () => submitDecision(true));
-    if (btnCancel) btnCancel.addEventListener("click", () => submitDecision(false));
-
-    if (pending && pending.kind === "terminal_command") {
-      showChatPermissionDock(pending, submitDecision);
+  const statusStrip = body.querySelector(".security-status-strip[data-action-id]");
+  if (statusStrip && pending && pending.action_id) {
+    const actionId = pending.action_id;
+    const inspectBtn = statusStrip.querySelector(".btn-inspect-security-action");
+    if (inspectBtn) {
+      inspectBtn.addEventListener("click", () => {
+        TrustStateStore.openDrawer({ highlightActionId: actionId });
+      });
+    }
+    if (extra && extra.fromHistoryReload) {
+      // Reconcile reloaded history against server truth instead of resurrecting stale approval buttons
+      TrustStateStore.syncFromServer();
+    } else {
+      TrustStateStore.upsertPendingAction(pending, { autoOpen: true });
     }
   }
 
@@ -5541,6 +5506,588 @@ async function activateProject(folderPath) {
   }
 }
 
+// =============================================================================
+// Centralized TrustStateStore & Security & Verification Drawer Controller
+// =============================================================================
+const TrustStateStore = {
+  pendingActions: new Map(),
+  resolvedActions: new Map(),
+  recentResolved: [],
+  mcpServers: [],
+  updateVerification: null,
+  inFlightActions: new Set(),
+  drawerOpen: false,
+  highlightedActionId: null,
+  highlightedMcpServer: null,
+  _initialized: false,
+
+  isPending(actionId) {
+    return this.pendingActions.has(String(actionId || ""));
+  },
+
+  getResolved(actionId) {
+    return this.resolvedActions.get(String(actionId || "")) || null;
+  },
+
+  setDrawerOpen(open, opts = {}) {
+    this.drawerOpen = !!open;
+    if (opts.highlightActionId) this.highlightedActionId = opts.highlightActionId;
+    if (opts.highlightMcpServer) this.highlightedMcpServer = opts.highlightMcpServer;
+    const drawer = document.getElementById("security-verification-drawer");
+    const toggleBtn = document.getElementById("security-drawer-toggle");
+    if (drawer) {
+      drawer.classList.toggle("collapsed", !this.drawerOpen);
+    }
+    if (toggleBtn) {
+      toggleBtn.classList.toggle("active", this.drawerOpen);
+      toggleBtn.setAttribute("aria-expanded", String(this.drawerOpen));
+    }
+    this.renderDrawer();
+    if (this.drawerOpen && opts.highlightMcpServer) {
+      const mcpSec = document.getElementById("sd-mcp-section");
+      if (mcpSec) mcpSec.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    } else if (this.drawerOpen && opts.highlightActionId) {
+      const pendSec = document.getElementById("sd-pending-section");
+      if (pendSec) pendSec.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+  },
+
+  openDrawer(opts = {}) {
+    this.setDrawerOpen(true, opts);
+  },
+
+  toggleDrawer() {
+    this.setDrawerOpen(!this.drawerOpen);
+  },
+
+  upsertPendingAction(action, opts = {}) {
+    if (!action || !action.action_id) return;
+    const id = String(action.action_id);
+    if (this.resolvedActions.has(id)) {
+      this.syncInlineStatusStrips();
+      return;
+    }
+    const enriched = {
+      ...action,
+      safety_note: action.safety_note || action.safetyNote || (
+        action.kind === "terminal_command"
+          ? "Mutating command can overwrite local artifacts and run package scripts."
+          : action.kind === "github_action"
+            ? "GitHub mutation modifies remote repository state using your vaulted PAT."
+            : "Mutating workstation action requires explicit user approval."
+      ),
+    };
+    this.pendingActions.set(id, enriched);
+    if (opts.autoOpen) {
+      this.setDrawerOpen(true, { highlightActionId: id });
+    } else {
+      this.renderDrawer();
+    }
+    this.syncInlineStatusStrips();
+  },
+
+  async syncFromServer() {
+    try {
+      const res = await fetch(`${API_BASE}/api/security/status`);
+      if (!res.ok) return null;
+      const data = await res.json();
+      if (!data || !data.success) return null;
+
+      this.pendingActions.clear();
+      (Array.isArray(data.pending_actions) ? data.pending_actions : []).forEach((item) => {
+        if (item && item.action_id) {
+          this.pendingActions.set(String(item.action_id), item);
+        }
+      });
+
+      this.resolvedActions.clear();
+      const resMap = data.resolved_actions && typeof data.resolved_actions === "object" ? data.resolved_actions : {};
+      Object.entries(resMap).forEach(([k, v]) => {
+        if (k && v) this.resolvedActions.set(String(k), v);
+      });
+      this.recentResolved = Array.isArray(data.recent_resolved) ? data.recent_resolved : [];
+      if (Array.isArray(data.mcp_servers)) {
+        this.mcpServers = data.mcp_servers;
+      }
+      if (data.update_verification) {
+        this.updateVerification = data.update_verification;
+      }
+
+      this.renderDrawer();
+      this.syncInlineStatusStrips();
+      renderUpdateVerificationUI(this.updateVerification);
+      return data;
+    } catch (err) {
+      console.warn("TrustStateStore syncFromServer failed:", err);
+      return null;
+    }
+  },
+
+  async submitHitlDecision(actionId, approved, decisionOpts = {}) {
+    const id = String(actionId || "");
+    if (!id || this.inFlightActions.has(id)) return null;
+    this.inFlightActions.add(id);
+    this.renderDrawer();
+
+    try {
+      const res = await fetch(`${API_BASE}/api/desktop/confirm_action`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action_id: id,
+          approved: !!approved,
+          confirm: !!approved,
+          session_allow: !!decisionOpts.session_allow,
+          custom_command: decisionOpts.custom_command || "",
+        }),
+      });
+      const resp = await res.json();
+      if (resp.session_allowed_prefix) {
+        showToast(`Allowed "${resp.session_allowed_prefix}" for this project session.`, "success", "Session Permission");
+      }
+
+      const prev = this.pendingActions.get(id) || {};
+      this.pendingActions.delete(id);
+      const resolution = resp.resolution || {
+        action_id: id,
+        kind: prev.kind || "desktop_action",
+        app: prev.app || "Desktop Action",
+        command: (prev.spec && prev.spec.command) || "",
+        step_description: prev.step_description || "",
+        approved: !!approved,
+        status: resp.status || (approved ? (resp.success ? "completed" : "failed") : "cancelled"),
+        summary: resp.summary || resp.error || (approved ? "Completed." : "Action cancelled by user."),
+        resolved_at: Date.now() / 1000,
+      };
+      this.resolvedActions.set(id, resolution);
+      this.recentResolved = [resolution, ...this.recentResolved.filter((r) => String(r.action_id) !== id)].slice(0, 25);
+
+      this.renderActionResultInChat(id, resp);
+      this.syncInlineStatusStrips();
+      this.renderDrawer();
+      return resp;
+    } catch (err) {
+      showToast(`Security action failed: ${err.message}`, "error");
+      return { success: false, error: err.message };
+    } finally {
+      this.inFlightActions.delete(id);
+      this.renderDrawer();
+    }
+  },
+
+  renderActionResultInChat(actionId, resp) {
+    const safeId = CSS && CSS.escape ? CSS.escape(actionId) : actionId.replace(/"/g, '\\"');
+    const resultSlots = document.querySelectorAll(`.security-status-result[data-action-result-id="${safeId}"]`);
+    resultSlots.forEach((slot) => {
+      if (resp.visual_data) {
+        slot.innerHTML = renderRichVisualCard(resp.visual_data);
+        wireDevServerStopButtons(slot);
+        const vd = resp.visual_data;
+        if (vd.kind === "terminal_dev_server") {
+          if (vd.url) {
+            const safeLink = sanitizeUrl(vd.url);
+            const prevInfo = vd.preview && vd.preview.ok ? ` (HTTP ${vd.preview.status_code} · ${escapeHtml(vd.preview.title || "Ready")})` : "";
+            const noteDiv = document.createElement("div");
+            noteDiv.className = "text-xs mt-2";
+            noteDiv.innerHTML = `<strong>Running Link:</strong> <a href="${escapeHtml(safeLink)}" target="_blank" rel="noopener noreferrer">${escapeHtml(vd.url)}</a>${prevInfo}`;
+            slot.appendChild(noteDiv);
+          } else if (vd.server_id) {
+            setTimeout(() => {
+              const chkBtn = slot.querySelector(".btn-refresh-dev-preview");
+              if (chkBtn) chkBtn.click();
+            }, 1600);
+          }
+        }
+      } else if (resp.markdown) {
+        slot.innerHTML = formatMarkdown(resp.markdown);
+      } else if (resp.summary || resp.error) {
+        slot.textContent = resp.summary || resp.error;
+      }
+    });
+  },
+
+  syncInlineStatusStrips() {
+    document.querySelectorAll(".security-status-strip[data-action-id]").forEach((strip) => {
+      const id = strip.getAttribute("data-action-id") || "";
+      const textEl = strip.querySelector(".security-status-strip-text");
+      const dotEl = strip.querySelector(".sd-indicator-dot");
+      const linkEl = strip.querySelector(".security-status-strip-link");
+      const resolved = this.resolvedActions.get(id);
+      const pending = this.pendingActions.get(id);
+
+      strip.classList.remove("pending", "resolved", "cancelled", "failed");
+      if (dotEl) dotEl.classList.remove("amber");
+
+      if (resolved) {
+        const cls = resolved.status === "cancelled" ? "cancelled" : (resolved.status === "failed" ? "failed" : "resolved");
+        strip.classList.add(cls);
+        if (textEl) {
+          const prefix = resolved.status === "cancelled" ? "Declined" : (resolved.status === "failed" ? "Failed" : "Approved & executed");
+          textEl.textContent = `${prefix}: ${resolved.summary || resolved.command || resolved.step_description || "Resolved"}`;
+        }
+        if (linkEl) linkEl.textContent = "View Log";
+      } else if (pending) {
+        strip.classList.add("pending");
+        if (dotEl) dotEl.classList.add("amber");
+        if (textEl) {
+          textEl.textContent = pending.kind === "terminal_command"
+            ? "Terminal command awaiting approval in Security Drawer"
+            : `${pending.app || "Action"} awaiting approval in Security Drawer`;
+        }
+        if (linkEl) linkEl.textContent = "Inspect";
+      } else {
+        strip.classList.add("resolved");
+        if (textEl) textEl.textContent = "Action resolved (read-only history)";
+        if (linkEl) linkEl.textContent = "View Log";
+      }
+    });
+  },
+
+  async toggleMcpPolicy(serverName, patch) {
+    const srv = this.mcpServers.find((s) => s.name === serverName);
+    if (!srv) return;
+    const nextEnabled = "enabled" in patch ? !!patch.enabled : !!srv.enabled;
+    const nextReadOnly = "read_only" in patch ? !!patch.read_only : !!srv.read_only;
+    const nextLockdown = "lockdown_mode" in patch ? !!patch.lockdown_mode : !!srv.lockdown_mode;
+
+    const changes = [];
+    if ("enabled" in patch) changes.push(`Enabled -> ${nextEnabled ? "ON" : "OFF"}`);
+    if ("read_only" in patch) changes.push(`Read-Only -> ${nextReadOnly ? "ON" : "OFF"}`);
+    if ("lockdown_mode" in patch) changes.push(`Lockdown -> ${nextLockdown ? "ON" : "OFF"}`);
+
+    const safetyWarnings = [];
+    if (!nextReadOnly && nextEnabled) {
+      safetyWarnings.push("Disabling Read-Only permits mutating MCP tool calls subject to ToolFirewall checks.");
+    }
+    if (!nextLockdown && nextEnabled) {
+      safetyWarnings.push("Disabling Lockdown relaxes strict MCP containment restrictions for this server.");
+    }
+    if (safetyWarnings.length === 0) {
+      safetyWarnings.push("Policy changes persist to mcp_servers.json and enforce confirm: true server-side.");
+    }
+
+    const ok = await showPaiConfirm({
+      title: `Update MCP Policy: ${serverName}`,
+      badge: "MCP Policy",
+      badgeTone: (!nextReadOnly || !nextLockdown) ? "warn" : "info",
+      message: `Apply policy change (${changes.join(", ")}) for MCP server "${serverName}"?`,
+      safetyNote: safetyWarnings.join(" "),
+      confirmText: "Save Policy Change",
+      cancelText: "Cancel",
+      securityScoped: true,
+    });
+    if (!ok) {
+      this.renderMcpPolicyMatrix();
+      return;
+    }
+
+    try {
+      const res = await fetch(`${API_BASE}/api/mcp/toggle`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: serverName,
+          enabled: nextEnabled,
+          read_only: nextReadOnly,
+          lockdown_mode: nextLockdown,
+          confirm: true,
+        }),
+      });
+      const data = await res.json();
+      if (data.success) {
+        showToast(`Updated MCP policy for "${serverName}" (${changes.join(", ")})`, "success", "MCP Policy Saved");
+        await loadMcpServers();
+        await this.syncFromServer();
+      } else {
+        showToast(`Failed to update MCP policy: ${data.error || "Forbidden"}`, "error");
+        this.renderMcpPolicyMatrix();
+      }
+    } catch (err) {
+      showToast(`Failed to update MCP policy: ${err.message}`, "error");
+      this.renderMcpPolicyMatrix();
+    }
+  },
+
+  renderDrawer() {
+    const pendingArr = Array.from(this.pendingActions.values());
+    const pendingCount = pendingArr.length;
+
+    const toggleBtn = document.getElementById("security-drawer-toggle");
+    const countBadge = document.getElementById("security-drawer-count");
+    const sdPendingCount = document.getElementById("sd-pending-count");
+    const sdPendingDot = document.getElementById("sd-pending-dot");
+    const sdPendingList = document.getElementById("sd-pending-list");
+    const sdResolvedWrap = document.getElementById("sd-resolved-wrap");
+    const sdResolvedList = document.getElementById("sd-resolved-list");
+
+    if (toggleBtn) toggleBtn.classList.toggle("has-pending", pendingCount > 0);
+    if (countBadge) {
+      countBadge.textContent = String(pendingCount);
+      countBadge.classList.toggle("hidden", pendingCount === 0);
+    }
+    if (sdPendingCount) sdPendingCount.textContent = String(pendingCount);
+    if (sdPendingDot) sdPendingDot.classList.toggle("hidden", pendingCount === 0);
+
+    if (sdPendingList) {
+      sdPendingList.innerHTML = "";
+      if (pendingCount === 0) {
+        const empty = document.createElement("div");
+        empty.className = "sd-empty-state";
+        empty.textContent = "No pending approvals. Mutating terminal commands, desktop actions, and MCP tool executions appear here.";
+        sdPendingList.appendChild(empty);
+      } else {
+        pendingArr.forEach((item) => {
+          const id = String(item.action_id);
+          const spec = item.spec || {};
+          const cmdText = spec.command || item.step_description || "Review action payload";
+          const safetyText = item.safety_note || item.safetyNote || "Mutating action requires explicit confirmation.";
+          const busy = this.inFlightActions.has(id);
+          const isTerminal = item.kind === "terminal_command";
+          const prefix = spec.prefix || String(cmdText).trim().split(/\s+/)[0] || "command";
+
+          const card = document.createElement("div");
+          card.className = `sd-approval-card${this.highlightedActionId === id ? " highlighted" : ""}`;
+          card.setAttribute("data-action-id", id);
+
+          const meta = document.createElement("div");
+          meta.className = "sd-approval-meta";
+          const appSpan = document.createElement("span");
+          appSpan.textContent = item.app || (isTerminal ? "Terminal Command" : "Desktop Action");
+          const kindSpan = document.createElement("span");
+          kindSpan.textContent = isTerminal ? (spec.shell || "shell").toUpperCase() : String(item.kind || "HITL").toUpperCase();
+          meta.appendChild(appSpan);
+          meta.appendChild(kindSpan);
+
+          const cmdBox = document.createElement("div");
+          cmdBox.className = "sd-approval-cmd";
+          cmdBox.textContent = cmdText;
+
+          const warnBox = document.createElement("div");
+          warnBox.className = "sd-safety-warning";
+          const warnStrong = document.createElement("strong");
+          warnStrong.textContent = "Safety Warning: ";
+          warnBox.appendChild(warnStrong);
+          warnBox.appendChild(document.createTextNode(safetyText));
+
+          const actionsRow = document.createElement("div");
+          actionsRow.className = "sd-approval-actions";
+
+          const btnApprove = document.createElement("button");
+          btnApprove.type = "button";
+          btnApprove.className = "sd-btn-approve";
+          btnApprove.disabled = busy;
+          btnApprove.textContent = busy ? "Executing..." : "Approve & Execute";
+          btnApprove.addEventListener("click", () => this.submitHitlDecision(id, true, {}));
+
+          const btnDecline = document.createElement("button");
+          btnDecline.type = "button";
+          btnDecline.className = "sd-btn-decline";
+          btnDecline.disabled = busy;
+          btnDecline.textContent = "Decline";
+          btnDecline.addEventListener("click", () => this.submitHitlDecision(id, false, {}));
+
+          actionsRow.appendChild(btnApprove);
+          actionsRow.appendChild(btnDecline);
+
+          card.appendChild(meta);
+          card.appendChild(cmdBox);
+          card.appendChild(warnBox);
+          card.appendChild(actionsRow);
+
+          if (isTerminal) {
+            const btnSession = document.createElement("button");
+            btnSession.type = "button";
+            btnSession.className = "sd-btn-session";
+            btnSession.disabled = busy;
+            btnSession.textContent = `Allow "${prefix}" for Project Session`;
+            btnSession.addEventListener("click", () => this.submitHitlDecision(id, true, { session_allow: true }));
+            card.appendChild(btnSession);
+          }
+
+          sdPendingList.appendChild(card);
+        });
+      }
+    }
+
+    if (sdResolvedWrap && sdResolvedList) {
+      const recent = this.recentResolved.slice(0, 6);
+      sdResolvedWrap.classList.toggle("hidden", recent.length === 0);
+      sdResolvedList.innerHTML = "";
+      recent.forEach((rec) => {
+        const row = document.createElement("div");
+        row.className = "sd-resolved-item";
+        const cmdEl = document.createElement("span");
+        cmdEl.className = "sd-resolved-cmd";
+        cmdEl.textContent = rec.command || rec.step_description || rec.action_id;
+        cmdEl.title = rec.summary || cmdEl.textContent;
+        const badgeEl = document.createElement("span");
+        const st = rec.status === "cancelled" ? "cancelled" : (rec.status === "failed" ? "failed" : "completed");
+        badgeEl.className = `sd-resolved-badge ${st}`;
+        badgeEl.textContent = st === "cancelled" ? "Declined" : (st === "failed" ? "Failed" : "Approved");
+        row.appendChild(cmdEl);
+        row.appendChild(badgeEl);
+        sdResolvedList.appendChild(row);
+      });
+    }
+
+    this.renderMcpPolicyMatrix();
+  },
+
+  renderMcpPolicyMatrix() {
+    const tbody = document.getElementById("sd-mcp-matrix-body");
+    if (!tbody) return;
+    tbody.innerHTML = "";
+    const servers = Array.isArray(this.mcpServers) ? this.mcpServers : [];
+    if (servers.length === 0) {
+      const tr = document.createElement("tr");
+      const td = document.createElement("td");
+      td.colSpan = 4;
+      td.className = "sd-mcp-empty";
+      td.textContent = "No MCP servers configured.";
+      tr.appendChild(td);
+      tbody.appendChild(tr);
+      return;
+    }
+
+    servers.forEach((srv) => {
+      const tr = document.createElement("tr");
+      tr.setAttribute("data-mcp-server", srv.name || "");
+      if (this.highlightedMcpServer && this.highlightedMcpServer === srv.name) {
+        tr.classList.add("sd-mcp-row-highlight");
+      }
+
+      const nameTd = document.createElement("td");
+      nameTd.className = "sd-mcp-server-name";
+      nameTd.textContent = srv.name || "unnamed";
+      nameTd.title = srv.name || "";
+      tr.appendChild(nameTd);
+
+      const cols = [
+        { key: "enabled", checked: !!srv.enabled, label: `Enable ${srv.name}` },
+        { key: "read_only", checked: !!srv.read_only, label: `Read-Only ${srv.name}` },
+        { key: "lockdown_mode", checked: !!srv.lockdown_mode, label: `Lockdown ${srv.name}` },
+      ];
+      cols.forEach((col) => {
+        const td = document.createElement("td");
+        td.className = "sd-col-center";
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "sd-switch";
+        btn.setAttribute("role", "switch");
+        btn.setAttribute("aria-checked", String(col.checked));
+        btn.setAttribute("aria-label", col.label);
+        btn.setAttribute("data-server", srv.name || "");
+        btn.setAttribute("data-flag", col.key);
+        const knob = document.createElement("span");
+        knob.className = "sd-switch-knob";
+        btn.appendChild(knob);
+        btn.addEventListener("click", () => {
+          this.toggleMcpPolicy(srv.name, { [col.key]: !col.checked });
+        });
+        td.appendChild(btn);
+        tr.appendChild(td);
+      });
+
+      tbody.appendChild(tr);
+    });
+  },
+};
+
+function renderUpdateVerificationUI(updateData) {
+  if (!updateData) return;
+  const verif = updateData.verification || updateData;
+  const sig = verif.signature || { status: "pending", label: "Not Checked" };
+  const dig = verif.digest || { status: "pending", label: "Not Checked" };
+  const root = verif.trust_root || { status: "ready", label: "Local Key Ready" };
+  const targetVer = updateData.target_version || updateData.latest_version || updateData.current_version || window.__pai_active_version || "";
+
+  const applyTone = (el, status, label) => {
+    if (!el) return;
+    el.textContent = label || "Not Checked";
+    el.classList.remove("ok", "warn", "err", "muted");
+    if (status === "verified") el.classList.add("ok");
+    else if (status === "not_present" || status === "simulated") el.classList.add("warn");
+    else if (status === "failed" || status === "missing") el.classList.add("err");
+    else el.classList.add("muted");
+  };
+
+  const verLabelEl = document.getElementById("sd-update-version-label");
+  if (verLabelEl && targetVer) {
+    verLabelEl.textContent = String(targetVer).startsWith("v") ? String(targetVer) : `v${targetVer}`;
+  }
+
+  applyTone(document.getElementById("sd-verif-signature"), sig.status, sig.label);
+  applyTone(document.getElementById("sd-verif-digest"), dig.status, dig.label);
+  applyTone(document.getElementById("sd-verif-trust-root"), root.status, root.label);
+
+  applyTone(document.getElementById("modal-verif-signature"), sig.status, sig.label);
+  applyTone(document.getElementById("modal-verif-digest"), dig.status, dig.label);
+  applyTone(document.getElementById("modal-verif-trust-root"), root.status, root.label);
+
+  const modalBadge = document.getElementById("modal-update-security-badge");
+  if (modalBadge) {
+    modalBadge.classList.remove("badge-success", "badge-warn", "badge-danger", "badge-info");
+    if (sig.status === "verified") {
+      modalBadge.textContent = "Ed25519 Signed & Verified";
+      modalBadge.classList.add("badge-success");
+    } else if (sig.status === "simulated") {
+      modalBadge.textContent = "Simulated Build (Dev Test)";
+      modalBadge.classList.add("badge-warn");
+    } else if (sig.status === "not_present" && dig.status === "verified") {
+      modalBadge.textContent = "SHA-256 Verified (Unsigned)";
+      modalBadge.classList.add("badge-warn");
+    } else if (sig.status === "failed" || dig.status === "failed") {
+      modalBadge.textContent = "Verification Failed";
+      modalBadge.classList.add("badge-danger");
+    } else {
+      modalBadge.textContent = "Pending Download Verification";
+      modalBadge.classList.add("badge-info");
+    }
+  }
+
+  const readySub = document.getElementById("update-ready-sub");
+  if (readySub && updateData.status === "ready") {
+    if (sig.status === "verified") {
+      readySub.textContent = "Ed25519 signature and SHA-256 digest verified against trust.json. Restart HUGUR Studio to apply.";
+    } else if (sig.status === "simulated") {
+      readySub.textContent = "Simulated developer update staged (no cryptographic signature checked). Restart to test flow.";
+    } else {
+      readySub.textContent = "SHA-256 digest verified (unsigned GitHub release archive — no manifest.sig). Restart HUGUR Studio to apply.";
+    }
+  }
+}
+
+function initSecurityDrawer() {
+  if (TrustStateStore._initialized) return;
+  TrustStateStore._initialized = true;
+
+  const toggleBtn = document.getElementById("security-drawer-toggle");
+  const closeBtn = document.getElementById("btn-close-security-drawer");
+  const modePill = document.getElementById("sd-mode-pill");
+
+  const updateResponsiveMode = () => {
+    const isNarrow = window.innerWidth <= 1320;
+    if (modePill) modePill.textContent = isNarrow ? "OVERLAY" : "DOCKED";
+  };
+  updateResponsiveMode();
+  window.addEventListener("resize", updateResponsiveMode);
+
+  if (toggleBtn) {
+    toggleBtn.addEventListener("click", () => {
+      TrustStateStore.toggleDrawer();
+      if (TrustStateStore.drawerOpen) {
+        TrustStateStore.syncFromServer();
+      }
+    });
+  }
+  if (closeBtn) {
+    closeBtn.addEventListener("click", () => TrustStateStore.setDrawerOpen(false));
+  }
+
+  // Collapse cleanly on <= 1280px viewports by default; open on wide screens if pending actions exist
+  TrustStateStore.setDrawerOpen(false);
+}
+
 let _paiModalActiveClose = null;
 
 function showPaiModal(options = {}) {
@@ -5593,8 +6140,19 @@ function showPaiModal(options = {}) {
   }
 
   if (safetyEl) {
-    if (options.safety) {
-      safetyEl.textContent = options.safety;
+    const resolvedSafetyText = String(options.safety || options.safetyNote || "").trim();
+    const secBadges = new Set(["toolbroker", "toolfirewall", "mcp", "mcp policy", "security", "hitl", "terminal"]);
+    const isSecurityPrompt = !!(
+      options.securityScoped ||
+      options.badgeTone === "warn" ||
+      options.badgeTone === "danger" ||
+      (options.badge && secBadges.has(String(options.badge).toLowerCase()))
+    );
+    const finalSafetyText = resolvedSafetyText || (
+      isSecurityPrompt ? "Security-scoped action requires explicit confirmation before execution." : ""
+    );
+    if (finalSafetyText) {
+      safetyEl.textContent = finalSafetyText;
       safetyEl.classList.remove("hidden");
     } else {
       safetyEl.textContent = "";
@@ -7624,6 +8182,8 @@ async function loadMcpServers() {
 }
 
 function renderMcpServers(servers) {
+  TrustStateStore.mcpServers = Array.isArray(servers) ? servers : [];
+  TrustStateStore.renderMcpPolicyMatrix();
   if (!mcpServersGrid) return;
   const enabledCount = servers.filter((s) => s.enabled).length;
   const liveCount = servers.filter((s) => s.live_connected).length;
@@ -7666,6 +8226,7 @@ function renderMcpServers(servers) {
           </div>
         </div>
         <div class="mcp-actions">
+          <button type="button" class="btn btn-secondary btn-xs btn-mcp-open-policy" data-name="${escapeHtml(srv.name)}" title="Edit Enabled, Read-Only, and Lockdown flags in Security Drawer">Policy Matrix</button>
           <button type="button" class="btn btn-secondary btn-xs btn-connect-mcp" data-name="${escapeHtml(srv.name)}" title="Connect Live">${srv.live_connected ? "Refresh" : "Connect"}</button>
           <label class="switch">
             <input type="checkbox" class="mcp-toggle-input" data-name="${escapeHtml(srv.name)}" ${srv.enabled ? "checked" : ""} />
@@ -7679,6 +8240,13 @@ function renderMcpServers(servers) {
       <div class="mcp-desc">${escapeHtml(srv.description || "Custom MCP Tool Server")}</div>
       <div class="mcp-cmd-box font-mono-target">${escapeHtml(srv.command)}</div>
     `;
+
+    const btnPolicy = card.querySelector(".btn-mcp-open-policy");
+    if (btnPolicy) {
+      btnPolicy.addEventListener("click", () => {
+        TrustStateStore.openDrawer({ highlightMcpServer: srv.name });
+      });
+    }
 
     const btnConn = card.querySelector(".btn-connect-mcp");
     if (btnConn) {
@@ -7721,8 +8289,12 @@ function renderMcpServers(servers) {
         badge: "MCP",
         badgeTone: val ? "warn" : "info",
         message: `${val ? "Enable" : "Disable"} MCP capability server "${srv.name}"?`,
+        safetyNote: val
+          ? "Enabling exposes this MCP server's tools according to its Read-Only and Lockdown policy flags."
+          : "Disabling disconnects this MCP server and revokes its tool access for active sessions.",
         confirmText: val ? "Enable" : "Disable",
         cancelText: "Cancel",
+        securityScoped: true,
       });
       if (!ok) {
         toggle.checked = !val;
@@ -13007,6 +13579,16 @@ function openSoftwareUpdateModal() {
     notesEl.innerHTML = htmlNotes;
   }
 
+  // Sync structured update verification checklist from TrustStateStore
+  if (TrustStateStore.updateVerification) {
+    renderUpdateVerificationUI({
+      ...TrustStateStore.updateVerification,
+      target_version: targetVer,
+    });
+  } else {
+    TrustStateStore.syncFromServer();
+  }
+
   // Update primary action button state
   const btnModalDownload = document.getElementById("btn-modal-download");
   const btnModalRestart = document.getElementById("btn-modal-restart");
@@ -13358,10 +13940,21 @@ async function pollSoftwareUpdateProgress() {
     }
 
     if (state.status === "verifying") {
-      if (progressLabel) progressLabel.textContent = "Verifying cryptographic signatures (ADR-005)...";
-      if (modalProgressLabel) modalProgressLabel.textContent = "Verifying ADR-005 signatures...";
+      if (progressLabel) progressLabel.textContent = "Verifying package signatures and SHA-256 digest...";
+      if (modalProgressLabel) modalProgressLabel.textContent = "Verifying signatures and digest...";
       if (floatingTitle) floatingTitle.textContent = `Verifying HUGUR v${targetVer}...`;
       if (headerText) headerText.textContent = "Verifying...";
+    }
+
+    if (state.verification) {
+      TrustStateStore.updateVerification = {
+        status: state.status,
+        current_version: data.current_version,
+        target_version: targetVer,
+        is_simulated: !!state.is_simulated,
+        verification: state.verification,
+      };
+      renderUpdateVerificationUI(TrustStateStore.updateVerification);
     }
 
     if (state.status === "ready") {
@@ -13384,6 +13977,13 @@ async function pollSoftwareUpdateProgress() {
       if (btnModalDownload) btnModalDownload.classList.add("hidden");
       if (btnModalRestart) btnModalRestart.classList.remove("hidden");
 
+      const sigStatus = state.verification?.signature?.status || "not_present";
+      const readySummaryLabel = sigStatus === "verified"
+        ? "Ed25519 Verified • Restart to finish"
+        : (sigStatus === "simulated"
+          ? "Simulated Update • Restart to test"
+          : "SHA-256 Verified (Unsigned) • Restart to finish");
+
       // Floating widget -> Ready
       if (floatingWidget) {
         floatingWidget.classList.remove("hidden");
@@ -13392,28 +13992,28 @@ async function pollSoftwareUpdateProgress() {
       if (floatingTitle) floatingTitle.textContent = `HUGUR v${targetVer} Ready to Install`;
       if (floatingBar) {
         floatingBar.style.width = "100%";
-        floatingBar.style.background = "#10b981";
+        floatingBar.style.background = sigStatus === "verified" ? "#10b981" : "#f59e0b";
       }
       if (floatingPct) {
         floatingPct.textContent = "100%";
-        floatingPct.style.color = "#10b981";
+        floatingPct.style.color = sigStatus === "verified" ? "#10b981" : "#f59e0b";
       }
-      if (floatingBytes) floatingBytes.textContent = "Verified ADR-005 • Restart to finish";
+      if (floatingBytes) floatingBytes.textContent = readySummaryLabel;
       if (floatingRestartBtn) floatingRestartBtn.classList.remove("hidden");
       if (floatingPulse) {
-        floatingPulse.style.background = "#10b981";
+        floatingPulse.style.background = sigStatus === "verified" ? "#10b981" : "#f59e0b";
         floatingPulse.style.animation = "none";
       }
 
       // Header pill -> Ready
       if (headerPill) {
         headerPill.classList.remove("hidden");
-        headerPill.style.background = "rgba(16, 185, 129, 0.2)";
-        headerPill.style.borderColor = "#10b981";
+        headerPill.style.background = sigStatus === "verified" ? "rgba(16, 185, 129, 0.2)" : "rgba(245, 158, 11, 0.2)";
+        headerPill.style.borderColor = sigStatus === "verified" ? "#10b981" : "#f59e0b";
       }
       if (headerText) headerText.textContent = `HUGUR v${targetVer} Ready (Restart)`;
 
-      showToast(`HUGUR Studio update v${targetVer} is verified and ready! Restart to apply.`, "success", "Update Ready", 8000);
+      showToast(`HUGUR Studio update v${targetVer} staged (${readySummaryLabel}).`, "success", "Update Ready", 8000);
     } else if (state.status === "error") {
       clearInterval(updatePollingTimer);
       updatePollingTimer = null;

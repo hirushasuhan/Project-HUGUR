@@ -304,18 +304,106 @@ webapp_verifier = _import_research_module("webapp_verifier")
 _desktop_control_enabled: bool = False
 _desktop_abort_event = threading.Event()
 _pending_hitl_actions: Dict[str, Dict[str, Any]] = {}
+_resolved_hitl_actions: Dict[str, Dict[str, Any]] = {}
 _pending_hitl_lock = threading.Lock()
 _LOCAL_VISION_HINTS = ("llava", "qwen2.5vl", "qwen3-vl", "moondream", "minicpm-v", "llama3.2-vision", "bakllava", "gemma3", "vision")
+
+
+def _get_apply_pending_update_mod() -> Any:
+    """Import desktop.apply_pending_update (or bare apply_pending_update) for shared verification."""
+    import importlib
+
+    try:
+        return importlib.import_module("desktop.apply_pending_update")
+    except ImportError:
+        return importlib.import_module("apply_pending_update")
+
+
+def _default_update_verification() -> Dict[str, Any]:
+    try:
+        mod = _get_apply_pending_update_mod()
+        return mod.build_default_verification_status()
+    except Exception as exc:
+        _log.debug("_default_update_verification fallback: %s", exc)
+        return {
+            "verified": False,
+            "mode": "idle",
+            "signature": {"status": "pending", "label": "Not Checked", "detail": "No update package staged yet."},
+            "digest": {"status": "pending", "label": "Not Checked", "sha256": None, "detail": "No update payload hashed yet."},
+            "trust_root": {"status": "missing", "label": "Trust Root Unknown", "path": None},
+            "error": None,
+        }
 
 
 def _store_pending_hitl(action: Optional[Dict[str, Any]]) -> None:
     if not action or not action.get("action_id"):
         return
+    enriched = dict(action)
+    enriched.setdefault("created_at", time.time())
+    if not enriched.get("safety_note"):
+        kind = str(enriched.get("kind") or "desktop_action")
+        if kind == "terminal_command":
+            enriched["safety_note"] = "Mutating command can overwrite local artifacts and run package scripts."
+        elif kind == "github_action":
+            enriched["safety_note"] = "GitHub mutation modifies remote repository state using your vaulted PAT."
+        else:
+            enriched["safety_note"] = "Desktop automation action interacts with active workstation UI and requires explicit approval."
     with _pending_hitl_lock:
         if len(_pending_hitl_actions) >= 50:
             oldest_key = next(iter(_pending_hitl_actions))
             _pending_hitl_actions.pop(oldest_key, None)
-        _pending_hitl_actions[action["action_id"]] = action
+        _pending_hitl_actions[enriched["action_id"]] = enriched
+
+
+def _record_resolved_hitl(
+    action_id: str,
+    pending: Optional[Dict[str, Any]],
+    status: str,
+    summary: str,
+    *,
+    approved: bool = False,
+    error: Optional[str] = None,
+) -> Dict[str, Any]:
+    spec = (pending or {}).get("spec") if isinstance(pending, dict) else {}
+    rec: Dict[str, Any] = {
+        "action_id": action_id,
+        "kind": (pending or {}).get("kind", "desktop_action"),
+        "app": (pending or {}).get("app", "Desktop Action"),
+        "command": (spec or {}).get("command") if isinstance(spec, dict) else "",
+        "step_description": (pending or {}).get("step_description", ""),
+        "safety_note": (pending or {}).get("safety_note", ""),
+        "approved": bool(approved),
+        "status": status,
+        "summary": summary,
+        "error": error,
+        "resolved_at": time.time(),
+    }
+    with _pending_hitl_lock:
+        if len(_resolved_hitl_actions) >= 100:
+            oldest_key = next(iter(_resolved_hitl_actions))
+            _resolved_hitl_actions.pop(oldest_key, None)
+        _resolved_hitl_actions[action_id] = rec
+    return rec
+
+
+def _get_enriched_mcp_servers() -> List[Dict[str, Any]]:
+    servers = load_mcp_servers()
+    live = _mcp_hub.get_live_clients()
+    vault_refs = set(_mcp_vault.list_refs())
+    enriched: List[Dict[str, Any]] = []
+    for s in servers:
+        item = dict(s)
+        client = live.get(s.get("name", ""))
+        item["live_connected"] = client is not None
+        item["tools_count"] = len(client.available_tools) if client else 0
+        item["resources_count"] = len(client.available_resources) if client else 0
+        item["prompts_count"] = len(client.available_prompts) if client else 0
+        item["has_vault_secret"] = bool(item.get("credential_ref") and item["credential_ref"] in vault_refs)
+        item["enabled"] = bool(item.get("enabled", True))
+        item["read_only"] = bool(item.get("read_only", False))
+        item["lockdown_mode"] = bool(item.get("lockdown_mode", False))
+        enriched.append(item)
+    return enriched
 
 
 def _can_route_model_via_cloud(model_name: str) -> bool:
@@ -3658,6 +3746,7 @@ class PAIUpdateManager:
             "release_notes": None,
             "staged_path": None,
             "is_simulated": False,
+            "verification": _default_update_verification(),
         }
         self._download_thread: Optional[threading.Thread] = None
 
@@ -3665,11 +3754,14 @@ class PAIUpdateManager:
         self.current_version = get_pai_version()
         with self.lock:
             state = dict(self.download_state)
+            verif = dict(state.get("verification") or _default_update_verification())
+            state["verification"] = verif
             cached = dict(self.cached_update_info) if self.cached_update_info else None
             return {
                 "success": True,
                 "current_version": self.current_version,
                 "download_state": state,
+                "verification": verif,
                 "cached_update": cached,
                 "last_checked_time": self.last_checked_time,
             }
@@ -4120,6 +4212,7 @@ class PAIUpdateManager:
                 "signature_path": None,
                 "expected_sha256": None,
                 "is_simulated": is_simulated,
+                "verification": _default_update_verification(),
             })
 
         def _worker():
@@ -4154,7 +4247,13 @@ class PAIUpdateManager:
                         self.download_state["percentage"] = 100
                     time.sleep(0.5)
 
+                    sim_verif = _get_apply_pending_update_mod().verify_staged_update(
+                        None,
+                        is_simulated=True,
+                        check_rollback=False,
+                    )
                     with self.lock:
+                        self.download_state["verification"] = sim_verif
                         self.download_state["status"] = "ready"
                         self.download_state["staged_path"] = f"%LOCALAPPDATA%\\Programs\\PAI\\releases\\v{target_version}"
                     append_log(f"[Updater] Simulated update package v{target_version} staged.")
@@ -4297,13 +4396,32 @@ class PAIUpdateManager:
                         if not _zipfile.is_zipfile(pkg_path):
                             raise ValueError("Downloaded update payload is not a valid zip archive")
 
+                        # Run shared Ed25519 + SHA-256 + zip-safety verification BEFORE entering ready
+                        verif_result = _get_apply_pending_update_mod().verify_staged_update(
+                            pkg_path,
+                            manifest_path=manifest_local_path,
+                            signature_path=sig_local_path,
+                            expected_sha256=expected_sha256 or actual_sha256,
+                            is_simulated=False,
+                            check_rollback=True,
+                            require_digest_or_sig=False,
+                        )
+                        if not verif_result.get("verified"):
+                            with self.lock:
+                                self.download_state["verification"] = verif_result
+                            raise ValueError(verif_result.get("error") or "Staged update cryptographic verification failed")
+
                         with self.lock:
+                            self.download_state["verification"] = verif_result
                             self.download_state["status"] = "ready"
                             self.download_state["staged_path"] = pkg_path
                             self.download_state["manifest_path"] = manifest_local_path
                             self.download_state["signature_path"] = sig_local_path
                             self.download_state["expected_sha256"] = actual_sha256
-                        append_log(f"[Updater] Update package v{target_version} downloaded & verified (sha256={actual_sha256[:12]}...).")
+                        append_log(
+                            f"[Updater] Update package v{target_version} downloaded & verified "
+                            f"(mode={verif_result.get('mode')}, sha256={actual_sha256[:12]}...)."
+                        )
                     except Exception as net_err:
                         if os.path.isfile(pkg_path):
                             try:
@@ -4837,20 +4955,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._send_json({"success": ok, "message": msg, "results": res})
         # 10b. MCP Servers List & Live Hub Endpoints
         elif path == "/api/mcp/list":
-            servers = load_mcp_servers()
-            live = _mcp_hub.get_live_clients()
-            vault_refs = set(_mcp_vault.list_refs())
-            enriched = []
-            for s in servers:
-                item = dict(s)
-                client = live.get(s.get("name", ""))
-                item["live_connected"] = client is not None
-                item["tools_count"] = len(client.available_tools) if client else 0
-                item["resources_count"] = len(client.available_resources) if client else 0
-                item["prompts_count"] = len(client.available_prompts) if client else 0
-                item["has_vault_secret"] = bool(item.get("credential_ref") and item["credential_ref"] in vault_refs)
-                enriched.append(item)
-            self._send_json({"success": True, "servers": enriched})
+            self._send_json({"success": True, "servers": _get_enriched_mcp_servers()})
         elif path == "/api/mcp/registry":
             q = query_params.get("q", [""])[0]
             do_refresh = query_params.get("refresh", ["0"])[0] in ("1", "true", "yes")
@@ -5117,6 +5222,32 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._send_json(res)
         elif path == "/api/update/status":
             self._send_json(_update_manager.get_status())
+        elif path == "/api/security/status":
+            with _pending_hitl_lock:
+                pending_list = [dict(v) for v in _pending_hitl_actions.values()]
+                resolved_map = {k: dict(v) for k, v in _resolved_hitl_actions.items()}
+            recent_resolved = sorted(
+                resolved_map.values(),
+                key=lambda r: float(r.get("resolved_at") or 0.0),
+                reverse=True,
+            )[:25]
+            upd_status = _update_manager.get_status()
+            dl_state = upd_status.get("download_state") or {}
+            cached_upd = upd_status.get("cached_update") or {}
+            self._send_json({
+                "success": True,
+                "pending_actions": pending_list,
+                "resolved_actions": resolved_map,
+                "recent_resolved": recent_resolved,
+                "mcp_servers": _get_enriched_mcp_servers(),
+                "update_verification": {
+                    "status": dl_state.get("status", "idle"),
+                    "current_version": upd_status.get("current_version", PAI_CURRENT_VERSION),
+                    "target_version": dl_state.get("target_version") or cached_upd.get("latest_version") or upd_status.get("current_version"),
+                    "is_simulated": bool(dl_state.get("is_simulated", False)),
+                    "verification": dl_state.get("verification") or _default_update_verification(),
+                },
+            })
         elif path == "/api/sessions":
             sess_list = []
             for f in sorted(_chat_job_manager.sessions_dir.glob("*.json"), key=os.path.getmtime, reverse=True):
@@ -5747,22 +5878,52 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 self._send_json({"success": False, "error": "action_id is required."}, status=400)
                 return
             with _pending_hitl_lock:
+                existing_pending = _pending_hitl_actions.get(action_id)
+                existing_resolved = _resolved_hitl_actions.get(action_id)
+            if existing_pending is None:
+                if existing_resolved is not None:
+                    self._send_json({
+                        "success": True,
+                        "already_resolved": True,
+                        "status": existing_resolved.get("status", "resolved"),
+                        "summary": existing_resolved.get("summary", "Action already resolved."),
+                        "resolution": existing_resolved,
+                    })
+                    return
+                self._send_json({"success": False, "error": "Pending action not found or already resolved."}, status=404)
+                return
+            if approved and not body.get("confirm") and not body.get("confirmed"):
+                self._send_json({"success": False, "error": "Explicit confirm: true required."}, status=403)
+                return
+            with _pending_hitl_lock:
                 pending = _pending_hitl_actions.pop(action_id, None)
             if pending is None:
+                with _pending_hitl_lock:
+                    existing_resolved = _resolved_hitl_actions.get(action_id)
+                if existing_resolved is not None:
+                    self._send_json({
+                        "success": True,
+                        "already_resolved": True,
+                        "status": existing_resolved.get("status", "resolved"),
+                        "summary": existing_resolved.get("summary", "Action already resolved."),
+                        "resolution": existing_resolved,
+                    })
+                    return
                 self._send_json({"success": False, "error": "Pending action not found or already resolved."}, status=404)
                 return
             if not approved:
+                _record_resolved_hitl(action_id, pending, "cancelled", "Action cancelled by user.", approved=False)
                 self._send_json({"success": True, "status": "cancelled", "summary": "Action cancelled by user."})
-                return
-            if not body.get("confirm") and not body.get("confirmed"):
-                self._send_json({"success": False, "error": "Explicit confirm: true required."}, status=403)
                 return
             if pending.get("kind") == "github_action":
                 gh_res = github_tools.execute_github_mutation(pending.get("spec") or {})
+                gh_status = "completed" if gh_res.get("success") else "failed"
+                gh_summary = gh_res.get("summary") or gh_res.get("error") or "GitHub operation finished."
+                _record_resolved_hitl(action_id, pending, gh_status, gh_summary, approved=True, error=gh_res.get("error"))
                 self._send_json({
                     "success": bool(gh_res.get("success", False)),
-                    "status": "completed" if gh_res.get("success") else "failed",
-                    "summary": gh_res.get("summary") or gh_res.get("error") or "GitHub operation finished.",
+                    "status": gh_status,
+                    "summary": gh_summary,
                     "markdown": gh_res.get("markdown") or "",
                     "visual_data": gh_res if gh_res.get("success") else None,
                     "error": gh_res.get("error"),
@@ -5784,10 +5945,13 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 allowed_prefix = ""
                 if term_res.get("success") and session_allow and not term_res.get("blocked"):
                     allowed_prefix = terminal_executor.allow_prefix_for_session(cwd_val, cmd_to_run) or ""
+                term_status = "completed" if term_res.get("success") else "failed"
+                term_summary = term_res.get("summary") or term_res.get("error") or "Terminal task finished."
+                _record_resolved_hitl(action_id, pending, term_status, term_summary, approved=True, error=term_res.get("error"))
                 self._send_json({
                     "success": bool(term_res.get("success", False)),
-                    "status": "completed" if term_res.get("success") else "failed",
-                    "summary": term_res.get("summary") or term_res.get("error") or "Terminal task finished.",
+                    "status": term_status,
+                    "summary": term_summary,
                     "markdown": term_res.get("markdown") or "",
                     "visual_data": term_res,
                     "session_allowed_prefix": allowed_prefix,
@@ -5798,6 +5962,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             ctrl = DesktopController(confirm=lambda _r: True, abort_event=_desktop_abort_event)
             orch = DesktopOrchestrator(controller=ctrl)
             res = orch.execute_confirmed_action(pending)
+            _record_resolved_hitl(action_id, pending, res.status, res.summary, approved=True, error=res.error or None)
             self._send_json({
                 "success": res.ok,
                 "status": res.status,

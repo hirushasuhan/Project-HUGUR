@@ -258,6 +258,249 @@ def _extract_zip_bounded(
     return total_extracted
 
 
+def build_default_verification_status(pai_dir: Optional[Path] = None) -> Dict[str, Any]:
+    """Return baseline structured verification state before any package is staged."""
+    base_dir = pai_dir or get_pai_install_dir()
+    trust_root = _find_trust_root(base_dir)
+    return {
+        "verified": False,
+        "mode": "idle",
+        "signature": {
+            "status": "pending",
+            "label": "Not Checked",
+            "detail": "No update package staged yet.",
+        },
+        "digest": {
+            "status": "pending",
+            "label": "Not Checked",
+            "sha256": None,
+            "detail": "No update payload hashed yet.",
+        },
+        "trust_root": {
+            "status": "ready" if trust_root else "missing",
+            "label": "Local Key Ready" if trust_root else "Trust Root Missing",
+            "path": str(trust_root / "trust.json") if trust_root else None,
+        },
+        "error": None,
+    }
+
+
+def verify_staged_update(
+    staged_path: Optional[str],
+    *,
+    pai_dir: Optional[Path] = None,
+    manifest_path: Optional[str] = None,
+    signature_path: Optional[str] = None,
+    expected_sha256: Optional[str] = None,
+    is_simulated: bool = False,
+    require_signed: Optional[bool] = None,
+    check_rollback: bool = True,
+    require_digest_or_sig: bool = True,
+) -> Dict[str, Any]:
+    """Shared Ed25519, SHA-256, zip-safety, and trust-root verifier for bridge download staging and apply-time swap."""
+    base_dir = pai_dir or get_pai_install_dir()
+    trust_root = _find_trust_root(base_dir)
+    req_signed = (
+        (os.environ.get("PAI_REQUIRE_SIGNED_UPDATE", "").strip() == "1")
+        if require_signed is None
+        else bool(require_signed)
+    )
+
+    result: Dict[str, Any] = {
+        "verified": False,
+        "mode": "failed",
+        "signature": {
+            "status": "not_present",
+            "label": "Not Present (Unsigned)",
+            "detail": "No manifest.sig signature provided.",
+        },
+        "digest": {
+            "status": "pending",
+            "label": "Not Checked",
+            "sha256": None,
+            "detail": "",
+        },
+        "trust_root": {
+            "status": "ready" if trust_root else "missing",
+            "label": "Local Key Ready" if trust_root else "Trust Root Missing",
+            "path": str(trust_root / "trust.json") if trust_root else None,
+        },
+        "error": None,
+    }
+
+    is_zip = bool(staged_path and os.path.isfile(str(staged_path)) and str(staged_path).lower().endswith(".zip"))
+    is_dir = bool(staged_path and os.path.isdir(str(staged_path)))
+
+    if not is_zip and not is_dir:
+        if is_simulated:
+            result["verified"] = True
+            result["mode"] = "simulated"
+            result["signature"] = {
+                "status": "simulated",
+                "label": "Simulated (Dev Test)",
+                "detail": "Developer simulation flow — no release signature checked.",
+            }
+            result["digest"] = {
+                "status": "simulated",
+                "label": "Simulated",
+                "sha256": None,
+                "detail": "Developer simulation flow — no archive payload hashed.",
+            }
+            return result
+        result["error"] = f"Staged update archive missing or invalid: {staged_path}"
+        result["digest"] = {
+            "status": "failed",
+            "label": "Missing Payload",
+            "sha256": None,
+            "detail": result["error"],
+        }
+        return result
+
+    has_signature = bool(signature_path and os.path.isfile(str(signature_path)))
+    if is_dir and (Path(str(staged_path)) / "manifest.sig").is_file():
+        has_signature = True
+    elif is_zip:
+        try:
+            with zipfile.ZipFile(str(staged_path), "r") as zf_probe:
+                _validate_zip_safety(zf_probe)
+                if "manifest.sig" in zf_probe.namelist():
+                    has_signature = True
+        except Exception as zip_err:
+            result["error"] = f"Archive safety check failed: {zip_err}"
+            result["digest"] = {
+                "status": "failed",
+                "label": "Archive Rejected",
+                "sha256": None,
+                "detail": result["error"],
+            }
+            return result
+
+    actual_sha: Optional[str] = None
+    if is_zip:
+        try:
+            actual_sha = _sha256_file(Path(str(staged_path)))
+            result["digest"]["sha256"] = actual_sha
+        except Exception as sha_err:
+            result["error"] = f"Failed to hash staged archive: {sha_err}"
+            result["digest"] = {
+                "status": "failed",
+                "label": "Hash Error",
+                "sha256": None,
+                "detail": result["error"],
+            }
+            return result
+
+    if req_signed or has_signature:
+        if not trust_root:
+            result["error"] = "Signed update required but trust.json trust root was not found."
+            result["signature"] = {
+                "status": "failed",
+                "label": "Verification Failed",
+                "detail": result["error"],
+            }
+            result["trust_root"] = {
+                "status": "missing",
+                "label": "Trust Root Missing",
+                "path": None,
+            }
+            return result
+        try:
+            try:
+                from research.updater import Updater
+            except ImportError:
+                from updater import Updater
+            updater = Updater(str(trust_root), str(base_dir), product="pai-desktop")
+            if is_dir:
+                updater.verify_release(str(staged_path), check_rollback=check_rollback)
+            else:
+                with tempfile.TemporaryDirectory() as verify_tmp:
+                    with zipfile.ZipFile(str(staged_path), "r") as zf:
+                        _extract_zip_bounded(zf, Path(verify_tmp), max_bytes=_MAX_UNCOMPRESSED_ZIP_BYTES)
+                    if signature_path and os.path.isfile(str(signature_path)) and not (Path(verify_tmp) / "manifest.sig").is_file():
+                        shutil.copy2(str(signature_path), Path(verify_tmp) / "manifest.sig")
+                    if manifest_path and os.path.isfile(str(manifest_path)) and not (Path(verify_tmp) / "manifest.json").is_file():
+                        shutil.copy2(str(manifest_path), Path(verify_tmp) / "manifest.json")
+                    updater.verify_release(verify_tmp, check_rollback=check_rollback)
+            if is_zip and (expected_sha256 or (manifest_path and os.path.isfile(str(manifest_path)))):
+                _verify_archive_digest(Path(str(staged_path)), manifest_path, expected_sha256)
+            result["verified"] = True
+            result["mode"] = "ed25519_signed"
+            result["signature"] = {
+                "status": "verified",
+                "label": "Verified (Ed25519)",
+                "detail": "Ed25519 manifest signature verified against trust.json.",
+            }
+            result["digest"] = {
+                "status": "verified",
+                "label": "Verified",
+                "sha256": actual_sha,
+                "detail": f"SHA-256 verified ({actual_sha[:12]}...)" if actual_sha else "Manifest file digests verified.",
+            }
+            result["trust_root"] = {
+                "status": "verified",
+                "label": "Trust Root Verified",
+                "path": str(trust_root / "trust.json"),
+            }
+            return result
+        except Exception as verif_err:
+            result["error"] = f"Signed update verification failed: {verif_err}"
+            result["signature"] = {
+                "status": "failed",
+                "label": "Verification Failed",
+                "detail": str(verif_err),
+            }
+            return result
+
+    if is_zip:
+        has_digest_anchor = bool(expected_sha256 or (manifest_path and os.path.isfile(str(manifest_path))))
+        if require_digest_or_sig and not has_digest_anchor:
+            result["error"] = "Update archive lacks both SHA-256 digest and Ed25519 signature."
+            result["digest"] = {
+                "status": "failed",
+                "label": "Missing Digest",
+                "sha256": actual_sha,
+                "detail": result["error"],
+            }
+            return result
+        try:
+            if has_digest_anchor:
+                _verify_archive_digest(Path(str(staged_path)), manifest_path, expected_sha256)
+            result["verified"] = True
+            result["mode"] = "sha256_unsigned"
+            result["signature"] = {
+                "status": "not_present",
+                "label": "Not Present (Unsigned)",
+                "detail": "Release archive does not include manifest.sig; verified via SHA-256 digest only.",
+            }
+            result["digest"] = {
+                "status": "verified",
+                "label": "Verified",
+                "sha256": actual_sha,
+                "detail": f"SHA-256 verified ({actual_sha[:12]}...)" if actual_sha else "SHA-256 verified.",
+            }
+            return result
+        except Exception as dig_err:
+            result["error"] = f"Archive digest verification failed: {dig_err}"
+            result["digest"] = {
+                "status": "failed",
+                "label": "Digest Mismatch",
+                "sha256": actual_sha,
+                "detail": str(dig_err),
+            }
+            return result
+
+    # Unsigned directory (non-zip) with require_signed=False
+    result["verified"] = True
+    result["mode"] = "sha256_unsigned"
+    result["digest"] = {
+        "status": "not_checked",
+        "label": "Directory Payload",
+        "sha256": None,
+        "detail": "Staged directory without manifest.sig.",
+    }
+    return result
+
+
 def check_and_apply_pending() -> bool:
     """Checks pending_update.json, enforces archive integrity/Ed25519 checks, and swaps files atomically."""
     pai_dir = get_pai_install_dir()
@@ -292,9 +535,6 @@ def check_and_apply_pending() -> bool:
             pass
         return False
 
-    require_signed = os.environ.get("PAI_REQUIRE_SIGNED_UPDATE", "").strip() == "1"
-    trust_root = _find_trust_root(pai_dir)
-
     # Reject missing staged zips unless this is explicitly a simulated developer flow
     is_zip = bool(staged_path and os.path.isfile(staged_path) and str(staged_path).lower().endswith(".zip"))
     is_dir = bool(staged_path and os.path.isdir(staged_path))
@@ -312,77 +552,23 @@ def check_and_apply_pending() -> bool:
         _log_update(f"[SUCCESS] Simulated update applied cleanly for v{clean_v}.")
         return True
 
-    # Cryptographic verification:
-    # - Always run full Ed25519 + Constitution check if manifest.sig exists (in staged package or signature_path)
-    #   or if PAI_REQUIRE_SIGNED_UPDATE=1.
-    # - For CI-built GitHub release archives without manifest.sig, enforce SHA-256 + manifest size + archive safety.
-    has_signature = bool(signature_path and os.path.isfile(str(signature_path)))
-    if is_dir and (Path(staged_path) / "manifest.sig").is_file():
-        has_signature = True
-    elif is_zip:
+    verif = verify_staged_update(
+        staged_path,
+        pai_dir=pai_dir,
+        manifest_path=manifest_path,
+        signature_path=signature_path,
+        expected_sha256=expected_sha256,
+        is_simulated=is_simulated,
+        check_rollback=True,
+        require_digest_or_sig=True,
+    )
+    if not verif.get("verified"):
+        _log_update(f"[REJECTED] {verif.get('error') or 'Staged update verification failed.'}")
         try:
-            with zipfile.ZipFile(staged_path, "r") as zf_probe:
-                _validate_zip_safety(zf_probe)
-                if "manifest.sig" in zf_probe.namelist():
-                    has_signature = True
-        except Exception as zip_err:
-            _log_update(f"[REJECTED] Archive safety check failed: {zip_err}")
-            try:
-                pending_file.unlink()
-            except Exception:
-                pass
-            return False
-
-    if require_signed or has_signature:
-        if not trust_root:
-            _log_update("[REJECTED] Signed update required but trust.json trust root was not found.")
-            try:
-                pending_file.unlink()
-            except Exception:
-                pass
-            return False
-        try:
-            try:
-                from research.updater import Updater, UpdateRejected
-            except ImportError:
-                from updater import Updater, UpdateRejected
-            updater = Updater(str(trust_root), str(pai_dir), product="pai-desktop")
-            if is_dir:
-                updater.verify_release(staged_path, check_rollback=True)
-            else:
-                with tempfile.TemporaryDirectory() as verify_tmp:
-                    with zipfile.ZipFile(staged_path, "r") as zf:
-                        _extract_zip_bounded(zf, Path(verify_tmp), max_bytes=_MAX_UNCOMPRESSED_ZIP_BYTES)
-                    if signature_path and os.path.isfile(str(signature_path)) and not (Path(verify_tmp) / "manifest.sig").is_file():
-                        shutil.copy2(signature_path, Path(verify_tmp) / "manifest.sig")
-                    if manifest_path and os.path.isfile(str(manifest_path)) and not (Path(verify_tmp) / "manifest.json").is_file():
-                        shutil.copy2(manifest_path, Path(verify_tmp) / "manifest.json")
-                    updater.verify_release(verify_tmp, check_rollback=True)
-        except Exception as verif_err:
-            _log_update(f"[REJECTED] Signed update verification failed: {verif_err}")
-            try:
-                pending_file.unlink()
-            except Exception:
-                pass
-            return False
-    elif is_zip:
-        # GitHub CI release archive verification: require SHA-256 and/or manifest.json match
-        if not expected_sha256 and not (manifest_path and os.path.isfile(str(manifest_path))):
-            _log_update("[REJECTED] Update archive lacks both SHA-256 digest and Ed25519 signature.")
-            try:
-                pending_file.unlink()
-            except Exception:
-                pass
-            return False
-        try:
-            _verify_archive_digest(Path(staged_path), manifest_path, expected_sha256)
-        except Exception as dig_err:
-            _log_update(f"[REJECTED] Archive digest verification failed: {dig_err}")
-            try:
-                pending_file.unlink()
-            except Exception:
-                pass
-            return False
+            pending_file.unlink()
+        except Exception:
+            pass
+        return False
 
     success = False
     if is_zip:
