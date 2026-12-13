@@ -33,6 +33,11 @@ from dataclasses import asdict, dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 try:
+    from research import ollama_client
+except ImportError:
+    import ollama_client
+
+try:
     import numpy as _np  # type: ignore
 except Exception:  # pragma: no cover - stdlib fallback always supported
     _np = None
@@ -222,9 +227,7 @@ class OllamaLogprobScorer:
     def pick_fast_model(cls, timeout: float = 0.8) -> Optional[str]:
         """Return a fast local Ollama model name if Ollama is online, else None."""
         try:
-            req = urllib.request.Request(f"{cls.BASE_URL}/api/tags", method="GET")
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
+            data = ollama_client.get_tags(cls.BASE_URL, timeout=timeout)
         except Exception:
             return None
 

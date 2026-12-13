@@ -47,6 +47,7 @@ from config import (
     validate_machine_profile,
 )
 from hardware_telemetry import HardwareTelemetry
+import ollama_client
 from router import ModelRouter
 
 
@@ -115,11 +116,9 @@ def probe_gpu() -> str:
 
 def probe_ollama_server(base_url: str = "http://127.0.0.1:11434") -> Dict[str, Any]:
     """Probes local Ollama model server on loopback."""
-    parts = urllib.parse.urlsplit(base_url)
-    hostname = (parts.hostname or "").lower()
-    if hostname not in ("127.0.0.1", "localhost", "::1", "[::1]"):
-        raise ValueError(f"Ollama server probe must be local loopback, got '{base_url}'")
-
+    clean_base = ollama_client.validate_loopback_base_url(
+        base_url, error_prefix="Ollama server probe must be local loopback"
+    )
     out: Dict[str, Any] = {
         "reachable": False,
         "endpoint": base_url,
@@ -127,48 +126,28 @@ def probe_ollama_server(base_url: str = "http://127.0.0.1:11434") -> Dict[str, A
         "models": [],
         "resident_models": [],
     }
-
     try:
-        # Check version
-        v_req = urllib.request.Request(f"{base_url}/api/version")
-        with urllib.request.urlopen(v_req, timeout=1.0) as resp:
-            data = json.loads(resp.read().decode())
-            out["version"] = data.get("version")
-            out["reachable"] = True
+        out["version"] = ollama_client.get_version(clean_base, timeout=1.0).get("version")
+        out["reachable"] = True
     except Exception:
         pass
-
     try:
-        # Check installed models (/api/tags)
-        t_req = urllib.request.Request(f"{base_url}/api/tags")
-        with urllib.request.urlopen(t_req, timeout=1.0) as resp:
-            data = json.loads(resp.read().decode())
-            out["reachable"] = True
-            for m in data.get("models", []):
-                if isinstance(m, dict) and m.get("name"):
-                    out["models"].append(m["name"])
+        data = ollama_client.get_tags(clean_base, timeout=1.0)
+        out["reachable"] = True
+        out["models"] = [m["name"] for m in data.get("models", []) if isinstance(m, dict) and m.get("name")]
     except Exception:
         pass
-
     if not out["reachable"]:
         return out
-
     try:
-        # Check resident models (/api/ps)
-        ps_req = urllib.request.Request(f"{base_url}/api/ps")
-        with urllib.request.urlopen(ps_req, timeout=1.0) as resp:
-            data = json.loads(resp.read().decode())
-            for m in data.get("models", []):
-                size_mb = round(m.get("size", 0) / (1024 * 1024), 1)
-                vram_mb = round(m.get("size_vram", 0) / (1024 * 1024), 1)
-                out["resident_models"].append({
-                    "name": m.get("name"),
-                    "size_mb": size_mb,
-                    "vram_mb": vram_mb,
-                })
+        for m in ollama_client.get_ps(clean_base, timeout=1.0).get("models", []):
+            out["resident_models"].append({
+                "name": m.get("name"),
+                "size_mb": round(m.get("size", 0) / (1024 * 1024), 1),
+                "vram_mb": round(m.get("size_vram", 0) / (1024 * 1024), 1),
+            })
     except Exception:
         pass
-
     return out
 
 
@@ -844,33 +823,10 @@ def cmd_calibrate(args: argparse.Namespace) -> int:
     print(f"Initiating HUGUR Calibration on {existing_prof['machine_id']} ({num_runs} cold runs each)...")
 
     def unload(m_name: str) -> None:
-        try:
-            req = urllib.request.Request(
-                f"{base_url}/api/generate",
-                data=json.dumps({"model": m_name, "keep_alive": 0}).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-            )
-            with urllib.request.urlopen(req, timeout=5) as resp:
-                resp.read()
-        except Exception:
-            pass
-
-        # Poll /api/ps until model is confirmed absent from resident memory (up to 10s)
-        t_start = time.time()
-        while time.time() - t_start < 10.0:
-            try:
-                ps_req = urllib.request.Request(f"{base_url}/api/ps")
-                with urllib.request.urlopen(ps_req, timeout=1.0) as resp:
-                    ps_data = json.loads(resp.read().decode())
-                    resident_names = [m.get("name", "") for m in ps_data.get("models", [])]
-                    if m_name not in resident_names:
-                        break
-            except Exception:
-                break
-            time.sleep(0.2)
-
-        # Allow OS memory manager to settle (MEASUREMENT_PROCEDURE.md)
-        time.sleep(2.0)
+        ollama_client.evict_model(
+            m_name, base_url=base_url, timeout=5.0,
+            wait_until_unloaded=True, poll_timeout=10.0, poll_interval=0.2, settle_sec=2.0,
+        )
 
     for m in targets:
         print(f"\nCalibrating '{m}'...")

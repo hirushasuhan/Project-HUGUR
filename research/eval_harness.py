@@ -30,8 +30,6 @@ import stat
 import sys
 import tempfile
 import time
-import urllib.parse
-import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
 
 _log = logging.getLogger(__name__)
@@ -41,6 +39,7 @@ _DIR = os.path.dirname(os.path.abspath(__file__))
 if _DIR not in sys.path:
     sys.path.insert(0, _DIR)
 
+import ollama_client
 import pai
 from eval_sets.hidden_tests.test_coding_tasks import HIDDEN_TESTS
 from sandbox import get_sandbox, is_sandbox_supported
@@ -161,46 +160,27 @@ def query_model_digest(model_name: str, base_url: Optional[str] = None, timeout:
     """
     url = base_url or os.environ.get("PAI_MODEL_URL", "http://127.0.0.1:11434")
     try:
-        parts = urllib.parse.urlsplit(url)
-        hostname = (parts.hostname or "").lower()
-        if hostname not in ("127.0.0.1", "localhost", "::1", "[::1]"):
-            return None
+        clean_url = ollama_client.validate_loopback_base_url(url)
     except Exception:
         return None
 
     try:
-        # 1. Try /api/tags first which lists available models with their digests
-        req = urllib.request.Request(
-            f"{url}/api/tags",
-            headers={"Accept": "application/json"},
-        )
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-            models = data.get("models", [])
-            # First pass: exact model_name match
-            for m in models:
-                if m.get("name", "") == model_name and m.get("digest"):
-                    return str(m["digest"])
-            # Second pass: base name match when tag omitted
-            for m in models:
-                name = m.get("name", "")
-                if (name.split(":")[0] == model_name or model_name.split(":")[0] == name) and m.get("digest"):
-                    return str(m["digest"])
+        data = ollama_client.get_tags(clean_url, timeout=timeout, headers={"Accept": "application/json"})
+        models = data.get("models", [])
+        for m in models:
+            if m.get("name", "") == model_name and m.get("digest"):
+                return str(m["digest"])
+        for m in models:
+            name = m.get("name", "")
+            if (name.split(":")[0] == model_name or model_name.split(":")[0] == name) and m.get("digest"):
+                return str(m["digest"])
     except Exception:
         pass
 
     try:
-        # 2. Fall back to /api/show for explicit model digest
-        req = urllib.request.Request(
-            f"{url}/api/show",
-            data=json.dumps({"name": model_name}).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-        )
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-            digest = data.get("digest")
-            if digest:
-                return str(digest)
+        digest = ollama_client.show_model(model_name, clean_url, timeout=timeout).get("digest")
+        if digest:
+            return str(digest)
     except Exception:
         pass
 

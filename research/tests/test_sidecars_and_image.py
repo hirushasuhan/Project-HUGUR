@@ -399,7 +399,9 @@ class TestTernaryBonsaiAndImageGeneration(unittest.TestCase):
         with patch.object(ls_mod, "find_llama_server_binary", return_value=Path("llama-server.exe")), \
              patch.object(ls_mod.SidecarRuntimeManager, "is_llama_server_running", return_value=False), \
              patch.object(ls_mod.SidecarRuntimeManager, "list_installed_gguf_models", return_value=[{"name": "ternary-bonsai-2.5-27b-q2_0"}]):
-            with patch("urllib.request.urlopen", side_effect=OSError("offline")):
+            mock_opener = unittest.mock.MagicMock()
+            mock_opener.open.side_effect = OSError("offline")
+            with patch("urllib.request.build_opener", return_value=mock_opener):
                 found = multi_agent.discover_available_models()
                 self.assertIn("ternary-bonsai-2.5-27b-q2_0", found)
 

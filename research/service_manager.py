@@ -25,15 +25,14 @@ import signal
 import subprocess
 import sys
 import time
-import urllib.error
-import urllib.parse
-import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 try:
+    from research import ollama_client
     from research.subprocess_win32 import no_window_kwargs
 except ImportError:
+    import ollama_client
     from subprocess_win32 import no_window_kwargs
 
 logger = logging.getLogger("pai.service_manager")
@@ -146,25 +145,18 @@ class OllamaServiceManager:
     @staticmethod
     def _validate_loopback_endpoint(endpoint: str) -> str:
         """Enforces that the service endpoint strictly binds to local loopback (ADR-014)."""
-        parsed = urllib.parse.urlsplit(endpoint)
-        host = (parsed.hostname or "").lower()
-        if host not in ("127.0.0.1", "localhost", "::1", "[::1]"):
-            raise ValueError(f"Ollama service endpoint must be local loopback, got {endpoint!r}")
-        return endpoint.rstrip("/")
+        return ollama_client.validate_loopback_base_url(
+            endpoint, error_prefix="Ollama service endpoint must be local loopback"
+        )
 
     def is_running(self, timeout: float = 1.0) -> bool:
         """
         Probes local Ollama daemon over loopback via /api/tags or /api/version.
         Returns True if reachable and HTTP 200, False otherwise.
         """
-        url = f"{self.endpoint}/api/tags"
-        try:
-            req = urllib.request.Request(url, headers={"User-Agent": "PAI-ServiceManager/1.0"})
-            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-            with opener.open(req, timeout=timeout) as resp:
-                return resp.status == 200
-        except Exception:
-            return False
+        return ollama_client.probe_status(
+            self.endpoint, "/api/tags", timeout=timeout, headers={"User-Agent": "PAI-ServiceManager/1.0"}
+        )
 
     def get_target_executable(self) -> Optional[Path]:
         """

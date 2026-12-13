@@ -61,6 +61,8 @@ DEFAULT_CATALOG_PATH = Path(__file__).parent / "catalog.json"
 if str(MODULE_DIR) not in sys.path:
     sys.path.insert(0, str(MODULE_DIR))
 
+import ollama_client
+
 try:
     import ed25519_ref
 except ImportError:
@@ -860,37 +862,22 @@ def probe_ollama_daemon(
     Probes whether Ollama daemon is running locally and returns status/version.
     Enforces loopback-only probe and direct connection bypassing HTTP proxy (Finding CH).
     """
-    if endpoint is None:
-        env_host = os.environ.get("OLLAMA_HOST")
-        if env_host:
-            # Validate loopback to prevent SSRF
-            parsed = urllib.parse.urlparse(env_host if "://" in env_host else f"http://{env_host}")
-            host = parsed.hostname or ""
-            if host in ("127.0.0.1", "localhost", "::1"):
-                endpoint = f"http://{host}:{parsed.port or 11434}"
-            else:
-                logger.warning("Non-loopback OLLAMA_HOST %r ignored for security; falling back to 127.0.0.1", env_host)
-                endpoint = OLLAMA_DEFAULT_URL
-        else:
-            endpoint = OLLAMA_DEFAULT_URL
-
-    url = f"{endpoint.rstrip('/')}/api/version"
+    resolved = ollama_client.resolve_env_loopback_url(
+        endpoint,
+        default=OLLAMA_DEFAULT_URL,
+        on_non_loopback=lambda h: logger.warning(
+            "Non-loopback OLLAMA_HOST %r ignored for security; falling back to 127.0.0.1", h
+        ),
+    )
     try:
-        req = urllib.request.Request(url, headers={"User-Agent": "PAI-Setup/1.0"})
-        # Bypass any proxy for loopback communication
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        with opener.open(req, timeout=timeout) as resp:
-            if resp.status == 200:
-                body = json.loads(resp.read().decode("utf-8"))
-                return {
-                    "running": True,
-                    "version": body.get("version", "unknown"),
-                    "endpoint": endpoint,
-                }
+        body = ollama_client.get_version(
+            resolved, timeout=timeout, headers={"User-Agent": "PAI-Setup/1.0"}, check_status_200=True
+        )
+        if isinstance(body, dict):
+            return {"running": True, "version": body.get("version", "unknown"), "endpoint": resolved}
     except Exception:
         pass
-
-    return {"running": False, "version": None, "endpoint": endpoint}
+    return {"running": False, "version": None, "endpoint": resolved}
 
 
 def verify_authenticode_publisher(
@@ -1202,28 +1189,21 @@ def query_ollama_model_digest(endpoint: str, model_id: str, timeout: float = 5.0
     Note: Ollama /api/tags returns bare 64-character hex strings without 'sha256:' prefix.
     Note: /api/show does NOT provide a top-level manifest digest (only metadata/details).
     """
-    clean_ep = endpoint.rstrip("/")
-    url = f"{clean_ep}/api/tags"
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
-        req = urllib.request.Request(url, headers={"User-Agent": "PAI-Setup/1.0"})
-        with opener.open(req, timeout=timeout) as resp:
-            if resp.status == 200:
-                data = json.loads(resp.read().decode("utf-8"))
-                models = data.get("models", [])
-                target_tags = {model_id}
-                if ":" not in model_id:
-                    target_tags.add(f"{model_id}:latest")
-                elif model_id.endswith(":latest"):
-                    target_tags.add(model_id[:-7])
-
-                for m in models:
-                    name = m.get("name", "")
-                    mod_name = m.get("model", "")
-                    if name in target_tags or mod_name in target_tags:
-                        raw_digest = m.get("digest")
-                        if raw_digest and isinstance(raw_digest, str):
-                            return raw_digest.strip()
+        data = ollama_client.get_tags(
+            endpoint, timeout=timeout, headers={"User-Agent": "PAI-Setup/1.0"}, check_status_200=True
+        )
+        if isinstance(data, dict):
+            target_tags = {model_id}
+            if ":" not in model_id:
+                target_tags.add(f"{model_id}:latest")
+            elif model_id.endswith(":latest"):
+                target_tags.add(model_id[:-7])
+            for m in data.get("models", []):
+                if m.get("name", "") in target_tags or m.get("model", "") in target_tags:
+                    raw_digest = m.get("digest")
+                    if raw_digest and isinstance(raw_digest, str):
+                        return raw_digest.strip()
     except Exception as e:
         logger.debug("Failed to query /api/tags for model digest: %s", e)
 
@@ -1292,17 +1272,7 @@ def pull_model_stream(
       - Thread-safe cancellation via CancelToken with responsive backoff wait checking (Finding CV).
       - Error detection: DISK_FULL, REGISTRY_ERROR, DIGEST_MISMATCH, DIGEST_UNAVAILABLE, MODEL_NOT_FOUND, CLIENT_ERROR, CANCELLED, PULL_FAILED.
     """
-    if endpoint is None:
-        env_host = os.environ.get("OLLAMA_HOST")
-        if env_host:
-            parsed = urllib.parse.urlparse(env_host if "://" in env_host else f"http://{env_host}")
-            host = parsed.hostname or ""
-            if host in ("127.0.0.1", "localhost", "::1"):
-                endpoint = f"http://{host}:{parsed.port or 11434}"
-            else:
-                endpoint = OLLAMA_DEFAULT_URL
-        else:
-            endpoint = OLLAMA_DEFAULT_URL
+    endpoint = ollama_client.resolve_env_loopback_url(endpoint, default=OLLAMA_DEFAULT_URL)
 
     url = f"{endpoint.rstrip('/')}/api/pull"
     tracker = PullProgressTracker(model_id=model_id, known_total_bytes=total_bytes)
