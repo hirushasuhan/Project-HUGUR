@@ -25,8 +25,8 @@ flowchart TB
     end
 
     subgraph Z_DESKTOP["Desktop Workstation Shell (Local Loopback)"]
-        UI["HUGUR Studio Frontend (desktop/ui, strict CSP)"]
-        TAURI["Tauri 2.0 Shell (hugur-desktop.exe / com.hugur.studio)"]
+        UI["HUGUR Studio Frontend (desktop/ui, strict script-src 'self' CSP, bundled ES modules)"]
+        TAURI["Tauri 2.0 Shell (hugur-desktop.exe, withGlobalTauri: false, main/splash capabilities, win32.rs unsafe isolation)"]
         BRIDGE["Python Bridge Server (127.0.0.1:dynamic_port + X-HUGUR-Token/X-PAI-Token)"]
         PICKER["Win32 Folder Picker (pai_folder_picker.exe)"]
     end

@@ -88,6 +88,10 @@ def append_log(msg: str) -> None:
         pass
 
 
+import mimetypes
+mimetypes.add_type("text/javascript", ".mjs")
+
+
 def _import_research_module(module_name: str) -> Any:
     """Import ``research.<module_name>``, falling back to bare ``<module_name>``."""
     import importlib

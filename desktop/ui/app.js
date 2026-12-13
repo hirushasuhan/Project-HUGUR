@@ -3,6 +3,8 @@
  * Communicates with local loopback bridge server on dynamic loopback port with token auth.
  */
 
+import { isTauriRuntime, invokeTauriCommand } from "./assets/tauri-bridge.mjs";
+
 let API_BASE = "http://127.0.0.1:8765";
 let PAI_BRIDGE_TOKEN = "";
 
@@ -54,6 +56,7 @@ function sanitizeUrl(rawUrl) {
   }
   return "#";
 }
+window.sanitizeUrl = sanitizeUrl;
 
 const _originalWindowOpen = window.open ? window.open.bind(window) : null;
 
@@ -65,7 +68,7 @@ async function hugurOpenExternalUrl(rawUrl) {
     }
     return false;
   }
-  const isTauri = Boolean(window.__TAURI__ || window.__TAURI_INTERNALS__);
+  const isTauri = isTauriRuntime();
   if (isTauri && API_BASE && PAI_BRIDGE_TOKEN) {
     try {
       const resp = await fetch(`${API_BASE}/api/desktop/open_url`, {
@@ -94,7 +97,7 @@ async function hugurOpenExternalUrl(rawUrl) {
 window.hugurOpenExternalUrl = hugurOpenExternalUrl;
 
 // Route window.open("https://...", "_blank") inside Tauri WebView2 to host default browser cleanly
-if (window.__TAURI__ || window.__TAURI_INTERNALS__) {
+if (isTauriRuntime()) {
   window.open = function (url, target, features) {
     if (typeof url === "string" && /^https?:\/\//i.test(url.trim())) {
       hugurOpenExternalUrl(url.trim());
@@ -108,7 +111,7 @@ document.addEventListener("click", (ev) => {
   const anchor = ev.target && ev.target.closest ? ev.target.closest('a[target="_blank"][href]') : null;
   if (!anchor) return;
   const href = anchor.getAttribute("href") || "";
-  if (/^https?:\/\//i.test(href) && (window.__TAURI__ || window.__TAURI_INTERNALS__)) {
+  if (/^https?:\/\//i.test(href) && isTauriRuntime()) {
     ev.preventDefault();
     hugurOpenExternalUrl(href);
   }
@@ -342,7 +345,10 @@ async function waitForBridgeReady(maxAttempts = 12, delayMs = 250) {
 
 // Initial Setup: Gate main window visibility until core resources finish loading
 document.addEventListener("DOMContentLoaded", async () => {
-  const isTauri = Boolean(window.__TAURI__ || window.__TAURI_INTERNALS__);
+  if (typeof showToast === "function") window.showToast = showToast;
+  if (typeof loadDoctorTelemetry === "function") window.loadDoctorTelemetry = loadDoctorTelemetry;
+
+  const isTauri = isTauriRuntime();
   const browserOverlay = document.getElementById("startup-resource-overlay");
   if (!isTauri && browserOverlay) {
     browserOverlay.style.display = "flex";
@@ -415,24 +421,11 @@ document.addEventListener("DOMContentLoaded", async () => {
 
 // Tauri Window Management & Titlebar Control
 function invokeTauri(cmd, args = {}) {
-  try {
-    if (window.__TAURI__?.core?.invoke) {
-      return window.__TAURI__.core.invoke(cmd, args);
-    }
-    if (window.__TAURI__?.invoke) {
-      return window.__TAURI__.invoke(cmd, args);
-    }
-    if (window.__TAURI_INTERNALS__?.invoke) {
-      return window.__TAURI_INTERNALS__.invoke(cmd, args);
-    }
-  } catch (err) {
-    console.warn("Tauri invoke error:", cmd, err);
-  }
-  return Promise.resolve(null);
+  return invokeTauriCommand(cmd, args);
 }
 
 function setupDesktopTitlebar() {
-  const isTauri = Boolean(window.__TAURI__ || window.__TAURI_INTERNALS__);
+  const isTauri = isTauriRuntime();
   const titlebar = document.getElementById("desktop-titlebar");
   const winCtrls = document.getElementById("titlebar-window-controls");
   const btnMin = document.getElementById("win-btn-minimize");
@@ -12455,7 +12448,7 @@ async function applySoftwareUpdateAndRestart() {
   try {
     await fetch(`${API_BASE}/api/update/apply`, { method: "POST" });
     setTimeout(() => {
-      if (window.__TAURI__ && window.__TAURI__.core) {
+      if (isTauriRuntime()) {
         invokeTauri("app_window_exit");
       } else {
         window.location.reload();

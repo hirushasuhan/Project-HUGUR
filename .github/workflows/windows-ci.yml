@@ -190,6 +190,115 @@ jobs:
         run: |
           python tools/windows_parity_run.py
 
+  desktop-tauri:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Python dependencies
+        working-directory: research
+        run: |
+          python -m pip install --upgrade pip
+          if (Test-Path requirements.txt) { pip install -r requirements.txt }
+          pip install cryptography
+
+      - name: Set up Node.js for OpenUI & Tauri ES Module Bundles
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: desktop/openui_bundle/package-lock.json
+
+      - name: Build OpenUI & Tauri ES Module Bundles
+        working-directory: desktop/openui_bundle
+        run: |
+          npm ci
+          npm run build
+          if (-not (Test-Path "../ui/assets/openui/openui-bundle.min.js")) { Write-Error "Missing openui-bundle.min.js"; exit 1 }
+          if (-not (Test-Path "../ui/assets/tauri-bridge.mjs")) { Write-Error "Missing tauri-bridge.mjs"; exit 1 }
+          if (-not (Test-Path "../ui/assets/splash.mjs")) { Write-Error "Missing splash.mjs"; exit 1 }
+
+      - name: Compile Desktop Win32 C# Helpers (csc.exe)
+        run: |
+          $fw = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319"
+          $csc = "$fw\csc.exe"
+          $wpf = "$fw\WPF"
+          if (-not (Test-Path $csc)) {
+            Write-Error "FATAL: csc.exe not found at $csc"
+            exit 1
+          }
+          & $csc /nologo /target:winexe /out:desktop\bin\pai_folder_picker.exe /r:System.Windows.Forms.dll,System.Drawing.dll desktop\bin\pai_folder_picker.cs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $csc /nologo /target:exe /lib:$wpf /out:desktop\bin\pai_ui_agent.exe /r:UIAutomationClient.dll,UIAutomationTypes.dll,WindowsBase.dll,System.Drawing.dll,System.Windows.Forms.dll desktop\bin\pai_ui_agent.cs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Desktop Rust Format Check
+        working-directory: desktop/src-tauri
+        run: |
+          cargo fmt --all --check
+
+      - name: Desktop Rust Clippy
+        working-directory: desktop/src-tauri
+        run: |
+          cargo clippy --all-targets -- -D warnings
+
+      - name: Verify Desktop Unsafe Isolation (win32.rs only)
+        run: |
+          $unsafe_matches = Get-ChildItem -Path desktop/src-tauri/src -Filter "*.rs" | Where-Object { $_.Name -ne "win32.rs" } | Select-String -Pattern "unsafe\s*(\{|fn|trait|impl)"
+          if ($unsafe_matches) {
+            Write-Error "CRITICAL: Unsafe code detected outside desktop/src-tauri/src/win32.rs: $unsafe_matches"
+            exit 1
+          }
+
+      - name: Desktop Rust Unit Tests
+        working-directory: desktop/src-tauri
+        run: |
+          cargo test
+
+      - name: Build Tauri 2.0 Desktop Binary (Debug for WebView2 E2E)
+        working-directory: desktop/src-tauri
+        run: |
+          cargo build
+
+      - name: Cache tauri-driver binary
+        id: cache-tauri-driver
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/tauri-driver.exe
+          key: ${{ runner.os }}-tauri-driver-v2
+
+      - name: Install tauri-driver
+        if: steps.cache-tauri-driver.outputs.cache-hit != 'true'
+        run: |
+          cargo install tauri-driver --locked
+
+      - name: Run WebView2 / tauri-driver E2E Smoke Suite
+        run: |
+          python desktop/tests/e2e_webview2.py --binary desktop/src-tauri/target/debug/hugur-desktop.exe --timeout 45
+
+      - name: Ensure Clean Teardown of Desktop & Bridge Processes
+        if: always()
+        run: |
+          taskkill /F /T /IM hugur-desktop.exe 2>$null
+          taskkill /F /T /IM tauri-driver.exe 2>$null
+          taskkill /F /T /IM msedgedriver.exe 2>$null
+          Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*bridge_server.py*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+          exit 0
+
   linux-portability:
     runs-on: ubuntu-latest
     steps:

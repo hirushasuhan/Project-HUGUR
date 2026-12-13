@@ -9,7 +9,7 @@
     "frontendDist": "../ui"
   },
   "app": {
-    "withGlobalTauri": true,
+    "withGlobalTauri": false,
     "windows": [
       {
         "label": "main",
@@ -41,7 +41,8 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self' tauri: http://127.0.0.1:*; script-src 'self' 'unsafe-eval' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' asset: tauri: data: http://127.0.0.1:*; connect-src 'self' tauri: http://127.0.0.1:* ws://127.0.0.1:*;"
+      "capabilities": ["main-capability", "splash-capability"],
+      "csp": "default-src 'self' tauri: http://127.0.0.1:*; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' asset: tauri: data: http://127.0.0.1:*; connect-src 'self' tauri: http://127.0.0.1:* ws://127.0.0.1:*;"
     }
   },
   "bundle": {

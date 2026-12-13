@@ -1,1 +1,37 @@
-{}
+{
+  "main-capability": {
+    "identifier": "main-capability",
+    "description": "Least-privilege runtime capability for the HUGUR Studio main workstation window.",
+    "local": true,
+    "windows": [
+      "main"
+    ],
+    "permissions": [
+      "core:event:allow-listen",
+      "core:event:allow-unlisten",
+      "core:event:allow-emit",
+      "core:window:allow-start-dragging",
+      "core:window:allow-minimize",
+      "core:window:allow-unminimize",
+      "core:window:allow-toggle-maximize",
+      "core:window:allow-close",
+      "core:window:allow-show",
+      "core:window:allow-hide",
+      "core:window:allow-set-focus",
+      "core:window:allow-is-maximized"
+    ]
+  },
+  "splash-capability": {
+    "identifier": "splash-capability",
+    "description": "Minimal startup capability for the HUGUR Studio splash window.",
+    "local": true,
+    "windows": [
+      "splash"
+    ],
+    "permissions": [
+      "core:event:allow-listen",
+      "core:event:allow-unlisten",
+      "core:window:allow-start-dragging"
+    ]
+  }
+}

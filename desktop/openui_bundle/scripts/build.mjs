@@ -8,9 +8,11 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const bundleDir = path.resolve(__dirname, "..");
 const repoRoot = path.resolve(bundleDir, "..", "..");
 const outAssetsDir = path.join(repoRoot, "desktop", "ui", "assets", "openui");
+const uiAssetsDir = path.join(repoRoot, "desktop", "ui", "assets");
 const specOutPath = path.join(repoRoot, "research", "openui_spec.json");
 
 mkdirSync(outAssetsDir, { recursive: true });
+mkdirSync(uiAssetsDir, { recursive: true });
 
 // 1. Build browser IIFE bundle (React 19 + @openuidev/react-lang + @openuidev/react-ui)
 const result = await esbuild.build({
@@ -56,3 +58,28 @@ const specPayload = buildSpec();
 rmSync(specBuildOut, { force: true });
 writeFileSync(specOutPath, JSON.stringify(specPayload, null, 2) + "\n", "utf8");
 console.log(`Wrote ${specOutPath} (${Object.keys(specPayload.components || {}).length} components)`);
+
+// 4. Build bundled ES modules for Tauri 2.0 IPC bridge and splash screen (zero global __TAURI__, strict CSP)
+await esbuild.build({
+  entryPoints: [path.join(bundleDir, "src", "tauriBridge.ts")],
+  bundle: true,
+  format: "esm",
+  minify: true,
+  sourcemap: false,
+  target: ["es2020"],
+  outfile: path.join(uiAssetsDir, "tauri-bridge.mjs"),
+});
+const bridgeBytes = readFileSync(path.join(uiAssetsDir, "tauri-bridge.mjs")).length;
+console.log(`Built tauri-bridge.mjs (${bridgeBytes.toLocaleString()} bytes)`);
+
+await esbuild.build({
+  entryPoints: [path.join(bundleDir, "src", "splash.ts")],
+  bundle: true,
+  format: "esm",
+  minify: true,
+  sourcemap: false,
+  target: ["es2020"],
+  outfile: path.join(uiAssetsDir, "splash.mjs"),
+});
+const splashBytes = readFileSync(path.join(uiAssetsDir, "splash.mjs")).length;
+console.log(`Built splash.mjs (${splashBytes.toLocaleString()} bytes)`);

@@ -459,20 +459,192 @@ class TestUpdaterSecurity(unittest.TestCase):
 
 
 class TestUIAndCSPSecurity(unittest.TestCase):
-    """FINDING-09: Tauri CSP and URL sanitization."""
+    """FINDING-09 & T34: Strict Tauri 2.0 CSP, capabilities, bundled ES modules, unsafe isolation, and URL sanitization."""
 
-    def test_tauri_conf_has_strict_csp(self):
+    @staticmethod
+    def _extract_csp_directive(csp: str, directive_name: str) -> str:
+        for part in csp.split(";"):
+            tokens = part.strip().split()
+            if tokens and tokens[0].lower() == directive_name.lower():
+                return " ".join(tokens[1:])
+        return ""
+
+    def test_tauri_conf_has_strict_csp_and_disables_global_tauri(self):
         tauri_conf_path = REPO_ROOT / "desktop" / "src-tauri" / "tauri.conf.json"
         self.assertTrue(tauri_conf_path.is_file())
         with open(tauri_conf_path, "r", encoding="utf-8") as f:
             conf = json.load(f)
-        csp = conf.get("app", {}).get("security", {}).get("csp")
+
+        app_cfg = conf.get("app", {})
+        # Global Tauri injection must be explicitly disabled
+        self.assertIs(app_cfg.get("withGlobalTauri"), False)
+
+        security_cfg = app_cfg.get("security", {})
+        csp = security_cfg.get("csp")
         self.assertIsNotNone(csp)
         self.assertIn("default-src 'self'", csp)
         self.assertIn("connect-src 'self'", csp)
         # Verify remote origin wildcard is blocked
         self.assertNotIn("connect-src *", csp)
         self.assertNotIn("default-src *", csp)
+
+        # Negative control: parser must catch unsafe-eval and unsafe-inline in script-src
+        weak_script_src = self._extract_csp_directive(
+            "default-src 'self'; script-src 'self' 'unsafe-eval' 'unsafe-inline';",
+            "script-src",
+        )
+        self.assertIn("'unsafe-eval'", weak_script_src)
+        self.assertIn("'unsafe-inline'", weak_script_src)
+
+        script_src = self._extract_csp_directive(csp, "script-src")
+        self.assertIn("'self'", script_src)
+        self.assertNotIn("unsafe-eval", script_src.lower())
+        self.assertNotIn("unsafe-inline", script_src.lower())
+
+        # Security capabilities must explicitly reference main & splash capabilities
+        configured_caps = security_cfg.get("capabilities", [])
+        self.assertIn("main-capability", configured_caps)
+        self.assertIn("splash-capability", configured_caps)
+
+    def test_tauri_explicit_capabilities_and_non_empty_schema(self):
+        caps_dir = REPO_ROOT / "desktop" / "src-tauri" / "capabilities"
+        main_cap_path = caps_dir / "main.json"
+        splash_cap_path = caps_dir / "splash.json"
+        gen_caps_path = REPO_ROOT / "desktop" / "src-tauri" / "gen" / "schemas" / "capabilities.json"
+
+        self.assertTrue(main_cap_path.is_file(), "Missing desktop/src-tauri/capabilities/main.json")
+        self.assertTrue(splash_cap_path.is_file(), "Missing desktop/src-tauri/capabilities/splash.json")
+        self.assertTrue(gen_caps_path.is_file(), "Missing desktop/src-tauri/gen/schemas/capabilities.json")
+
+        main_cap = json.loads(main_cap_path.read_text(encoding="utf-8"))
+        splash_cap = json.loads(splash_cap_path.read_text(encoding="utf-8"))
+        gen_caps = json.loads(gen_caps_path.read_text(encoding="utf-8"))
+
+        self.assertEqual(main_cap.get("identifier"), "main-capability")
+        self.assertEqual(main_cap.get("windows"), ["main"])
+        self.assertTrue(main_cap.get("permissions"), "main capability must list explicit permissions")
+        self.assertNotIn("*", main_cap.get("permissions", []))
+
+        self.assertEqual(splash_cap.get("identifier"), "splash-capability")
+        self.assertEqual(splash_cap.get("windows"), ["splash"])
+        self.assertTrue(splash_cap.get("permissions"), "splash capability must list explicit permissions")
+        self.assertIn("core:event:allow-listen", splash_cap.get("permissions", []))
+        self.assertNotIn("core:window:allow-close", splash_cap.get("permissions", []))
+
+        # Generated capabilities schema must not be empty ({})
+        self.assertTrue(isinstance(gen_caps, dict) and len(gen_caps) >= 2)
+        self.assertIn("main-capability", gen_caps)
+        self.assertIn("splash-capability", gen_caps)
+
+    def test_frontend_uses_bundled_es_modules_without_global_tauri_or_inline_scripts(self):
+        import re
+
+        ui_dir = REPO_ROOT / "desktop" / "ui"
+        app_js = (ui_dir / "app.js").read_text(encoding="utf-8")
+        splash_html = (ui_dir / "splash.html").read_text(encoding="utf-8")
+        index_html = (ui_dir / "index.html").read_text(encoding="utf-8")
+
+        # Bundled ES module outputs must exist
+        self.assertTrue((ui_dir / "assets" / "tauri-bridge.mjs").is_file())
+        self.assertTrue((ui_dir / "assets" / "splash.mjs").is_file())
+        self.assertTrue((ui_dir / "assets" / "openui" / "openui-bundle.min.js").is_file())
+
+        # No global window.__TAURI__ or window.__TAURI_INTERNALS__ in app.js or splash.html
+        for name, text in (("app.js", app_js), ("splash.html", splash_html)):
+            self.assertNotIn("window.__TAURI__", text, f"Global window.__TAURI__ found in {name}")
+            self.assertNotIn("__TAURI_INTERNALS__", text, f"Global __TAURI_INTERNALS__ found in {name}")
+
+        self.assertIn("./assets/tauri-bridge.mjs", app_js)
+        self.assertIn('type="module"', index_html)
+        self.assertIn('type="module" src="assets/splash.mjs"', splash_html)
+
+        # Inline <script> bodies and inline on*= event attributes are forbidden under strict CSP
+        inline_script_re = re.compile(r"<script(?![^>]*\bsrc=)[^>]*>", re.IGNORECASE)
+        inline_handler_re = re.compile(r"\bon(?:click|error|load|change|input|submit|keydown|keyup)\s*=", re.IGNORECASE)
+
+        # Negative controls
+        self.assertIsNotNone(inline_script_re.search("<script>alert(1)</script>"))
+        self.assertIsNotNone(inline_handler_re.search('<img src="x" onerror="this.style.display=\'none\'" />'))
+
+        for html_name, html_text in (("index.html", index_html), ("splash.html", splash_html)):
+            self.assertIsNone(
+                inline_script_re.search(html_text),
+                f"Inline <script> tag found in {html_name}",
+            )
+            self.assertIsNone(
+                inline_handler_re.search(html_text),
+                f"Inline event handler attribute found in {html_name}",
+            )
+
+    def test_desktop_rust_unsafe_isolation_and_ci_gates(self):
+        import re
+
+        src_dir = REPO_ROOT / "desktop" / "src-tauri" / "src"
+        main_rs = (src_dir / "main.rs").read_text(encoding="utf-8")
+        win32_rs = (src_dir / "win32.rs").read_text(encoding="utf-8")
+
+        self.assertIn("#![deny(unsafe_code)]", main_rs)
+        self.assertIn("mod win32;", main_rs)
+        self.assertIn("BCryptGenRandom", win32_rs)
+        self.assertIn("DwmSetWindowAttribute", win32_rs)
+        self.assertIn("// SAFETY:", win32_rs)
+
+        unsafe_re = re.compile(r"\bunsafe\s*(?:\{|fn|trait|impl)")
+        # Negative control
+        self.assertIsNotNone(unsafe_re.search("unsafe { BCryptGenRandom(); }"))
+
+        for rs_file in src_dir.glob("*.rs"):
+            if rs_file.name == "win32.rs":
+                continue
+            self.assertIsNone(
+                unsafe_re.search(rs_file.read_text(encoding="utf-8")),
+                f"Unexpected unsafe code outside win32.rs in {rs_file.name}",
+            )
+
+        ci_yml = (REPO_ROOT / ".github" / "workflows" / "windows-ci.yml").read_text(encoding="utf-8")
+        for required_gate in (
+            "desktop-tauri:",
+            "desktop/src-tauri",
+            "cargo fmt --all --check",
+            "cargo clippy --all-targets -- -D warnings",
+            "desktop/openui_bundle",
+            "npm ci",
+            "npm run build",
+            "pai_folder_picker.cs",
+            "pai_ui_agent.cs",
+            "e2e_webview2.py",
+        ):
+            self.assertIn(required_gate, ci_yml, f"Missing desktop PR CI gate: {required_gate}")
+
+    def test_e2e_webview2_payload_validator_negative_controls(self):
+        from desktop.tests.e2e_webview2 import validate_e2e_payload
+
+        valid_payload = {
+            "ok": True,
+            "globalTauriPresent": False,
+            "isTauri": True,
+            "bridgeConfig": {"port": 51234, "tokenLength": 64},
+            "engineStatus": {
+                "status": "ready",
+                "version": "1.5.4-beta.1",
+                "framework": "Tauri 2.0 (Rust)",
+                "loopback": "127.0.0.1:51234",
+            },
+            "bridgeHttpStatus": 200,
+            "bridgeOk": True,
+            "openuiParsed": True,
+            "openuiError": None,
+            "cspViolations": [],
+        }
+        validate_e2e_payload(valid_payload)
+
+        # Negative controls: global __TAURI__ or CSP violation must fail
+        with self.assertRaises(AssertionError):
+            validate_e2e_payload({**valid_payload, "globalTauriPresent": True})
+        with self.assertRaises(AssertionError):
+            validate_e2e_payload({**valid_payload, "cspViolations": [{"violatedDirective": "script-src"}]})
+        with self.assertRaises(AssertionError):
+            validate_e2e_payload({**valid_payload, "bridgeHttpStatus": 403, "bridgeOk": False})
 
     def test_app_js_includes_url_sanitization(self):
         app_js_path = REPO_ROOT / "desktop" / "ui" / "app.js"
