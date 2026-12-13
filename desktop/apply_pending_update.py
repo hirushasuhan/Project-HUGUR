@@ -421,6 +421,7 @@ def check_and_apply_pending() -> bool:
                 "splash.js",
                 "style.css",
                 "app.js",
+                "keyboard_menu_helper.js",
                 "manifest.json",
                 "mcp_app_host.js",
                 "openui_host.js",
