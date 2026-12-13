@@ -550,13 +550,15 @@ def _build_idle_office_state(registry: Optional[Any] = None) -> Dict[str, Any]:
     budget_snap: Dict[str, Any] = {}
     ctrl_snap: Dict[str, Any] = {}
     try:
-        org_roster = _office_control.load_org_roster()
-        b_cfg = _office_control.load_budget_config()
+        ctrl_snap = _office_control.snapshot()
+        raw_roster = ctrl_snap.get("org_chart") if isinstance(ctrl_snap, dict) else {}
+        org_roster = raw_roster if isinstance(raw_roster, dict) else {}
+        raw_b_cfg = ctrl_snap.get("budget_config") if isinstance(ctrl_snap, dict) else {}
+        b_cfg = raw_b_cfg if isinstance(raw_b_cfg, dict) else {}
         budget_snap = BudgetPolicy(
             calls_limit=int(b_cfg.get("calls_limit", 28)),
             token_budget=int(b_cfg.get("token_budget", 120_000)),
         ).snapshot()
-        ctrl_snap = _office_control.snapshot()
     except Exception:
         _log.warning("Office state load failed; using defaults", exc_info=True)
         org_roster = {}
@@ -7133,18 +7135,24 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         run_id = (qp.get("run_id", [""])[0] or "").strip()
         task_id = (qp.get("task_id", [""])[0] or "").strip()
         lookup_id = run_id or (f"cowork_{task_id}" if task_id else "")
+        snap: Optional[Dict[str, Any]] = None
         with _TEAM_RUNS_LOCK:
             if lookup_id and lookup_id in _TEAM_RUNS:
                 raw_snap = _TEAM_RUNS[lookup_id]
+                snap = {k: v for k, v in raw_snap.items() if not str(k).startswith("_")}
             elif not lookup_id and _TEAM_LATEST_RUN_ID and _TEAM_LATEST_RUN_ID in _TEAM_RUNS:
                 raw_snap = _TEAM_RUNS[_TEAM_LATEST_RUN_ID]
-            else:
-                raw_snap = _build_idle_office_state()
+                snap = {k: v for k, v in raw_snap.items() if not str(k).startswith("_")}
+        built_idle = snap is None
+        if built_idle:
+            raw_snap = _build_idle_office_state()
             snap = {k: v for k, v in raw_snap.items() if not str(k).startswith("_")}
         if not snap.get("tickets") or not (snap.get("tickets") or {}).get("tickets"):
             snap["tickets"] = _backlog_ticket_board.snapshot()
-        snap.setdefault("org_chart", _office_control.load_org_roster())
-        snap["office_control"] = _office_control.snapshot()
+        if "org_chart" not in snap:
+            snap["org_chart"] = _office_control.load_org_roster()
+        if not built_idle or "office_control" not in snap:
+            snap["office_control"] = _office_control.snapshot()
         self._send_json({"success": True, **snap})
 
     def _handle_team_office_control(self, query_params: Optional[Dict[str, List[str]]] = None) -> None:
