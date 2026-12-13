@@ -35,10 +35,48 @@ jobs:
         run: |
           cargo build --release
 
-      - name: Run Full Python Test Suite (All 37 Modules)
+      - name: Verify Win32 Sandbox Boundary Probe (Fail-closed gate)
+        run: |
+          python tools/ci_gate_runner.py sandbox-probe
+
+      - name: Run Win32 Sandbox Adversarial Test Suite (Assert Zero Skips)
+        run: |
+          python tools/ci_gate_runner.py sandbox-suite
+
+      - name: Execute M2a Adversarial Containment Matrix on Windows CI
         working-directory: research
         run: |
-          python -m unittest discover -s tests -v
+          python run_m2a_matrix.py
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "=== M2A MATRIX EXECUTION LOG ON FAILURE ==="
+            if (Test-Path ../docs/evidence/m2a_sandbox_raw.log) {
+              Get-Content ../docs/evidence/m2a_sandbox_raw.log
+            }
+            exit 1
+          }
+          foreach ($f in @("../docs/evidence/m2a_sandbox_results.json", "../docs/evidence/m2a_sandbox_raw.log")) {
+            if (-not (Test-Path $f) -or (Get-Item $f).Length -eq 0) {
+              Write-Error "FATAL: $f is missing or empty"
+              exit 1
+            }
+          }
+
+      - name: Upload Windows M2a Sandbox Evidence Artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-m2a-sandbox-evidence
+          path: |
+            docs/evidence/m2a_sandbox_results.json
+            docs/evidence/m2a_sandbox_raw.log
+          if-no-files-found: error
+
+      - name: Run Full Python Test Suite (Fail-Closed Floor & Allowlist Gate)
+        env:
+          PAI_USE_RUST_CORE: "1"
+          PAI_REQUIRE_RUST_CORE: "1"
+        run: |
+          python tools/ci_gate_runner.py full-suite
 
       - name: Run Shadow BA & BB Gate Tests
         run: |
@@ -172,46 +210,8 @@ jobs:
           fi
 
       - name: Differential Integration Test Suites (Rust Core vs Python Reference)
-        working-directory: research
         run: |
-          python -c "
-          import sys, os, unittest
-          sys.path.insert(0, 'tests')
-          sys.path.insert(0, '.')
-
-          ALLOWED_SKIP_REASONS = [
-              'Directory junctions are Windows-specific',
-          ]
-          if sys.platform == 'win32':
-              ALLOWED_SKIP_REASONS.extend([
-                  'Symlinks require privilege on Windows',
-                  'Symlinks not supported on this user/platform',
-                  'mklink /J not permitted in current environment',
-                  'mklink /J failed',
-              ])
-
-          for flag_val in ('0', '1'):
-              os.environ['PAI_USE_RUST_CORE'] = flag_val
-              print(f'=== RUNNING DIFFERENTIAL SUITES WITH PAI_USE_RUST_CORE={flag_val} ===')
-              loader = unittest.TestLoader()
-              suites = [
-                  loader.loadTestsFromName('test_bridge_differential'),
-                  loader.loadTestsFromName('test_ingest_differential'),
-                  loader.loadTestsFromName('test_updater_differential'),
-              ]
-              all_suite = unittest.TestSuite(suites)
-              runner = unittest.TextTestRunner(verbosity=2)
-              result = runner.run(all_suite)
-              if not result.wasSuccessful():
-                  sys.exit(f'FATAL: Differential tests failed with PAI_USE_RUST_CORE={flag_val} (failures={len(result.failures)}, errors={len(result.errors)})')
-              if result.testsRun < 45:
-                  sys.exit(f'FATAL: Expected at least 45 differential tests, but only {result.testsRun} were executed!')
-              for test_case, reason in result.skipped:
-                  reason_str = str(reason).strip()
-                  if not any(allowed in reason_str for allowed in ALLOWED_SKIP_REASONS):
-                      sys.exit(f'FATAL: Differential test \'{test_case}\' skipped with unauthorized reason: {reason_str}')
-              print(f'SUCCESS: All {result.testsRun} differential tests passed with PAI_USE_RUST_CORE={flag_val} ({len(result.skipped)} allowed skips).')
-          "
+          python tools/ci_gate_runner.py differential
 
       - name: Windows Real-Tree Parity Regression Gate (Adversarial Hazards & Shadow Verification)
         if: runner.os == 'Windows'
@@ -249,38 +249,12 @@ jobs:
           fi
 
       - name: Verify Bubblewrap Functional Check on Linux (Fail-closed gate)
-        working-directory: research
         run: |
-          python -c "
-          import shutil, sys
-          from sandbox_linux import is_bwrap_available, is_bwrap_functional, probe_linux_boundary
-          if not is_bwrap_available():
-              sys.exit('FATAL: bwrap executable not found in PATH on Linux CI')
-          if not is_bwrap_functional():
-              sys.exit('FATAL: is_bwrap_functional() returned False on Linux CI (unprivileged namespaces restricted or mount resolution failed)')
-          ok, msg = probe_linux_boundary()
-          if not ok:
-              sys.exit(f'FATAL: probe_linux_boundary() failed on Linux CI: {msg}')
-          print('Bubblewrap sandbox and behavioural probe verified successfully on Linux CI:', msg)
-          "
+          python tools/ci_gate_runner.py sandbox-probe
 
       - name: Run Linux Sandbox Adversarial Test Suite (Assert Zero Skips)
-        working-directory: research
         run: |
-          python -c "
-          import unittest, sys
-          loader = unittest.TestLoader()
-          suite = loader.loadTestsFromName('tests.test_sandbox_linux')
-          runner = unittest.TextTestRunner(verbosity=2)
-          result = runner.run(suite)
-          if not result.wasSuccessful():
-              sys.exit(f'FATAL: Linux sandbox tests failed (failures={len(result.failures)}, errors={len(result.errors)})')
-          if result.testsRun == 0:
-              sys.exit('FATAL: Zero Linux sandbox tests were executed!')
-          if len(result.skipped) > 0:
-              sys.exit(f'FATAL: {len(result.skipped)} Linux sandbox tests were skipped on Linux CI! Zero skips allowed on Linux host.')
-          print(f'All {result.testsRun} Linux sandbox tests ran and passed with ZERO skips.')
-          "
+          python tools/ci_gate_runner.py sandbox-suite
 
       - name: Execute M2a Adversarial Containment Matrix on Linux CI
         working-directory: research
@@ -308,9 +282,11 @@ jobs:
           cargo build --release
 
       - name: Run Full Test Suite on Linux (Procfs Telemetry & Bubblewrap Sandbox)
-        working-directory: research
+        env:
+          PAI_USE_RUST_CORE: "1"
+          PAI_REQUIRE_RUST_CORE: "1"
         run: |
-          python -m unittest discover -s tests -v
+          python tools/ci_gate_runner.py full-suite
 
       - name: Run Shadow BA & BB Gate Tests on Linux
         run: |
@@ -335,37 +311,151 @@ jobs:
           python pai.py route chat --explain-route
 
       - name: Differential Integration Test Suites (Rust Core vs Python Reference on Linux)
+        run: |
+          python tools/ci_gate_runner.py differential
+
+      - name: Run Cross-Platform Rust Verifier, Launcher & Payload Suites on Linux
+        run: |
+          python tools/test_rust_verifier_e2e.py -v
+          python tools/test_build_payload.py -v
+
+  packaging-ci:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'  # Pinned CI Python runtime (Finding DZ)
+
+      - name: Install Python dependencies
         working-directory: research
         run: |
+          python -m pip install --upgrade pip
+          if (Test-Path requirements.txt) { pip install -r requirements.txt }
+          pip install cryptography
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build Release Rust Binaries (pai-core, hugur-core, pai-launcher)
+        working-directory: core
+        run: |
+          cargo build --release --bin pai-core --bin hugur-core --bin pai-launcher
+
+      - name: Ensure Inno Setup Compiler
+        run: |
+          if (-not (Get-Command ISCC.exe -ErrorAction SilentlyContinue) -and -not (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup -y --no-progress
+          } else {
+            Write-Host "Inno Setup compiler already installed."
+          }
+
+      - name: Download and Verify Pinned Embeddable Python Zip
+        run: |
           python -c "
-          import sys, os, unittest
-          sys.path.insert(0, 'tests')
-          sys.path.insert(0, '.')
+          import hashlib, json, os, tempfile, urllib.request
+          from pathlib import Path
+          pins = json.loads(Path('packaging/release_pins.json').read_text(encoding='utf-8'))['python_embed']
+          version = pins['version']
+          url = pins['source_url']
+          expected_sha = pins['sha256'].lower()
+          dest = Path(tempfile.gettempdir()) / f'python-{version}-embed-amd64.zip'
+          print(f'Downloading {url} -> {dest}')
+          urllib.request.urlretrieve(url, dest)
+          h = hashlib.sha256()
+          with open(dest, 'rb') as f:
+              while chunk := f.read(65536):
+                  h.update(chunk)
+          actual = h.hexdigest().lower()
+          if actual != expected_sha:
+              dest.unlink(missing_ok=True)
+              raise SystemExit(f'FATAL: Python embed zip SHA-256 mismatch: got {actual}, expected {expected_sha}')
+          print(f'Verified {dest.name} SHA-256: {actual}')
+          "
 
-          ALLOWED_SKIP_REASONS = [
-              'Directory junctions are Windows-specific',
-          ]
+      - name: Build Rust Standalone Launcher (dist/bin/pai.exe)
+        run: |
+          python -c "
+          import subprocess, sys
+          proc = subprocess.run([sys.executable, 'packaging/build_launcher.py', '--out', 'dist/bin/pai.exe'], capture_output=True, text=True)
+          if proc.stdout:
+              print(proc.stdout, end='')
+          if proc.stderr:
+              print(proc.stderr, end='', file=sys.stderr)
+          if proc.returncode != 0:
+              tail = ' | '.join((proc.stderr or proc.stdout).strip().splitlines()[-10:])[:800]
+              print(f'::error title=build_launcher failed::{tail}')
+              sys.exit(proc.returncode)
+          "
 
-          for flag_val in ('0', '1'):
-              os.environ['PAI_USE_RUST_CORE'] = flag_val
-              print(f'=== RUNNING DIFFERENTIAL SUITES ON LINUX WITH PAI_USE_RUST_CORE={flag_val} ===')
-              loader = unittest.TestLoader()
-              suites = [
-                  loader.loadTestsFromName('test_bridge_differential'),
-                  loader.loadTestsFromName('test_ingest_differential'),
-                  loader.loadTestsFromName('test_updater_differential'),
-              ]
-              all_suite = unittest.TestSuite(suites)
-              runner = unittest.TextTestRunner(verbosity=2)
-              result = runner.run(all_suite)
-              if not result.wasSuccessful():
-                  sys.exit(f'FATAL: Linux differential tests failed with PAI_USE_RUST_CORE={flag_val} (failures={len(result.failures)}, errors={len(result.errors)})')
-              if result.testsRun < 45:
-                  sys.exit(f'FATAL: Expected at least 45 differential tests on Linux, but only {result.testsRun} were executed!')
-              for test_case, reason in result.skipped:
-                  reason_str = str(reason).strip()
-                  if not any(allowed in reason_str for allowed in ALLOWED_SKIP_REASONS):
-                      sys.exit(f'FATAL: Linux differential test \'{test_case}\' skipped with unauthorized reason: {reason_str}')
-              print(f'SUCCESS: All {result.testsRun} differential tests passed on Linux with PAI_USE_RUST_CORE={flag_val} ({len(result.skipped)} allowed skips).')
+      - name: Run Rust Verifier & Launcher E2E Suite (Zero Skips)
+        run: |
+          python -c "
+          import sys, unittest
+          sys.path.insert(0, 'tools')
+          suite = unittest.TestLoader().loadTestsFromName('test_rust_verifier_e2e')
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          if not result.wasSuccessful() or result.testsRun == 0 or len(result.skipped) > 0:
+              for test, tb in result.failures + result.errors:
+                  msg = ' | '.join(tb.strip().splitlines()[-4:])[:500]
+                  print(f'::error title=test_rust_verifier_e2e {test}::{msg}')
+              for test, reason in result.skipped:
+                  print(f'::error title=test_rust_verifier_e2e skipped {test}::{reason}')
+              sys.exit(f'FATAL: test_rust_verifier_e2e failed (run={result.testsRun}, failures={len(result.failures)}, errors={len(result.errors)}, skipped={len(result.skipped)})')
+          "
+
+      - name: Run Payload Builder Suite (Zero Unauthorized Skips)
+        run: |
+          python -c "
+          import sys, unittest
+          sys.path.insert(0, 'tools')
+          ALLOWED_SKIPS = ('Symlinks not permitted by OS user privileges',)
+          suite = unittest.TestLoader().loadTestsFromName('test_build_payload')
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          bad_skips = [(t, r) for t, r in result.skipped if not any(a in str(r) for a in ALLOWED_SKIPS)]
+          if not result.wasSuccessful() or result.testsRun == 0 or bad_skips:
+              for test, tb in result.failures + result.errors:
+                  msg = ' | '.join(tb.strip().splitlines()[-4:])[:500]
+                  print(f'::error title=test_build_payload {test}::{msg}')
+              for test, reason in bad_skips:
+                  print(f'::error title=test_build_payload skipped {test}::{reason}')
+              sys.exit(f'FATAL: test_build_payload failed (run={result.testsRun}, failures={len(result.failures)}, errors={len(result.errors)}, bad_skips={bad_skips})')
+          "
+
+      - name: Run Launcher, Portable Zip & Batch Installer Suite (Zero Skips)
+        run: |
+          python -c "
+          import sys, unittest
+          sys.path.insert(0, 'tools')
+          suite = unittest.TestLoader().loadTestsFromName('test_launcher_and_zip')
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          if not result.wasSuccessful() or result.testsRun == 0 or len(result.skipped) > 0:
+              for test, tb in result.failures + result.errors:
+                  msg = ' | '.join(tb.strip().splitlines()[-4:])[:500]
+                  print(f'::error title=test_launcher_and_zip {test}::{msg}')
+              for test, reason in result.skipped:
+                  print(f'::error title=test_launcher_and_zip skipped {test}::{reason}')
+              sys.exit(f'FATAL: test_launcher_and_zip failed (run={result.testsRun}, failures={len(result.failures)}, errors={len(result.errors)}, skipped={len(result.skipped)})')
+          "
+
+      - name: Run Inno Setup Installer P5 Suite (Zero Skips)
+        run: |
+          python -c "
+          import sys, unittest
+          sys.path.insert(0, 'tools')
+          suite = unittest.TestLoader().loadTestsFromName('test_installer_p5')
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          if not result.wasSuccessful() or result.testsRun == 0 or len(result.skipped) > 0:
+              for test, tb in result.failures + result.errors:
+                  msg = ' | '.join(tb.strip().splitlines()[-4:])[:500]
+                  print(f'::error title=test_installer_p5 {test}::{msg}')
+              for test, reason in result.skipped:
+                  print(f'::error title=test_installer_p5 skipped {test}::{reason}')
+              sys.exit(f'FATAL: test_installer_p5 failed (run={result.testsRun}, failures={len(result.failures)}, errors={len(result.errors)}, skipped={len(result.skipped)})')
           "
 
