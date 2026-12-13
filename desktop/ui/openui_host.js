@@ -27,13 +27,27 @@
    * Split assistant text into ordered `{ type: "markdown" | "openui", content, complete }` segments.
    * Supports both fenced ```openui-lang blocks (including unclosed blocks while streaming)
    * and bare top-level `root = Card(...)` programs if the model omits fences.
+   * When an optional `scanState` object is supplied during streaming, completed prefix segments
+   * are reused without re-splitting from line 0.
    */
-  function parseHybridSegments(rawText, isStreaming) {
+  function parseHybridSegments(rawText, isStreaming, scanState) {
     const text = String(rawText || "");
-    if (!text.trim()) return [];
+    if (!text.trim()) {
+      if (scanState && typeof scanState === "object") {
+        scanState.committedOffset = 0;
+        scanState.committedPrefix = "";
+        scanState.committedSegments = [];
+      }
+      return [];
+    }
 
     // Fast path: bare openui-lang program without fences
     if (!text.includes("```") && /^\s*root\s*=\s*(?:Card|Stack)\s*\(/m.test(text)) {
+      if (scanState && typeof scanState === "object") {
+        scanState.committedOffset = 0;
+        scanState.committedPrefix = "";
+        scanState.committedSegments = [];
+      }
       const m = text.match(/^\s*root\s*=\s*(?:Card|Stack)\s*\(/m);
       const idx = m ? m.index : 0;
       const prefix = text.slice(0, idx).trim();
@@ -44,12 +58,31 @@
       return segs;
     }
 
-    const lines = text.split(/\r?\n/);
-    const segments = [];
+    let startOffset = 0;
+    let segments = [];
+    if (
+      scanState &&
+      typeof scanState === "object" &&
+      scanState.committedOffset > 0 &&
+      typeof scanState.committedPrefix === "string" &&
+      scanState.committedPrefix.length === scanState.committedOffset &&
+      Array.isArray(scanState.committedSegments) &&
+      text.startsWith(scanState.committedPrefix)
+    ) {
+      startOffset = scanState.committedOffset;
+      segments = scanState.committedSegments.slice();
+    } else if (scanState && typeof scanState === "object") {
+      scanState.committedOffset = 0;
+      scanState.committedPrefix = "";
+      scanState.committedSegments = [];
+    }
+
     let mdBuf = [];
     let uiBuf = [];
     let inOpenUI = false;
     let inOtherFence = false;
+    let nextCommittedOffset = startOffset;
+    let nextCommittedSegments = null;
 
     const flushMd = () => {
       const joined = mdBuf.join("\n").trim();
@@ -63,17 +96,30 @@
       if (cleaned) segments.push({ type: "openui", content: cleaned, complete: !!complete });
     };
 
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i];
+    let pos = startOffset;
+    const len = text.length;
+    while (pos < len) {
+      const nlIdx = text.indexOf("\n", pos);
+      const hasNewline = nlIdx !== -1;
+      const lineEnd = hasNewline ? nlIdx + 1 : len;
+      const rawEnd = hasNewline && nlIdx > pos && text.charCodeAt(nlIdx - 1) === 13
+        ? nlIdx - 1
+        : (hasNewline ? nlIdx : len);
+      const line = text.slice(pos, rawEnd);
       const trimmed = line.trim();
 
       if (inOpenUI) {
         if (_FENCE_CLOSE.test(trimmed)) {
           inOpenUI = false;
           flushUi(true);
+          if (scanState && typeof scanState === "object" && (hasNewline || !isStreaming)) {
+            nextCommittedOffset = lineEnd;
+            nextCommittedSegments = segments.slice();
+          }
         } else {
           uiBuf.push(line);
         }
+        pos = lineEnd;
         continue;
       }
 
@@ -82,22 +128,30 @@
         if (_FENCE_CLOSE.test(trimmed)) {
           inOtherFence = false;
         }
+        pos = lineEnd;
         continue;
       }
 
       if (_OPENUI_FENCE_START.test(trimmed)) {
         flushMd();
+        if (scanState && typeof scanState === "object" && hasNewline) {
+          nextCommittedOffset = pos;
+          nextCommittedSegments = segments.slice();
+        }
         inOpenUI = true;
+        pos = lineEnd;
         continue;
       }
 
       if (trimmed.startsWith("```")) {
         inOtherFence = true;
         mdBuf.push(line);
+        pos = lineEnd;
         continue;
       }
 
       mdBuf.push(line);
+      pos = lineEnd;
     }
 
     if (inOpenUI) {
@@ -105,6 +159,13 @@
     } else {
       flushMd();
     }
+
+    if (scanState && typeof scanState === "object" && nextCommittedSegments && nextCommittedOffset > startOffset) {
+      scanState.committedOffset = nextCommittedOffset;
+      scanState.committedPrefix = text.slice(0, nextCommittedOffset);
+      scanState.committedSegments = nextCommittedSegments;
+    }
+
     return segments;
   }
 
@@ -201,26 +262,16 @@
     );
   }
 
-  function _createOpenUIElement(opts) {
+  function _buildHandleAction(getOnContinueChat) {
     const OUI = global.__HugurOpenUI;
-    if (!OUI) return null;
-    const { React, Renderer, ErrorBoundary, ThemeProvider, hugurFullLibrary } = OUI;
-    const {
-      response,
-      isStreaming,
-      initialState,
-      onStateUpdate,
-      onContinueChat,
-      onError,
-      onConfirmMutation,
-    } = opts;
-
-    const handleAction = (ev) => {
+    return (ev) => {
       if (!ev || typeof ev !== "object") return;
       const t = String(ev.type || "").toLowerCase();
       if (t === "open_url") {
         const rawUrl = ev.params?.url || ev.url || "";
-        const safe = typeof global.sanitizeUrl === "function" ? global.sanitizeUrl(rawUrl) : OUI.sanitizeHref(rawUrl);
+        const safe = typeof global.sanitizeUrl === "function"
+          ? global.sanitizeUrl(rawUrl)
+          : (OUI && typeof OUI.sanitizeHref === "function" ? OUI.sanitizeHref(rawUrl) : "#");
         if (safe && safe !== "#") {
           try {
             if (typeof global.hugurOpenExternalUrl === "function" && /^https?:\/\//i.test(safe)) {
@@ -242,17 +293,43 @@
         t === "custom"
       ) {
         const msg = _formatFormSubmissionMessage(ev);
+        const onContinueChat = typeof getOnContinueChat === "function" ? getOnContinueChat() : null;
         if (msg && typeof onContinueChat === "function") {
           onContinueChat(msg, ev);
         }
       }
     };
+  }
 
-    const toolProvider = _buildToolProvider(onConfirmMutation);
+  function _createOpenUIElement(opts, record, normalizedResponse, themeMode) {
+    const OUI = global.__HugurOpenUI;
+    if (!OUI) return null;
+    const { React, Renderer, ErrorBoundary, ThemeProvider, hugurFullLibrary } = OUI;
+    const {
+      response,
+      isStreaming,
+      initialState,
+      onStateUpdate,
+      onContinueChat,
+      onError,
+      onConfirmMutation,
+    } = opts;
 
-    const cleanedResponse = stripScriptsMarker(response);
+    const handleAction = record && record.handleAction
+      ? record.handleAction
+      : _buildHandleAction(() => onContinueChat);
+
+    const toolProvider = record && record.toolProvider
+      ? record.toolProvider
+      : _buildToolProvider(onConfirmMutation);
+
+    const cleanResponse = typeof normalizedResponse === "string"
+      ? normalizedResponse
+      : stripScriptsMarker(response);
+    const mode = themeMode || _currentThemeMode();
+
     const rendererEl = React.createElement(Renderer, {
-      response: cleanedResponse,
+      response: cleanResponse,
       library: hugurFullLibrary,
       isStreaming: !!isStreaming,
       initialState: initialState || undefined,
@@ -265,14 +342,14 @@
     const contentEl = ErrorBoundary
       ? React.createElement(
           ErrorBoundary,
-          { resetKey: cleanedResponse, onError: onError || undefined },
+          { resetKey: cleanResponse, onError: onError || undefined },
           rendererEl
         )
       : rendererEl;
 
     return React.createElement(
       ThemeProvider,
-      { mode: _currentThemeMode() },
+      { mode },
       React.createElement("div", { className: "hugur-openui-root" }, contentEl)
     );
   }
@@ -288,28 +365,62 @@
     mountOrUpdate(containerEl, opts) {
       if (!containerEl) return false;
       const OUI = global.__HugurOpenUI;
+      const normalizedResponse = stripScriptsMarker((opts && opts.response) || "");
       if (!this.isAvailable()) {
         // Fallback when bundle failed to load: render preformatted openui-lang source cleanly
+        if (containerEl._hugurFallbackResponse === normalizedResponse && containerEl.querySelector("pre.hugur-openui-source-pre")) {
+          return false;
+        }
         containerEl.innerHTML = `<pre class="hugur-openui-source-pre"></pre>`;
         const pre = containerEl.querySelector("pre");
-        if (pre) pre.textContent = stripScriptsMarker(opts.response || "");
+        if (pre) pre.textContent = normalizedResponse;
+        containerEl._hugurFallbackResponse = normalizedResponse;
         return false;
       }
 
+      const streamingFlag = !!(opts && opts.isStreaming);
+      const themeMode = _currentThemeMode();
       let record = _mountedRoots.get(containerEl);
       if (!record) {
         containerEl.classList.add("hugur-openui-slot");
         const reactRoot = OUI.createRoot(containerEl);
-        record = { reactRoot, lastOpts: opts };
+        record = {
+          reactRoot,
+          lastOpts: opts,
+          hasRendered: false,
+          lastNormalizedResponse: undefined,
+          lastIsStreaming: undefined,
+          lastThemeMode: undefined,
+          handleAction: null,
+          toolProvider: null,
+        };
+        record.handleAction = _buildHandleAction(() => record.lastOpts && record.lastOpts.onContinueChat);
+        record.toolProvider = _buildToolProvider((toolName, args, hitlInfo) => {
+          const cb = record.lastOpts && record.lastOpts.onConfirmMutation;
+          return typeof cb === "function" ? cb(toolName, args, hitlInfo) : false;
+        });
         _mountedRoots.set(containerEl, record);
       } else {
         record.lastOpts = opts;
       }
       containerEl._hugurOpenUIOwner = true;
 
-      const el = _createOpenUIElement(opts);
+      if (
+        record.hasRendered &&
+        record.lastNormalizedResponse === normalizedResponse &&
+        record.lastIsStreaming === streamingFlag &&
+        record.lastThemeMode === themeMode
+      ) {
+        return true;
+      }
+
+      const el = _createOpenUIElement(opts, record, normalizedResponse, themeMode);
       if (el) {
         record.reactRoot.render(el);
+        record.hasRendered = true;
+        record.lastNormalizedResponse = normalizedResponse;
+        record.lastIsStreaming = streamingFlag;
+        record.lastThemeMode = themeMode;
       }
       return true;
     },
@@ -357,6 +468,9 @@
           } catch (_) {}
           _mountedRoots.delete(node);
         }
+        if (node && "_hugurFallbackResponse" in node) {
+          delete node._hugurFallbackResponse;
+        }
       }
 
       if (hadFocus && fallbackTarget && fallbackTarget.isConnected && typeof fallbackTarget.focus === "function") {
@@ -373,11 +487,22 @@
     },
 
     refreshAllThemes() {
+      const themeMode = _currentThemeMode();
       document.querySelectorAll(".hugur-openui-slot").forEach((slot) => {
         const record = _mountedRoots.get(slot);
         if (record && record.reactRoot && record.lastOpts) {
-          const el = _createOpenUIElement(record.lastOpts);
-          if (el) record.reactRoot.render(el);
+          if (record.hasRendered && record.lastThemeMode === themeMode) {
+            return;
+          }
+          const normalizedResponse = stripScriptsMarker(record.lastOpts.response || "");
+          const el = _createOpenUIElement(record.lastOpts, record, normalizedResponse, themeMode);
+          if (el) {
+            record.reactRoot.render(el);
+            record.hasRendered = true;
+            record.lastNormalizedResponse = normalizedResponse;
+            record.lastIsStreaming = !!record.lastOpts.isStreaming;
+            record.lastThemeMode = themeMode;
+          }
         }
       });
     },

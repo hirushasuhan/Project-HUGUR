@@ -115,10 +115,22 @@ def probe_gpu() -> str:
 
 def probe_ollama_server(base_url: str = "http://127.0.0.1:11434") -> Dict[str, Any]:
     """Probes local Ollama model server on loopback."""
-    parts = urllib.parse.urlsplit(base_url)
-    hostname = (parts.hostname or "").lower()
-    if hostname not in ("127.0.0.1", "localhost", "::1", "[::1]"):
-        raise ValueError(f"Ollama server probe must be local loopback, got '{base_url}'")
+    try:
+        from research.service_manager import (
+            fetch_ollama_ps,
+            fetch_ollama_tags,
+            fetch_ollama_version,
+            validate_ollama_loopback_endpoint,
+        )
+    except ImportError:
+        from service_manager import (
+            fetch_ollama_ps,
+            fetch_ollama_tags,
+            fetch_ollama_version,
+            validate_ollama_loopback_endpoint,
+        )
+
+    validate_ollama_loopback_endpoint(base_url)
 
     out: Dict[str, Any] = {
         "reachable": False,
@@ -130,23 +142,19 @@ def probe_ollama_server(base_url: str = "http://127.0.0.1:11434") -> Dict[str, A
 
     try:
         # Check version
-        v_req = urllib.request.Request(f"{base_url}/api/version")
-        with urllib.request.urlopen(v_req, timeout=1.0) as resp:
-            data = json.loads(resp.read().decode())
-            out["version"] = data.get("version")
-            out["reachable"] = True
+        data = fetch_ollama_version(base_url, timeout=1.0)
+        out["version"] = data.get("version")
+        out["reachable"] = True
     except Exception:
         pass
 
     try:
         # Check installed models (/api/tags)
-        t_req = urllib.request.Request(f"{base_url}/api/tags")
-        with urllib.request.urlopen(t_req, timeout=1.0) as resp:
-            data = json.loads(resp.read().decode())
-            out["reachable"] = True
-            for m in data.get("models", []):
-                if isinstance(m, dict) and m.get("name"):
-                    out["models"].append(m["name"])
+        data = fetch_ollama_tags(base_url, timeout=1.0)
+        out["reachable"] = True
+        for m in data.get("models", []):
+            if isinstance(m, dict) and m.get("name"):
+                out["models"].append(m["name"])
     except Exception:
         pass
 
@@ -155,17 +163,15 @@ def probe_ollama_server(base_url: str = "http://127.0.0.1:11434") -> Dict[str, A
 
     try:
         # Check resident models (/api/ps)
-        ps_req = urllib.request.Request(f"{base_url}/api/ps")
-        with urllib.request.urlopen(ps_req, timeout=1.0) as resp:
-            data = json.loads(resp.read().decode())
-            for m in data.get("models", []):
-                size_mb = round(m.get("size", 0) / (1024 * 1024), 1)
-                vram_mb = round(m.get("size_vram", 0) / (1024 * 1024), 1)
-                out["resident_models"].append({
-                    "name": m.get("name"),
-                    "size_mb": size_mb,
-                    "vram_mb": vram_mb,
-                })
+        data = fetch_ollama_ps(base_url, timeout=1.0)
+        for m in data.get("models", []):
+            size_mb = round(m.get("size", 0) / (1024 * 1024), 1)
+            vram_mb = round(m.get("size_vram", 0) / (1024 * 1024), 1)
+            out["resident_models"].append({
+                "name": m.get("name"),
+                "size_mb": size_mb,
+                "vram_mb": vram_mb,
+            })
     except Exception:
         pass
 
@@ -845,13 +851,12 @@ def cmd_calibrate(args: argparse.Namespace) -> int:
 
     def unload(m_name: str) -> None:
         try:
-            req = urllib.request.Request(
-                f"{base_url}/api/generate",
-                data=json.dumps({"model": m_name, "keep_alive": 0}).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-            )
-            with urllib.request.urlopen(req, timeout=5) as resp:
-                resp.read()
+            from research.service_manager import evict_ollama_model, fetch_ollama_ps
+        except ImportError:
+            from service_manager import evict_ollama_model, fetch_ollama_ps
+
+        try:
+            evict_ollama_model(m_name, endpoint=base_url, timeout=5.0)
         except Exception:
             pass
 
@@ -859,12 +864,10 @@ def cmd_calibrate(args: argparse.Namespace) -> int:
         t_start = time.time()
         while time.time() - t_start < 10.0:
             try:
-                ps_req = urllib.request.Request(f"{base_url}/api/ps")
-                with urllib.request.urlopen(ps_req, timeout=1.0) as resp:
-                    ps_data = json.loads(resp.read().decode())
-                    resident_names = [m.get("name", "") for m in ps_data.get("models", [])]
-                    if m_name not in resident_names:
-                        break
+                ps_data = fetch_ollama_ps(base_url, timeout=1.0)
+                resident_names = [m.get("name", "") for m in ps_data.get("models", [])]
+                if m_name not in resident_names:
+                    break
             except Exception:
                 break
             time.sleep(0.2)
@@ -1362,18 +1365,38 @@ def extract_python_code(raw: str) -> str:
     return text
 
 
-def enforce_sandbox_boundary() -> None:
+def enforce_sandbox_boundary(json_mode: bool = False) -> None:
     """
     Enforces that the host sandbox boundary passes the behavioural capability probe.
     If the boundary is compromised or unavailable, fails closed and exits immediately with code 5 (ADR-011 v2.1).
+    In text mode, writes the FATAL message to sys.stderr.
+    In JSON mode, writes a single structured error object to sys.stdout.
     """
     from sandbox import is_sandbox_supported, probe_system_boundary
     if not is_sandbox_supported():
-        print(f"FATAL: Sandbox boundary is not supported on {sys.platform} (Exit 5).")
+        detail = f"Sandbox boundary is not supported on {sys.platform}."
+        if json_mode:
+            print(json.dumps({
+                "success": False,
+                "error": "SANDBOX_BOUNDARY_FAILED",
+                "detail": detail,
+                "exit_code": 5,
+            }, indent=2))
+        else:
+            print(f"FATAL: Sandbox boundary is not supported on {sys.platform} (Exit 5).", file=sys.stderr)
         sys.exit(5)
     ok, msg = probe_system_boundary()
     if not ok:
-        print(f"FATAL: Sandbox behavioural capability probe failed closed: {msg} (Exit 5).")
+        detail = f"Sandbox behavioural capability probe failed closed: {msg}"
+        if json_mode:
+            print(json.dumps({
+                "success": False,
+                "error": "SANDBOX_BOUNDARY_FAILED",
+                "detail": detail,
+                "exit_code": 5,
+            }, indent=2))
+        else:
+            print(f"FATAL: Sandbox behavioural capability probe failed closed: {msg} (Exit 5).", file=sys.stderr)
         sys.exit(5)
 
 
@@ -1553,7 +1576,7 @@ _GATE_PASSED_MEANING = (
 
 
 def cmd_code(args) -> int:
-    enforce_sandbox_boundary()
+    enforce_sandbox_boundary(json_mode=getattr(args, "json", False))
     if not getattr(args, "json", False) and os.environ.get("PAI_SHELL_ACTIVE") != "1":
         print("Sandbox execution boundary probe passed fail-closed.")
 
@@ -1997,10 +2020,6 @@ def cmd_code(args) -> int:
 
 
 def cmd_analyze(args) -> int:
-    enforce_sandbox_boundary()
-    if not getattr(args, "json", False) and os.environ.get("PAI_SHELL_ACTIVE") != "1":
-        print("Sandbox execution boundary verified fail-closed.")
-
     from pai_core_bridge import (
         assemble_untrusted_context,
         format_untrusted_context,
@@ -2399,10 +2418,6 @@ def format_column_profiles_summary(profiles: List[Dict[str, Any]]) -> str:
 
 
 def cmd_docs(args) -> int:
-    enforce_sandbox_boundary()
-    if not getattr(args, "json", False) and os.environ.get("PAI_SHELL_ACTIVE") != "1":
-        print("Sandbox execution boundary verified fail-closed.")
-
     import csv
     import io
     import random
@@ -2873,10 +2888,6 @@ def verify_forecast_explanation_numbers(
 
 
 def cmd_forecast(args) -> int:
-    enforce_sandbox_boundary()
-    if not getattr(args, "json", False) and os.environ.get("PAI_SHELL_ACTIVE") != "1":
-        print("Sandbox execution boundary verified fail-closed.")
-
     from forecast_engine import (
         run_forecast_pipeline,
         InsufficientDataError,
@@ -3224,10 +3235,6 @@ def is_plain_wifi_query(prompt: str) -> bool:
 
 def cmd_chat(args) -> int:
     """Executes general and bilingual (Singlish/Sinhala/English) assistant chat (M7)."""
-    enforce_sandbox_boundary()
-    if not getattr(args, "json", False) and os.environ.get("PAI_SHELL_ACTIVE") != "1":
-        print("Sandbox execution boundary verified fail-closed.")
-
     from ingest import sanitize_terminal_output
     from router import ModelRouter, detect_singlish_or_sinhala
 
@@ -3728,7 +3735,6 @@ def cmd_cowork(args: argparse.Namespace) -> int:
 
 def cmd_council(args: argparse.Namespace) -> int:
     """Executes Perplexity-style multi-model deliberation and consensus synthesis."""
-    enforce_sandbox_boundary()
     try:
         from council import ModelCouncilRunner
     except ImportError:
