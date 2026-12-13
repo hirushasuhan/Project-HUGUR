@@ -22,14 +22,6 @@ if str(REPO_ROOT) not in sys.path:
 import desktop.bridge_server as bs
 
 
-def _make_urlopen_response(payload: dict) -> MagicMock:
-    resp = MagicMock()
-    resp.read.return_value = json.dumps(payload).encode("utf-8")
-    resp.__enter__.return_value = resp
-    resp.__exit__.return_value = False
-    return resp
-
-
 def _write_manifest_and_blob(models_root: Path, model_name: str, tag: str, digest_suffix: str) -> None:
     manifest_dir = models_root / "manifests" / "registry.ollama.ai" / "library" / model_name
     manifest_dir.mkdir(parents=True, exist_ok=True)
@@ -102,22 +94,20 @@ class TestLocalModelsCache(unittest.TestCase):
                 config_reads += 1
             return real_read_text(path_self, *args, **kwargs)
 
-        def fake_urlopen(req, timeout=1.5):
+        def fake_fetch_tags(*args, **kwargs):
             nonlocal http_calls
             http_calls += 1
-            return _make_urlopen_response(
-                {
-                    "models": [
-                        {"name": "zeta:latest", "size": 2 * 1024 ** 3, "modified_at": "2026-01-01T00:00:00Z"},
-                        {"name": "alpha:latest", "size": 1024 ** 3, "modified_at": "2026-01-02T00:00:00Z"},
-                    ]
-                }
-            )
+            return {
+                "models": [
+                    {"name": "zeta:latest", "size": 2 * 1024 ** 3, "modified_at": "2026-01-01T00:00:00Z"},
+                    {"name": "alpha:latest", "size": 1024 ** 3, "modified_at": "2026-01-02T00:00:00Z"},
+                ]
+            }
 
         with patch.object(bs, "get_pai_config_path", return_value=self.cfg_path), \
              patch.object(bs, "_is_ephemeral_temp_path", return_value=False), \
              patch.object(bs, "get_installed_image_models", return_value=[]), \
-             patch.object(bs.urllib.request, "urlopen", side_effect=fake_urlopen), \
+             patch.object(bs, "fetch_ollama_tags", side_effect=fake_fetch_tags), \
              patch.object(Path, "read_text", counting_read_text):
             first_models, first_online = bs.get_all_installed_local_models()
             self.assertTrue(first_online)
@@ -147,22 +137,20 @@ class TestLocalModelsCache(unittest.TestCase):
         bs.set_current_model("alpha:latest")
         http_calls = 0
 
-        def fake_urlopen(req, timeout=1.5):
+        def fake_fetch_tags(*args, **kwargs):
             nonlocal http_calls
             http_calls += 1
-            return _make_urlopen_response(
-                {
-                    "models": [
-                        {"name": "alpha:latest", "size": 1024 ** 3, "modified_at": ""},
-                        {"name": "beta:7b", "size": 2 * 1024 ** 3, "modified_at": ""},
-                    ]
-                }
-            )
+            return {
+                "models": [
+                    {"name": "alpha:latest", "size": 1024 ** 3, "modified_at": ""},
+                    {"name": "beta:7b", "size": 2 * 1024 ** 3, "modified_at": ""},
+                ]
+            }
 
         with patch.object(bs, "get_model_storage_path", return_value=str(self.models_root)), \
              patch.object(bs, "get_known_storage_roots", return_value=[]), \
              patch.object(bs, "get_installed_image_models", return_value=[]), \
-             patch.object(bs.urllib.request, "urlopen", side_effect=fake_urlopen):
+             patch.object(bs, "fetch_ollama_tags", side_effect=fake_fetch_tags):
             m1, _ = bs.get_all_installed_local_models()
             self.assertEqual({m["name"]: m["is_active"] for m in m1}, {"alpha:latest": True, "beta:7b": False})
 
@@ -178,18 +166,18 @@ class TestLocalModelsCache(unittest.TestCase):
         now = [100.0]
         http_calls = 0
 
-        def fake_urlopen(req, timeout=1.5):
+        def fake_fetch_tags(*args, **kwargs):
             nonlocal http_calls
             http_calls += 1
             if http_calls == 1:
                 raise OSError("Connection refused")
-            return _make_urlopen_response({"models": [{"name": "recovered:1b", "size": 1024 ** 3, "modified_at": ""}]})
+            return {"models": [{"name": "recovered:1b", "size": 1024 ** 3, "modified_at": ""}]}
 
         with patch.object(bs.time, "monotonic", side_effect=lambda: now[0]), \
              patch.object(bs, "get_model_storage_path", return_value=str(self.models_root)), \
              patch.object(bs, "get_known_storage_roots", return_value=[]), \
              patch.object(bs, "get_installed_image_models", return_value=[]), \
-             patch.object(bs.urllib.request, "urlopen", side_effect=fake_urlopen):
+             patch.object(bs, "fetch_ollama_tags", side_effect=fake_fetch_tags):
             models1, online1 = bs.get_all_installed_local_models()
             self.assertFalse(online1)
             self.assertEqual(models1, [])
@@ -215,13 +203,13 @@ class TestLocalModelsCache(unittest.TestCase):
         release_scan = threading.Event()
         lock = threading.Lock()
 
-        def slow_urlopen(req, timeout=1.5):
+        def slow_fetch_tags(*args, **kwargs):
             nonlocal http_calls
             with lock:
                 http_calls += 1
             scan_started.set()
             release_scan.wait(timeout=5.0)
-            return _make_urlopen_response({"models": [{"name": "shared:3b", "size": 1024 ** 3, "modified_at": ""}]})
+            return {"models": [{"name": "shared:3b", "size": 1024 ** 3, "modified_at": ""}]}
 
         results = []
         errors = []
@@ -237,7 +225,7 @@ class TestLocalModelsCache(unittest.TestCase):
         with patch.object(bs, "get_model_storage_path", return_value=str(self.models_root)), \
              patch.object(bs, "get_known_storage_roots", return_value=[]), \
              patch.object(bs, "get_installed_image_models", return_value=[]), \
-             patch.object(bs.urllib.request, "urlopen", side_effect=slow_urlopen):
+             patch.object(bs, "fetch_ollama_tags", side_effect=slow_fetch_tags):
             threads = [threading.Thread(target=worker) for _ in range(8)]
             for t in threads:
                 t.start()
@@ -259,20 +247,20 @@ class TestLocalModelsCache(unittest.TestCase):
         release_scan = threading.Event()
         call_num = [0]
 
-        def fake_urlopen(req, timeout=1.5):
+        def fake_fetch_tags(*args, **kwargs):
             call_num[0] += 1
             if call_num[0] == 1:
                 scan_started.set()
                 release_scan.wait(timeout=5.0)
-                return _make_urlopen_response({"models": [{"name": "stale:1b", "size": 1024 ** 3, "modified_at": ""}]})
-            return _make_urlopen_response({"models": [{"name": "fresh:2b", "size": 1024 ** 3, "modified_at": ""}]})
+                return {"models": [{"name": "stale:1b", "size": 1024 ** 3, "modified_at": ""}]}
+            return {"models": [{"name": "fresh:2b", "size": 1024 ** 3, "modified_at": ""}]}
 
         first_res = []
 
         with patch.object(bs, "get_model_storage_path", return_value=str(self.models_root)), \
              patch.object(bs, "get_known_storage_roots", return_value=[]), \
              patch.object(bs, "get_installed_image_models", return_value=[]), \
-             patch.object(bs.urllib.request, "urlopen", side_effect=fake_urlopen):
+             patch.object(bs, "fetch_ollama_tags", side_effect=fake_fetch_tags):
             t = threading.Thread(target=lambda: first_res.append(bs.get_all_installed_local_models()))
             t.start()
             self.assertTrue(scan_started.wait(timeout=5.0))
@@ -295,7 +283,7 @@ class TestLocalModelsCache(unittest.TestCase):
              patch.object(bs, "get_known_storage_roots", return_value=[]), \
              patch.object(bs, "get_installed_image_models", return_value=[]), \
              patch.object(bs, "ensure_ollama_server", return_value=False), \
-             patch.object(bs.urllib.request, "urlopen", side_effect=OSError("offline")):
+             patch.object(bs, "fetch_ollama_tags", side_effect=OSError("offline")):
             # Populate cache while both models exist
             before, _ = bs.get_all_installed_local_models()
             self.assertEqual([m["name"] for m in before], ["deleteme:1b", "keeper:2b"])
@@ -313,7 +301,7 @@ class TestLocalModelsCache(unittest.TestCase):
         with patch.object(bs, "_get_installed_image_models_path", return_value=img_cfg), \
              patch.object(bs, "get_model_storage_path", return_value=str(self.models_root)), \
              patch.object(bs, "get_known_storage_roots", return_value=[]), \
-             patch.object(bs.urllib.request, "urlopen", side_effect=OSError("offline")):
+             patch.object(bs, "fetch_ollama_tags", side_effect=OSError("offline")):
             m1, _ = bs.get_all_installed_local_models()
             self.assertEqual(m1, [])
 
@@ -328,7 +316,7 @@ class TestLocalModelsCache(unittest.TestCase):
         with patch.object(bs, "get_pai_config_path", return_value=self.cfg_path), \
              patch.object(bs, "_is_ephemeral_temp_path", return_value=False), \
              patch.object(bs, "get_installed_image_models", return_value=[]), \
-             patch.object(bs.urllib.request, "urlopen", side_effect=OSError("offline")):
+             patch.object(bs, "fetch_ollama_tags", side_effect=OSError("offline")):
             m1, _ = bs.get_all_installed_local_models()
             self.assertEqual(m1, [])
 
@@ -342,16 +330,16 @@ class TestLocalModelsCache(unittest.TestCase):
         rec_cfg = self.state_dir / "recommended_models.json"
         http_calls = 0
 
-        def fake_urlopen(req, timeout=1.5):
+        def fake_fetch_tags(*args, **kwargs):
             nonlocal http_calls
             http_calls += 1
-            return _make_urlopen_response({"models": [{"name": "llama3.2:3b", "size": 2 * 1024 ** 3, "modified_at": ""}]})
+            return {"models": [{"name": "llama3.2:3b", "size": 2 * 1024 ** 3, "modified_at": ""}]}
 
         with patch.object(bs, "get_recommended_catalog_path", return_value=rec_cfg), \
              patch.object(bs, "get_model_storage_path", return_value=str(self.models_root)), \
              patch.object(bs, "get_known_storage_roots", return_value=[]), \
              patch.object(bs, "get_installed_image_models", return_value=[]), \
-             patch.object(bs.urllib.request, "urlopen", side_effect=fake_urlopen):
+             patch.object(bs, "fetch_ollama_tags", side_effect=fake_fetch_tags):
             bs.get_all_installed_local_models()
             self.assertEqual(http_calls, 1)
 
@@ -409,15 +397,15 @@ class TestLocalModelsCache(unittest.TestCase):
     def test_force_refresh_bypasses_cache(self):
         http_calls = 0
 
-        def fake_urlopen(req, timeout=1.5):
+        def fake_fetch_tags(*args, **kwargs):
             nonlocal http_calls
             http_calls += 1
-            return _make_urlopen_response({"models": [{"name": f"m{http_calls}:latest", "size": 1024 ** 3, "modified_at": ""}]})
+            return {"models": [{"name": f"m{http_calls}:latest", "size": 1024 ** 3, "modified_at": ""}]}
 
         with patch.object(bs, "get_model_storage_path", return_value=str(self.models_root)), \
              patch.object(bs, "get_known_storage_roots", return_value=[]), \
              patch.object(bs, "get_installed_image_models", return_value=[]), \
-             patch.object(bs.urllib.request, "urlopen", side_effect=fake_urlopen):
+             patch.object(bs, "fetch_ollama_tags", side_effect=fake_fetch_tags):
             m1, _ = bs.get_all_installed_local_models()
             m2, _ = bs.get_all_installed_local_models()
             m3, _ = bs.get_all_installed_local_models(force_refresh=True)
