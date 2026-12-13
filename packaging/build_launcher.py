@@ -17,11 +17,12 @@ import logging
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 logger = logging.getLogger("build_launcher")
 
@@ -240,6 +241,129 @@ def verify_launcher_pe(binary_path: Path) -> None:
             )
 
 
+def _recompute_pe_checksum(data: bytearray, checksum_offset: int) -> int:
+    """Computes standard Windows PE CheckSumMappedFile value."""
+    struct.pack_into("<I", data, checksum_offset, 0)
+    total = 0
+    length = len(data)
+    for i in range(0, length - (length % 2), 2):
+        total += data[i] | (data[i + 1] << 8)
+        total = (total & 0xFFFF) + (total >> 16)
+    if length % 2:
+        total += data[-1]
+        total = (total & 0xFFFF) + (total >> 16)
+    total = (total & 0xFFFF) + (total >> 16)
+    return (total + length) & 0xFFFFFFFF
+
+
+def _normalize_pe_timestamps(binary_path: Path, timestamp: int = 0) -> None:
+    """
+    Normalizes PE COFF, Resource Directory (.rsrc), and Debug Directory timestamps
+    to a deterministic value (0) so builds across different toolchains/timestamps
+    are bit-for-bit reproducible. Recomputes PE CheckSum if non-zero.
+    """
+    data = bytearray(binary_path.read_bytes())
+    if len(data) < 0x40 or data[:2] != b"MZ":
+        return
+
+    pe_offset = struct.unpack_from("<I", data, 0x3C)[0]
+    if pe_offset + 24 > len(data) or data[pe_offset : pe_offset + 4] != b"PE\x00\x00":
+        return
+
+    modified = False
+    ts_val = timestamp & 0xFFFFFFFF
+
+    # 1. COFF FileHeader.TimeDateStamp
+    if struct.unpack_from("<I", data, pe_offset + 8)[0] != ts_val:
+        struct.pack_into("<I", data, pe_offset + 8, ts_val)
+        modified = True
+
+    num_sections = struct.unpack_from("<H", data, pe_offset + 6)[0]
+    opt_size = struct.unpack_from("<H", data, pe_offset + 20)[0]
+    opt_offset = pe_offset + 24
+    if opt_size < 68 or opt_offset + opt_size > len(data):
+        if modified:
+            binary_path.write_bytes(data)
+        return
+
+    opt_magic = struct.unpack_from("<H", data, opt_offset)[0]
+    if opt_magic == 0x10B:  # PE32
+        num_rva_offset = opt_offset + 92
+        dd_offset = opt_offset + 96
+    elif opt_magic == 0x20B:  # PE32+
+        num_rva_offset = opt_offset + 108
+        dd_offset = opt_offset + 112
+    else:
+        if modified:
+            binary_path.write_bytes(data)
+        return
+
+    checksum_offset = opt_offset + 64
+    sec_offset = opt_offset + opt_size
+    sections: List[Tuple[int, int, int, int]] = []
+    for i in range(num_sections):
+        off = sec_offset + i * 40
+        if off + 40 > len(data):
+            break
+        vsize, vaddr, rsize, raddr = struct.unpack_from("<IIII", data, off + 8)
+        sections.append((vaddr, vsize, raddr, rsize))
+
+    def rva_to_off(rva: int) -> Optional[int]:
+        for va, vs, ra, rs in sections:
+            span = max(vs, rs)
+            if va <= rva < va + span and (rva - va) < rs:
+                return ra + (rva - va)
+        return None
+
+    if num_rva_offset + 4 <= opt_offset + opt_size:
+        num_dd = min(struct.unpack_from("<I", data, num_rva_offset)[0], 16)
+
+        # 2. Resource Directory (.rsrc) TimeDateStamp fields (DataDirectory[2])
+        if num_dd > 2 and dd_offset + 24 <= opt_offset + opt_size:
+            rsrc_rva, rsrc_size = struct.unpack_from("<II", data, dd_offset + 16)
+            rsrc_base = rva_to_off(rsrc_rva) if (rsrc_rva and rsrc_size) else None
+            if rsrc_base is not None:
+                visited: Set[int] = set()
+                stack = [0]
+                while stack and len(visited) < 4096:
+                    rel = stack.pop()
+                    if rel in visited or rsrc_base + rel + 16 > len(data):
+                        continue
+                    visited.add(rel)
+                    node_off = rsrc_base + rel
+                    if struct.unpack_from("<I", data, node_off + 4)[0] != ts_val:
+                        struct.pack_into("<I", data, node_off + 4, ts_val)
+                        modified = True
+                    n_named, n_id = struct.unpack_from("<HH", data, node_off + 12)
+                    n_entries = n_named + n_id
+                    for idx in range(n_entries):
+                        entry_off = node_off + 16 + idx * 8
+                        if entry_off + 8 > len(data):
+                            break
+                        offset_to_data = struct.unpack_from("<I", data, entry_off + 4)[0]
+                        if offset_to_data & 0x80000000:
+                            stack.append(offset_to_data & 0x7FFFFFFF)
+
+        # 3. Debug Directory TimeDateStamp fields (DataDirectory[6])
+        if num_dd > 6 and dd_offset + 56 <= opt_offset + opt_size:
+            dbg_rva, dbg_size = struct.unpack_from("<II", data, dd_offset + 48)
+            dbg_off = rva_to_off(dbg_rva) if (dbg_rva and dbg_size >= 28) else None
+            if dbg_off is not None:
+                for idx in range(dbg_size // 28):
+                    entry_off = dbg_off + idx * 28
+                    if entry_off + 28 > len(data):
+                        break
+                    if struct.unpack_from("<I", data, entry_off + 4)[0] != ts_val:
+                        struct.pack_into("<I", data, entry_off + 4, ts_val)
+                        modified = True
+
+    if modified:
+        if struct.unpack_from("<I", data, checksum_offset)[0] != 0:
+            new_csum = _recompute_pe_checksum(data, checksum_offset)
+            struct.pack_into("<I", data, checksum_offset, new_csum)
+        binary_path.write_bytes(data)
+
+
 def build_launcher(
     out_path: Path,
     source_path: Optional[Path] = None,
@@ -293,7 +417,7 @@ def build_launcher(
         if default_ico.is_file():
             icon_path = default_ico
 
-    res_obj: Optional[Path] = None
+    res_obj_name: Optional[str] = None
     temp_dir_ctx = tempfile.TemporaryDirectory(prefix="pai_launcher_build_")
     tmp_build_dir = Path(temp_dir_ctx.name)
 
@@ -314,44 +438,97 @@ def build_launcher(
                 windres = shutil.which("windres")
                 if windres:
                     out_res = tmp_build_dir / "launcher_res.o"
-                    p_rc = subprocess.run([windres, "-i", str(rc_file), "-o", str(out_res)], capture_output=True, text=True, env=env)
+                    p_rc = subprocess.run(
+                        [windres, "-i", "launcher.rc", "-o", "launcher_res.o"],
+                        cwd=str(tmp_build_dir),
+                        capture_output=True,
+                        text=True,
+                        env=env,
+                    )
                     if p_rc.returncode == 0 and out_res.is_file():
-                        res_obj = out_res
+                        res_obj_name = "launcher_res.o"
             elif comp_type == "cl":
                 rc = shutil.which("rc")
                 if rc:
                     out_res = tmp_build_dir / "launcher.res"
-                    p_rc = subprocess.run([rc, f"/fo{out_res}", str(rc_file)], capture_output=True, text=True, env=env)
+                    p_rc = subprocess.run(
+                        [rc, "/folauncher.res", "launcher.rc"],
+                        cwd=str(tmp_build_dir),
+                        capture_output=True,
+                        text=True,
+                        env=env,
+                    )
                     if p_rc.returncode == 0 and out_res.is_file():
-                        res_obj = out_res
+                        res_obj_name = "launcher.res"
 
-        extra_objs = [str(res_obj)] if res_obj else []
-        all_srcs = [str(src)] + [str(p) for p in extra_srcs]
+        extra_objs = [res_obj_name] if res_obj_name else []
+        all_srcs = [src] + extra_srcs
+        staged_out = tmp_build_dir / "pai.exe"
+
         if comp_type in ("gcc", "clang"):
-            inc_flags = [f"-I{tmp_build_dir}", f"-I{LAUNCHER_DIR}"]
+            compile_flags = [f for f in flags if not f.startswith("-Wl,") and f != "-s"]
+            link_flags = [f for f in flags if f.startswith("-Wl,") or f in ("-s", "-municode")]
+            inc_flags = ["-I.", f"-I{LAUNCHER_DIR}"]
+            repro_flags = [
+                "-frandom-seed=pai-launcher",
+                f"-ffile-prefix-map={tmp_build_dir}=/pai_build",
+                f"-ffile-prefix-map={LAUNCHER_DIR}=/pai_src",
+            ]
+            obj_names: List[str] = []
+            for idx, src_p in enumerate(all_srcs):
+                obj_name = f"obj_{idx}_{src_p.stem}.o"
+                c_cmd = (
+                    [comp_exec]
+                    + inc_flags
+                    + compile_flags
+                    + repro_flags
+                    + ["-c", str(src_p), "-o", obj_name]
+                )
+                c_proc = subprocess.run(c_cmd, cwd=str(tmp_build_dir), capture_output=True, text=True, env=env)
+                if c_proc.returncode != 0:
+                    raise LauncherBuildError(
+                        f"Launcher compilation failed for {src_p.name} (exit code {c_proc.returncode}):\n"
+                        f"{c_proc.stderr}\n{c_proc.stdout}"
+                    )
+                obj_names.append(obj_name)
+
             static_flags = ["-static-libgcc"] if comp_type == "gcc" else []
-            cmd = [comp_exec] + inc_flags + flags + static_flags + all_srcs + extra_objs + ["-o", str(target)] + LINK_LIBS_GCC
+            l_cmd = (
+                [comp_exec]
+                + link_flags
+                + static_flags
+                + obj_names
+                + extra_objs
+                + ["-o", "pai.exe"]
+                + LINK_LIBS_GCC
+            )
+            proc = subprocess.run(l_cmd, cwd=str(tmp_build_dir), capture_output=True, text=True, env=env)
+            if proc.returncode != 0:
+                raise LauncherBuildError(
+                    f"Launcher link failed with exit code {proc.returncode}:\n{proc.stderr}\n{proc.stdout}"
+                )
         elif comp_type == "cl":
-            inc_flags = [f"/I{tmp_build_dir}", f"/I{LAUNCHER_DIR}"]
-            # Put MSVC intermediate .obj files inside tmp_build_dir to keep working tree clean
+            inc_flags = ["/I.", f"/I{LAUNCHER_DIR}"]
             cmd = (
                 [comp_exec]
                 + inc_flags
                 + flags
-                + [f"/Fo{tmp_build_dir}\\"]
-                + all_srcs
+                + ["/Fo.\\"]
+                + [str(p) for p in all_srcs]
                 + extra_objs
-                + [f"/Fe:{target}"]
+                + ["/Fe:pai.exe"]
                 + LINK_FLAGS_MSVC
             )
+            proc = subprocess.run(cmd, cwd=str(tmp_build_dir), capture_output=True, text=True, env=env)
+            if proc.returncode != 0:
+                raise LauncherBuildError(
+                    f"Launcher compilation failed with exit code {proc.returncode}:\n{proc.stderr}\n{proc.stdout}"
+                )
         else:
             raise LauncherBuildError(f"Unsupported compiler type: {comp_type}")
 
-        proc = subprocess.run(cmd, capture_output=True, text=True, env=env)
-        if proc.returncode != 0:
-            raise LauncherBuildError(
-                f"Launcher compilation failed with exit code {proc.returncode}:\n{proc.stderr}\n{proc.stdout}"
-            )
+        _normalize_pe_timestamps(staged_out, timestamp=0)
+        shutil.copy2(str(staged_out), str(target))
     finally:
         try:
             temp_dir_ctx.cleanup()
