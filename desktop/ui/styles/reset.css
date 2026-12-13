@@ -1,0 +1,65 @@
+@layer reset {
+  /* Developer Coding Fonts */
+  body.font-jetbrains { --font-mono: 'JetBrains Mono', Consolas, monospace; }
+  body.font-fira { --font-mono: 'Fira Code', Consolas, monospace; }
+  body.font-cascadia { --font-mono: 'Cascadia Code', Consolas, monospace; }
+  body.font-consolas { --font-mono: Consolas, Monaco, monospace; }
+  body.font-inter { --font-main: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  .font-jetbrains { font-family: var(--font-mono); }
+
+  /* ==========================================================================
+     Global Reset & Monochrome Scrollbars
+     ========================================================================== */
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-firefox) transparent;
+  }
+
+  *::-webkit-scrollbar,
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  *::-webkit-scrollbar-track,
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  *::-webkit-scrollbar-thumb,
+  ::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
+    border-radius: 3px;
+  }
+  *::-webkit-scrollbar-thumb:hover,
+  ::-webkit-scrollbar-thumb:hover {
+    background: var(--scrollbar-thumb-hover);
+  }
+  *::-webkit-scrollbar-corner,
+  ::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+  *::-webkit-scrollbar-button,
+  ::-webkit-scrollbar-button {
+    display: none;
+    width: 0;
+    height: 0;
+  }
+
+
+
+
+  body {
+    font-family: var(--font-sans);
+    background: var(--bg-base);
+    color: var(--text-main);
+    height: 100vh;
+    overflow: hidden;
+    user-select: none;
+    display: flex;
+    flex-direction: column;
+    -webkit-font-smoothing: antialiased;
+  }
+
+}

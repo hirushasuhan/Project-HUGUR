@@ -302,6 +302,9 @@ class TestOpenUIBridgeAuthAndSSEStreaming(unittest.TestCase):
         for rel, ctype_sub in (
             ("/openui_theme.css", "text/css"),
             ("/openui_host.js", "javascript"),
+            ("/styles/tokens.css", "text/css"),
+            ("/styles/layout.css", "text/css"),
+            ("/splash.html", "text/html"),
             ("/assets/openui/openui-styles.css", "text/css"),
             ("/assets/openui/openui-bundle.min.js", "javascript"),
         ):
@@ -310,11 +313,12 @@ class TestOpenUIBridgeAuthAndSSEStreaming(unittest.TestCase):
                 self.assertEqual(resp.status, 200, rel)
                 self.assertIn(ctype_sub, resp.headers.get("Content-Type", "").lower(), rel)
 
-        # Negative control: traversal under /assets/ rejected
-        req_bad = urllib.request.Request(f"{self.base_url}/assets/../bridge_server.py")
-        with self.assertRaises(urllib.error.HTTPError) as ctx:
-            urllib.request.urlopen(req_bad, timeout=5)
-        self.assertIn(ctx.exception.code, (403, 404))
+        # Negative control: traversal under /assets/ and /styles/ rejected
+        for bad_rel in ("/assets/../bridge_server.py", "/styles/../app.js", "/styles/../../bridge_server.py"):
+            req_bad = urllib.request.Request(f"{self.base_url}{bad_rel}")
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(req_bad, timeout=5)
+            self.assertIn(ctx.exception.code, (403, 404), bad_rel)
 
     def test_local_model_headroom_failover(self) -> None:
         from unittest.mock import patch

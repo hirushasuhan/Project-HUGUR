@@ -4284,8 +4284,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         # Static assets
         desktop_dir = Path(__file__).resolve().parent
         ui_dir = _resolve_ui_dir(desktop_dir)
-        if path in ("/", "/index.html"):
-            index_file = ui_dir / "index.html"
+        if path in ("/", "/index.html", "/splash.html"):
+            html_name = "index.html" if path in ("/", "/index.html") else "splash.html"
+            index_file = ui_dir / html_name
             if index_file.is_file():
                 content = index_file.read_bytes()
                 self.send_response(200)
@@ -4302,6 +4303,33 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             css_file = ui_dir / path.lstrip("/")
             if css_file.is_file():
                 content = css_file.read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/css; charset=utf-8")
+                self.send_header("Content-Length", str(len(content)))
+                self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
+                self.send_header("Pragma", "no-cache")
+                self.send_header("Expires", "0")
+                self._send_cors_headers()
+                self.end_headers()
+                self.wfile.write(content)
+                return
+        elif path.startswith("/styles/"):
+            rel_style = path[len("/styles/"):].strip("/")
+            rel_parts = [p for p in rel_style.split("/") if p]
+            if not rel_parts or any(p in (".", "..") or "\\" in p for p in rel_parts):
+                self._send_error_response(403, "Forbidden style path")
+                return
+            styles_root = (ui_dir / "styles").resolve()
+            try:
+                cand = (ui_dir / "styles").joinpath(*rel_parts).resolve()
+            except Exception:
+                self._send_error_response(403, "Forbidden style path")
+                return
+            if not cand.is_relative_to(styles_root) or cand.suffix.lower() != ".css":
+                self._send_error_response(403, "Forbidden style path")
+                return
+            if cand.is_file():
+                content = cand.read_bytes()
                 self.send_response(200)
                 self.send_header("Content-Type", "text/css; charset=utf-8")
                 self.send_header("Content-Length", str(len(content)))

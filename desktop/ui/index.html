@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -8,20 +8,37 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="theme-color" content="#000000" />
   <title>HUGUR Studio</title>
+  <script>
+    (function () {
+      try {
+        var mode = localStorage.getItem("pai_color_mode") || "dark";
+        var effective = mode === "auto"
+          ? (window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark")
+          : (mode === "light" ? "light" : "dark");
+        document.documentElement.setAttribute("data-theme", effective);
+        var meta = document.querySelector('meta[name="theme-color"]');
+        if (meta) meta.setAttribute("content", effective === "light" ? "#ffffff" : "#000000");
+      } catch (_) {}
+    })();
+  </script>
   <link rel="manifest" href="/manifest.json" />
   <link rel="icon" type="image/x-icon" href="/favicon.ico" />
   <link rel="icon" type="image/png" sizes="32x32" href="/assets/hugur-logo-512.png" />
-  <link rel="stylesheet" href="assets/openui/openui-styles.css?v=20261210" />
-  <link rel="stylesheet" href="style.css?v=20261206" />
-  <link rel="stylesheet" href="openui_theme.css?v=20261210" />
+  <link rel="stylesheet" href="style.css?v=20261212" />
+  <link rel="stylesheet" href="styles/tokens.css?v=20261212" />
+  <link rel="stylesheet" href="styles/reset.css?v=20261212" />
+  <link rel="stylesheet" href="styles/layout.css?v=20261212" />
+  <link rel="stylesheet" href="styles/components.css?v=20261212" />
+  <link rel="stylesheet" href="styles/views.css?v=20261212" />
+  <link rel="stylesheet" href="openui_theme.css?v=20261212" />
   <!-- FINDING-09: Removed external Google Fonts links; using system font stack in CSS -->
 </head>
-<body class="dark-theme font-jetbrains">
+<body class="font-jetbrains">
   <!-- Browser-mode Startup Resource Loader Overlay (Tauri uses native splash window until ready) -->
-  <div id="startup-resource-overlay" style="position:fixed;inset:0;z-index:99999;background:#070b14;display:none;align-items:center;justify-content:center;flex-direction:column;gap:14px;color:#e2e8f0;">
-    <img src="/assets/hugur-logo-512.png" alt="HUGUR Studio" style="width:48px;height:48px;object-fit:contain;" />
-    <div style="font-size:16px;font-weight:700;letter-spacing:-0.01em;">HUGUR Studio</div>
-    <div id="startup-overlay-stage" style="font-size:12px;color:#94a3b8;">Loading models, specialist agents, skills &amp; workspace resources...</div>
+  <div id="startup-resource-overlay" class="startup-resource-overlay">
+    <img src="/assets/hugur-logo-512.png" alt="HUGUR Studio" class="startup-overlay-logo" />
+    <div class="startup-overlay-title">HUGUR Studio</div>
+    <div id="startup-overlay-stage" class="startup-overlay-stage">Loading models, specialist agents, skills &amp; workspace resources...</div>
   </div>
 
   <!-- Native Integrated Desktop Titlebar (Dark & Light Mode Responsive) -->

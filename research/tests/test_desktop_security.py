@@ -489,7 +489,7 @@ class TestUIAndCSPSecurity(unittest.TestCase):
         ui_dir = REPO_ROOT / "desktop" / "ui"
         app_js = (ui_dir / "app.js").read_text(encoding="utf-8")
         index_html = (ui_dir / "index.html").read_text(encoding="utf-8")
-        style_css = (ui_dir / "style.css").read_text(encoding="utf-8")
+        components_css = (ui_dir / "styles" / "components.css").read_text(encoding="utf-8")
 
         native_dialog_re = re.compile(r"(?<![.\w])(?:window\.)?(?:alert|confirm|prompt)\s*\(")
         # Negative control: pattern must catch native WebView dialogs
@@ -504,8 +504,8 @@ class TestUIAndCSPSecurity(unittest.TestCase):
             self.assertIn(helper, app_js)
         for modal_id in ('id="pai-dialog-modal"', 'id="pai-dialog-confirm"', 'id="pai-dialog-cancel"'):
             self.assertIn(modal_id, index_html)
-        self.assertIn("#pai-dialog-modal", style_css)
-        self.assertIn("body.light-theme .slash-cmd-pill", style_css)
+        self.assertIn("#pai-dialog-modal", components_css)
+        self.assertIn('[data-theme="light"] .slash-cmd-pill', components_css)
 
 
 class TestOllamaLifecycleDelegation(unittest.TestCase):

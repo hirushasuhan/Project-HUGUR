@@ -367,6 +367,12 @@ def check_and_apply_pending() -> bool:
                     shutil.copytree(ui_assets_src, pai_dir / "desktop" / "ui" / "assets", dirs_exist_ok=True)
                 if (pai_dir / "assets").is_dir():
                     shutil.copytree(ui_assets_src, pai_dir / "assets", dirs_exist_ok=True)
+            ui_styles_src = pai_dir / "ui" / "styles"
+            if ui_styles_src.is_dir():
+                if (pai_dir / "desktop" / "ui").is_dir():
+                    shutil.copytree(ui_styles_src, pai_dir / "desktop" / "ui" / "styles", dirs_exist_ok=True)
+                if (pai_dir / "styles").is_dir():
+                    shutil.copytree(ui_styles_src, pai_dir / "styles", dirs_exist_ok=True)
 
             # Sync backend launcher, bridge, and applicator to desktop/ if present
             if (pai_dir / "desktop").is_dir():
