@@ -71,8 +71,9 @@ python -m unittest discover -s tests -p "test_claims.py" -v     # Security claim
 python conformance.py --fuzz 10000 --seed 42                    # Cross-language differential fuzz verification
 ```
 
-### Rust Core (`core/`)
-```powershell
+### Rust Core (`core/` — Windows & Linux)
+Run from the repository root on either Windows (PowerShell) or Linux (bash), matching the cross-platform `rust-core` CI matrix:
+```sh
 cd core
 cargo fmt --all --check
 cargo clippy --all-targets -- -D warnings -A clippy::needless_bool

@@ -61,7 +61,11 @@ jobs:
           python main.py --ask "Summarize" --topic "Rust (programming language)" --transport raw
 
   rust-core:
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -82,8 +86,8 @@ jobs:
         working-directory: research
         run: |
           python -m pip install --upgrade pip
-          if (Test-Path requirements.txt) { pip install -r requirements.txt }
-          pip install cryptography
+          python -c "import os, subprocess, sys; os.path.isfile('requirements.txt') and subprocess.check_call([sys.executable, '-m', 'pip', 'install', '-r', 'requirements.txt'])"
+          python -m pip install cryptography
 
       - name: Conformance Drift Check
         run: |
@@ -107,11 +111,20 @@ jobs:
 
       - name: Verify Unsafe Isolation (win32.rs only per ADR-009)
         run: |
-          $unsafe_matches = Get-ChildItem -Path core/src -Filter "*.rs" | Where-Object { $_.Name -ne "win32.rs" } | Select-String -Pattern "unsafe\s*(\{|fn|trait|impl)"
-          if ($unsafe_matches) {
-            Write-Error "CRITICAL: Unsafe code detected outside win32.rs: $unsafe_matches"
-            exit 1
-          }
+          python -c "
+          import pathlib, re, sys
+          pattern = re.compile(r'unsafe\s*(\{|fn|trait|impl)')
+          matches = []
+          for path in sorted(pathlib.Path('core/src').rglob('*.rs')):
+              if path.relative_to('core/src').as_posix() == 'win32.rs':
+                  continue
+              for lineno, line in enumerate(path.read_text(encoding='utf-8').splitlines(), 1):
+                  if pattern.search(line):
+                      matches.append(f'{path}:{lineno}:{line}')
+          if matches:
+              sys.exit('CRITICAL: Unsafe code detected outside win32.rs:\n' + '\n'.join(matches))
+          print('Unsafe isolation verified: no unsafe code outside core/src/win32.rs.')
+          "
 
       - name: Conformance Vectors CLI Runner
         working-directory: core
@@ -124,6 +137,7 @@ jobs:
           python conformance.py --fuzz 10000 --seed 42
 
       - name: Rust Win32 Telemetry Check
+        if: runner.os == 'Windows'
         working-directory: core
         run: |
           cargo build
@@ -131,6 +145,7 @@ jobs:
           cargo run -- --telemetry --json
 
       - name: Telemetry Parity Check (Python vs Rust ±5% per ADR-009)
+        if: runner.os == 'Windows'
         working-directory: research
         env:
           PAI_REQUIRE_RUST_CORE: "1"
@@ -147,6 +162,15 @@ jobs:
         run: |
           cargo build --release
 
+      - name: Install bubblewrap for Linux differential CLI checks
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update && sudo apt-get install -y bubblewrap
+          sudo chmod 0755 /usr/bin/bwrap || true
+          if [ -f /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          fi
+
       - name: Differential Integration Test Suites (Rust Core vs Python Reference)
         working-directory: research
         run: |
@@ -157,11 +181,14 @@ jobs:
 
           ALLOWED_SKIP_REASONS = [
               'Directory junctions are Windows-specific',
-              'Symlinks require privilege on Windows',
-              'Symlinks not supported on this user/platform',
-              'mklink /J not permitted in current environment',
-              'mklink /J failed',
           ]
+          if sys.platform == 'win32':
+              ALLOWED_SKIP_REASONS.extend([
+                  'Symlinks require privilege on Windows',
+                  'Symlinks not supported on this user/platform',
+                  'mklink /J not permitted in current environment',
+                  'mklink /J failed',
+              ])
 
           for flag_val in ('0', '1'):
               os.environ['PAI_USE_RUST_CORE'] = flag_val
@@ -187,6 +214,7 @@ jobs:
           "
 
       - name: Windows Real-Tree Parity Regression Gate (Adversarial Hazards & Shadow Verification)
+        if: runner.os == 'Windows'
         run: |
           python tools/windows_parity_run.py
 
