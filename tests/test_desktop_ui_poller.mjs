@@ -373,7 +373,7 @@ describe("static audit of desktop/ui/app.js, desktop/ui/poller.js, and desktop/u
     const managedPollers = appSrc.match(/\bcreateManagedPoller\s*\(/g) || [];
 
     assert.equal(rawSetIntervals.length, 0, `Expected 0 raw setInterval calls in app.js, found ${rawSetIntervals.length}`);
-    assert.equal(managedPollers.length, 9, `Expected 9 createManagedPoller calls in app.js (10th duplicate solo Cowork poller removed), found ${managedPollers.length}`);
+    assert.equal(managedPollers.length, 10, `Expected 10 createManagedPoller calls in app.js (duplicate solo Cowork poller removed, Developer tab poller migrated), found ${managedPollers.length}`);
   });
 
   it("desktop/ui/poller.js contains visibilitychange listener, document.hidden check, and inFlight guard", () => {
