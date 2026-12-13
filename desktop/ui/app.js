@@ -866,12 +866,56 @@ function switchTab(tab) {
 }
 
 // 2. Chat System with Native AI Team & Slash Commands Integration
+const VISION_MODEL_PATTERNS = [
+  "llava", "moondream", "bakllava", "vision",
+  "gemma3", "gemma-3", "qwen2.5vl", "qwen2.5-vl", "qwen2-vl", "qwen3-vl",
+  "minicpm-v", "pixtral", "llama4", "llama-4", "internvl", "molmo",
+  "smolvlm", "phi-3.5-vision", "phi-4-multimodal", "yi-vl", "cogvlm",
+  "deepseek-vl", "janus", "mistral-small3.1", "mistral-small3.2",
+  "gemini", "gpt-4o", "gpt-4.1", "gpt-4-turbo", "gpt-4-vision",
+  "claude-3", "claude-4", "claude-sonnet", "claude-opus", "claude-haiku",
+  "grok-2-vision", "grok-vision", "nova-pro", "nova-lite",
+];
+
+function isVisionModelName(modelName) {
+  const m = String(modelName || "").trim().toLowerCase();
+  if (!m || isImageModelName(m)) return false;
+  return VISION_MODEL_PATTERNS.some((tok) => m.includes(tok));
+}
+
+function modelSupportsVision(modelEntry) {
+  if (!modelEntry) return false;
+  if (typeof modelEntry === "string") {
+    return isVisionModelName(modelEntry);
+  }
+  if (modelEntry.supports_vision === true) return true;
+  const name = modelEntry.name || modelEntry.model_name || modelEntry.model || "";
+  return isVisionModelName(name);
+}
+
 function hasVisionModelInstalled() {
-  if (!availableModels || !Array.isArray(availableModels) || availableModels.length === 0) return false;
-  return availableModels.some((m) => {
-    const name = (typeof m === "string" ? m : (m.name || "")).toLowerCase();
-    return name.includes("llava") || name.includes("moondream") || name.includes("vision") || name.includes("bakllava");
-  });
+  if (Array.isArray(availableModels) && availableModels.some((m) => modelSupportsVision(m))) {
+    return true;
+  }
+  if (activeModel && isVisionModelName(activeModel)) {
+    return true;
+  }
+  const isOffline = Boolean(toggleInternet && !toggleInternet.checked);
+  if (!isOffline) {
+    const providers = Array.isArray(window.__cloudProviders) ? window.__cloudProviders : [];
+    for (const prov of providers) {
+      const hasAccess = Boolean((prov.key_count && prov.key_count > 0) || prov.zero_key || prov.has_key);
+      if (!hasAccess) continue;
+      if (Array.isArray(prov.models) && prov.models.some((mName) => isVisionModelName(mName))) {
+        return true;
+      }
+    }
+    const configured = Array.isArray(window.__configuredCloudModels) ? window.__configuredCloudModels : [];
+    if (configured.some((cm) => isVisionModelName(cm.model_name || cm.name || ""))) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function updateAttachmentCapabilities() {
@@ -880,12 +924,12 @@ function updateAttachmentCapabilities() {
     if (hasVision) {
       chatFileInput.accept = ".txt,.md,.pdf,.doc,.docx,.xls,.xlsx,.csv,.json,.py,.js,.ts,.html,.css,.xml,.yaml,.yml,.log,.png,.jpg,.jpeg,.webp,.gif,.bmp";
       if (btnAttachFile) {
-        btnAttachFile.title = "Attach documents, code, or images for visual inspection (.png, .jpg, .pdf, .docx, .py, etc.)";
+        btnAttachFile.title = "Attach images, documents, PDFs, spreadsheets, or code (.png, .jpg, .pdf, .xlsx, .docx, .py, etc.)";
       }
     } else {
       chatFileInput.accept = ".txt,.md,.pdf,.doc,.docx,.xls,.xlsx,.csv,.json,.py,.js,.ts,.html,.css,.xml,.yaml,.yml,.log";
       if (btnAttachFile) {
-        btnAttachFile.title = "Attach documents & code (Install LLaVA 7B or Moondream 2 to enable image inspection)";
+        btnAttachFile.title = "Attach documents & code (Install a vision model like Gemma 3, Qwen 2.5 VL, MiniCPM-V, Pixtral, or configure a cloud vision model to enable image inspection)";
       }
     }
   }
@@ -926,8 +970,8 @@ function updateChatPlaceholderForActiveModel() {
     }
   } else {
     if (imgBanner) imgBanner.classList.add("hidden");
-    if (m.includes("llava") || m.includes("moondream") || m.includes("vision")) {
-      chatInput.placeholder = "Ask a question, type @ for specialist agents, or attach an image...";
+    if (hasVisionModelInstalled()) {
+      chatInput.placeholder = "Ask anything, paste screenshots (Ctrl+V), or type / for commands...";
     } else {
       chatInput.placeholder = "Ask anything, type @ for curated specialist agents, or / for commands (/wifi, /github, /ps, /doctor)...";
     }
@@ -1525,6 +1569,102 @@ function formatBytes(bytes) {
   return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + " " + sizes[i];
 }
 
+const MAX_SINGLE_ATTACHMENT_BYTES = 50 * 1024 * 1024;
+const MAX_ATTACHMENTS_PER_MESSAGE = 10;
+const MAX_TOTAL_ATTACHMENT_BYTES = 100 * 1024 * 1024;
+const MAX_STORED_THUMBNAIL_CHARS = 16000;
+
+function formatTokenCount(tokens) {
+  const n = Math.max(0, Math.round(Number(tokens) || 0));
+  if (n >= 1000000) return `${(n / 1000000).toFixed(1).replace(/\.0$/, "")}M`;
+  if (n >= 1000) return `${(n / 1000).toFixed(1).replace(/\.0$/, "")}k`;
+  return String(n);
+}
+
+function getActiveModelContextWindow() {
+  const m = String(activeModel || "").toLowerCase();
+  if (m.includes("gemini")) return 128000;
+  if (m.includes("claude")) return 128000;
+  if (m.includes("gpt-4")) return 128000;
+  if (m.includes("qwen2.5") || m.includes("qwen3") || m.includes("gemma3") || m.includes("llama4")) return 32768;
+  return 16384;
+}
+
+function isSafeImageDataUrl(url) {
+  return typeof url === "string" && /^data:image\/(png|jpeg|jpg|webp|gif|bmp);base64,[A-Za-z0-9+/=]+$/i.test(url);
+}
+
+function getAttachmentThumbnailUrl(att) {
+  if (!att) return "";
+  if (isSafeImageDataUrl(att.thumbnail_data_url)) return att.thumbnail_data_url;
+  if (att.type === "image" && typeof att.image_base64 === "string" && att.image_base64.length > 0) {
+    const mime = /^image\/(png|jpeg|jpg|webp|gif|bmp)$/i.test(att.mime_type || "") ? att.mime_type : "image/png";
+    const candidate = `data:${mime};base64,${att.image_base64}`;
+    if (isSafeImageDataUrl(candidate)) return candidate;
+  }
+  return "";
+}
+
+function getAttachmentTypeIconSvg(att) {
+  const ext = String(att?.type || (att?.name || "").split(".").pop() || "").toLowerCase();
+  if (ext === "xlsx" || ext === "xls" || ext === "csv") {
+    return `<svg class="att-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="18" height="18" rx="2"></rect><line x1="3" y1="9" x2="21" y2="9"></line><line x1="3" y1="15" x2="21" y2="15"></line><line x1="9" y1="3" x2="9" y2="21"></line></svg>`;
+  }
+  if (ext === "image" || ["png", "jpg", "jpeg", "webp", "gif", "bmp"].includes(ext)) {
+    return `<svg class="att-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="18" height="18" rx="2"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><polyline points="21 15 16 10 5 21"></polyline></svg>`;
+  }
+  return `<svg class="att-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line></svg>`;
+}
+
+function getTruncationShortLabel(att) {
+  if (!att || !att.truncated) return "";
+  if (typeof att.total_sheets === "number" && typeof att.parsed_sheets === "number" && att.total_sheets > att.parsed_sheets) {
+    return `${att.parsed_sheets} of ${att.total_sheets} sheets`;
+  }
+  return "Truncated";
+}
+
+function createCompressedThumbnailDataUrl(dataUrl, maxDim = 160, quality = 0.72) {
+  return new Promise((resolve) => {
+    if (!isSafeImageDataUrl(dataUrl)) {
+      resolve("");
+      return;
+    }
+    try {
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const w = img.naturalWidth || img.width || 1;
+          const h = img.naturalHeight || img.height || 1;
+          const scale = Math.min(1, maxDim / Math.max(w, h));
+          const tw = Math.max(1, Math.round(w * scale));
+          const th = Math.max(1, Math.round(h * scale));
+          const canvas = document.createElement("canvas");
+          canvas.width = tw;
+          canvas.height = th;
+          const ctx = canvas.getContext("2d");
+          if (!ctx) {
+            resolve(dataUrl.length <= MAX_STORED_THUMBNAIL_CHARS ? dataUrl : "");
+            return;
+          }
+          ctx.drawImage(img, 0, 0, tw, th);
+          let thumb = canvas.toDataURL("image/jpeg", quality);
+          if (thumb.length > MAX_STORED_THUMBNAIL_CHARS) {
+            thumb = canvas.toDataURL("image/jpeg", 0.5);
+          }
+          resolve(thumb.length <= MAX_STORED_THUMBNAIL_CHARS && isSafeImageDataUrl(thumb) ? thumb : "");
+        } catch (_) {
+          resolve(dataUrl.length <= MAX_STORED_THUMBNAIL_CHARS ? dataUrl : "");
+        }
+      };
+      img.onerror = () => resolve(dataUrl.length <= MAX_STORED_THUMBNAIL_CHARS ? dataUrl : "");
+      img.src = dataUrl;
+    } catch (_) {
+      resolve(dataUrl.length <= MAX_STORED_THUMBNAIL_CHARS ? dataUrl : "");
+    }
+  });
+}
+
 function renderChatAttachmentsTray() {
   if (!chatAttachmentsTray) return;
   if (!currentChatAttachments || currentChatAttachments.length === 0) {
@@ -1533,14 +1673,61 @@ function renderChatAttachmentsTray() {
     return;
   }
   chatAttachmentsTray.classList.remove("hidden");
-  chatAttachmentsTray.innerHTML = currentChatAttachments.map((att, idx) => `
-    <div class="chat-attachment-chip" title="${escapeHtml(att.name)} (${att.size_str}, ${att.char_count || 0} characters parsed)">
-      <svg class="att-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>
-      <span class="att-name">${escapeHtml(att.name)}</span>
-      <span class="att-size">${att.size_str}</span>
-      <button type="button" class="att-remove" onclick="removeChatAttachment(${idx})" title="Remove attachment">&times;</button>
+
+  const totalTokens = currentChatAttachments.reduce((sum, att) => {
+    const est = typeof att.estimated_tokens === "number"
+      ? att.estimated_tokens
+      : Math.max(1, Math.ceil((att.char_count || 0) / 4));
+    return sum + est;
+  }, 0);
+  const ctxWindow = getActiveModelContextWindow();
+  const pct = Math.min(100, Math.round((totalTokens / Math.max(1, ctxWindow)) * 100));
+  const budgetStateClass = pct >= 95 ? "is-danger" : (pct >= 75 ? "is-warning" : "");
+
+  const chipsHtml = currentChatAttachments.map((att, idx) => {
+    const thumbUrl = getAttachmentThumbnailUrl(att);
+    const estTok = typeof att.estimated_tokens === "number"
+      ? att.estimated_tokens
+      : Math.max(1, Math.ceil((att.char_count || 0) / 4));
+    const truncLabel = getTruncationShortLabel(att);
+    const titleParts = [
+      att.name,
+      `${att.size_str || formatBytes(att.size)} · ${formatTokenCount(estTok)} tok`,
+    ];
+    if (att.truncation_reason) titleParts.push(att.truncation_reason);
+
+    const visualHtml = thumbUrl
+      ? `<div class="att-thumb-wrap"><img class="att-thumb-img" src="${thumbUrl}" alt="${escapeHtml(att.name)}" /></div>`
+      : `<div class="att-thumb-wrap">${getAttachmentTypeIconSvg(att)}</div>`;
+
+    const badgeHtml = att.truncated
+      ? `<span class="att-trunc-badge" title="${escapeHtml(att.truncation_reason || "Attachment content was truncated")}">${escapeHtml(truncLabel)}</span>`
+      : (att.source === "paste" ? `<span class="att-paste-badge">Pasted</span>` : "");
+
+    return `
+      <div class="chat-attachment-chip ${att.truncated ? "is-truncated" : ""}" title="${escapeHtml(titleParts.join(" — "))}">
+        ${visualHtml}
+        <div class="att-chip-body">
+          <div class="att-chip-row">
+            <span class="att-name">${escapeHtml(att.name)}</span>
+            ${badgeHtml}
+          </div>
+          <div class="att-chip-meta">${escapeHtml(att.size_str || formatBytes(att.size))} &middot; ${formatTokenCount(estTok)} tok</div>
+        </div>
+        <button type="button" class="att-remove" onclick="removeChatAttachment(${idx})" aria-label="Remove ${escapeHtml(att.name)}" title="Remove attachment">&times;</button>
+      </div>
+    `;
+  }).join("");
+
+  chatAttachmentsTray.innerHTML = `
+    <div class="att-tray-chips">${chipsHtml}</div>
+    <div class="att-tray-budget ${budgetStateClass}" title="Estimated attachment token load vs active model context window">
+      <span class="att-budget-label">${formatTokenCount(totalTokens)} / ${formatTokenCount(ctxWindow)} tokens</span>
+      <div class="att-budget-bar">
+        <div class="att-budget-fill" style="width: ${pct}%;"></div>
+      </div>
     </div>
-  `).join("");
+  `;
 }
 
 window.removeChatAttachment = function(idx) {
@@ -1550,20 +1737,29 @@ window.removeChatAttachment = function(idx) {
   }
 };
 
-async function parseAndAddAttachment(file) {
+async function parseAndAddAttachment(file, options = {}) {
   if (!file) return;
   const ext = (file.name || "").split('.').pop().toLowerCase();
-  const isImageFile = ["png", "jpg", "jpeg", "webp", "gif", "bmp"].includes(ext);
+  const isImageFile = ["png", "jpg", "jpeg", "webp", "gif", "bmp"].includes(ext) || String(file.type || "").startsWith("image/");
   if (isImageFile && !hasVisionModelInstalled()) {
     showToast(
-      "Image attachment disabled: Please install LLaVA 7B or Moondream 2 from Local Models to attach images.",
+      "Image attachment disabled: Install a vision model (e.g. Gemma 3, Qwen 2.5 VL, MiniCPM-V, Pixtral, or LLaVA) or configure a cloud vision model (e.g. Gemini) to attach images.",
       "warning",
       "Vision Model Required"
     );
     return;
   }
-  if (file.size > 50 * 1024 * 1024) {
+  if (currentChatAttachments.length >= MAX_ATTACHMENTS_PER_MESSAGE) {
+    showToast(`Maximum ${MAX_ATTACHMENTS_PER_MESSAGE} attachments per message reached.`, "warning", "Attachment Limit");
+    return;
+  }
+  if (file.size > MAX_SINGLE_ATTACHMENT_BYTES) {
     showToast(`File ${file.name} is too large (> 50MB)`, "warning");
+    return;
+  }
+  const currentTotalBytes = currentChatAttachments.reduce((sum, a) => sum + (Number(a.size) || 0), 0);
+  if (currentTotalBytes + (Number(file.size) || 0) > MAX_TOTAL_ATTACHMENT_BYTES) {
+    showToast(`Total attachment payload exceeds 100 MB limit for a single message.`, "warning", "Payload Limit");
     return;
   }
   return new Promise((resolve) => {
@@ -1584,17 +1780,45 @@ async function parseAndAddAttachment(file) {
         });
         const data = await res.json();
         if (data.success) {
+          const mimeType = data.mime_type || file.type || (isImageFile ? `image/${ext === "jpg" ? "jpeg" : (ext || "png")}` : "text/plain");
+          const isImg = data.type === "image" || isImageFile;
+          let thumbUrl = "";
+          if (isImg) {
+            const rawDataUrl = isSafeImageDataUrl(resultStr)
+              ? resultStr
+              : (data.image_base64 ? `data:${mimeType};base64,${data.image_base64}` : "");
+            if (rawDataUrl) {
+              thumbUrl = await createCompressedThumbnailDataUrl(rawDataUrl);
+            }
+          }
+          const estTokens = typeof data.estimated_tokens === "number"
+            ? data.estimated_tokens
+            : (isImg ? 512 : Math.max(1, Math.ceil((data.char_count || 0) / 4)));
+
           currentChatAttachments.push({
             name: data.filename || file.name,
-            type: data.type || "file",
+            type: data.type || (isImg ? "image" : "file"),
+            mime_type: mimeType,
             size: data.size || file.size,
             size_str: formatBytes(data.size || file.size),
             char_count: data.char_count || 0,
+            estimated_tokens: estTokens,
+            truncated: Boolean(data.truncated),
+            truncation_reason: data.truncation_reason || "",
+            total_sheets: typeof data.total_sheets === "number" ? data.total_sheets : null,
+            parsed_sheets: typeof data.parsed_sheets === "number" ? data.parsed_sheets : null,
             content: data.content || "",
+            image_base64: data.image_base64 || null,
+            thumbnail_data_url: thumbUrl,
+            source: options.source || "file",
             preview: data.preview || ""
           });
           renderChatAttachmentsTray();
-          showToast(`Attached: ${file.name} (${formatBytes(file.size)})`, "success");
+          if (data.truncated && data.truncation_reason) {
+            showToast(`Attached ${file.name} (${data.truncation_reason})`, "warning");
+          } else {
+            showToast(`Attached: ${file.name} (${formatBytes(file.size)})`, "success");
+          }
         } else {
           showToast(`Failed to parse ${file.name}: ${data.error || "Unknown error"}`, "error");
         }
@@ -1866,14 +2090,66 @@ function clearAllChatSessions() {
   showToast("All chat history cleared", "info");
 }
 
+function sanitizeAttachmentForStorage(att, includeThumbnail = true) {
+  if (!att || typeof att !== "object") return att;
+  const safeThumb = includeThumbnail && isSafeImageDataUrl(att.thumbnail_data_url) && att.thumbnail_data_url.length <= MAX_STORED_THUMBNAIL_CHARS
+    ? att.thumbnail_data_url
+    : "";
+  return {
+    name: att.name || "attachment",
+    type: att.type || "file",
+    mime_type: att.mime_type || "",
+    size: Number(att.size) || 0,
+    size_str: att.size_str || formatBytes(att.size),
+    char_count: Number(att.char_count) || 0,
+    estimated_tokens: typeof att.estimated_tokens === "number" ? att.estimated_tokens : null,
+    truncated: Boolean(att.truncated),
+    truncation_reason: att.truncation_reason || "",
+    total_sheets: typeof att.total_sheets === "number" ? att.total_sheets : null,
+    parsed_sheets: typeof att.parsed_sheets === "number" ? att.parsed_sheets : null,
+    source: att.source || "file",
+    preview: String(att.preview || "").slice(0, 200),
+    thumbnail_data_url: safeThumb,
+  };
+}
+
+function sanitizeSessionsForStorage(sessions, includeThumbnails = true) {
+  if (!Array.isArray(sessions)) return [];
+  return sessions.map((ses) => {
+    if (!ses || typeof ses !== "object") return ses;
+    const msgs = Array.isArray(ses.messages)
+      ? ses.messages.map((msg) => {
+          if (!msg || typeof msg !== "object" || !Array.isArray(msg.attachments) || msg.attachments.length === 0) {
+            return msg;
+          }
+          return {
+            ...msg,
+            attachments: msg.attachments.map((att) => sanitizeAttachmentForStorage(att, includeThumbnails)),
+          };
+        })
+      : [];
+    return { ...ses, messages: msgs };
+  });
+}
+
 function saveChatSessions() {
   try {
-    localStorage.setItem("pai_chat_sessions", JSON.stringify(chatSessions));
+    const sanitized = sanitizeSessionsForStorage(chatSessions, true);
+    localStorage.setItem("pai_chat_sessions", JSON.stringify(sanitized));
     if (activeSessionId) {
       localStorage.setItem("pai_active_chat_session_id", activeSessionId);
     }
   } catch (e) {
-    console.warn("Could not save chat sessions:", e);
+    // Retry once without thumbnails if browser storage quota is tight
+    try {
+      const compact = sanitizeSessionsForStorage(chatSessions, false);
+      localStorage.setItem("pai_chat_sessions", JSON.stringify(compact));
+      if (activeSessionId) {
+        localStorage.setItem("pai_active_chat_session_id", activeSessionId);
+      }
+    } catch (e2) {
+      console.warn("Could not save chat sessions:", e2 || e);
+    }
   }
 }
 
@@ -2071,6 +2347,65 @@ function setupChat() {
     });
   }
 
+  // Clipboard Paste Handler (Screenshots & Files via Ctrl+V)
+  const handleChatPaste = async (e) => {
+    if (!e || e.__hugurPasteHandled) return;
+    const cd = e.clipboardData || window.clipboardData;
+    if (!cd) return;
+
+    const pastedFiles = [];
+    if (cd.items && cd.items.length > 0) {
+      for (const item of Array.from(cd.items)) {
+        if (item.kind === "file") {
+          const f = item.getAsFile();
+          if (f) pastedFiles.push(f);
+        }
+      }
+    } else if (cd.files && cd.files.length > 0) {
+      for (const f of Array.from(cd.files)) {
+        if (f) pastedFiles.push(f);
+      }
+    }
+
+    if (pastedFiles.length === 0) return;
+    e.__hugurPasteHandled = true;
+    e.preventDefault();
+
+    const now = new Date();
+    const stamp = [
+      String(now.getHours()).padStart(2, "0"),
+      String(now.getMinutes()).padStart(2, "0"),
+      String(now.getSeconds()).padStart(2, "0"),
+    ].join("");
+
+    for (let i = 0; i < pastedFiles.length; i++) {
+      const rawFile = pastedFiles[i];
+      const mime = String(rawFile.type || "").toLowerCase();
+      const origName = (rawFile.name || "").trim();
+      const isGenericName = !origName || /^image\.(png|jpe?g|webp|gif|bmp)$/i.test(origName) || origName === "blob";
+      let finalFile = rawFile;
+      if (mime.startsWith("image/") && isGenericName) {
+        const ext = mime.includes("jpeg") ? "jpg" : (mime.split("/")[1] || "png").replace(/[^a-z0-9]/g, "");
+        const suffix = pastedFiles.length > 1 ? `-${i + 1}` : "";
+        const friendlyName = `pasted-screenshot-${stamp}${suffix}.${ext || "png"}`;
+        try {
+          finalFile = new File([rawFile], friendlyName, { type: rawFile.type || "image/png" });
+        } catch (_) {
+          // Fallback if File constructor is unavailable in older WebViews
+          finalFile = rawFile;
+        }
+      }
+      await parseAndAddAttachment(finalFile, { source: "paste" });
+    }
+  };
+
+  if (chatInput) {
+    chatInput.addEventListener("paste", handleChatPaste);
+  }
+  if (chatContainer) {
+    chatContainer.addEventListener("paste", handleChatPaste);
+  }
+
   // Direct click interceptor on Send/Stop button for instant cancellation
   btnSend.addEventListener("click", (e) => {
     if (isGeneratingResponse) {
@@ -2187,7 +2522,7 @@ function setupChat() {
       appendUserMessage(prompt);
       const botId = "msg-" + Date.now();
       appendAssistantPlaceholder(botId, false);
-      const isVision = (activeModel || "").toLowerCase().includes("llava") || (activeModel || "").toLowerCase().includes("moondream");
+      const isVision = isVisionModelName(activeModel);
       const modelNote = isVision
         ? `Currently active model **\`${activeModel}\`** is a **Vision Understanding model** (it inspects and analyzes uploaded images, but cannot synthesize new images).\n\n`
         : `Currently active model **\`${activeModel}\`** is a **Local Language model**.\n\n`;
@@ -3046,12 +3381,42 @@ function renderAttachmentsHtml(attachments = []) {
   if (!attachments || attachments.length === 0) return "";
   return `
     <div class="msg-attachments-row">
-      ${attachments.map(att => `
-        <span class="msg-att-badge" title="${escapeHtml(att.name)} (${att.size_str || formatBytes(att.size)})">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>
-          <span>${escapeHtml(att.name)}</span>
-        </span>
-      `).join("")}
+      ${attachments.map((att) => {
+        const estTok = typeof att.estimated_tokens === "number"
+          ? att.estimated_tokens
+          : (att.type === "image" ? 512 : Math.max(1, Math.ceil((att.char_count || 0) / 4)));
+        const thumbUrl = getAttachmentThumbnailUrl(att);
+        const isImg = att.type === "image" || Boolean(thumbUrl);
+
+        if (isImg) {
+          const thumbEl = thumbUrl
+            ? `<img class="msg-att-image-thumb" src="${thumbUrl}" alt="${escapeHtml(att.name)}" />`
+            : `<div class="msg-att-image-placeholder">${getAttachmentTypeIconSvg(att)}</div>`;
+          const subText = att.source === "paste" ? "Pasted screenshot" : "Attached image";
+          return `
+            <div class="msg-att-image-card" title="${escapeHtml(att.name)} (${escapeHtml(att.size_str || formatBytes(att.size))})">
+              ${thumbEl}
+              <div class="msg-att-image-info">
+                <div class="msg-att-image-title">${escapeHtml(att.name)} &middot; ${formatTokenCount(estTok)} tok</div>
+                <div class="msg-att-image-sub">${subText}</div>
+              </div>
+            </div>
+          `;
+        }
+
+        const truncLabel = getTruncationShortLabel(att);
+        const truncBadge = att.truncated
+          ? `<span class="att-trunc-badge" title="${escapeHtml(att.truncation_reason || "Attachment content was truncated")}">${escapeHtml(truncLabel)}</span>`
+          : "";
+        return `
+          <span class="msg-att-badge" title="${escapeHtml(att.name)} (${escapeHtml(att.size_str || formatBytes(att.size))}${att.truncation_reason ? " — " + att.truncation_reason : ""})">
+            ${getAttachmentTypeIconSvg(att)}
+            <span>${escapeHtml(att.name)}</span>
+            <span class="msg-att-meta">&middot; ${formatTokenCount(estTok)} tok</span>
+            ${truncBadge}
+          </span>
+        `;
+      }).join("")}
     </div>
   `;
 }
@@ -8402,8 +8767,17 @@ function getModelCategoryBadge(modelName) {
 function updateTriggerLabel(labelText) {
   const lbl = document.getElementById("cmd-trigger-text");
   if (lbl) {
-    lbl.textContent = labelText;
-    lbl.setAttribute("title", labelText);
+    const activeEntry = (availableModels || []).find((m) => m && m.name === activeModel);
+    const activeHasVision = modelSupportsVision(activeEntry || activeModel);
+    const displayText = activeHasVision && !String(labelText || "").includes("Vision")
+      ? `${labelText} · Vision`
+      : labelText;
+    if (activeHasVision) {
+      lbl.innerHTML = `<svg class="cmd-vision-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>${escapeHtml(displayText)}`;
+    } else {
+      lbl.textContent = displayText;
+    }
+    lbl.setAttribute("title", displayText);
   }
 }
 
@@ -9707,6 +10081,7 @@ async function loadCloudModels() {
     renderConfiguredCloudModels(customList, data.active_model, providersArr);
 
     populateModelSelectors(availableModels);
+    updateAttachmentCapabilities();
     if (window.__lastTeamRosterState) {
       renderTeamRoster(window.__lastTeamRosterState.roster, window.__lastTeamRosterState.availableModels);
     }
