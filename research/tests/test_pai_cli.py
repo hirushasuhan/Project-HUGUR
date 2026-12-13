@@ -850,6 +850,93 @@ class TestPaiCLI(unittest.TestCase):
         self.assertIn("usage: hugur", out)
         self.assertIn("HUGUR AI - Privacy-First Local Assistant CLI", out)
 
+    def test_non_code_chat_json_succeeds_when_sandbox_probe_fails(self):
+        """Non-code CLI commands (e.g. chat --json) must not require bwrap/sandbox probe."""
+        out_buf = io.StringIO()
+        err_buf = io.StringIO()
+        with (
+            patch("sandbox.probe_system_boundary", return_value=(False, "bwrap not found")),
+            redirect_stdout(out_buf),
+            redirect_stderr(err_buf),
+        ):
+            rc = main(["chat", "what is the date", "--json"])
+        self.assertEqual(rc, 0)
+        parsed = json.loads(out_buf.getvalue())
+        self.assertIsInstance(parsed, dict)
+        self.assertTrue(parsed.get("success"))
+
+    def test_code_json_fails_closed_with_structured_json_on_probe_failure(self):
+        """Negative control: pai code --json must exit 5 and print a single valid JSON object to stdout."""
+        with tempfile.TemporaryDirectory(prefix="pai_code_gate_json_") as tmp:
+            out_buf = io.StringIO()
+            err_buf = io.StringIO()
+            with (
+                patch("sandbox.is_sandbox_supported", return_value=True),
+                patch("sandbox.probe_system_boundary", return_value=(False, "bwrap executable not found")),
+                redirect_stdout(out_buf),
+                redirect_stderr(err_buf),
+            ):
+                with self.assertRaises(SystemExit) as cm:
+                    main(["code", "Implement add", "--out", tmp, "--json"])
+            self.assertEqual(cm.exception.code, 5)
+            self.assertEqual(err_buf.getvalue(), "")
+            parsed = json.loads(out_buf.getvalue())
+            self.assertFalse(parsed["success"])
+            self.assertEqual(parsed["error"], "SANDBOX_BOUNDARY_FAILED")
+            self.assertEqual(parsed["exit_code"], 5)
+            self.assertIn("bwrap executable not found", parsed["detail"])
+
+    def test_code_text_fails_closed_with_fatal_on_stderr_and_clean_stdout(self):
+        """Negative control: pai code in text mode must exit 5, write FATAL to stderr, and keep stdout empty."""
+        with tempfile.TemporaryDirectory(prefix="pai_code_gate_text_") as tmp:
+            out_buf = io.StringIO()
+            err_buf = io.StringIO()
+            with (
+                patch("sandbox.is_sandbox_supported", return_value=True),
+                patch("sandbox.probe_system_boundary", return_value=(False, "bwrap executable not found")),
+                redirect_stdout(out_buf),
+                redirect_stderr(err_buf),
+            ):
+                with self.assertRaises(SystemExit) as cm:
+                    main(["code", "Implement add", "--out", tmp])
+            self.assertEqual(cm.exception.code, 5)
+            self.assertEqual(out_buf.getvalue(), "")
+            self.assertIn("FATAL:", err_buf.getvalue())
+            self.assertIn("bwrap executable not found", err_buf.getvalue())
+
+    def test_enforce_sandbox_boundary_unsupported_platform_json_and_text(self):
+        """Negative control: enforce_sandbox_boundary exits 5 with clean JSON or stderr when platform unsupported."""
+        from pai import enforce_sandbox_boundary
+
+        out_json = io.StringIO()
+        err_json = io.StringIO()
+        with (
+            patch("sandbox.is_sandbox_supported", return_value=False),
+            redirect_stdout(out_json),
+            redirect_stderr(err_json),
+        ):
+            with self.assertRaises(SystemExit) as cm:
+                enforce_sandbox_boundary(json_mode=True)
+        self.assertEqual(cm.exception.code, 5)
+        self.assertEqual(err_json.getvalue(), "")
+        parsed = json.loads(out_json.getvalue())
+        self.assertFalse(parsed["success"])
+        self.assertEqual(parsed["error"], "SANDBOX_BOUNDARY_FAILED")
+        self.assertEqual(parsed["exit_code"], 5)
+
+        out_text = io.StringIO()
+        err_text = io.StringIO()
+        with (
+            patch("sandbox.is_sandbox_supported", return_value=False),
+            redirect_stdout(out_text),
+            redirect_stderr(err_text),
+        ):
+            with self.assertRaises(SystemExit) as cm:
+                enforce_sandbox_boundary()
+        self.assertEqual(cm.exception.code, 5)
+        self.assertEqual(out_text.getvalue(), "")
+        self.assertIn("FATAL:", err_text.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()
