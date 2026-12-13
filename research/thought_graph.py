@@ -17,13 +17,14 @@ import json
 import math
 import os
 import re
+import tempfile
 import threading
 import time
 import uuid
 from collections import Counter
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Set
 
 try:
     from research import ingest
@@ -203,6 +204,20 @@ class ThoughtGraph:
             c = self.nodes.get(child_id)
             if not p or not c or parent_id == child_id:
                 return False
+            # Reject cycles: if parent_id is reachable from child_id, adding
+            # parent_id -> child_id would create a directed cycle in the DAG.
+            stack: List[str] = list(c.children_ids)
+            visited: Set[str] = {child_id}
+            while stack:
+                curr_id = stack.pop()
+                if curr_id == parent_id:
+                    return False
+                if curr_id in visited:
+                    continue
+                visited.add(curr_id)
+                curr_node = self.nodes.get(curr_id)
+                if curr_node:
+                    stack.extend(curr_node.children_ids)
             if child_id not in p.children_ids:
                 p.children_ids.append(child_id)
             if parent_id not in c.parent_ids:
@@ -329,20 +344,38 @@ class ThoughtGraph:
 
     def save(self, filename: Optional[str] = None) -> Path:
         """Atomically persists the ThoughtGraph under storage_dir."""
-        self.storage_dir.mkdir(parents=True, exist_ok=True)
-        safe_id = re.sub(r"[^a-zA-Z0-9_-]", "_", filename or self.graph_id)
-        target = self.storage_dir / f"{safe_id}.json"
-        if ingest._is_symlink_or_reparse(str(target)) or ingest._is_symlink_or_reparse(
-            str(self.storage_dir)
-        ):
-            raise ValueError(
-                "Refusing to write ThoughtGraph through symlink/reparse point"
-            )
-        payload = json.dumps(self.to_dict(), indent=2, ensure_ascii=False)
-        tmp = self.storage_dir / f".{safe_id}.{os.getpid()}.tmp"
-        tmp.write_text(payload, encoding="utf-8")
-        os.replace(str(tmp), str(target))
-        return target
+        with self._lock:
+            self.storage_dir.mkdir(parents=True, exist_ok=True)
+            safe_id = re.sub(r"[^a-zA-Z0-9_-]", "_", filename or self.graph_id)
+            target = self.storage_dir / f"{safe_id}.json"
+            if ingest._is_symlink_or_reparse(
+                str(target)
+            ) or ingest._is_symlink_or_reparse(str(self.storage_dir)):
+                raise ValueError(
+                    "Refusing to write ThoughtGraph through symlink/reparse point"
+                )
+            payload = json.dumps(self.to_dict(), indent=2, ensure_ascii=False)
+            tmp_path: Optional[str] = None
+            try:
+                with tempfile.NamedTemporaryFile(
+                    mode="w",
+                    encoding="utf-8",
+                    dir=str(self.storage_dir),
+                    prefix=f".{safe_id}.",
+                    suffix=".tmp",
+                    delete=False,
+                ) as tmp_file:
+                    tmp_path = tmp_file.name
+                    tmp_file.write(payload)
+                os.replace(tmp_path, str(target))
+            except Exception:
+                if tmp_path:
+                    try:
+                        os.unlink(tmp_path)
+                    except OSError:
+                        pass
+                raise
+            return target
 
     @classmethod
     def load(cls, path: Path) -> "ThoughtGraph":

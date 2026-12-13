@@ -19,6 +19,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from eval_sets.hidden_tests.test_coding_tasks import HIDDEN_TESTS
 from hardware_telemetry import HardwareBudget, HardwareTelemetry
 from reasoner import LocalLLMReasoner
+from safe_code_runner import run_isolated_task_eval
 
 
 def extract_python_code(raw_text: str) -> str:
@@ -63,9 +64,6 @@ def run_with_timeout(
     if isinstance(res_box[1], Exception):
         return False, res_box[1]
     return res_box[0], res_box[1]
-
-
-from safe_code_runner import run_isolated_task_eval  # noqa: E402
 
 
 def evaluate_coding_task(
@@ -150,7 +148,6 @@ def evaluate_model_bakeoff(
             ):
                 has_thinking = True
             if getattr(reasoner, "last_truncated", False) or "[TRUNCATED:" in resp:
-                pass
                 if tid not in truncated_tasks:
                     truncated_tasks.append(tid)
             code = extract_python_code(resp)
@@ -271,25 +268,29 @@ def evaluate_model_bakeoff(
     # Footprint via Ollama ps
     footprint_mb = 0.0
     try:
-        import urllib.request
-
-        with urllib.request.urlopen(f"{ollama_base}/api/ps", timeout=2) as r:
-            ps_data = json.loads(r.read().decode())
-            for m in ps_data.get("models", []):
-                if model_name.split(":")[0] in m.get("name", ""):
-                    footprint_mb = round(
-                        (m.get("size", 0) or m.get("size_vram", 0)) / (1024 * 1024), 1
-                    )
+        try:
+            from research.service_manager import fetch_ollama_ps
+        except ImportError:
+            from service_manager import fetch_ollama_ps
+        ps_data = fetch_ollama_ps(ollama_base, timeout=2.0)
+        for m in ps_data.get("models", []):
+            if model_name.split(":")[0] in m.get("name", ""):
+                footprint_mb = round(
+                    (m.get("size", 0) or m.get("size_vram", 0)) / (1024 * 1024), 1
+                )
     except Exception:
         pass
 
     # Query Ollama version
     ollama_ver = "unknown"
     try:
-        import urllib.request
-
-        with urllib.request.urlopen(f"{ollama_base}/api/version", timeout=2) as r:
-            ollama_ver = json.loads(r.read().decode()).get("version", "unknown")
+        try:
+            from research.service_manager import fetch_ollama_version
+        except ImportError:
+            from service_manager import fetch_ollama_version
+        ollama_ver = fetch_ollama_version(ollama_base, timeout=2.0).get(
+            "version", "unknown"
+        )
     except Exception:
         pass
 
@@ -393,15 +394,11 @@ def evaluate_model_bakeoff(
 
 def unload_model(model_name: str, base_url: str = "http://127.0.0.1:11434"):
     try:
-        import urllib.request
-
-        req = urllib.request.Request(
-            f"{base_url}/api/generate",
-            data=json.dumps({"model": model_name, "keep_alive": 0}).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-        )
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            resp.read()
+        try:
+            from research.service_manager import evict_ollama_model
+        except ImportError:
+            from service_manager import evict_ollama_model
+        evict_ollama_model(model_name, endpoint=base_url, timeout=5.0)
     except Exception:
         pass
     time.sleep(1.0)

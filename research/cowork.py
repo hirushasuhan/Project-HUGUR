@@ -18,6 +18,8 @@ from __future__ import annotations
 import json
 import os
 import re
+import tempfile
+import threading
 import time
 import uuid
 from dataclasses import asdict, dataclass, field
@@ -307,6 +309,7 @@ class CoworkOrchestrator:
         self.folders_manager = ConnectedFoldersManager()
         self.storage_dir = Path.home() / ".pai" / "cowork" / "tasks"
         self.storage_dir.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
         self._tasks: Dict[str, CoworkTask] = self._load_tasks()
 
     def _load_tasks(self) -> Dict[str, CoworkTask]:
@@ -322,12 +325,30 @@ class CoworkOrchestrator:
         return tasks
 
     def _save_task(self, task: CoworkTask) -> None:
-        target = self.storage_dir / f"task_{task.task_id}.json"
-        tmp = self.storage_dir / f"task_{task.task_id}.json.tmp"
-        tmp.write_text(
-            json.dumps(asdict(task), indent=2, ensure_ascii=False), encoding="utf-8"
-        )
-        os.replace(tmp, target)
+        with self._lock:
+            self.storage_dir.mkdir(parents=True, exist_ok=True)
+            target = self.storage_dir / f"task_{task.task_id}.json"
+            payload = json.dumps(asdict(task), indent=2, ensure_ascii=False)
+            tmp_path: Optional[str] = None
+            try:
+                with tempfile.NamedTemporaryFile(
+                    mode="w",
+                    encoding="utf-8",
+                    dir=str(self.storage_dir),
+                    prefix=f".task_{task.task_id}.",
+                    suffix=".tmp",
+                    delete=False,
+                ) as tmp_file:
+                    tmp_path = tmp_file.name
+                    tmp_file.write(payload)
+                os.replace(tmp_path, str(target))
+            except Exception:
+                if tmp_path:
+                    try:
+                        os.unlink(tmp_path)
+                    except OSError:
+                        pass
+                raise
 
     def start_task(
         self,
@@ -426,9 +447,10 @@ class CoworkOrchestrator:
             max_iterations=max(1, int(max_iterations)),
         )
 
-        self._tasks[tid] = task
-        self._save_task(task)
-        return task
+        with self._lock:
+            self._tasks[tid] = task
+            self._save_task(task)
+            return task
 
     def save_checkpoint(
         self,
@@ -439,21 +461,22 @@ class CoworkOrchestrator:
         notes: str = "",
     ) -> bool:
         """Atomically persists exact step checkpoint and graph reference for seamless pause/stall resume."""
-        task = self._tasks.get(task_id)
-        if not task:
-            return False
-        task.updated_at = time.time()
-        task.current_iteration = max(int(step_index), task.current_iteration)
-        if graph_path:
-            task.graph_path = str(graph_path)
-        task.checkpoint = {
-            "step_index": int(step_index),
-            "saved_at": time.time(),
-            "notes": notes[:1000],
-            "crash_state": crash_state or {},
-        }
-        self._save_task(task)
-        return True
+        with self._lock:
+            task = self._tasks.get(task_id)
+            if not task:
+                return False
+            task.updated_at = time.time()
+            task.current_iteration = max(int(step_index), task.current_iteration)
+            if graph_path:
+                task.graph_path = str(graph_path)
+            task.checkpoint = {
+                "step_index": int(step_index),
+                "saved_at": time.time(),
+                "notes": notes[:1000],
+                "crash_state": crash_state or {},
+            }
+            self._save_task(task)
+            return True
 
     def mark_stalled_and_recover(
         self,
@@ -464,108 +487,112 @@ class CoworkOrchestrator:
         max_recoveries: int = 3,
     ) -> Dict[str, Any]:
         """Records stall diagnosis on disk and either prepares an exact-step recovery branch or fails cleanly."""
-        task = self._tasks.get(task_id)
-        if not task:
-            return {"recovered": False, "status": "NOT_FOUND"}
+        with self._lock:
+            task = self._tasks.get(task_id)
+            if not task:
+                return {"recovered": False, "status": "NOT_FOUND"}
 
-        task.stall_count += 1
-        task.last_stall_reason = reason
-        task.updated_at = time.time()
+            task.stall_count += 1
+            task.last_stall_reason = reason
+            task.updated_at = time.time()
 
-        if task.stall_count > max_recoveries:
-            task.status = "FAILED"
-            task.error_message = (
-                f"Exceeded max stall recoveries ({max_recoveries}): {reason}"
-            )
+            if task.stall_count > max_recoveries:
+                task.status = "FAILED"
+                task.error_message = (
+                    f"Exceeded max stall recoveries ({max_recoveries}): {reason}"
+                )
+                task.transcript.append(
+                    {
+                        "timestamp": time.time(),
+                        "sender": "Watchdog",
+                        "content": f"HALTED after {task.stall_count} stalls. Reason: {reason}",
+                    }
+                )
+                self._save_task(task)
+                return {
+                    "recovered": False,
+                    "status": task.status,
+                    "resume_step_index": step_index,
+                }
+
+            task.status = "STALLED_RECOVERING"
+            task.checkpoint = {
+                **(task.checkpoint or {}),
+                "step_index": int(step_index),
+                "recovery_branch": branch_id,
+                "stall_reason": reason,
+                "recovered_at": time.time(),
+            }
             task.transcript.append(
                 {
                     "timestamp": time.time(),
                     "sender": "Watchdog",
-                    "content": f"HALTED after {task.stall_count} stalls. Reason: {reason}",
+                    "content": (
+                        f"Stall detected (#{task.stall_count}) at step {step_index}: {reason}. "
+                        f"Checkpointed and resuming on recovery branch '{branch_id}'."
+                    ),
                 }
             )
             self._save_task(task)
             return {
-                "recovered": False,
+                "recovered": True,
                 "status": task.status,
+                "stall_count": task.stall_count,
                 "resume_step_index": step_index,
+                "branch_id": branch_id,
             }
-
-        task.status = "STALLED_RECOVERING"
-        task.checkpoint = {
-            **(task.checkpoint or {}),
-            "step_index": int(step_index),
-            "recovery_branch": branch_id,
-            "stall_reason": reason,
-            "recovered_at": time.time(),
-        }
-        task.transcript.append(
-            {
-                "timestamp": time.time(),
-                "sender": "Watchdog",
-                "content": (
-                    f"Stall detected (#{task.stall_count}) at step {step_index}: {reason}. "
-                    f"Checkpointed and resuming on recovery branch '{branch_id}'."
-                ),
-            }
-        )
-        self._save_task(task)
-        return {
-            "recovered": True,
-            "status": task.status,
-            "stall_count": task.stall_count,
-            "resume_step_index": step_index,
-            "branch_id": branch_id,
-        }
 
     def pause_task(self, task_id: str, reason: str = "Paused by user.") -> bool:
         """Requests cooperative pause and transitions task to PAUSED while keeping checkpoint."""
-        task = self._tasks.get(task_id)
-        if not task:
-            return False
-        task.pause_requested = True
-        if task.status in ("RUNNING", "STALLED_RECOVERING", "PENDING"):
-            task.status = "PAUSED"
-        task.updated_at = time.time()
-        task.transcript.append(
-            {"timestamp": time.time(), "sender": "Coordinator", "content": reason}
-        )
-        self._save_task(task)
-        return True
+        with self._lock:
+            task = self._tasks.get(task_id)
+            if not task:
+                return False
+            task.pause_requested = True
+            if task.status in ("RUNNING", "STALLED_RECOVERING", "PENDING"):
+                task.status = "PAUSED"
+            task.updated_at = time.time()
+            task.transcript.append(
+                {"timestamp": time.time(), "sender": "Coordinator", "content": reason}
+            )
+            self._save_task(task)
+            return True
 
     def resume_task(self, task_id: str) -> Optional[CoworkTask]:
         """Clears pause flag and returns task ready to resume from its saved checkpoint."""
-        task = self._tasks.get(task_id)
-        if not task or task.cancel_requested:
-            return None
-        task.pause_requested = False
-        task.status = "RUNNING"
-        task.updated_at = time.time()
-        resume_step = task.checkpoint.get("step_index", task.current_iteration)
-        task.transcript.append(
-            {
-                "timestamp": time.time(),
-                "sender": "Coordinator",
-                "content": f"Resuming execution from saved checkpoint step {resume_step}.",
-            }
-        )
-        self._save_task(task)
-        return task
+        with self._lock:
+            task = self._tasks.get(task_id)
+            if not task or task.cancel_requested:
+                return None
+            task.pause_requested = False
+            task.status = "RUNNING"
+            task.updated_at = time.time()
+            resume_step = task.checkpoint.get("step_index", task.current_iteration)
+            task.transcript.append(
+                {
+                    "timestamp": time.time(),
+                    "sender": "Coordinator",
+                    "content": f"Resuming execution from saved checkpoint step {resume_step}.",
+                }
+            )
+            self._save_task(task)
+            return task
 
     def cancel_task(self, task_id: str, reason: str = "Cancelled by user.") -> bool:
         """Marks a task cancelled cleanly without losing prior transcript or checkpoint."""
-        task = self._tasks.get(task_id)
-        if not task:
-            return False
-        task.cancel_requested = True
-        task.status = "CANCELLED"
-        task.updated_at = time.time()
-        task.error_message = reason
-        task.transcript.append(
-            {"timestamp": time.time(), "sender": "Coordinator", "content": reason}
-        )
-        self._save_task(task)
-        return True
+        with self._lock:
+            task = self._tasks.get(task_id)
+            if not task:
+                return False
+            task.cancel_requested = True
+            task.status = "CANCELLED"
+            task.updated_at = time.time()
+            task.error_message = reason
+            task.transcript.append(
+                {"timestamp": time.time(), "sender": "Coordinator", "content": reason}
+            )
+            self._save_task(task)
+            return True
 
     def verify_task_quality(
         self,
@@ -577,22 +604,29 @@ class CoworkOrchestrator:
         Objective quality completion gate: verifies checklist completion, quality_score,
         deliverable file validity (syntax parse for Python/JSON), and ThoughtGraph leaf closure.
         """
-        task = self._tasks.get(task_id)
-        if not task:
-            return False, [f"Task {task_id} not found."]
+        with self._lock:
+            task = self._tasks.get(task_id)
+            if not task:
+                return False, [f"Task {task_id} not found."]
+            checklist_snapshot = [dict(it) for it in task.checklist]
+            quality_score = task.quality_score
+            deliverables_snapshot = [dict(d) for d in task.deliverables]
+            graph_path = task.graph_path
 
         issues: List[str] = []
         if require_all_checklist:
-            pending = [it.get("id") for it in task.checklist if not it.get("completed")]
+            pending = [
+                it.get("id") for it in checklist_snapshot if not it.get("completed")
+            ]
             if pending:
                 issues.append(f"Checklist has incomplete items: {pending}")
 
-        if task.quality_score > 0.0 and task.quality_score < min_quality:
+        if quality_score > 0.0 and quality_score < min_quality:
             issues.append(
-                f"Quality score {task.quality_score:.2f} is below required threshold {min_quality:.2f}"
+                f"Quality score {quality_score:.2f} is below required threshold {min_quality:.2f}"
             )
 
-        for d in task.deliverables:
+        for d in deliverables_snapshot:
             p_str = d.get("path", "")
             if not p_str:
                 continue
@@ -624,8 +658,8 @@ class CoworkOrchestrator:
                 except Exception:
                     pass
 
-        if task.graph_path:
-            gp = Path(task.graph_path)
+        if graph_path:
+            gp = Path(graph_path)
             if gp.exists():
                 try:
                     try:
@@ -651,26 +685,27 @@ class CoworkOrchestrator:
         completed_step_id: Optional[int] = None,
     ) -> bool:
         """Appends an event to task transcript and updates checklist."""
-        task = self._tasks.get(task_id)
-        if not task:
-            return False
+        with self._lock:
+            task = self._tasks.get(task_id)
+            if not task:
+                return False
 
-        task.updated_at = time.time()
-        task.transcript.append(
-            {
-                "timestamp": time.time(),
-                "sender": sender,
-                "content": message,
-            }
-        )
+            task.updated_at = time.time()
+            task.transcript.append(
+                {
+                    "timestamp": time.time(),
+                    "sender": sender,
+                    "content": message,
+                }
+            )
 
-        if completed_step_id is not None:
-            for item in task.checklist:
-                if item.get("id") == completed_step_id:
-                    item["completed"] = True
+            if completed_step_id is not None:
+                for item in task.checklist:
+                    if item.get("id") == completed_step_id:
+                        item["completed"] = True
 
-        self._save_task(task)
-        return True
+            self._save_task(task)
+            return True
 
     def complete_task(
         self,
@@ -679,29 +714,30 @@ class CoworkOrchestrator:
         deliverables: Optional[List[Dict[str, str]]] = None,
     ) -> bool:
         """Marks task as completed and saves deliverables."""
-        task = self._tasks.get(task_id)
-        if not task:
-            return False
+        with self._lock:
+            task = self._tasks.get(task_id)
+            if not task:
+                return False
 
-        task.status = "COMPLETED"
-        task.updated_at = time.time()
-        task.result_summary = summary
-        if deliverables:
-            task.deliverables.extend(deliverables)
+            task.status = "COMPLETED"
+            task.updated_at = time.time()
+            task.result_summary = summary
+            if deliverables:
+                task.deliverables.extend(deliverables)
 
-        for item in task.checklist:
-            item["completed"] = True
+            for item in task.checklist:
+                item["completed"] = True
 
-        task.transcript.append(
-            {
-                "timestamp": time.time(),
-                "sender": "Worker",
-                "content": f"Task completed successfully: {summary}",
-            }
-        )
+            task.transcript.append(
+                {
+                    "timestamp": time.time(),
+                    "sender": "Worker",
+                    "content": f"Task completed successfully: {summary}",
+                }
+            )
 
-        self._save_task(task)
-        return True
+            self._save_task(task)
+            return True
 
     def generate_author_handoff(
         self,
@@ -717,68 +753,71 @@ class CoworkOrchestrator:
           <risk>: What a reviewer/engineer should be careful about.
           <verified>: Exact tests and commands executed with runtime evidence.
         """
-        task = self._tasks.get(task_id)
-        if not task:
-            return None
+        with self._lock:
+            task = self._tasks.get(task_id)
+            if not task:
+                return None
 
-        handoff_md = [
-            f"# Code Tour & Author Handoff: {task.title}",
-            "",
-            "<decision>",
-            "Architectural Decisions:",
-        ]
-        for d in decisions:
-            handoff_md.append(f"- {d}")
-        handoff_md.extend(
-            [
-                "</decision>",
+            handoff_md = [
+                f"# Code Tour & Author Handoff: {task.title}",
                 "",
-                "<risk>",
-                "Reviewer & Runtime Considerations:",
+                "<decision>",
+                "Architectural Decisions:",
             ]
-        )
-        for r in risks:
-            handoff_md.append(f"- {r}")
-        handoff_md.extend(
-            [
-                "</risk>",
-                "",
-                "<verified>",
-                "Commands & Verification Executed:",
-            ]
-        )
-        for v in verified_commands:
-            handoff_md.append(f"- `{v}`")
-        handoff_md.extend(
-            [
-                "</verified>",
-                "",
-            ]
-        )
+            for d in decisions:
+                handoff_md.append(f"- {d}")
+            handoff_md.extend(
+                [
+                    "</decision>",
+                    "",
+                    "<risk>",
+                    "Reviewer & Runtime Considerations:",
+                ]
+            )
+            for r in risks:
+                handoff_md.append(f"- {r}")
+            handoff_md.extend(
+                [
+                    "</risk>",
+                    "",
+                    "<verified>",
+                    "Commands & Verification Executed:",
+                ]
+            )
+            for v in verified_commands:
+                handoff_md.append(f"- `{v}`")
+            handoff_md.extend(
+                [
+                    "</verified>",
+                    "",
+                ]
+            )
 
-        handoff_text = "\n".join(handoff_md)
-        handoff_path = self.storage_dir / f"{task_id}-author-handoff.md"
-        handoff_path.write_text(handoff_text, encoding="utf-8")
+            handoff_text = "\n".join(handoff_md)
+            handoff_path = self.storage_dir / f"{task_id}-author-handoff.md"
+            handoff_path.write_text(handoff_text, encoding="utf-8")
 
-        # Add as deliverable
-        task.deliverables.append(
-            {
-                "name": "code-tour-author-handoff.md",
-                "path": str(handoff_path),
-                "type": "handoff",
-            }
-        )
-        self._save_task(task)
-        return handoff_text
+            # Add as deliverable
+            task.deliverables.append(
+                {
+                    "name": "code-tour-author-handoff.md",
+                    "path": str(handoff_path),
+                    "type": "handoff",
+                }
+            )
+            self._save_task(task)
+            return handoff_text
 
     def list_tasks(self, limit: int = 15) -> List[CoworkTask]:
         """Returns sorted list of most recent tasks."""
-        return sorted(self._tasks.values(), key=lambda t: t.updated_at, reverse=True)[
-            :limit
-        ]
+        with self._lock:
+            return sorted(
+                self._tasks.values(), key=lambda t: t.updated_at, reverse=True
+            )[:limit]
 
     def get_task(self, task_id: str) -> Optional[CoworkTask]:
-        return self._tasks.get(task_id)
+        with self._lock:
+            return self._tasks.get(task_id)
 
     def format_cowork_dispatch_reply(
         self, message: str, task: Optional[CoworkTask] = None

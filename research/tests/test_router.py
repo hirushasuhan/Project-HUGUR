@@ -190,7 +190,10 @@ class TestModelRouter(unittest.TestCase):
         mock_resp.read.return_value = fake_ps_json
         mock_resp.__enter__.return_value = mock_resp
 
-        with patch("urllib.request.urlopen", return_value=mock_resp):
+        mock_opener = MagicMock()
+        mock_opener.open.return_value = mock_resp
+
+        with patch("urllib.request.build_opener", return_value=mock_opener):
             live_resident = self.router.get_live_resident_model(
                 "http://127.0.0.1:11434"
             )
@@ -321,7 +324,10 @@ class TestModelRouter(unittest.TestCase):
         ).encode("utf-8")
         mock_resp.__enter__.return_value = mock_resp
 
-        with patch("urllib.request.urlopen", return_value=mock_resp):
+        mock_opener = MagicMock()
+        mock_opener.open.return_value = mock_resp
+
+        with patch("urllib.request.build_opener", return_value=mock_opener):
             live = self.router.get_live_resident_model("http://127.0.0.1:11434")
             self.assertIsNone(live)
 
@@ -338,7 +344,10 @@ class TestModelRouter(unittest.TestCase):
         ).encode("utf-8")
         mock_resp.__enter__.return_value = mock_resp
 
-        with patch("urllib.request.urlopen", return_value=mock_resp):
+        mock_opener = MagicMock()
+        mock_opener.open.return_value = mock_resp
+
+        with patch("urllib.request.build_opener", return_value=mock_opener):
             live = self.router.get_live_resident_model("http://127.0.0.1:11434")
             self.assertEqual(live, "qwen2.5-coder:7b")
 

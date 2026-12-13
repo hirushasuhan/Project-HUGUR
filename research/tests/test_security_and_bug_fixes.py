@@ -579,5 +579,203 @@ class TestBug8BridgeServerImportConsolidation(unittest.TestCase):
             self.assertTrue(hasattr(mod2, attr), f"Mode 2 missing attribute {attr}")
 
 
+class TestTerminalCommandClassifierHardening(unittest.TestCase):
+    """Regression tests for shell chaining, control-character, and pipeline-stage hardening."""
+
+    def setUp(self) -> None:
+        import terminal_executor
+
+        self.te = terminal_executor
+        self.te.clear_session_allowlist()
+
+    def tearDown(self) -> None:
+        self.te.clear_session_allowlist()
+
+    def test_shell_chaining_and_control_tokens_require_confirmation(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            run_dir = Path(td)
+            exec_cases = [
+                (
+                    "cmd",
+                    f"whoami $(touch {run_dir / 'canary_subshell'})",
+                    run_dir / "canary_subshell",
+                ),
+                (
+                    "cmd",
+                    f"whoami \ntouch {run_dir / 'canary_newline'}",
+                    run_dir / "canary_newline",
+                ),
+                (
+                    "cmd",
+                    f"whoami | touch {run_dir / 'canary_pipe'}",
+                    run_dir / "canary_pipe",
+                ),
+                (
+                    "cmd",
+                    f"whoami & touch {run_dir / 'canary_amp'}",
+                    run_dir / "canary_amp",
+                ),
+                (
+                    "cmd",
+                    f"whoami --nonexistent-flag-xyz || touch {run_dir / 'canary_or'}",
+                    run_dir / "canary_or",
+                ),
+            ]
+            for shell_kind, cmd, canary in exec_cases:
+                tier, _ = self.te.assess_terminal_command(
+                    shell_kind, cmd, cwd=str(run_dir)
+                )
+                self.assertEqual(
+                    tier, "confirm_required", f"Expected confirm_required for {cmd!r}"
+                )
+                res = self.te.run_terminal_task(
+                    command=cmd, shell_kind=shell_kind, cwd=str(run_dir), approved=False
+                )
+                self.assertFalse(res.get("success"))
+                self.assertTrue(
+                    res.get("needs_confirmation"),
+                    f"Expected needs_confirmation for {cmd!r}",
+                )
+                self.assertFalse(
+                    canary.exists(), f"Canary file must not be created for {cmd!r}"
+                )
+
+    def test_additional_metacharacters_and_escapes_require_confirmation(self) -> None:
+        dangerous_cmds = [
+            ("cmd", "whoami\rtouch x"),
+            ("cmd", "whoami\x00touch x"),
+            ("cmd", "whoami; id"),
+            ("cmd", "whoami > out.txt"),
+            ("cmd", "whoami < in.txt"),
+            ("cmd", "whoami `id`"),
+            ("cmd", "whoami ${HOME}"),
+            ("cmd", "whoami ^& id"),
+            ("cmd", "whoami %COMSPEC%"),
+            ("cmd", "whoami !PATH!"),
+            ("cmd", 'whoami "a;b"'),
+            ("cmd", "whoami 'a|b'"),
+            ("cmd", "whoami (id)"),
+            ("cmd", "git status | cat"),
+            ("powershell", "Get-Date; Write-Output MARKER"),
+            ("powershell", "Get-Date & Write-Output MARKER"),
+            ("powershell", "Get-Date || Write-Output MARKER"),
+            ("powershell", "Get-Date\nWrite-Output MARKER"),
+            ("powershell", "Get-Date $(Write-Output MARKER)"),
+            ("powershell", "Get-Date ${env:PATH}"),
+            ("powershell", "Get-Date `n Write-Output MARKER"),
+            ("powershell", "Get-Date | % { $_ }"),
+        ]
+        for shell_kind, cmd in dangerous_cmds:
+            tier, _ = self.te.assess_terminal_command(shell_kind, cmd)
+            self.assertEqual(
+                tier,
+                "confirm_required",
+                f"Expected confirm_required for ({shell_kind}, {cmd!r})",
+            )
+
+    def test_powershell_pipeline_stages_and_boundaries_validated(self) -> None:
+        unsafe_ps = [
+            "Get-Date | select * | Write-Output MARKER",
+            "Get-Process | Select-Object -First 3 | Remove-Item foo",
+            "Get-Service | Where-Object { $_.Status -eq 'Running' }",
+            "Get-Process | Select-Object @{n='x';e={calc.exe}}",
+            "Get-DateEvil",
+            "Get-Date | Select-ObjectEvil -First 1",
+            "Get-Date | ",
+            "Get-Date | | Select-Object -First 1",
+            "Get-Date (calc.exe)",
+        ]
+        for cmd in unsafe_ps:
+            tier, _ = self.te.assess_terminal_command("powershell", cmd)
+            self.assertEqual(
+                tier,
+                "confirm_required",
+                f"Expected confirm_required for PS cmd {cmd!r}",
+            )
+
+        # Safe single-stage and multi-stage read-only PowerShell pipelines remain readonly
+        safe_ps = [
+            "Get-Date",
+            "Get-Process | Select-Object -First 3",
+            "Get-Process | Sort-Object CPU -Descending | Select-Object -First 3",
+            "Get-Service | Where-Object Status -eq Running | ft -AutoSize",
+        ]
+        for cmd in safe_ps:
+            tier, _ = self.te.assess_terminal_command("powershell", cmd)
+            self.assertEqual(
+                tier, "readonly", f"Expected readonly for safe PS cmd {cmd!r}"
+            )
+
+    def test_session_allowlist_and_dev_server_reject_chaining(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            pref = self.te.allow_prefix_for_session(td, "npm run dev -- --port 3000")
+            self.assertEqual(pref, "npm run dev")
+
+            # Clean non-chained command remains session_allowed
+            tier_ok, _ = self.te.assess_terminal_command(
+                "powershell", "npm run dev", cwd=td
+            )
+            self.assertEqual(tier_ok, "session_allowed")
+            self.assertTrue(self.te.is_dev_server_command("npm run dev"))
+
+            chained_variants = [
+                "npm run dev\ntouch pwn",
+                "npm run dev\rtouch pwn",
+                "npm run dev\x00touch pwn",
+                "npm run dev & touch pwn",
+                "npm run dev | cat",
+                "npm run dev || id",
+                "npm run dev $(id)",
+                "npm run dev ${HOME}",
+                "npm run dev ^& id",
+                "npm run dev %TEMP%",
+                "npm run dev !PATH!",
+            ]
+            for cmd in chained_variants:
+                self.assertEqual(
+                    self.te.extract_permission_prefix(cmd),
+                    "",
+                    f"Prefix must be empty for {cmd!r}",
+                )
+                self.assertFalse(
+                    self.te.is_dev_server_command(cmd),
+                    f"Dev server check must reject {cmd!r}",
+                )
+                self.assertIsNone(
+                    self.te.allow_prefix_for_session(td, cmd),
+                    f"Allowlist must reject {cmd!r}",
+                )
+                tier, _ = self.te.assess_terminal_command("powershell", cmd, cwd=td)
+                self.assertEqual(
+                    tier,
+                    "confirm_required",
+                    f"Session allowlist must not approve {cmd!r}",
+                )
+                res = self.te.run_terminal_task(
+                    command=cmd, shell_kind="cmd", cwd=td, approved=False
+                )
+                self.assertTrue(
+                    res.get("needs_confirmation"),
+                    f"run_terminal_task must gate {cmd!r}",
+                )
+
+    def test_preservation_safe_readonly_cmd_commands(self) -> None:
+        safe_cmds = [
+            ("cmd", "git status"),
+            ("cmd", "git status --short"),
+            ("cmd", "git log -n 5 --oneline"),
+            ("cmd", "whoami"),
+            ("cmd", "ipconfig /all"),
+            ("powershell", "git status"),
+        ]
+        for shell_kind, cmd in safe_cmds:
+            tier, _ = self.te.assess_terminal_command(shell_kind, cmd)
+            self.assertEqual(
+                tier,
+                "readonly",
+                f"Expected readonly for safe cmd ({shell_kind}, {cmd!r})",
+            )
+
+
 if __name__ == "__main__":
     unittest.main()

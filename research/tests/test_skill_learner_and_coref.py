@@ -649,6 +649,96 @@ class TestSelfEvolvingSkillLearnerAndAgency(unittest.TestCase):
             self.assertIn("HomeNet_5G", report["markdown"])
             self.assertIn("Neighbor_Net", report["markdown"])
             self.assertIn("192.168.1.42", report["markdown"])
+            # Each nearby network row must display its own signal, not the connected interface's signal
+            home_row = next(
+                line
+                for line in report["markdown"].splitlines()
+                if "| `HomeNet_5G` |" in line
+            )
+            neighbor_row = next(
+                line
+                for line in report["markdown"].splitlines()
+                if "| `Neighbor_Net` |" in line
+            )
+            self.assertIn("91% (Strong)", home_row)
+            self.assertIn("54% (Fair)", neighbor_row)
+            self.assertNotIn("91%", neighbor_row)
+
+        # Disconnected adapter with nearby networks (including one missing Signal) must not raise UnboundLocalError
+        fake_disconnected_iface = (
+            "Name                   : Wi-Fi\n"
+            "Description            : Test Adapter\n"
+            "State                  : disconnected\n"
+        )
+        fake_nets_with_missing_sig = (
+            fake_nets
+            + "SSID 3 : Weak_Or_NoSig_Net\n"
+            + "    Authentication         : Open\n"
+            + "    Encryption             : None\n"
+            + "    BSSID 1                : 77:88:99:aa:bb:cc\n"
+            + "         Band              : 2.4 GHz\n"
+            + "         Channel           : 1\n"
+        )
+        with (
+            patch.object(pc_diagnostics.sys, "platform", "win32"),
+            patch.object(
+                pc_diagnostics,
+                "_run_argv",
+                side_effect=[
+                    (True, fake_disconnected_iface),
+                    (True, fake_nets_with_missing_sig),
+                ],
+            ),
+        ):
+            disc_report = pc_diagnostics.get_wifi_full_report()
+            self.assertTrue(disc_report["success"])
+            self.assertIn("`disconnected` (not connected)", disc_report["markdown"])
+            disc_home_row = next(
+                line
+                for line in disc_report["markdown"].splitlines()
+                if "| `HomeNet_5G` |" in line
+            )
+            disc_neighbor_row = next(
+                line
+                for line in disc_report["markdown"].splitlines()
+                if "| `Neighbor_Net` |" in line
+            )
+            disc_nosig_row = next(
+                line
+                for line in disc_report["markdown"].splitlines()
+                if "| `Weak_Or_NoSig_Net` |" in line
+            )
+            self.assertIn("91% (Strong)", disc_home_row)
+            self.assertIn("54% (Fair)", disc_neighbor_row)
+            self.assertIn("0% (Weak)", disc_nosig_row)
+
+        # Empty adapter list with nearby networks must also succeed and format per-network signals
+        with (
+            patch.object(pc_diagnostics.sys, "platform", "win32"),
+            patch.object(
+                pc_diagnostics,
+                "_run_argv",
+                side_effect=[
+                    (False, ""),
+                    (True, fake_nets),
+                ],
+            ),
+        ):
+            empty_iface_report = pc_diagnostics.get_wifi_full_report()
+            self.assertTrue(empty_iface_report["success"])
+            self.assertIn("No Wi-Fi adapter detected", empty_iface_report["markdown"])
+            empty_home_row = next(
+                line
+                for line in empty_iface_report["markdown"].splitlines()
+                if "| `HomeNet_5G` |" in line
+            )
+            empty_neighbor_row = next(
+                line
+                for line in empty_iface_report["markdown"].splitlines()
+                if "| `Neighbor_Net` |" in line
+            )
+            self.assertIn("91% (Strong)", empty_home_row)
+            self.assertIn("54% (Fair)", empty_neighbor_row)
 
         # Negative controls on /cmd safety guard
         bad_chain = pc_diagnostics.run_safe_readonly_cmd("ipconfig && whoami")

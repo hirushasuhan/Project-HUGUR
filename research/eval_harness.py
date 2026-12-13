@@ -30,8 +30,6 @@ import stat
 import sys
 import tempfile
 import time
-import urllib.parse
-import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
 
 _log = logging.getLogger(__name__)
@@ -166,50 +164,59 @@ def query_model_digest(
     falling back to /api/show, or returns None.
     Does not use parent_model as digest.
     """
+    try:
+        from research.service_manager import (
+            fetch_ollama_tags,
+            ollama_loopback_request,
+            validate_ollama_loopback_endpoint,
+        )
+    except ImportError:
+        from service_manager import (
+            fetch_ollama_tags,
+            ollama_loopback_request,
+            validate_ollama_loopback_endpoint,
+        )
+
     url = base_url or os.environ.get("PAI_MODEL_URL", "http://127.0.0.1:11434")
     try:
-        parts = urllib.parse.urlsplit(url)
-        hostname = (parts.hostname or "").lower()
-        if hostname not in ("127.0.0.1", "localhost", "::1", "[::1]"):
-            return None
+        validate_ollama_loopback_endpoint(url)
     except Exception:
         return None
 
     try:
         # 1. Try /api/tags first which lists available models with their digests
-        req = urllib.request.Request(
-            f"{url}/api/tags",
+        data = fetch_ollama_tags(
+            url,
+            timeout=timeout,
             headers={"Accept": "application/json"},
         )
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-            models = data.get("models", [])
-            # First pass: exact model_name match
-            for m in models:
-                if m.get("name", "") == model_name and m.get("digest"):
-                    return str(m["digest"])
-            # Second pass: base name match when tag omitted
-            for m in models:
-                name = m.get("name", "")
-                if (
-                    name.split(":")[0] == model_name or model_name.split(":")[0] == name
-                ) and m.get("digest"):
-                    return str(m["digest"])
+        models = data.get("models", [])
+        # First pass: exact model_name match
+        for m in models:
+            if m.get("name", "") == model_name and m.get("digest"):
+                return str(m["digest"])
+        # Second pass: base name match when tag omitted
+        for m in models:
+            name = m.get("name", "")
+            if (
+                name.split(":")[0] == model_name or model_name.split(":")[0] == name
+            ) and m.get("digest"):
+                return str(m["digest"])
     except Exception:
         pass
 
     try:
         # 2. Fall back to /api/show for explicit model digest
-        req = urllib.request.Request(
-            f"{url}/api/show",
-            data=json.dumps({"name": model_name}).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
+        data = ollama_loopback_request(
+            url,
+            "/api/show",
+            method="POST",
+            payload={"name": model_name},
+            timeout=timeout,
         )
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-            digest = data.get("digest")
-            if digest:
-                return str(digest)
+        digest = data.get("digest")
+        if digest:
+            return str(digest)
     except Exception:
         pass
 
@@ -1454,7 +1461,6 @@ def run_eval_suite(
     Verifies frozen dataset hashes at startup.
     Supports gated production pipeline or gate-off baseline arm.
     """
-    find_project_root()
     # 1. Startup hash verification
     verify_eval_set_hashes()
 

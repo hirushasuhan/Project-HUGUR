@@ -14,6 +14,7 @@ import ctypes
 import os
 import platform
 import shutil
+import stat
 import subprocess
 import sys
 import threading
@@ -47,6 +48,26 @@ _NVML_LOCK = threading.Lock()
 _NVML_DLL: Any = None
 _NVML_INITIALIZED: bool = False
 _NVML_LOAD_ERROR: str = ""
+
+_TRUSTED_LINUX_ROOTS: Tuple[Path, ...] = (
+    Path("/usr/lib"),
+    Path("/usr/lib64"),
+    Path("/usr/bin"),
+    Path("/usr/local/nvidia"),
+    Path("/lib"),
+    Path("/lib64"),
+)
+_LINUX_NVML_CANDIDATES: Tuple[str, ...] = (
+    "/usr/lib/x86_64-linux-gnu/libnvidia-ml.so.1",
+    "/usr/lib/aarch64-linux-gnu/libnvidia-ml.so.1",
+    "/usr/lib64/libnvidia-ml.so.1",
+    "/usr/lib/libnvidia-ml.so.1",
+    "/usr/local/nvidia/lib64/libnvidia-ml.so.1",
+)
+_LINUX_NVIDIA_SMI_CANDIDATES: Tuple[str, ...] = (
+    "/usr/bin/nvidia-smi",
+    "/usr/local/nvidia/bin/nvidia-smi",
+)
 
 # Windows IsProcessorFeaturePresent constants
 _PF_XMMI64_INSTRUCTIONS_AVAILABLE = 10  # SSE2
@@ -140,30 +161,87 @@ def _resolve_pinned_system_dll(
     return None
 
 
+def _resolve_trusted_linux_path(
+    candidate: str | Path,
+    trusted_roots: Tuple[Path, ...] = _TRUSTED_LINUX_ROOTS,
+) -> Optional[Path]:
+    """Resolves a Linux library or binary path (allowing package symlinks) strictly within trusted roots.
+
+    Preserves T53 hardening by verifying the canonical target stays inside trusted system directories,
+    is a regular file owned by root (uid 0), and is neither group-writable nor world-writable.
+    """
+    if not sys.platform.startswith("linux") or not candidate:
+        return None
+    try:
+        cand = Path(candidate)
+    except Exception:
+        return None
+    if not cand.is_absolute():
+        return None
+    try:
+        resolved = cand.resolve(strict=True)
+    except (OSError, RuntimeError):
+        return None
+
+    in_trusted_root = False
+    for root in trusted_roots:
+        try:
+            root_resolved = Path(root).resolve()
+        except (OSError, RuntimeError):
+            continue
+        if resolved != root_resolved and resolved.is_relative_to(root_resolved):
+            in_trusted_root = True
+            break
+    if not in_trusted_root:
+        return None
+
+    try:
+        st = os.stat(resolved)
+    except OSError:
+        return None
+    if not stat.S_ISREG(st.st_mode):
+        return None
+    if st.st_uid != 0:
+        return None
+    if st.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+        return None
+    return resolved
+
+
 def _load_nvml_dll() -> Tuple[Optional[Any], str]:
-    """Safely loads NVIDIA NVML using System32-pinned path & LOAD_LIBRARY_SEARCH_SYSTEM32 (T53)."""
+    """Safely loads NVIDIA NVML using System32-pinned path (Windows) or trusted root paths (Linux) (T53)."""
     global _NVML_DLL, _NVML_INITIALIZED, _NVML_LOAD_ERROR
-    if sys.platform != "win32":
-        # On Linux, check standard system lib directories strictly by absolute path
-        for p in (
-            "/usr/lib/x86_64-linux-gnu/libnvidia-ml.so.1",
-            "/usr/lib64/libnvidia-ml.so.1",
-            "/usr/lib/libnvidia-ml.so.1",
-        ):
-            pp = Path(p)
-            if pp.is_file() and not os.path.islink(pp):
-                try:
-                    lib = ctypes.CDLL(str(pp))
-                    if lib.nvmlInit_v2() == 0:
-                        return lib, ""
-                except Exception as exc:
-                    return None, str(exc)
+    if sys.platform != "win32" and not sys.platform.startswith("linux"):
         return None, "nvml_not_present"
 
     with _NVML_LOCK:
         if _NVML_DLL is not None and _NVML_INITIALIZED:
             return _NVML_DLL, ""
         if _NVML_LOAD_ERROR and _NVML_DLL is None:
+            return None, _NVML_LOAD_ERROR
+
+        if sys.platform.startswith("linux"):
+            last_err = ""
+            for p in _LINUX_NVML_CANDIDATES:
+                resolved = _resolve_trusted_linux_path(p)
+                if resolved is None:
+                    continue
+                try:
+                    lib = ctypes.CDLL(str(resolved))
+                    rc = (
+                        lib.nvmlInit_v2()
+                        if hasattr(lib, "nvmlInit_v2")
+                        else lib.nvmlInit()
+                    )
+                    if rc == 0:
+                        _NVML_DLL = lib
+                        _NVML_INITIALIZED = True
+                        _NVML_LOAD_ERROR = ""
+                        return lib, ""
+                    last_err = f"nvml_init_rc_{rc}"
+                except Exception as exc:
+                    last_err = f"nvml_load_error:{type(exc).__name__}"
+            _NVML_LOAD_ERROR = last_err or "nvml_not_present"
             return None, _NVML_LOAD_ERROR
 
         prog_files = Path(
@@ -636,7 +714,8 @@ def _query_gpus_via_nvml() -> Optional[Dict[str, Any]]:
             }
         )
 
-    return {"available": bool(devices), "source": "win32-nvml", "gpus": devices}
+    source = "win32-nvml" if sys.platform == "win32" else "linux-nvml"
+    return {"available": bool(devices), "source": source, "gpus": devices}
 
 
 def _lookup_process_basename(pid: int, nvml_lib: Any = None) -> str:
@@ -670,13 +749,11 @@ def _query_gpus_via_nvidia_smi() -> Optional[Dict[str, Any]]:
             if cand.is_file() and not ingest._is_symlink_or_reparse(str(cand)):
                 smi_path = cand
                 break
-    else:
-        for cand in (
-            Path("/usr/bin/nvidia-smi"),
-            Path("/usr/local/nvidia/bin/nvidia-smi"),
-        ):
-            if cand.is_file() and not os.path.islink(cand):
-                smi_path = cand
+    elif sys.platform.startswith("linux"):
+        for cand in _LINUX_NVIDIA_SMI_CANDIDATES:
+            resolved = _resolve_trusted_linux_path(cand)
+            if resolved is not None:
+                smi_path = resolved
                 break
 
     if smi_path is None:
@@ -689,6 +766,7 @@ def _query_gpus_via_nvidia_smi() -> Optional[Dict[str, Any]]:
                 "--query-gpu=index,name,memory.total,memory.used,memory.free,utilization.gpu,temperature.gpu,power.draw,power.limit,clocks.sm,clocks.mem",
                 "--format=csv,noheader,nounits",
             ],
+            shell=False,
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,

@@ -551,37 +551,44 @@ class ModelRouter:
         Enforces local loopback check on base_url to prevent SSRF / probing.
         Uses exact name matching and priority resolution for multiple loaded models.
         """
+        try:
+            from research.service_manager import (
+                fetch_ollama_ps,
+                validate_ollama_loopback_endpoint,
+            )
+        except ImportError:
+            from service_manager import (
+                fetch_ollama_ps,
+                validate_ollama_loopback_endpoint,
+            )
+
         url = base_url or os.environ.get("PAI_MODEL_URL", "http://127.0.0.1:11434")
+        validate_ollama_loopback_endpoint(url)
         parts = urllib.parse.urlsplit(url)
-        hostname = (parts.hostname or "").lower()
-        if hostname not in ("127.0.0.1", "localhost", "::1", "[::1]"):
-            raise ValueError(f"base_url must be local loopback, got '{url}'")
+        origin = f"{parts.scheme}://{parts.netloc}"
 
         try:
-            ps_url = f"{parts.scheme}://{parts.netloc}/api/ps"
-            req = urllib.request.Request(ps_url)
-            with urllib.request.urlopen(req, timeout=1.0) as resp:
-                data = json.loads(resp.read().decode())
-                models = data.get("models", [])
-                matching = [
-                    m.get("name", "")
-                    for m in models
-                    if m.get("name", "") in self.candidates
-                ]
-                if not matching:
-                    return None
+            data = fetch_ollama_ps(origin, timeout=1.0)
+            models = data.get("models", [])
+            matching = [
+                m.get("name", "")
+                for m in models
+                if m.get("name", "") in self.candidates
+            ]
+            if not matching:
+                return None
 
-                priority_order = [
-                    "qwen2.5-coder:7b",
-                    "qwen3.5:4b",
-                    "llama3.2:3b",
-                    "qwen2.5-coder:1.5b",
-                    "gemma4:e2b",
-                ]
-                for p in priority_order:
-                    if p in matching:
-                        return p
-                return matching[0]
+            priority_order = [
+                "qwen2.5-coder:7b",
+                "qwen3.5:4b",
+                "llama3.2:3b",
+                "qwen2.5-coder:1.5b",
+                "gemma4:e2b",
+            ]
+            for p in priority_order:
+                if p in matching:
+                    return p
+            return matching[0]
         except Exception:
             pass
         return None

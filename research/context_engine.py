@@ -15,7 +15,10 @@ from __future__ import annotations
 import json
 import os
 import re
+import stat
+import threading
 import time
+from collections import OrderedDict
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -318,6 +321,75 @@ _IMPORT_REF_RE = re.compile(
     r"(?:from\s+([A-Za-z0-9_.]+)\s+import|import\s+([A-Za-z0-9_.,\s]+)|from\s+['\"]\.\/([^'\"]+)['\"])"
 )
 
+_RETRIEVAL_MAX_FILE_BYTES = 512_000
+_RETRIEVAL_CACHE_MAX_ENTRIES = 2000
+
+
+@dataclass(frozen=True, slots=True)
+class _CachedFileEntry:
+    """Compact, immutable stat-validated cache record for workspace retrieval."""
+
+    stat_sig: Tuple[int, int, int]  # (st_mtime_ns, st_size, st_ino)
+    rejected: bool = False
+    reject_reason: str = ""
+    rel: str = ""
+    rel_low: str = ""
+    stem: str = ""
+    ext: str = ""
+    text_len: int = 0
+    head_low: str = ""
+    snippet_2800: str = ""
+    symbols: Tuple[str, ...] = ()
+    sym_low: str = ""
+    imports: Tuple[str, ...] = ()
+
+
+class _CandidateIndexCache:
+    """Thread-safe bounded LRU cache keyed by normalized file path and validated by os.lstat."""
+
+    def __init__(self, max_entries: int = _RETRIEVAL_CACHE_MAX_ENTRIES) -> None:
+        self._max_entries = max(1, int(max_entries))
+        self._lock = threading.RLock()
+        self._entries: OrderedDict[str, _CachedFileEntry] = OrderedDict()
+
+    def get(
+        self, key: str, stat_sig: Tuple[int, int, int]
+    ) -> Optional[_CachedFileEntry]:
+        with self._lock:
+            entry = self._entries.get(key)
+            if entry is None:
+                return None
+            if entry.stat_sig != stat_sig:
+                self._entries.pop(key, None)
+                return None
+            self._entries.move_to_end(key)
+            return entry
+
+    def put(self, key: str, entry: _CachedFileEntry) -> None:
+        with self._lock:
+            self._entries[key] = entry
+            self._entries.move_to_end(key)
+            while len(self._entries) > self._max_entries:
+                self._entries.popitem(last=False)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._entries.clear()
+
+    def __len__(self) -> int:
+        with self._lock:
+            return len(self._entries)
+
+
+_WORKSPACE_CANDIDATE_CACHE = _CandidateIndexCache(
+    max_entries=_RETRIEVAL_CACHE_MAX_ENTRIES
+)
+
+
+def clear_workspace_context_cache() -> None:
+    """Clears the in-memory workspace retrieval candidate index cache."""
+    _WORKSPACE_CANDIDATE_CACHE.clear()
+
 
 def iterative_retrieve_workspace_context(
     folder_path: Path,
@@ -335,6 +407,7 @@ def iterative_retrieve_workspace_context(
 
     # Pass 1 (DISPATCH): Discover safe files + extract lightweight symbol indexes
     candidates: List[Dict[str, Any]] = []
+    folder_str = os.fspath(folder_path)
     for root, dirs, files in os.walk(folder_path, followlinks=False):
         dirs[:] = [
             d
@@ -344,45 +417,110 @@ def iterative_retrieve_workspace_context(
             and not ingest.is_junk_dir(d)
             and not ingest._is_symlink_or_reparse(os.path.join(root, d))
         ]
+        rel_root = os.path.relpath(root, folder_str)
+        rel_prefix = "" if rel_root == "." else rel_root.replace("\\", "/") + "/"
         for fname in sorted(files):
-            p = Path(root) / fname
-            if ingest._is_symlink_or_reparse(str(p)):
+            p_str = os.path.join(root, fname)
+            if ingest._is_symlink_or_reparse(p_str):
                 continue
-            if ingest.is_secret_file(str(p)) or fname.lower() in (
+            if ingest.is_secret_file(p_str) or fname.lower() in (
                 ".env",
                 "cloud_ai.json",
                 "credentials.json",
                 "tokens.json",
             ):
                 continue
-            if p.suffix.lower() not in _RETRIEVAL_CODE_EXTS or not p.is_file():
+            stem_raw, ext_raw = os.path.splitext(fname)
+            ext_low = ext_raw.lower()
+            if ext_low not in _RETRIEVAL_CODE_EXTS:
                 continue
             try:
-                rel_str = p.relative_to(folder_path).as_posix()
-                raw_bytes = p.read_bytes()
-                if b"\x00" in raw_bytes or len(raw_bytes) > 512_000:
+                st = os.lstat(p_str)
+                if not stat.S_ISREG(st.st_mode):
                     continue
-                text = raw_bytes.decode("utf-8", errors="replace")
-                if ingest.scan_secret_content(text, file_path=rel_str) is not None:
+                stat_sig = (st.st_mtime_ns, st.st_size, st.st_ino)
+                cache_key = os.path.normcase(os.path.abspath(p_str))
+                rel_str = rel_prefix + fname
+
+                entry = _WORKSPACE_CANDIDATE_CACHE.get(cache_key, stat_sig)
+                if entry is None:
+                    if st.st_size > _RETRIEVAL_MAX_FILE_BYTES:
+                        _WORKSPACE_CANDIDATE_CACHE.put(
+                            cache_key,
+                            _CachedFileEntry(
+                                stat_sig=stat_sig,
+                                rejected=True,
+                                reject_reason="oversized",
+                            ),
+                        )
+                        continue
+                    raw_bytes = Path(p_str).read_bytes()
+                    if (
+                        b"\x00" in raw_bytes
+                        or len(raw_bytes) > _RETRIEVAL_MAX_FILE_BYTES
+                    ):
+                        reason = "binary" if b"\x00" in raw_bytes else "oversized"
+                        _WORKSPACE_CANDIDATE_CACHE.put(
+                            cache_key,
+                            _CachedFileEntry(
+                                stat_sig=stat_sig, rejected=True, reject_reason=reason
+                            ),
+                        )
+                        continue
+                    text = raw_bytes.decode("utf-8", errors="replace")
+                    if ingest.scan_secret_content(text, file_path=rel_str) is not None:
+                        _WORKSPACE_CANDIDATE_CACHE.put(
+                            cache_key,
+                            _CachedFileEntry(
+                                stat_sig=stat_sig, rejected=True, reject_reason="secret"
+                            ),
+                        )
+                        continue
+                    symbols = tuple(_SYMBOL_DEF_RE.findall(text[:8000])[:24])
+                    imports_list: List[str] = []
+                    for im in _IMPORT_REF_RE.findall(text[:4000]):
+                        for grp in im:
+                            if grp:
+                                imports_list.extend(
+                                    part.strip().split(".")[-1].lower()
+                                    for part in grp.split(",")
+                                    if part.strip()
+                                )
+                    entry = _CachedFileEntry(
+                        stat_sig=stat_sig,
+                        rejected=False,
+                        rel=rel_str,
+                        rel_low=rel_str.lower(),
+                        stem=stem_raw.lower(),
+                        ext=ext_low,
+                        text_len=len(text),
+                        head_low=text[:1500].lower(),
+                        snippet_2800=text[:2800],
+                        symbols=symbols,
+                        sym_low=" ".join(s.lower() for s in symbols),
+                        imports=tuple(dict.fromkeys(imports_list)),
+                    )
+                    _WORKSPACE_CANDIDATE_CACHE.put(cache_key, entry)
+
+                if entry.rejected:
                     continue
-                symbols = _SYMBOL_DEF_RE.findall(text[:8000])[:24]
-                imports: List[str] = []
-                for im in _IMPORT_REF_RE.findall(text[:4000]):
-                    for grp in im:
-                        if grp:
-                            imports.extend(
-                                part.strip().split(".")[-1].lower()
-                                for part in grp.split(",")
-                                if part.strip()
-                            )
+
+                cand_rel = entry.rel if entry.rel == rel_str else rel_str
+                cand_rel_low = (
+                    entry.rel_low if entry.rel == rel_str else rel_str.lower()
+                )
                 candidates.append(
                     {
-                        "rel": rel_str,
-                        "stem": p.stem.lower(),
-                        "ext": p.suffix.lower(),
-                        "text": text,
-                        "symbols": symbols,
-                        "imports": list(dict.fromkeys(imports)),
+                        "rel": cand_rel,
+                        "rel_low": cand_rel_low,
+                        "stem": entry.stem,
+                        "ext": entry.ext,
+                        "text_len": entry.text_len,
+                        "head_low": entry.head_low,
+                        "snippet_2800": entry.snippet_2800,
+                        "symbols": entry.symbols,
+                        "sym_low": entry.sym_low,
+                        "imports": entry.imports,
                         "score": 0.0,
                     }
                 )
@@ -420,9 +558,6 @@ def iterative_retrieve_workspace_context(
     for _cycle in range(max(1, min(3, int(max_cycles)))):
         discovered_refs: set[str] = set()
         for cand in candidates:
-            rel_low = cand["rel"].lower()
-            sym_low = " ".join(s.lower() for s in cand["symbols"])
-            head_low = cand["text"][:1500].lower()
             if not target_tokens:
                 # Default ranking favors key entrypoints & lean config files
                 cand["score"] = (
@@ -432,6 +567,9 @@ def iterative_retrieve_workspace_context(
                     else 0.4
                 )
                 continue
+            rel_low = cand["rel_low"]
+            sym_low = cand["sym_low"]
+            head_low = cand["head_low"]
             score = 0.0
             for t in target_tokens:
                 if t in cand["stem"] or t in rel_low:
@@ -447,14 +585,14 @@ def iterative_retrieve_workspace_context(
             break
         target_tokens.update(discovered_refs)
 
-    candidates.sort(key=lambda c: (-float(c["score"]), len(c["text"]), c["rel"]))
+    candidates.sort(key=lambda c: (-float(c["score"]), c["text_len"], c["rel"]))
 
     # Pass 4 (PACK): Budgeted progressive snippet assembly (highest-signal files first)
     snippets: List[str] = []
     used = 0
     per_file_cap = 2800 if len(candidates) <= 6 else 2200
     for cand in candidates:
-        snippet_text = cand["text"][:per_file_cap]
+        snippet_text = cand["snippet_2800"][:per_file_cap]
         header = cand["rel"] + (
             f" (symbols: {', '.join(cand['symbols'][:6])})" if cand["symbols"] else ""
         )

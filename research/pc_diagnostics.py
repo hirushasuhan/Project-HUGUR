@@ -280,14 +280,14 @@ def get_wifi_full_report() -> Dict[str, Any]:
             desc = iface.get("description", "Wireless Adapter")
             if state == "connected":
                 ip_info = _get_wifi_ip_details(if_name)
-                sig = iface.get("signal", "N/A")
+                iface_sig = iface.get("signal", "N/A")
                 rssi = iface.get("rssi", "")
                 rssi_txt = f" ({rssi} dBm)" if rssi else ""
                 md.append(f"- **Adapter**: `{if_name}` — {desc}")
                 md.append(
                     f"- **Connected SSID**: **{iface.get('ssid', 'Unknown')}** (`connected`)"
                 )
-                md.append(f"- **Signal Quality**: {_signal_bar(sig)}{rssi_txt}")
+                md.append(f"- **Signal Quality**: {_signal_bar(iface_sig)}{rssi_txt}")
                 md.append(
                     f"- **Band / Channel / Radio**: {iface.get('band', '-')} · Channel `{iface.get('channel', '-')}` · {iface.get('radio_type', '-')}"
                 )
@@ -322,7 +322,7 @@ def get_wifi_full_report() -> Dict[str, Any]:
                 bssids_low & connected_bssids
             )
             status_lbl = "**Connected**" if is_conn else "Available"
-            sig_label = _signal_bar(sig)
+            sig_label = _signal_bar(net.get("signal_display", "N/A"))
             band_ch = f"{net.get('band', '-')} / Ch {net.get('channel', '-')}"
             sec = f"{net.get('auth', '-')} ({net.get('encryption', '-')})"
             ap_cnt = max(1, len(net.get("bssids") or []))

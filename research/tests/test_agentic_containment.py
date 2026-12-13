@@ -421,7 +421,7 @@ class TestMultiAgentContainment(unittest.TestCase):
             self.assertNotIn("linked.py", scanned)
 
     def test_discover_available_models_rejects_disallowed_urls(self) -> None:
-        with patch("urllib.request.urlopen") as mock_open:
+        with patch("urllib.request.build_opener") as mock_open:
             models = multi_agent.discover_available_models("file:///etc/passwd")
             self.assertEqual(models, [])
             mock_open.assert_not_called()

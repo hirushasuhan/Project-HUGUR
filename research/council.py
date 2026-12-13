@@ -15,7 +15,6 @@ Synthesizes Perplexity's flagship Model Council architecture:
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import time
@@ -80,30 +79,37 @@ class ModelCouncilRunner:
                 # or across complementary Cloud models if Ollama is unavailable.
                 alt = "llama3.2:3b"
                 try:
-                    import urllib.request
-
-                    req = urllib.request.Request(
-                        "http://127.0.0.1:11434/api/tags",
+                    try:
+                        from research.service_manager import (
+                            OLLAMA_LOOPBACK_ENDPOINT,
+                            fetch_ollama_tags,
+                        )
+                    except ImportError:
+                        from service_manager import (
+                            OLLAMA_LOOPBACK_ENDPOINT,
+                            fetch_ollama_tags,
+                        )
+                    tags_data = fetch_ollama_tags(
+                        OLLAMA_LOOPBACK_ENDPOINT,
+                        timeout=1.0,
                         headers={"User-Agent": "PAI-Council"},
                     )
-                    with urllib.request.urlopen(req, timeout=1.0) as resp:
-                        tags_data = json.loads(resp.read().decode("utf-8"))
-                        inst = [m.get("name", "") for m in tags_data.get("models", [])]
-                        for cand in (
-                            "deepseek-r1:7b",
-                            "qwen2.5-coder:7b",
-                            "llama3.2:3b",
-                            "qwen3.5:4b",
-                            "mistral:7b",
-                        ):
-                            found = False
-                            for im in inst:
-                                if cand in im:
-                                    alt = im
-                                    found = True
-                                    break
-                            if found:
+                    inst = [m.get("name", "") for m in tags_data.get("models", [])]
+                    for cand in (
+                        "deepseek-r1:7b",
+                        "qwen2.5-coder:7b",
+                        "llama3.2:3b",
+                        "qwen3.5:4b",
+                        "mistral:7b",
+                    ):
+                        found = False
+                        for im in inst:
+                            if cand in im:
+                                alt = im
+                                found = True
                                 break
+                        if found:
+                            break
                 except Exception:
                     # If Ollama is offline or no local models, pair with another cloud model!
                     if "hydrogen" in active_model.lower():

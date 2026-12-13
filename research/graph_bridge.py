@@ -23,6 +23,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import threading
 import time
 import uuid
@@ -41,6 +42,7 @@ else:
 
 DEFAULT_MAX_GRAPH_BYTES = 64 * 1024 * 1024
 HARD_MAX_GRAPH_BYTES = 512 * 1024 * 1024
+_STAT_CACHE_SAFETY_WINDOW_NS = 2_000_000_000
 _EXCLUDED_DIRS = frozenset(
     {
         ".git",
@@ -155,11 +157,13 @@ def _max_graph_bytes_limit() -> int:
 
 def _atomic_write_json(path: Path, payload: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    raw = json.dumps(payload, indent=2, ensure_ascii=False)
-    if len(raw.encode("utf-8")) > _max_graph_bytes_limit():
+    raw_bytes = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode(
+        "utf-8"
+    )
+    if len(raw_bytes) > _max_graph_bytes_limit():
         raise ValueError("Graph payload exceeds configured max graph byte limit.")
     tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex[:8]}.tmp")
-    tmp.write_text(raw, encoding="utf-8")
+    tmp.write_bytes(raw_bytes)
     os.replace(tmp, path)
 
 
@@ -233,6 +237,8 @@ class WorkspaceGraphBridge:
         self.adj_out: Dict[str, List[Tuple[str, str]]] = defaultdict(list)
         self.adj_in: Dict[str, List[Tuple[str, str]]] = defaultdict(list)
         self.communities: Dict[str, int] = {}
+        self._file_cache: Dict[str, Any] = {}
+        self._file_cache_loaded: bool = False
         self._load_existing()
 
     def _safe_rel_path(self, candidate: Path) -> Optional[str]:
@@ -274,16 +280,27 @@ class WorkspaceGraphBridge:
         except SyntaxError:
             return self._extract_generic_file(rel_path, text, lang="python")
 
-        for node in ast.walk(tree):
-            if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+        scope_stack: List[str] = []
+        seen_calls: Set[Tuple[str, str]] = set()
+        iter_children = ast.iter_child_nodes
+        scope_types = (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
+        call_type = ast.Call
+        name_type = ast.Name
+        attr_type = ast.Attribute
+        import_type = ast.Import
+        import_from_type = ast.ImportFrom
+        class_type = ast.ClassDef
+        noise = _BUILTIN_NOISE_LABELS
+
+        def _visit(node: ast.AST) -> None:
+            ntype = type(node)
+            if ntype in scope_types:
                 sym_nid = f"{rel_path}::{node.name}"
                 nodes.append(
                     {
                         "id": sym_nid,
                         "label": node.name,
-                        "kind": "class"
-                        if isinstance(node, ast.ClassDef)
-                        else "function",
+                        "kind": "class" if ntype is class_type else "function",
                         "source_file": rel_path,
                         "line": int(getattr(node, "lineno", 1) or 1),
                         "lang": "python",
@@ -297,30 +314,40 @@ class WorkspaceGraphBridge:
                         "confidence": "EXTRACTED",
                     }
                 )
-
-                # Walk function/class calls inside body
-                for sub in ast.walk(node):
-                    if isinstance(sub, ast.Call):
-                        callee = ""
-                        if isinstance(sub.func, ast.Name):
-                            callee = sub.func.id
-                        elif isinstance(sub.func, ast.Attribute):
-                            callee = sub.func.attr
-                        if (
-                            callee
-                            and callee.lower() not in _BUILTIN_NOISE_LABELS
-                            and len(callee) >= 2
-                        ):
-                            edges.append(
-                                {
-                                    "source": sym_nid,
-                                    "target": f"sym::{callee}",
-                                    "target_name": callee,
-                                    "relation": "calls",
-                                    "confidence": "EXTRACTED",
-                                }
-                            )
-            elif isinstance(node, ast.Import):
+                scope_stack.append(sym_nid)
+                for child in iter_children(node):
+                    _visit(child)
+                scope_stack.pop()
+                return
+            if ntype is call_type:
+                if scope_stack:
+                    func = node.func
+                    ftype = type(func)
+                    callee = (
+                        func.id
+                        if ftype is name_type
+                        else (func.attr if ftype is attr_type else "")
+                    )
+                    if callee and len(callee) >= 2:
+                        callee_low = callee.lower()
+                        if callee_low not in noise:
+                            for enclosing_sym_nid in scope_stack:
+                                call_key = (enclosing_sym_nid, callee_low)
+                                if call_key not in seen_calls:
+                                    seen_calls.add(call_key)
+                                    edges.append(
+                                        {
+                                            "source": enclosing_sym_nid,
+                                            "target": f"sym::{callee}",
+                                            "target_name": callee,
+                                            "relation": "calls",
+                                            "confidence": "EXTRACTED",
+                                        }
+                                    )
+                for child in iter_children(node):
+                    _visit(child)
+                return
+            if ntype is import_type:
                 for alias in node.names:
                     edges.append(
                         {
@@ -331,16 +358,23 @@ class WorkspaceGraphBridge:
                             "confidence": "EXTRACTED",
                         }
                     )
-            elif isinstance(node, ast.ImportFrom) and node.module:
-                edges.append(
-                    {
-                        "source": file_nid,
-                        "target": f"mod::{node.module}",
-                        "target_name": node.module,
-                        "relation": "imports",
-                        "confidence": "EXTRACTED",
-                    }
-                )
+                return
+            if ntype is import_from_type:
+                if node.module:
+                    edges.append(
+                        {
+                            "source": file_nid,
+                            "target": f"mod::{node.module}",
+                            "target_name": node.module,
+                            "relation": "imports",
+                            "confidence": "EXTRACTED",
+                        }
+                    )
+                return
+            for child in iter_children(node):
+                _visit(child)
+
+        _visit(tree)
         return nodes, edges
 
     def _extract_generic_file(
@@ -433,20 +467,29 @@ class WorkspaceGraphBridge:
             raise FileNotFoundError(f"Workspace path not found: {self.root}")
 
         file_cache: Dict[str, Any] = {}
-        if (
-            incremental
-            and self.cache_path.is_file()
-            and not ingest._is_symlink_or_reparse(str(self.cache_path))
-        ):
-            try:
-                file_cache = json.loads(self.cache_path.read_text(encoding="utf-8"))
-            except Exception:
-                file_cache = {}
+        if incremental:
+            with self._lock:
+                if not self._file_cache_loaded:
+                    if self.cache_path.is_file() and not ingest._is_symlink_or_reparse(
+                        str(self.cache_path)
+                    ):
+                        try:
+                            loaded = json.loads(
+                                self.cache_path.read_text(encoding="utf-8")
+                            )
+                            self._file_cache = (
+                                loaded if isinstance(loaded, dict) else {}
+                            )
+                        except Exception:
+                            self._file_cache = {}
+                    else:
+                        self._file_cache = {}
+                    self._file_cache_loaded = True
+                file_cache = dict(self._file_cache)
 
         new_cache: Dict[str, Any] = {}
-        all_nodes: Dict[str, Dict[str, Any]] = {}
-        raw_edges: List[Dict[str, Any]] = []
         parsed_cnt = cached_cnt = skipped_cnt = seen_files = 0
+        now_ns = time.time_ns()
 
         for walk_root, dirs, files in os.walk(self.root, followlinks=False):
             dirs[:] = [
@@ -462,46 +505,110 @@ class WorkspaceGraphBridge:
                     break
                 p = Path(walk_root) / fname
                 rel = self._safe_rel_path(p)
-                if not rel or p.suffix.lower() not in _CODE_EXTS or not p.is_file():
+                if not rel or p.suffix.lower() not in _CODE_EXTS:
                     skipped_cnt += 1
                     continue
                 try:
-                    raw_bytes = p.read_bytes()
-                    if b"\x00" in raw_bytes or len(raw_bytes) > 512_000:
-                        skipped_cnt += 1
-                        continue
-                    text = raw_bytes.decode("utf-8", errors="replace")
-                    if ingest.scan_secret_content(text, file_path=rel) is not None:
-                        skipped_cnt += 1
-                        continue
+                    st = os.lstat(p)
                 except OSError:
+                    skipped_cnt += 1
+                    continue
+                if not stat.S_ISREG(st.st_mode) or st.st_size > 512_000:
+                    skipped_cnt += 1
+                    continue
+
+                cached = file_cache.get(rel) if incremental else None
+                if (
+                    incremental
+                    and isinstance(cached, dict)
+                    and cached.get("secret_clean") is True
+                    and cached.get("mtime_ns") == st.st_mtime_ns
+                    and cached.get("size") == st.st_size
+                    and (now_ns - st.st_mtime_ns) >= _STAT_CACHE_SAFETY_WINDOW_NS
+                    and isinstance(cached.get("sha256"), str)
+                ):
+                    seen_files += 1
+                    cached_cnt += 1
+                    new_cache[rel] = cached
+                    continue
+
+                try:
+                    raw_bytes = p.read_bytes()
+                except OSError:
+                    skipped_cnt += 1
+                    continue
+                if b"\x00" in raw_bytes or len(raw_bytes) > 512_000:
+                    skipped_cnt += 1
+                    continue
+
+                digest = hashlib.sha256(raw_bytes).hexdigest()
+                if (
+                    incremental
+                    and isinstance(cached, dict)
+                    and cached.get("secret_clean") is True
+                    and cached.get("sha256") == digest
+                ):
+                    seen_files += 1
+                    cached_cnt += 1
+                    new_cache[rel] = {
+                        "mtime_ns": st.st_mtime_ns,
+                        "size": st.st_size,
+                        "sha256": digest,
+                        "secret_clean": True,
+                        "nodes": cached.get("nodes") or [],
+                        "edges": cached.get("edges") or [],
+                    }
+                    continue
+
+                text = raw_bytes.decode("utf-8", errors="replace")
+                if ingest.scan_secret_content(text, file_path=rel) is not None:
                     skipped_cnt += 1
                     continue
 
                 seen_files += 1
-                digest = hashlib.sha256(raw_bytes).hexdigest()
-                cached = file_cache.get(rel)
-                if (
-                    incremental
-                    and isinstance(cached, dict)
-                    and cached.get("sha256") == digest
-                ):
-                    f_nodes = cached.get("nodes") or []
-                    f_edges = cached.get("edges") or []
-                    cached_cnt += 1
+                if p.suffix.lower() == ".py":
+                    f_nodes, f_edges = self._extract_python_file(rel, text)
                 else:
-                    if p.suffix.lower() == ".py":
-                        f_nodes, f_edges = self._extract_python_file(rel, text)
-                    else:
-                        f_nodes, f_edges = self._extract_generic_file(
-                            rel, text, lang=p.suffix.lstrip(".")
-                        )
-                    parsed_cnt += 1
+                    f_nodes, f_edges = self._extract_generic_file(
+                        rel, text, lang=p.suffix.lstrip(".")
+                    )
+                parsed_cnt += 1
+                new_cache[rel] = {
+                    "mtime_ns": st.st_mtime_ns,
+                    "size": st.st_size,
+                    "sha256": digest,
+                    "secret_clean": True,
+                    "nodes": f_nodes,
+                    "edges": f_edges,
+                }
 
-                new_cache[rel] = {"sha256": digest, "nodes": f_nodes, "edges": f_edges}
-                for nd in f_nodes:
-                    all_nodes[nd["id"]] = nd
-                raw_edges.extend(f_edges)
+        if incremental and parsed_cnt == 0 and new_cache.keys() == file_cache.keys():
+            with self._lock:
+                if self.nodes:
+                    self._file_cache = new_cache
+                    self._file_cache_loaded = True
+                    total_nodes = len(self.nodes)
+                    total_edges = len(self.edges)
+                    total_communities = len(set(self.communities.values()))
+                    dt_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+                    return GraphBuildReport(
+                        workspace=str(self.root),
+                        total_nodes=total_nodes,
+                        total_edges=total_edges,
+                        total_communities=total_communities,
+                        parsed_files=0,
+                        cached_files=cached_cnt,
+                        skipped_files=skipped_cnt,
+                        build_ms=dt_ms,
+                        graph_path=str(self.graph_path),
+                    )
+
+        all_nodes: Dict[str, Dict[str, Any]] = {}
+        raw_edges: List[Dict[str, Any]] = []
+        for entry in new_cache.values():
+            for nd in entry.get("nodes") or ():
+                all_nodes[nd["id"]] = nd
+            raw_edges.extend(entry.get("edges") or ())
 
         # Resolve symbolic call/import targets to real concrete AST nodes when unique/matched
         by_label: Dict[str, List[str]] = defaultdict(list)
@@ -576,6 +683,8 @@ class WorkspaceGraphBridge:
         with self._lock:
             self.nodes = all_nodes
             self.edges = resolved_edges
+            self._file_cache = new_cache
+            self._file_cache_loaded = True
             self._rebuild_adjacency()
             self.communities = self._compute_or_load_communities()
             self._save_graph_files(new_cache)

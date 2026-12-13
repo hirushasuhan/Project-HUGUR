@@ -10,6 +10,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
 RESEARCH_DIR = Path(__file__).resolve().parents[1]
 if str(RESEARCH_DIR) not in sys.path:
@@ -119,6 +120,111 @@ class TestThoughtGraphAndContextBudget(unittest.TestCase):
             self.assertEqual(errors, [])
             self.assertEqual(len(bb.query(limit=20)), 8)
             self.assertTrue(bb.save().exists())
+
+    def test_link_nodes_rejects_cycles_and_allows_valid_dag(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            g = ThoughtGraph(goal="Cycle check test", storage_dir=Path(td))
+            n_a = g.add_node("Node A")
+            n_b = g.add_node("Node B", parent_ids=[n_a.node_id])
+            n_c = g.add_node("Node C", parent_ids=[n_b.node_id])
+            n_d = g.add_node("Node D", parent_ids=[n_a.node_id])
+
+            # Valid diamond edge D -> C must succeed
+            self.assertTrue(g.link_nodes(n_d.node_id, n_c.node_id))
+            self.assertIn(n_c.node_id, g.nodes[n_d.node_id].children_ids)
+            self.assertIn(n_d.node_id, g.nodes[n_c.node_id].parent_ids)
+
+            # Negative control: self-loop A -> A must be rejected
+            self.assertFalse(g.link_nodes(n_a.node_id, n_a.node_id))
+
+            # Negative control: 2-node cycle B -> A must be rejected without mutating edges
+            self.assertFalse(g.link_nodes(n_b.node_id, n_a.node_id))
+            self.assertNotIn(n_a.node_id, g.nodes[n_b.node_id].children_ids)
+            self.assertNotIn(n_b.node_id, g.nodes[n_a.node_id].parent_ids)
+
+            # Negative control: 3-node cycle C -> A must be rejected without mutating edges
+            self.assertFalse(g.link_nodes(n_c.node_id, n_a.node_id))
+            self.assertNotIn(n_a.node_id, g.nodes[n_c.node_id].children_ids)
+            self.assertNotIn(n_c.node_id, g.nodes[n_a.node_id].parent_ids)
+
+            # Legacy cyclic graph loaded from dict must still terminate cleanly
+            legacy = ThoughtGraph.from_dict(
+                {
+                    "graph_id": "legacy_cyclic",
+                    "goal": "Legacy cycle",
+                    "root_id": "x",
+                    "nodes": [
+                        {
+                            "node_id": "x",
+                            "content": "X",
+                            "parent_ids": ["y"],
+                            "children_ids": ["y"],
+                        },
+                        {
+                            "node_id": "y",
+                            "content": "Y",
+                            "parent_ids": ["x"],
+                            "children_ids": ["x"],
+                        },
+                        {
+                            "node_id": "z",
+                            "content": "Z",
+                            "parent_ids": [],
+                            "children_ids": [],
+                        },
+                    ],
+                },
+                storage_dir=Path(td),
+            )
+            self.assertTrue(legacy.link_nodes("z", "x"))
+            self.assertFalse(legacy.link_nodes("x", "z"))
+
+    def test_concurrent_thought_graph_save_and_error_cleanup(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            storage = Path(td)
+            g = ThoughtGraph(
+                graph_id="concurrent_graph",
+                goal="Concurrent save test",
+                storage_dir=storage,
+            )
+            n_workers = 8
+            iterations = 10
+            barrier = threading.Barrier(n_workers)
+            errors = []
+
+            def _worker(idx: int) -> None:
+                try:
+                    barrier.wait()
+                    for step in range(iterations):
+                        g.add_node(f"Worker {idx} step {step}", branch_id=f"b_{idx}")
+                        g.save()
+                except Exception as exc:
+                    errors.append(exc)
+
+            threads = [
+                threading.Thread(target=_worker, args=(i,)) for i in range(n_workers)
+            ]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+
+            self.assertEqual(errors, [])
+            target = storage / "concurrent_graph.json"
+            self.assertTrue(target.is_file())
+            reloaded = ThoughtGraph.load(target)
+            # 1 root node + (8 workers * 10 steps)
+            self.assertEqual(len(reloaded.nodes), 1 + n_workers * iterations)
+            self.assertEqual(list(storage.glob("*.tmp")), [])
+
+            # Negative control: os.replace failure must clean up temporary file
+            with mock.patch(
+                "thought_graph.os.replace",
+                side_effect=OSError("simulated replace failure"),
+            ):
+                with self.assertRaises(OSError):
+                    g.save()
+            self.assertEqual(list(storage.glob("*.tmp")), [])
 
     def test_adaptive_context_budget_tier_scaling(self) -> None:
         b_comp = compute_adaptive_context_budget(

@@ -948,19 +948,21 @@ def probe_ollama_daemon(
         else:
             endpoint = OLLAMA_DEFAULT_URL
 
-    url = f"{endpoint.rstrip('/')}/api/version"
     try:
-        req = urllib.request.Request(url, headers={"User-Agent": "PAI-Setup/1.0"})
-        # Bypass any proxy for loopback communication
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        with opener.open(req, timeout=timeout) as resp:
-            if resp.status == 200:
-                body = json.loads(resp.read().decode("utf-8"))
-                return {
-                    "running": True,
-                    "version": body.get("version", "unknown"),
-                    "endpoint": endpoint,
-                }
+        try:
+            from research.service_manager import fetch_ollama_version
+        except ImportError:
+            from service_manager import fetch_ollama_version
+        body = fetch_ollama_version(
+            endpoint,
+            timeout=timeout,
+            headers={"User-Agent": "PAI-Setup/1.0"},
+        )
+        return {
+            "running": True,
+            "version": body.get("version", "unknown"),
+            "endpoint": endpoint,
+        }
     except Exception:
         pass
 
@@ -1302,27 +1304,30 @@ def query_ollama_model_digest(
     Note: /api/show does NOT provide a top-level manifest digest (only metadata/details).
     """
     clean_ep = endpoint.rstrip("/")
-    url = f"{clean_ep}/api/tags"
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
-        req = urllib.request.Request(url, headers={"User-Agent": "PAI-Setup/1.0"})
-        with opener.open(req, timeout=timeout) as resp:
-            if resp.status == 200:
-                data = json.loads(resp.read().decode("utf-8"))
-                models = data.get("models", [])
-                target_tags = {model_id}
-                if ":" not in model_id:
-                    target_tags.add(f"{model_id}:latest")
-                elif model_id.endswith(":latest"):
-                    target_tags.add(model_id[:-7])
+        try:
+            from research.service_manager import fetch_ollama_tags
+        except ImportError:
+            from service_manager import fetch_ollama_tags
+        data = fetch_ollama_tags(
+            clean_ep,
+            timeout=timeout,
+            headers={"User-Agent": "PAI-Setup/1.0"},
+        )
+        models = data.get("models", [])
+        target_tags = {model_id}
+        if ":" not in model_id:
+            target_tags.add(f"{model_id}:latest")
+        elif model_id.endswith(":latest"):
+            target_tags.add(model_id[:-7])
 
-                for m in models:
-                    name = m.get("name", "")
-                    mod_name = m.get("model", "")
-                    if name in target_tags or mod_name in target_tags:
-                        raw_digest = m.get("digest")
-                        if raw_digest and isinstance(raw_digest, str):
-                            return raw_digest.strip()
+        for m in models:
+            name = m.get("name", "")
+            mod_name = m.get("model", "")
+            if name in target_tags or mod_name in target_tags:
+                raw_digest = m.get("digest")
+                if raw_digest and isinstance(raw_digest, str):
+                    return raw_digest.strip()
     except Exception as e:
         logger.debug("Failed to query /api/tags for model digest: %s", e)
 
