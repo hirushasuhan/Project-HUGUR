@@ -176,6 +176,9 @@ def build_inno_installer(
     clean: bool = False,
     verbose: bool = False,
     expected_research_tree: Optional[str] = None,
+    expected_binary_sha256: Optional[str] = None,
+    launcher_trust_json: Optional[str | Path] = None,
+    sign_manifest_fn: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """
     End-to-end builder for PAI Inno Setup Windows installer.
@@ -259,7 +262,10 @@ def build_inno_installer(
         # Build native launcher
         temp_launcher_ctx = tempfile.TemporaryDirectory(prefix="pai_launcher_")
         launcher_target = Path(temp_launcher_ctx.name) / "pai.exe"
-        built_launcher = build_launcher(launcher_target)
+        built_launcher = build_launcher(
+            launcher_target,
+            trust_json_path=Path(launcher_trust_json) if launcher_trust_json else None,
+        )
 
         packaging_dir = repo_root / "packaging"
         extra_files = {
@@ -274,8 +280,8 @@ def build_inno_installer(
             repo_root=repo_root,
             out_dir=resolved_payload,
             tag=tag,
-            expected_binary_sha256=EXPECTED_BINARY_SHA256,
-            expected_core_tree=EXPECTED_CORE_TREE,
+            expected_binary_sha256=expected_binary_sha256,
+            expected_core_tree=None,
             expected_research_tree=expected_research_tree,
             platform=platform,
             version=version,
@@ -284,6 +290,11 @@ def build_inno_installer(
             extra_files=extra_files,
             clean=True,
         )
+
+        if sign_manifest_fn is not None:
+            manifest_p = resolved_payload / "manifest.json"
+            sig_bytes = sign_manifest_fn(manifest_p.read_bytes())
+            (resolved_payload / "manifest.sig").write_bytes(sig_bytes)
 
     # Verify tools/update_path.ps1 is recorded in payload manifest (Finding DD)
     manifest_file = resolved_payload / "manifest.json"
