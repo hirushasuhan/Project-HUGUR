@@ -1213,6 +1213,27 @@ class SidecarRuntimeManager:
             return False, f"Local image generation error: {re.sub(r'[A-Za-z]:\\\\Users\\\\[^\\\\\\s]+', '<user>', str(exc))}", None, None
 
 
+    def sidecar_status_summary(self) -> Dict[str, Any]:
+        """Returns clean hardware fit + installed binary + model summary for UI & Router."""
+        llama_bin = find_llama_server_binary()
+        sd_bin = find_sd_cpp_binary()
+        ggufs = self.list_installed_gguf_models()
+        img_models = self.list_installed_local_image_models()
+        bonsai_fit = assess_model_hardware_fit("ternary-bonsai-2.5-27b-q2_0", 7.67).to_dict()
+        flux_fit = assess_model_hardware_fit("flux-1-schnell-q4", 6.8).to_dict()
+        return {
+            "llama_cpp_available": llama_bin is not None,
+            "llama_cpp_running": self.is_llama_server_running(timeout=0.3),
+            "sd_cpp_available": sd_bin is not None,
+            "installed_gguf": ggufs,
+            "installed_local_image": img_models,
+            "hardware_fit": {
+                "ternary_bonsai_2_5": bonsai_fit,
+                "flux_1_schnell_q4": flux_fit,
+            },
+        }
+
+
 def _format_sdcpp_friendly_error(raw_log: str, model_tag: str = "") -> str:
     """Extracts user-friendly actionable error from sd-cli output without exposing raw CUDA/DLL paths."""
     txt = (raw_log or "").strip()
@@ -1234,23 +1255,3 @@ def _format_sdcpp_friendly_error(raw_log: str, model_tag: str = "") -> str:
     cleaned_line = re.sub(r"\s*---\s*[A-Za-z0-9_.-]+\.(?:cpp|hpp):\d+$", "", cleaned_line)
     cleaned_line = re.sub(r"(?:[A-Za-z]:)?(?:\\\\|/)?(?:Users|home)(?:\\\\|/)[^\\\\/\s]+", "<user>", cleaned_line)
     return f"Could not generate image with '{model_tag or 'local engine'}': {cleaned_line[:180]}"
-
-    def sidecar_status_summary(self) -> Dict[str, Any]:
-        """Returns clean hardware fit + installed binary + model summary for UI & Router."""
-        llama_bin = find_llama_server_binary()
-        sd_bin = find_sd_cpp_binary()
-        ggufs = self.list_installed_gguf_models()
-        img_models = self.list_installed_local_image_models()
-        bonsai_fit = assess_model_hardware_fit("ternary-bonsai-2.5-27b-q2_0", 7.67).to_dict()
-        flux_fit = assess_model_hardware_fit("flux-1-schnell-q4", 6.8).to_dict()
-        return {
-            "llama_cpp_available": llama_bin is not None,
-            "llama_cpp_running": self.is_llama_server_running(timeout=0.3),
-            "sd_cpp_available": sd_bin is not None,
-            "installed_gguf": ggufs,
-            "installed_local_image": img_models,
-            "hardware_fit": {
-                "ternary_bonsai_2_5": bonsai_fit,
-                "flux_1_schnell_q4": flux_fit,
-            },
-        }
