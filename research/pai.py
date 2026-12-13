@@ -34,7 +34,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from config import (
@@ -115,10 +115,22 @@ def probe_gpu() -> str:
 
 def probe_ollama_server(base_url: str = "http://127.0.0.1:11434") -> Dict[str, Any]:
     """Probes local Ollama model server on loopback."""
-    parts = urllib.parse.urlsplit(base_url)
-    hostname = (parts.hostname or "").lower()
-    if hostname not in ("127.0.0.1", "localhost", "::1", "[::1]"):
-        raise ValueError(f"Ollama server probe must be local loopback, got '{base_url}'")
+    try:
+        from research.service_manager import (
+            fetch_ollama_ps,
+            fetch_ollama_tags,
+            fetch_ollama_version,
+            validate_ollama_loopback_endpoint,
+        )
+    except ImportError:
+        from service_manager import (
+            fetch_ollama_ps,
+            fetch_ollama_tags,
+            fetch_ollama_version,
+            validate_ollama_loopback_endpoint,
+        )
+
+    validate_ollama_loopback_endpoint(base_url)
 
     out: Dict[str, Any] = {
         "reachable": False,
@@ -130,23 +142,19 @@ def probe_ollama_server(base_url: str = "http://127.0.0.1:11434") -> Dict[str, A
 
     try:
         # Check version
-        v_req = urllib.request.Request(f"{base_url}/api/version")
-        with urllib.request.urlopen(v_req, timeout=1.0) as resp:
-            data = json.loads(resp.read().decode())
-            out["version"] = data.get("version")
-            out["reachable"] = True
+        data = fetch_ollama_version(base_url, timeout=1.0)
+        out["version"] = data.get("version")
+        out["reachable"] = True
     except Exception:
         pass
 
     try:
         # Check installed models (/api/tags)
-        t_req = urllib.request.Request(f"{base_url}/api/tags")
-        with urllib.request.urlopen(t_req, timeout=1.0) as resp:
-            data = json.loads(resp.read().decode())
-            out["reachable"] = True
-            for m in data.get("models", []):
-                if isinstance(m, dict) and m.get("name"):
-                    out["models"].append(m["name"])
+        data = fetch_ollama_tags(base_url, timeout=1.0)
+        out["reachable"] = True
+        for m in data.get("models", []):
+            if isinstance(m, dict) and m.get("name"):
+                out["models"].append(m["name"])
     except Exception:
         pass
 
@@ -155,17 +163,15 @@ def probe_ollama_server(base_url: str = "http://127.0.0.1:11434") -> Dict[str, A
 
     try:
         # Check resident models (/api/ps)
-        ps_req = urllib.request.Request(f"{base_url}/api/ps")
-        with urllib.request.urlopen(ps_req, timeout=1.0) as resp:
-            data = json.loads(resp.read().decode())
-            for m in data.get("models", []):
-                size_mb = round(m.get("size", 0) / (1024 * 1024), 1)
-                vram_mb = round(m.get("size_vram", 0) / (1024 * 1024), 1)
-                out["resident_models"].append({
-                    "name": m.get("name"),
-                    "size_mb": size_mb,
-                    "vram_mb": vram_mb,
-                })
+        data = fetch_ollama_ps(base_url, timeout=1.0)
+        for m in data.get("models", []):
+            size_mb = round(m.get("size", 0) / (1024 * 1024), 1)
+            vram_mb = round(m.get("size_vram", 0) / (1024 * 1024), 1)
+            out["resident_models"].append({
+                "name": m.get("name"),
+                "size_mb": size_mb,
+                "vram_mb": vram_mb,
+            })
     except Exception:
         pass
 
@@ -845,13 +851,12 @@ def cmd_calibrate(args: argparse.Namespace) -> int:
 
     def unload(m_name: str) -> None:
         try:
-            req = urllib.request.Request(
-                f"{base_url}/api/generate",
-                data=json.dumps({"model": m_name, "keep_alive": 0}).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-            )
-            with urllib.request.urlopen(req, timeout=5) as resp:
-                resp.read()
+            from research.service_manager import evict_ollama_model, fetch_ollama_ps
+        except ImportError:
+            from service_manager import evict_ollama_model, fetch_ollama_ps
+
+        try:
+            evict_ollama_model(m_name, endpoint=base_url, timeout=5.0)
         except Exception:
             pass
 
@@ -859,12 +864,10 @@ def cmd_calibrate(args: argparse.Namespace) -> int:
         t_start = time.time()
         while time.time() - t_start < 10.0:
             try:
-                ps_req = urllib.request.Request(f"{base_url}/api/ps")
-                with urllib.request.urlopen(ps_req, timeout=1.0) as resp:
-                    ps_data = json.loads(resp.read().decode())
-                    resident_names = [m.get("name", "") for m in ps_data.get("models", [])]
-                    if m_name not in resident_names:
-                        break
+                ps_data = fetch_ollama_ps(base_url, timeout=1.0)
+                resident_names = [m.get("name", "") for m in ps_data.get("models", [])]
+                if m_name not in resident_names:
+                    break
             except Exception:
                 break
             time.sleep(0.2)
@@ -1227,6 +1230,125 @@ def call_model_generate(
         raise RuntimeError(f"Failed to generate from model '{model_name}' at {url}: {e}")
 
 
+def _resolve_route_or_exit(
+    args: argparse.Namespace,
+    task_class: str,
+    *,
+    prompt_text: Optional[str] = None,
+    gemma4_opt_in: Optional[bool] = None,
+    warn_singlish: bool = True,
+    extra_refusal_fields: Optional[Dict[str, Any]] = None,
+) -> Tuple[Optional[str], List[str], str, Optional[int]]:
+    """
+    Resolves a model via explicit --model override or ModelRouter.
+    Returns (model_name, route_reason_codes, route_explanation, exit_code).
+    On routing refusal, emits ROUTE_REFUSAL JSON/stderr output and returns exit code 5.
+    """
+    model_name = getattr(args, "model", None)
+    if model_name:
+        return model_name, ["USER_MODEL_OVERRIDE"], "Explicit user --model override.", None
+
+    router = ModelRouter(load_system_profile=True)
+    snap = HardwareTelemetry().get_system_snapshot()
+    route_kwargs: Dict[str, Any] = {
+        "budget": snap.get("budget"),
+        "resident_model": router.get_live_resident_model(),
+        "prompt_text": prompt_text,
+    }
+    if gemma4_opt_in is not None:
+        route_kwargs["gemma4_opt_in"] = gemma4_opt_in
+    decision = router.route(task_class, **route_kwargs)
+
+    if not decision.selected_model:
+        if getattr(args, "json", False):
+            payload: Dict[str, Any] = {"success": False}
+            if extra_refusal_fields:
+                payload.update(extra_refusal_fields)
+            payload.update({
+                "error": "ROUTE_REFUSAL",
+                "explanation": decision.explanation,
+                "reason_codes": decision.reason_codes,
+            })
+            print(json.dumps(payload, indent=2))
+        else:
+            print(f"Error: Model route refused: {decision.explanation}", file=sys.stderr)
+        return None, decision.reason_codes, decision.explanation, 5
+
+    if warn_singlish and "SINGLISH_NOT_RECOMMENDED" in decision.reason_codes and not getattr(args, "json", False):
+        print(f"Warning: {decision.explanation}", file=sys.stderr)
+
+    return decision.selected_model, decision.reason_codes, decision.explanation, None
+
+
+def _emit_generator_error(
+    args: argparse.Namespace,
+    error: Exception,
+    *,
+    stderr_prefix: str = "Error: Model generation failed",
+    extra_json_fields: Optional[Dict[str, Any]] = None,
+    is_timeout: Optional[bool] = None,
+) -> int:
+    """
+    Emits standardized GENERATOR_ERROR JSON or stderr output and returns exit code 2.
+    """
+    err_str = str(error)
+    if is_timeout is None:
+        err_lower = err_str.lower()
+        is_timeout = "timeout" in err_lower or "timed out" in err_lower
+    if getattr(args, "json", False):
+        payload: Dict[str, Any] = {"success": False}
+        if extra_json_fields and "gate" in extra_json_fields:
+            payload["gate"] = extra_json_fields["gate"]
+        payload.update({
+            "error": "GENERATOR_ERROR",
+            "detail": err_str,
+            "is_timeout": is_timeout,
+        })
+        if extra_json_fields:
+            for k, v in extra_json_fields.items():
+                if k != "gate":
+                    payload[k] = v
+        print(json.dumps(payload, indent=2))
+    else:
+        print(f"{stderr_prefix}: {error}", file=sys.stderr)
+    return 2
+
+
+def _generate_or_exit(
+    args: argparse.Namespace,
+    model_name: str,
+    prompt: str,
+    *,
+    default_temperature: Optional[float] = 0.0,
+    default_seed: Optional[int] = 42,
+    stderr_prefix: str = "Error: Model generation failed",
+    extra_json_fields: Optional[Dict[str, Any]] = None,
+) -> Tuple[Optional[str], Optional[int]]:
+    """
+    Invokes call_model_generate and delegates exceptions to _emit_generator_error.
+    Returns (response_text, None) on success or (None, 2) on failure.
+    """
+    temperature = getattr(args, "temperature", default_temperature)
+    seed = getattr(args, "seed", default_seed)
+    model_timeout = getattr(args, "model_timeout", None)
+    try:
+        output = call_model_generate(
+            model_name=model_name,
+            prompt=prompt,
+            timeout=model_timeout,
+            temperature=temperature,
+            seed=seed,
+        )
+    except Exception as e:
+        return None, _emit_generator_error(
+            args,
+            e,
+            stderr_prefix=stderr_prefix,
+            extra_json_fields=extra_json_fields,
+        )
+    return output, None
+
+
 def extract_python_code(raw: str) -> str:
     """Extracts python code block from model response or returns raw text."""
     text = raw.strip()
@@ -1553,29 +1675,15 @@ def cmd_code(args) -> int:
         return 1
 
     # 5. Model selection / routing
-    model_name = getattr(args, "model", None)
-    if not model_name:
-        router = ModelRouter(load_system_profile=True)
-        snap = HardwareTelemetry().get_system_snapshot()
-        decision = router.route(
-            "code",
-            budget=snap.get("budget"),
-            resident_model=router.get_live_resident_model(),
-            prompt_text=getattr(args, "task", None),
-        )
-        if not decision.selected_model:
-            if getattr(args, "json", False):
-                print(json.dumps({
-                    "success": False,
-                    "gate": "failed",
-                    "error": "ROUTE_REFUSAL",
-                    "explanation": decision.explanation,
-                    "reason_codes": decision.reason_codes,
-                }, indent=2))
-            else:
-                print(f"Error: Model route refused: {decision.explanation}", file=sys.stderr)
-            return 5
-        model_name = decision.selected_model
+    model_name, _, _, route_err = _resolve_route_or_exit(
+        args,
+        "code",
+        prompt_text=getattr(args, "task", None),
+        warn_singlish=False,
+        extra_refusal_fields={"gate": "failed"},
+    )
+    if route_err is not None:
+        return route_err
 
     if not getattr(args, "json", False):
         print(f"Executing gated code generation with model '{model_name}' (sandbox model-tests + spec examples gate)...")
@@ -1594,15 +1702,17 @@ def cmd_code(args) -> int:
             "- Do NOT invent extra edge cases, arbitrary boundary constraints, or unstated assumptions beyond the specification.\n"
             "- Return ONLY the Python test code enclosed in ```python ... ``` without explanations.\n"
         )
-        try:
-            raw_tests = call_model_generate(model_name, test_prompt, timeout=model_timeout, temperature=temperature, seed=seed)
-        except Exception as e:
-            is_timeout = "timeout" in str(e).lower() or "timed out" in str(e).lower()
-            if getattr(args, "json", False):
-                print(json.dumps({"success": False, "gate": "failed", "error": "GENERATOR_ERROR", "detail": str(e), "is_timeout": is_timeout}, indent=2))
-            else:
-                print(f"Error: Model failed to generate test suite: {e}", file=sys.stderr)
-            return 2
+        raw_tests, gen_err = _generate_or_exit(
+            args,
+            model_name,
+            test_prompt,
+            default_temperature=None,
+            default_seed=None,
+            stderr_prefix="Error: Model failed to generate test suite",
+            extra_json_fields={"gate": "failed"},
+        )
+        if gen_err is not None:
+            return gen_err
         test_code = extract_python_code(raw_tests)
         try:
             suite = loop.prepare_test_suite(model_test_code=test_code, task_prompt=args.task)
@@ -1665,24 +1775,22 @@ def cmd_code(args) -> int:
         "- Implement all required functions and classes in module 'solution'.\n"
         "- Return ONLY the Python solution code enclosed in ```python ... ``` without explanations.\n"
     )
-    try:
-        raw_sol = call_model_generate(model_name, sol_prompt, timeout=model_timeout, temperature=temperature, seed=seed)
-    except Exception as e:
-        is_timeout = "timeout" in str(e).lower() or "timed out" in str(e).lower()
-        if getattr(args, "json", False):
-            print(json.dumps({
-                "success": False,
-                "gate": "failed",
-                "error": "GENERATOR_ERROR",
-                "detail": str(e),
-                "is_timeout": is_timeout,
-                "test_code": suite.test_code,
-                "test_hash": suite.test_hash,
-                "test_code_preview": "\n".join(suite.test_code.splitlines()[:40]),
-            }, indent=2))
-        else:
-            print(f"Error: Model failed to generate initial solution: {e}", file=sys.stderr)
-        return 2
+    raw_sol, gen_err = _generate_or_exit(
+        args,
+        model_name,
+        sol_prompt,
+        default_temperature=None,
+        default_seed=None,
+        stderr_prefix="Error: Model failed to generate initial solution",
+        extra_json_fields={
+            "gate": "failed",
+            "test_code": suite.test_code,
+            "test_hash": suite.test_hash,
+            "test_code_preview": "\n".join(suite.test_code.splitlines()[:40]),
+        },
+    )
+    if gen_err is not None:
+        return gen_err
 
     initial_solution = extract_python_code(raw_sol)
 
@@ -2006,32 +2114,13 @@ def cmd_analyze(args) -> int:
 
     # 3. Model routing via ModelRouter
     user_question = getattr(args, "question", None)
-    model_name = getattr(args, "model", None)
-    route_reason_codes: List[str] = ["USER_MODEL_OVERRIDE"]
-    if not model_name:
-        router = ModelRouter(load_system_profile=True)
-        snap = HardwareTelemetry().get_system_snapshot()
-        decision = router.route(
-            "analyze",
-            budget=snap.get("budget"),
-            resident_model=router.get_live_resident_model(),
-            prompt_text=user_question,
-        )
-        route_reason_codes = decision.reason_codes
-        if not decision.selected_model:
-            if getattr(args, "json", False):
-                print(json.dumps({
-                    "success": False,
-                    "error": "ROUTE_REFUSAL",
-                    "explanation": decision.explanation,
-                    "reason_codes": decision.reason_codes,
-                }, indent=2))
-            else:
-                print(f"Error: Model route refused: {decision.explanation}", file=sys.stderr)
-            return 5
-        model_name = decision.selected_model
-        if "SINGLISH_NOT_RECOMMENDED" in decision.reason_codes and not getattr(args, "json", False):
-            print(f"Warning: {decision.explanation}", file=sys.stderr)
+    model_name, route_reason_codes, _, route_err = _resolve_route_or_exit(
+        args,
+        "analyze",
+        prompt_text=user_question,
+    )
+    if route_err is not None:
+        return route_err
 
     if not getattr(args, "json", False):
         print(f"Analyzing codebase with model '{model_name}'...")
@@ -2077,30 +2166,13 @@ def cmd_analyze(args) -> int:
         "- Language & Style: Reply in the same language and style as the user's question (if Singlish or Sinhala, reply in natural Singlish or Sinhala; otherwise reply in English), while keeping all code, file paths, identifiers, and technical terms in English.\n"
     )
 
-    temperature = getattr(args, "temperature", 0.0)
-    seed = getattr(args, "seed", 42)
-    model_timeout = getattr(args, "model_timeout", None)
-
-    try:
-        raw_analysis = call_model_generate(
-            model_name=model_name,
-            prompt=analysis_prompt,
-            timeout=model_timeout,
-            temperature=temperature,
-            seed=seed,
-        )
-    except Exception as e:
-        is_timeout = "timeout" in str(e).lower() or "timed out" in str(e).lower()
-        if getattr(args, "json", False):
-            print(json.dumps({
-                "success": False,
-                "error": "GENERATOR_ERROR",
-                "detail": str(e),
-                "is_timeout": is_timeout,
-            }, indent=2))
-        else:
-            print(f"Error: Model generation failed: {e}", file=sys.stderr)
-        return 2
+    raw_analysis, gen_err = _generate_or_exit(
+        args,
+        model_name,
+        analysis_prompt,
+    )
+    if gen_err is not None:
+        return gen_err
 
     # 5. Output results
     if getattr(args, "json", False):
@@ -2593,32 +2665,13 @@ def cmd_docs(args) -> int:
     # 5. Model routing via ModelRouter
     user_question = getattr(args, "question", None)
     extract_table_flag = getattr(args, "extract_table", False)
-    model_name = getattr(args, "model", None)
-    route_reason_codes: List[str] = ["USER_MODEL_OVERRIDE"]
-    if not model_name:
-        router = ModelRouter(load_system_profile=True)
-        snap = HardwareTelemetry().get_system_snapshot()
-        decision = router.route(
-            "docs",
-            budget=snap.get("budget"),
-            resident_model=router.get_live_resident_model(),
-            prompt_text=user_question,
-        )
-        route_reason_codes = decision.reason_codes
-        if not decision.selected_model:
-            if getattr(args, "json", False):
-                print(json.dumps({
-                    "success": False,
-                    "error": "ROUTE_REFUSAL",
-                    "explanation": decision.explanation,
-                    "reason_codes": decision.reason_codes,
-                }, indent=2))
-            else:
-                print(f"Error: Model route refused: {decision.explanation}", file=sys.stderr)
-            return 5
-        model_name = decision.selected_model
-        if "SINGLISH_NOT_RECOMMENDED" in decision.reason_codes and not getattr(args, "json", False):
-            print(f"Warning: {decision.explanation}", file=sys.stderr)
+    model_name, route_reason_codes, _, route_err = _resolve_route_or_exit(
+        args,
+        "docs",
+        prompt_text=user_question,
+    )
+    if route_err is not None:
+        return route_err
 
     if not getattr(args, "json", False):
         print(f"Analyzing document with model '{model_name}'...")
@@ -2656,30 +2709,13 @@ def cmd_docs(args) -> int:
         "- Language & Style: Reply in the same language and style as the user's question (if Singlish or Sinhala, reply in natural Singlish or Sinhala; otherwise reply in English), while keeping all code, file paths, column names, identifiers, and technical terms in English.\n"
     )
 
-    temperature = getattr(args, "temperature", 0.0)
-    seed = getattr(args, "seed", 42)
-    model_timeout = getattr(args, "model_timeout", None)
-
-    try:
-        raw_analysis = call_model_generate(
-            model_name=model_name,
-            prompt=docs_prompt,
-            timeout=model_timeout,
-            temperature=temperature,
-            seed=seed,
-        )
-    except Exception as e:
-        is_timeout = "timeout" in str(e).lower() or "timed out" in str(e).lower()
-        if getattr(args, "json", False):
-            print(json.dumps({
-                "success": False,
-                "error": "GENERATOR_ERROR",
-                "detail": str(e),
-                "is_timeout": is_timeout,
-            }, indent=2))
-        else:
-            print(f"Error: Model generation failed: {e}", file=sys.stderr)
-        return 2
+    raw_analysis, gen_err = _generate_or_exit(
+        args,
+        model_name,
+        docs_prompt,
+    )
+    if gen_err is not None:
+        return gen_err
 
     # 7. Output results
     if getattr(args, "json", False):
@@ -2907,32 +2943,13 @@ def cmd_forecast(args) -> int:
     route_reason_codes: Optional[List[str]] = None
 
     if user_question:
-        if not model_name:
-            router = ModelRouter(load_system_profile=True)
-            snap = HardwareTelemetry().get_system_snapshot()
-            decision = router.route(
-                "forecast",
-                budget=snap.get("budget"),
-                resident_model=router.get_live_resident_model(),
-                prompt_text=user_question,
-            )
-            route_reason_codes = decision.reason_codes
-            if not decision.selected_model:
-                if getattr(args, "json", False):
-                    print(json.dumps({
-                        "success": False,
-                        "error": "ROUTE_REFUSAL",
-                        "explanation": decision.explanation,
-                        "reason_codes": decision.reason_codes,
-                    }, indent=2))
-                else:
-                    print(f"Error: Model route refused: {decision.explanation}", file=sys.stderr)
-                return 5
-            model_name = decision.selected_model
-            if "SINGLISH_NOT_RECOMMENDED" in decision.reason_codes and not getattr(args, "json", False):
-                print(f"Warning: {decision.explanation}", file=sys.stderr)
-        else:
-            route_reason_codes = ["USER_MODEL_OVERRIDE"]
+        model_name, route_reason_codes, _, route_err = _resolve_route_or_exit(
+            args,
+            "forecast",
+            prompt_text=user_question,
+        )
+        if route_err is not None:
+            return route_err
 
         report_dict = report.to_dict()
         point_summary_lines = [
@@ -2960,31 +2977,21 @@ def cmd_forecast(args) -> int:
             "- Explain the point forecasts (`point`), selected method, backtest MAE vs Naive, and uncertainty intervals accurately.\n"
             "- Language & Style: Reply in the same language and style as the user's question (if Singlish or Sinhala, reply in natural Singlish or Sinhala; otherwise reply in English), while keeping all numbers, dates, method names, and metric identifiers exact.\n"
         )
+        raw_exp, gen_err = _generate_or_exit(
+            args,
+            model_name,
+            fc_prompt,
+        )
+        if gen_err is not None:
+            return gen_err
         try:
-            raw_exp = call_model_generate(
-                model_name=model_name,
-                prompt=fc_prompt,
-                timeout=getattr(args, "model_timeout", None),
-                temperature=getattr(args, "temperature", 0.0),
-                seed=getattr(args, "seed", 42),
-            )
             model_explanation = raw_exp.strip()
             model_explanation_check = verify_forecast_explanation_numbers(
                 model_explanation,
                 report_dict,
             )
         except Exception as e:
-            is_timeout = "timeout" in str(e).lower() or "timed out" in str(e).lower()
-            if getattr(args, "json", False):
-                print(json.dumps({
-                    "success": False,
-                    "error": "GENERATOR_ERROR",
-                    "detail": str(e),
-                    "is_timeout": is_timeout,
-                }, indent=2))
-            else:
-                print(f"Error: Model generation failed: {e}", file=sys.stderr)
-            return 2
+            return _emit_generator_error(args, e)
 
     if getattr(args, "json", False):
         out_dict = report.to_dict()
@@ -3246,38 +3253,17 @@ def cmd_chat(args) -> int:
 
     time_sensitive = is_time_sensitive_prompt(user_prompt)
 
-    model_name = getattr(args, "model", None)
     gemma_opt = getattr(args, "gemma4_opt_in", False)
-    route_reason_codes: List[str] = ["USER_MODEL_OVERRIDE"]
-    route_explanation = "Explicit user --model override."
     singlish_detected = detect_singlish_or_sinhala(user_prompt)
 
-    if not model_name:
-        router = ModelRouter(load_system_profile=True)
-        snap = HardwareTelemetry().get_system_snapshot()
-        decision = router.route(
-            "chat",
-            budget=snap.get("budget"),
-            resident_model=router.get_live_resident_model(),
-            prompt_text=user_prompt,
-            gemma4_opt_in=gemma_opt,
-        )
-        route_reason_codes = decision.reason_codes
-        route_explanation = decision.explanation
-        if not decision.selected_model:
-            if getattr(args, "json", False):
-                print(json.dumps({
-                    "success": False,
-                    "error": "ROUTE_REFUSAL",
-                    "explanation": decision.explanation,
-                    "reason_codes": decision.reason_codes,
-                }, indent=2))
-            else:
-                print(f"Error: Model route refused: {decision.explanation}", file=sys.stderr)
-            return 5
-        model_name = decision.selected_model
-        if "SINGLISH_NOT_RECOMMENDED" in decision.reason_codes and not getattr(args, "json", False):
-            print(f"Warning: {decision.explanation}", file=sys.stderr)
+    model_name, route_reason_codes, route_explanation, route_err = _resolve_route_or_exit(
+        args,
+        "chat",
+        prompt_text=user_prompt,
+        gemma4_opt_in=gemma_opt,
+    )
+    if route_err is not None:
+        return route_err
 
     # Finding ES (Layers 1 & 2): Local clock context and offline boundaries
     import datetime
@@ -3505,16 +3491,7 @@ def cmd_chat(args) -> int:
                         continue
 
             if not raw_reply or not raw_reply.strip():
-                if getattr(args, "json", False):
-                    print(json.dumps({
-                        "success": False,
-                        "error": "GENERATOR_ERROR",
-                        "detail": str(e),
-                        "is_timeout": is_timeout,
-                    }, indent=2))
-                else:
-                    print(f"Error: Model generation failed: {e}", file=sys.stderr)
-                return 2
+                return _emit_generator_error(args, e, is_timeout=is_timeout)
 
     # Extract <think> reasoning trace & enforce CommonMark compliance
     clean_reply, think_trace = parse_thinking_response(raw_reply)
