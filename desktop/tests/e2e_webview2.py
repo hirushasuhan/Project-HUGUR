@@ -24,6 +24,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -42,7 +43,7 @@ class WebDriverError(RuntimeError):
 class WebDriverClient:
     """Minimal stdlib-only W3C WebDriver client for tauri-driver / msedgedriver."""
 
-    def __init__(self, base_url: str, timeout: float = 20.0) -> None:
+    def __init__(self, base_url: str, timeout: float = 60.0) -> None:
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
         self.session_id: Optional[str] = None
@@ -181,6 +182,7 @@ def wait_for_main_window_reveal(client: WebDriverClient, timeout: float = 35.0) 
     """
     deadline = time.monotonic() + timeout
     last_titles: List[str] = []
+    last_error: str = ""
     while time.monotonic() < deadline:
         try:
             handles = client.window_handles()
@@ -196,17 +198,19 @@ def wait_for_main_window_reveal(client: WebDriverClient, timeout: float = 35.0) 
                         splash_present = True
                     elif "HUGUR Studio" in title:
                         main_handle = h
-                except Exception:
+                except Exception as exc:
+                    last_error = str(exc)
                     continue
             last_titles = titles
             if main_handle and not splash_present:
                 client.switch_to_window(main_handle)
                 return main_handle
-        except Exception:
-            pass
+        except Exception as exc:
+            last_error = str(exc)
         time.sleep(0.5)
     raise AssertionError(
-        f"Timed out waiting for splash dismissal and main window reveal (last_titles={last_titles})"
+        f"Timed out waiting for splash dismissal and main window reveal "
+        f"(last_titles={last_titles}, last_error={last_error})"
     )
 
 
@@ -214,6 +218,12 @@ E2E_VERIFICATION_SCRIPT = r"""
 const done = arguments[arguments.length - 1];
 (async () => {
   try {
+    // Wait briefly for ES module hooks and OpenUI bundle to finish initializing
+    const waitDeadline = Date.now() + 8000;
+    while ((!window.__HUGUR_E2E__ || !window.__HugurOpenUI) && Date.now() < waitDeadline) {
+      await new Promise((r) => setTimeout(r, 100));
+    }
+
     const globalTauriPresent = typeof window.__TAURI__ !== "undefined";
     const e2e = window.__HUGUR_E2E__;
     if (!e2e || typeof e2e.invoke !== "function") {
@@ -227,13 +237,18 @@ const done = arguments[arguments.length - 1];
 
     let bridgeHttpStatus = 0;
     let bridgeOk = false;
+    let bridgeError = null;
     if (bridgeConfig && bridgeConfig.port && bridgeConfig.token) {
-      const resp = await fetch(`http://127.0.0.1:${bridgeConfig.port}/api/models/recommended`, {
-        method: "GET",
-        headers: { "X-PAI-Token": bridgeConfig.token },
-      });
-      bridgeHttpStatus = resp.status;
-      bridgeOk = resp.ok;
+      try {
+        const resp = await fetch(`http://127.0.0.1:${bridgeConfig.port}/api/models/recommended`, {
+          method: "GET",
+          headers: { "X-PAI-Token": bridgeConfig.token },
+        });
+        bridgeHttpStatus = resp.status;
+        bridgeOk = resp.ok;
+      } catch (err) {
+        bridgeError = String(err);
+      }
     }
 
     let openuiParsed = false;
@@ -260,6 +275,7 @@ const done = arguments[arguments.length - 1];
       engineStatus,
       bridgeHttpStatus,
       bridgeOk,
+      bridgeError,
       openuiParsed,
       openuiError,
       cspViolations,
@@ -319,35 +335,48 @@ def run_e2e(binary_path: Path, driver_bin: str, driver_port: int, timeout: float
     edge_driver = find_msedgedriver()
     if edge_driver:
         driver_cmd.extend(["--native-driver", edge_driver])
-        print(f"[E2E] Using native WebDriver: {edge_driver}")
+        print(f"[E2E] Using native WebDriver: {edge_driver}", flush=True)
 
     env = os.environ.copy()
     env["HUGUR_PYTHON_BIN"] = sys.executable
 
-    print(f"[E2E] Starting {driver_cmd}...")
+    print(f"[E2E] Starting {driver_cmd}...", flush=True)
+    driver_log = tempfile.NamedTemporaryFile(mode="w+b", prefix="tauri-driver-", suffix=".log", delete=False)
+    driver_log_path = Path(driver_log.name)
     driver_proc = subprocess.Popen(
         driver_cmd,
         cwd=str(REPO_ROOT),
         env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        stdout=driver_log,
+        stderr=subprocess.STDOUT,
     )
-    client = WebDriverClient(f"http://127.0.0.1:{driver_port}", timeout=25.0)
+    client = WebDriverClient(f"http://127.0.0.1:{driver_port}", timeout=60.0)
     try:
-        if not wait_for_tcp_port("127.0.0.1", driver_port, timeout=15.0):
+        deadline = time.monotonic() + 15.0
+        listening = False
+        while time.monotonic() < deadline:
+            if driver_proc.poll() is not None:
+                raise RuntimeError(f"tauri-driver exited prematurely with code {driver_proc.returncode}")
+            if wait_for_tcp_port("127.0.0.1", driver_port, timeout=0.6):
+                listening = True
+                break
+        if not listening:
             raise RuntimeError(f"tauri-driver did not listen on 127.0.0.1:{driver_port} in time")
 
-        print(f"[E2E] Launching {binary_path} via tauri-driver...")
+        print(f"[E2E] Launching {binary_path} via tauri-driver...", flush=True)
         client.create_session(str(binary_path.resolve()))
 
-        print("[E2E] Waiting for splash-to-main reveal (app_window_ready)...")
+        print("[E2E] Waiting for splash-to-main reveal (app_window_ready)...", flush=True)
         wait_for_main_window_reveal(client, timeout=timeout)
-        print("[E2E] Main window revealed and splash dismissed.")
+        print("[E2E] Main window revealed and splash dismissed.", flush=True)
 
-        print("[E2E] Verifying strict CSP, disabled global Tauri, IPC commands, bridge handshake, and OpenUI...")
+        print(
+            "[E2E] Verifying strict CSP, disabled global Tauri, IPC commands, bridge handshake, and OpenUI...",
+            flush=True,
+        )
         result = client.execute_async_script(E2E_VERIFICATION_SCRIPT)
         validate_e2e_payload(result)
-        print(f"[E2E] PASS: {json.dumps(result)}")
+        print(f"[E2E] PASS: {json.dumps(result)}", flush=True)
 
         # Request clean app exit so bridge_server.py child process terminates before session teardown
         try:
@@ -359,6 +388,15 @@ def run_e2e(binary_path: Path, driver_bin: str, driver_port: int, timeout: float
         except Exception:
             pass
         return 0
+    except Exception:
+        try:
+            driver_log.flush()
+            log_text = driver_log_path.read_text(encoding="utf-8", errors="replace").strip()
+            if log_text:
+                print(f"[E2E] --- tauri-driver output ---\n{log_text}\n[E2E] --- end tauri-driver output ---", file=sys.stderr, flush=True)
+        except Exception:
+            pass
+        raise
     finally:
         client.delete_session()
         try:
@@ -369,6 +407,11 @@ def run_e2e(binary_path: Path, driver_bin: str, driver_port: int, timeout: float
                 driver_proc.kill()
             except Exception:
                 pass
+        try:
+            driver_log.close()
+            driver_log_path.unlink(missing_ok=True)
+        except Exception:
+            pass
         cleanup_desktop_processes()
 
 

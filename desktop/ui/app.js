@@ -344,7 +344,7 @@ async function waitForBridgeReady(maxAttempts = 12, delayMs = 250) {
 }
 
 // Initial Setup: Gate main window visibility until core resources finish loading
-document.addEventListener("DOMContentLoaded", async () => {
+async function bootstrapStudioApp() {
   if (typeof showToast === "function") window.showToast = showToast;
   if (typeof loadDoctorTelemetry === "function") window.loadDoctorTelemetry = loadDoctorTelemetry;
 
@@ -404,7 +404,11 @@ document.addEventListener("DOMContentLoaded", async () => {
   await reportStartupProgress("Workstation ready.", 100);
 
   // Allow browser/WebView one paint frame so lists/models render cleanly before window reveal
-  await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+  // Race with a short timeout because hidden WebView2 windows throttle requestAnimationFrame
+  await Promise.race([
+    new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))),
+    new Promise((r) => setTimeout(r, 150)),
+  ]);
   if (browserOverlay) {
     browserOverlay.style.display = "none";
   }
@@ -417,7 +421,13 @@ document.addEventListener("DOMContentLoaded", async () => {
   }
 
   setInterval(checkServerHealth, 5000);
-});
+}
+
+if (document.readyState === "loading") {
+  document.addEventListener("DOMContentLoaded", bootstrapStudioApp);
+} else {
+  void bootstrapStudioApp();
+}
 
 // Tauri Window Management & Titlebar Control
 function invokeTauri(cmd, args = {}) {

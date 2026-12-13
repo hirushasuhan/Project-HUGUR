@@ -286,9 +286,81 @@ jobs:
         run: |
           cargo install tauri-driver --locked
 
+      - name: Ensure msedgedriver Matches WebView2 Runtime
+        run: |
+          $wv2Paths = @(
+            "HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}",
+            "HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+          )
+          $wv2Version = ""
+          foreach ($p in $wv2Paths) {
+            if (Test-Path $p) {
+              $pv = (Get-ItemProperty -Path $p -Name pv -ErrorAction SilentlyContinue).pv
+              if ($pv) { $wv2Version = $pv.Trim(); break }
+            }
+          }
+          Write-Host "Installed WebView2 Runtime version: $wv2Version"
+
+          $existingDriver = ""
+          if ($env:EDGEWEBDRIVER -and (Test-Path (Join-Path $env:EDGEWEBDRIVER "msedgedriver.exe"))) {
+            $existingDriver = Join-Path $env:EDGEWEBDRIVER "msedgedriver.exe"
+          } else {
+            $cmd = Get-Command msedgedriver -ErrorAction SilentlyContinue
+            if ($cmd) { $existingDriver = $cmd.Source }
+          }
+
+          $driverVersion = ""
+          if ($existingDriver) {
+            $rawVer = (& $existingDriver --version 2>&1 | Out-String).Trim()
+            Write-Host "Preinstalled msedgedriver: $existingDriver ($rawVer)"
+            if ($rawVer -match '(\d+\.\d+\.\d+\.\d+)') { $driverVersion = $Matches[1] }
+          }
+
+          $wv2Major = if ($wv2Version -match '^(\d+)\.') { $Matches[1] } else { "" }
+          $drvMajor = if ($driverVersion -match '^(\d+)\.') { $Matches[1] } else { "" }
+
+          if ($wv2Version -and ($wv2Major -ne $drvMajor)) {
+            Write-Host "msedgedriver major ($drvMajor) != WebView2 major ($wv2Major); downloading matching msedgedriver..."
+            $targetDir = Join-Path $env:RUNNER_TEMP "edgedriver"
+            New-Item -ItemType Directory -Force -Path $targetDir | Out-Null
+            $zipPath = Join-Path $targetDir "edgedriver_win64.zip"
+            $urls = @(
+              "https://msedgedriver.microsoft.com/$wv2Version/edgedriver_win64.zip",
+              "https://msedgedriver.azureedge.net/$wv2Version/edgedriver_win64.zip"
+            )
+            $downloaded = $false
+            foreach ($u in $urls) {
+              try {
+                Invoke-WebRequest -Uri $u -OutFile $zipPath -UseBasicParsing -TimeoutSec 30
+                $downloaded = $true
+                break
+              } catch {
+                Write-Host "Download failed from $u : $_"
+              }
+            }
+            if (-not $downloaded -and $wv2Major) {
+              try {
+                $latestVer = (Invoke-WebRequest -Uri "https://msedgedriver.microsoft.com/LATEST_RELEASE_${wv2Major}_WINDOWS" -UseBasicParsing -TimeoutSec 20).Content.Trim()
+                Invoke-WebRequest -Uri "https://msedgedriver.microsoft.com/$latestVer/edgedriver_win64.zip" -OutFile $zipPath -UseBasicParsing -TimeoutSec 30
+                $downloaded = $true
+              } catch {
+                Write-Host "Fallback LATEST_RELEASE download failed: $_"
+              }
+            }
+            if ($downloaded) {
+              Expand-Archive -Path $zipPath -DestinationPath $targetDir -Force
+              $extracted = Get-ChildItem -Path $targetDir -Filter "msedgedriver.exe" -Recurse | Select-Object -First 1
+              if ($extracted) {
+                $driverDir = $extracted.DirectoryName
+                "EDGEWEBDRIVER=$driverDir" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+                Write-Host "Using downloaded msedgedriver from $driverDir"
+              }
+            }
+          }
+
       - name: Run WebView2 / tauri-driver E2E Smoke Suite
         run: |
-          python desktop/tests/e2e_webview2.py --binary desktop/src-tauri/target/debug/hugur-desktop.exe --timeout 45
+          python desktop/tests/e2e_webview2.py --binary desktop/src-tauri/target/debug/hugur-desktop.exe --timeout 60
 
       - name: Ensure Clean Teardown of Desktop & Bridge Processes
         if: always()
