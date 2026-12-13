@@ -546,17 +546,20 @@ class Win32Sandbox:
 
         timed_out = False
         while True:
-            # Drain available bytes from pipe
-            while len(pipe_output) < self.max_output_bytes:
+            # Actively drain available bytes from pipe to prevent buffer deadlock,
+            # retaining only the first self.max_output_bytes bytes.
+            while (time.time() - t0) < self.timeout_sec:
                 avail = wintypes.DWORD(0)
                 if not self.k32.PeekNamedPipe(hReadOut, None, 0, None, ctypes.byref(avail), None):
                     break
                 if avail.value == 0:
                     break
-                to_read = min(4096, avail.value, self.max_output_bytes - len(pipe_output))
+                to_read = min(4096, avail.value)
                 if not self.k32.ReadFile(hReadOut, chunk, to_read, ctypes.byref(bytes_read), None) or bytes_read.value == 0:
                     break
-                pipe_output.extend(chunk.raw[:bytes_read.value])
+                remaining = self.max_output_bytes - len(pipe_output)
+                if remaining > 0:
+                    pipe_output.extend(chunk.raw[:min(bytes_read.value, remaining)])
 
             wait_res = self.k32.WaitForSingleObject(pi.hProcess, 50)
             if wait_res != WAIT_TIMEOUT:
