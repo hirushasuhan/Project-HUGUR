@@ -484,7 +484,10 @@ class TestUIAndCSPSecurity(unittest.TestCase):
         self.assertIsNotNone(csp)
         self.assertIn("default-src 'self'", csp)
         self.assertIn("connect-src 'self'", csp)
-        # Verify remote origin wildcard is blocked
+        connect_src = self._extract_csp_directive(csp, "connect-src")
+        self.assertIn("'self'", connect_src)
+        self.assertIn("ipc:", connect_src)
+        self.assertIn("http://ipc.localhost", connect_src)
         self.assertNotIn("connect-src *", csp)
         self.assertNotIn("default-src *", csp)
 

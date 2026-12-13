@@ -25,7 +25,9 @@ window.fetch = async function(resource, init = {}) {
   }
   init = init || {};
   init.headers = init.headers || {};
-  if (PAI_BRIDGE_TOKEN) {
+  const resolvedUrl = typeof url === "string" ? url : (url instanceof Request ? url.url : String(url || ""));
+  const isTauriIpcRequest = resolvedUrl.startsWith("http://ipc.localhost") || resolvedUrl.startsWith("ipc:");
+  if (PAI_BRIDGE_TOKEN && !isTauriIpcRequest) {
     if (init.headers instanceof Headers) {
       if (!init.headers.has("X-PAI-Token")) {
         init.headers.set("X-PAI-Token", PAI_BRIDGE_TOKEN);
