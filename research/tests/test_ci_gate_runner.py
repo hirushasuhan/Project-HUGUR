@@ -80,6 +80,7 @@ class TestCIGateRunnerValidation(unittest.TestCase):
         res = _make_result(
             tests_run=1096,
             skipped=[
+                ("test_sandbox_linux.TestLinuxSandboxUnit", "Linux sandbox unit tests run only on Linux"),
                 ("test_t53_rejects_symlink_escaping_trusted_roots", "POSIX symlink test runs on Linux/POSIX"),
                 ("test_posix_process_group_teardown", "POSIX process-group teardown test requires POSIX"),
                 ("test_detect_system_hardware_uses_root_drive_on_linux", "Linux root drive check"),
