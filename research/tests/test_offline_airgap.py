@@ -23,7 +23,6 @@ import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
-from unittest.mock import MagicMock, patch
 
 RESEARCH_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = RESEARCH_DIR.parent
@@ -48,7 +47,6 @@ from research.internet_service import (
     search_web,
     set_internet_enabled,
 )
-import desktop.bridge_server as bridge_server
 from desktop.bridge_server import (
     PAIBridgeHandler,
     PAI_BRIDGE_TOKEN,

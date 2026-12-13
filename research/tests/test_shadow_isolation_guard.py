@@ -31,14 +31,13 @@ import hashlib
 import io
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
-from typing import Any, Dict
+from typing import Dict
 from unittest import mock
 
 _tests_dir = os.path.dirname(os.path.abspath(__file__))
@@ -600,7 +599,7 @@ class TestShadowIsolationGuard(unittest.TestCase):
                 # 1. Human-readable doctor output
                 f_out = io.StringIO()
                 with redirect_stdout(f_out):
-                    rc = main(["doctor"])
+                    main(["doctor"])
                 out_str = f_out.getvalue()
                 self.assertIn("Write Failure Marker :", out_str)
                 self.assertIn(str(m_file), out_str)
@@ -611,7 +610,7 @@ class TestShadowIsolationGuard(unittest.TestCase):
                 # 2. JSON doctor output
                 f_json = io.StringIO()
                 with redirect_stdout(f_json):
-                    rc_j = main(["doctor", "--json"])
+                    main(["doctor", "--json"])
                 parsed = json.loads(f_json.getvalue())
                 st = parsed.get("shadow_telemetry", {})
                 self.assertEqual(st.get("write_failure_marker_path"), str(m_file))

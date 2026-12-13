@@ -26,13 +26,12 @@ from __future__ import annotations
 import hashlib
 import io
 import json
-import os
 import sys
 import tempfile
 import unittest
 import urllib.error
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import List, Optional
 from unittest.mock import MagicMock, patch
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -46,16 +45,11 @@ for p in (str(TOOLS_DIR), str(RESEARCH_DIR)):
 from make_catalog_input import (
     build_model_entry,
     detect_license_name,
-    fetch_registry_blob,
     fetch_registry_manifest,
     generate_catalog_input_payload,
-    load_cold_ram_measurements,
     main as cli_main,
     parse_config_parameters_b,
     parse_config_quantization,
-    parse_model_tag,
-    safe_filename_for_tag,
-    write_catalog_input_atomically,
 )
 from pai_setup import verify_catalog_payload
 
@@ -419,7 +413,6 @@ class TestMakeCatalogInput(unittest.TestCase):
     def test_14_digest_header_mismatch_fails(self) -> None:
         """Requirement: Docker-Content-Digest header mismatch raises ValueError / RuntimeError."""
         raw_bytes = make_fake_manifest([1000])
-        computed_sha = f"sha256:{hashlib.sha256(raw_bytes).hexdigest()}"
         mismatched_sha = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
 
         mock_resp = MagicMock()

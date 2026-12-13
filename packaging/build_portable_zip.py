@@ -19,13 +19,10 @@ containing:
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import logging
 import os
-import re
 import shutil
-import subprocess
 import sys
 import tempfile
 import zipfile
@@ -40,12 +37,8 @@ from packaging.build_launcher import build_launcher
 from packaging.build_payload import (
     DEFAULT_PLATFORM,
     DEFAULT_TAG,
-    EXPECTED_BINARY_SHA256,
-    EXPECTED_CORE_TREE,
-    EXPECTED_RESEARCH_TREE,
     PINNED_PYTHON_ZIP_SHA256,
     SUPPORTED_PLATFORMS,
-    PayloadBuildError,
     build_payload,
     sha256_file,
     verify_binary_format,

@@ -13,7 +13,6 @@ import datetime
 import hashlib
 import json
 import os
-import re
 import threading
 import time
 import uuid

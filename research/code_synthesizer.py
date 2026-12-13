@@ -9,7 +9,7 @@ from intent specifications and evidence atoms, verified against the Tier-1 AST G
 from __future__ import annotations
 
 import re
-from typing import Dict, List, Optional, Tuple
+from typing import List, Optional, Tuple
 
 from ast_guard import check_source
 from symbolic_core import EvidenceAtom, GroundingValidator, IntentKind

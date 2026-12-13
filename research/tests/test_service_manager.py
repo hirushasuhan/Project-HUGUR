@@ -6,8 +6,6 @@ lifecycle process cleanup, and raw WinError 10061 suppression.
 
 from __future__ import annotations
 
-import io
-import json
 import os
 import shutil
 import subprocess
@@ -25,7 +23,6 @@ from service_manager import (
     DEFAULT_CONSENT_MODE,
     SERVICE_OFFLINE_GUIDANCE,
     OllamaServiceManager,
-    get_official_ollama_path,
     get_ollama_consent_mode,
     set_ollama_consent_mode,
 )

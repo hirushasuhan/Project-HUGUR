@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-import json
 import sys
 import unittest
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 RESEARCH_DIR = Path(__file__).resolve().parent.parent
 if str(RESEARCH_DIR) not in sys.path:

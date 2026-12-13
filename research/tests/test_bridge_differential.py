@@ -25,7 +25,6 @@ import pai_core_bridge
 from pai_core_bridge import (
     call_core_bridge,
     decode_envelope_json,
-    defang_envelope_markers,
     extract_example_assertions,
     find_core_binary,
     get_ingest_limits,
@@ -33,12 +32,8 @@ from pai_core_bridge import (
     ingest_folder,
     is_junk_dir,
     is_secret_file,
-    sanitize_header,
-    sanitize_terminal_output,
     sanitize_text_content,
-    scan_secret_content,
     verify_verdict_frame,
-    wrap_untrusted_envelope,
 )
 import value_codec
 import verify_loop
@@ -607,7 +602,6 @@ class TestBridgeDifferential(unittest.TestCase):
 
     def test_kill_switch_forces_pure_python(self):
         """Verifies that PAI_RUST_FALLBACK_PYTHON=1 forces pure Python mode regardless of binary."""
-        from unittest import mock
 
         old_fb = os.environ.get("PAI_RUST_FALLBACK_PYTHON")
         os.environ["PAI_RUST_FALLBACK_PYTHON"] = "1"
@@ -685,7 +679,6 @@ class TestBridgeDifferential(unittest.TestCase):
 
     def test_standalone_subprocess_analyze_content_digest_deterministic(self):
         """Verifies that standalone pai analyze records non-null and deterministic ingest_folder content_digest (Finding BC)."""
-        import hashlib
         from pathlib import Path
 
         repo_root = Path(__file__).resolve().parent.parent
@@ -1098,7 +1091,7 @@ class TestBridgeDifferential(unittest.TestCase):
     def test_ingest_file_mismatch_rejection_wins(self):
         """Verifies Recommended: when one side rejects a file and the other accepts, rejection wins."""
         from unittest import mock
-        from ingest import IngestedItem, IngestionRejection
+        from ingest import IngestionRejection
 
         pai_core_bridge.reset_shadow_discrepancies()
         pai_core_bridge.PAI_USE_RUST_CORE = True

@@ -25,7 +25,6 @@ import io
 import json
 import os
 import shutil
-import socketserver
 import subprocess
 import sys
 import tempfile
@@ -55,13 +54,11 @@ import ed25519_ref
 from pai_setup import (
     CatalogSecurityError,
     HardwareProfile,
-    ModelFitReport,
     OllamaVerificationError,
     DownloadCancelledError,
     ModelPullError,
     CancelToken,
     PullProgressTracker,
-    ConsoleProgressBar,
     ProgressEmitter,
     canonical_json_bytes,
     collect_hardware_survey,
@@ -71,16 +68,12 @@ from pai_setup import (
     format_eta_human,
     get_highest_seen_catalog_version,
     load_trust_keys,
-    main,
     normalize_digest,
     plan_model_selection,
     probe_ollama_daemon,
     pull_model_stream,
     query_ollama_model_digest,
-    record_catalog_version,
     run_setup,
-    survey_disk_free,
-    survey_gpu_windows,
     survey_ram_windows,
     verify_authenticode_publisher,
     verify_catalog_payload,
@@ -762,7 +755,6 @@ class TestPaiSetupP3(unittest.TestCase):
         # Case B: Loopback-only network policy enforcement
         loopback_hosts = {"127.0.0.1", "localhost", "::1"}
         recorded_connections = []
-        real_create_connection = socket.create_connection
 
         def guarded_create_connection(address, *args, **kwargs):
             host = address[0]
@@ -1674,7 +1666,6 @@ class TestPaiSetupP3(unittest.TestCase):
         self.assertEqual(len(preselected), 0, "Zero models may be preselected when RAM survey is unavailable")
 
         # Case E: CLI --survey-only emits null RAM and ram_source 'unavailable'
-        pai_py = RESEARCH_DIR / "pai.py"
         env = os.environ.copy()
         env["PYTHONPATH"] = str(RESEARCH_DIR)
         with patch("pai_setup.survey_ram_windows", return_value=(None, None, "unavailable")):
@@ -1837,7 +1828,7 @@ class TestPaiSetupP3(unittest.TestCase):
         """
         from unittest.mock import patch
         import pai_setup
-        from pai_setup import build_setup_parser, run_setup, HardwareProfile
+        from pai_setup import build_setup_parser, HardwareProfile
 
         parser = build_setup_parser()
         mock_profile = HardwareProfile(

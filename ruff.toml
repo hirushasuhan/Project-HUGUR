@@ -1,0 +1,11 @@
+target-version = "py312"
+
+[lint]
+select = ["F401", "F841", "F811"]
+
+[lint.per-file-ignores]
+# Separately scoped shadowed SymbolicCore class at line 359
+"research/symbolic_core.py" = ["F811"]
+# Frozen evaluation datasets hash-pinned in docs/evidence/eval_sets_hashes.json
+"research/eval_sets/hidden_tests/test_coding_tasks.py" = ["F841"]
+"research/eval_sets/mutants.py" = ["F401"]

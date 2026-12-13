@@ -18,10 +18,8 @@ Invariants Enforced:
 from __future__ import annotations
 
 import atexit
-import json
 import logging
 import os
-import signal
 import subprocess
 import sys
 import time
@@ -29,7 +27,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Dict, Optional, Tuple
 
 try:
     from research.subprocess_win32 import no_window_kwargs

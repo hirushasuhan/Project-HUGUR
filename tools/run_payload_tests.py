@@ -16,20 +16,17 @@ Addresses Findings CI and CJ:
 from __future__ import annotations
 
 import argparse
-import collections
 import datetime
 import hashlib
 import io
 import os
 import platform
-import shutil
 import subprocess
 import sys
-import tempfile
 import time
 import unittest
 from pathlib import Path
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Dict, List, Optional, Set
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 RESEARCH_DIR = REPO_ROOT / "research"

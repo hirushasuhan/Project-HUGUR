@@ -145,7 +145,6 @@ def package_release(version: str, channel: str, output_dir: Path) -> None:
         shutil.copy2(hugur_core_bin, bin_dir / "hugur-core.exe")
 
     try:
-        packaging_dir = REPO_ROOT / "packaging"
         if str(REPO_ROOT) not in sys.path:
             sys.path.insert(0, str(REPO_ROOT))
         from packaging.build_launcher import build_launcher

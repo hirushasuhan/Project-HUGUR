@@ -17,7 +17,6 @@ import context_engine
 import council
 import finetune_studio
 import github_tools
-import internet_service
 import local_knowledge
 import mcp_client
 import mcp_hub
@@ -25,7 +24,6 @@ import plugin_manager
 import prompt_optimizer
 import skill_learner
 import thinking_engine
-from capabilities import Risk
 
 
 def _synth_secret_token() -> str:

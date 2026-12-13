@@ -38,13 +38,9 @@ from typing import Any, Dict, List, Optional
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from config import (
-    get_default_config_dir,
     get_machine_profile_path,
-    get_user_config_path,
     load_machine_profile,
-    load_user_config,
     save_machine_profile,
-    validate_machine_profile,
 )
 from hardware_telemetry import HardwareTelemetry
 from router import ModelRouter
@@ -510,7 +506,6 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     # Core bridge shadow discrepancy diagnostic
     try:
         from pai_core_bridge import (
-            PAI_USE_RUST_CORE,
             is_python_fallback_forced,
             is_rust_core_enabled,
             is_shadow_compare_enabled,
@@ -1134,7 +1129,7 @@ def call_model_generate(
             if ok_cloud:
                 return _truncate_repetitive_loops(reply_cloud)
             raise RuntimeError(f"Cloud AI generation failed: {reply_cloud}")
-    except Exception as c_err:
+    except Exception:
         if "is_cloud_model" in locals() and is_cloud_model(model_name):
             raise
 
@@ -1442,11 +1437,9 @@ def cmd_code(args) -> int:
     from verify_loop import (
         FrozenTestSuite,
         TestExecutionResult,
-        TestMutationError,
         TestSyntaxError,
         VacuousTestError,
         VerifyLoop,
-        extract_example_assertions,
         sanitize_untrusted_diagnostics,
         stage_artifacts,
         stage_unverified_artifact,
@@ -1898,7 +1891,6 @@ def cmd_analyze(args) -> int:
 
     from pai_core_bridge import (
         assemble_untrusted_context,
-        format_untrusted_context,
         generate_envelope_nonce,
         ingest_folder,
         sanitize_terminal_output,
@@ -2629,7 +2621,6 @@ def cmd_docs(args) -> int:
 
     # 6. Prompt assembly with cryptographic nonce envelope
     nonce = generate_envelope_nonce()
-    clean_target_path = sanitize_header(target_file)
     clean_base_name = sanitize_header(os.path.basename(target_file))
     wrapped_doc = wrap_untrusted_envelope(
         doc_content_text,
@@ -2848,7 +2839,6 @@ def cmd_forecast(args) -> int:
         run_forecast_pipeline,
         InsufficientDataError,
         MalformedDataError,
-        ForecastError,
     )
     from ingest import (
         generate_envelope_nonce,
@@ -3348,7 +3338,6 @@ def cmd_chat(args) -> int:
             format_cognitive_system_prompt,
             parse_thinking_response,
             evaluate_clarification_vs_assumption,
-            quarantine_untrusted_input,
         )
         from auto_memory import AutoMemoryManager, detect_memory_intent
         from stylometry import StylometryAnalyzer
@@ -3360,7 +3349,6 @@ def cmd_chat(args) -> int:
             format_cognitive_system_prompt,
             parse_thinking_response,
             evaluate_clarification_vs_assumption,
-            quarantine_untrusted_input,
         )
         from research.auto_memory import AutoMemoryManager, detect_memory_intent
         from research.stylometry import StylometryAnalyzer

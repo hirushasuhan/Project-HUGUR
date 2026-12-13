@@ -27,7 +27,6 @@ import platform
 import re
 import secrets
 import shutil
-import socket
 import subprocess
 import sys
 import tempfile
@@ -1688,7 +1687,7 @@ def delete_local_model(model_name: str) -> Tuple[bool, str]:
             headers={"Content-Type": "application/json", "User-Agent": "HUGUR-Desktop/1.5"},
             method="DELETE",
         )
-        with urllib.request.urlopen(req, timeout=15) as resp:
+        with urllib.request.urlopen(req, timeout=15):
             pass
     except Exception:
         _log.debug('delete_local_model (line 1768) suppressed exception', exc_info=True)
@@ -4757,7 +4756,6 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         # 15. Software Updates
         elif path == "/api/update/check":
             channel = query_params.get("channel", ["stable"])[0]
-            force = query_params.get("force", ["false"])[0].lower() == "true"
             res = _update_manager.check_for_updates(channel=channel)
             self._send_json(res)
         elif path == "/api/update/status":
@@ -6581,7 +6579,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         _log.debug('PAIBridgeHandler._handle_project_files (line 6626) suppressed exception', exc_info=True)
                 if len(files) >= max_files:
                     break
-        except Exception as exc:
+        except Exception:
             _log.debug('PAIBridgeHandler._handle_project_files (line 6630) suppressed exception', exc_info=True)
 
         self._send_json({"success": True, "path": str(base), "files": files, "count": len(files)})

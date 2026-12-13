@@ -359,7 +359,6 @@ class TestOpenUIBridgeAuthAndSSEStreaming(unittest.TestCase):
         self.assertIn("Not enough free RAM/VRAM right now", msg_bad)
 
     def test_desktop_open_url_endpoint_and_negative_controls(self):
-        import socket
         from unittest.mock import patch
 
         def _post(payload, token=PAI_BRIDGE_TOKEN):

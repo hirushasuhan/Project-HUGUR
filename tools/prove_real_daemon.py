@@ -20,7 +20,6 @@ from __future__ import annotations
 import datetime
 import hashlib
 import json
-import os
 import platform
 import subprocess
 import sys
@@ -35,10 +34,8 @@ if str(REPO_ROOT / "research") not in sys.path:
 
 from pai_setup import (
     ModelPullError,
-    delete_ollama_model,
     normalize_digest,
     pull_model_stream,
-    query_ollama_model_digest,
 )
 
 

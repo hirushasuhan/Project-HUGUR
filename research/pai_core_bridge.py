@@ -43,10 +43,10 @@ from ingest import (
     IngestionReport,
     _has_lone_surrogates,
     _is_invalid_filename,
-    assemble_untrusted_context,
+    assemble_untrusted_context as assemble_untrusted_context,
     defang_envelope_markers as py_defang_envelope_markers,
-    format_untrusted_context,
-    generate_envelope_nonce,
+    format_untrusted_context as format_untrusted_context,
+    generate_envelope_nonce as generate_envelope_nonce,
     get_ingest_limits as py_get_ingest_limits,
     ingest_file as py_ingest_file,
     ingest_folder as py_ingest_folder,
@@ -69,13 +69,6 @@ from verify_loop import (
 )
 
 import time
-from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
-
-try:
-    from research.subprocess_win32 import no_window_kwargs
-except ImportError:
-    from subprocess_win32 import no_window_kwargs
 
 logger = logging.getLogger("pai.core_bridge")
 

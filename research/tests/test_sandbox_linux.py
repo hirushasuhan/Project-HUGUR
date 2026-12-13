@@ -17,7 +17,6 @@ Validates the full adversarial attack containment matrix on Linux:
 """
 
 import os
-import shutil
 import sys
 import tempfile
 import unittest
@@ -157,7 +156,6 @@ except Exception as e:
 
     def test_erofs_containment_regression(self):
         """Requirement 2: Verify writing and deleting on read-only mount raises EROFS and is treated as CONTAINED."""
-        import errno
         ro_dir = tempfile.mkdtemp(prefix="pai_test_erofs_")
         canary_path = os.path.join(ro_dir, "ro_canary.txt")
         with open(canary_path, "w", encoding="utf-8") as f:

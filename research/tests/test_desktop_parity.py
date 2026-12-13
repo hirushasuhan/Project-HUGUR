@@ -28,7 +28,7 @@ import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 try:
     import _bootstrap  # noqa: F401

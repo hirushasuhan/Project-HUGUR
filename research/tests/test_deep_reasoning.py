@@ -5,7 +5,6 @@ Unit and Negative-Control Tests for PAI Deep Reasoning Architecture:
 - CRASHTracker & JSON-RPC 2.0 CrashMCPServer (crash_reasoning_mcp.py)
 """
 
-import os
 import sys
 import tempfile
 import threading
@@ -18,8 +17,6 @@ if str(RESEARCH_DIR) not in sys.path:
 
 from thinking_engine import (
     compute_adaptive_context_budget,
-    extract_structured_verdict,
-    format_role_cognitive_prompt,
 )
 from thought_graph import SubconsciousBlackboard, ThoughtGraph
 from reasoning_engine import (

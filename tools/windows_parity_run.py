@@ -18,9 +18,7 @@ Run after each Rust core change or release build on Windows.
 
 from __future__ import annotations
 
-import argparse
 import contextlib
-import hashlib
 import http.server
 import io
 import json
@@ -31,7 +29,6 @@ import subprocess
 import sys
 import tempfile
 import threading
-from typing import Any, Dict
 
 # Resolve paths
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))

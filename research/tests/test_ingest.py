@@ -15,11 +15,7 @@ import unittest
 
 import _bootstrap  # noqa: F401
 from ingest import (
-    DEFAULT_MAX_FILE_SIZE,
-    DEFAULT_MAX_LINE_LENGTH,
     DEFAULT_SECRET_DENY_PATTERNS,
-    UNTRUSTED_BEGIN_MARKER,
-    UNTRUSTED_END_MARKER,
     assemble_untrusted_context,
     format_untrusted_context,
     get_ingest_limits,
@@ -27,7 +23,6 @@ from ingest import (
     ingest_folder,
     is_junk_dir,
     is_secret_file,
-    sanitize_header,
     sanitize_text_content,
     scan_secret_content,
     wrap_untrusted_envelope,

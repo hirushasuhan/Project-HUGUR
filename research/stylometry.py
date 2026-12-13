@@ -15,12 +15,11 @@ Key Dimensions:
 from __future__ import annotations
 
 import json
-import math
 import re
 import statistics
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import List, Optional
 
 # AI cliché words to track and avoid
 AI_CLICHE_WORDS = {

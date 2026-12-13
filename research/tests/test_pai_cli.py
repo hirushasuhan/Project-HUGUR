@@ -15,7 +15,7 @@ import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout, redirect_stderr
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _bootstrap  # noqa: F401
@@ -210,7 +210,7 @@ class TestPaiCLI(unittest.TestCase):
 
         try:
             f_err = io.StringIO()
-            with io.StringIO() as f_out, patch("sys.stderr", f_err):
+            with patch("sys.stderr", f_err):
                 code = main(["code", "--tests", test_path])
             self.assertEqual(code, 1)
             self.assertIn("Stub probe failed", f_err.getvalue())
@@ -738,7 +738,6 @@ class TestPaiCLI(unittest.TestCase):
         """
         import tempfile
         from pathlib import Path
-        import pai_core_bridge
         with tempfile.TemporaryDirectory() as td:
             log_path = Path(td) / "test_shadow.jsonl"
             records = [

@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import shutil
 import struct
 import subprocess
@@ -34,11 +33,8 @@ if str(REPO_ROOT) not in sys.path:
 
 from packaging.build_launcher import build_launcher, verify_launcher_pe
 from packaging.build_payload import (
-    DEFAULT_PLATFORM,
     DEFAULT_TAG,
     EXPECTED_BINARY_SHA256,
-    EXPECTED_CORE_TREE,
-    EXPECTED_RESEARCH_TREE,
     PINNED_PYTHON_VERSION,
     PINNED_PYTHON_ZIP_SHA256,
     PINNED_PYTHON_ZIP_URL,
@@ -771,7 +767,7 @@ class TestLauncherAndZipP2(unittest.TestCase):
             self.skipTest(f"Official Python embed zip not cached at {official_zip}")
 
         out_payload = Path(self.tmp_dir) / "real_embed_sandbox_payload"
-        res = build_payload(
+        build_payload(
             repo_root=self.repo_root,
             out_dir=out_payload,
             tag=DEFAULT_TAG,
@@ -781,7 +777,6 @@ class TestLauncherAndZipP2(unittest.TestCase):
             embed_python_zip=official_zip,
         )
 
-        pai_exe = out_payload / "bin" / "pai.exe"
         env = os.environ.copy()
         env["PAI_DIR"] = str(self.isolated_pai_dir)
         env.pop("PAI_ALLOW_SYSTEM_PYTHON", None)

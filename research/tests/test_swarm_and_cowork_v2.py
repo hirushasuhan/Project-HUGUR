@@ -6,7 +6,6 @@ Unit and Negative-Control Tests for Upgraded Swarm, Model Council & Cowork Engin
   checkpoint resume, pause/cancel, and objective quality gate (cowork.py)
 """
 
-import os
 import sys
 import tempfile
 import unittest

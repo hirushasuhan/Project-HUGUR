@@ -18,11 +18,9 @@ import io
 import json
 import os
 import re
-import socket
 import sys
 import tempfile
 import threading
-import time
 import unittest
 import urllib.error
 import urllib.request
@@ -32,10 +30,10 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 try:
-    import _bootstrap
+    import _bootstrap  # noqa: F401
 except ImportError:
     try:
-        import tests._bootstrap
+        import tests._bootstrap  # noqa: F401
     except ImportError:
         pass
 
@@ -52,8 +50,6 @@ from desktop.bridge_server import (
     PAI_BRIDGE_TOKEN,
     _is_valid_origin,
     _is_valid_host,
-    _MAX_REQUEST_BODY,
-    _MAX_DECOMPRESSED_ARCHIVE_BYTES,
     _get_or_compile_windows_folder_picker,
     create_physical_model_folder,
     parse_uploaded_file_content,
@@ -484,7 +480,6 @@ class TestUIAndCSPSecurity(unittest.TestCase):
         self.assertIn("data:", content)
 
     def test_no_native_browser_dialogs_and_modal_present(self):
-        import re
 
         ui_dir = REPO_ROOT / "desktop" / "ui"
         app_js = (ui_dir / "app.js").read_text(encoding="utf-8")

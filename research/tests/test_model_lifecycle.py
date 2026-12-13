@@ -16,8 +16,6 @@ from desktop.bridge_server import (
     delete_local_model,
     get_current_model,
     set_current_model,
-    get_installed_image_models,
-    set_installed_image_model,
 )
 
 

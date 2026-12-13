@@ -26,12 +26,10 @@ import http.server
 import inspect
 import json
 import os
-import re
 import shutil
 import tempfile
 import threading
 import unittest
-from typing import Any, Dict
 
 import _bootstrap  # noqa: F401
 import eval_harness

@@ -11,17 +11,12 @@ import _bootstrap  # noqa: F401
 from unittest import mock
 from verify_loop import (
     FrozenTestSuite,
-    RepairIteration,
-    RepairLoopResult,
-    StubProbeResult,
     TestExecutionResult,
     TestMutationError,
     TestSyntaxError,
     VacuousTestError,
     VerifyLoop,
-    append_canonical_example_tests,
     extract_example_assertions,
-    generate_stub_code,
     sanitize_untrusted_diagnostics,
     stage_artifacts,
 )

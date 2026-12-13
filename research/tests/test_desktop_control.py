@@ -6,7 +6,6 @@ import contextlib
 import io
 import json
 import sys
-import threading
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch

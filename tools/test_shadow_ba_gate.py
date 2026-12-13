@@ -4,8 +4,6 @@ Strictly confined to tools/ directory.
 Uses tempfile.TemporaryDirectory for full environment and filesystem isolation.
 """
 import json
-import os
-import shutil
 import subprocess
 import sys
 import tempfile

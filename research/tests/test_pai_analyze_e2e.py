@@ -30,7 +30,7 @@ import shutil
 import tempfile
 import threading
 import unittest
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 
 import _bootstrap  # noqa: F401
 import pai
@@ -230,10 +230,8 @@ class TestPaiAnalyzeE2E(unittest.TestCase):
                 f.write("root:x:0:0:root:/root:/bin/bash\n")
 
             symlink_path = os.path.join(repo_dir, "shadow_link.txt")
-            symlink_created = False
             try:
                 os.symlink(outside_target, symlink_path)
-                symlink_created = True
             except OSError:
                 pass
 

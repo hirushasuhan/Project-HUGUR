@@ -374,7 +374,6 @@ class TestVirtualOfficeAndScheduler(unittest.TestCase):
             self.assertFalse(ok_bad)
 
     def test_static_preview_entry_discovery_security_and_negative_controls(self):
-        import io
         import json
         import urllib.error
         import urllib.request

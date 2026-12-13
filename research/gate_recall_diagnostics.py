@@ -13,7 +13,7 @@ import argparse
 import json
 import os
 import sys
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List
 
 _DIR = os.path.dirname(os.path.abspath(__file__))
 if _DIR not in sys.path:

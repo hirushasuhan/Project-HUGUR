@@ -16,7 +16,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import MagicMock, call, patch
+from unittest.mock import MagicMock, patch
 
 RESEARCH_DIR = Path(__file__).resolve().parent.parent
 if str(RESEARCH_DIR) not in sys.path:
@@ -26,34 +26,22 @@ import shell
 from shell import (
     DEVELOPER_CREDIT,
     MAX_HISTORY_BYTES,
-    MAX_HISTORY_ITEMS,
-    PAI_ASCII_FALLBACK_LOGO,
-    PAI_UNICODE_BLOCK_LOGO,
-    SHELL_BANNER,
     SHELL_HELP,
     ThinkingSpinner,
     add_to_session_history,
     can_encode_blocks,
     check_and_apply_resize,
-    cleanup_pinned_layout,
     clear_session_history,
-    execute_subcommand,
     format_session_history,
     get_install_root_version,
     get_pinned_header_lines,
-    get_pinned_shell_notice_lines,
     get_session_history,
     get_shell_banner,
     get_shell_info_line,
-    get_shell_logo_lines,
-    get_shell_separator_line,
-    get_terminal_dimensions,
-    is_interactive_terminal,
     parse_shell_line,
     run_interactive_shell,
     setup_pinned_layout,
     should_pin_header,
-    tokenize_windows_line,
 )
 
 
@@ -576,7 +564,7 @@ class TestInteractiveShellADR014(unittest.TestCase):
           - TERM='dumb' disables colors.
           - Colors enabled when simulated TTY is active: styled prompt and yellow notice.
         """
-        from shell import should_enable_color, colorize, BRIGHT_CYAN, RED, YELLOW
+        from shell import should_enable_color, colorize, BRIGHT_CYAN, YELLOW
 
         # Case A: Not a TTY -> no colors, no escape bytes
         mock_non_tty = MagicMock()
@@ -2407,7 +2395,6 @@ class TestInteractiveShellADR014(unittest.TestCase):
             resolve_target_file,
             parse_shell_line,
             run_interactive_shell,
-            _session_chat_turns,
         )
         import tempfile
         from pathlib import Path
@@ -2491,13 +2478,10 @@ class TestInteractiveShellADR014(unittest.TestCase):
     def test_mcp_graphql_multiagent_and_cctv_drone_modification(self) -> None:
         """Asserts natural language CCTV drone modification, MCP hub, GraphQL engine, and multi-agent collaboration."""
         from shell import (
-            get_active_project_dir,
             set_active_project_dir,
             parse_shell_line,
             run_interactive_shell,
-            _session_chat_turns,
         )
-        from mcp_client import MCPRegistry
         from graphql_agent import GraphQLClient
         from capabilities import create_agent_capability_broker, Risk
         import tempfile
@@ -2696,7 +2680,7 @@ console.log('Playable Verified');
                 return 0
 
             team_guard = MultiAgentTeam(executor=mock_stub_exec)
-            res_guard = team_guard.run_collaborative_workflow("fix bugs", active_project_dir=guard_dir)
+            team_guard.run_collaborative_workflow("fix bugs", active_project_dir=guard_dir)
             # Ensure large_script was preserved
             self.assertEqual(large_script.stat().st_size, orig_size)
             self.assertTrue((guard_dir / "script.js.candidate").is_file())

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import sys
 import tempfile
 import unittest
@@ -586,7 +585,6 @@ class TestSelfEvolvingSkillLearnerAndAgency(unittest.TestCase):
         import internet_service
         import mcp_hub
         import pc_diagnostics
-        from unittest.mock import patch
 
         # 1. Standalone questions must NOT inherit prior turn entities via coreference
         hist = [

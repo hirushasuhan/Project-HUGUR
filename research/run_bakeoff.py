@@ -18,7 +18,7 @@ from typing import Any, Dict, List, Optional, Tuple
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from eval_sets.hidden_tests.test_coding_tasks import HIDDEN_TESTS
 from hardware_telemetry import HardwareBudget, HardwareTelemetry
-from reasoner import LocalLLMReasoner, TemplateReasoner
+from reasoner import LocalLLMReasoner
 
 
 def extract_python_code(raw_text: str) -> str:
@@ -115,7 +115,6 @@ def evaluate_model_bakeoff(
     code_passed = 0
     code_latencies = []
     has_thinking = False
-    has_truncation = False
     truncated_tasks = []
 
     sys_code = "You are an expert Python software engineer. Output ONLY valid Python code inside a ```python block. Do not add markdown wrappers or explanations."
@@ -133,7 +132,6 @@ def evaluate_model_bakeoff(
             if getattr(reasoner, "last_thinking_detected", False) or "<think>" in resp or "</think>" in resp:
                 has_thinking = True
             if getattr(reasoner, "last_truncated", False) or "[TRUNCATED:" in resp:
-                has_truncation = True
                 if tid not in truncated_tasks:
                     truncated_tasks.append(tid)
             code = extract_python_code(resp)
@@ -167,7 +165,6 @@ def evaluate_model_bakeoff(
             if getattr(reasoner, "last_thinking_detected", False) or "<think>" in resp:
                 has_thinking = True
             if getattr(reasoner, "last_truncated", False) or "[TRUNCATED:" in resp:
-                has_truncation = True
                 if sid not in truncated_tasks:
                     truncated_tasks.append(sid)
             # Automated keyword scoring as objective baseline
@@ -210,7 +207,6 @@ def evaluate_model_bakeoff(
             if getattr(reasoner, "last_thinking_detected", False) or "<think>" in resp:
                 has_thinking = True
             if getattr(reasoner, "last_truncated", False) or "[TRUNCATED:" in resp:
-                has_truncation = True
                 if did not in truncated_tasks:
                     truncated_tasks.append(did)
             # Check if ground truth keywords are in the answer

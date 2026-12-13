@@ -19,21 +19,12 @@ import shutil
 import sys
 import tempfile
 import unittest
-from typing import Any, Dict, List, Optional, Tuple
+from typing import List
 
 import _bootstrap  # noqa: F401
 import ingest
 import pai_core_bridge
 from ingest import (
-    DEFAULT_JUNK_DIR_PATTERNS,
-    DEFAULT_MAX_DEPTH,
-    DEFAULT_MAX_FILE_COUNT,
-    DEFAULT_MAX_FILE_SIZE,
-    DEFAULT_MAX_LINE_LENGTH,
-    DEFAULT_MAX_REJECTIONS_PER_REASON,
-    DEFAULT_MAX_TOTAL_BYTES,
-    DEFAULT_MAX_TOTAL_REJECTIONS,
-    DEFAULT_SECRET_DENY_PATTERNS,
     IngestedItem,
     IngestionRejection,
     IngestionReport,

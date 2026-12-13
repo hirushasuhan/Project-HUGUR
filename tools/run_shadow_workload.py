@@ -262,7 +262,7 @@ def verify_shadow_evaluation_gate(repo_root: Path, evaluated_commit: Optional[st
         bin_hash = hashlib.sha256(bf.read()).hexdigest()
 
     try:
-        handshake_resp = pai_core_bridge.check_handshake(bin_path_str)
+        pai_core_bridge.check_handshake(bin_path_str)
     except Exception as e:
         raise RuntimeError(f"Finding AW Gate Failed: pai-core bridge handshake failed ({e}).")
 

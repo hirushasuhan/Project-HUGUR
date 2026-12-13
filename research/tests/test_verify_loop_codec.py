@@ -21,7 +21,6 @@ from value_codec import (
     EqualityHijackError,
     MAX_COLLECTION_LENGTH,
     MAX_INT64,
-    MAX_ITEM_COUNT,
     MAX_RECURSION_DEPTH,
     MIN_INT64,
     decode_value,

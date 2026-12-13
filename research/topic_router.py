@@ -12,7 +12,6 @@ Also guards `get_project_codebase_context()` and project-scoped skills via
 
 from __future__ import annotations
 
-import math
 import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple

@@ -12,10 +12,8 @@ import json
 import os
 import platform
 import shutil
-import socket
 import subprocess
 import sys
-import tempfile
 import time
 import uuid
 from typing import Any, Dict, List

@@ -10,7 +10,7 @@ Fails closed if the platform boundary cannot be created or verified.
 
 import os
 import sys
-from typing import Any, Optional, Tuple
+from typing import Optional, Tuple
 
 _DIR = os.path.dirname(os.path.abspath(__file__))
 if _DIR not in sys.path:

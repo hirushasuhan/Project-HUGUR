@@ -239,7 +239,6 @@ class QuotaLedger:
             if not lease:
                 return
             bucket = lease["bucket"]
-            provider = lease["provider"]
 
             b_usage = self._usage.setdefault(bucket, {
                 "req_minute": [],

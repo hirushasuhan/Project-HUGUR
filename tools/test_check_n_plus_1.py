@@ -4,9 +4,7 @@ Unit tests for tools/check_n_plus_1.py (installed copy verification and release 
 
 from __future__ import annotations
 
-import hashlib
 import json
-import os
 import shutil
 import subprocess
 import sys
@@ -19,7 +17,6 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from tools.check_n_plus_1 import (
-    PINNED_BINARY_SHA256,
     PINNED_CORE_TREE,
     PINNED_RESEARCH_TREE,
     verify_installed_copy,

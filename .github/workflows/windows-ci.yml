@@ -27,6 +27,11 @@ jobs:
           if (Test-Path requirements.txt) { pip install -r requirements.txt }
           pip install cryptography
 
+      - name: Lint Python Unused Symbols (Ruff)
+        run: |
+          python -m pip install ruff
+          ruff check research desktop tools packaging
+
       - name: Set up Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 

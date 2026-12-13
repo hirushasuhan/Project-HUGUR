@@ -17,7 +17,6 @@ Tests:
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import shutil
@@ -33,14 +32,12 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from packaging.build_payload import (
-    DEFAULT_PLATFORM,
     DEFAULT_TAG,
     EXPECTED_BINARY_SHA256,
     EXPECTED_CORE_TREE,
     EXPECTED_RESEARCH_TREE,
     RC1_RESEARCH_TREE,
     PINNED_PYTHON_VERSION,
-    PINNED_PYTHON_ZIP_SHA256,
     SUPPORTED_PLATFORMS,
     BinaryFormatMismatchError,
     BinaryHashMismatchError,

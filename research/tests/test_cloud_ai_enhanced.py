@@ -3,9 +3,8 @@
 import json
 import os
 import sys
-import time
 import unittest
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 RESEARCH_DIR = os.path.dirname(TEST_DIR)
@@ -94,7 +93,7 @@ class TestEnhancedCloudAI(unittest.TestCase):
         k1 = "gsk_key_one"
         k2 = "gsk_key_two"
 
-        with patch.object(cloud_ai, "get_cloud_credentials_path") as mock_path:
+        with patch.object(cloud_ai, "get_cloud_credentials_path"):
             # Test in-memory config dict
             mem_cfg = {"keys": {}}
             with patch.object(cloud_ai, "load_cloud_config", return_value=mem_cfg), \

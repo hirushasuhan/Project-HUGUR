@@ -6,7 +6,6 @@ Measures pass@1 baseline on the frozen 20 hand-crafted coding tasks.
 import json
 import os
 import re
-import sys
 import time
 from typing import Any, Dict, List, Optional, Tuple
 

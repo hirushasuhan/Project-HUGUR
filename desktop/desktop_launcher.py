@@ -14,7 +14,6 @@ import sys
 import threading
 import time
 import urllib.request
-import webbrowser
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from typing import Optional, Tuple

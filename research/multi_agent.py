@@ -21,10 +21,9 @@ import sys
 import time
 import urllib.parse
 import urllib.request
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path, PureWindowsPath
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 try:
     from research import ast_guard, ingest, net_guard
@@ -1429,9 +1428,9 @@ class MultiAgentTeam:
         )
 
         try:
-            from research.shell import CaptureStream, execute_subcommand
+            from research.shell import execute_subcommand
         except ModuleNotFoundError:
-            from shell import CaptureStream, execute_subcommand
+            from shell import execute_subcommand
 
         exec_fn = self.executor or execute_subcommand
         prev_disable_failover = os.environ.get("PAI_DISABLE_CHAT_FAILOVER")
@@ -2526,7 +2525,6 @@ class MultiAgentTeam:
             "project_manager",
             f"Runbook '{selected_runbook.get('title', 'Sprint')}' initialized. {self._execution_policy['reason']}",
         )
-        graphql_tainted = False
         effective_tainted = self.tainted or _contains_untrusted_marker(task_prompt)
 
         graph = ThoughtGraph(goal=task_prompt) if (deep_think and ThoughtGraph is not None) else None
@@ -2697,7 +2695,6 @@ class MultiAgentTeam:
             client = GraphQLClient(endpoint=ep)
             sparse_sdl = client.get_sparse_schema_summary()
             if sparse_sdl and not sparse_sdl.startswith("# Schema introspection failed:"):
-                graphql_tainted = True
                 effective_tainted = True
                 results["graphql_context"] = ingest.wrap_untrusted_envelope(
                     sparse_sdl,

@@ -43,7 +43,7 @@ if _DIR not in sys.path:
 
 import pai
 from eval_sets.hidden_tests.test_coding_tasks import HIDDEN_TESTS
-from sandbox import get_sandbox, is_sandbox_supported
+from sandbox import get_sandbox
 
 
 class EvalSetIntegrityError(Exception):
@@ -1169,8 +1169,6 @@ def _compute_group_metrics(records: List[EvalRecord], arm: str, model: str) -> D
     mean_rep3 = sum(s["pass_at_1_repair3_rate"] for s in per_repeat_stats) / len(per_repeat_stats) if per_repeat_stats else 0.0
     mean_fa = sum(s["false_accept_rate"] for s in per_repeat_stats) / len(per_repeat_stats) if per_repeat_stats else 0.0
     mean_fr = sum(s["false_reject_rate"] for s in per_repeat_stats) / len(per_repeat_stats) if per_repeat_stats else 0.0
-    mean_infra = sum(s["infra_failures_rate"] for s in per_repeat_stats) / len(per_repeat_stats) if per_repeat_stats else 0.0
-    mean_pre_sol = sum(s["pre_solution_rejections_rate"] for s in per_repeat_stats) / len(per_repeat_stats) if per_repeat_stats else 0.0
 
     return {
         "arm": arm,
@@ -1329,7 +1327,6 @@ def run_eval_suite(
     Verifies frozen dataset hashes at startup.
     Supports gated production pipeline or gate-off baseline arm.
     """
-    root = find_project_root()
     # 1. Startup hash verification
     verify_eval_set_hashes()
 

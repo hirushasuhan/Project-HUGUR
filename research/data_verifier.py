@@ -17,7 +17,7 @@ import unicodedata
 import zlib
 import math
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from html.parser import HTMLParser
 from typing import List, Tuple
 

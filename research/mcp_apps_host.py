@@ -12,12 +12,9 @@ Implements:
 
 from __future__ import annotations
 
-import html
-import json
 import re
-from dataclasses import asdict, dataclass, field
-from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from dataclasses import dataclass, field
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
 if __package__ == "research":
