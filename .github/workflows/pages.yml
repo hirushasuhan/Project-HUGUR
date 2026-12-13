@@ -1,3 +1,5 @@
+# Accepted tradeoff: first-party actions/* major tags (@v4, @v5, @v3) remain unpinned
+# so GitHub security fixes apply without bot churn.
 name: Deploy GitHub Pages
 
 on:

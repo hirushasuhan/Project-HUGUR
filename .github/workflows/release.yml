@@ -1,3 +1,6 @@
+# Third-party actions (dtolnay/rust-toolchain, softprops/action-gh-release) are pinned to immutable 40-char commit SHAs.
+# Accepted tradeoff: first-party actions/* major tags (@v4, @v5) and transitive Python
+# wheel hashes (--require-hashes) remain unpinned to avoid bot/wheel-hash maintenance churn.
 name: Release Publisher (Stable & Beta)
 
 on:
@@ -49,7 +52,7 @@ jobs:
           python-version: '3.12'
 
       - name: Set up Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@be52e43a62bf64eb2a436df752ae83cd2f34e88b # 1.100.1
 
       - name: Determine Version & Channel
         id: vars
@@ -84,12 +87,12 @@ jobs:
       - name: Build Rust Policy Core Binary
         working-directory: core
         run: |
-          cargo build --release
+          cargo build --release --locked
 
       - name: Build Tauri 2.0 Desktop Application
         working-directory: desktop/src-tauri
         run: |
-          cargo build --release
+          cargo build --release --locked
 
       - name: Build Desktop Win32 Helpers (Folder Picker & UIA Agent)
         run: |
@@ -112,7 +115,7 @@ jobs:
           python tools/package_release.py --version "${{ steps.vars.outputs.VERSION }}" --channel "${{ steps.vars.outputs.CHANNEL }}" --output-dir dist
 
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           tag_name: ${{ steps.vars.outputs.TAG }}
           name: ${{ steps.vars.outputs.TITLE }}

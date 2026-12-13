@@ -1,3 +1,6 @@
+# Third-party actions (dtolnay/rust-toolchain) are pinned to immutable 40-char commit SHAs.
+# Accepted tradeoff: first-party actions/* major tags (@v4, @v5) and transitive Python
+# wheel hashes (--require-hashes) remain unpinned to avoid bot/wheel-hash maintenance churn.
 name: Windows CI
 
 on:
@@ -21,19 +24,16 @@ jobs:
           python-version: '3.12'  # Pinned CI Python runtime (Finding DZ)
 
       - name: Install dependencies
-        working-directory: research
         run: |
-          python -m pip install --upgrade pip
-          if (Test-Path requirements.txt) { pip install -r requirements.txt }
-          pip install cryptography
+          pip install -r .github/requirements-ci.txt
 
       - name: Set up Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@be52e43a62bf64eb2a436df752ae83cd2f34e88b # 1.100.1
 
       - name: Build Release Rust Core Binary
         working-directory: core
         run: |
-          cargo build --release
+          cargo build --release --locked
 
       - name: Run Full Python Test Suite (All 37 Modules)
         working-directory: research
@@ -69,7 +69,7 @@ jobs:
           fetch-depth: 0
 
       - name: Set up Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@be52e43a62bf64eb2a436df752ae83cd2f34e88b # 1.100.1
         with:
           components: rustfmt, clippy
 
@@ -79,11 +79,8 @@ jobs:
           python-version: '3.12'
 
       - name: Install Python dependencies
-        working-directory: research
         run: |
-          python -m pip install --upgrade pip
-          if (Test-Path requirements.txt) { pip install -r requirements.txt }
-          pip install cryptography
+          pip install -r .github/requirements-ci.txt
 
       - name: Conformance Drift Check
         run: |
@@ -98,12 +95,12 @@ jobs:
       - name: Rust Clippy
         working-directory: core
         run: |
-          cargo clippy --all-targets -- -D warnings -A clippy::needless_bool
+          cargo clippy --locked --all-targets -- -D warnings -A clippy::needless_bool
 
       - name: Rust Test Suite
         working-directory: core
         run: |
-          cargo test
+          cargo test --locked
 
       - name: Verify Unsafe Isolation (win32.rs only per ADR-009)
         run: |
@@ -116,7 +113,7 @@ jobs:
       - name: Conformance Vectors CLI Runner
         working-directory: core
         run: |
-          cargo run -- --conformance ../research/conformance
+          cargo run --locked -- --conformance ../research/conformance
 
       - name: Differential Fuzz Verification (10,000 cases)
         working-directory: research
@@ -126,9 +123,9 @@ jobs:
       - name: Rust Win32 Telemetry Check
         working-directory: core
         run: |
-          cargo build
-          cargo run -- --telemetry
-          cargo run -- --telemetry --json
+          cargo build --locked
+          cargo run --locked -- --telemetry
+          cargo run --locked -- --telemetry --json
 
       - name: Telemetry Parity Check (Python vs Rust ±5% per ADR-009)
         working-directory: research
@@ -145,7 +142,7 @@ jobs:
       - name: Build Release Rust Core Binary
         working-directory: core
         run: |
-          cargo build --release
+          cargo build --release --locked
 
       - name: Differential Integration Test Suites (Rust Core vs Python Reference)
         working-directory: research
@@ -204,11 +201,8 @@ jobs:
           python-version: '3.12'  # Pinned CI Python runtime (Finding DZ)
 
       - name: Install dependencies
-        working-directory: research
         run: |
-          python -m pip install --upgrade pip
-          if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
-          pip install cryptography
+          pip install -r .github/requirements-ci.txt
 
       - name: Install bubblewrap for M2 Linux sandbox
         run: |
@@ -272,12 +266,12 @@ jobs:
           if-no-files-found: error
 
       - name: Set up Rust toolchain for Linux Differential Gate
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@be52e43a62bf64eb2a436df752ae83cd2f34e88b # 1.100.1
 
       - name: Build Release Rust Core Binary on Linux
         working-directory: core
         run: |
-          cargo build --release
+          cargo build --release --locked
 
       - name: Run Full Test Suite on Linux (Procfs Telemetry & Bubblewrap Sandbox)
         working-directory: research

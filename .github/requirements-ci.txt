@@ -1,0 +1,6 @@
+# Pinned CI Python dependencies for Windows and Linux workflows.
+# Placed under .github/ so research/requirements.txt stays stdlib-only and the
+# research/ git tree hash remains unchanged for tools/check_pins.py.
+# Accepted tradeoff: transitive Python wheel hashes (--require-hashes) remain
+# unpinned to avoid cross-platform wheel-hash maintenance overhead.
+cryptography==51.0.1
