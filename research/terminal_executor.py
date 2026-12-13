@@ -41,7 +41,72 @@ else:
     from subprocess_win32 import no_window_kwargs
 
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
-_CHAIN_TOKENS = ("&&", "||", ";", ">", "<", "`", "$(")
+_CHAIN_TOKENS = (
+    "\n",
+    "\r",
+    "\x00",
+    "&",
+    "|",
+    ";",
+    ">",
+    "<",
+    "`",
+    "$(",
+    "${",
+    "^",
+    "%",
+    "!",
+)
+_CHAIN_TOKENS_NO_PIPE = tuple(tok for tok in _CHAIN_TOKENS if tok != "|")
+_SAFE_CMD_ARGS_RE = re.compile(r"^[A-Za-z0-9 \t_./:=,-]+$")
+_PS_STAGE_FORBIDDEN_CHARS = ("{", "}", "(", ")", "$", "@", '"', "'")
+_SAFE_PS_PIPE_CMDLETS = (
+    "select-object",
+    "sort-object",
+    "where-object",
+    "format-table",
+    "format-list",
+    "select",
+    "sort",
+    "where",
+    "ft",
+    "fl",
+)
+
+
+def _has_shell_control(command: str, *, allow_pipe: bool = False) -> bool:
+    """Returns True if command contains shell control, chaining, substitution, or escape tokens."""
+    if not command:
+        return False
+    if any((ord(ch) < 32 and ch != "\t") or ord(ch) == 127 for ch in command):
+        return True
+    if allow_pipe:
+        return "||" in command or any(tok in command for tok in _CHAIN_TOKENS_NO_PIPE)
+    return any(tok in command for tok in _CHAIN_TOKENS)
+
+
+def _matches_cmdlet_prefix(stage_lower: str, prefixes: Tuple[str, ...]) -> bool:
+    """Checks that a PowerShell stage starts with an allowlisted cmdlet at a whitespace/EOS boundary."""
+    return any(
+        stage_lower == p or stage_lower.startswith(p + " ") or stage_lower.startswith(p + "\t")
+        for p in prefixes
+    )
+
+
+def _is_safe_ps_readonly_pipeline(cmd: str) -> bool:
+    """Validates a PowerShell command and every downstream pipe stage against read-only allowlists."""
+    stages = [part.strip() for part in cmd.split("|")]
+    if not stages or any(not stage for stage in stages):
+        return False
+    for stage in stages:
+        if any(ch in stage for ch in _PS_STAGE_FORBIDDEN_CHARS):
+            return False
+    if not _matches_cmdlet_prefix(stages[0].lower(), _SAFE_PS_PREFIXES):
+        return False
+    for stage in stages[1:]:
+        if not _matches_cmdlet_prefix(stage.lower(), _SAFE_PS_PIPE_CMDLETS):
+            return False
+    return True
 
 _SESSION_ALLOW_LOCK = threading.Lock()
 _SESSION_ALLOWED_PREFIXES: Dict[str, set[str]] = {}
@@ -201,8 +266,9 @@ def _norm_cwd_key(cwd: Optional[str]) -> str:
 
 def extract_permission_prefix(command: str) -> str:
     """Extracts a narrow non-chained prefix (e.g. 'npm run dev', 'pytest') for session approval."""
-    cmd = (command or "").strip()
-    if not cmd or any(tok in cmd for tok in _CHAIN_TOKENS) or "|" in cmd:
+    raw = command or ""
+    cmd = raw.strip()
+    if not cmd or _has_shell_control(raw):
         return ""
     parts = cmd.split()
     if not parts:
@@ -255,36 +321,37 @@ def clear_session_allowlist(cwd: Optional[str] = None) -> None:
 
 
 def is_dev_server_command(command: str) -> bool:
-    cmd = (command or "").strip()
-    if any(tok in cmd for tok in _CHAIN_TOKENS) or "|" in cmd:
+    raw = command or ""
+    cmd = raw.strip()
+    if not cmd or _has_shell_control(raw):
         return False
     return bool(_DEV_SERVER_RE.search(cmd))
 
 
 def assess_terminal_command(shell_kind: str, command: str, cwd: Optional[str] = None) -> Tuple[str, str]:
     """Returns ('blocked'|'readonly'|'session_allowed'|'confirm_required', reason)."""
-    cmd = (command or "").strip()
+    raw = command or ""
+    cmd = raw.strip()
     if not cmd:
         return "blocked", "Empty terminal command."
     for pat in _CATASTROPHIC_PATTERNS:
         if pat.search(cmd):
             return "blocked", f"Blocked unsafe system or credential-extraction command pattern ({pat.pattern[:48]})."
 
-    low = cmd.lower().strip()
-    has_multi_chain = any(tok in cmd for tok in ("&&", ";", ">", "<", "`"))
-    if not has_multi_chain:
-        if any(low == p or low.startswith(p + " ") for p in _SAFE_CMD_EXACT_PREFIXES):
+    low = cmd.lower()
+    if not _has_shell_control(raw, allow_pipe=False):
+        if any(
+            low == p or (low.startswith(p + " ") and bool(_SAFE_CMD_ARGS_RE.fullmatch(cmd[len(p):])))
+            for p in _SAFE_CMD_EXACT_PREFIXES
+        ):
             return "readonly", "Allowlisted read-only diagnostic command."
-        if shell_kind == "powershell" and any(low.startswith(p) for p in _SAFE_PS_PREFIXES):
-            # Allow only read-only filtering/formatting pipes cleanly
-            if "|" in cmd:
-                rhs = cmd.split("|", 1)[1].strip().lower()
-                if any(rhs.startswith(f) for f in ("select-object", "sort-object", "where-object", "format-table", "select ", "sort ", "where ", "ft ")):
-                    return "readonly", "Read-only PowerShell inspection pipeline."
-            else:
-                return "readonly", "Read-only PowerShell Get-* cmdlet."
-        if is_session_allowed(shell_kind, cmd, cwd=cwd):
+        if shell_kind == "powershell" and _is_safe_ps_readonly_pipeline(cmd):
+            return "readonly", "Read-only PowerShell Get-* cmdlet."
+        if is_session_allowed(shell_kind, raw, cwd=cwd):
             return "session_allowed", "Approved for this workspace session."
+    elif shell_kind == "powershell" and not _has_shell_control(raw, allow_pipe=True):
+        if _is_safe_ps_readonly_pipeline(cmd):
+            return "readonly", "Read-only PowerShell inspection pipeline."
     return "confirm_required", "Mutating or general terminal execution requires user approval."
 
 
