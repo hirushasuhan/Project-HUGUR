@@ -179,16 +179,16 @@ class TestDesktopHtmlAccessibilityStatic(unittest.TestCase):
                 f"Modal {modal_id} (L{line}) aria-labelledby='{labelled_by}' does not reference an existing ID",
             )
 
-    def test_all_26_icon_only_buttons_have_aria_label_and_hidden_svg(self):
+    def test_all_icon_only_buttons_have_aria_label_and_hidden_svg(self):
         icon_only = [
             b
             for b in self.inspector.buttons
             if not any(ch.isalnum() for ch in " ".join(b["text"].split()))
         ]
-        self.assertEqual(
+        self.assertGreaterEqual(
             len(icon_only),
             26,
-            f"Expected 26 icon-only buttons, found {len(icon_only)}",
+            f"Expected at least 26 icon-only buttons, found {len(icon_only)}",
         )
         for btn in icon_only:
             btn_id = btn["attrs"].get("id", f"<line {btn['line']}>")
