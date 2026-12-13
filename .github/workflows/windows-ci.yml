@@ -341,3 +341,62 @@ jobs:
               print(f'SUCCESS: All {result.testsRun} differential tests passed on Linux with PAI_USE_RUST_CORE={flag_val} ({len(result.skipped)} allowed skips).')
           "
 
+      - name: Run Launcher C-vs-Rust Ed25519 & Strict JSON Parity Suite
+        run: |
+          python tools/test_launcher_crypto_parity.py -v
+
+      - name: Run Packaging Payload Test Suite on Linux
+        run: |
+          python -m unittest tools/test_build_payload.py -v
+
+  packaging-ci:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install cryptography
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Inno Setup
+        run: |
+          choco install innosetup -y --no-progress
+
+      - name: Build Release Rust Core Binary
+        working-directory: core
+        run: |
+          cargo build --release
+
+      - name: Compile Native Launcher (Warnings-as-Errors)
+        run: |
+          python packaging/build_launcher.py --out dist/bin/pai.exe
+
+      - name: Run Launcher C-vs-Rust Ed25519 & Strict JSON Parity Suite
+        run: |
+          python tools/test_launcher_crypto_parity.py -v
+
+      - name: Run Packaging Payload Test Suite
+        run: |
+          python -m unittest tools/test_build_payload.py -v
+
+      - name: Run Launcher & Portable ZIP Test Suite
+        run: |
+          python -m unittest tools/test_launcher_and_zip.py -v
+
+      - name: Run Inno Setup Installer P5 Test Suite
+        run: |
+          python -m unittest tools/test_installer_p5.py -v
+
+

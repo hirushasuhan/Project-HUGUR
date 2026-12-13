@@ -68,8 +68,40 @@ class TestInstallerP5(unittest.TestCase):
         # Check for cached embed python zip
         cls.cached_python_zip = Path(tempfile.gettempdir()) / f"python-{PINNED_PYTHON_VERSION}-embed-amd64.zip"
 
+        # Generate ephemeral Ed25519 test keypair and trust.json for signed launcher verification
+        import base64
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat, PublicFormat
+
+        cls.key_tmp_dir = tempfile.mkdtemp(prefix="pai_p5_keys_")
+        priv_key = Ed25519PrivateKey.generate()
+        cls.test_sign_key_bytes = priv_key.private_bytes(Encoding.Raw, PrivateFormat.Raw, NoEncryption())
+        pub_bytes = priv_key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+        cls.test_key_id = "test-p5-ed25519-key"
+        cls.test_trust_json = Path(cls.key_tmp_dir) / "trust.json"
+        cls.test_trust_json.write_text(
+            json.dumps(
+                {
+                    "format": 1,
+                    "keys": [
+                        {
+                            "key_id": cls.test_key_id,
+                            "algorithm": "ed25519",
+                            "public_key_b64": base64.b64encode(pub_bytes).decode("ascii"),
+                            "status": "active",
+                        }
+                    ],
+                },
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+
     @classmethod
     def tearDownClass(cls) -> None:
+        if hasattr(cls, "key_tmp_dir") and os.path.exists(cls.key_tmp_dir):
+            shutil.rmtree(cls.key_tmp_dir, ignore_errors=True)
         real_install = Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "PAI"
         if (real_install / "manifest.json").is_file():
             try:
@@ -315,6 +347,9 @@ class TestInstallerP5(unittest.TestCase):
             tag=DEFAULT_TAG,
             version="1.1.0-rc1",
             platform="win-x64",
+            trust_json_path=self.test_trust_json,
+            sign_key_bytes=self.test_sign_key_bytes,
+            sign_key_id=self.test_key_id,
         )
         installer_exe = Path(build_res["installer_path"])
 
@@ -356,11 +391,22 @@ class TestInstallerP5(unittest.TestCase):
         self.assertEqual(details["kind"], "ExpandString")
         self.assertEqual(details["raw"], f"%USERPROFILE%\\bin;{expected_bin}")
 
-        # 4. Verify launcher execution forwards --version correctly (§13)
+        # 4. Verify launcher execution forwards --version correctly (§13) with Ed25519 signature verification
+        self.assertTrue((install_target / "manifest.sig").is_file(), "manifest.sig missing")
         pai_exe = install_target / "bin" / "pai.exe"
         ver_proc = subprocess.run([str(pai_exe), "--version"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10)
         self.assertEqual(ver_proc.returncode, 0, f"pai.exe --version failed: {ver_proc.stderr}")
         self.assertEqual(ver_proc.stdout.strip(), f"pai {DEFAULT_TAG}")
+
+        # Negative control: removing manifest.sig must cause pai.exe --version to fail closed
+        sig_path = install_target / "manifest.sig"
+        sig_backup = sig_path.read_bytes()
+        sig_path.unlink()
+        try:
+            fail_proc = subprocess.run([str(pai_exe), "--version"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10)
+            self.assertNotEqual(fail_proc.returncode, 0, "pai.exe must fail closed when manifest.sig is missing")
+        finally:
+            sig_path.write_bytes(sig_backup)
 
     def test_05_uninstallation_cleanliness_and_path_removal(self) -> None:
         """

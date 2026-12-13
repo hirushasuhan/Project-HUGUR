@@ -12,17 +12,29 @@ fail-closed native PE executable (`pai.exe`).
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 logger = logging.getLogger("build_launcher")
 
-LAUNCHER_SRC = Path(__file__).resolve().parent / "launcher" / "launcher.c"
+LAUNCHER_DIR = Path(__file__).resolve().parent / "launcher"
+LAUNCHER_SRC = LAUNCHER_DIR / "launcher.c"
+LAUNCHER_EXTRA_SRCS = [
+    LAUNCHER_DIR / "ed25519_verify.c",
+    LAUNCHER_DIR / "manifest_parser.c",
+]
+DEFAULT_TRUST_JSON = Path(__file__).resolve().parent.parent / "research" / "trust.json"
+
+_HEX64_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+_KEY_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 
 
 class LauncherBuildError(Exception):
@@ -30,8 +42,12 @@ class LauncherBuildError(Exception):
 
 
 HARDENING_FLAGS_GCC = [
+    "-std=c99",
     "-O2",
     "-s",
+    "-Wall",
+    "-Wextra",
+    "-Werror",
     "-municode",
     "-Wl,--dynamicbase",
     "-Wl,--nxcompat",
@@ -40,7 +56,9 @@ HARDENING_FLAGS_GCC = [
 ]
 HARDENING_FLAGS_MSVC = [
     "/O2",
-    "/W3",
+    "/W4",
+    "/WX",
+    "/D_CRT_SECURE_NO_WARNINGS",
     "/DUNICODE",
     "/D_UNICODE",
     "/DYNAMICBASE",
@@ -48,6 +66,73 @@ HARDENING_FLAGS_MSVC = [
     "/HIGHENTROPYVA",
     "bcrypt.lib",
 ]
+
+
+def generate_trust_keys_header(trust_json_path: Path, out_header_path: Path) -> Path:
+    """
+    Generates a deterministic C header (`trust_keys.h`) from `research/trust.json`
+    so the native launcher embeds the Ed25519 trust root at compile time.
+    """
+    tp = Path(trust_json_path).resolve()
+    if not tp.is_file():
+        raise LauncherBuildError(f"Trust root JSON not found at {tp}")
+
+    try:
+        data = json.loads(tp.read_text(encoding="utf-8"))
+    except Exception as e:
+        raise LauncherBuildError(f"Failed to parse trust root JSON at {tp}: {e}") from e
+
+    keys = data.get("keys")
+    if not isinstance(keys, list) or not keys:
+        raise LauncherBuildError(f"Trust root JSON at {tp} must contain a non-empty 'keys' array")
+
+    const_sha = data.get("constitution_sha256", "")
+    if not isinstance(const_sha, str) or not _HEX64_RE.match(const_sha):
+        raise LauncherBuildError(f"Trust root JSON at {tp} has invalid 'constitution_sha256'")
+
+    entries: List[str] = []
+    for idx, k in enumerate(keys):
+        if not isinstance(k, dict):
+            raise LauncherBuildError(f"Trust key #{idx} is not an object")
+        kid = k.get("id", "")
+        pub_hex = k.get("public_hex", "")
+        revoked = k.get("revoked", False)
+        if not isinstance(kid, str) or not _KEY_ID_RE.match(kid):
+            raise LauncherBuildError(f"Trust key #{idx} has invalid id: {kid!r}")
+        if not isinstance(pub_hex, str) or not _HEX64_RE.match(pub_hex):
+            raise LauncherBuildError(f"Trust key '{kid}' has invalid 64-hex public_hex")
+        if not isinstance(revoked, bool):
+            raise LauncherBuildError(f"Trust key '{kid}' has non-boolean 'revoked' field")
+
+        pub_bytes = bytes.fromhex(pub_hex)
+        byte_list = ", ".join(f"0x{b:02x}" for b in pub_bytes)
+        entries.append(
+            f'    {{ "{kid}", {{ {byte_list} }}, {1 if revoked else 0} }}'
+        )
+
+    header_lines = [
+        "/* Auto-generated from research/trust.json by packaging/build_launcher.py. Do not edit. */",
+        "#ifndef PAI_TRUST_KEYS_H",
+        "#define PAI_TRUST_KEYS_H",
+        "",
+        '#include "manifest_parser.h"',
+        "",
+        f'#define PAI_CONSTITUTION_SHA256 "{const_sha.lower()}"',
+        "",
+        "static const pai_trust_key_t PAI_TRUST_KEYS[] = {",
+        ",\n".join(entries),
+        "};",
+        "",
+        f"#define PAI_TRUST_KEY_COUNT ((size_t){len(entries)}u)",
+        "",
+        "#endif /* PAI_TRUST_KEYS_H */",
+        "",
+    ]
+
+    out_p = Path(out_header_path)
+    out_p.parent.mkdir(parents=True, exist_ok=True)
+    out_p.write_text("\n".join(header_lines), encoding="utf-8")
+    return out_p
 
 
 class CompilerNotFoundError(LauncherBuildError):
@@ -153,14 +238,24 @@ def build_launcher(
     source_path: Optional[Path] = None,
     compiler: Optional[str] = None,
     icon_path: Optional[Path] = None,
+    trust_json_path: Optional[Path] = None,
 ) -> Path:
     """
-    Compiles launcher.c into a native Windows executable at out_path.
+    Compiles launcher.c (with vendored RFC 8032 Ed25519 verifier and strict JSON parser)
+    into a native Windows executable at out_path.
+    Generates trust_keys.h from research/trust.json (or trust_json_path) during the build.
     Optionally embeds an icon resource if an icon file and resource compiler are available.
     """
     src = Path(source_path) if source_path else LAUNCHER_SRC
     if not src.is_file():
         raise LauncherBuildError(f"Launcher source file not found at {src}")
+
+    extra_srcs = [p for p in LAUNCHER_EXTRA_SRCS if p.is_file()]
+    if len(extra_srcs) != len(LAUNCHER_EXTRA_SRCS):
+        missing = [str(p) for p in LAUNCHER_EXTRA_SRCS if not p.is_file()]
+        raise LauncherBuildError(f"Required launcher source files missing: {missing}")
+
+    trust_src = Path(trust_json_path) if trust_json_path else DEFAULT_TRUST_JSON
 
     target = Path(out_path).resolve()
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -192,36 +287,42 @@ def build_launcher(
             icon_path = default_ico
 
     res_obj: Optional[Path] = None
-    temp_dir_ctx = None
-    if icon_path and Path(icon_path).is_file():
-        ico_resolved = Path(icon_path).resolve()
-        import tempfile
-        temp_dir_ctx = tempfile.TemporaryDirectory(prefix="pai_launcher_rc_")
-        tmp_rc_dir = Path(temp_dir_ctx.name)
-        rc_file = tmp_rc_dir / "launcher.rc"
-        rc_file.write_text(f'1 ICON "{ico_resolved.as_posix()}"\n', encoding="utf-8")
-
-        if comp_type in ("gcc", "clang"):
-            windres = shutil.which("windres")
-            if windres:
-                out_res = tmp_rc_dir / "launcher_res.o"
-                p_rc = subprocess.run([windres, "-i", str(rc_file), "-o", str(out_res)], capture_output=True, text=True)
-                if p_rc.returncode == 0 and out_res.is_file():
-                    res_obj = out_res
-        elif comp_type == "cl":
-            rc = shutil.which("rc")
-            if rc:
-                out_res = tmp_rc_dir / "launcher.res"
-                p_rc = subprocess.run([rc, f"/fo{out_res}", str(rc_file)], capture_output=True, text=True)
-                if p_rc.returncode == 0 and out_res.is_file():
-                    res_obj = out_res
+    temp_dir_ctx = tempfile.TemporaryDirectory(prefix="pai_launcher_build_")
+    tmp_build_dir = Path(temp_dir_ctx.name)
 
     try:
+        # Generate trust_keys.h from trust.json into isolated temporary include dir
+        generate_trust_keys_header(trust_src, tmp_build_dir / "trust_keys.h")
+
+        if icon_path and Path(icon_path).is_file():
+            ico_resolved = Path(icon_path).resolve()
+            rc_file = tmp_build_dir / "launcher.rc"
+            rc_file.write_text(f'1 ICON "{ico_resolved.as_posix()}"\n', encoding="utf-8")
+
+            if comp_type in ("gcc", "clang"):
+                windres = shutil.which("windres")
+                if windres:
+                    out_res = tmp_build_dir / "launcher_res.o"
+                    p_rc = subprocess.run([windres, "-i", str(rc_file), "-o", str(out_res)], capture_output=True, text=True)
+                    if p_rc.returncode == 0 and out_res.is_file():
+                        res_obj = out_res
+            elif comp_type == "cl":
+                rc = shutil.which("rc")
+                if rc:
+                    out_res = tmp_build_dir / "launcher.res"
+                    p_rc = subprocess.run([rc, f"/fo{out_res}", str(rc_file)], capture_output=True, text=True)
+                    if p_rc.returncode == 0 and out_res.is_file():
+                        res_obj = out_res
+
         extra_objs = [str(res_obj)] if res_obj else []
+        all_srcs = [str(src)] + [str(p) for p in extra_srcs]
         if comp_type in ("gcc", "clang"):
-            cmd = [comp_exec] + flags + [str(src)] + extra_objs + ["-o", str(target)]
+            inc_flags = [f"-I{tmp_build_dir}", f"-I{LAUNCHER_DIR}"]
+            cmd = [comp_exec] + inc_flags + flags + all_srcs + extra_objs + ["-o", str(target)]
         elif comp_type == "cl":
-            cmd = [comp_exec] + flags + [str(src)] + extra_objs + [f"/Fe:{target}"]
+            inc_flags = [f"/I{tmp_build_dir}", f"/I{LAUNCHER_DIR}"]
+            # Put MSVC intermediate .obj files inside tmp_build_dir to keep working tree clean
+            cmd = [comp_exec] + inc_flags + flags + [f"/Fo{tmp_build_dir}\\"] + all_srcs + extra_objs + [f"/Fe:{target}"]
         else:
             raise LauncherBuildError(f"Unsupported compiler type: {comp_type}")
 
@@ -235,11 +336,10 @@ def build_launcher(
                 f"Launcher compilation failed with exit code {proc.returncode}:\n{proc.stderr}\n{proc.stdout}"
             )
     finally:
-        if temp_dir_ctx:
-            try:
-                temp_dir_ctx.cleanup()
-            except Exception:
-                pass
+        try:
+            temp_dir_ctx.cleanup()
+        except Exception:
+            pass
 
     verify_launcher_pe(target)
     logger.info("Native launcher successfully compiled to %s (%d bytes)", target, target.stat().st_size)
@@ -260,11 +360,17 @@ def main() -> None:
         default=None,
         help="Force specific compiler executable (gcc, clang, cl)",
     )
+    parser.add_argument(
+        "--trust-json",
+        default=None,
+        help="Path to trust.json (defaults to research/trust.json)",
+    )
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     out_p = Path(args.out)
-    built = build_launcher(out_p, compiler=args.compiler)
+    trust_p = Path(args.trust_json) if args.trust_json else None
+    built = build_launcher(out_p, compiler=args.compiler, trust_json_path=trust_p)
     print(f"Launcher built: {built} ({built.stat().st_size} bytes)")
 
 

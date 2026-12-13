@@ -176,6 +176,9 @@ def build_inno_installer(
     clean: bool = False,
     verbose: bool = False,
     expected_research_tree: Optional[str] = None,
+    trust_json_path: Optional[str | Path] = None,
+    sign_key_bytes: Optional[bytes] = None,
+    sign_key_id: str = "test-ed25519-key",
 ) -> Dict[str, Any]:
     """
     End-to-end builder for PAI Inno Setup Windows installer.
@@ -259,7 +262,7 @@ def build_inno_installer(
         # Build native launcher
         temp_launcher_ctx = tempfile.TemporaryDirectory(prefix="pai_launcher_")
         launcher_target = Path(temp_launcher_ctx.name) / "pai.exe"
-        built_launcher = build_launcher(launcher_target)
+        built_launcher = build_launcher(launcher_target, trust_json_path=trust_json_path)
 
         packaging_dir = repo_root / "packaging"
         extra_files = {
@@ -284,6 +287,24 @@ def build_inno_installer(
             extra_files=extra_files,
             clean=True,
         )
+
+        if sign_key_bytes is not None:
+            import base64
+            from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+            priv = Ed25519PrivateKey.from_private_bytes(sign_key_bytes)
+            manifest_bytes = (resolved_payload / "manifest.json").read_bytes()
+            sig_bytes = priv.sign(manifest_bytes)
+            sig_doc = {
+                "format": 1,
+                "algorithm": "ed25519",
+                "key_id": sign_key_id,
+                "signature_b64": base64.b64encode(sig_bytes).decode("ascii"),
+            }
+            (resolved_payload / "manifest.sig").write_text(
+                json.dumps(sig_doc, indent=2) + "\n",
+                encoding="utf-8",
+            )
 
     # Verify tools/update_path.ps1 is recorded in payload manifest (Finding DD)
     manifest_file = resolved_payload / "manifest.json"

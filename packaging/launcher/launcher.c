@@ -1,27 +1,31 @@
 /*
- * Personal Agentic AI (PAI) - Native Windows Launcher (pai.exe)
- *
- * Part of Milestone P2 for the v1.1.0 Packaging and Installer subsystem.
- * Specifications: docs/PACKAGING_SPEC.md, docs/adr/ADR-013-installer-and-distribution.md
+ * Personal Agentic AI (PAI) / HUGUR AI - Native Windows Launcher (hugur.exe / pai.exe)
  *
  * Responsibilities:
  *  1. Resolve installation root relative to launcher location (bin\pai.exe or pai.exe).
- *  2. Load and parse manifest.json to extract the pinned SHA-256 of bin\pai-core.exe.
- *  3. Verify bin\pai-core.exe SHA-256 against manifest before execution (fail-closed).
- *  4. Enforce security boundary:
+ *  2. Read manifest.json and manifest.sig and verify Ed25519 signature in-process against
+ *     non-revoked embedded trust-root keys (research/trust.json) before parsing.
+ *  3. Parse manifest.json strictly (jsmn JSMN_STRICT; rejects duplicate keys, traversal
+ *     segments, and malformed digests).
+ *  4. Verify SHA-256 digests (via Windows BCrypt) from the signed manifest for:
+ *     - bin\pai-core.exe
+ *     - research\hugur.py (or research\pai.py)
+ *     - python\python.exe (when using embedded Python runtime)
+ *     before calling CreateProcessW (fail-closed).
+ *  5. Enforce security boundary:
  *     - Set PAI_CORE_BIN to <install_root>\bin\pai-core.exe.
- *     - Set PAI_CORE_SHA256 to the pinned hash (overrides user environment, Finding BE).
+ *     - Set PAI_CORE_SHA256 to the signed pinned hash (overrides user environment, Finding BE).
  *     - Set PAI_INSTALL_DIR to <install_root>.
  *     - Clear dangerous Python variables: PYTHONPATH, PYTHONHOME, PYTHONSTARTUP.
- *  5. Discover Python runtime:
+ *  6. Discover Python runtime:
  *     - Production / release: requires embedded runtime at <install_root>\python\python.exe.
  *     - Developer opt-in: system Python enabled only with PAI_ALLOW_SYSTEM_PYTHON=1 (with -E -s).
- *  6. Inherit caller's working directory (lpCurrentDirectory = NULL, Finding BM).
- *  7. Ignore Ctrl-C in launcher so Python child handles KeyboardInterrupt (Finding BT).
- *  8. Set safe DLL search order (Finding BS).
- *  9. Invoke python.exe research\pai.py %* forwarding all arguments and exit codes.
+ *  7. Inherit caller's working directory (lpCurrentDirectory = NULL, Finding BM).
+ *  8. Ignore Ctrl-C in launcher so Python child handles KeyboardInterrupt (Finding BT).
+ *  9. Set safe DLL search order (Finding BS).
+ * 10. Invoke python.exe -B research\<hugur|pai>.py %* forwarding all arguments and exit codes.
  *
- * Zero external dependencies. Uses only standard Windows APIs (kernel32, bcrypt).
+ * Zero external DLL dependencies. Uses only standard Windows APIs (kernel32, bcrypt).
  */
 
 #ifndef UNICODE
@@ -34,14 +38,19 @@
 #include <windows.h>
 #include <bcrypt.h>
 #include <ctype.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
 
+#include "manifest_parser.h"
+#include "trust_keys.h"
+
 #define PAI_MAX_PATH 32768
 #define SHA256_HEX_LEN 64
 #define SHA256_BYTE_LEN 32
+#define PAI_MAX_SIG_BYTES 512u
 
 /* Helper: print wide error message to stderr */
 static void print_error(const wchar_t *msg) {
@@ -63,14 +72,50 @@ static BOOL file_exists(const wchar_t *path) {
     return (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY));
 }
 
-/* Check if directory exists */
-static BOOL dir_exists(const wchar_t *path) {
-    DWORD attr = GetFileAttributesW(path);
-    return (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY));
+/* Helper: read entire file into heap buffer (up to max_bytes) */
+static BOOL read_file_bytes(const wchar_t *path, size_t max_bytes,
+                            uint8_t **buf_out, size_t *len_out) {
+    HANDLE hFile = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL,
+                               OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, NULL);
+    if (hFile == INVALID_HANDLE_VALUE) {
+        return FALSE;
+    }
+
+    LARGE_INTEGER size;
+    if (!GetFileSizeEx(hFile, &size) || size.QuadPart <= 0 ||
+        (uint64_t)size.QuadPart > (uint64_t)max_bytes) {
+        CloseHandle(hFile);
+        return FALSE;
+    }
+
+    DWORD file_size = (DWORD)size.QuadPart;
+    uint8_t *buf = (uint8_t *)malloc((size_t)file_size + 1u);
+    if (!buf) {
+        CloseHandle(hFile);
+        return FALSE;
+    }
+
+    DWORD total_read = 0;
+    while (total_read < file_size) {
+        DWORD chunk_read = 0;
+        if (!ReadFile(hFile, buf + total_read, file_size - total_read, &chunk_read, NULL) ||
+            chunk_read == 0) {
+            free(buf);
+            CloseHandle(hFile);
+            return FALSE;
+        }
+        total_read += chunk_read;
+    }
+
+    CloseHandle(hFile);
+    buf[file_size] = '\0';
+    *buf_out = buf;
+    *len_out = (size_t)file_size;
+    return TRUE;
 }
 
 /* Helper: compute SHA-256 of a file using Windows BCrypt */
-static BOOL compute_file_sha256(const wchar_t *path, char *hex_out_lower) {
+static BOOL compute_file_sha256(const wchar_t *path, char hex_out_lower[SHA256_HEX_LEN + 1]) {
     HANDLE hFile = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL,
                                OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, NULL);
     if (hFile == INVALID_HANDLE_VALUE) {
@@ -117,13 +162,52 @@ static BOOL compute_file_sha256(const wchar_t *path, char *hex_out_lower) {
     CloseHandle(hFile);
 
     if (ok) {
+        static const char HEX_DIGITS[] = "0123456789abcdef";
         for (int i = 0; i < SHA256_BYTE_LEN; i++) {
-            sprintf(hex_out_lower + (i * 2), "%02x", hash_bytes[i]);
+            hex_out_lower[i * 2]     = HEX_DIGITS[(hash_bytes[i] >> 4) & 0x0f];
+            hex_out_lower[i * 2 + 1] = HEX_DIGITS[hash_bytes[i] & 0x0f];
         }
         hex_out_lower[SHA256_HEX_LEN] = '\0';
     }
 
     return ok;
+}
+
+/* Helper: verify a file on disk matches its expected SHA-256 in the verified manifest */
+static BOOL verify_file_against_manifest(const char *manifest_json, size_t manifest_len,
+                                         const char *rel_posix, const wchar_t *disk_path,
+                                         const wchar_t *label,
+                                         char expected_sha256_out[SHA256_HEX_LEN + 1]) {
+    char expected_sha256[SHA256_HEX_LEN + 1];
+    if (!pai_manifest_extract_file_sha256(manifest_json, manifest_len, rel_posix, expected_sha256)) {
+        fwprintf(stderr, L"[PAI Launcher Error] Failed to read or parse %hs SHA-256 in manifest.json.\n", rel_posix);
+        fflush(stderr);
+        return FALSE;
+    }
+
+    if (!file_exists(disk_path)) {
+        fwprintf(stderr, L"[PAI Launcher Error] %ls not found at %ls.\n", label, disk_path);
+        fflush(stderr);
+        return FALSE;
+    }
+
+    char actual_sha256[SHA256_HEX_LEN + 1];
+    if (!compute_file_sha256(disk_path, actual_sha256)) {
+        print_error_f(L"Failed to compute SHA-256 for %ls", disk_path);
+        return FALSE;
+    }
+
+    if (strcmp(expected_sha256, actual_sha256) != 0) {
+        fwprintf(stderr, L"[PAI Launcher Error] %ls SHA-256 verification failed (tampered or corrupt file).\n", label);
+        fwprintf(stderr, L"  Expected: %hs\n  Actual:   %hs\n", expected_sha256, actual_sha256);
+        fflush(stderr);
+        return FALSE;
+    }
+
+    if (expected_sha256_out) {
+        memcpy(expected_sha256_out, expected_sha256, SHA256_HEX_LEN + 1);
+    }
+    return TRUE;
 }
 
 /* Helper: strip trailing component from path in-place */
@@ -143,178 +227,7 @@ static void strip_last_component(wchar_t *path) {
     }
 }
 
-/*
- * Parse manifest.json to extract the tag or version string.
- * Prefers "tag" (e.g. v1.0.0-rc1) if present, otherwise falls back to "version" (e.g. 1.0.0).
- */
-static BOOL extract_tag_or_version_from_manifest(const wchar_t *manifest_path, wchar_t *version_out, size_t max_len) {
-    HANDLE hFile = CreateFileW(manifest_path, GENERIC_READ, FILE_SHARE_READ, NULL,
-                               OPEN_EXISTING, 0, NULL);
-    if (hFile == INVALID_HANDLE_VALUE) {
-        return FALSE;
-    }
-
-    LARGE_INTEGER size;
-    if (!GetFileSizeEx(hFile, &size) || size.QuadPart > 10 * 1024 * 1024 || size.QuadPart < 32) {
-        CloseHandle(hFile);
-        return FALSE;
-    }
-
-    DWORD file_size = (DWORD)size.QuadPart;
-    char *buf = (char *)malloc(file_size + 1);
-    if (!buf) {
-        CloseHandle(hFile);
-        return FALSE;
-    }
-
-    DWORD bytesRead = 0;
-    if (!ReadFile(hFile, buf, file_size, &bytesRead, NULL) || bytesRead != file_size) {
-        free(buf);
-        CloseHandle(hFile);
-        return FALSE;
-    }
-    CloseHandle(hFile);
-    buf[file_size] = '\0';
-
-    /* First look for top-level "tag" */
-    const char *key = "\"tag\"";
-    const char *pos = strstr(buf, key);
-    if (!pos) {
-        /* Fall back to "version" */
-        key = "\"version\"";
-        pos = strstr(buf, key);
-    }
-
-    if (!pos) {
-        free(buf);
-        return FALSE;
-    }
-
-    const char *colon = strchr(pos + strlen(key), ':');
-    if (!colon) {
-        free(buf);
-        return FALSE;
-    }
-
-    const char *start = strchr(colon, '"');
-    if (!start) {
-        free(buf);
-        return FALSE;
-    }
-    start++;
-    const char *end = strchr(start, '"');
-    if (!end || (size_t)(end - start) >= max_len) {
-        free(buf);
-        return FALSE;
-    }
-
-    for (size_t i = 0; i < (size_t)(end - start); i++) {
-        version_out[i] = (wchar_t)start[i];
-    }
-    version_out[end - start] = L'\0';
-
-    free(buf);
-    return TRUE;
-}
-
-/*
- * Parse manifest.json to extract the SHA-256 for bin/pai-core.exe.
- * Defends against decoy entries by locating the "files" object boundary first (Finding BR).
- */
-static BOOL extract_core_sha256_from_manifest(const wchar_t *manifest_path, char *sha256_out) {
-    HANDLE hFile = CreateFileW(manifest_path, GENERIC_READ, FILE_SHARE_READ, NULL,
-                               OPEN_EXISTING, 0, NULL);
-    if (hFile == INVALID_HANDLE_VALUE) {
-        return FALSE;
-    }
-
-    LARGE_INTEGER size;
-    if (!GetFileSizeEx(hFile, &size) || size.QuadPart > 10 * 1024 * 1024 || size.QuadPart < 32) {
-        CloseHandle(hFile);
-        return FALSE;
-    }
-
-    DWORD file_size = (DWORD)size.QuadPart;
-    char *buf = (char *)malloc(file_size + 1);
-    if (!buf) {
-        CloseHandle(hFile);
-        return FALSE;
-    }
-
-    DWORD bytesRead = 0;
-    if (!ReadFile(hFile, buf, file_size, &bytesRead, NULL) || bytesRead != file_size) {
-        free(buf);
-        CloseHandle(hFile);
-        return FALSE;
-    }
-    CloseHandle(hFile);
-    buf[file_size] = '\0';
-
-    /* Locate "files" dictionary boundary */
-    const char *files_sec = strstr(buf, "\"files\"");
-    if (!files_sec) {
-        free(buf);
-        return FALSE;
-    }
-
-    /* From files_sec, find exact key "bin/pai-core.exe" or "bin\\pai-core.exe" */
-    const char *key1 = "\"bin/pai-core.exe\"";
-    const char *pos = strstr(files_sec, key1);
-    if (!pos) {
-        const char *key2 = "\"bin\\\\pai-core.exe\"";
-        pos = strstr(files_sec, key2);
-    }
-    if (!pos) {
-        free(buf);
-        return FALSE;
-    }
-
-    /* From key pos, find "sha256" within the file object */
-    const char *sha_key = "\"sha256\"";
-    const char *sha_pos = strstr(pos, sha_key);
-    if (!sha_pos) {
-        free(buf);
-        return FALSE;
-    }
-
-    /* Verify sha_pos is within the same JSON object (before the next file key or closing brace) */
-    const char *obj_close = strchr(pos, '}');
-    if (obj_close && sha_pos > obj_close) {
-        free(buf);
-        return FALSE;
-    }
-
-    /* Locate opening quote of sha256 value */
-    const char *val_start = strchr(sha_pos + strlen(sha_key), '"');
-    if (!val_start) {
-        free(buf);
-        return FALSE;
-    }
-    val_start++; /* skip opening quote */
-
-    /* Verify 64 hex characters followed by closing quote */
-    for (int i = 0; i < SHA256_HEX_LEN; i++) {
-        char c = val_start[i];
-        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) {
-            free(buf);
-            return FALSE;
-        }
-        sha256_out[i] = (char)tolower((unsigned char)c);
-    }
-    if (val_start[SHA256_HEX_LEN] != '"') {
-        free(buf);
-        return FALSE;
-    }
-    sha256_out[SHA256_HEX_LEN] = '\0';
-
-    free(buf);
-    return TRUE;
-}
-
 int wmain(int argc, wchar_t *argv[]) {
-    (void)argc;
-    (void)argv;
-
     /* Hardening: restrict DLL search order to System32 to prevent DLL hijacking (Finding BS) */
     SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
 
@@ -360,6 +273,44 @@ int wmain(int argc, wchar_t *argv[]) {
         }
     }
 
+    /* 3. Load manifest.json and manifest.sig and verify Ed25519 signature in-process (fail-closed) */
+    wchar_t sig_path[PAI_MAX_PATH];
+    _snwprintf(sig_path, PAI_MAX_PATH, L"%ls\\manifest.sig", install_root);
+
+    uint8_t *manifest_buf = NULL;
+    size_t manifest_len = 0;
+    if (!read_file_bytes(manifest_path, PAI_MAX_MANIFEST_BYTES, &manifest_buf, &manifest_len)) {
+        print_error_f(L"Failed to read manifest.json at %ls", manifest_path);
+        return 1;
+    }
+
+    uint8_t *sig_buf = NULL;
+    size_t sig_len = 0;
+    if (!read_file_bytes(sig_path, PAI_MAX_SIG_BYTES, &sig_buf, &sig_len)) {
+        free(manifest_buf);
+        print_error_f(L"manifest.sig missing or unreadable at %ls", sig_path);
+        return 1;
+    }
+
+    if (!pai_verify_manifest_signature(manifest_buf, manifest_len,
+                                       sig_buf, sig_len,
+                                       PAI_TRUST_KEYS, PAI_TRUST_KEY_COUNT)) {
+        free(sig_buf);
+        free(manifest_buf);
+        print_error(L"Ed25519 signature verification failed for manifest.json (tampered or untrusted release).");
+        return 1;
+    }
+    free(sig_buf);
+    sig_buf = NULL;
+
+    /* 4. Strictly validate manifest.json structure (duplicate keys, traversal, digests) */
+    const char *manifest_json = (const char *)manifest_buf;
+    if (!pai_manifest_validate_strict(manifest_json, manifest_len)) {
+        free(manifest_buf);
+        print_error(L"manifest.json failed strict JSON / path / digest validation.");
+        return 1;
+    }
+
     /* Detect invoked CLI identity from executable filename (hugur.exe vs pai.exe) */
     const wchar_t *exe_basename = exe_path;
     for (const wchar_t *p = exe_path; *p; p++) {
@@ -369,75 +320,82 @@ int wmain(int argc, wchar_t *argv[]) {
     }
     BOOL is_hugur_cli = (_wcsnicmp(exe_basename, L"hugur", 5) == 0);
 
-    /* Fast-path: hugur/pai --version / -v (prints tag, e.g. pai v1.0.0-rc1, Finding BT & spec §13) */
+    /* Fast-path: hugur/pai --version / -v (prints verified tag, e.g. pai v1.0.0-rc1, Finding BT & spec §13) */
     if (argc == 2 && (wcscmp(argv[1], L"--version") == 0 || wcscmp(argv[1], L"-v") == 0)) {
-        wchar_t ver[64];
-        if (extract_tag_or_version_from_manifest(manifest_path, ver, 64)) {
-            wprintf(L"%ls %ls\n", is_hugur_cli ? L"hugur" : L"pai", ver);
+        char ver_ascii[64];
+        if (pai_manifest_extract_tag_or_version(manifest_json, manifest_len, ver_ascii, sizeof(ver_ascii))) {
+            wchar_t ver_w[64];
+            size_t i = 0;
+            for (; ver_ascii[i] != '\0' && i < 63; i++) {
+                ver_w[i] = (wchar_t)(unsigned char)ver_ascii[i];
+            }
+            ver_w[i] = L'\0';
+            wprintf(L"%ls %ls\n", is_hugur_cli ? L"hugur" : L"pai", ver_w);
+            free(manifest_buf);
             return 0;
         }
-    }
-
-    /* 3. Parse manifest.json and extract expected pai-core.exe hash */
-    char expected_sha256[SHA256_HEX_LEN + 1];
-    if (!extract_core_sha256_from_manifest(manifest_path, expected_sha256)) {
-        print_error_f(L"Failed to read or parse bin/pai-core.exe SHA-256 in %ls", manifest_path);
+        free(manifest_buf);
+        print_error(L"Failed to extract tag or version from verified manifest.json.");
         return 1;
     }
 
-    /* 4. Verify pai-core.exe existence and integrity */
+    /* 5. Verify bin\pai-core.exe SHA-256 against signed manifest */
     wchar_t core_bin_path[PAI_MAX_PATH];
     _snwprintf(core_bin_path, PAI_MAX_PATH, L"%ls\\bin\\pai-core.exe", install_root);
-    if (!file_exists(core_bin_path)) {
-        print_error_f(L"pai-core binary not found at %ls", core_bin_path);
+
+    char expected_sha256[SHA256_HEX_LEN + 1];
+    if (!verify_file_against_manifest(manifest_json, manifest_len,
+                                      "bin/pai-core.exe", core_bin_path,
+                                      L"pai-core binary", expected_sha256)) {
+        free(manifest_buf);
         return 1;
     }
 
-    char actual_sha256[SHA256_HEX_LEN + 1];
-    if (!compute_file_sha256(core_bin_path, actual_sha256)) {
-        print_error_f(L"Failed to compute SHA-256 for %ls", core_bin_path);
-        return 1;
-    }
-
-    if (strcmp(expected_sha256, actual_sha256) != 0) {
-        fwprintf(stderr, L"[PAI Launcher Error] pai-core.exe SHA-256 verification failed (tampered or corrupt binary).\n");
-        fwprintf(stderr, L"  Expected: %hs\n  Actual:   %hs\n", expected_sha256, actual_sha256);
-        fflush(stderr);
-        return 1;
-    }
-
-    /* 5. Verify research/hugur.py (for hugur.exe) or research/pai.py existence */
+    /* 6. Resolve and verify research\hugur.py (for hugur.exe) or research\pai.py SHA-256 */
     wchar_t script_path[PAI_MAX_PATH];
+    const char *script_rel = "research/pai.py";
     if (is_hugur_cli) {
         _snwprintf(script_path, PAI_MAX_PATH, L"%ls\\research\\hugur.py", install_root);
-        if (!file_exists(script_path)) {
+        if (file_exists(script_path)) {
+            script_rel = "research/hugur.py";
+        } else {
             _snwprintf(script_path, PAI_MAX_PATH, L"%ls\\research\\pai.py", install_root);
+            script_rel = "research/pai.py";
         }
     } else {
         _snwprintf(script_path, PAI_MAX_PATH, L"%ls\\research\\pai.py", install_root);
+        script_rel = "research/pai.py";
     }
-    if (!file_exists(script_path)) {
-        print_error_f(L"research entrypoint not found at %ls", script_path);
+
+    if (!verify_file_against_manifest(manifest_json, manifest_len,
+                                      script_rel, script_path,
+                                      L"research entrypoint", NULL)) {
+        free(manifest_buf);
         return 1;
     }
 
-    /* 6. Discover Python runtime (Finding BN: embedded required in release; opt-in for system) */
+    /* 7. Discover and verify Python runtime (Finding BN: embedded required in release; opt-in for system) */
     wchar_t python_exe[PAI_MAX_PATH];
     wchar_t embedded_python[PAI_MAX_PATH];
     _snwprintf(embedded_python, PAI_MAX_PATH, L"%ls\\python\\python.exe", install_root);
 
-    BOOL is_embedded = FALSE;
     BOOL use_system_opt_in = FALSE;
 
     if (file_exists(embedded_python)) {
+        if (!verify_file_against_manifest(manifest_json, manifest_len,
+                                          "python/python.exe", embedded_python,
+                                          L"embedded python.exe", NULL)) {
+            free(manifest_buf);
+            return 1;
+        }
         wcsncpy(python_exe, embedded_python, PAI_MAX_PATH - 1);
         python_exe[PAI_MAX_PATH - 1] = L'\0';
-        is_embedded = TRUE;
     } else {
         /* Check for explicit developer opt-in */
         wchar_t allow_sys[32];
         DWORD allow_len = GetEnvironmentVariableW(L"PAI_ALLOW_SYSTEM_PYTHON", allow_sys, 32);
         if (allow_len == 0 || wcscmp(allow_sys, L"1") != 0) {
+            free(manifest_buf);
             fwprintf(stderr, L"[PAI Launcher Error] Embedded Python runtime not found at %ls.\n", embedded_python);
             fwprintf(stderr, L"  Release installations require bundled embedded Python.\n");
             fwprintf(stderr, L"  (Developers: set PAI_ALLOW_SYSTEM_PYTHON=1 to opt-in to system Python).\n");
@@ -448,19 +406,24 @@ int wmain(int argc, wchar_t *argv[]) {
         /* Developer opt-in: discover system Python by absolute path on PATH */
         DWORD found = SearchPathW(NULL, L"python.exe", NULL, PAI_MAX_PATH, python_exe, NULL);
         if (found == 0 || found >= PAI_MAX_PATH) {
+            free(manifest_buf);
             print_error(L"System Python not found on PATH.");
             return 1;
         }
 
         /* Verify discovered python_exe is an absolute path */
         if (python_exe[0] == L'.' || (python_exe[1] != L':' && (python_exe[0] != L'\\' || python_exe[1] != L'\\'))) {
+            free(manifest_buf);
             print_error(L"Discovered Python path is not an absolute path; refusing for security.");
             return 1;
         }
         use_system_opt_in = TRUE;
     }
 
-    /* 7. Enforce security environment and set PAI variables */
+    free(manifest_buf);
+    manifest_buf = NULL;
+
+    /* 8. Enforce security environment and set PAI variables */
     SetEnvironmentVariableW(L"PYTHONPATH", NULL);
     SetEnvironmentVariableW(L"PYTHONHOME", NULL);
     SetEnvironmentVariableW(L"PYTHONSTARTUP", NULL);
@@ -468,14 +431,14 @@ int wmain(int argc, wchar_t *argv[]) {
 
     wchar_t expected_sha256_w[SHA256_HEX_LEN + 1];
     for (int i = 0; i <= SHA256_HEX_LEN; i++) {
-        expected_sha256_w[i] = (wchar_t)expected_sha256[i];
+        expected_sha256_w[i] = (wchar_t)(unsigned char)expected_sha256[i];
     }
 
     SetEnvironmentVariableW(L"PAI_CORE_BIN", core_bin_path);
     SetEnvironmentVariableW(L"PAI_CORE_SHA256", expected_sha256_w);
     SetEnvironmentVariableW(L"PAI_INSTALL_DIR", install_root);
 
-    /* 8. Parse command-line arguments to forward to python */
+    /* 9. Parse command-line arguments to forward to python */
     const wchar_t *raw_cmdline = GetCommandLineW();
     const wchar_t *args_start = raw_cmdline;
 
@@ -501,8 +464,8 @@ int wmain(int argc, wchar_t *argv[]) {
 
     /*
      * Build command line:
-     * If developer opt-in system Python: "<python_exe>" -E -s "<script_path>" <args>
-     * If embedded Python:               "<python_exe>" "<script_path>" <args>
+     * If developer opt-in system Python: "<python_exe>" -E -s -B "<script_path>" <args>
+     * If embedded Python:               "<python_exe>" -B "<script_path>" <args>
      */
     size_t cmdline_len = wcslen(python_exe) + wcslen(script_path) + wcslen(args_start) + 32;
     wchar_t *full_cmdline = (wchar_t *)malloc(cmdline_len * sizeof(wchar_t));
@@ -525,7 +488,7 @@ int wmain(int argc, wchar_t *argv[]) {
         }
     }
 
-    /* 9. Execute Python subprocess inheriting caller's working directory (lpCurrentDirectory = NULL, Finding BM) */
+    /* 10. Execute Python subprocess inheriting caller's working directory (lpCurrentDirectory = NULL, Finding BM) */
     STARTUPINFOW si;
     PROCESS_INFORMATION pi;
     ZeroMemory(&si, sizeof(si));

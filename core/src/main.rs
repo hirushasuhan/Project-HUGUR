@@ -7,11 +7,15 @@
 #![deny(unsafe_code)]
 
 use std::env;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process;
 
 use pai_core::conformance::{run_all_conformance, run_differential_validation};
+use pai_core::updater::{verify_release, TrustConfig};
 use pai_core::win32::get_system_snapshot;
+
+const EMBEDDED_TRUST_JSON: &str = include_str!("../../research/trust.json");
 
 fn print_help() {
     println!("HUGUR AI Core v0.1.0 (VS2 & VS3)");
@@ -23,6 +27,10 @@ fn print_help() {
     println!("    --conformance <DIR>      Run tier and URL policy conformance vectors from DIR");
     println!("                             (defaults to ../research/conformance if omitted)");
     println!("    --differential <FILE>    Run differential fuzz validation dataset from FILE");
+    println!("    --verify-release <DIR>   Verify a staged release directory (Ed25519 signature,");
+    println!("                             Constitution hash, per-file SHA-256, path safety, no unlisted files)");
+    println!("    --trust <FILE>           Optional trust.json override for --verify-release");
+    println!("    --product <NAME>         Expected manifest product name for --verify-release (default: pai-core)");
     println!("    --bridge, --json-bridge  Run JSON-in/JSON-out IPC bridge reading stdin, writing stdout");
     println!("    --telemetry              Query and display host hardware telemetry (Win32)");
     println!("    --json                   Emit JSON output (used with --telemetry)");
@@ -87,6 +95,9 @@ fn main() {
     let mut i = 1;
     let mut conformance_dir: Option<PathBuf> = None;
     let mut differential_file: Option<PathBuf> = None;
+    let mut verify_release_dir: Option<PathBuf> = None;
+    let mut trust_file: Option<PathBuf> = None;
+    let mut expected_product = String::from("pai-core");
     let mut telemetry_mode = false;
     let mut json_output = false;
     let mut bridge_mode = false;
@@ -109,6 +120,33 @@ fn main() {
             }
             "--json" => {
                 json_output = true;
+            }
+            "--verify-release" => {
+                if i + 1 < args.len() && !args[i + 1].starts_with('-') {
+                    verify_release_dir = Some(PathBuf::from(&args[i + 1]));
+                    i += 1;
+                } else {
+                    eprintln!("Error: --verify-release requires a directory path argument");
+                    process::exit(1);
+                }
+            }
+            "--trust" => {
+                if i + 1 < args.len() && !args[i + 1].starts_with('-') {
+                    trust_file = Some(PathBuf::from(&args[i + 1]));
+                    i += 1;
+                } else {
+                    eprintln!("Error: --trust requires a file path argument");
+                    process::exit(1);
+                }
+            }
+            "--product" => {
+                if i + 1 < args.len() && !args[i + 1].starts_with('-') {
+                    expected_product = args[i + 1].clone();
+                    i += 1;
+                } else {
+                    eprintln!("Error: --product requires a product name argument");
+                    process::exit(1);
+                }
             }
             "--conformance" => {
                 if i + 1 < args.len() && !args[i + 1].starts_with('-') {
@@ -134,6 +172,50 @@ fn main() {
             }
         }
         i += 1;
+    }
+
+    if let Some(ref rel_dir) = verify_release_dir {
+        let trust_raw = match trust_file {
+            Some(ref path) => match fs::read_to_string(path) {
+                Ok(s) => s,
+                Err(e) => {
+                    eprintln!(
+                        "Release verification FAILURE: failed to read trust file {}: {}",
+                        path.display(),
+                        e
+                    );
+                    process::exit(1);
+                }
+            },
+            None => EMBEDDED_TRUST_JSON.to_string(),
+        };
+
+        let trust: TrustConfig = match serde_json::from_str(&trust_raw) {
+            Ok(cfg) => cfg,
+            Err(e) => {
+                eprintln!(
+                    "Release verification FAILURE: invalid trust config JSON: {}",
+                    e
+                );
+                process::exit(1);
+            }
+        };
+
+        match verify_release(rel_dir, &trust, &expected_product, false, None) {
+            Ok(verified) => {
+                println!(
+                    "[OK] Verified release v{} (key={}, files={})",
+                    verified.version,
+                    verified.key_id,
+                    verified.files.len()
+                );
+                return;
+            }
+            Err(err) => {
+                eprintln!("Release verification FAILURE: {}", err);
+                process::exit(1);
+            }
+        }
     }
 
     if bridge_mode {

@@ -86,6 +86,10 @@ jobs:
         run: |
           cargo build --release
 
+      - name: Build Native Launcher (pai.exe)
+        run: |
+          python packaging/build_launcher.py --out dist/bin/pai.exe
+
       - name: Build Tauri 2.0 Desktop Application
         working-directory: desktop/src-tauri
         run: |

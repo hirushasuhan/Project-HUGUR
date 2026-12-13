@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "default_tag": "v1.0.0-rc1",
+  "tags": {
+    "v1.0.0-rc1": {
+      "core_tree": "14c60746ca9a41d91aafd88cc0c7d98719cfe3a9",
+      "research_tree": "506e520b33a0af8c3f0276114483ce26b9bd3787"
+    }
+  }
+}

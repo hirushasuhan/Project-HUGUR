@@ -31,7 +31,10 @@ from typing import List, Tuple
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
+if str(REPO_ROOT / "research") not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT / "research"))
 
+import ed25519_ref
 from packaging.build_launcher import build_launcher, verify_launcher_pe
 from packaging.build_payload import (
     DEFAULT_PLATFORM,
@@ -121,10 +124,43 @@ class TestLauncherAndZipP2(unittest.TestCase):
                 "Build core with `cargo build --release --manifest-path core/Cargo.toml` first."
             )
 
-        # Build reference launcher in an isolated class temp directory
+        # Build reference launcher in an isolated class temp directory with an ephemeral test trust root
         cls.class_tmp = tempfile.mkdtemp(prefix="pai_p2_class_")
+        cls.core_binary_sha256 = sha256_file(cls.binary_path)
+        cls.test_priv = os.urandom(32)
+        cls.test_pub = ed25519_ref.secret_to_public(cls.test_priv)
+        prod_trust = json.loads((cls.repo_root / "research" / "trust.json").read_text(encoding="utf-8"))
+        cls.test_trust_json = Path(cls.class_tmp) / "test_trust.json"
+        cls.test_trust_json.write_text(
+            json.dumps(
+                {
+                    "keys": [{"id": "test-p2-ephemeral", "public_hex": cls.test_pub.hex(), "revoked": False}],
+                    "constitution_sha256": prod_trust["constitution_sha256"],
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
         cls.ref_launcher = Path(cls.class_tmp) / "bin" / "pai.exe"
-        build_launcher(cls.ref_launcher)
+        build_launcher(cls.ref_launcher, trust_json_path=cls.test_trust_json)
+
+    @classmethod
+    def _sign_manifest(cls, payload_dir: Path) -> None:
+        manifest_p = payload_dir / "manifest.json"
+        sig = ed25519_ref.sign(cls.test_priv, manifest_p.read_bytes())
+        (payload_dir / "manifest.sig").write_bytes(sig)
+
+    @classmethod
+    def _resign_after_file_update(cls, payload_dir: Path, rel_posix: str) -> None:
+        manifest_p = payload_dir / "manifest.json"
+        doc = json.loads(manifest_p.read_text(encoding="utf-8"))
+        disk_p = payload_dir / Path(rel_posix)
+        doc["files"][rel_posix] = {
+            "sha256": sha256_file(disk_p),
+            "size": disk_p.stat().st_size,
+        }
+        manifest_p.write_bytes(json.dumps(doc, indent=2, sort_keys=True).encode("utf-8"))
+        cls._sign_manifest(payload_dir)
 
     @classmethod
     def tearDownClass(cls) -> None:
@@ -164,6 +200,7 @@ class TestLauncherAndZipP2(unittest.TestCase):
                 "tools/update_path.ps1": self.repo_root / "packaging" / "update_path.ps1",
             },
         )
+        self._sign_manifest(self.out_dir)
         return self.out_dir
 
     def test_01_launcher_pe_properties_and_hardening(self) -> None:
@@ -252,6 +289,7 @@ class TestLauncherAndZipP2(unittest.TestCase):
 
         orig_pai_py = (inst / "research" / "pai.py").read_bytes()
         (inst / "research" / "pai.py").write_text("import test_probe_cwd\n", encoding="utf-8")
+        self._resign_after_file_update(inst, "research/pai.py")
 
         env = os.environ.copy()
         env["PAI_DIR"] = str(self.isolated_pai_dir)
@@ -310,6 +348,7 @@ class TestLauncherAndZipP2(unittest.TestCase):
 
         orig_pai_py = (inst / "research" / "pai.py").read_bytes()
         (inst / "research" / "pai.py").write_text("import test_probe_env\n", encoding="utf-8")
+        self._resign_after_file_update(inst, "research/pai.py")
 
         try:
             proc = subprocess.run([str(pai_exe)], capture_output=True, text=True, env=poison_env)
@@ -322,7 +361,7 @@ class TestLauncherAndZipP2(unittest.TestCase):
 
             expected_core_bin = str((inst / "bin" / "pai-core.exe").resolve())
             self.assertEqual(env_seen["PAI_CORE_BIN"], expected_core_bin)
-            self.assertEqual(env_seen["PAI_CORE_SHA256"], EXPECTED_BINARY_SHA256)
+            self.assertEqual(env_seen["PAI_CORE_SHA256"], self.core_binary_sha256)
             self.assertEqual(env_seen["PAI_INSTALL_DIR"], str(inst.resolve()))
         finally:
             (inst / "research" / "pai.py").write_bytes(orig_pai_py)
@@ -407,6 +446,7 @@ class TestLauncherAndZipP2(unittest.TestCase):
             **real_doc,
         }
         manifest_p.write_text(json.dumps(decoy_doc, indent=2), encoding="utf-8")
+        self._sign_manifest(inst)
 
         # Launcher must ignore decoy and locate the real core binary hash in "files"
         env = os.environ.copy()
@@ -417,9 +457,10 @@ class TestLauncherAndZipP2(unittest.TestCase):
 
         # 2. Corrupt manifest missing "files" or "bin/pai-core.exe" entirely fails closed
         manifest_p.write_text(json.dumps({"format": 1, "invalid": True}), encoding="utf-8")
+        self._sign_manifest(inst)
         proc_corrupt = subprocess.run([str(pai_exe)], capture_output=True, text=True)
         self.assertEqual(proc_corrupt.returncode, 1)
-        self.assertIn("Failed to read or parse bin/pai-core.exe", proc_corrupt.stderr)
+        self.assertIn("failed strict JSON", proc_corrupt.stderr)
 
     def test_11_hostile_missing_and_tampered_core_binary(self) -> None:
         """Hostile: missing pai-core.exe or 1-byte tamper causes launcher to fail closed."""
@@ -562,6 +603,7 @@ class TestLauncherAndZipP2(unittest.TestCase):
             env["PAI_INSTALL_DIR"] = str(target_install)
             env["PAI_REG_SUBKEY"] = test_reg_subkey
             env["PAI_DIR"] = str(self.isolated_pai_dir)
+            env["PAI_TRUST_FILE"] = str(self.test_trust_json)
 
             # 1. Run the real install.bat
             proc_inst = subprocess.run([str(install_bat)], capture_output=True, text=True, env=env)
@@ -632,11 +674,12 @@ class TestLauncherAndZipP2(unittest.TestCase):
         env["PAI_INSTALL_DIR"] = str(target_install)
         env["PAI_REG_SUBKEY"] = "PAI_TEST_Unlisted"
         env["PAI_DIR"] = str(self.isolated_pai_dir)
+        env["PAI_TRUST_FILE"] = str(self.test_trust_json)
 
         proc = subprocess.run([str(install_bat)], capture_output=True, text=True, env=env)
         self.assertNotEqual(proc.returncode, 0, "install.bat must fail closed when unlisted file exists")
         normalized_output = " ".join((proc.stdout + proc.stderr).split())
-        self.assertIn("Unlisted file in payload staging directory: unlisted_trojan.exe", normalized_output)
+        self.assertIn("unlisted file in release: unlisted_trojan.exe", normalized_output.lower())
         self.assertFalse(target_install.exists(), "Target directory must not be created on verification failure")
 
     def test_18_install_swap_failure_rollback(self) -> None:
@@ -659,6 +702,7 @@ class TestLauncherAndZipP2(unittest.TestCase):
         env["PAI_INSTALL_DIR"] = str(target_install)
         env["PAI_REG_SUBKEY"] = "PAI_TEST_Rollback"
         env["PAI_DIR"] = str(self.isolated_pai_dir)
+        env["PAI_TRUST_FILE"] = str(self.test_trust_json)
         env["PAI_TEST_FAIL_SWAP_MOVE"] = "1"
 
         proc = subprocess.run([str(install_bat)], capture_output=True, text=True, env=env)
@@ -685,6 +729,7 @@ class TestLauncherAndZipP2(unittest.TestCase):
         env["PAI_INSTALL_DIR"] = str(target_install)
         env["PAI_REG_SUBKEY"] = r"Software\Microsoft\Windows\CurrentVersion\Run"
         env["PAI_DIR"] = str(self.isolated_pai_dir)
+        env["PAI_TRUST_FILE"] = str(self.test_trust_json)
 
         proc = subprocess.run([str(install_bat)], capture_output=True, text=True, env=env)
         self.assertNotEqual(proc.returncode, 0, "Arbitrary PAI_REG_SUBKEY without test prefix must fail")
@@ -726,6 +771,7 @@ class TestLauncherAndZipP2(unittest.TestCase):
             },
         )
 
+        self._sign_manifest(out_payload)
         # 1. Verify manifest metadata
         manifest = res["manifest"]
         self.assertIn("python_runtime", manifest)
@@ -832,6 +878,130 @@ class TestLauncherAndZipP2(unittest.TestCase):
                 embed_python_dir=dummy_py,
                 allow_unpinned_python=False,
             )
+
+    def test_22_launcher_ed25519_and_runtime_integrity_negative_controls(self) -> None:
+        """
+        Hostile negative controls for in-process Ed25519 and Python/script SHA-256 verification:
+          1. Missing manifest.sig fails closed before parsing or spawning Python.
+          2. Tampered manifest.json fails Ed25519 verification.
+          3. Tampered python/python.exe fails SHA-256 verification before CreateProcessW.
+          4. Tampered research/pai.py fails SHA-256 verification before CreateProcessW.
+          5. Production launcher (built with research/trust.json) rejects test-key manifest.sig.
+        """
+        inst = self._setup_test_install(with_embedded_python=True)
+        pai_exe = inst / "bin" / "pai.exe"
+        sig_p = inst / "manifest.sig"
+        orig_sig = sig_p.read_bytes()
+
+        # 1. Missing manifest.sig
+        sig_p.unlink()
+        proc_nosig = subprocess.run([str(pai_exe), "--version"], capture_output=True, text=True)
+        self.assertEqual(proc_nosig.returncode, 1)
+        self.assertIn("manifest.sig missing", proc_nosig.stderr)
+        sig_p.write_bytes(orig_sig)
+
+        # 2. Tampered manifest.json
+        m_p = inst / "manifest.json"
+        orig_m = m_p.read_bytes()
+        m_p.write_bytes(orig_m + b" ")
+        proc_badm = subprocess.run([str(pai_exe), "--version"], capture_output=True, text=True)
+        self.assertEqual(proc_badm.returncode, 1)
+        self.assertIn("Ed25519 signature verification failed", proc_badm.stderr)
+        m_p.write_bytes(orig_m)
+
+        # 3. Tampered python/python.exe
+        py_exe = inst / "python" / "python.exe"
+        orig_py = py_exe.read_bytes()
+        py_exe.write_bytes(orig_py + b"\x00")
+        proc_badpy = subprocess.run([str(pai_exe), "doctor"], capture_output=True, text=True)
+        self.assertEqual(proc_badpy.returncode, 1)
+        self.assertIn("SHA-256 verification failed", proc_badpy.stderr)
+        py_exe.write_bytes(orig_py)
+
+        # 4. Tampered research/pai.py
+        script_p = inst / "research" / "pai.py"
+        orig_script = script_p.read_bytes()
+        script_p.write_bytes(orig_script + b"\n# tampered\n")
+        proc_badscript = subprocess.run([str(pai_exe), "doctor"], capture_output=True, text=True)
+        self.assertEqual(proc_badscript.returncode, 1)
+        self.assertIn("SHA-256 verification failed", proc_badscript.stderr)
+        script_p.write_bytes(orig_script)
+
+        # 5. Production launcher rejects ephemeral test-key signature
+        prod_launcher = Path(self.tmp_dir) / "prod_pai.exe"
+        build_launcher(prod_launcher)
+        shutil.copy2(prod_launcher, pai_exe)
+        proc_wrongkey = subprocess.run([str(pai_exe), "--version"], capture_output=True, text=True)
+        self.assertEqual(proc_wrongkey.returncode, 1)
+        self.assertIn("Ed25519 signature verification failed", proc_wrongkey.stderr)
+
+    def test_23_install_bat_rejects_unsigned_and_unlisted_pyc(self) -> None:
+        """
+        Hostile negative controls for packaging/install.bat delegating to pai-core --verify-release:
+          1. Missing manifest.sig fails closed without touching target directory.
+          2. Unlisted __pycache__/evil.pyc fails closed without touching target directory.
+        """
+        payload_dir = self._setup_test_install(with_embedded_python=True)
+        install_bat = payload_dir / "install.bat"
+        target_install = Path(self.tmp_dir) / "Target_Strict_Install"
+
+        env = os.environ.copy()
+        env["PAI_INSTALL_DIR"] = str(target_install)
+        env["PAI_REG_SUBKEY"] = "PAI_TEST_StrictInstall"
+        env["PAI_DIR"] = str(self.isolated_pai_dir)
+        env["PAI_TRUST_FILE"] = str(self.test_trust_json)
+
+        # 1. Missing manifest.sig
+        sig_p = payload_dir / "manifest.sig"
+        orig_sig = sig_p.read_bytes()
+        sig_p.unlink()
+        proc_nosig = subprocess.run([str(install_bat)], capture_output=True, text=True, env=env)
+        self.assertNotEqual(proc_nosig.returncode, 0, "install.bat must fail closed without manifest.sig")
+        self.assertFalse(target_install.exists())
+        sig_p.write_bytes(orig_sig)
+
+        # 2. Unlisted __pycache__/evil.pyc
+        pycache_dir = payload_dir / "research" / "__pycache__"
+        pycache_dir.mkdir(parents=True, exist_ok=True)
+        (pycache_dir / "evil.pyc").write_bytes(b"unlisted pyc")
+        proc_pyc = subprocess.run([str(install_bat)], capture_output=True, text=True, env=env)
+        self.assertNotEqual(proc_pyc.returncode, 0, "install.bat must fail closed on unlisted .pyc")
+        self.assertFalse(target_install.exists())
+
+    def test_24_root_install_bat_safe_with_apostrophe_and_unicode(self) -> None:
+        """Root install.bat safely adds directories with apostrophes, spaces, and Unicode without command injection."""
+        import winreg
+
+        test_reg_subkey = "PAI_TEST_RootInstall_Safe"
+        key_init = winreg.CreateKey(winreg.HKEY_CURRENT_USER, test_reg_subkey)
+        winreg.SetValueEx(key_init, "Path", 0, winreg.REG_EXPAND_SZ, r"%USERPROFILE%\bin")
+        winreg.CloseKey(key_init)
+
+        try:
+            tricky_dir = Path(self.tmp_dir) / "O'Connor Café Repo"
+            tricky_dir.mkdir(parents=True, exist_ok=True)
+            root_bat = tricky_dir / "install.bat"
+            shutil.copy2(self.repo_root / "install.bat", root_bat)
+
+            env = os.environ.copy()
+            env["PAI_REG_SUBKEY"] = test_reg_subkey
+            env["HUGUR_NO_PAUSE"] = "1"
+
+            proc = subprocess.run([str(root_bat)], capture_output=True, text=True, env=env)
+            self.assertEqual(proc.returncode, 0, f"root install.bat failed:\n{proc.stderr}\n{proc.stdout}")
+
+            key_read = winreg.OpenKey(winreg.HKEY_CURRENT_USER, test_reg_subkey)
+            val, vtype = winreg.QueryValueEx(key_read, "Path")
+            winreg.CloseKey(key_read)
+
+            self.assertEqual(vtype, winreg.REG_EXPAND_SZ)
+            self.assertIn(r"%USERPROFILE%\bin", val)
+            self.assertIn(str(tricky_dir), val)
+        finally:
+            try:
+                winreg.DeleteKey(winreg.HKEY_CURRENT_USER, test_reg_subkey)
+            except OSError:
+                pass
 
 
 if __name__ == "__main__":
