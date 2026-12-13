@@ -31,6 +31,10 @@
 #ifndef _UNICODE
 #define _UNICODE
 #endif
+#if !defined(_WIN32_WINNT) || (_WIN32_WINNT < 0x0602)
+#undef _WIN32_WINNT
+#define _WIN32_WINNT 0x0602
+#endif
 
 #include <windows.h>
 #include <bcrypt.h>

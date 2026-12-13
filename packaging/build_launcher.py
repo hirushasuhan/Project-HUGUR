@@ -257,11 +257,15 @@ def build_launcher(
     try:
         extra_objs = [str(res_obj)] if res_obj else []
         if comp_type in ("gcc", "clang"):
-            pin_flag = f'-DPAI_PINNED_CORE_SHA256="{core_sha256}"'
-            cmd = [comp_exec, pin_flag] + flags + [str(src)] + extra_objs + ["-o", str(target)]
+            compile_flags = [f for f in flags if not f.startswith("-l")]
+            lib_flags = [f for f in flags if f.startswith("-l")]
+            pin_flag = f"-DPAI_PINNED_CORE_SHA256={core_sha256}"
+            cmd = [comp_exec, pin_flag] + compile_flags + [str(src)] + extra_objs + ["-o", str(target)] + lib_flags
         elif comp_type == "cl":
-            pin_flag = f'/DPAI_PINNED_CORE_SHA256="{core_sha256}"'
-            cmd = [comp_exec, pin_flag] + flags + [str(src)] + extra_objs + [f"/Fe:{target}"]
+            compile_flags = [f for f in flags if not f.lower().endswith(".lib")]
+            lib_flags = [f for f in flags if f.lower().endswith(".lib")]
+            pin_flag = f"/DPAI_PINNED_CORE_SHA256={core_sha256}"
+            cmd = [comp_exec, pin_flag] + compile_flags + [str(src)] + extra_objs + [f"/Fe:{target}"] + lib_flags
         else:
             raise LauncherBuildError(f"Unsupported compiler type: {comp_type}")
 
