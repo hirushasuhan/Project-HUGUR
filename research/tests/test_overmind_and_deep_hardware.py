@@ -871,8 +871,24 @@ class TestLiveHttpBridgeEndpoints(unittest.TestCase):
             {"name": "qwen2.5-coder:7b", "size_gb": 4.7},
             {"name": "gemma3:27b", "size_gb": 18.0},
         ]
-        with mock.patch.object(bs.hardware_deep_probe, "get_deep_hardware_snapshot", return_value=fake_snap) as mock_probe, \
+        fake_sidecar_tel = {"running": False, "slots": [], "metrics_excerpt": {}}
+        fake_mem_status = {
+            "ram_total_mb": 32768.0,
+            "ram_available_mb": 11673.6,
+            "vram_mb": 8192,
+            "llama_running": False,
+            "ollama_loaded_models": [],
+            "active_engines": [],
+            "top_external_apps": [{"name": "chrome", "ram_mb": 1200.0}],
+        }
+        fake_mgr = mock.MagicMock()
+        fake_mgr.get_llama_runtime_telemetry.return_value = fake_sidecar_tel
+        with tempfile.TemporaryDirectory() as td, \
+             mock.patch.dict(os.environ, {"PAI_CONFIG_DIR": td}), \
+             mock.patch.object(bs.hardware_deep_probe, "get_deep_hardware_snapshot", return_value=fake_snap) as mock_probe, \
              mock.patch.object(bs, "get_all_installed_local_models", return_value=(fake_models, "mock")), \
+             mock.patch.object(bs, "_get_active_sidecar_manager", return_value=fake_mgr), \
+             mock.patch.object(bs.memory_optimizer, "get_memory_optimizer_status", return_value=fake_mem_status), \
              mock.patch.object(bs.memory_optimizer, "prepare_memory_for_engine", return_value={"freed_mb": 512, "avail_ram_mb": 12185.6, "actions": ["trimmed"]}), \
              mock.patch.object(bs.memory_optimizer, "get_top_external_memory_consumers", return_value=[{"name": "chrome", "ram_mb": 1200.0}]):
             c1, r1 = self._req("/api/hardware/model_workbench")
