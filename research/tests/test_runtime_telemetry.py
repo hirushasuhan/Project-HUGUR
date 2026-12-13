@@ -1,4 +1,4 @@
-"""Unit, integration, and security negative-control tests for SSE Runtime Telemetry & VRAM Drawer (T56)."""
+"""Unit, integration, and security negative-control tests for SSE Runtime Telemetry & VRAM Drawer (T57)."""
 
 from __future__ import annotations
 
