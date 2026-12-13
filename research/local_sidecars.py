@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 import os
 import re
 import shutil
@@ -541,47 +542,70 @@ def detect_nvidia_vram_metrics() -> Dict[str, Any]:
         "vram_free_mb": None,
         "vram_used_pct": 0.0,
     }
+    smi: Optional[Path] = None
+    creationflags = 0
     if sys.platform == "win32":
         smi_candidates = [
             Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "nvidia-smi.exe",
             Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "NVIDIA Corporation" / "NVSMI" / "nvidia-smi.exe",
         ]
+        smi = next((p for p in smi_candidates if p.is_file()), None)
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    elif sys.platform.startswith("linux"):
+        for cand in hardware_deep_probe._LINUX_NVIDIA_SMI_CANDIDATES:
+            resolved = hardware_deep_probe._resolve_trusted_linux_path(cand)
+            if resolved is not None:
+                smi = resolved
+                break
+        creationflags = 0
     else:
-        smi_candidates = [
-            Path("/usr/bin/nvidia-smi"),
-            Path("/usr/local/bin/nvidia-smi"),
-        ]
-    smi = next((p for p in smi_candidates if p.is_file()), None)
+        return empty
+
     if smi is None:
         return empty
     try:
         proc = subprocess.run(
             [str(smi), "--query-gpu=memory.total,memory.used,memory.free", "--format=csv,noheader,nounits"],
+            shell=False,
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             timeout=2.0,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            creationflags=creationflags,
         )
         if proc.returncode == 0 and proc.stdout.strip():
-            best: Optional[Tuple[int, int, int]] = None
+            best: Optional[Tuple[int, Optional[int], Optional[int]]] = None
             for line in proc.stdout.strip().splitlines():
                 parts = [p.strip() for p in line.split(",")]
-                if len(parts) < 3:
+                if not parts or not parts[0]:
                     continue
                 try:
-                    tot = int(round(float(parts[0])))
-                    used = int(round(float(parts[1])))
-                    free = int(round(float(parts[2])))
+                    tot_f = float(parts[0])
                 except ValueError:
                     continue
-                if tot <= 0:
+                if not (math.isfinite(tot_f) and tot_f > 0):
                     continue
+                tot = int(tot_f)
+                used: Optional[int] = None
+                free: Optional[int] = None
+                if len(parts) >= 3:
+                    try:
+                        used_f = float(parts[1])
+                        free_f = float(parts[2])
+                        if math.isfinite(used_f) and math.isfinite(free_f):
+                            used = max(0, int(round(used_f)))
+                            free = max(0, int(round(free_f)))
+                    except ValueError:
+                        pass
                 if best is None or tot > best[0]:
-                    best = (tot, max(0, used), max(0, free))
+                    best = (tot, used, free)
             if best is not None:
                 tot, used, free = best
-                pct = round(min(100.0, max(0.0, (used / float(tot)) * 100.0)), 1)
+                pct = (
+                    round(min(100.0, max(0.0, (used / float(tot)) * 100.0)), 1)
+                    if used is not None
+                    else 0.0
+                )
                 return {
                     "vram_total_mb": tot,
                     "vram_used_mb": used,

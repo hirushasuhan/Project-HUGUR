@@ -38,6 +38,10 @@ class TestNvidiaVramMetrics(unittest.TestCase):
     def test_detect_nvidia_vram_metrics_parses_largest_gpu(self):
         fake_proc = MagicMock(returncode=0, stdout="4096, 1024, 3072\n8192, 4915, 3277\n")
         with patch.object(Path, "is_file", return_value=True), patch.object(
+            local_sidecars.hardware_deep_probe,
+            "_resolve_trusted_linux_path",
+            return_value=Path("/usr/bin/nvidia-smi"),
+        ), patch.object(
             local_sidecars.subprocess, "run", return_value=fake_proc
         ):
             m = local_sidecars.detect_nvidia_vram_metrics()
@@ -47,7 +51,11 @@ class TestNvidiaVramMetrics(unittest.TestCase):
         self.assertAlmostEqual(m["vram_used_pct"], 60.0, places=1)
 
     def test_detect_nvidia_vram_metrics_missing_smi_returns_empty(self):
-        with patch.object(Path, "is_file", return_value=False):
+        with patch.object(Path, "is_file", return_value=False), patch.object(
+            local_sidecars.hardware_deep_probe,
+            "_resolve_trusted_linux_path",
+            return_value=None,
+        ):
             m = local_sidecars.detect_nvidia_vram_metrics()
         self.assertIsNone(m["vram_total_mb"])
         self.assertIsNone(m["vram_used_mb"])
