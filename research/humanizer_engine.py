@@ -222,9 +222,11 @@ class OllamaLogprobScorer:
     def pick_fast_model(cls, timeout: float = 0.8) -> Optional[str]:
         """Return a fast local Ollama model name if Ollama is online, else None."""
         try:
-            req = urllib.request.Request(f"{cls.BASE_URL}/api/tags", method="GET")
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
+            try:
+                from research.service_manager import fetch_ollama_tags
+            except ImportError:
+                from service_manager import fetch_ollama_tags
+            data = fetch_ollama_tags(cls.BASE_URL, timeout=timeout)
         except Exception:
             return None
 
