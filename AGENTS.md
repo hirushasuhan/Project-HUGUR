@@ -81,6 +81,23 @@ cargo run -- --conformance ../research/conformance
 cargo build --release
 ```
 
+### Desktop Tauri Shell (`desktop/src-tauri/`)
+```powershell
+cd desktop/src-tauri
+cargo fmt --all --check
+cargo clippy --all-targets -- -D warnings
+cargo check --all-targets
+cargo build
+```
+
+### Desktop OpenUI Bundle (`desktop/openui_bundle/`)
+```powershell
+cd desktop/openui_bundle
+npm ci
+npm run build
+```
+Verify that `npm run build` produces non-empty `desktop/ui/assets/openui/openui-bundle.min.js`, `desktop/ui/assets/openui/openui-styles.css`, and `research/openui_spec.json`.
+
 ### Cross-Repo, Differential & Pin Audits (run from repo root)
 ```powershell
 python tools/check_secrets.py                        # Tracked-file secret leak scanner

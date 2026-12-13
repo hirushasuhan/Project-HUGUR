@@ -341,3 +341,79 @@ jobs:
               print(f'SUCCESS: All {result.testsRun} differential tests passed on Linux with PAI_USE_RUST_CORE={flag_val} ({len(result.skipped)} allowed skips).')
           "
 
+  desktop-ci:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: desktop/openui_bundle/package-lock.json
+
+      - name: Install OpenUI Bundle Dependencies
+        working-directory: desktop/openui_bundle
+        run: |
+          npm ci
+
+      - name: Build OpenUI Bundle
+        working-directory: desktop/openui_bundle
+        run: |
+          npm run build
+
+      - name: Verify OpenUI Build Outputs
+        run: |
+          $outputs = @(
+            "desktop/ui/assets/openui/openui-bundle.min.js",
+            "desktop/ui/assets/openui/openui-styles.css",
+            "research/openui_spec.json"
+          )
+          foreach ($file in $outputs) {
+            if (-not (Test-Path -Path $file -PathType Leaf)) {
+              Write-Error "FATAL: Expected OpenUI build output is missing: $file"
+              exit 1
+            }
+            $size = (Get-Item -Path $file).Length
+            if ($size -le 0) {
+              Write-Error "FATAL: Expected OpenUI build output is empty: $file"
+              exit 1
+            }
+            Write-Host "Verified $file ($size bytes)"
+          }
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Rust desktop build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri
+
+      - name: Rust Desktop Format Check
+        working-directory: desktop/src-tauri
+        run: |
+          cargo fmt --all --check
+
+      - name: Rust Desktop Clippy
+        working-directory: desktop/src-tauri
+        run: |
+          cargo clippy --all-targets -- -D warnings
+
+      - name: Rust Desktop Check
+        working-directory: desktop/src-tauri
+        run: |
+          cargo check --all-targets
+
+      - name: Rust Desktop Build
+        working-directory: desktop/src-tauri
+        run: |
+          cargo build
+
+
