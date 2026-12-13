@@ -4366,12 +4366,22 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
 
     def _send_error_response(self, code: int, message: str) -> None:
         try:
+            # Drain small unread request bodies before closing so Windows Winsock
+            # does not emit TCP RST (WSAECONNRESET) while the client reads the 4xx response.
+            try:
+                content_len = int(self.headers.get("Content-Length", 0) or 0)
+            except (TypeError, ValueError):
+                content_len = 0
+            if 0 < content_len <= 65536 and not getattr(self, "_body_drained", False):
+                self._body_drained = True
+                self.rfile.read(content_len)
             raw = json.dumps({"error": message}).encode("utf-8")
             self.send_response(code)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
             self.wfile.write(raw)
+            self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
             pass
 
@@ -4391,6 +4401,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._send_cors_headers()
             self.end_headers()
             self.wfile.write(raw)
+            self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
             pass
 
@@ -4402,6 +4413,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 self._send_error_response(413, "Payload Too Large")
                 return {}
             if length > 0:
+                self._body_drained = True
                 raw = self.rfile.read(length).decode("utf-8")
                 return json.loads(raw)
         except Exception:

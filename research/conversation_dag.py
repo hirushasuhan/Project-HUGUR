@@ -690,7 +690,18 @@ class ConversationDAG:
         with _DAG_LOCK:
             tmp = target.with_name(f".{target.name}.{uuid.uuid4().hex[:8]}.tmp")
             tmp.write_text(raw_json, encoding="utf-8")
-            os.replace(tmp, target)
+            for attempt in range(4):
+                try:
+                    os.replace(tmp, target)
+                    break
+                except PermissionError:
+                    if attempt == 3:
+                        try:
+                            tmp.unlink(missing_ok=True)
+                        except OSError:
+                            pass
+                        raise
+                    time.sleep(0.02 * (attempt + 1))
         return target
 
     @classmethod

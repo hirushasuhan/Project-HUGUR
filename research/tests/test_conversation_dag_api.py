@@ -163,6 +163,26 @@ class TestConversationDAGTreeOperations(unittest.TestCase):
                 a2.created_at = 1700000000.0
                 self.assertEqual([s.turn_id for s in dag.get_siblings(a1.turn_id)], [a1.turn_id, a2.turn_id])
 
+    def test_save_retries_transient_permission_error_on_replace(self) -> None:
+        """Verifies atomic DAG save tolerates brief Windows file-lock contention on os.replace."""
+        dag = conversation_dag.ConversationDAG(session_id="win_replace_retry")
+        branch = dag.spawn_branch("Retry Branch")
+        dag.append_turn(branch.topic_id, "user", "Hello")
+        real_replace = conversation_dag.os.replace
+        calls = {"count": 0}
+
+        def flaky_replace(src, dst):
+            calls["count"] += 1
+            if calls["count"] == 1:
+                raise PermissionError("simulated transient lock")
+            return real_replace(src, dst)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with mock.patch.object(conversation_dag.os, "replace", side_effect=flaky_replace):
+                saved = dag.save(Path(tmpdir))
+            self.assertEqual(calls["count"], 2)
+            self.assertTrue(saved.is_file())
+
 
 class TestSessionDAGHttpEndpoints(unittest.TestCase):
     """Integration & negative-control tests for authenticated /api/sessions/<id>/* routes."""
