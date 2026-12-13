@@ -533,31 +533,68 @@ def find_sd_cpp_binary() -> Optional[Path]:
     return _find_pinned_binary(names, "stable-diffusion.cpp")
 
 
-def _detect_nvidia_vram_mb() -> Optional[int]:
-    """Queries nvidia-smi cleanly with short timeout (never shell=True)."""
-    if sys.platform != "win32":
-        return None
-    smi_candidates = [
-        Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "nvidia-smi.exe",
-        Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "NVIDIA Corporation" / "NVSMI" / "nvidia-smi.exe",
-    ]
-    smi = next((p for p in smi_candidates if p.is_file()), None)
+def _find_nvidia_smi_binary() -> Optional[Path]:
+    """Locates nvidia-smi safely without shell invocation."""
+    if sys.platform == "win32":
+        smi_candidates = [
+            Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "nvidia-smi.exe",
+            Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "NVIDIA Corporation" / "NVSMI" / "nvidia-smi.exe",
+        ]
+        return next((p for p in smi_candidates if p.is_file()), None)
+    found = shutil.which("nvidia-smi")
+    if found:
+        cand = Path(found)
+        if cand.is_file():
+            return cand
+    return None
+
+
+def _detect_nvidia_vram_stats() -> Optional[Dict[str, int]]:
+    """Queries nvidia-smi for live GPU total, used, and free VRAM in MiB (never shell=True)."""
+    smi = _find_nvidia_smi_binary()
     if smi is None:
         return None
     try:
         proc = subprocess.run(
-            [str(smi), "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
+            [str(smi), "--query-gpu=memory.total,memory.used,memory.free", "--format=csv,noheader,nounits"],
             capture_output=True,
             text=True,
             timeout=2.0,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         if proc.returncode == 0 and proc.stdout.strip():
-            vals = [int(x.strip()) for x in proc.stdout.strip().splitlines() if x.strip().isdigit()]
-            if vals:
-                return max(vals)
+            best: Optional[Dict[str, int]] = None
+            for line in proc.stdout.strip().splitlines():
+                parts = [p.strip() for p in line.split(",")]
+                if len(parts) < 3:
+                    continue
+                try:
+                    total_mb = int(round(float(parts[0])))
+                    used_mb = int(round(float(parts[1])))
+                    free_mb = int(round(float(parts[2])))
+                except ValueError:
+                    continue
+                if total_mb <= 0:
+                    continue
+                cand = {
+                    "vram_total_mb": total_mb,
+                    "vram_used_mb": max(0, used_mb),
+                    "vram_free_mb": max(0, free_mb),
+                }
+                if best is None or cand["vram_total_mb"] > best["vram_total_mb"]:
+                    best = cand
+            if best is not None:
+                return best
     except Exception:
         pass
+    return None
+
+
+def _detect_nvidia_vram_mb() -> Optional[int]:
+    """Queries nvidia-smi cleanly with short timeout (never shell=True) and returns total VRAM MiB."""
+    stats = _detect_nvidia_vram_stats()
+    if stats is not None:
+        return stats["vram_total_mb"]
     return None
 
 

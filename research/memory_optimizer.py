@@ -52,27 +52,71 @@ def trim_own_and_sidecar_working_sets() -> int:
     return memory_probe.trim_current_process_working_set()
 
 
-def list_loaded_ollama_models(timeout: float = 1.2) -> List[str]:
-    """Queries loopback Ollama `/api/ps` for currently VRAM/RAM-resident models."""
+def _model_names_match(a: str, b: str) -> bool:
+    """Case-insensitive model name comparison normalizing optional ':latest' tag."""
+    na = (a or "").strip().lower()
+    nb = (b or "").strip().lower()
+    if not na or not nb:
+        return False
+    if na == nb:
+        return True
+    if ":" not in na and f"{na}:latest" == nb:
+        return True
+    if ":" not in nb and f"{nb}:latest" == na:
+        return True
+    return False
+
+
+def list_loaded_ollama_models_detailed(timeout: float = 1.2) -> List[Dict[str, Any]]:
+    """Queries loopback Ollama `/api/ps` for currently VRAM/RAM-resident models with per-model VRAM sizes."""
     try:
         req = urllib.request.Request("http://127.0.0.1:11434/api/ps", headers={"User-Agent": "PAI-MemOpt/1.0"})
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         with opener.open(req, timeout=timeout) as resp:
             data = json.loads(resp.read(1024 * 1024).decode("utf-8", errors="replace"))
-        return [str(m.get("name") or m.get("model") or "").strip() for m in data.get("models", []) if m]
+        out: List[Dict[str, Any]] = []
+        for m in data.get("models", []):
+            if not isinstance(m, dict):
+                continue
+            name = str(m.get("name") or m.get("model") or "").strip()
+            if not name:
+                continue
+            size_bytes = max(0, int(m.get("size") or 0))
+            size_vram_bytes = max(0, int(m.get("size_vram") or 0))
+            out.append({
+                "name": name,
+                "size_bytes": size_bytes,
+                "size_vram_bytes": size_vram_bytes,
+                "size_mb": round(size_bytes / (1024 * 1024), 1),
+                "size_vram_mb": round(size_vram_bytes / (1024 * 1024), 1),
+                "expires_at": str(m.get("expires_at") or ""),
+            })
+        return out
     except Exception:
         return []
 
 
-def evict_ollama_loaded_models(except_model: Optional[str] = None, timeout: float = 2.0) -> List[str]:
-    """Evicts resident Ollama models from VRAM/RAM immediately using keep_alive=0."""
+def list_loaded_ollama_models(timeout: float = 1.2) -> List[str]:
+    """Queries loopback Ollama `/api/ps` for currently VRAM/RAM-resident model names."""
+    return [m["name"] for m in list_loaded_ollama_models_detailed(timeout=timeout)]
+
+
+def evict_ollama_loaded_models(
+    except_model: Optional[str] = None,
+    timeout: float = 2.0,
+    target_model: Optional[str] = None,
+) -> List[str]:
+    """Evicts resident Ollama models (all, all-except, or one named target_model) using keep_alive=0."""
     loaded = list_loaded_ollama_models(timeout=1.0)
     evicted: List[str] = []
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    except_low = (except_model or "").strip().lower()
+    except_clean = (except_model or "").strip()
+    target_clean = (target_model or "").strip()
 
     for m_name in loaded:
-        if except_low and m_name.lower() == except_low:
+        if target_clean and not _model_names_match(m_name, target_clean):
+            continue
+        if except_clean and _model_names_match(m_name, except_clean):
             continue
         try:
             payload = json.dumps({"model": m_name, "keep_alive": 0, "prompt": "", "stream": False}).encode("utf-8")
@@ -181,23 +225,57 @@ def get_memory_optimizer_status(
     sidecar_mgr: Optional[local_sidecars.SidecarRuntimeManager] = None,
     include_top_apps: bool = False,
 ) -> Dict[str, Any]:
-    """Returns live RAM, VRAM, active resident engines, and optional heavy-app advisory."""
+    """Returns live RAM, VRAM (nvidia-smi or Ollama /api/ps fallback), active resident engines, and optional heavy-app advisory."""
     ram = get_host_ram_stats()
-    vram_mb = local_sidecars._detect_nvidia_vram_mb()
     mgr = sidecar_mgr or local_sidecars.SidecarRuntimeManager()
     llama_up = mgr.is_llama_server_running(timeout=0.35)
-    ollama_loaded = list_loaded_ollama_models(timeout=0.5)
+    ollama_loaded_details = list_loaded_ollama_models_detailed(timeout=0.5)
+    ollama_loaded_names = [m["name"] for m in ollama_loaded_details]
+    ollama_vram_used_mb = round(sum(float(m.get("size_vram_mb") or 0.0) for m in ollama_loaded_details), 1)
+
+    vram_stats = local_sidecars._detect_nvidia_vram_stats()
+    vram_total_mb: Optional[int] = None
+    vram_used_mb: Optional[float] = None
+    vram_free_mb: Optional[float] = None
+    vram_source = "none"
+
+    if isinstance(vram_stats, dict) and vram_stats.get("vram_total_mb"):
+        vram_total_mb = int(vram_stats["vram_total_mb"])
+        vram_used_mb = int(vram_stats.get("vram_used_mb") or 0)
+        vram_free_mb = int(vram_stats.get("vram_free_mb") or max(0, vram_total_mb - vram_used_mb))
+        vram_source = "nvidia-smi"
+    else:
+        fallback_total = local_sidecars._detect_nvidia_vram_mb()
+        if fallback_total:
+            vram_total_mb = int(fallback_total)
+        if ollama_vram_used_mb > 0:
+            vram_used_mb = ollama_vram_used_mb
+            vram_source = "ollama_ps"
+            if vram_total_mb is not None:
+                vram_free_mb = round(max(0.0, float(vram_total_mb) - ollama_vram_used_mb), 1)
+        elif vram_total_mb is not None:
+            vram_used_mb = 0
+            vram_free_mb = vram_total_mb
+            vram_source = "nvidia-smi"
+        else:
+            vram_used_mb = 0.0
+            vram_free_mb = None
+
     active_engines = []
     if llama_up:
         active_engines.append("llama.cpp (Ternary Bonsai 2.5)")
-    if ollama_loaded:
-        active_engines.append(f"Ollama ({', '.join(ollama_loaded)})")
+    if ollama_loaded_names:
+        active_engines.append(f"Ollama ({', '.join(ollama_loaded_names)})")
 
     res = {
         **ram,
-        "vram_mb": vram_mb,
+        "vram_mb": vram_total_mb,
+        "vram_total_mb": vram_total_mb,
+        "vram_used_mb": vram_used_mb,
+        "vram_free_mb": vram_free_mb,
+        "vram_source": vram_source,
         "llama_running": llama_up,
-        "ollama_loaded_models": ollama_loaded,
+        "ollama_loaded_models": ollama_loaded_details,
         "active_engines": active_engines,
         "top_external_apps": get_top_external_memory_consumers(limit=4) if include_top_apps else [],
     }

@@ -541,11 +541,18 @@ function setupNavigation() {
 
   headerModelSelect.addEventListener("change", async (e) => {
     const selected = e.target.value;
+    const shouldPreload = isLocalModelName(selected);
     try {
+      if (shouldPreload) {
+        _pendingPreloadModel = selected;
+        updateModelTriggerStatusBadge();
+      } else {
+        _pendingPreloadModel = null;
+      }
       const res = await fetch(`${API_BASE}/api/models/switch`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ model: selected }),
+        body: JSON.stringify({ model: selected, preload: shouldPreload }),
       });
       const data = await res.json();
       if (data.success) {
@@ -560,9 +567,23 @@ function setupNavigation() {
             pill.classList.remove("active");
           }
         });
-        showToast(`Switched active model to ${selected}`, "success", "Model Changed");
+        if (data.preloading) {
+          _pendingPreloadModel = data.loading_model || selected;
+          updateModelTriggerStatusBadge();
+          triggerActiveMemoryPolling(true);
+          showToast(`Loading ${selected} into GPU memory...`, "info", "Preloading Model");
+        } else {
+          _pendingPreloadModel = null;
+          updateModelTriggerStatusBadge();
+          showToast(`Switched active model to ${selected}`, "success", "Model Changed");
+        }
+      } else {
+        _pendingPreloadModel = null;
+        updateModelTriggerStatusBadge();
       }
     } catch (err) {
+      _pendingPreloadModel = null;
+      updateModelTriggerStatusBadge();
       console.error("Failed to switch model:", err);
       showToast(`Failed to switch model: ${err.message}`, "error");
     }
@@ -7887,18 +7908,32 @@ function renderInstalledModels(models) {
   }
 
   models.forEach((m) => {
+    const residentInfo = getResidentModelEntry(m.name, _lastMemoryStatus);
+    const isResident = Boolean(residentInfo);
+    const vramLabel = (residentInfo && Number(residentInfo.size_vram_mb || 0) > 0)
+      ? `${(Number(residentInfo.size_vram_mb) / 1024).toFixed(1)} GB VRAM`
+      : "";
+
     const card = document.createElement("div");
     card.className = `model-card ${m.is_active ? "active" : ""}`;
     card.innerHTML = `
       <div class="model-card-header">
         <span class="model-name font-mono-target">${escapeHtml(m.name)}</span>
-        ${m.is_active ? `<span class="active-badge">Active</span>` : ""}
+        <div class="model-card-badges">
+          ${isResident ? `<span class="resident-badge" title="${escapeHtml(vramLabel || "Loaded in GPU/RAM memory")}">Resident</span>` : ""}
+          ${m.is_active ? `<span class="active-badge">Active</span>` : ""}
+        </div>
       </div>
       <div class="model-meta">
         <span>Size: ${m.size_gb} GB</span>
+        ${vramLabel ? `<span>&middot; ${escapeHtml(vramLabel)}</span>` : ""}
       </div>
       <div class="model-actions">
         ${!m.is_active ? `<button class="btn btn-secondary btn-sm btn-activate-model" data-name="${escapeHtml(m.name)}">Activate</button>` : ""}
+        ${isResident ? `<button class="btn btn-secondary btn-sm btn-unload-model" data-name="${escapeHtml(m.name)}" title="Unload this model from VRAM without uninstalling from disk">
+          <svg class="btn-icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 5 5 14 19 14 12 5"></polygon><line x1="5" x2="19" y1="19" y2="19"></line></svg>
+          Unload
+        </button>` : ""}
         <button class="btn btn-sm btn-delete-model" data-name="${escapeHtml(m.name)}" title="Uninstall and remove model to free disk space">
           <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
           Uninstall
@@ -7910,6 +7945,13 @@ function renderInstalledModels(models) {
     if (actBtn) {
       actBtn.addEventListener("click", async () => {
         await switchModel(m.name);
+      });
+    }
+
+    const unloadBtn = card.querySelector(".btn-unload-model");
+    if (unloadBtn) {
+      unloadBtn.addEventListener("click", async () => {
+        await ejectLocalModel(m.name, unloadBtn);
       });
     }
 
@@ -8405,6 +8447,7 @@ function updateTriggerLabel(labelText) {
     lbl.textContent = labelText;
     lbl.setAttribute("title", labelText);
   }
+  updateModelTriggerStatusBadge();
 }
 
 function selectCustomModel(modelValue) {
@@ -8753,11 +8796,18 @@ function populateModelSelectors(models) {
 }
 
 async function switchModel(modelName) {
+  const shouldPreload = isLocalModelName(modelName);
   try {
+    if (shouldPreload) {
+      _pendingPreloadModel = modelName;
+      updateModelTriggerStatusBadge();
+    } else {
+      _pendingPreloadModel = null;
+    }
     const res = await fetch(`${API_BASE}/api/models/switch`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ model: modelName }),
+      body: JSON.stringify({ model: modelName, preload: shouldPreload }),
     });
     const data = await res.json();
     if (data.success) {
@@ -8773,10 +8823,24 @@ async function switchModel(modelName) {
           pill.classList.remove("active");
         }
       });
-      showToast(`Model switched to ${modelName}`, "success");
+      if (data.preloading) {
+        _pendingPreloadModel = data.loading_model || modelName;
+        updateModelTriggerStatusBadge();
+        triggerActiveMemoryPolling(true);
+        showToast(`Loading ${modelName} into GPU memory...`, "info", "Preloading Model");
+      } else {
+        _pendingPreloadModel = null;
+        updateModelTriggerStatusBadge();
+        showToast(`Model switched to ${modelName}`, "success");
+      }
       loadInstalledModels();
+    } else {
+      _pendingPreloadModel = null;
+      updateModelTriggerStatusBadge();
     }
   } catch (err) {
+    _pendingPreloadModel = null;
+    updateModelTriggerStatusBadge();
     showToast(`Failed to switch model: ${err.message}`, "error");
   }
 }
@@ -13883,26 +13947,282 @@ async function loadCoworkData() {
 }
 
 // =========================================================================
-// Pre-Inference RAM & VRAM Memory Optimizer UI
+// Pre-Inference RAM & Live VRAM Meter, Preload Status & 1-Click Eject UI
 // =========================================================================
+const MEM_POLL_IDLE_MS = 15000;
+const MEM_POLL_ACTIVE_MS = 5000;
 let _memOptTimer = null;
+let _lastMemoryStatus = null;
+let _pendingPreloadModel = null;
+let _isEjectingModel = false;
+let _memFastPollsRemaining = 0;
 
-async function refreshMemoryOptimizerPill(includeApps = false) {
+function modelNamesMatch(a, b) {
+  const na = String(a || "").trim().toLowerCase();
+  const nb = String(b || "").trim().toLowerCase();
+  if (!na || !nb) return false;
+  if (na === nb) return true;
+  if (!na.includes(":") && `${na}:latest` === nb) return true;
+  if (!nb.includes(":") && `${nb}:latest` === na) return true;
+  return false;
+}
+
+function isLocalModelName(modelName) {
+  const clean = String(modelName || "").trim();
+  if (!clean) return false;
+  const low = clean.toLowerCase();
+  if (low === "auto" || low === "auto:fast" || low === "auto:smart" || low === "fusion") {
+    return false;
+  }
+  const cloudProviders = window.__cloudProviders || [];
+  for (const prov of cloudProviders) {
+    if (Array.isArray(prov.models) && prov.models.some((m) => modelNamesMatch(m, clean))) {
+      return false;
+    }
+  }
+  const configuredCloud = window.__configuredCloudModels || [];
+  if (configuredCloud.some((cm) => modelNamesMatch(cm.model_name, clean))) {
+    return false;
+  }
+  return true;
+}
+
+function getNormalizedLoadedModels(memStatus) {
+  if (!memStatus || !Array.isArray(memStatus.ollama_loaded_models)) return [];
+  return memStatus.ollama_loaded_models
+    .map((entry) => {
+      if (typeof entry === "string") {
+        return { name: entry, size_vram_mb: 0, size_mb: 0 };
+      }
+      if (entry && typeof entry === "object" && entry.name) {
+        return entry;
+      }
+      return null;
+    })
+    .filter(Boolean);
+}
+
+function getResidentModelEntry(modelName, memStatus) {
+  if (!modelName || !memStatus) return null;
+  const loaded = getNormalizedLoadedModels(memStatus);
+  const hit = loaded.find((m) => modelNamesMatch(m.name, modelName));
+  if (hit) return hit;
+  if (memStatus.llama_running) {
+    const low = String(modelName).toLowerCase();
+    if (low.includes("ternary-bonsai") || low.endsWith(".gguf")) {
+      return { name: modelName, size_vram_mb: Number(memStatus.vram_used_mb || 0), size_mb: 0, runtime: "llama.cpp" };
+    }
+  }
+  return null;
+}
+
+function hasAnyResidentLocalModel(memStatus) {
+  if (!memStatus) return false;
+  return getNormalizedLoadedModels(memStatus).length > 0 || Boolean(memStatus.llama_running);
+}
+
+function getResidencySignature(memStatus) {
+  if (!memStatus) return "";
+  const names = getNormalizedLoadedModels(memStatus)
+    .map((m) => `${m.name}:${Number(m.size_vram_mb || 0).toFixed(0)}`)
+    .sort()
+    .join(",");
+  return `${names}|llama:${memStatus.llama_running ? 1 : 0}|load:${memStatus.loading_model || ""}`;
+}
+
+function updateModelTriggerStatusBadge() {
+  const badge = document.getElementById("cmd-model-status-badge");
+  if (!badge) return;
+
+  const current = activeModel || (headerModelSelect ? headerModelSelect.value : "");
+  if (!isLocalModelName(current)) {
+    badge.classList.add("hidden");
+    badge.classList.remove("is-loaded", "is-loading", "is-standby");
+    return;
+  }
+
+  const loadingName = (_lastMemoryStatus && _lastMemoryStatus.loading_model) || _pendingPreloadModel;
+  const isLoading = Boolean(loadingName && modelNamesMatch(loadingName, current));
+  const isLoaded = Boolean(getResidentModelEntry(current, _lastMemoryStatus));
+
+  badge.classList.remove("hidden", "is-loaded", "is-loading", "is-standby");
+  if (isLoading) {
+    badge.textContent = "Loading";
+    badge.classList.add("is-loading");
+    badge.title = `Warming ${current} weights into memory...`;
+  } else if (isLoaded) {
+    badge.textContent = "Loaded";
+    badge.classList.add("is-loaded");
+    badge.title = `${current} is resident in GPU/RAM memory`;
+  } else {
+    badge.textContent = "Standby";
+    badge.classList.add("is-standby");
+    badge.title = `${current} is installed on disk (not loaded in VRAM)`;
+  }
+}
+
+function applyMemoryStatusToUI(data) {
+  if (!data) return;
+  const prevSig = getResidencySignature(_lastMemoryStatus);
+  _lastMemoryStatus = data;
+
+  if (data.loading_model) {
+    _pendingPreloadModel = data.loading_model;
+  } else if (_pendingPreloadModel) {
+    _pendingPreloadModel = null;
+  }
+
   const pill = document.getElementById("header-memory-pill");
   const pillText = document.getElementById("header-memory-text");
+  const barFill = document.getElementById("header-vram-bar-fill");
+  const ejectBtn = document.getElementById("btn-header-eject-model");
+
+  const availRamMb = Number(data.avail_ram_mb || 0);
+  const totalRamMb = Number(data.total_ram_mb || 0);
+  const vramTotalMb = data.vram_total_mb != null ? Number(data.vram_total_mb) : (data.vram_mb != null ? Number(data.vram_mb) : 0);
+  const vramUsedMb = Number(data.vram_used_mb || 0);
+
+  let pct = 0;
+  let label = "RAM --";
+  let tooltip = "Live GPU VRAM & System RAM — Click to open Memory Optimizer";
+
+  if (vramTotalMb > 0) {
+    const usedG = (vramUsedMb / 1024).toFixed(1);
+    const totalG = (vramTotalMb / 1024).toFixed(1);
+    pct = Math.max(0, Math.min(100, (vramUsedMb / vramTotalMb) * 100));
+    label = `VRAM ${usedG}/${totalG}G`;
+    const freeRamG = (availRamMb / 1024).toFixed(1);
+    tooltip = `GPU VRAM: ${usedG} / ${totalG} GB used (${pct.toFixed(0)}%) · System RAM: ${freeRamG} GB free — Click for Memory Optimizer`;
+  } else if (vramUsedMb > 0) {
+    const usedG = (vramUsedMb / 1024).toFixed(1);
+    const freeRamG = (availRamMb / 1024).toFixed(1);
+    label = `VRAM ${usedG}G`;
+    pct = totalRamMb > 0 ? Math.max(8, Math.min(100, (vramUsedMb / totalRamMb) * 100)) : 40;
+    tooltip = `Resident Model VRAM (Ollama): ${usedG} GB · System RAM: ${freeRamG} GB free — Click for Memory Optimizer`;
+  } else if (totalRamMb > 0) {
+    const usedRamMb = Math.max(0, totalRamMb - availRamMb);
+    const usedRamG = (usedRamMb / 1024).toFixed(1);
+    const totalRamG = (totalRamMb / 1024).toFixed(1);
+    pct = Math.max(0, Math.min(100, (usedRamMb / totalRamMb) * 100));
+    label = `RAM ${usedRamG}/${totalRamG}G`;
+    tooltip = `System RAM: ${usedRamG} / ${totalRamG} GB used (${(availRamMb / 1024).toFixed(1)} GB free) — Click for Memory Optimizer`;
+  } else {
+    const freeRamG = (availRamMb / 1024).toFixed(1);
+    label = `RAM ${freeRamG}G`;
+    pct = 0;
+  }
+
+  if (pillText) pillText.textContent = label;
+  if (pill) {
+    pill.title = tooltip;
+    pill.classList.toggle("mem-low", availRamMb > 0 && availRamMb < 1500);
+  }
+  if (barFill) {
+    barFill.style.width = `${pct.toFixed(0)}%`;
+    barFill.classList.toggle("vram-crit", pct >= 95);
+    barFill.classList.toggle("vram-warn", pct >= 80 && pct < 95);
+  }
+
+  const anyResident = hasAnyResidentLocalModel(data);
+  if (ejectBtn) {
+    ejectBtn.classList.toggle("hidden", !anyResident);
+    if (anyResident) {
+      const loadedNames = getNormalizedLoadedModels(data).map((m) => m.name);
+      if (data.llama_running) loadedNames.push("llama.cpp");
+      ejectBtn.title = `Unload resident model(s): ${loadedNames.join(", ")}`;
+    }
+  }
+
+  updateModelTriggerStatusBadge();
+
+  const nextSig = getResidencySignature(data);
+  if (prevSig !== nextSig && Array.isArray(availableModels) && availableModels.length > 0) {
+    renderInstalledModels(availableModels);
+  }
+}
+
+function scheduleNextMemoryPoll() {
+  if (_memOptTimer) {
+    clearTimeout(_memOptTimer);
+    _memOptTimer = null;
+  }
+  const isActiveTransition = Boolean(
+    _isEjectingModel ||
+    _pendingPreloadModel ||
+    (_lastMemoryStatus && _lastMemoryStatus.loading_model) ||
+    _memFastPollsRemaining > 0
+  );
+  const delayMs = isActiveTransition ? MEM_POLL_ACTIVE_MS : MEM_POLL_IDLE_MS;
+  _memOptTimer = setTimeout(async () => {
+    if (_memFastPollsRemaining > 0) _memFastPollsRemaining -= 1;
+    await refreshMemoryOptimizerPill(false);
+    scheduleNextMemoryPoll();
+  }, delayMs);
+}
+
+function triggerActiveMemoryPolling(immediate = false) {
+  _memFastPollsRemaining = Math.max(_memFastPollsRemaining, 2);
+  if (immediate) {
+    refreshMemoryOptimizerPill(false).finally(() => scheduleNextMemoryPoll());
+  } else {
+    scheduleNextMemoryPoll();
+  }
+}
+
+async function refreshMemoryOptimizerPill(includeApps = false) {
   try {
     const res = await fetch(`${API_BASE}/api/system/memory_status${includeApps ? "?apps=1" : ""}`);
     const data = await res.json();
     if (!data || !data.success) return null;
-    const availGb = (Number(data.avail_ram_mb || 0) / 1024).toFixed(1);
-    const vramGb = data.vram_mb ? `${(Number(data.vram_mb) / 1024).toFixed(1)}G` : "CPU";
-    if (pillText) pillText.textContent = `RAM ${availGb}G · ${vramGb}`;
-    if (pill) {
-      pill.classList.toggle("mem-low", Number(data.avail_ram_mb || 0) < 1500);
-    }
+    applyMemoryStatusToUI(data);
     return data;
   } catch (_) {
     return null;
+  }
+}
+
+async function ejectLocalModel(modelName = null, triggerBtn = null) {
+  _isEjectingModel = true;
+  if (triggerBtn) triggerBtn.disabled = true;
+  try {
+    const payload = modelName ? { model: modelName } : {};
+    const res = await fetch(`${API_BASE}/api/models/eject`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (data && data.success) {
+      if (data.memory_status) {
+        applyMemoryStatusToUI(data.memory_status);
+      } else {
+        await refreshMemoryOptimizerPill(false);
+      }
+      const evicted = Array.isArray(data.evicted_models) ? data.evicted_models : [];
+      const stoppedLlama = Boolean(data.stopped_llama);
+      let msg = modelName
+        ? `Unloaded ${modelName} from memory.`
+        : "Resident local model(s) ejected from VRAM.";
+      if (evicted.length > 0 && stoppedLlama) {
+        msg = `Unloaded ${evicted.join(", ")} and stopped llama.cpp sidecar.`;
+      } else if (evicted.length > 0) {
+        msg = `Unloaded ${evicted.join(", ")} from VRAM.`;
+      } else if (stoppedLlama) {
+        msg = "Stopped llama.cpp sidecar and freed VRAM.";
+      }
+      showToast(msg, "success", "Model Ejected");
+      if (Array.isArray(availableModels) && availableModels.length > 0) {
+        renderInstalledModels(availableModels);
+      }
+    } else {
+      showToast((data && data.error) || "Failed to eject model.", "error");
+    }
+  } catch (err) {
+    showToast(`Failed to eject model: ${err.message}`, "error");
+  } finally {
+    _isEjectingModel = false;
+    if (triggerBtn) triggerBtn.disabled = false;
+    triggerActiveMemoryPolling(false);
   }
 }
 
@@ -13916,7 +14236,11 @@ function renderMemoryOptimizerModalState(data) {
   const availMb = Number(data.avail_ram_mb || 0);
   const totalGb = (Number(data.total_ram_mb || 0) / 1024).toFixed(1);
   const availGb = (availMb / 1024).toFixed(2);
-  const vramTxt = data.vram_mb ? `${data.vram_mb} MB` : "Not detected (CPU/Vulkan)";
+  const vramTotalMb = data.vram_total_mb != null ? Number(data.vram_total_mb) : (data.vram_mb != null ? Number(data.vram_mb) : 0);
+  const vramUsedMb = Number(data.vram_used_mb || 0);
+  const vramTxt = vramTotalMb > 0
+    ? `${(vramUsedMb / 1024).toFixed(1)} GB used / ${(vramTotalMb / 1024).toFixed(1)} GB total`
+    : (vramUsedMb > 0 ? `${(vramUsedMb / 1024).toFixed(1)} GB resident (Ollama)` : "Not detected (CPU/Vulkan)");
   const enginesTxt = (data.active_engines && data.active_engines.length)
     ? data.active_engines.join(", ")
     : "Idle (no heavy local engine resident)";
@@ -13997,12 +14321,18 @@ function closeMemoryOptimizerModal() {
 
 function setupMemoryOptimizer() {
   const pill = document.getElementById("header-memory-pill");
+  const ejectBtn = document.getElementById("btn-header-eject-model");
   const btnModelsOpt = document.getElementById("btn-models-optimize-ram");
   const btnClose = document.getElementById("btn-close-mem-opt");
   const btnCancel = document.getElementById("btn-cancel-mem-opt");
   const btnRun = document.getElementById("btn-run-mem-opt");
 
   if (pill) pill.addEventListener("click", openMemoryOptimizerModal);
+  if (ejectBtn) {
+    ejectBtn.addEventListener("click", async () => {
+      await ejectLocalModel(null, ejectBtn);
+    });
+  }
   if (btnModelsOpt) btnModelsOpt.addEventListener("click", openMemoryOptimizerModal);
   if (btnClose) btnClose.addEventListener("click", closeMemoryOptimizerModal);
   if (btnCancel) btnCancel.addEventListener("click", closeMemoryOptimizerModal);
@@ -14038,8 +14368,5 @@ function setupMemoryOptimizer() {
     });
   }
 
-  refreshMemoryOptimizerPill(false);
-  if (!_memOptTimer) {
-    _memOptTimer = setInterval(() => refreshMemoryOptimizerPill(false), 20000);
-  }
+  refreshMemoryOptimizerPill(false).finally(() => scheduleNextMemoryPoll());
 }

@@ -1304,6 +1304,140 @@ def set_current_model(m: str) -> None:
         set_active_cloud_model(m)
 
 
+_VIRTUAL_MODEL_PRESETS = {"auto", "auto:fast", "auto:smart", "fusion"}
+_MODEL_PRELOAD_LOCK = threading.Lock()
+_LOADING_MODEL_NAME: Optional[str] = None
+_LOADING_MODEL_STARTED_AT: float = 0.0
+_LOADING_MODEL_TTL_SEC: float = 180.0
+
+
+def _validate_model_name_param(m: str) -> Tuple[bool, str]:
+    """Rejects control characters or oversized model identifiers."""
+    if len(m) > 200:
+        return False, "Model name exceeds maximum length."
+    if any(ord(c) < 32 or ord(c) == 127 for c in m):
+        return False, "Control characters rejected in model name."
+    return True, ""
+
+
+def _get_loading_model() -> Optional[str]:
+    """Returns the model name currently warming into VRAM/RAM, or None."""
+    global _LOADING_MODEL_NAME, _LOADING_MODEL_STARTED_AT
+    with _MODEL_PRELOAD_LOCK:
+        if _LOADING_MODEL_NAME and (time.time() - _LOADING_MODEL_STARTED_AT) > _LOADING_MODEL_TTL_SEC:
+            _LOADING_MODEL_NAME = None
+            _LOADING_MODEL_STARTED_AT = 0.0
+        return _LOADING_MODEL_NAME
+
+
+def _clear_loading_model(expected_model: Optional[str] = None) -> None:
+    """Clears loading_model state unconditionally or only if it matches expected_model."""
+    global _LOADING_MODEL_NAME, _LOADING_MODEL_STARTED_AT
+    with _MODEL_PRELOAD_LOCK:
+        if expected_model is None or _LOADING_MODEL_NAME == expected_model:
+            _LOADING_MODEL_NAME = None
+            _LOADING_MODEL_STARTED_AT = 0.0
+
+
+def _resolve_local_model_runtime(
+    model_name: str,
+    sidecar_mgr: Optional[SidecarRuntimeManager] = None,
+) -> Tuple[str, Optional[Path]]:
+    """Classifies model_name as ('ollama', None), ('llama.cpp', Path), or ('non_local', None)."""
+    clean = (model_name or "").strip()
+    if not clean or clean.lower() in _VIRTUAL_MODEL_PRESETS or is_cloud_model(clean):
+        return "non_local", None
+    mgr = sidecar_mgr or _get_active_sidecar_manager()
+    try:
+        for entry in mgr.list_installed_gguf_models():
+            if memory_optimizer._model_names_match(str(entry.get("name") or ""), clean):
+                p = Path(str(entry.get("path") or ""))
+                return "llama.cpp", p if p.is_file() else None
+    except Exception:
+        pass
+    if "ternary-bonsai" in clean.lower() or clean.lower().endswith(".gguf"):
+        return "llama.cpp", None
+    return "ollama", None
+
+
+def _preload_local_model_worker(model_name: str, runtime: str, gguf_path: Optional[Path]) -> None:
+    """Background worker that warms local model weights into VRAM/RAM."""
+    try:
+        if runtime == "llama.cpp":
+            mgr = _get_active_sidecar_manager()
+            mgr.ensure_llama_server(model_path=gguf_path, timeout=90.0)
+        elif runtime == "ollama":
+            payload = json.dumps({"model": model_name, "prompt": "", "stream": False}).encode("utf-8")
+            req = urllib.request.Request(
+                "http://127.0.0.1:11434/api/generate",
+                data=payload,
+                headers={"Content-Type": "application/json", "User-Agent": "HUGUR-Preload/1.0"},
+                method="POST",
+            )
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            with opener.open(req, timeout=120.0):
+                pass
+    except Exception as exc:
+        append_log(f"[Preload] Failed to warm model '{model_name}' ({runtime}): {exc}")
+    finally:
+        _clear_loading_model(expected_model=model_name)
+
+
+def _start_async_model_preload(model_name: str) -> bool:
+    """Starts asynchronous weight warming for a local Ollama or llama.cpp model."""
+    global _LOADING_MODEL_NAME, _LOADING_MODEL_STARTED_AT
+    runtime, gguf_path = _resolve_local_model_runtime(model_name)
+    if runtime == "non_local":
+        return False
+    with _MODEL_PRELOAD_LOCK:
+        _LOADING_MODEL_NAME = model_name
+        _LOADING_MODEL_STARTED_AT = time.time()
+    t = threading.Thread(
+        target=_preload_local_model_worker,
+        args=(model_name, runtime, gguf_path),
+        name="hugur_model_preload",
+        daemon=True,
+    )
+    t.start()
+    return True
+
+
+def _eject_local_models(
+    target_model: Optional[str] = None,
+    sidecar_mgr: Optional[SidecarRuntimeManager] = None,
+) -> Dict[str, Any]:
+    """Unloads a named local model or all resident local models without uninstalling weights."""
+    mgr = sidecar_mgr or _get_active_sidecar_manager()
+    clean = (target_model or "").strip()
+    evicted_ollama: List[str] = []
+    stopped_llama = False
+
+    if clean:
+        runtime, _ = _resolve_local_model_runtime(clean, sidecar_mgr=mgr)
+        if runtime == "llama.cpp":
+            if mgr.is_llama_server_running(timeout=0.4) or getattr(mgr, "_llama_proc", None) is not None:
+                mgr.stop_llama_server()
+                stopped_llama = True
+        else:
+            evicted_ollama = memory_optimizer.evict_ollama_loaded_models(target_model=clean)
+        if _get_loading_model() and memory_optimizer._model_names_match(_get_loading_model() or "", clean):
+            _clear_loading_model()
+    else:
+        evicted_ollama = memory_optimizer.evict_ollama_loaded_models()
+        if mgr.is_llama_server_running(timeout=0.4) or getattr(mgr, "_llama_proc", None) is not None:
+            mgr.stop_llama_server()
+            stopped_llama = True
+        _clear_loading_model()
+
+    mem_status = memory_optimizer.get_memory_optimizer_status(sidecar_mgr=mgr, include_top_apps=False)
+    mem_status["loading_model"] = _get_loading_model()
+    return {
+        "evicted_models": evicted_ollama,
+        "stopped_llama": stopped_llama,
+        "memory_status": mem_status,
+    }
+
+
 _CURRENT_ACTIVE_OLLAMA_PATH: Optional[str] = None
 
 
@@ -4676,6 +4810,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 sidecar_mgr=_get_active_sidecar_manager(),
                 include_top_apps=inc_apps,
             )
+            st_mem["loading_model"] = _get_loading_model()
             self._send_json({"success": True, **st_mem})
         # 11b. Model Storage Path & Telemetry
         elif path == "/api/models/storage":
@@ -4870,14 +5005,35 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         self._send_json({"success": True, "path": norm, "name": Path(norm).name or "Workspace"})
                     except Exception as exc:
                         self._send_json({"success": False, "error": f"Invalid path: {exc}"}, status=400)
-        # 3. Model Switch
+        # 3. Model Switch (with optional async local preload)
         elif path == "/api/models/switch":
-            m = body.get("model", "").strip()
-            if m:
-                set_current_model(m)
-                self._send_json({"success": True, "active_model": m})
-            else:
+            m = str(body.get("model") or "").strip()
+            preload = bool(body.get("preload", False))
+            if not m:
                 self._send_json({"success": False, "error": "Model name required"}, status=400)
+            else:
+                ok_m, err_m = _validate_model_name_param(m)
+                if not ok_m:
+                    self._send_json({"success": False, "error": err_m}, status=400)
+                else:
+                    set_current_model(m)
+                    preloading = _start_async_model_preload(m) if preload else False
+                    self._send_json({
+                        "success": True,
+                        "active_model": m,
+                        "preloading": preloading,
+                        "loading_model": _get_loading_model(),
+                    })
+        # 3b. Model Eject (1-click VRAM unload for a named model or all resident local models)
+        elif path == "/api/models/eject":
+            m = str(body.get("model") or "").strip()
+            if m:
+                ok_m, err_m = _validate_model_name_param(m)
+                if not ok_m:
+                    self._send_json({"success": False, "error": err_m}, status=400)
+                    return
+            eject_res = _eject_local_models(target_model=m or None)
+            self._send_json({"success": True, **eject_res})
         # 4. Save Cloud Model (Dynamic Form)
         elif path == "/api/cloud/save_model":
             m_name = body.get("model_name", "").strip()
