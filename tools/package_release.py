@@ -286,21 +286,15 @@ def package_release(
     if hugur_core_bin:
         shutil.copy2(hugur_core_bin, bin_dir / "hugur-core.exe")
 
-    try:
-        if str(repo_root) not in sys.path:
-            sys.path.insert(0, str(repo_root))
-        from packaging.build_launcher import build_launcher
+    if str(repo_root) not in sys.path:
+        sys.path.insert(0, str(repo_root))
+    if str(REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT))
+    from packaging.build_launcher import build_launcher
 
-        built_pai_exe = build_launcher(bin_dir / "pai.exe")
-        shutil.copy2(built_pai_exe, bin_dir / "hugur.exe")
-        print(f"  [Built Native CLI Launchers]: bin/hugur.exe & bin/pai.exe ({built_pai_exe.stat().st_size:,} bytes)")
-    except Exception as launcher_err:
-        print(f"  [WARN] Native CLI launcher build skipped ({launcher_err}); writing CMD shims as fallback")
-        for cli_name, script_name in (("hugur.cmd", "hugur.py"), ("pai.cmd", "pai.py")):
-            (bin_dir / cli_name).write_text(
-                f'@echo off\r\nsetlocal\r\n"%~dp0..\\python\\python.exe" -B "%~dp0..\\research\\{script_name}" %*\r\n',
-                encoding="utf-8",
-            )
+    built_pai_exe = build_launcher(bin_dir / "pai.exe")
+    shutil.copy2(built_pai_exe, bin_dir / "hugur.exe")
+    print(f"  [Built Native CLI Launchers]: bin/hugur.exe & bin/pai.exe ({built_pai_exe.stat().st_size:,} bytes)")
 
     update_path_ps1 = repo_root / "packaging" / "update_path.ps1"
     if update_path_ps1.is_file():

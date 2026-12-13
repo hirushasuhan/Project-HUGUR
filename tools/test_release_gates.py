@@ -20,11 +20,14 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import zipfile
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 TOOLS_DIR = REPO_ROOT / "tools"
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
@@ -117,7 +120,24 @@ class TestReleaseVersionCheck(unittest.TestCase):
             self.assertEqual(rc, 1)
 
 
+def _fake_build_launcher(out_path: Path, *args: object, **kwargs: object) -> Path:
+    """Stub native launcher builder for mock-repo packaging tests."""
+    _ = (args, kwargs)
+    target = Path(out_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(b"MZ-DUMMY-PAI-LAUNCHER-BIN")
+    return target
+
+
 class TestPackageReleaseGates(unittest.TestCase):
+    def setUp(self) -> None:
+        self._launcher_patcher = mock.patch(
+            "packaging.build_launcher.build_launcher",
+            side_effect=_fake_build_launcher,
+        )
+        self._launcher_patcher.start()
+        self.addCleanup(self._launcher_patcher.stop)
+
     def test_packaging_and_smoke_test_pass_on_aligned_repo(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
