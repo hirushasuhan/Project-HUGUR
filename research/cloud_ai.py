@@ -1635,6 +1635,7 @@ def _execute_single_cloud_request(
     images: Optional[List[str]] = None,
     on_token: Optional[Any] = None,
     abort_fn: Optional[Any] = None,
+    top_p: Optional[float] = None,
 ) -> Tuple[bool, str, int]:
     """Execute raw HTTP request against one candidate provider endpoint."""
     prov = candidate["provider"]
@@ -1682,6 +1683,8 @@ def _execute_single_cloud_request(
         "temperature": temperature,
         "max_tokens": effective_max_tokens,
     }
+    if top_p is not None:
+        payload["top_p"] = float(top_p)
     if use_stream:
         payload["stream"] = True
 
@@ -1801,6 +1804,7 @@ def run_model_fusion(
     temperature: float = 0.3,
     max_tokens: int = 2048,
     timeout: float = 45.0,
+    top_p: Optional[float] = None,
 ) -> Tuple[bool, str]:
     """Execute multi-model fusion: concurrently query 2-3 free models and synthesize with a judge model."""
     if not is_internet_enabled():
@@ -1814,13 +1818,13 @@ def run_model_fusion(
 
     if len(unique_provs) < 2:
         # Fall back to single auto request if less than 2 providers configured
-        return query_cloud_ai(prompt, system_prompt, model="auto", temperature=temperature, max_tokens=max_tokens)
+        return query_cloud_ai(prompt, system_prompt, model="auto", temperature=temperature, max_tokens=max_tokens, top_p=top_p)
 
     panel_candidates = list(unique_provs.values())[:3]
     draft_responses: List[Tuple[str, str]] = []
 
     def _worker(cand):
-        ok, res, _ = _execute_single_cloud_request(cand, prompt, system_prompt, temperature, max_tokens, timeout)
+        ok, res, _ = _execute_single_cloud_request(cand, prompt, system_prompt, temperature, max_tokens, timeout, top_p=top_p)
         return cand["provider"], cand["model"], ok, res
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=len(panel_candidates)) as executor:
@@ -1851,7 +1855,7 @@ def run_model_fusion(
     )
 
     judge_cand = panel_candidates[0]
-    ok_j, judge_text, _ = _execute_single_cloud_request(judge_cand, judge_prompt, system_prompt, 0.2, max_tokens, timeout)
+    ok_j, judge_text, _ = _execute_single_cloud_request(judge_cand, judge_prompt, system_prompt, 0.2, max_tokens, timeout, top_p=top_p)
     if ok_j and judge_text:
         return True, judge_text
 
@@ -1872,6 +1876,7 @@ def query_cloud_ai(
     on_token: Optional[Any] = None,
     on_reset: Optional[Any] = None,
     abort_fn: Optional[Any] = None,
+    top_p: Optional[float] = None,
 ) -> Tuple[bool, str]:
     """Execute a chat completion with 4D quota management, in-flight leases, and automatic failover."""
     if not is_internet_enabled():
@@ -1881,7 +1886,7 @@ def query_cloud_ai(
 
     # Virtual 'fusion' model delegation
     if target_model.lower() == "fusion" and not images:
-        return run_model_fusion(prompt, system_prompt, temperature, max_tokens, timeout)
+        return run_model_fusion(prompt, system_prompt, temperature, max_tokens, timeout, top_p=top_p)
 
     candidates = _resolve_candidate_chain(target_model, requested_prov=provider)
     if not candidates:
@@ -1926,6 +1931,7 @@ def query_cloud_ai(
                 images=images,
                 on_token=_wrapped_on_token if callable(on_token) else None,
                 abort_fn=abort_fn,
+                top_p=top_p,
             )
             if ok:
                 est_toks = len(prompt.split()) + len(resp_text.split())

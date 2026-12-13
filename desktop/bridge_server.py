@@ -22,6 +22,7 @@ import hmac
 import io
 import json
 import logging
+import math
 import os
 import platform
 import re
@@ -2934,6 +2935,70 @@ def get_system_preflight() -> Dict[str, Any]:
     }
 
 
+def _parse_inference_params(body: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """Validate and normalize per-chat inference overrides from API request payload.
+
+    Bounds:
+      - 0.0 <= temperature <= 2.0 (default 0.3)
+      - 0.0 < top_p <= 1.0 (default 0.9)
+      - max_tokens: positive integer or None (Auto)
+      - num_ctx: positive integer or None (Auto)
+      - custom_system_prompt: trimmed string up to 8000 chars
+    """
+    src = body if isinstance(body, dict) else {}
+
+    temperature = 0.3
+    raw_temp = src.get("temperature")
+    if raw_temp is not None and raw_temp != "" and not isinstance(raw_temp, bool):
+        try:
+            t_val = float(raw_temp)
+            if math.isfinite(t_val):
+                temperature = round(max(0.0, min(2.0, t_val)), 4)
+        except (TypeError, ValueError):
+            temperature = 0.3
+
+    top_p = 0.9
+    raw_top_p = src.get("top_p")
+    if raw_top_p is not None and raw_top_p != "" and not isinstance(raw_top_p, bool):
+        try:
+            p_val = float(raw_top_p)
+            if math.isfinite(p_val) and p_val > 0.0:
+                top_p = round(min(1.0, p_val), 4)
+        except (TypeError, ValueError):
+            top_p = 0.9
+
+    max_tokens: Optional[int] = None
+    raw_max_tok = src.get("max_tokens")
+    if raw_max_tok is not None and raw_max_tok != "" and not isinstance(raw_max_tok, bool):
+        try:
+            m_val = int(raw_max_tok)
+            if m_val > 0:
+                max_tokens = min(m_val, 131072)
+        except (TypeError, ValueError):
+            max_tokens = None
+
+    num_ctx: Optional[int] = None
+    raw_num_ctx = src.get("num_ctx")
+    if raw_num_ctx is not None and raw_num_ctx != "" and not isinstance(raw_num_ctx, bool):
+        try:
+            c_val = int(raw_num_ctx)
+            if c_val > 0:
+                num_ctx = min(c_val, 262144)
+        except (TypeError, ValueError):
+            num_ctx = None
+
+    raw_sys = src.get("custom_system_prompt")
+    custom_system_prompt = raw_sys.strip()[:8000] if isinstance(raw_sys, str) else ""
+
+    return {
+        "temperature": temperature,
+        "top_p": top_p,
+        "max_tokens": max_tokens,
+        "num_ctx": num_ctx,
+        "custom_system_prompt": custom_system_prompt,
+    }
+
+
 def _execute_local_ollama_query(
     model_name: str,
     prompt: str,
@@ -2943,42 +3008,51 @@ def _execute_local_ollama_query(
     timeout: float = 150.0,
     on_token: Optional[Any] = None,
     abort_fn: Optional[Any] = None,
+    top_p: Optional[float] = None,
+    max_tokens: Optional[int] = None,
 ) -> Tuple[bool, str]:
     """Execute inference against local Ollama server on 127.0.0.1:11434 or llama.cpp sidecar for Ternary Bonsai GGUF."""
     low_m = (model_name or "").strip().lower()
     active_sc = _get_active_sidecar_manager()
+    # Gate 3: Pre-load RAM/VRAM resource admission check & safe ctx clamp for local models (Ollama & llama.cpp)
+    adm = check_runtime_admission(model_name, size_gb=0.0)
+    if not adm["allowed"]:
+        return False, adm["reason"]
+    num_ctx = min(num_ctx, int(adm["recommended_ctx_size"]))
     if low_m.startswith("ternary-bonsai") or low_m in {m["name"].lower() for m in active_sc.list_installed_gguf_models()}:
+        llama_max_tokens = int(max_tokens) if (max_tokens is not None and int(max_tokens) > 0) else min(1200, max(512, num_ctx // 2))
         return active_sc.query_llama_cpp(
             prompt=prompt,
             model_name=model_name,
             temperature=temperature,
-            max_tokens=min(1200, max(512, num_ctx // 2)),
+            max_tokens=llama_max_tokens,
             min_p=0.0,
             timeout=timeout,
             on_token=on_token,
             abort_fn=abort_fn,
+            top_p=top_p,
         )
     # Pre-inference swapper: evict resident llama.cpp / unrelated Ollama models before booting new Ollama model
     try:
         memory_optimizer.prepare_memory_for_engine("ollama", sidecar_mgr=active_sc, target_model=model_name)
     except Exception:
         _log.debug('_execute_local_ollama_query (line 3039) suppressed exception', exc_info=True)
-    # Gate 3: Pre-load RAM/VRAM resource admission check & safe ctx clamp for heavy local Ollama models
-    adm = check_runtime_admission(model_name, size_gb=0.0)
-    if not adm["allowed"]:
-        return False, adm["reason"]
-    num_ctx = min(num_ctx, int(adm["recommended_ctx_size"]))
     ensure_ollama_server(timeout=8.0)
     ollama_url = "http://127.0.0.1:11434/api/generate"
     use_stream = callable(on_token)
+    options: Dict[str, Any] = {
+        "temperature": temperature,
+        "num_ctx": num_ctx,
+    }
+    if top_p is not None:
+        options["top_p"] = float(top_p)
+    if max_tokens is not None and int(max_tokens) > 0:
+        options["num_predict"] = int(max_tokens)
     payload: Dict[str, Any] = {
         "model": model_name,
         "prompt": prompt,
         "stream": use_stream,
-        "options": {
-            "temperature": temperature,
-            "num_ctx": num_ctx,
-        },
+        "options": options,
     }
     if images:
         payload["images"] = images
@@ -3097,6 +3171,8 @@ def _execute_local_with_failover(
     prompt: str,
     *,
     temperature: float = 0.3,
+    top_p: Optional[float] = None,
+    max_tokens: Optional[int] = None,
     images: Optional[List[str]] = None,
     num_ctx: int = 4096,
     timeout: float = 150.0,
@@ -3110,6 +3186,8 @@ def _execute_local_with_failover(
         primary_model,
         prompt,
         temperature=temperature,
+        top_p=top_p,
+        max_tokens=max_tokens,
         images=images,
         num_ctx=num_ctx,
         timeout=timeout,
@@ -3149,6 +3227,8 @@ def _execute_local_with_failover(
                 cand,
                 prompt,
                 temperature=temperature,
+                top_p=top_p,
+                max_tokens=max_tokens,
                 images=images,
                 num_ctx=num_ctx,
                 timeout=timeout,
@@ -3174,6 +3254,8 @@ def run_local_model_fusion(
     prompt: str,
     temperature: float = 0.3,
     num_ctx: int = 4096,
+    top_p: Optional[float] = None,
+    max_tokens: Optional[int] = None,
 ) -> Tuple[bool, str]:
     """
     Execute multi-model fusion using locally installed models:
@@ -3181,10 +3263,12 @@ def run_local_model_fusion(
     2. smart_model (e.g. deepseek-r1:7b) critically analyzes, verifies, and synthesizes the definitive answer.
     """
     ok_fast, fast_text = _execute_local_ollama_query(
-        fast_model, prompt, temperature=temperature, num_ctx=num_ctx, timeout=90.0
+        fast_model, prompt, temperature=temperature, num_ctx=num_ctx, timeout=90.0, top_p=top_p, max_tokens=max_tokens
     )
     if not ok_fast or not fast_text:
-        return _execute_local_ollama_query(smart_model, prompt, temperature=temperature, num_ctx=num_ctx, timeout=180.0)
+        return _execute_local_ollama_query(
+            smart_model, prompt, temperature=temperature, num_ctx=num_ctx, timeout=180.0, top_p=top_p, max_tokens=max_tokens
+        )
 
     synthesis_prompt = (
         f"You are the senior deliberative AI judge in HUGUR Multi-Model Fusion.\n"
@@ -3195,7 +3279,7 @@ def run_local_model_fusion(
         f"and output a comprehensive, highly accurate, well-structured final response directly to the user."
     )
     ok_smart, smart_text = _execute_local_ollama_query(
-        smart_model, synthesis_prompt, temperature=0.2, num_ctx=num_ctx, timeout=180.0
+        smart_model, synthesis_prompt, temperature=0.2, num_ctx=num_ctx, timeout=180.0, top_p=top_p, max_tokens=max_tokens
     )
     if ok_smart and smart_text:
         return True, smart_text
@@ -8734,6 +8818,13 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         else:
             station_active_model_label = f"{model} (HUGUR Multi-Model Router)"
 
+        inf_params = _parse_inference_params(body)
+        temp_val = inf_params["temperature"]
+        top_p_val = inf_params["top_p"]
+        max_tokens_override = inf_params["max_tokens"]
+        num_ctx_override = inf_params["num_ctx"]
+        custom_sys_prompt = inf_params["custom_system_prompt"]
+
         # Build full cognitive system prompt with invariant KV prefix + dynamic mode tail
         cognitive_system_prompt = format_cognitive_system_prompt(
             clock_context=clock_str,
@@ -8745,6 +8836,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             oververbosity=3,
             active_model=station_active_model_label,
             context_mode_directive=context_mode_eval.directive,
+            custom_system_prompt=custom_sys_prompt,
         )
 
         puzzle_eval = detect_puzzle_or_constraints(raw_prompt)
@@ -8772,8 +8864,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             deep_mode=is_deep_think,
             has_project=bool(project_path),
         )
-        ctx_size = ctx_budget.num_ctx
-        temp_val = float(body.get("temperature", 0.3))
+        ctx_size = num_ctx_override if num_ctx_override is not None else ctx_budget.num_ctx
+        cloud_max_tokens = max_tokens_override if max_tokens_override is not None else ctx_budget.max_tokens
         deep_graph_mermaid = ""
 
         ui_mode_req = str(body.get("ui_mode") or "auto").strip().lower()
@@ -8915,6 +9007,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     installed_names,
                     combined_p,
                     temperature=temp_val,
+                    top_p=top_p_val,
+                    max_tokens=max_tokens_override,
                     images=images_for_ollama,
                     num_ctx=ctx_size,
                     on_token=cb,
@@ -8928,7 +9022,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     prompt=combined_p,
                     model=model,
                     temperature=temp_val,
-                    max_tokens=ctx_budget.max_tokens,
+                    top_p=top_p_val,
+                    max_tokens=cloud_max_tokens,
                     on_token=cb,
                 )
                 if ok_c and str(rep_c).strip():
@@ -8940,6 +9035,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     installed_names,
                     combined_p,
                     temperature=temp_val,
+                    top_p=top_p_val,
+                    max_tokens=max_tokens_override,
                     images=images_for_ollama,
                     num_ctx=ctx_size,
                     on_token=cb,
@@ -9073,6 +9170,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 installed_names,
                 prompt,
                 temperature=temp_val,
+                top_p=top_p_val,
+                max_tokens=max_tokens_override,
                 images=images_for_ollama,
                 num_ctx=ctx_size,
                 on_token=stream_cb,
@@ -9094,6 +9193,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     prompt=prompt,
                     model=model,
                     temperature=temp_val,
+                    top_p=top_p_val,
+                    max_tokens=cloud_max_tokens,
                     on_token=stream_cb,
                     on_reset=reset_cb,
                     abort_fn=abort_cb,
@@ -9115,7 +9216,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         actual_model_used = f"fusion({fast_m}+{smart_m})"
                         ok_f, res_f = run_local_model_fusion(
                             fast_m, smart_m, prompt,
-                            temperature=temp_val, num_ctx=ctx_size
+                            temperature=temp_val, num_ctx=ctx_size, top_p=top_p_val, max_tokens=max_tokens_override
                         )
                         if ok_f:
                             reply_text = res_f
@@ -9128,6 +9229,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                             installed_names,
                             prompt,
                             temperature=temp_val,
+                            top_p=top_p_val,
+                            max_tokens=max_tokens_override,
                             images=images_for_ollama,
                             num_ctx=ctx_size,
                             on_token=stream_cb,
@@ -9147,7 +9250,14 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         )
                     else:
                         # Neither cloud keys nor local models installed
-                        ok_cloud, res_cloud = query_cloud_ai(prompt=prompt, model=model, temperature=temp_val, on_token=stream_cb)
+                        ok_cloud, res_cloud = query_cloud_ai(
+                            prompt=prompt,
+                            model=model,
+                            temperature=temp_val,
+                            top_p=top_p_val,
+                            max_tokens=cloud_max_tokens,
+                            on_token=stream_cb,
+                        )
                         if ok_cloud:
                             reply_text = res_cloud
                         else:
@@ -9169,6 +9279,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         installed_names,
                         prompt,
                         temperature=temp_val,
+                        top_p=top_p_val,
+                        max_tokens=max_tokens_override,
                         images=images_for_ollama,
                         num_ctx=ctx_size,
                         on_token=stream_cb,
@@ -9191,6 +9303,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     prompt=prompt,
                     model=model,
                     temperature=temp_val,
+                    top_p=top_p_val,
+                    max_tokens=cloud_max_tokens,
                     on_token=stream_cb,
                     on_reset=reset_cb,
                     abort_fn=abort_cb,
@@ -9213,6 +9327,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                             installed_names,
                             prompt,
                             temperature=temp_val,
+                            top_p=top_p_val,
+                            max_tokens=max_tokens_override,
                             images=images_for_ollama,
                             num_ctx=ctx_size,
                             on_token=stream_cb,
@@ -9249,6 +9365,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 installed_names,
                 prompt,
                 temperature=temp_val,
+                top_p=top_p_val,
+                max_tokens=max_tokens_override,
                 images=images_for_ollama,
                 num_ctx=ctx_size,
                 on_token=stream_cb,

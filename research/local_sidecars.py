@@ -929,6 +929,7 @@ class SidecarRuntimeManager:
         on_token: Optional[Any] = None,
         on_reasoning: Optional[Any] = None,
         abort_fn: Optional[Any] = None,
+        top_p: Optional[float] = None,
     ) -> Tuple[bool, str]:
         """Queries loopback llama.cpp via SSE streaming with per-token stall tolerance & 503/500 resilience."""
         endpoint = _validate_loopback_url(self.llama_endpoint) + "/v1/chat/completions"
@@ -943,7 +944,7 @@ class SidecarRuntimeManager:
 
         self._last_llama_used_ts = time.time()
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        safe_max_tokens = max(256, min(int(max_tokens), 4096))
+        safe_max_tokens = max(1, min(int(max_tokens), 32768))
         cur_prompt = self._clamp_prompt_for_ctx(prompt, max_chars=9200)
         trimmed_on_err = False
         per_token_timeout = max(20.0, min(float(timeout), 60.0))
@@ -956,6 +957,8 @@ class SidecarRuntimeManager:
                 "max_tokens": safe_max_tokens,
                 "stream": True,
             }
+            if top_p is not None:
+                payload["top_p"] = float(top_p)
             if min_p and float(min_p) > 0.0:
                 payload["min_p"] = float(min_p)
             req = urllib.request.Request(

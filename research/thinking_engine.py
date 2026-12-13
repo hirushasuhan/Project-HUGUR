@@ -386,6 +386,7 @@ def format_cognitive_system_prompt(
     oververbosity: int = 3,
     active_model: str = "HUGUR",
     context_mode_directive: str = "",
+    custom_system_prompt: str = "",
 ) -> str:
     """Assembles an Anthropic-grade modular XML cognitive system prompt.
 
@@ -398,6 +399,15 @@ def format_cognitive_system_prompt(
     skills_block = f"<learned_skills>\n{skills_context.strip()}\n</learned_skills>\n" if skills_context else ""
     history_block = f"<conversation_history>\n{history_context.strip()}\n</conversation_history>\n" if history_context else ""
     voice_block = f"<user_voice_profile>\n{user_voice_profile.strip()}\n</user_voice_profile>\n" if user_voice_profile else ""
+    clean_custom_sys = (custom_system_prompt or "").strip()[:8000]
+    if clean_custom_sys:
+        clean_custom_sys = re.sub(
+            r"</?(user_system_prompt|pai_cognitive_core)\b[^>]*>",
+            "",
+            clean_custom_sys,
+            flags=re.IGNORECASE,
+        ).strip()
+    user_sys_block = f"<user_system_prompt>\n{clean_custom_sys}\n</user_system_prompt>\n" if clean_custom_sys else ""
     if not internet_enabled:
         internet_str = (
             "Disabled (Fully offline local execution without internet access). "
@@ -482,6 +492,7 @@ def format_cognitive_system_prompt(
         skills_block.rstrip() if skills_block else "",
         history_block.rstrip() if history_block else "",
         voice_block.rstrip() if voice_block else "",
+        user_sys_block.rstrip() if user_sys_block else "",
         "</pai_cognitive_core>",
     ]
 
