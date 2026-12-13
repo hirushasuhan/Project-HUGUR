@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
 use crate::ed25519;
 
@@ -22,6 +22,18 @@ pub const MANIFEST: &str = "manifest.json";
 pub const SIGNATURE: &str = "manifest.sig";
 pub const MAX_MANIFEST_BYTES: usize = 1024 * 1024; // 1 MiB
 pub const MAX_SIGNATURE_BYTES: usize = 256;
+
+/// Compile-time embedded trust root generated from `research/trust.json` by `core/build.rs`.
+pub const EMBEDDED_TRUST_JSON: &str =
+    include_str!(concat!(env!("OUT_DIR"), "/embedded_trust.json"));
+
+/// Parses and validates the compile-time embedded trust root configuration.
+pub fn embedded_trust_config() -> Result<TrustConfig, UpdaterError> {
+    let trust: TrustConfig = serde_json::from_str(EMBEDDED_TRUST_JSON)
+        .map_err(|e| UpdaterError::new(format!("embedded trust config malformed: {}", e)))?;
+    validate_trust_config(&trust)?;
+    Ok(trust)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpdaterError(pub String);
@@ -291,14 +303,13 @@ fn read_bounded_regular_file(
     Ok(buf)
 }
 
-/// Verifies a staged or distribution release directory against trusted signing keys and pinned constitution.
-pub fn verify_release(
+/// Verifies `manifest.sig` against `trust` over the exact bytes of `manifest.json`,
+/// rejecting symlinks, non-regular files, oversized manifests or signatures, invalid
+/// signatures, format mismatches, Constitution hash mismatches, and empty file maps.
+pub fn verify_signed_manifest(
     release_dir: &Path,
     trust: &TrustConfig,
-    expected_product: &str,
-    check_rollback: bool,
-    highest_seen_version: Option<&str>,
-) -> Result<VerifiedRelease, UpdaterError> {
+) -> Result<(Manifest, Value, String), UpdaterError> {
     // Eagerly validate trust configuration: all keys (including revoked ones) must be valid and non-small-order
     validate_trust_config(trust)?;
 
@@ -351,14 +362,124 @@ pub fn verify_release(
     let manifest: Manifest = serde_json::from_value(manifest_val.clone())
         .map_err(|_| UpdaterError::new("malformed manifest"))?;
 
-    if manifest.product != expected_product {
-        return Err(UpdaterError::new("wrong manifest format or product"));
-    }
-
     if manifest.constitution_sha256 != trust.constitution_sha256 {
         return Err(UpdaterError::new(
             "Constitution hash differs from the pinned trust-root value",
         ));
+    }
+
+    if manifest.files.is_empty() {
+        return Err(UpdaterError::new("manifest lists no files"));
+    }
+
+    Ok((manifest, manifest_val, key_id))
+}
+
+/// Verifies a single file listed in a verified `Manifest` against its size and SHA-256 digest,
+/// rejecting path traversal, symlinks, directory escapes, and TOCTOU replacements.
+pub fn verify_manifest_file(
+    root: &Path,
+    manifest: &Manifest,
+    rel: &str,
+) -> Result<(PathBuf, String), UpdaterError> {
+    let meta = manifest
+        .files
+        .get(rel)
+        .ok_or_else(|| UpdaterError::new(format!("file not listed in manifest: {}", rel)))?;
+
+    if rel.starts_with('/') || rel.starts_with('\\') || rel.contains('\\') || rel.contains(':') {
+        return Err(UpdaterError::new(format!(
+            "unsafe path in manifest: {:?}",
+            rel
+        )));
+    }
+    let parts: Vec<&str> = rel.split('/').collect();
+    if parts.iter().any(|&p| p == ".." || p == "." || p.is_empty()) {
+        return Err(UpdaterError::new(format!(
+            "unsafe path in manifest: {:?}",
+            rel
+        )));
+    }
+
+    let mut full_path = root.to_path_buf();
+    for p in &parts {
+        full_path.push(p);
+    }
+
+    if !full_path.exists() {
+        return Err(UpdaterError::new(format!("listed file missing: {}", rel)));
+    }
+
+    // Symlink check
+    let sym_meta =
+        fs::symlink_metadata(&full_path).map_err(|e| UpdaterError::new(e.to_string()))?;
+    if sym_meta.file_type().is_symlink() {
+        return Err(UpdaterError::new(format!(
+            "path escapes release directory: {:?}",
+            rel
+        )));
+    }
+
+    let canon_full = full_path
+        .canonicalize()
+        .map_err(|e| UpdaterError::new(e.to_string()))?;
+    if !canon_full.starts_with(root) {
+        return Err(UpdaterError::new(format!(
+            "path escapes release directory: {:?}",
+            rel
+        )));
+    }
+
+    if !is_valid_sha256_hex(&meta.sha256) {
+        return Err(UpdaterError::new(format!("bad digest entry for {}", rel)));
+    }
+
+    let file = fs::File::open(&canon_full)
+        .map_err(|_| UpdaterError::new(format!("listed file missing: {}", rel)))?;
+    let file_meta = file
+        .metadata()
+        .map_err(|e| UpdaterError::new(e.to_string()))?;
+    if !file_meta.file_type().is_file() {
+        return Err(UpdaterError::new(format!("listed file missing: {}", rel)));
+    }
+    if file_meta.len() != meta.size {
+        return Err(UpdaterError::new(format!("size mismatch: {}", rel)));
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (file_meta.dev(), file_meta.ino()) != (sym_meta.dev(), sym_meta.ino()) {
+            return Err(UpdaterError::new(format!(
+                "listed file replaced during verification: {}",
+                rel
+            )));
+        }
+    }
+
+    let actual_sha = sha256_from_file(file, &canon_full)?;
+    if actual_sha != meta.sha256 {
+        return Err(UpdaterError::new(format!(
+            "SHA-256 mismatch (tampered?): {}",
+            rel
+        )));
+    }
+
+    Ok((canon_full, meta.sha256.clone()))
+}
+
+/// Verifies a staged or distribution release directory against trusted signing keys and pinned constitution.
+pub fn verify_release(
+    release_dir: &Path,
+    trust: &TrustConfig,
+    expected_product: &str,
+    check_rollback: bool,
+    highest_seen_version: Option<&str>,
+) -> Result<VerifiedRelease, UpdaterError> {
+    let (manifest, manifest_val, key_id) = verify_signed_manifest(release_dir, trust)?;
+
+    if manifest.product != expected_product {
+        return Err(UpdaterError::new("wrong manifest format or product"));
     }
 
     let v = parse_version(&manifest.version)?;
@@ -374,93 +495,12 @@ pub fn verify_release(
         }
     }
 
-    if manifest.files.is_empty() {
-        return Err(UpdaterError::new("manifest lists no files"));
-    }
-
     let root = release_dir
         .canonicalize()
         .map_err(|e| UpdaterError::new(e.to_string()))?;
 
-    for (rel, meta) in &manifest.files {
-        if rel.starts_with('/') || rel.starts_with('\\') || rel.contains('\\') || rel.contains(':')
-        {
-            return Err(UpdaterError::new(format!(
-                "unsafe path in manifest: {:?}",
-                rel
-            )));
-        }
-        let parts: Vec<&str> = rel.split('/').collect();
-        if parts.iter().any(|&p| p == ".." || p == "." || p.is_empty()) {
-            return Err(UpdaterError::new(format!(
-                "unsafe path in manifest: {:?}",
-                rel
-            )));
-        }
-
-        let mut full_path = root.clone();
-        for p in &parts {
-            full_path.push(p);
-        }
-
-        if !full_path.exists() {
-            return Err(UpdaterError::new(format!("listed file missing: {}", rel)));
-        }
-
-        // Symlink check
-        let sym_meta =
-            fs::symlink_metadata(&full_path).map_err(|e| UpdaterError::new(e.to_string()))?;
-        if sym_meta.file_type().is_symlink() {
-            return Err(UpdaterError::new(format!(
-                "path escapes release directory: {:?}",
-                rel
-            )));
-        }
-
-        let canon_full = full_path
-            .canonicalize()
-            .map_err(|e| UpdaterError::new(e.to_string()))?;
-        if !canon_full.starts_with(&root) {
-            return Err(UpdaterError::new(format!(
-                "path escapes release directory: {:?}",
-                rel
-            )));
-        }
-
-        if !is_valid_sha256_hex(&meta.sha256) {
-            return Err(UpdaterError::new(format!("bad digest entry for {}", rel)));
-        }
-
-        let file = fs::File::open(&canon_full)
-            .map_err(|_| UpdaterError::new(format!("listed file missing: {}", rel)))?;
-        let file_meta = file
-            .metadata()
-            .map_err(|e| UpdaterError::new(e.to_string()))?;
-        if !file_meta.file_type().is_file() {
-            return Err(UpdaterError::new(format!("listed file missing: {}", rel)));
-        }
-        if file_meta.len() != meta.size {
-            return Err(UpdaterError::new(format!("size mismatch: {}", rel)));
-        }
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            if (file_meta.dev(), file_meta.ino()) != (sym_meta.dev(), sym_meta.ino()) {
-                return Err(UpdaterError::new(format!(
-                    "listed file replaced during verification: {}",
-                    rel
-                )));
-            }
-        }
-
-        let actual_sha = sha256_from_file(file, &canon_full)?;
-        if actual_sha != meta.sha256 {
-            return Err(UpdaterError::new(format!(
-                "SHA-256 mismatch (tampered?): {}",
-                rel
-            )));
-        }
+    for rel in manifest.files.keys() {
+        verify_manifest_file(&root, &manifest, rel)?;
     }
 
     // Check for unlisted files in release directory via non-following walk
