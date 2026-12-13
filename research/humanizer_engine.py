@@ -20,6 +20,7 @@ Synthesizes four reference methodologies plus local neural logprob scoring:
 
 from __future__ import annotations
 
+import bisect
 import hashlib
 import json
 import lzma
@@ -560,6 +561,11 @@ AI_BUZZWORD_REPLACEMENTS: Dict[str, Tuple[str, str]] = {
     "heretofore": ("until now", "so far"),
 }
 
+_BUZZWORD_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = tuple(
+    (phrase, re.compile(rf"\b{re.escape(phrase)}\b", re.IGNORECASE))
+    for phrase in sorted(AI_BUZZWORD_REPLACEMENTS.keys(), key=len, reverse=True)
+)
+
 # Morphological + curated adjective-noun stacking detector (Copyleaks/Turnitin cue)
 _LLM_ADJECTIVES = (
     "immense|notable|deep|magnificent|towering|gentle|natural|massive|dense|tropical|"
@@ -737,6 +743,31 @@ CONTRACTIONS_MAP: Dict[str, str] = {
     "we are": "we're",
     "you are": "you're",
 }
+
+_CONTRACTION_PATTERNS: Tuple[Tuple[str, str, re.Pattern[str]], ...] = tuple(
+    (full_form, short_form, re.compile(rf"\b{re.escape(full_form)}\b", re.IGNORECASE))
+    for full_form, short_form in CONTRACTIONS_MAP.items()
+)
+
+_CORRELATIVE_RE = re.compile(r"\bnot\s+(?:only|just|merely|simply)\b", re.IGNORECASE)
+_LITOTES_RE = re.compile(
+    r"\b(?:never\s+fail(?:s|ed)?\s+to|no\s+ordinary|nothing\s+(?:else|short\s+of)|can(?:'t|not)\s+be\s+replaced|couldn't\s+be\s+replaced)\b",
+    re.IGNORECASE,
+)
+_IMPLICIT_NEG_RE = re.compile(
+    r"\b(?:irreplaceable|impossible|unmatched|unable|without|lack(?:ing|s)?|beyond|hardly|rarely)\b",
+    re.IGNORECASE,
+)
+_TRIAD_CTX_RE = re.compile(
+    r"\b([a-zA-Z-]{3,20}),\s+([a-zA-Z-]{3,20}),\s+and\s+([a-zA-Z-]{3,20})(\s+[a-z]{3,})?"
+)
+_EM_DASH_PAIR_RE = re.compile(r"\s*(?:—|--)\s*([^—\n]{3,70}?)\s*(?:—|--)\s*")
+_EM_DASH_SINGLE_RE = re.compile(r"\s*(?:—|--)\s*")
+_DOUBLE_COMMA_RE = re.compile(r",\s*,")
+_FIX_A_AN_RE = re.compile(r"\b(an?)\s+([A-Za-z][A-Za-z-]*)\b")
+_SPACE_BEFORE_PUNCT_RE = re.compile(r"\s+([,.;:!?])")
+_MULTI_DOT_RE = re.compile(r"\.\.+")
+_MULTI_SPACE_RE = re.compile(r"\s{2,}")
 
 
 # ---------------------------------------------------------------------------
@@ -986,26 +1017,17 @@ class SemanticGuard:
             1.0 if not orig_anchors else max(0.0, (len(orig_anchors) - len(missing)) / len(orig_anchors))
         )
 
-        correlative_re = re.compile(r"\bnot\s+(?:only|just|merely|simply)\b", re.IGNORECASE)
-        litotes_re = re.compile(
-            r"\b(?:never\s+fail(?:s|ed)?\s+to|no\s+ordinary|nothing\s+(?:else|short\s+of)|can(?:'t|not)\s+be\s+replaced|couldn't\s+be\s+replaced)\b",
-            re.IGNORECASE,
-        )
-        implicit_neg_re = re.compile(
-            r"\b(?:irreplaceable|impossible|unmatched|unable|without|lack(?:ing|s)?|beyond|hardly|rarely)\b",
-            re.IGNORECASE,
-        )
-        orig_neg_src = correlative_re.sub("", original)
-        cand_neg_src = correlative_re.sub("", candidate)
+        orig_neg_src = _CORRELATIVE_RE.sub("", original)
+        cand_neg_src = _CORRELATIVE_RE.sub("", candidate)
         if allow_heavy_paraphrase:
-            cand_neg_src = litotes_re.sub("", cand_neg_src)
+            cand_neg_src = _LITOTES_RE.sub("", cand_neg_src)
         orig_words = [w.lower() for w in tokenize_words(original)]
         cand_words = [w.lower() for w in tokenize_words(candidate)]
         orig_neg = sum(1 for w in tokenize_words(orig_neg_src) if w.lower() in NEGATION_WORDS)
         cand_neg = sum(1 for w in tokenize_words(cand_neg_src) if w.lower() in NEGATION_WORDS)
 
         polarity_warnings: List[str] = []
-        implicit_neg_credit = 1 if (allow_heavy_paraphrase and orig_neg == 0 and implicit_neg_re.search(original)) else 0
+        implicit_neg_credit = 1 if (allow_heavy_paraphrase and orig_neg == 0 and _IMPLICIT_NEG_RE.search(original)) else 0
         if orig_neg > cand_neg or (cand_neg - orig_neg) > implicit_neg_credit:
             polarity_warnings.append(
                 f"Negation marker count shifted ({orig_neg} -> {cand_neg}); verify polarity."
@@ -1177,15 +1199,22 @@ class PyODStylometricScorer:
         lower_text = text.lower()
         patterns_found: List[Dict[str, Any]] = []
         vocab_hits = 0
-        matched_spans: List[Tuple[int, int]] = []
+        span_starts: List[int] = []
+        span_ends: List[int] = []
 
-        for phrase in sorted(AI_BUZZWORD_REPLACEMENTS.keys(), key=len, reverse=True):
-            pat = re.compile(rf"\b{re.escape(phrase)}\b", re.IGNORECASE)
+        for phrase, pat in _BUZZWORD_PATTERNS:
+            if phrase not in lower_text:
+                continue
             non_overlapping: List[re.Match[str]] = []
             for m in pat.finditer(text):
-                if any(not (m.end() <= s0 or m.start() >= e0) for s0, e0 in matched_spans):
+                start, end = m.start(), m.end()
+                pos = bisect.bisect_left(span_starts, start)
+                if (pos > 0 and span_ends[pos - 1] > start) or (
+                    pos < len(span_starts) and span_starts[pos] < end
+                ):
                     continue
-                matched_spans.append((m.start(), m.end()))
+                span_starts.insert(pos, start)
+                span_ends.insert(pos, end)
                 non_overlapping.append(m)
             if non_overlapping:
                 vocab_hits += len(non_overlapping)
@@ -1540,8 +1569,9 @@ class AIDetector:
             s_flags: List[str] = []
             s_score = scores["ai_probability"] * 0.42
 
-            for phrase in sorted(AI_BUZZWORD_REPLACEMENTS.keys(), key=len, reverse=True):
-                if re.search(rf"\b{re.escape(phrase)}\b", sent, re.IGNORECASE):
+            sent_lower = sent.lower()
+            for phrase, pat in _BUZZWORD_PATTERNS:
+                if phrase in sent_lower and pat.search(sent):
                     s_flags.append(f"AI phrase: '{phrase}'")
                     s_score += 17.0
                     if len(s_flags) >= 4:
@@ -1877,10 +1907,6 @@ class TextHumanizer:
             s = CJK_NEGATIVE_PARALLEL_RE.sub(r"\1，同时也\2", s)
 
         if strength in ("balanced", "strong"):
-            triad_ctx_re = re.compile(
-                r"\b([a-zA-Z-]{3,20}),\s+([a-zA-Z-]{3,20}),\s+and\s+([a-zA-Z-]{3,20})(\s+[a-z]{3,})?"
-            )
-
             def _break_triad(m: re.Match[str]) -> str:
                 a, b, c = m.group(1), m.group(2), m.group(3)
                 after = m.group(4) or ""
@@ -1890,17 +1916,16 @@ class TextHumanizer:
                     return f"{a} and {b}, plus {c}"
                 return f"{a} and {b}, along with {c}"
 
-            s = triad_ctx_re.sub(_break_triad, s, count=1)
+            s = _TRIAD_CTX_RE.sub(_break_triad, s, count=1)
 
         if tone in ("standard", "casual") and "as well as" in s.lower():
             s = re.sub(r",?\s*\bas well as\b\s*", ", and ", s, flags=re.IGNORECASE)
 
         if "—" in s or " -- " in s:
-            pair_rx = re.compile(r"\s*(?:—|--)\s*([^—\n]{3,70}?)\s*(?:—|--)\s*")
-            if pair_rx.search(s):
-                s = pair_rx.sub(r", \1, ", s)
-            s = re.sub(r"\s*(?:—|--)\s*", ", ", s)
-            s = re.sub(r",\s*,", ",", s)
+            if _EM_DASH_PAIR_RE.search(s):
+                s = _EM_DASH_PAIR_RE.sub(r", \1, ", s)
+            s = _EM_DASH_SINGLE_RE.sub(", ", s)
+            s = _DOUBLE_COMMA_RE.sub(",", s)
 
         for nom_rx, nom_rep in NOMINALIZATION_PATTERNS:
             if nom_rx.search(s):
@@ -1989,9 +2014,9 @@ class TextHumanizer:
                 punct = inv_m.group(4)
                 s = f"{_ensure_capital_start(conj)} {sub_c}, {_lowercase_lead(main_c)}{punct}"
 
-        for phrase in sorted(AI_BUZZWORD_REPLACEMENTS.keys(), key=len, reverse=True):
-            pat = re.compile(rf"\b{re.escape(phrase)}\b", re.IGNORECASE)
-            if pat.search(s):
+        s_lower = s.lower()
+        for phrase, pat in _BUZZWORD_PATTERNS:
+            if phrase in s_lower and pat.search(s):
                 choices = cls.SAFE_ALTERNATIVES.get(phrase)
                 if choices:
                     if tone in ("academic", "technical"):
@@ -2002,16 +2027,18 @@ class TextHumanizer:
                     acad_rep, cas_rep = AI_BUZZWORD_REPLACEMENTS[phrase]
                     pick = acad_rep if tone in ("academic", "technical") else cas_rep
                 s = pat.sub(lambda m: _match_case(m.group(0), pick), s)
+                s_lower = s.lower()
 
         for cjk_k, cjk_v in CJK_AI_REPLACEMENTS.items():
             if cjk_k in s:
                 s = s.replace(cjk_k, cjk_v)
 
         if tone in ("standard", "casual") and strength in ("balanced", "strong"):
-            for full_form, short_form in CONTRACTIONS_MAP.items():
-                rx_c = re.compile(rf"\b{re.escape(full_form)}\b", re.IGNORECASE)
-                if rx_c.search(s):
+            s_lower = s.lower()
+            for full_form, short_form, rx_c in _CONTRACTION_PATTERNS:
+                if full_form in s_lower and rx_c.search(s):
                     s = rx_c.sub(lambda m: _match_case(m.group(0), short_form), s)
+                    s_lower = s.lower()
 
         _an_to_a_exc = ("hour", "honest", "honor", "honour", "heir")
         _a_to_an_exc = ("use", "user", "used", "useful", "useless", "usual", "usually", "uni", "euro", "one", "once")
@@ -2027,10 +2054,10 @@ class TextHumanizer:
                 target = target.capitalize()
             return f"{target} {nxt}"
 
-        s = re.sub(r"\b(an?)\s+([A-Za-z][A-Za-z-]*)\b", _fix_a_an, s)
-        s = re.sub(r"\s+([,.;:!?])", r"\1", s)
-        s = re.sub(r"\.\.+", ".", s)
-        s = re.sub(r"\s{2,}", " ", s).strip()
+        s = _FIX_A_AN_RE.sub(_fix_a_an, s)
+        s = _SPACE_BEFORE_PUNCT_RE.sub(r"\1", s)
+        s = _MULTI_DOT_RE.sub(".", s)
+        s = _MULTI_SPACE_RE.sub(" ", s).strip()
         return _ensure_capital_start(s)
 
     @staticmethod
