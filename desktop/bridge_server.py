@@ -886,7 +886,7 @@ def _is_cloud_or_auto_model_name(model_name: str) -> bool:
             if str(cm.get("model_name") or "").strip().lower() == low:
                 return True
     except Exception:
-        pass
+        _log.debug("_is_cloud_or_auto_model_name: failed to query configured cloud models", exc_info=True)
     return False
 
 
