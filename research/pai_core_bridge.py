@@ -26,6 +26,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
@@ -73,15 +74,6 @@ from verify_loop import (
     extract_example_assertions as py_extract_example_assertions,
     verify_verdict_frame as py_verify_verdict_frame,
 )
-
-import time
-from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
-
-try:
-    from research.subprocess_win32 import no_window_kwargs
-except ImportError:
-    from subprocess_win32 import no_window_kwargs
 
 logger = logging.getLogger("pai.core_bridge")
 
@@ -1161,7 +1153,7 @@ class _BridgeWorker:
             resp_queue.put((None, exc))
 
     def _collect_stderr_locked(self, proc: subprocess.Popen) -> str:
-        if proc.stderr is None:
+        if proc.stderr is None or proc.poll() is None:
             return ""
         try:
             data = proc.stderr.read(4096)
@@ -1171,14 +1163,14 @@ class _BridgeWorker:
         except Exception:
             return ""
 
-    def _close_locked(self, force_kill: bool = False) -> None:
+    def _close_locked(self, force_kill: bool = False) -> str:
         proc = self._proc
         self._proc = None
         self._binary = None
         self._resp_queue = None
         self._reader_thread = None
         if proc is None:
-            return
+            return ""
 
         if proc.stdin is not None:
             try:
@@ -1224,12 +1216,17 @@ class _BridgeWorker:
                         except Exception:
                             pass
 
+        err_msg = ""
+        if proc.poll() is not None:
+            err_msg = self._collect_stderr_locked(proc)
+
         for pipe in (proc.stdout, proc.stderr):
             if pipe is not None:
                 try:
                     pipe.close()
                 except Exception:
                     pass
+        return err_msg
 
     def close(self) -> None:
         with self._lock:
@@ -1296,8 +1293,7 @@ class _BridgeWorker:
                     written_total += n
                 proc.stdin.flush()
             except Exception as exc:
-                err_msg = self._collect_stderr_locked(proc)
-                self._close_locked(force_kill=True)
+                err_msg = self._close_locked(force_kill=True)
                 detail = f" ({err_msg})" if err_msg else ""
                 raise BridgeProtocolError(
                     f"pai-core bridge write failed for op '{op}': {exc}{detail}"
@@ -1310,8 +1306,7 @@ class _BridgeWorker:
                 raise TimeoutError(f"pai-core bridge timed out for op '{op}'") from exc
 
             if read_exc is not None:
-                err_msg = self._collect_stderr_locked(proc)
-                self._close_locked(force_kill=True)
+                err_msg = self._close_locked(force_kill=True)
                 detail = f" ({err_msg})" if err_msg else ""
                 raise BridgeProtocolError(
                     f"pai-core bridge read failed for op '{op}': {read_exc}{detail}"
@@ -1324,8 +1319,7 @@ class _BridgeWorker:
                         rc = proc.wait(timeout=0.5)
                     except Exception:
                         rc = None
-                err_msg = self._collect_stderr_locked(proc)
-                self._close_locked(force_kill=True)
+                err_msg = self._close_locked(force_kill=True)
                 if rc is not None and rc != 0:
                     raise BridgeProtocolError(
                         f"pai-core bridge failed (exit code {rc}): {err_msg}"
