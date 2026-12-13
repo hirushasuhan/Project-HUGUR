@@ -606,16 +606,19 @@ class Win32Sandbox:
         if os.path.exists(out_file):
             try:
                 with open(out_file, "r", encoding="utf-8", errors="replace") as f:
-                    file_out = f.read(65536)
+                    file_out = f.read(self.max_output_bytes)
                     if file_out:
                         stdout_str = (stdout_str + "\n" + file_out).strip() if stdout_str else file_out
             except Exception:
                 _log.debug("sandbox: stdout file read failed", exc_info=True)
 
+        if len(stdout_str) > self.max_output_bytes:
+            stdout_str = stdout_str[:self.max_output_bytes]
+
         if os.path.exists(err_file):
             try:
                 with open(err_file, "r", encoding="utf-8", errors="replace") as f:
-                    stderr_str = f.read(65536)
+                    stderr_str = f.read(self.max_output_bytes)
             except Exception:
                 _log.debug("sandbox: stderr file read failed", exc_info=True)
 
