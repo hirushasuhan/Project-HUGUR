@@ -361,7 +361,7 @@ class OllamaServiceManager:
                     time.sleep(0.1)
 
             if not exited:
-                _signal_group(signal.SIGKILL)
+                _signal_group(getattr(signal, "SIGKILL", signal.SIGTERM))
                 if proc is not None:
                     try:
                         proc.wait(timeout=2.0)

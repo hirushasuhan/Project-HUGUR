@@ -176,8 +176,8 @@ class TestLinuxOllamaLifecycleAndADR014(unittest.TestCase):
             with mock.patch.object(service_manager.sys, "platform", "linux"):
                 with mock.patch.dict(os.environ, {"PATH": td}):
                     resolved = service_manager.get_official_ollama_path()
-            self.assertIn(str(resolved), ("/usr/local/bin/ollama", "/usr/bin/ollama"))
-            self.assertNotEqual(str(resolved), str(evil_ollama))
+            self.assertIn(resolved.as_posix(), ("/usr/local/bin/ollama", "/usr/bin/ollama"))
+            self.assertNotEqual(resolved.as_posix(), evil_ollama.as_posix())
 
     def test_linux_service_manager_start_new_session_and_killpg(self):
         with tempfile.TemporaryDirectory() as td:
@@ -199,10 +199,12 @@ class TestLinuxOllamaLifecycleAndADR014(unittest.TestCase):
                 self.assertTrue(mock_popen.call_args.kwargs.get("start_new_session"))
                 self.assertEqual(mgr.child_pid, 424242)
 
-                with mock.patch.object(service_manager.os, "killpg") as mock_killpg:
+                sigkill_val = getattr(signal, "SIGKILL", 9)
+                with mock.patch.object(service_manager.os, "killpg", create=True) as mock_killpg, \
+                     mock.patch.object(service_manager.signal, "SIGKILL", sigkill_val, create=True):
                     mgr.stop_service()
                 mock_killpg.assert_any_call(424242, signal.SIGTERM)
-                mock_killpg.assert_any_call(424242, signal.SIGKILL)
+                mock_killpg.assert_any_call(424242, sigkill_val)
                 self.assertIsNone(mgr.child_pid)
 
     def test_ensure_ollama_server_switches_managed_and_refuses_unmanaged_on_linux(self):
@@ -225,6 +227,7 @@ class TestLinuxOllamaLifecycleAndADR014(unittest.TestCase):
             managed_mgr.start_service.return_value = True
 
             old_active = bridge_server._CURRENT_ACTIVE_OLLAMA_PATH
+            old_env_models = os.environ.get("OLLAMA_MODELS")
             try:
                 bridge_server._CURRENT_ACTIVE_OLLAMA_PATH = str(Path(old_dir).resolve())
                 with mock.patch.object(platform_ops.sys, "platform", "linux"):
@@ -253,6 +256,10 @@ class TestLinuxOllamaLifecycleAndADR014(unittest.TestCase):
                 self.assertIn("systemctl", msg)
             finally:
                 bridge_server._CURRENT_ACTIVE_OLLAMA_PATH = old_active
+                if old_env_models is None:
+                    os.environ.pop("OLLAMA_MODELS", None)
+                else:
+                    os.environ["OLLAMA_MODELS"] = old_env_models
 
 
 class TestLinuxHardwareDeepProbeAndT53Symlinks(unittest.TestCase):
@@ -338,7 +345,7 @@ class TestLinuxHardwareDeepProbeAndT53Symlinks(unittest.TestCase):
                 with mock.patch.object(
                     hardware_deep_probe,
                     "_validate_linux_trusted_path",
-                    side_effect=lambda p: Path("/usr/lib/x86_64-linux-gnu/libnvidia-ml.so.550") if "x86_64" in str(p) else None,
+                    side_effect=lambda p: Path("/usr/lib/x86_64-linux-gnu/libnvidia-ml.so.550") if "x86_64" in p.as_posix() else None,
                 ):
                     with mock.patch.object(hardware_deep_probe.ctypes, "CDLL", return_value=fake_lib) as mock_cdll:
                         lib1, err1 = hardware_deep_probe._load_nvml_dll()
@@ -372,7 +379,7 @@ class TestLinuxHardwareDeepProbeAndT53Symlinks(unittest.TestCase):
                 with mock.patch.object(
                     hardware_deep_probe,
                     "_validate_linux_trusted_path",
-                    side_effect=lambda p: Path("/usr/bin/nvidia-smi-real") if str(p) == "/usr/bin/nvidia-smi" else None,
+                    side_effect=lambda p: Path("/usr/bin/nvidia-smi-real") if p.as_posix() == "/usr/bin/nvidia-smi" else None,
                 ):
                     with mock.patch.object(hardware_deep_probe.subprocess, "run", return_value=ok_proc):
                         res = hardware_deep_probe._query_gpus_via_nvidia_smi()
