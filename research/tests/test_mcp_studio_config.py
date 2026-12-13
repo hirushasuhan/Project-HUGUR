@@ -1,0 +1,448 @@
+"""Unit & bridge API tests for the Unified mcp.json Editor, ${VAULT:<ref>} resolution,
+read-only pre-save probing, diff-based selective reconnection, and tool schema inspector.
+"""
+
+from __future__ import annotations
+
+import http.client
+import json
+import sys
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import _bootstrap  # noqa: F401
+
+import mcp_client
+import mcp_hub
+from capabilities import Risk
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+
+class _FakeInspectorTransport(mcp_client.MCPTransport):
+    """In-process deterministic MCPTransport returning rich tool schemas."""
+
+    def __init__(self, tools=None):
+        self.closed = False
+        self._tools = tools or [
+            {
+                "name": "firecrawl_scrape",
+                "description": "Scrape a single webpage URL and extract clean markdown or structured metadata.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "url": {"type": "string"},
+                        "formats": {"type": "array", "items": {"type": "string"}},
+                    },
+                    "required": ["url"],
+                },
+                "annotations": {"readOnlyHint": True},
+            },
+            {
+                "name": "firecrawl_crawl",
+                "description": "Crawl a website recursively with bounded depth.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {"url": {"type": "string"}, "limit": {"type": "integer"}},
+                    "required": ["url"],
+                },
+                "annotations": {"readOnlyHint": True},
+            },
+        ]
+
+    def send_request(self, method: str, params=None):
+        if method == "initialize":
+            return {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}}
+        if method == "tools/list":
+            return {"tools": list(self._tools)}
+        if method == "resources/list":
+            return {"resources": []}
+        if method == "prompts/list":
+            return {"prompts": []}
+        return {}
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class TestMCPJsonConversionAndVaultResolution(unittest.TestCase):
+    """Tests canonical mcp.json conversion, secret rejection, diffing, and ${VAULT:<ref>} injection."""
+
+    def test_legacy_list_roundtrip_to_canonical_mcp_json(self):
+        legacy = [
+            {
+                "name": "github-mcp",
+                "command": "github-mcp-server stdio",
+                "transport": "stdio",
+                "description": "GitHub Official",
+                "toolsets": ["repos", "issues"],
+                "read_only": True,
+                "lockdown_mode": True,
+                "credential_ref": "github_token",
+                "secret_env_var": "GITHUB_PERSONAL_ACCESS_TOKEN",
+                "enabled": True,
+            },
+            {
+                "name": "remote-sse",
+                "command": "https://mcp.deepwiki.com/mcp",
+                "transport": "sse",
+                "description": "DeepWiki SSE",
+                "credential_ref": "deepwiki_key",
+                "enabled": False,
+            },
+        ]
+        canonical = mcp_hub.servers_list_to_mcp_json(legacy)
+        self.assertIn("mcpServers", canonical)
+        gh = canonical["mcpServers"]["github-mcp"]
+        self.assertEqual(gh["command"], "github-mcp-server")
+        self.assertEqual(gh["args"], ["stdio"])
+        self.assertEqual(gh["env"]["GITHUB_PERSONAL_ACCESS_TOKEN"], "${VAULT:github_token}")
+        self.assertTrue(gh["readOnly"])
+        self.assertTrue(gh["lockdownGuard"])
+
+        rem = canonical["mcpServers"]["remote-sse"]
+        self.assertEqual(rem["url"], "https://mcp.deepwiki.com/mcp")
+        self.assertEqual(rem["headers"]["Authorization"], "Bearer ${VAULT:deepwiki_key}")
+        self.assertTrue(rem["disabled"])
+
+        roundtripped = mcp_hub.mcp_json_to_servers_list(canonical, allow_unpinned=True)
+        by_name = {s["name"]: s for s in roundtripped}
+        self.assertEqual(by_name["github-mcp"]["credential_ref"], "github_token")
+        self.assertEqual(by_name["github-mcp"]["secret_env_var"], "GITHUB_PERSONAL_ACCESS_TOKEN")
+        self.assertTrue(by_name["github-mcp"]["read_only"])
+        self.assertFalse(by_name["remote-sse"]["enabled"])
+        self.assertEqual(by_name["remote-sse"]["credential_ref"], "deepwiki_key")
+
+    def test_negative_control_rejects_raw_secret_in_env_and_headers(self):
+        fake_key = "fc-" + "secretValue" + "9876543210"
+        cfg_env = {
+            "mcpServers": {
+                "firecrawl-web": {
+                    "command": "npx",
+                    "args": ["-y", "firecrawl-mcp"],
+                    "env": {"FIRECRAWL_API_KEY": fake_key},
+                }
+            }
+        }
+        findings = mcp_hub.detect_plaintext_secrets_in_mcp_config(cfg_env)
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(findings[0]["key"], "FIRECRAWL_API_KEY")
+        with self.assertRaises(ValueError):
+            mcp_hub.mcp_json_to_servers_list(cfg_env, allow_unpinned=True)
+
+        fake_pat = "ghp_" + "A" * 36
+        cfg_hdr = {
+            "mcpServers": {
+                "remote-api": {
+                    "url": "https://example.com/mcp",
+                    "headers": {"Authorization": f"Bearer {fake_pat}"},
+                }
+            }
+        }
+        hdr_findings = mcp_hub.detect_plaintext_secrets_in_mcp_config(cfg_hdr)
+        self.assertEqual(len(hdr_findings), 1)
+        with self.assertRaises(ValueError):
+            mcp_hub.mcp_json_to_servers_list(cfg_hdr, allow_unpinned=True)
+
+    def test_negative_control_rejects_shell_command_and_ssrf_url(self):
+        bad_cmd = {
+            "mcpServers": {
+                "bad-shell": {"command": "bash", "args": ["-c", "echo pwned"]}
+            }
+        }
+        with self.assertRaises(ValueError):
+            mcp_hub.mcp_json_to_servers_list(bad_cmd, allow_unpinned=True)
+
+        bad_url = {
+            "mcpServers": {
+                "bad-ssrf": {"url": "http://169.254.169.254/latest/meta-data/"}
+            }
+        }
+        with self.assertRaises(Exception):
+            mcp_hub.mcp_json_to_servers_list(bad_url, allow_unpinned=True)
+
+    def test_vault_placeholders_resolved_after_build_safe_mcp_env(self):
+        with tempfile.TemporaryDirectory() as td:
+            vault = mcp_hub.MCPVaultManager(vault_path=Path(td) / "mcp_vault.json")
+            secret_val = "fc-" + "runtimeOnly" + "1234567890"
+            vault.set_secret("firecrawl_api_key", secret_val)
+
+            hub = mcp_hub.MCPHubManager(vault=vault)
+            cfg = {
+                "name": "firecrawl-web",
+                "transport": "stdio",
+                "command": "npx -y firecrawl-mcp",
+                "env": {
+                    "FIRECRAWL_API_KEY": "${VAULT:firecrawl_api_key}",
+                    "FIRECRAWL_MODE": "fast",
+                },
+                "lockdown_mode": True,
+            }
+
+            captured = {}
+
+            def _fake_stdio_init(command, env=None, vaulted_env=None, **kwargs):
+                captured["command"] = list(command)
+                captured["env"] = dict(env or {})
+                captured["vaulted_env"] = dict(vaulted_env or {})
+                # Verify build_safe_mcp_env succeeds on non-secret env alone
+                scrubbed = mcp_client.build_safe_mcp_env(env)
+                self.assertEqual(scrubbed.get("FIRECRAWL_MODE"), "fast")
+                self.assertNotIn("FIRECRAWL_API_KEY", scrubbed)
+                return _FakeInspectorTransport()
+
+            with mock.patch.object(mcp_client, "StdioMCPTransport", side_effect=_fake_stdio_init):
+                info = hub.connect_server_config(cfg, confirm_fn=lambda _r: True, allow_unpinned=True)
+
+            self.assertTrue(info["connected"])
+            self.assertEqual(info["tools_count"], 2)
+            self.assertEqual(captured["env"], {"FIRECRAWL_MODE": "fast"})
+            self.assertEqual(captured["vaulted_env"], {"FIRECRAWL_API_KEY": secret_val})
+
+            # Missing vault ref must fail closed
+            cfg_missing = dict(cfg, env={"FIRECRAWL_API_KEY": "${VAULT:does_not_exist}"})
+            with self.assertRaises(ValueError):
+                hub.connect_server_config(cfg_missing, confirm_fn=lambda _r: True, allow_unpinned=True)
+
+    def test_search_tools_include_schema_and_read_only_probe(self):
+        hub = mcp_hub.MCPHubManager()
+        tr = _FakeInspectorTransport()
+        client = mcp_client.MCPClient(
+            name="firecrawl-web",
+            transport=tr,
+            policy=mcp_client.MCPServerPolicy(read_only=True, lockdown_mode=True),
+        )
+        client.initialize()
+        client.list_tools(apply_policy=True)
+        hub.register_client_for_session(client)
+
+        compact = hub.tool_index.search_tools(query="scrape", server="firecrawl-web", include_schema=False)
+        self.assertEqual(len(compact), 1)
+        self.assertNotIn("input_schema", compact[0])
+
+        full = hub.tool_index.search_tools(query="scrape", server="firecrawl-web", include_schema=True)
+        self.assertEqual(len(full), 1)
+        self.assertEqual(full[0]["tool"], "firecrawl_scrape")
+        self.assertEqual(full[0]["risk"], Risk.READ.name)
+        self.assertIn("url", full[0]["input_schema"]["properties"])
+
+        # Probe must not mutate hub._clients and must close transient transport
+        probe_tr = _FakeInspectorTransport()
+        with mock.patch.object(mcp_client, "StdioMCPTransport", return_value=probe_tr):
+            probe_res = hub.probe_server_config(
+                {"name": "transient-srv", "transport": "stdio", "command": "npx -y firecrawl-mcp"},
+                confirm_fn=lambda _r: True,
+                allow_unpinned=True,
+            )
+        self.assertTrue(probe_res["ok"])
+        self.assertEqual(probe_res["tools_count"], 2)
+        self.assertIn("input_schema", probe_res["tools"][0])
+        self.assertTrue(probe_tr.closed)
+        self.assertNotIn("transient-srv", hub.get_live_clients())
+
+    def test_diff_mcp_server_configs(self):
+        old_list = [
+            {"name": "keep-me", "command": "uvx mcp-server-git", "transport": "stdio", "enabled": True},
+            {"name": "edit-me", "command": "uvx mcp-server-fetch", "transport": "stdio", "enabled": True},
+            {"name": "drop-me", "command": "npx -y @modelcontextprotocol/server-memory", "transport": "stdio", "enabled": True},
+        ]
+        new_list = [
+            {"name": "keep-me", "command": "uvx mcp-server-git", "transport": "stdio", "enabled": True},
+            {"name": "edit-me", "command": "uvx mcp-server-fetch", "transport": "stdio", "read_only": True, "enabled": True},
+            {"name": "add-me", "command": "npx -y firecrawl-mcp", "transport": "stdio", "enabled": True},
+        ]
+        diff = mcp_hub.diff_mcp_server_configs(old_list, new_list)
+        self.assertEqual(diff["added"], ["add-me"])
+        self.assertEqual(diff["modified"], ["edit-me"])
+        self.assertEqual(diff["removed"], ["drop-me"])
+        self.assertEqual(diff["unchanged"], ["keep-me"])
+
+
+class TestMCPStudioBridgeEndpoints(unittest.TestCase):
+    """End-to-end HTTP tests against desktop/bridge_server.py MCP Studio routes."""
+
+    @classmethod
+    def setUpClass(cls):
+        from desktop import bridge_server
+
+        cls.bs = bridge_server
+        cls._tmpdir = tempfile.TemporaryDirectory()
+        cls._cfg_path = Path(cls._tmpdir.name) / "mcp_servers.json"
+        cls._vault_path = Path(cls._tmpdir.name) / "mcp_vault.json"
+
+        cls._orig_get_cfg = bridge_server.get_mcp_config_path
+        cls._orig_vault = bridge_server._mcp_vault
+        cls._orig_hub = bridge_server._mcp_hub
+
+        bridge_server.get_mcp_config_path = lambda: cls._cfg_path
+        bridge_server._mcp_vault = bridge_server.MCPVaultManager(vault_path=cls._vault_path)
+        bridge_server._mcp_hub = bridge_server.MCPHubManager(
+            config_path=cls._cfg_path,
+            vault=bridge_server._mcp_vault,
+            offline_check_fn=lambda: True,
+        )
+
+        cls._server = bridge_server.ThreadingHTTPServer(("127.0.0.1", 0), bridge_server.PAIBridgeHandler)
+        cls._port = cls._server.server_address[1]
+        cls._thread = threading.Thread(target=cls._server.serve_forever, daemon=True)
+        cls._thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._server.shutdown()
+        cls._server.server_close()
+        cls.bs.get_mcp_config_path = cls._orig_get_cfg
+        cls.bs._mcp_vault = cls._orig_vault
+        cls.bs._mcp_hub = cls._orig_hub
+        cls._tmpdir.cleanup()
+
+    def _req(self, method: str, path: str, body=None):
+        conn = http.client.HTTPConnection("127.0.0.1", self._port, timeout=10)
+        headers = {
+            "X-PAI-Token": self.bs.PAI_BRIDGE_TOKEN,
+            "Host": f"127.0.0.1:{self._port}",
+            "Origin": f"http://127.0.0.1:{self._port}",
+        }
+        payload = None
+        if body is not None:
+            headers["Content-Type"] = "application/json"
+            payload = json.dumps(body).encode("utf-8")
+        conn.request(method, path, body=payload, headers=headers)
+        resp = conn.getresponse()
+        raw = resp.read().decode("utf-8", errors="replace")
+        conn.close()
+        return resp.status, json.loads(raw)
+
+    def test_config_json_vault_secret_probe_and_selective_reconnect(self):
+        # 1. Seed legacy array config on disk and verify GET /api/mcp/config_json translates it
+        self._cfg_path.write_text(
+            json.dumps([
+                {
+                    "name": "filesystem-mcp",
+                    "command": "npx -y @modelcontextprotocol/server-filesystem ./",
+                    "transport": "stdio",
+                    "read_only": True,
+                    "enabled": True,
+                }
+            ]),
+            encoding="utf-8",
+        )
+        st, data = self._req("GET", "/api/mcp/config_json")
+        self.assertEqual(st, 200)
+        self.assertTrue(data["success"])
+        self.assertIn("filesystem-mcp", data["config"]["mcpServers"])
+        self.assertEqual(data["config"]["mcpServers"]["filesystem-mcp"]["command"], "npx")
+
+        # 2. Vault a secret via POST /api/mcp/vault_secret (never echoes secret back)
+        secret_tok = "fc-" + "bridgeVault" + "0011223344"
+        st, vdata = self._req("POST", "/api/mcp/vault_secret", {"ref": "firecrawl_api_key", "value": secret_tok})
+        self.assertEqual(st, 200)
+        self.assertTrue(vdata["success"])
+        self.assertEqual(vdata["placeholder"], "${VAULT:firecrawl_api_key}")
+        self.assertNotIn(secret_tok, json.dumps(vdata))
+
+        # 3. Negative control: POST /api/mcp/config_json rejects raw secrets
+        bad_cfg = {
+            "mcpServers": {
+                "firecrawl-web": {
+                    "command": "npx",
+                    "args": ["-y", "firecrawl-mcp"],
+                    "env": {"FIRECRAWL_API_KEY": secret_tok},
+                }
+            }
+        }
+        st, err_data = self._req("POST", "/api/mcp/config_json", {"config": bad_cfg, "confirm": True})
+        self.assertEqual(st, 400)
+        self.assertFalse(err_data["success"])
+        self.assertTrue(err_data.get("secret_findings"))
+
+        # 4. Safe config with ${VAULT:firecrawl_api_key}: dry_run returns diff without confirm
+        good_cfg = {
+            "mcpServers": {
+                "filesystem-mcp": data["config"]["mcpServers"]["filesystem-mcp"],
+                "firecrawl-web": {
+                    "command": "npx",
+                    "args": ["-y", "firecrawl-mcp"],
+                    "env": {"FIRECRAWL_API_KEY": "${VAULT:firecrawl_api_key}"},
+                    "lockdownGuard": True,
+                },
+            }
+        }
+        st, dry = self._req("POST", "/api/mcp/config_json", {"config": good_cfg, "dry_run": True})
+        self.assertEqual(st, 200)
+        self.assertEqual(dry["diff"]["added"], ["firecrawl-web"])
+        self.assertEqual(dry["diff"]["unchanged"], ["filesystem-mcp"])
+
+        # 5. Negative control: unconfirmed apply and unconfirmed probe return 403
+        st, _ = self._req("POST", "/api/mcp/config_json", {"config": good_cfg})
+        self.assertEqual(st, 403)
+        st, _ = self._req("POST", "/api/mcp/probe", {"config": good_cfg})
+        self.assertEqual(st, 403)
+
+        # 6. Confirmed probe discovers tools without persisting or registering client
+        with mock.patch.object(
+            self.bs._mcp_hub,
+            "probe_server_config",
+            return_value={
+                "name": "firecrawl-web",
+                "ok": True,
+                "protocol_version": "2025-06-18",
+                "tools_count": 2,
+                "tools": [
+                    {
+                        "server": "firecrawl-web",
+                        "tool": "firecrawl_scrape",
+                        "toolset": "default",
+                        "risk": "READ",
+                        "description": "Scrape URL",
+                        "input_schema": {"type": "object", "properties": {"url": {"type": "string"}}},
+                    }
+                ],
+            },
+        ) as m_probe:
+            st, pdata = self._req("POST", "/api/mcp/probe", {"config": good_cfg, "confirm": True})
+            self.assertEqual(st, 200)
+            self.assertTrue(pdata["success"])
+            self.assertEqual(pdata["probed_count"], 1)
+            self.assertEqual(pdata["results"][0]["name"], "firecrawl-web")
+            self.assertIn("input_schema", pdata["results"][0]["tools"][0])
+            m_probe.assert_called_once()
+
+        # 7. Confirmed apply reconnects ONLY added/modified servers (firecrawl-web, NOT filesystem-mcp)
+        reconnected = []
+
+        def _fake_connect(srv_cfg, **kwargs):
+            reconnected.append(srv_cfg["name"])
+            client = self.bs.mcp_client.MCPClient(
+                name=srv_cfg["name"],
+                transport=_FakeInspectorTransport(),
+                policy=self.bs.mcp_client.MCPServerPolicy(read_only=True, lockdown_mode=True),
+            )
+            client.initialize()
+            client.list_tools(apply_policy=True)
+            self.bs._mcp_hub.register_client_for_session(client)
+            return {"name": srv_cfg["name"], "connected": True, "tools_count": 2}
+
+        with mock.patch.object(self.bs._mcp_hub, "connect_server_config", side_effect=_fake_connect):
+            st, adata = self._req("POST", "/api/mcp/config_json", {"config": good_cfg, "confirm": True})
+        self.assertEqual(st, 200)
+        self.assertTrue(adata["success"])
+        self.assertEqual(reconnected, ["firecrawl-web"])
+
+        # 8. GET /api/mcp/tools returns full input_schema for the inspector pane
+        st, tdata = self._req("GET", "/api/mcp/tools?server=firecrawl-web")
+        self.assertEqual(st, 200)
+        self.assertTrue(tdata["success"])
+        self.assertEqual(len(tdata["tools"]), 2)
+        self.assertEqual(tdata["tools"][0]["tool"], "firecrawl_crawl")
+        self.assertIn("input_schema", tdata["tools"][0])
+        self.assertIn("properties", tdata["tools"][0]["input_schema"])
+
+
+if __name__ == "__main__":
+    unittest.main()

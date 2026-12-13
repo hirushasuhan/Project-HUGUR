@@ -119,7 +119,7 @@ flowchart LR
     FS_API -->|"Path containment + ingest secret scan + AST guard"| WORKSPACE["Project / Cowork Folders"]
     CLOUD_API <-->|"DPAPI Encrypted at Rest (credential_store.py)"| CLOUD_JSON["~/.pai/cloud_ai.json"]
     TOOLS_API -->|"120k char cap + Secret Scan + SemanticGuard"| HUMANIZER["research/humanizer_engine.py"]
-    MCP_API -->|"Scrubbed env + ToolBroker confirmation"| MCP_JSON["~/.pai/mcp_servers.json"]
+    MCP_API -->|"${VAULT:<ref>} enforcement + scrubbed env + read-only probe + ToolBroker confirmation"| MCP_JSON["~/.pai/mcp_servers.json & ~/.pai/mcp_vault.json"]
     AGY_API -->|"Spawns bounded agy (no skip-perms) / MultiAgentTeam"| AGY_PROC["Antigravity IDE / agy CLI"]
     UPD_API -->|"Extracts verified ZIP with Ed25519 signature + anti-rollback"| INSTALL_DIR["%LOCALAPPDATA%\\Programs\\HUGUR (or PAI fallback)"]
 ```
