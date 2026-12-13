@@ -40,27 +40,45 @@ SIGNATURE = "manifest.sig"
 MANIFEST_FILES = "manifest.files"
 PAI_INSTALL_MARKER = ".pai-install"
 PAI_APP_ID_GUID = "{8B7B61CA-C450-4E87-9F1B-4198A82711C9}"
-DEFAULT_TAG = "v1.0.0-rc1"
+RELEASE_PINS_PATH = Path(__file__).resolve().parent / "release_pins.json"
+
+
+def load_release_pins(pins_path: Optional[Path] = None) -> Dict[str, Any]:
+    """Loads maintained release tag tree pins and Python runtime pins from release_pins.json."""
+    path = Path(pins_path) if pins_path else RELEASE_PINS_PATH
+    if not path.is_file():
+        raise FileNotFoundError(f"Release pins file not found at '{path}'")
+    with open(path, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    if not isinstance(data, dict) or "tags" not in data:
+        raise ValueError(f"Malformed release pins file at '{path}'")
+    return data
+
+
+_PINS = load_release_pins()
+_LEGACY_PINS = _PINS.get("legacy_pins", {})
+_PY_PINS = _PINS.get("python_embed", {})
+_RC1_PINS = _PINS.get("tags", {}).get("v1.0.0-rc1", {})
+
+DEFAULT_TAG = _PINS.get("default_tag", "v1.0.0-rc1")
 DEFAULT_PRODUCT = "pai-core"
 DEFAULT_VERSION = "1.0.0"
 
 SUPPORTED_PLATFORMS = ("win-x64", "linux-x64")
 DEFAULT_PLATFORM = "win-x64" if sys.platform == "win32" else "linux-x64"
 
-# Evaluated tree invariants synchronized with HEAD
-EXPECTED_CORE_TREE = "0931d7fd0e72f11b176e947fabd892b57db48709"
-# Pre-freeze pinned research tree synchronized with HEAD
-EXPECTED_RESEARCH_TREE = "92ada061be2117854c685fc2b1b4fd8c8706bd63"
-# Historical baseline research tree for v1.0.0-rc1 tag
-RC1_RESEARCH_TREE = "506e520b33a0af8c3f0276114483ce26b9bd3787"
-EXPECTED_BINARY_SHA256 = "6f13d49463c757f2f3e43506f9743c37f602196544ce8fa85d5c5ce9332e3efe"
+# Maintained pins loaded from packaging/release_pins.json
+EXPECTED_CORE_TREE = _LEGACY_PINS.get("expected_core_tree", _RC1_PINS.get("core_tree", ""))
+EXPECTED_RESEARCH_TREE = _LEGACY_PINS.get("expected_research_tree", "")
+RC1_RESEARCH_TREE = _RC1_PINS.get("research_tree", "")
+EXPECTED_BINARY_SHA256 = _LEGACY_PINS.get("expected_binary_sha256", "")
 DEFAULT_REPO_CATALOG = Path("research") / "catalog.json"
 
 # Pinned official embeddable Python distribution for Windows x64 (Finding BU)
-PINNED_PYTHON_VERSION = "3.14.0"
-PINNED_PYTHON_ZIP_SHA256 = "8d4d3590c10449d78aa4375f534e6d5f3027d67fdc362dd1a882279db6f90fdf"
-PINNED_PYTHON_ZIP_URL = "https://www.python.org/ftp/python/3.14.0/python-3.14.0-embed-amd64.zip"
-PINNED_PYTHON_ZIP_CHECKED_ON = "2026-10-27"
+PINNED_PYTHON_VERSION = _PY_PINS.get("version", "3.14.0")
+PINNED_PYTHON_ZIP_SHA256 = _PY_PINS.get("sha256", "")
+PINNED_PYTHON_ZIP_URL = _PY_PINS.get("source_url", "")
+PINNED_PYTHON_ZIP_CHECKED_ON = _PY_PINS.get("checked_on", "")
 
 _VERSION_RE = re.compile(r"\A[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?\Z")
 _SHA_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -130,18 +148,21 @@ def _run_git(args: List[str], cwd: Path) -> subprocess.CompletedProcess[bytes]:
 def verify_tag_and_trees(
     repo_root: Path,
     tag: str = DEFAULT_TAG,
-    expected_core_tree: Optional[str] = EXPECTED_CORE_TREE,
+    expected_core_tree: Optional[str] = None,
     expected_research_tree: Optional[str] = None,
 ) -> Tuple[str, str, str]:
     """
     Verifies that the git tag exists and its core/ and research/ tree hashes match
-    the expected evaluated constants.
+    either the explicitly supplied expectations or the tag's pin in release_pins.json.
 
     Returns:
         (commit_sha, core_tree_sha, research_tree_sha)
     """
+    tag_pins = load_release_pins().get("tags", {}).get(tag, {})
+    if expected_core_tree is None:
+        expected_core_tree = tag_pins.get("core_tree")
     if expected_research_tree is None:
-        expected_research_tree = RC1_RESEARCH_TREE if tag == DEFAULT_TAG else EXPECTED_RESEARCH_TREE
+        expected_research_tree = tag_pins.get("research_tree")
     # 1. Verify tag exists and get commit hash
     try:
         proc_commit = _run_git(["rev-parse", "--verify", f"{tag}^{{commit}}"], repo_root)
@@ -585,8 +606,8 @@ def build_payload(
     out_dir: str | Path,
     tag: str = DEFAULT_TAG,
     binary_path: Optional[str | Path] = None,
-    expected_binary_sha256: Optional[str] = EXPECTED_BINARY_SHA256,
-    expected_core_tree: Optional[str] = EXPECTED_CORE_TREE,
+    expected_binary_sha256: Optional[str] = None,
+    expected_core_tree: Optional[str] = None,
     expected_research_tree: Optional[str] = None,
     constitution_path: Optional[str | Path] = None,
     product: str = DEFAULT_PRODUCT,
@@ -615,9 +636,6 @@ def build_payload(
     out = Path(out_dir).resolve()
 
     # Step 1: Pre-flight tag and tree invariant verification
-    if expected_research_tree is None:
-        expected_research_tree = RC1_RESEARCH_TREE if tag == DEFAULT_TAG else EXPECTED_RESEARCH_TREE
-
     commit_sha, core_tree_sha, res_tree_sha = verify_tag_and_trees(
         repo,
         tag=tag,
@@ -925,9 +943,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         help=f"Target platform ({', '.join(SUPPORTED_PLATFORMS)}, default: {DEFAULT_PLATFORM})",
     )
     parser.add_argument("--binary", default=None, help="Path to pai-core binary (default: core/target/release/...)")
-    parser.add_argument("--expected-binary-sha256", default=EXPECTED_BINARY_SHA256, help="Expected binary SHA-256")
-    parser.add_argument("--expected-core-tree", default=EXPECTED_CORE_TREE, help="Expected core/ tree SHA-1")
-    parser.add_argument("--expected-research-tree", default=EXPECTED_RESEARCH_TREE, help="Expected research/ tree SHA-1")
+    parser.add_argument("--expected-binary-sha256", default=None, help="Expected binary SHA-256 (optional pin override)")
+    parser.add_argument("--expected-core-tree", default=None, help="Expected core/ tree SHA-1 (default: from release_pins.json)")
+    parser.add_argument("--expected-research-tree", default=None, help="Expected research/ tree SHA-1 (default: from release_pins.json)")
     parser.add_argument("--version", default=None, help="Release version (e.g. 1.0.0)")
     parser.add_argument("--catalog", default=None, help="Path to catalog.json to bundle into payload (default: research/catalog.json)")
     parser.add_argument("--trust-file", default=None, help="Path to trust root JSON file for catalog verification (default: research/trust.json, test only)")
