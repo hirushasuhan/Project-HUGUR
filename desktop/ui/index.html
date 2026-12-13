@@ -836,64 +836,124 @@
 
           <!-- Recommended Models (1-Click Install) -->
           <div class="glass-card mb-4">
-            <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; margin-bottom: 8px;">
-              <h3 class="card-title flex-center-gap" style="margin-bottom: 0;">
-                <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>
-                <span>Recommended Models for Coding, Reasoning & Vision (1-Click Install)</span>
-              </h3>
-              <button type="button" class="btn btn-secondary btn-sm flex-center-gap" id="btn-refresh-recommended" title="Check catalog and refresh recommended models">
-                <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
-                <span>Check for Updates</span>
-              </button>
+            <div class="rec-card-header-row">
+              <div>
+                <h3 class="card-title flex-center-gap" style="margin-bottom: 4px;">
+                  <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>
+                  <span>Recommended Models for Coding, Reasoning &amp; Vision (1-Click Install)</span>
+                </h3>
+                <p class="text-muted mb-0">High-performance open weights calibrated for coding, fast chat, deep multi-agent reasoning, and multimodal computer vision.</p>
+              </div>
+              <div class="rec-header-actions">
+                <span class="rec-sync-status font-mono-target" id="recommended-sync-status">Cached defaults</span>
+                <button type="button" class="btn btn-secondary btn-sm flex-center-gap" id="btn-refresh-recommended" title="Fetch latest remote catalog and refresh recommended models">
+                  <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
+                  <span>Check for Updates</span>
+                </button>
+              </div>
             </div>
-            <p class="text-muted mb-3">High-performance open weights calibrated for coding, fast chat, deep multi-agent reasoning, and multimodal computer vision.</p>
+
+            <!-- Compact Filter Toolbar -->
+            <div class="rec-filter-toolbar">
+              <div class="rec-filter-search-wrap">
+                <svg class="rec-filter-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"></circle><path d="m21 21-4.3-4.3"></path></svg>
+                <input type="text" id="recommended-filter-input" class="form-input font-mono-target rec-filter-input" placeholder="Filter models by name or tag..." aria-label="Filter recommended models by name, tag, or description" />
+              </div>
+              <div class="rec-category-pills" id="recommended-category-pills" role="group" aria-label="Model categories">
+                <button type="button" class="rec-category-pill active" data-category="all" aria-pressed="true">All</button>
+                <button type="button" class="rec-category-pill" data-category="coding" aria-pressed="false">Coding</button>
+                <button type="button" class="rec-category-pill" data-category="reasoning" aria-pressed="false">Reasoning</button>
+                <button type="button" class="rec-category-pill" data-category="vision" aria-pressed="false">Vision</button>
+              </div>
+            </div>
+
             <div class="recommended-models-grid" id="recommended-models-grid">
               <div class="loading-spinner">Checking models...</div>
             </div>
           </div>
 
-          <!-- Pull Custom Model Card -->
-          <div class="glass-card mb-4">
-            <h3 class="card-title flex-center-gap">
-              <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
-              <span>Install Any Custom Model</span>
-            </h3>
-            <p class="text-muted mb-3">Pull any open-weight model from the Ollama library or HuggingFace (e.g. <code>deepseek-r1:1.5b</code>, <code>mistral:7b</code>, <code>phi3:mini</code>, <code>starcoder2</code>, <code>dolphin-llama3</code>) into your selected storage path.</p>
-            <div class="custom-pull-form-grid mb-3">
-              <div class="form-group mb-2">
-                <label class="form-label">Model Tag or Identifier</label>
-                <input type="text" id="pull-model-name" class="form-input font-mono-target" placeholder="e.g. deepseek-r1:1.5b, mistral:7b, qwen2.5:3b" required />
+          <!-- Install Any Custom Model Card (Tabbed: Pull Remote Tag | Import Local GGUF) -->
+          <div class="glass-card mb-4" id="custom-model-install-card">
+            <div class="custom-model-card-header">
+              <h3 class="card-title flex-center-gap" style="margin-bottom: 0;">
+                <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+                <span>Install Any Custom Model</span>
+              </h3>
+              <div class="custom-model-tabs" role="tablist" aria-label="Custom model install method">
+                <button type="button" id="tab-custom-pull" class="custom-model-tab active" role="tab" aria-selected="true" aria-controls="panel-custom-pull">Pull Remote Tag</button>
+                <button type="button" id="tab-custom-gguf" class="custom-model-tab" role="tab" aria-selected="false" aria-controls="panel-custom-gguf">Import Local GGUF</button>
               </div>
-              <div class="form-group mb-2">
-                <label class="form-label">Target Download Directory</label>
-                <div class="input-with-button">
-                  <input type="text" id="pull-model-target-path" class="form-input font-mono-target" placeholder="Uses active model storage folder" />
-                  <button type="button" class="btn btn-secondary btn-sm" id="btn-browse-pull-path">Browse</button>
+            </div>
+
+            <!-- Tab 1: Pull Remote Tag (Ollama or hf.co GGUF) -->
+            <div id="panel-custom-pull" class="custom-model-tabpanel" role="tabpanel" aria-labelledby="tab-custom-pull">
+              <p class="text-muted mb-3">Pull any open-weight model from the Ollama library or Hugging Face GGUF registry (e.g. <code>deepseek-r1:1.5b</code>, <code>mistral:7b</code>, <code>hf.co/&lt;user&gt;/&lt;repo&gt;:&lt;quant&gt;</code> such as <code>hf.co/bartowski/Llama-3.2-3B-Instruct-GGUF:Q4_K_M</code>) into your selected storage path.</p>
+              <div class="custom-pull-form-grid mb-3">
+                <div class="form-group mb-2">
+                  <label class="form-label" for="pull-model-name">Model Tag or Hugging Face GGUF Identifier</label>
+                  <input type="text" id="pull-model-name" class="form-input font-mono-target" placeholder="e.g. deepseek-r1:1.5b, hf.co/bartowski/Llama-3.2-3B-Instruct-GGUF:Q4_K_M" required />
+                  <div id="pull-model-validation-msg" class="gguf-inline-error hidden" role="alert"></div>
+                </div>
+                <div class="form-group mb-2">
+                  <label class="form-label" for="pull-model-target-path">Target Download Directory</label>
+                  <div class="input-with-button">
+                    <input type="text" id="pull-model-target-path" class="form-input font-mono-target" placeholder="Uses active model storage folder" />
+                    <button type="button" class="btn btn-secondary btn-sm" id="btn-browse-pull-path">Browse</button>
+                  </div>
+                </div>
+              </div>
+              <button id="btn-pull-model" class="btn btn-primary btn-sm flex-center-gap">
+                <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+                <span>Start Download &amp; Install</span>
+              </button>
+
+              <div id="pull-progress-container" class="pull-progress hidden mt-3">
+                <div class="progress-bar-bg">
+                  <div id="pull-progress-bar" class="progress-bar-fill" style="width: 0%"></div>
+                </div>
+                <div class="progress-info flex-between mb-2">
+                  <span id="pull-status-text">Downloading layers...</span>
+                  <span id="pull-percent-text">0%</span>
+                </div>
+                <div class="progress-page-actions flex-between">
+                  <button type="button" class="btn btn-secondary btn-xs flex-center-gap" id="btn-expand-download-modal" title="View detailed progress popup">
+                    <svg class="btn-icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 3 21 3 21 9"></polyline><polyline points="9 21 3 21 3 15"></polyline><line x1="21" y1="3" x2="14" y2="10"></line><line x1="3" y1="21" x2="10" y2="14"></line></svg>
+                    <span>View Details Popup</span>
+                  </button>
+                  <button type="button" class="btn btn-secondary btn-xs flex-center-gap text-danger" id="btn-page-pause-download" title="Pause or cancel active download">
+                    <svg class="btn-icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="4" width="4" height="16"></rect><rect x="14" y="4" width="4" height="16"></rect></svg>
+                    <span>Pause / Cancel</span>
+                  </button>
                 </div>
               </div>
             </div>
-            <button id="btn-pull-model" class="btn btn-primary btn-sm flex-center-gap">
-              <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
-              <span>Start Download & Install</span>
-            </button>
-            
-            <div id="pull-progress-container" class="pull-progress hidden mt-3">
-              <div class="progress-bar-bg">
-                <div id="pull-progress-bar" class="progress-bar-fill" style="width: 0%"></div>
+
+            <!-- Tab 2: Import Local GGUF -->
+            <div id="panel-custom-gguf" class="custom-model-tabpanel hidden" role="tabpanel" aria-labelledby="tab-custom-gguf">
+              <div class="gguf-picker-row">
+                <input type="text" id="gguf-import-path" class="form-input font-mono-target" placeholder="Select .gguf file or folder..." aria-label="Local GGUF file or folder path" />
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-browse-gguf">Browse GGUF</button>
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-browse-gguf-folder" title="Select a folder containing .gguf files">Browse Folder</button>
               </div>
-              <div class="progress-info flex-between mb-2">
-                <span id="pull-status-text">Downloading layers...</span>
-                <span id="pull-percent-text">0%</span>
+
+              <div id="gguf-import-error" class="gguf-inline-error hidden" role="alert"></div>
+
+              <div id="gguf-inspect-preview" class="gguf-inspect-preview hidden" aria-live="polite"></div>
+
+              <div class="gguf-runtime-row">
+                <span class="gguf-runtime-label font-mono-target">TARGET RUNTIME:</span>
+                <label class="gguf-runtime-option">
+                  <input type="radio" name="gguf-runtime" value="ollama" checked />
+                  <span>Register in Ollama</span>
+                </label>
+                <label class="gguf-runtime-option">
+                  <input type="radio" name="gguf-runtime" value="llamacpp" />
+                  <span>Link to llama.cpp</span>
+                </label>
               </div>
-              <div class="progress-page-actions flex-between">
-                <button type="button" class="btn btn-secondary btn-xs flex-center-gap" id="btn-expand-download-modal" title="View detailed progress popup">
-                  <svg class="btn-icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 3 21 3 21 9"></polyline><polyline points="9 21 3 21 3 15"></polyline><line x1="21" y1="3" x2="14" y2="10"></line><line x1="3" y1="21" x2="10" y2="14"></line></svg>
-                  <span>View Details Popup</span>
-                </button>
-                <button type="button" class="btn btn-secondary btn-xs flex-center-gap text-danger" id="btn-page-pause-download" title="Pause or cancel active download">
-                  <svg class="btn-icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="4" width="4" height="16"></rect><rect x="14" y="4" width="4" height="16"></rect></svg>
-                  <span>Pause / Cancel</span>
-                </button>
+
+              <div class="gguf-actions-row">
+                <button type="button" id="btn-register-gguf" class="btn btn-primary btn-sm">Register Local Model</button>
               </div>
             </div>
           </div>

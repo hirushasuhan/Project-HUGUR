@@ -251,6 +251,123 @@ def get_gguf_models_dir(storage_root: Optional[str | Path] = None) -> Path:
     return d
 
 
+def get_external_gguf_registry_path() -> Path:
+    p = _get_pai_home() / "external_gguf_models.json"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+def load_external_gguf_entries() -> List[Dict[str, Any]]:
+    """Loads persisted user-imported external GGUF paths, rejecting symlinks/reparse points."""
+    reg = get_external_gguf_registry_path()
+    if not reg.is_file():
+        return []
+    try:
+        raw = json.loads(reg.read_text(encoding="utf-8"))
+        if not isinstance(raw, list):
+            return []
+    except Exception:
+        return []
+    valid_entries: List[Dict[str, Any]] = []
+    seen_names: set[str] = set()
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        raw_path = str(item.get("path") or "").strip()
+        if not raw_path or any(ord(c) < 32 for c in raw_path):
+            continue
+        p = Path(raw_path)
+        if not p.is_file() or p.suffix.lower() != ".gguf":
+            continue
+        if p.is_symlink() or ingest._is_symlink_or_reparse(str(p)):
+            continue
+        name = str(item.get("name") or p.stem).strip().lower()
+        if not name or name in seen_names:
+            continue
+        seen_names.add(name)
+        try:
+            size_gb = round(p.stat().st_size / (1024 ** 3), 2)
+        except OSError:
+            continue
+        valid_entries.append({
+            "name": name,
+            "path": str(p),
+            "size_gb": size_gb,
+            "runtime": str(item.get("runtime") or "llama.cpp"),
+            "model_type": "text",
+            "category": str(item.get("category") or "Imported Local GGUF"),
+            "arch": str(item.get("arch") or ""),
+            "native_ctx": int(item.get("native_ctx") or 0),
+            "external_linked": True,
+        })
+    return valid_entries
+
+
+def save_external_gguf_entry(entry: Dict[str, Any]) -> bool:
+    """Atomically persists a validated external GGUF model path to ~/.pai/external_gguf_models.json."""
+    raw_path = str(entry.get("path") or "").strip()
+    if not raw_path or any(ord(c) < 32 for c in raw_path):
+        return False
+    p = Path(raw_path)
+    if not p.is_file() or p.suffix.lower() != ".gguf":
+        return False
+    if p.is_symlink() or ingest._is_symlink_or_reparse(str(p)):
+        return False
+    name = str(entry.get("name") or p.stem).strip().lower()
+    if not name:
+        return False
+
+    reg = get_external_gguf_registry_path()
+    current: List[Dict[str, Any]] = []
+    if reg.is_file():
+        try:
+            raw = json.loads(reg.read_text(encoding="utf-8"))
+            if isinstance(raw, list):
+                current = [x for x in raw if isinstance(x, dict)]
+        except Exception:
+            current = []
+
+    record = {
+        "name": name,
+        "path": str(p.resolve()),
+        "runtime": str(entry.get("runtime") or "llama.cpp"),
+        "arch": str(entry.get("arch") or ""),
+        "native_ctx": int(entry.get("native_ctx") or 0),
+        "category": str(entry.get("category") or "Imported Local GGUF"),
+        "added_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
+    updated = [x for x in current if str(x.get("name") or "").strip().lower() != name]
+    updated.append(record)
+
+    tmp = reg.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(updated, indent=2), encoding="utf-8")
+    os.replace(tmp, reg)
+    return True
+
+
+def remove_external_gguf_entry(model_name: str) -> bool:
+    """Removes a linked external GGUF entry by name without deleting the user's file on disk."""
+    target = (model_name or "").strip().lower()
+    if not target:
+        return False
+    reg = get_external_gguf_registry_path()
+    if not reg.is_file():
+        return False
+    try:
+        raw = json.loads(reg.read_text(encoding="utf-8"))
+        if not isinstance(raw, list):
+            return False
+    except Exception:
+        return False
+    kept = [x for x in raw if isinstance(x, dict) and str(x.get("name") or "").strip().lower() != target]
+    if len(kept) == len(raw):
+        return False
+    tmp = reg.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(kept, indent=2), encoding="utf-8")
+    os.replace(tmp, reg)
+    return True
+
+
 def get_image_models_dir(storage_root: Optional[str | Path] = None) -> Path:
     root = resolve_storage_root(storage_root)
     d = root / ("pai_image" if root != (_get_pai_home() / "models") else "image")
@@ -781,6 +898,11 @@ class SidecarRuntimeManager:
                     "model_type": "text",
                     "category": "Coding & Agentic Reasoning (Ternary 27B)",
                 })
+        for ext in load_external_gguf_entries():
+            ename = ext["name"]
+            if ename not in seen:
+                seen.add(ename)
+                out.append(ext)
         return out
 
     def list_installed_local_image_models(self) -> List[Dict[str, Any]]:

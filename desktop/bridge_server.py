@@ -256,6 +256,12 @@ find_sd_cpp_binary = _local_sidecars_mod.find_sd_cpp_binary
 get_gguf_models_dir = _local_sidecars_mod.get_gguf_models_dir
 get_image_models_dir = _local_sidecars_mod.get_image_models_dir
 get_model_spec = _local_sidecars_mod.get_model_spec
+load_external_gguf_entries = _local_sidecars_mod.load_external_gguf_entries
+save_external_gguf_entry = _local_sidecars_mod.save_external_gguf_entry
+remove_external_gguf_entry = _local_sidecars_mod.remove_external_gguf_entry
+
+_model_resource_manager_mod = _import_research_module("model_resource_manager")
+inspect_gguf_metadata = _model_resource_manager_mod.inspect_gguf_metadata
 
 provision_runtime_and_model = _import_research_module("sidecar_installer").provision_runtime_and_model
 memory_optimizer = _import_research_module("memory_optimizer")
@@ -1829,6 +1835,13 @@ def delete_local_model(model_name: str) -> Tuple[bool, str]:
     if clean_target in ("sd-turbo", "stable-diffusion-v1-5", "sdxl-turbo", "flux-1-schnell-q4", "pollinations-flux", "cloudflare-flux-schnell", "hf-flux-schnell"):
         set_installed_image_model(clean_target, is_installed=False)
 
+    # 5b. Unlink persisted external GGUF entry if present (preserves user's original file on disk)
+    try:
+        if remove_external_gguf_entry(clean_target) or remove_external_gguf_entry(pure_model):
+            _sidecar_mgr.stop_llama_server()
+    except Exception:
+        _log.debug('delete_local_model external gguf unlink suppressed exception', exc_info=True)
+
     # 6. Active model fallback if the uninstalled model was active
     cur_m = get_current_model()
     if cur_m and (cur_m.lower() == clean_target or cur_m.lower() == pure_model):
@@ -1913,6 +1926,153 @@ DEFAULT_RECOMMENDED_MODELS: List[Dict[str, Any]] = [
 ]
 
 
+DEFAULT_REMOTE_CATALOG_URL = "https://huggingface.co/api/models?filter=gguf&sort=downloads&direction=-1&limit=12"
+REMOTE_CATALOG_TIMEOUT_SECS = 10.0
+MAX_REMOTE_CATALOG_BYTES = 2 * 1024 * 1024
+MAX_GGUF_FOLDER_SCAN = 64
+
+
+def _parse_size_gb(size_val: Any) -> float:
+    """Parse human-readable size strings like '4.7 GB' or '986 MB' into gigabytes."""
+    if isinstance(size_val, (int, float)):
+        return max(0.0, float(size_val))
+    s = str(size_val or "").strip().upper()
+    m = re.search(r"([0-9]+(?:\.[0-9]+)?)\s*(TB|GB|MB)", s)
+    if not m:
+        return 0.0
+    val = float(m.group(1))
+    unit = m.group(2)
+    if unit == "TB":
+        return round(val * 1024.0, 2)
+    if unit == "MB":
+        return round(val / 1024.0, 2)
+    return round(val, 2)
+
+
+def _infer_catalog_category(name: str, tags: List[str], desc: str) -> str:
+    """Normalize a remote model's category into Coding, Reasoning, Vision, or Chat."""
+    hay = f"{name} {' '.join(tags)} {desc}".lower()
+    if any(k in hay for k in ("vision", "llava", "moondream", "vl", "multimodal", "image-text", "pixtral", "flux", "sdxl")):
+        return "Vision Understanding"
+    if any(k in hay for k in ("coder", "coding", "starcoder", "codestral", "devstral", "code-llama", "codellama", "software")):
+        return "Software Engineering"
+    if any(k in hay for k in ("r1", "reason", "qwq", "think", "math", "distill", "o1")):
+        return "Deep Reasoning"
+    return "Chat & Fast Reasoning"
+
+
+def _validate_and_normalize_catalog_item(item: Any) -> Optional[Dict[str, Any]]:
+    """Validate and normalize a single remote catalog entry (curated manifest or HF GGUF API)."""
+    if not isinstance(item, dict):
+        return None
+
+    # Format A: Curated manifest entry with explicit name & tag
+    if "tag" in item and isinstance(item.get("tag"), str):
+        tag = item["tag"].strip()
+        if not tag or len(tag) > 160 or any(ord(c) <= 32 for c in tag):
+            return None
+        if not re.match(r"^[a-zA-Z0-9._:/-]+$", tag):
+            return None
+        name = str(item.get("name") or tag).strip()[:120]
+        if not name:
+            return None
+        size = str(item.get("size") or "Variable").strip()[:40]
+        desc = str(item.get("desc") or item.get("description") or f"Curated open-weight model ({tag})").strip()[:280]
+        cat = str(item.get("category") or _infer_catalog_category(name, [], desc)).strip()[:80]
+        entry: Dict[str, Any] = {
+            "name": name,
+            "tag": tag,
+            "size": size,
+            "desc": desc,
+            "category": cat,
+            "source": "remote",
+        }
+        size_gb = _parse_size_gb(item.get("size_gb") or size)
+        if size_gb > 0:
+            entry["size_gb"] = size_gb
+        if isinstance(item.get("runtime"), str) and item["runtime"].strip():
+            entry["runtime"] = item["runtime"].strip()[:40]
+        return entry
+
+    # Format B: Hugging Face /api/models GGUF entry
+    repo_id = item.get("id") or item.get("modelId")
+    if isinstance(repo_id, str) and "/" in repo_id:
+        repo_id = repo_id.strip()
+        if len(repo_id) > 140 or not re.match(r"^[a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+$", repo_id):
+            return None
+        tags_raw = item.get("tags") if isinstance(item.get("tags"), list) else []
+        tags = [str(t)[:40] for t in tags_raw[:25] if isinstance(t, str)]
+        repo_short = repo_id.split("/", 1)[1]
+        display_name = re.sub(r"-GGUF$", "", repo_short, flags=re.IGNORECASE)[:80]
+        downloads = int(item.get("downloads") or 0)
+        dl_note = f"{downloads:,} downloads" if downloads > 0 else "Hugging Face GGUF"
+        cat = _infer_catalog_category(repo_id, tags, "")
+        return {
+            "name": display_name,
+            "tag": f"hf.co/{repo_id}:Q4_K_M",
+            "size": "GGUF (HF)",
+            "desc": f"{repo_id} — Trending GGUF release ({dl_note}). Pulls via Ollama hf.co registry.",
+            "category": cat,
+            "source": "remote_hf",
+        }
+    return None
+
+
+def fetch_remote_recommended_catalog(
+    feed_url: Optional[str] = None,
+    timeout: float = REMOTE_CATALOG_TIMEOUT_SECS,
+) -> Tuple[List[Dict[str, Any]], str, Optional[str]]:
+    """Fetch and validate remote curated catalog obeying is_internet_enabled() and net_guard."""
+    if not is_internet_enabled():
+        return [], "offline_cache", "Offline Mode is active; using cached default catalog."
+
+    url = (feed_url or os.environ.get("HUGUR_CATALOG_URL") or DEFAULT_REMOTE_CATALOG_URL).strip()
+    try:
+        try:
+            from research import net_guard
+        except ImportError:
+            import net_guard
+        net_guard.validate_url(url, allow_private=False)
+    except Exception as exc:
+        return [], "fallback_defaults", f"Remote catalog URL blocked by outbound policy: {exc}"
+
+    effective_timeout = max(1.0, min(float(timeout), REMOTE_CATALOG_TIMEOUT_SECS))
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": "HUGUR-Desktop/1.5",
+            "Accept": "application/json",
+        },
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=effective_timeout) as resp:
+            raw_bytes = resp.read(MAX_REMOTE_CATALOG_BYTES + 1)
+            if len(raw_bytes) > MAX_REMOTE_CATALOG_BYTES:
+                return [], "fallback_defaults", "Remote catalog payload exceeded 2 MiB size limit."
+            payload = json.loads(raw_bytes.decode("utf-8"))
+    except Exception as exc:
+        return [], "fallback_defaults", f"Remote catalog unreachable ({exc}); using cached defaults."
+
+    raw_items: Any = payload
+    if isinstance(payload, dict):
+        raw_items = payload.get("models") or payload.get("recommended") or payload.get("items")
+    if not isinstance(raw_items, list):
+        return [], "fallback_defaults", "Remote catalog returned invalid JSON schema; using cached defaults."
+
+    normalized: List[Dict[str, Any]] = []
+    seen: set[str] = set()
+    for raw_item in raw_items[:40]:
+        norm = _validate_and_normalize_catalog_item(raw_item)
+        if norm and norm["tag"].lower() not in seen:
+            seen.add(norm["tag"].lower())
+            normalized.append(norm)
+
+    if not normalized:
+        return [], "fallback_defaults", "Remote catalog contained no valid model entries; using cached defaults."
+    return normalized, "remote", None
+
+
 def get_recommended_catalog_path() -> Path:
     p = Path.home() / ".pai" / "recommended_catalog.json"
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -1962,18 +2122,20 @@ def load_recommended_catalog(installed_names: Optional[set] = None) -> List[Dict
     for item in catalog_list:
         entry = dict(item)
         entry["is_installed"] = entry.get("tag", "").lower() in installed_names
-        if entry.get("runtime") in ("llama.cpp", "llama.cpp-ternary", "stable-diffusion.cpp") and entry.get("size_gb"):
+        est_gb = _parse_size_gb(entry.get("size_gb") or entry.get("size"))
+        if est_gb > 0 and entry.get("runtime") not in ("cloud-free",):
             try:
-                entry["vram_fit"] = assess_model_hardware_fit(entry["name"], float(entry["size_gb"])).to_dict()
+                entry["vram_fit"] = assess_model_hardware_fit(entry["name"], float(est_gb)).to_dict()
             except Exception:
                 _log.debug('load_recommended_catalog (line 2043) suppressed exception', exc_info=True)
         results.append(entry)
     return results
 
 
-def refresh_recommended_catalog() -> List[Dict[str, Any]]:
-    """Synchronize recommended catalog cache and return updated model list."""
-    # Ensure all default curated models (including vision) are always present
+def refresh_recommended_catalog_with_status(
+    feed_url: Optional[str] = None,
+) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    """Fetch remote catalog when online, merge with defaults, persist atomically, and return (models, sync_status)."""
     cfg_file = get_recommended_catalog_path()
     existing: Dict[str, Dict[str, Any]] = {}
     if cfg_file.is_file():
@@ -1981,22 +2143,294 @@ def refresh_recommended_catalog() -> List[Dict[str, Any]]:
             raw = json.loads(cfg_file.read_text(encoding="utf-8"))
             if isinstance(raw, list):
                 for m in raw:
-                    if "tag" in m:
-                        existing[m["tag"].lower()] = m
+                    if isinstance(m, dict) and "tag" in m:
+                        existing[str(m["tag"]).lower()] = m
         except Exception:
             _log.debug('refresh_recommended_catalog (line 2061) suppressed exception', exc_info=True)
 
     for def_m in DEFAULT_RECOMMENDED_MODELS:
-        if def_m["tag"].lower() not in existing:
-            existing[def_m["tag"].lower()] = def_m
+        k = def_m["tag"].lower()
+        if k not in existing:
+            existing[k] = dict(def_m)
+
+    before_keys = set(existing.keys())
+    remote_items, source, err_msg = fetch_remote_recommended_catalog(feed_url=feed_url)
+    added_count = 0
+    for r_item in remote_items:
+        rk = r_item["tag"].lower()
+        if rk not in before_keys:
+            added_count += 1
+        existing[rk] = r_item
 
     updated_list = list(existing.values())
     try:
-        cfg_file.write_text(json.dumps(updated_list, indent=2), encoding="utf-8")
+        tmp_file = cfg_file.with_suffix(".json.tmp")
+        tmp_file.write_text(json.dumps(updated_list, indent=2), encoding="utf-8")
+        os.replace(tmp_file, cfg_file)
     except Exception:
         _log.debug('refresh_recommended_catalog (line 2071) suppressed exception', exc_info=True)
 
-    return load_recommended_catalog()
+    models = load_recommended_catalog()
+    synced = source == "remote"
+    if synced:
+        msg = (
+            f"Synced remote catalog: added {added_count} new model(s)."
+            if added_count > 0
+            else "Remote catalog synced; recommendations are already up to date."
+        )
+    else:
+        msg = err_msg or "Using cached default catalog."
+
+    sync_meta = {
+        "synced": synced,
+        "source": source,
+        "added_count": added_count,
+        "remote_count": len(remote_items),
+        "total_count": len(models),
+        "synced_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "message": msg,
+    }
+    return models, sync_meta
+
+
+def refresh_recommended_catalog() -> List[Dict[str, Any]]:
+    """Synchronize recommended catalog cache and return updated model list."""
+    models, _ = refresh_recommended_catalog_with_status()
+    return models
+
+
+def _sanitize_ollama_model_tag(raw_name: str) -> str:
+    """Derive a safe lowercase Ollama model tag from a GGUF name or filename stem."""
+    cleaned = re.sub(r"[^a-zA-Z0-9._-]+", "-", str(raw_name or "").strip().lower())
+    cleaned = re.sub(r"-{2,}", "-", cleaned).strip(".-_")
+    if not cleaned:
+        return "local-gguf"
+    return cleaned[:80]
+
+
+def _validate_gguf_path_safety(raw_path: str) -> Tuple[bool, Optional[Path], str]:
+    """Fail-closed path validation rejecting control chars, ADS, reserved names, symlinks, and reparse points."""
+    p_str = str(raw_path or "").strip()
+    if not p_str:
+        return False, None, "Please provide a path to a .gguf file or folder."
+    if any(ord(c) < 32 for c in p_str) or "\r" in p_str or "\n" in p_str:
+        return False, None, "Control characters or newlines are not permitted in GGUF paths."
+    try:
+        from research import ingest
+    except ImportError:
+        import ingest
+    if ingest.has_ads_colon(p_str) or ingest.is_reserved_device_name(Path(p_str).name):
+        return False, None, "Reserved device or alternate data stream path rejected."
+    p = Path(p_str)
+    if p.is_symlink() or ingest._is_symlink_or_reparse(str(p)):
+        return False, None, "Symlink or reparse point paths are rejected for GGUF import."
+    if not p.exists():
+        return False, None, f"Path does not exist: {p_str}"
+    return True, p, ""
+
+
+def inspect_local_gguf_target(target_path: str) -> Dict[str, Any]:
+    """Inspect a local .gguf file or directory using inspect_gguf_metadata without mutating state."""
+    ok, p, err = _validate_gguf_path_safety(target_path)
+    if not ok or p is None:
+        return {"success": False, "error": err, "models": [], "rejected": []}
+
+    try:
+        from research import ingest
+    except ImportError:
+        import ingest
+
+    candidates: List[Path] = []
+    is_dir = p.is_dir()
+    if is_dir:
+        for entry in sorted(p.iterdir()):
+            if len(candidates) >= MAX_GGUF_FOLDER_SCAN:
+                break
+            if entry.suffix.lower() == ".gguf":
+                candidates.append(entry)
+        if not candidates:
+            return {
+                "success": False,
+                "error": "No .gguf files found in the selected directory.",
+                "models": [],
+                "rejected": [],
+            }
+    elif p.is_file():
+        if p.suffix.lower() != ".gguf":
+            return {
+                "success": False,
+                "error": "Selected file must have a .gguf extension.",
+                "models": [],
+                "rejected": [{"path": str(p), "error": "Selected file must have a .gguf extension."}],
+            }
+        candidates = [p]
+    else:
+        return {"success": False, "error": "Selected path is neither a file nor a directory.", "models": [], "rejected": []}
+
+    valid_models: List[Dict[str, Any]] = []
+    rejected: List[Dict[str, str]] = []
+    for cand in candidates:
+        if cand.is_symlink() or ingest._is_symlink_or_reparse(str(cand)):
+            rejected.append({"path": str(cand), "error": "Symlink or reparse point rejected."})
+            continue
+        meta = inspect_gguf_metadata(cand)
+        if not meta.get("valid"):
+            rejected.append({"path": str(cand), "error": str(meta.get("error") or "Invalid GGUF header.")})
+            continue
+        size_gb = float(meta.get("file_size_gb") or 0.0)
+        fit_dict: Dict[str, Any] = {}
+        try:
+            fit_dict = assess_model_hardware_fit(str(meta.get("name") or cand.stem), max(0.1, size_gb)).to_dict()
+        except Exception:
+            fit_dict = {}
+        valid_models.append({
+            "path": str(cand.resolve()),
+            "filename": cand.name,
+            "name": str(meta.get("name") or cand.stem),
+            "suggested_tag": _sanitize_ollama_model_tag(cand.stem),
+            "arch": str(meta.get("arch") or "llama"),
+            "num_layers": int(meta.get("num_layers") or 0),
+            "native_ctx": int(meta.get("native_ctx") or 0),
+            "file_size_bytes": int(meta.get("file_size_bytes") or 0),
+            "file_size_gb": size_gb,
+            "version": int(meta.get("version") or 0),
+            "vram_fit": fit_dict,
+        })
+
+    if not valid_models:
+        first_err = rejected[0]["error"] if rejected else "No valid GGUF files found."
+        return {
+            "success": False,
+            "error": first_err,
+            "models": [],
+            "rejected": rejected,
+        }
+
+    return {
+        "success": True,
+        "is_directory": is_dir,
+        "models": valid_models,
+        "rejected": rejected,
+    }
+
+
+def register_gguf_in_ollama(gguf_path: Path, model_tag: str, timeout: float = 120.0) -> Tuple[bool, str]:
+    """Register a validated local GGUF file in Ollama via POST http://127.0.0.1:11434/api/create."""
+    ok, safe_p, err = _validate_gguf_path_safety(str(gguf_path))
+    if not ok or safe_p is None:
+        return False, err
+    meta = inspect_gguf_metadata(safe_p)
+    if not meta.get("valid"):
+        return False, str(meta.get("error") or "Invalid GGUF header.")
+
+    abs_str = str(safe_p.resolve())
+    if "\n" in abs_str or "\r" in abs_str:
+        return False, "Invalid newline character in resolved GGUF path."
+
+    tag = _sanitize_ollama_model_tag(model_tag or safe_p.stem)
+    ensure_ollama_server(timeout=6.0)
+    payload = json.dumps({
+        "name": tag,
+        "model": tag,
+        "from": abs_str,
+        "modelfile": f"FROM {abs_str}",
+        "stream": False,
+    }).encode("utf-8")
+    req = urllib.request.Request(
+        "http://127.0.0.1:11434/api/create",
+        data=payload,
+        headers={"Content-Type": "application/json", "User-Agent": "HUGUR-Desktop/1.5"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="replace").strip()
+            if raw:
+                for line in reversed(raw.splitlines()):
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        obj = json.loads(line)
+                        if obj.get("error"):
+                            return False, f"Ollama registration failed: {obj['error']}"
+                        break
+                    except Exception:
+                        break
+        return True, f"Registered '{tag}' in Ollama."
+    except Exception as exc:
+        return False, f"Could not register '{tag}' in Ollama: {exc}"
+
+
+def import_local_gguf_models(
+    target_path: str,
+    runtime: str = "ollama",
+    custom_name: str = "",
+) -> Dict[str, Any]:
+    """Inspect and register one local GGUF file or directory into Ollama or llama.cpp sidecar."""
+    rt = (runtime or "ollama").strip().lower()
+    if rt not in ("ollama", "llamacpp"):
+        return {"success": False, "error": "Unsupported target runtime. Use 'ollama' or 'llamacpp'."}
+
+    inspected = inspect_local_gguf_target(target_path)
+    if not inspected.get("success"):
+        return {
+            "success": False,
+            "error": inspected.get("error") or "GGUF inspection failed.",
+            "models": [],
+            "registered": [],
+            "rejected": inspected.get("rejected") or [],
+        }
+
+    models = inspected["models"]
+    rejected = inspected.get("rejected") or []
+    registered: List[Dict[str, Any]] = []
+    errors: List[str] = []
+
+    for idx, m in enumerate(models):
+        tag = _sanitize_ollama_model_tag(custom_name) if (custom_name and len(models) == 1) else m["suggested_tag"]
+        if rt == "ollama":
+            ok_reg, msg_reg = register_gguf_in_ollama(Path(m["path"]), tag)
+            if ok_reg:
+                registered.append({**m, "registered_name": tag, "runtime": "ollama"})
+            else:
+                errors.append(msg_reg)
+        else:
+            saved = save_external_gguf_entry({
+                "name": tag,
+                "path": m["path"],
+                "runtime": "llama.cpp",
+                "arch": m.get("arch", ""),
+                "native_ctx": m.get("native_ctx", 0),
+                "category": "Imported Local GGUF",
+            })
+            if saved:
+                registered.append({**m, "registered_name": tag, "runtime": "llama.cpp"})
+            else:
+                errors.append(f"Failed to persist external GGUF link for '{m['filename']}'.")
+
+    if not registered:
+        return {
+            "success": False,
+            "error": errors[0] if errors else "Failed to register GGUF model(s).",
+            "runtime": rt,
+            "registered": [],
+            "rejected": rejected,
+            "errors": errors,
+        }
+
+    names_str = ", ".join(r["registered_name"] for r in registered[:3])
+    if len(registered) > 3:
+        names_str += f" (+{len(registered) - 3} more)"
+    rt_label = "Ollama" if rt == "ollama" else "llama.cpp sidecar"
+    return {
+        "success": True,
+        "runtime": rt,
+        "registered": registered,
+        "rejected": rejected,
+        "errors": errors,
+        "message": f"Registered {len(registered)} model(s) in {rt_label}: {names_str}",
+    }
 
 
 def get_mcp_config_path() -> Path:
@@ -2541,6 +2975,82 @@ def _get_or_compile_windows_folder_picker() -> Optional[str]:
     for c in candidates:
         if os.path.isfile(c) and os.path.getsize(c) > 0:
             return os.path.normpath(c)
+    return None
+
+
+def open_native_file_dialog(
+    title: str = "Select GGUF Model File",
+    initial_path: str = "",
+    file_filter: str = "GGUF Models (*.gguf)|*.gguf|All Files (*.*)|*.*",
+) -> Optional[str]:
+    """Open native OS file picker dialog (OpenFileDialog on Windows, zenity/kdialog on Linux) for .gguf files."""
+    if sys.platform == "win32":
+        try:
+            temp_dir = tempfile.gettempdir()
+            out_txt = os.path.join(temp_dir, f"pai_picked_file_{os.getpid()}_{int(time.time()*1000)}.txt")
+            ps1_file = os.path.join(temp_dir, f"pai_file_picker_{os.getpid()}_{int(time.time()*1000)}.ps1")
+            ps_code = """param([string]$dlgTitle, [string]$targetOut, [string]$initPath, [string]$flt)
+Add-Type -AssemblyName System.Windows.Forms
+$top = New-Object System.Windows.Forms.Form
+$top.TopMost = $true
+$top.WindowState = [System.Windows.Forms.FormWindowState]::Minimized
+$top.Show()
+$top.Activate()
+$f = New-Object System.Windows.Forms.OpenFileDialog
+$f.Title = if ($dlgTitle) { $dlgTitle } else { "Select GGUF Model File" }
+$f.Filter = if ($flt) { $flt } else { "GGUF Models (*.gguf)|*.gguf|All Files (*.*)|*.*" }
+$f.Multiselect = $false
+if ($initPath -and [System.IO.Directory]::Exists($initPath)) {
+    $f.InitialDirectory = $initPath
+} elseif ($initPath -and [System.IO.File]::Exists($initPath)) {
+    $f.InitialDirectory = [System.IO.Path]::GetDirectoryName($initPath)
+}
+$res = $f.ShowDialog($top)
+$top.Dispose()
+if ($res -eq [System.Windows.Forms.DialogResult]::OK -and $f.FileName) {
+    [System.IO.File]::WriteAllText($targetOut, $f.FileName, [System.Text.Encoding]::UTF8)
+    exit 0
+} else {
+    exit 2
+}
+"""
+            with open(ps1_file, "w", encoding="utf-8") as f:
+                f.write(ps_code)
+            cmd = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ps1_file, title, out_txt, initial_path or "", file_filter]
+            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+            proc = subprocess.run(cmd, capture_output=True, creationflags=flags, timeout=300.0)
+            try:
+                if os.path.isfile(ps1_file):
+                    os.remove(ps1_file)
+            except Exception:
+                pass
+            if proc.returncode == 0 and os.path.isfile(out_txt):
+                selected = Path(out_txt).read_text(encoding="utf-8").strip()
+                try:
+                    os.remove(out_txt)
+                except Exception:
+                    pass
+                if selected and os.path.isfile(selected):
+                    return os.path.normpath(selected)
+        except Exception:
+            _log.debug('open_native_file_dialog win32 suppressed exception', exc_info=True)
+        return None
+
+    # Linux / POSIX fallback via zenity or kdialog if available
+    for tool_cmd in (
+        ["zenity", "--file-selection", f"--title={title}", "--file-filter=GGUF Models (*.gguf) | *.gguf", "--file-filter=All files | *"],
+        ["kdialog", "--getopenfilename", initial_path or str(Path.home()), "*.gguf|GGUF Models"],
+    ):
+        if shutil.which(tool_cmd[0]):
+            try:
+                proc = subprocess.run(tool_cmd, capture_output=True, text=True, timeout=120.0)
+                if proc.returncode == 0:
+                    selected = (proc.stdout or "").strip()
+                    if selected and os.path.isfile(selected):
+                        return os.path.normpath(selected)
+            except Exception:
+                pass
+            break
     return None
 
 
@@ -4835,8 +5345,22 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 })
         # 2c. Refresh Recommended Models Catalog
         elif path == "/api/models/recommended/refresh":
-            recs = refresh_recommended_catalog()
-            self._send_json({"success": True, "recommended": recs})
+            recs, sync_meta = refresh_recommended_catalog_with_status()
+            self._send_json({"success": True, "recommended": recs, "sync": sync_meta})
+        # 2c-ii. Local GGUF Inspection & Registration
+        elif path == "/api/models/import_gguf":
+            target_p = str(body.get("path") or "").strip()
+            action = str(body.get("action") or "register").strip().lower()
+            if action == "inspect":
+                res = inspect_local_gguf_target(target_p)
+                self._send_json(res, status=200 if res.get("success") else 400)
+            elif action == "register":
+                runtime = str(body.get("runtime") or "ollama").strip().lower()
+                custom_name = str(body.get("name") or "").strip()
+                res = import_local_gguf_models(target_p, runtime=runtime, custom_name=custom_name)
+                self._send_json(res, status=200 if res.get("success") else 400)
+            else:
+                self._send_json({"success": False, "error": "Invalid action. Use 'inspect' or 'register'."}, status=400)
         # 2d. Model Storage Path Update
         elif path == "/api/models/storage":
             custom_p = body.get("path", "").strip()
@@ -5187,6 +5711,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             dlg_title = body.get("title") if isinstance(body, dict) and body.get("title") else "Select Project Workspace Folder"
             initial_path = body.get("initial_path") if isinstance(body, dict) and body.get("initial_path") else ""
             self._handle_select_folder(dlg_title, initial_path=initial_path)
+        elif path == "/api/utils/select_file":
+            dlg_title = body.get("title") if isinstance(body, dict) and body.get("title") else "Select GGUF Model File"
+            initial_path = body.get("initial_path") if isinstance(body, dict) and body.get("initial_path") else ""
+            file_filter = body.get("filter") if isinstance(body, dict) and body.get("filter") else "GGUF Models (*.gguf)|*.gguf|All Files (*.*)|*.*"
+            self._handle_select_file(dlg_title, initial_path=initial_path, file_filter=file_filter)
         # 13b. Desktop Control Governance Routes
         elif path == "/api/desktop/control_toggle":
             global _desktop_control_enabled
@@ -7587,6 +8116,19 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         folder = open_native_folder_dialog(title=title, initial_path=initial_path)
         if folder:
             self._send_json({"success": True, "path": folder, "name": Path(folder).name})
+        else:
+            self._send_json({"success": False, "cancelled": True})
+
+    def _handle_select_file(
+        self,
+        title: str = "Select GGUF Model File",
+        initial_path: str = "",
+        file_filter: str = "GGUF Models (*.gguf)|*.gguf|All Files (*.*)|*.*",
+    ) -> None:
+        """Open native file picker dialog for .gguf selection and return selected path."""
+        selected = open_native_file_dialog(title=title, initial_path=initial_path, file_filter=file_filter)
+        if selected:
+            self._send_json({"success": True, "path": selected, "name": Path(selected).name})
         else:
             self._send_json({"success": False, "cancelled": True})
 
