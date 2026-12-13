@@ -539,6 +539,14 @@ def generate_finetune_artifacts(
             "error": "Output model name must be 2-48 alphanumeric/dash/dot chars.",
         }
 
+    raw_ds = "" if dataset_path is None else str(dataset_path)
+    if any(ch in raw_ds for ch in ("\n", "\r", "\x00")):
+        return {
+            "success": False,
+            "error": "Dataset path must not contain newline, carriage return, or null characters.",
+        }
+    ds_clean = raw_ds.strip() or "dataset.jsonl"
+
     steps_clamped = max(10, min(int(max_steps or 60), 2000))
     rank_clamped = max(4, min(int(lora_r or 16), 64))
 
@@ -549,7 +557,10 @@ def generate_finetune_artifacts(
     hf_model = recipe["hf_model"]
     fam = model_family_spec.match_family_spec(hf_model)
     chat_tpl = fam.chat_template or recipe["chat_template"]
-    ds_escaped = str(dataset_path or "dataset.jsonl").replace("\\", "/")
+    safe_ds_name = (
+        re.sub(r"[^a-zA-Z0-9._ -]", "_", Path(ds_clean.replace("\\", "/")).name).strip()
+        or "dataset.jsonl"
+    )
 
     # Compute local VRAM guard parameters before script generation
     hw_profile = model_resource_manager.solve_optimal_runtime_profile(
@@ -574,9 +585,9 @@ def generate_finetune_artifacts(
         f"from unsloth.chat_templates import get_chat_template, standardize_sharegpt, train_on_responses_only\n"
         f"from trl import SFTTrainer, SFTConfig\n"
         f"from transformers import TrainerCallback\n\n"
-        f'MODEL_NAME = "{hf_model}"\n'
-        f'DATASET_PATH = r"{ds_escaped}"\n'
-        f'OUTPUT_NAME = "{clean_out}"\n'
+        f"MODEL_NAME = {json.dumps(hf_model)}\n"
+        f"DATASET_PATH = {json.dumps(ds_clean)}\n"
+        f"OUTPUT_NAME = {json.dumps(clean_out)}\n"
         f"MAX_SEQ_LEN = {max_seq}\n"
         f"JOB_DIR = Path(__file__).resolve().parent\n\n"
         f"def _write_stage(stage, **facts):\n"
@@ -588,7 +599,7 @@ def generate_finetune_artifacts(
         f"    def on_log(self, args, state, control, logs=None, **kwargs):\n"
         f"        vram_mb = round(torch.cuda.max_memory_allocated() / (1024**2), 1) if torch.cuda.is_available() else None\n"
         f"        _write_stage('training_step', completed=int(state.global_step), total=int(state.max_steps), unit='steps', loss=(logs or {{}}).get('loss'), vram_peak_mb=vram_mb)\n\n"
-        f"_write_stage('loading_model', model=MODEL_NAME, family='{fam.key}')\n"
+        f"_write_stage('loading_model', model=MODEL_NAME, family={json.dumps(fam.key)})\n"
         f"model, tokenizer = {loader_cls}.from_pretrained(\n"
         f"    model_name=MODEL_NAME,\n"
         f"    max_seq_length=MAX_SEQ_LEN,\n"
@@ -600,7 +611,7 @@ def generate_finetune_artifacts(
         f"    target_modules={list(fam.lora_target_modules)},\n"
         f"    use_gradient_checkpointing={repr(fam.use_gradient_checkpointing) if fam.use_gradient_checkpointing != 'False' else False},\n"
         f")\n"
-        f'tokenizer = get_chat_template(tokenizer, chat_template="{chat_tpl}")\n'
+        f"tokenizer = get_chat_template(tokenizer, chat_template={json.dumps(chat_tpl)})\n"
         f'dataset = load_dataset("json", data_files=DATASET_PATH, split="train")\n'
         f"dataset = standardize_sharegpt(dataset)\n"
         f"dataset = dataset.map(\n"
@@ -653,8 +664,8 @@ def generate_finetune_artifacts(
         f"from datasets import load_dataset\n"
         f"from unsloth import FastLanguageModel\n"
         f"from trl import GRPOConfig, GRPOTrainer\n\n"
-        f'MODEL_NAME = "./{clean_out}_lora"\n'
-        f'DATASET_PATH = r"{ds_escaped}"\n\n'
+        f"MODEL_NAME = {json.dumps(f'./{clean_out}_lora')}\n"
+        f"DATASET_PATH = {json.dumps(ds_clean)}\n\n"
         f"def composite_trajectory_reward(completions, **kwargs):\n"
         f"    # T54 composite reward: requires non-trivial length + valid structure, not single keyword\n"
         f"    scores = []\n"
@@ -678,7 +689,7 @@ def generate_finetune_artifacts(
         f"ds = load_dataset('json', data_files=DATASET_PATH, split='train')\n"
         f"ds = ds.map(lambda ex: {{'prompt': ex['conversations'][0]['value'] if ex.get('conversations') else ''}})\n"
         f"args = GRPOConfig(\n"
-        f"    output_dir='./outputs/{clean_out}_grpo',\n"
+        f"    output_dir={json.dumps(f'./outputs/{clean_out}_grpo')},\n"
         f"    learning_rate=5e-6,\n"
         f"    per_device_train_batch_size=1,\n"
         f"    gradient_accumulation_steps=4,\n"
@@ -687,7 +698,7 @@ def generate_finetune_artifacts(
         f"    max_steps=40,\n"
         f")\n"
         f"GRPOTrainer(model=model, processing_class=tokenizer, reward_funcs=[composite_trajectory_reward], args=args, train_dataset=ds).train()\n"
-        f"model.save_pretrained_gguf('{clean_out}-grpo', tokenizer, quantization_method='q4_k_m')\n"
+        f"model.save_pretrained_gguf({json.dumps(f'{clean_out}-grpo')}, tokenizer, quantization_method='q4_k_m')\n"
     )
 
     modelfile_txt = (
@@ -710,7 +721,7 @@ def generate_finetune_artifacts(
                 "cell_type": "markdown",
                 "metadata": {},
                 "source": [
-                    f"# HUGUR Fine-Tune Lab v2 — {recipe['title']}\nUpload your secret-scrubbed `{Path(ds_escaped).name}` dataset and run all cells."
+                    f"# HUGUR Fine-Tune Lab v2 — {recipe['title']}\nUpload your secret-scrubbed `{safe_ds_name}` dataset and run all cells."
                 ],
             },
             {

@@ -180,11 +180,59 @@ def parse_skill_md_frontmatter(skill_text: str) -> tuple[Dict[str, str], str]:
     return meta, body
 
 
+_SKILL_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$")
+_CORE_SKILL_IDS = frozenset(
+    {
+        "factcheck",
+        "internet",
+        "ai_team",
+        "project_workspace",
+        "image_gen",
+        "antigravity",
+        "router",
+    }
+)
+
+
 def sanitize_skill_slug(raw: str) -> str:
     """Normalizes a skill identifier into safe kebab-case (max 56 chars)."""
     s = re.sub(r"[^a-zA-Z0-9\-]+", "-", str(raw or "").strip().lower()).strip("-")
     s = re.sub(r"-{2,}", "-", s)
     return s[:56].strip("-") or "custom-workflow"
+
+
+def validate_skill_id(raw_id: Any) -> Optional[str]:
+    """Returns a stripped skill ID if it matches the strict allowlist and does not collide with core skills."""
+    if not isinstance(raw_id, str):
+        return None
+    candidate = raw_id.strip()
+    if (
+        not candidate
+        or candidate in _CORE_SKILL_IDS
+        or not _SKILL_ID_RE.fullmatch(candidate)
+    ):
+        return None
+    return candidate
+
+
+def normalize_skill_id(
+    raw_id: Any,
+    *,
+    fallback_slug: str,
+    scope: str = "global",
+    fallback_dir_name: str = "",
+) -> str:
+    """Validates a custom/workspace skill ID or deterministically falls back to a safe non-core ID."""
+    valid = validate_skill_id(raw_id)
+    if valid is not None:
+        return valid
+    safe_slug = sanitize_skill_slug(fallback_slug).replace("-", "_")
+    if scope == "project":
+        return f"proj_{safe_slug}"[:64]
+    valid_dir = validate_skill_id(fallback_dir_name)
+    if valid_dir is not None:
+        return valid_dir
+    return f"custom_{safe_slug}"[:64]
 
 
 _ECC_SKILLS_CACHE: Optional[List[Dict[str, Any]]] = None
@@ -291,6 +339,7 @@ class PluginScanner:
 
         combined_text = "\n".join(
             [
+                str(manifest.get("id", "")),
                 str(manifest.get("name", "")),
                 str(manifest.get("description", "")),
                 str(manifest.get("skill_prompt", "")),
@@ -494,10 +543,14 @@ class PluginBundleManager:
                 or manifest.get("slug")
                 or sub.name.replace("learned_", "").replace("_", "-")
             )
-            if default_scope == "project":
-                manifest.setdefault("id", f"proj_{slug.replace('-', '_')}")
-            else:
-                manifest.setdefault("id", sub.name)
+            raw_manifest_id = manifest.get("id")
+            normalized_id = normalize_skill_id(
+                raw_manifest_id,
+                fallback_slug=slug,
+                scope=default_scope,
+                fallback_dir_name=sub.name,
+            )
+            manifest["id"] = normalized_id
             manifest.setdefault("slug", slug)
             if not manifest.get("name"):
                 manifest["name"] = fm.get("title") or slug.replace("-", " ").title()
@@ -530,8 +583,11 @@ class PluginBundleManager:
                 sub_real, root_boundary=root_real
             )
 
+            scan_manifest = dict(manifest)
+            if raw_manifest_id is not None:
+                scan_manifest["id"] = raw_manifest_id
             scan = PluginScanner.scan(
-                manifest, skill_text=raw_skill_text or effective_body
+                scan_manifest, skill_text=raw_skill_text or effective_body
             )
             manifest["skill_prompt"] = effective_body.strip()
             manifest["raw_skill_md"] = raw_skill_text.strip() or effective_body.strip()
@@ -621,18 +677,32 @@ class PluginBundleManager:
         """Loads global bundles, legacy ~/.pai/plugins.json, and optional workspace-scoped skills with Trust Scan."""
         merged: Dict[str, Dict[str, Any]] = {}
         for item in self._load_legacy_plugins():
-            pid = str(item.get("id") or "").strip()
-            if not pid:
+            raw_id = item.get("id")
+            raw_slug = str(item.get("slug") or "").strip()
+            raw_name = str(item.get("name") or "").strip()
+            if not str(raw_id or "").strip() and not raw_slug and not raw_name:
                 continue
             scan = PluginScanner.scan(
                 item, skill_text=str(item.get("skill_prompt", ""))
             )
-            enriched = dict(item)
-            enriched.setdefault("scope", "global")
-            enriched.setdefault(
-                "slug",
-                sanitize_skill_slug(pid.replace("learned_", "").replace("_", "-")),
+            scope = str(item.get("scope") or "global")
+            valid_raw_id = validate_skill_id(raw_id)
+            slug_seed = (
+                raw_slug
+                or (
+                    valid_raw_id.replace("learned_", "").replace("_", "-")
+                    if valid_raw_id
+                    else ""
+                )
+                or raw_name
+                or str(raw_id or "")
             )
+            slug = sanitize_skill_slug(slug_seed)
+            pid = normalize_skill_id(raw_id, fallback_slug=slug, scope=scope)
+            enriched = dict(item)
+            enriched["id"] = pid
+            enriched.setdefault("scope", "global")
+            enriched.setdefault("slug", slug)
             enriched.setdefault("slash_command", f"/{enriched['slug']}")
             enriched["trust_score"] = scan.trust_score
             enriched["trust_badge"] = scan.trust_badge
@@ -643,7 +713,7 @@ class PluginBundleManager:
             merged[pid] = enriched
 
         for b in self._load_directory_bundles():
-            pid = str(b.get("id") or "").strip()
+            pid = validate_skill_id(b.get("id"))
             if pid:
                 merged[pid] = b
 
@@ -651,7 +721,7 @@ class PluginBundleManager:
             for ws_skill in self.load_workspace_skills(
                 project_path, include_external=include_external
             ):
-                pid = str(ws_skill.get("id") or "").strip()
+                pid = validate_skill_id(ws_skill.get("id"))
                 if pid:
                     merged[pid] = ws_skill
         return list(merged.values())
@@ -738,7 +808,11 @@ class PluginBundleManager:
             )
 
         clean_item = dict(plugin)
-        clean_item["id"] = clean_item.get("id") or f"proj_{slug.replace('-', '_')}"
+        clean_item["id"] = normalize_skill_id(
+            clean_item.get("id"),
+            fallback_slug=slug,
+            scope="project",
+        )
         clean_item["slug"] = slug
         clean_item["scope"] = "project"
         clean_item["slash_command"] = f"/{slug}"
@@ -776,6 +850,11 @@ class PluginBundleManager:
                 .replace("learned_", "")
                 .replace("_", "-")
             )
+        clean_item["id"] = normalize_skill_id(
+            clean_item.get("id"),
+            fallback_slug=str(clean_item["slug"]),
+            scope=str(clean_item.get("scope") or "global"),
+        )
         if not clean_item.get("slash_command"):
             clean_item["slash_command"] = f"/{clean_item['slug']}"
         clean_item["trust_score"] = scan.trust_score

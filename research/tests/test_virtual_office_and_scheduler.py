@@ -640,6 +640,206 @@ class TestVirtualOfficeAndScheduler(unittest.TestCase):
                 srv.shutdown()
                 srv.server_close()
 
+    def test_team_status_releases_lock_before_idle_office_build(self):
+        import threading
+        import time
+
+        from desktop import bridge_server
+
+        entered = threading.Event()
+        sent_payloads = []
+        waiter_elapsed_ms = []
+
+        def slow_idle_build():
+            entered.set()
+            time.sleep(0.15)
+            return {
+                "run_id": "",
+                "status": "IDLE",
+                "overall_progress_pct": 0,
+                "active_role": "project_manager",
+                "current_handoff": None,
+                "execution_policy": {"mode": "sequential_local"},
+                "roles": {},
+                "tickets": {"tickets": [{"id": "T1"}]},
+                "budget": {},
+                "org_chart": {},
+                "office_control": {
+                    "org_chart": {},
+                    "budget_config": {},
+                    "routines": [],
+                    "para": {},
+                },
+                "messages": [],
+                "raw_log": "",
+            }
+
+        def run_status():
+            handler = bridge_server.PAIBridgeHandler.__new__(
+                bridge_server.PAIBridgeHandler
+            )
+            handler._send_json = lambda payload, status=200: sent_payloads.append(
+                (status, payload)
+            )
+            handler._handle_team_status({"run_id": ["nonexistent_run_id"]})
+
+        def acquire_lock_while_idle_building():
+            self.assertTrue(entered.wait(timeout=3.0), "Idle builder was never entered")
+            t0 = time.perf_counter()
+            with bridge_server._TEAM_RUNS_LOCK:
+                pass
+            waiter_elapsed_ms.append((time.perf_counter() - t0) * 1000.0)
+
+        with (
+            mock.patch.object(bridge_server, "_TEAM_RUNS", {}),
+            mock.patch.object(bridge_server, "_TEAM_LATEST_RUN_ID", ""),
+            mock.patch.object(
+                bridge_server, "_build_idle_office_state", side_effect=slow_idle_build
+            ),
+        ):
+            t_status = threading.Thread(target=run_status)
+            t_waiter = threading.Thread(target=acquire_lock_while_idle_building)
+            t_status.start()
+            t_waiter.start()
+            t_status.join(timeout=5.0)
+            t_waiter.join(timeout=5.0)
+
+        self.assertEqual(len(waiter_elapsed_ms), 1)
+        self.assertLess(
+            waiter_elapsed_ms[0],
+            20.0,
+            f"Expected _TEAM_RUNS_LOCK acquisition under 20 ms during idle build, got {waiter_elapsed_ms[0]:.2f} ms",
+        )
+        self.assertEqual(len(sent_payloads), 1)
+        self.assertEqual(sent_payloads[0][0], 200)
+        self.assertTrue(sent_payloads[0][1]["success"])
+        self.assertEqual(sent_payloads[0][1]["status"], "IDLE")
+
+    def test_team_status_deduplicates_office_control_snapshot_on_idle_and_refreshes_on_active(
+        self,
+    ):
+        from desktop import bridge_server
+
+        fake_org = {
+            "project_manager": {
+                "title": "Project Manager",
+                "badge": "Lead",
+                "lifecycle_state": "active",
+                "reports_to": None,
+                "charter": "Coordinate delivery",
+                "desired_skills": ["planning"],
+            }
+        }
+        fake_budget_cfg = {"calls_limit": 24, "token_budget": 90_000}
+        fake_ctrl_snap = {
+            "org_chart": fake_org,
+            "budget_config": fake_budget_cfg,
+            "routines": [],
+            "para": {"projects": 0},
+        }
+        fake_tickets = {"tickets": [{"id": "T-100", "title": "Verify office status"}]}
+        expected_idle_keys = {
+            "success",
+            "run_id",
+            "status",
+            "overall_progress_pct",
+            "active_role",
+            "current_handoff",
+            "execution_policy",
+            "roles",
+            "tickets",
+            "budget",
+            "org_chart",
+            "office_control",
+            "messages",
+            "raw_log",
+        }
+
+        idle_payloads = []
+        with (
+            mock.patch.object(bridge_server, "_TEAM_RUNS", {}),
+            mock.patch.object(bridge_server, "_TEAM_LATEST_RUN_ID", ""),
+            mock.patch.object(
+                bridge_server._office_control, "snapshot", return_value=fake_ctrl_snap
+            ) as mock_snap,
+            mock.patch.object(
+                bridge_server._office_control,
+                "load_org_roster",
+                side_effect=AssertionError("redundant load_org_roster call"),
+            ),
+            mock.patch.object(
+                bridge_server._office_control,
+                "load_budget_config",
+                side_effect=AssertionError("redundant load_budget_config call"),
+            ),
+            mock.patch.object(
+                bridge_server._backlog_ticket_board,
+                "snapshot",
+                return_value=fake_tickets,
+            ),
+            mock.patch.object(
+                multi_agent, "discover_available_models", return_value=[]
+            ),
+        ):
+            handler = bridge_server.PAIBridgeHandler.__new__(
+                bridge_server.PAIBridgeHandler
+            )
+            handler._send_json = lambda payload, status=200: idle_payloads.append(
+                (status, payload)
+            )
+            handler._handle_team_status({})
+
+        self.assertEqual(mock_snap.call_count, 1)
+        self.assertEqual(len(idle_payloads), 1)
+        status_code, payload = idle_payloads[0]
+        self.assertEqual(status_code, 200)
+        self.assertEqual(set(payload.keys()), expected_idle_keys)
+        self.assertTrue(payload["success"])
+        self.assertEqual(payload["status"], "IDLE")
+        self.assertEqual(payload["org_chart"], fake_org)
+        self.assertEqual(payload["office_control"], fake_ctrl_snap)
+        self.assertEqual(payload["budget"]["calls_limit"], 24)
+        self.assertEqual(payload["budget"]["token_budget"], 90_000)
+
+        # Active run still refreshes office_control and only calls load_org_roster when org_chart is absent
+        refreshed_ctrl = {**fake_ctrl_snap, "para": {"projects": 3}}
+        active_runs = {
+            "team_active_1": {
+                "run_id": "team_active_1",
+                "status": "RUNNING",
+                "overall_progress_pct": 42,
+                "tickets": fake_tickets,
+                "office_control": fake_ctrl_snap,
+                "_internal": "hidden",
+            }
+        }
+        active_payloads = []
+        with (
+            mock.patch.object(bridge_server, "_TEAM_RUNS", active_runs),
+            mock.patch.object(bridge_server, "_TEAM_LATEST_RUN_ID", "team_active_1"),
+            mock.patch.object(
+                bridge_server._office_control, "snapshot", return_value=refreshed_ctrl
+            ) as mock_active_snap,
+            mock.patch.object(
+                bridge_server._office_control, "load_org_roster", return_value=fake_org
+            ) as mock_active_roster,
+        ):
+            handler = bridge_server.PAIBridgeHandler.__new__(
+                bridge_server.PAIBridgeHandler
+            )
+            handler._send_json = lambda payload, status=200: active_payloads.append(
+                (status, payload)
+            )
+            handler._handle_team_status({"run_id": ["team_active_1"]})
+
+        self.assertEqual(mock_active_snap.call_count, 1)
+        self.assertEqual(mock_active_roster.call_count, 1)
+        self.assertEqual(len(active_payloads), 1)
+        act_payload = active_payloads[0][1]
+        self.assertEqual(act_payload["office_control"], refreshed_ctrl)
+        self.assertEqual(act_payload["org_chart"], fake_org)
+        self.assertNotIn("_internal", act_payload)
+
 
 if __name__ == "__main__":
     unittest.main()

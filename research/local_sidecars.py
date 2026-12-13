@@ -445,6 +445,7 @@ def check_runtime_admission(
                 "recommended_ctx_size": int(solved["recommended_ctx_size"]),
                 "kv_dtype": solved["kv_dtype"],
                 "kv_cache_gb": solved["kv_cache_gb"],
+                "kv_on_gpu": bool(solved["kv_on_gpu"]),
                 "cache_ram_mb": solved["cache_ram_mb"],
                 "fit_target_mb": solved["fit_target_mb"],
                 "n_threads": solved["n_threads"],
@@ -486,6 +487,9 @@ def check_runtime_admission(
         "fit_mode": hw_fit.fit_mode,
         "recommended_gpu_layers": hw_fit.recommended_gpu_layers,
         "recommended_ctx_size": safe_ctx,
+        "kv_on_gpu": bool(
+            hw_fit.recommended_gpu_layers > 0 and (hw_fit.vram_mb or 0) > 0
+        ),
         "avail_ram_mb": round(avail_ram, 1),
         "vram_mb": hw_fit.vram_mb,
         "reason": reason,
@@ -1014,6 +1018,8 @@ class SidecarRuntimeManager:
             "--reasoning-budget",
             "512",
         ]
+        if adm.get("kv_on_gpu") is False:
+            cmd.append("--no-kv-offload")
         if adm.get("cache_ram_mb"):
             cmd.extend(["--cache-ram", str(int(adm["cache_ram_mb"]))])
         if adm.get("fit_target_mb"):

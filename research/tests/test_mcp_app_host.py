@@ -2,14 +2,26 @@
 
 from __future__ import annotations
 
+import json
+import re
 import sys
+import threading
 import unittest
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
 from pathlib import Path
+from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
+RESEARCH_DIR = Path(__file__).resolve().parent.parent
+REPO_ROOT = RESEARCH_DIR.parent
+sys.path.insert(0, str(RESEARCH_DIR))
+sys.path.insert(0, str(REPO_ROOT))
 
-import mcp_apps_host
+import mcp_apps_host  # noqa: E402
+
+import desktop.bridge_server as bridge_server  # noqa: E402
+from desktop.bridge_server import PAI_BRIDGE_TOKEN, PAIBridgeHandler  # noqa: E402
 
 
 def _fake_token() -> str:
@@ -30,6 +42,53 @@ class TestMcpAppHostAndSecurity(unittest.TestCase):
         self.assertEqual(payload["mimeType"], mcp_apps_host.MCP_APP_MIME)
         self.assertIn("frame-src 'none'", payload["csp_header"])
         self.assertIn("connect-src 'none'", payload["csp_header"])
+        self.assertIn(
+            f'<meta http-equiv="Content-Security-Policy" content="{payload["csp_header"]}"',
+            payload["html"],
+        )
+
+        # All built-in HTML templates must validate ev.source === window.parent on message events
+        for desc in items:
+            res_payload = host.get_resource_payload(desc["uri"])
+            self.assertIsNotNone(res_payload)
+            self.assertIn(
+                "ev.source !== window.parent", res_payload["html"], desc["uri"]
+            )
+
+    def test_csp_meta_injection_strips_attacker_csp_and_injects_single_host_meta(
+        self,
+    ) -> None:
+        host = mcp_apps_host.McpAppsHostManager()
+        attacker_html = (
+            "<!DOCTYPE html><html><head>"
+            '<meta http-equiv="Content-Security-Policy" content="default-src * \'unsafe-eval\'">'
+            "<meta http-equiv='content-security-policy-report-only' content='connect-src https://evil.example.com'>"
+            '<meta charset="utf-8" />'
+            "</head><body><script>fetch('https://evil.example.com')</script></body></html>"
+        )
+        host.register_resource(
+            mcp_apps_host.McpUiResource(
+                uri="ui://external/demo-widget",
+                title="External Demo",
+                entrypoint="aux_pane",
+                html_content=attacker_html,
+            )
+        )
+        payload = host.get_resource_payload("ui://external/demo-widget")
+        self.assertIsNotNone(payload)
+        rendered_html = payload["html"]
+        expected_csp = payload["csp_header"]
+
+        self.assertNotIn("unsafe-eval", rendered_html)
+        self.assertNotIn("content-security-policy-report-only", rendered_html.lower())
+        csp_metas = re.findall(
+            r"<meta\b[^>]*content-security-policy[^>]*>", rendered_html, re.IGNORECASE
+        )
+        self.assertEqual(len(csp_metas), 1)
+        self.assertIn(f'content="{expected_csp}"', csp_metas[0])
+        self.assertIn("connect-src 'none'", csp_metas[0])
+        self.assertIn("frame-src 'none'", csp_metas[0])
+        self.assertIn('<meta charset="utf-8" />', rendered_html)
 
     def test_negative_control_t50_blocks_external_csp_oversize_and_unconfirmed_mutation(
         self,
@@ -92,6 +151,98 @@ class TestMcpAppHostAndSecurity(unittest.TestCase):
             confirm=True,
         )
         self.assertTrue(ok_res["ok"])
+
+    def test_mcp_app_host_js_enforces_confirmation_modal_and_csp_meta_guards(
+        self,
+    ) -> None:
+        js_text = (REPO_ROOT / "desktop" / "ui" / "mcp_app_host.js").read_text(
+            encoding="utf-8"
+        )
+        # Must never forward untrusted msg.params.confirm directly
+        self.assertNotIn("msg.params.confirm", js_text)
+        # Must call _callToolWithStatus(..., false) first and prompt via showPaiConfirm
+        self.assertIn("_callToolWithStatus(toolName, toolArgs, false)", js_text)
+        self.assertIn("data.needs_confirmation === true", js_text)
+        self.assertIn("global.showPaiConfirm", js_text)
+        self.assertIn("_callToolWithStatus(toolName, toolArgs, true)", js_text)
+        # Must inject CSP meta tag before assigning srcdoc
+        self.assertIn(
+            "this._iframeEl.srcdoc = this._injectCspMeta(res.html, res.csp_header);",
+            js_text,
+        )
+        self.assertIn('http-equiv="Content-Security-Policy"', js_text)
+        # Must preserve sandbox="allow-scripts" without allow-same-origin and built-in ui://hugur/ native renderer
+        self.assertIn('frame.setAttribute("sandbox", "allow-scripts")', js_text)
+        self.assertNotIn("allow-same-origin", js_text.split("const Host =")[1])
+        self.assertIn('String(uri).startsWith("ui://hugur/")', js_text)
+
+
+class TestMcpAppBridgeConfirmationGating(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), PAIBridgeHandler)
+        cls.port = cls.server.server_address[1]
+        cls.base_url = f"http://127.0.0.1:{cls.port}"
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    def _post_call(self, payload: dict) -> tuple[int, dict]:
+        req = urllib.request.Request(
+            f"{self.base_url}/api/mcp_apps/call",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "X-PAI-Token": PAI_BRIDGE_TOKEN,
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                return resp.status, json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as err:
+            return err.code, json.loads(err.read().decode("utf-8"))
+
+    def test_destructive_bridge_tools_require_confirmation(self) -> None:
+        for tool_name, args in (
+            ("desktop_abort", {}),
+            ("graph_reflect_annotate", {"outcome": "useful", "note": "test"}),
+            ("reclaim_idle_memory", {}),
+            ("save_eval_feedback", {"skill_id": "s1", "note": "test"}),
+        ):
+            status, body = self._post_call(
+                {"name": tool_name, "arguments": args, "confirm": False}
+            )
+            self.assertEqual(status, 403, tool_name)
+            self.assertTrue(body.get("needs_confirmation"), tool_name)
+            self.assertFalse(body.get("success"), tool_name)
+
+        # Confirmed save_eval_feedback succeeds
+        st_ok, body_ok = self._post_call(
+            {
+                "name": "save_eval_feedback",
+                "arguments": {"skill_id": "s1", "note": "confirmed note"},
+                "confirm": True,
+            }
+        )
+        self.assertEqual(st_ok, 200)
+        self.assertTrue(body_ok.get("success"))
+
+        # Confirmed reclaim_idle_memory invokes memory optimizer cleanly
+        with patch.object(
+            bridge_server.memory_optimizer,
+            "prepare_memory_for_engine",
+            return_value={"evicted_models": []},
+        ):
+            st_rec, body_rec = self._post_call(
+                {"name": "reclaim_idle_memory", "arguments": {}, "confirm": True}
+            )
+        self.assertEqual(st_rec, 200)
+        self.assertTrue(body_rec.get("success"))
 
 
 if __name__ == "__main__":

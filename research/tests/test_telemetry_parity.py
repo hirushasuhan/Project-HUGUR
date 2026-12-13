@@ -19,6 +19,14 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from hardware_telemetry import HardwareTelemetry
 
 
+def _is_rust_core_required() -> bool:
+    for var in ("HUGUR_REQUIRE_RUST_CORE", "PAI_REQUIRE_RUST_CORE"):
+        val = os.environ.get(var)
+        if val is not None and val.strip().lower() in ("1", "true", "yes"):
+            return True
+    return False
+
+
 class TestTelemetryParity(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -38,7 +46,7 @@ class TestTelemetryParity(unittest.TestCase):
         if sys.platform != "win32":
             self.skipTest("Win32 telemetry parity is Windows-specific")
         if not os.path.exists(self.exe_path):
-            if os.environ.get("PAI_REQUIRE_RUST_CORE") == "1":
+            if _is_rust_core_required():
                 self.fail(
                     f"pai-core executable not found at {self.exe_path}. Run `cargo build` first."
                 )
@@ -54,6 +62,10 @@ class TestTelemetryParity(unittest.TestCase):
         if sys.platform != "win32":
             self.skipTest("Win32 telemetry parity is Windows-specific")
         if not os.path.exists(self.exe_path):
+            if _is_rust_core_required():
+                self.fail(
+                    f"pai-core executable not found at {self.exe_path} while Rust core is required. Run `cargo build` first."
+                )
             self.skipTest("pai-core binary not built")
 
         # 1. Run Python telemetry
@@ -132,6 +144,47 @@ class TestTelemetryParity(unittest.TestCase):
             rust_snap["budget"]["compute_tier"],
             "Compute tier mismatch between Python and Rust live telemetry",
         )
+
+
+class TestTelemetryParityStrictGuard(unittest.TestCase):
+    """Cross-platform negative controls for fail-closed telemetry parity when Rust core is required."""
+
+    def test_live_parity_fails_closed_when_required_and_binary_missing(self):
+        from unittest import mock
+
+        for strict_var in ("PAI_REQUIRE_RUST_CORE", "HUGUR_REQUIRE_RUST_CORE"):
+            with self.subTest(strict_var=strict_var):
+                case = TestTelemetryParity("test_telemetry_parity_live")
+                case.exe_path = "/nonexistent/path/to/pai-core.exe"
+                env = {
+                    k: v
+                    for k, v in os.environ.items()
+                    if k not in ("PAI_REQUIRE_RUST_CORE", "HUGUR_REQUIRE_RUST_CORE")
+                }
+                env[strict_var] = "1"
+                with (
+                    mock.patch.object(sys, "platform", "win32"),
+                    mock.patch.dict(os.environ, env, clear=True),
+                ):
+                    with self.assertRaises(AssertionError):
+                        case.test_telemetry_parity_live()
+
+    def test_live_parity_skips_when_not_required_and_binary_missing(self):
+        from unittest import mock
+
+        case = TestTelemetryParity("test_telemetry_parity_live")
+        case.exe_path = "/nonexistent/path/to/pai-core.exe"
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if k not in ("PAI_REQUIRE_RUST_CORE", "HUGUR_REQUIRE_RUST_CORE")
+        }
+        with (
+            mock.patch.object(sys, "platform", "win32"),
+            mock.patch.dict(os.environ, env, clear=True),
+        ):
+            with self.assertRaises(unittest.SkipTest):
+                case.test_telemetry_parity_live()
 
 
 if __name__ == "__main__":

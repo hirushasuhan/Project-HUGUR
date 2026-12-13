@@ -1,0 +1,506 @@
+"""Unit, integration, and security negative-control tests for the Dedicated OpenAI Loopback Server.
+
+Covers:
+1. Lifecycle start/stop, config persistence (~/.pai/local_server_config.json), and port validation.
+2. Port conflict detection (EADDRINUSE) with suggested alternate port.
+3. GET /v1/models returning OpenAI list format combining Ollama and llama.cpp GGUF models.
+4. POST /v1/chat/completions non-streaming JSON and streaming SSE (data: {...} ... data: [DONE]).
+5. Negative-control security guards (Threat T56):
+   - Bearer API key enforcement (401 OpenAI error JSON on missing/wrong key, rotation invalidates old key).
+   - Scoped CORS toggle on OpenAI listener vs strict _ALLOWED_ORIGINS 403 on internal PAIBridgeHandler.
+   - Route isolation: /api/* routes return 404 on the OpenAI listener; PAI_BRIDGE_TOKEN never exposed.
+   - DNS rebinding Host guard (403 on non-loopback Host header).
+   - Bounded 500-entry log ring buffer and Authorization header redaction.
+6. Authenticated internal /api/local-server/* control routes on PAIBridgeHandler (403 without token).
+"""
+
+from __future__ import annotations
+
+import http.client
+import json
+import socket
+import sys
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+try:
+    import _bootstrap  # noqa: F401
+except ImportError:
+    try:
+        import tests._bootstrap  # noqa: F401
+    except ImportError:
+        pass
+
+RESEARCH_DIR = Path(__file__).resolve().parent.parent
+REPO_ROOT = RESEARCH_DIR.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+if str(RESEARCH_DIR) not in sys.path:
+    sys.path.insert(0, str(RESEARCH_DIR))
+
+import desktop.bridge_server as bridge_server  # noqa: E402
+from desktop.bridge_server import (  # noqa: E402
+    _OPENAI_LOG_BUFFER_MAX,
+    PAI_BRIDGE_TOKEN,
+    OpenAILocalServer,
+    PAIBridgeHandler,
+)
+
+
+def _alloc_free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+class TestOpenAILocalServer(unittest.TestCase):
+    """Tests for OpenAILocalServer lifecycle, OpenAI endpoints, and security guards."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.cfg_path = Path(self._tmp.name) / "local_server_config.json"
+        self.srv = OpenAILocalServer(config_path=self.cfg_path)
+        self.port = _alloc_free_port()
+
+    def tearDown(self):
+        try:
+            self.srv.stop()
+        finally:
+            self._tmp.cleanup()
+
+    def test_lifecycle_and_config_persistence(self):
+        res = self.srv.start(port=self.port)
+        self.assertTrue(res["success"])
+        self.assertTrue(res["running"])
+        self.assertEqual(res["port"], self.port)
+        self.assertEqual(res["base_url"], f"http://127.0.0.1:{self.port}/v1")
+
+        cfg_res = self.srv.update_config(
+            {"cors_enabled": True, "auto_start": True, "require_auth": True}
+        )
+        self.assertTrue(cfg_res["success"])
+        self.assertTrue(cfg_res["cors_enabled"])
+        self.assertTrue(cfg_res["auto_start"])
+        self.assertTrue(cfg_res["require_auth"])
+        saved_key = cfg_res["api_key"]
+        self.assertNotEqual(saved_key, PAI_BRIDGE_TOKEN)
+
+        stop_res = self.srv.stop()
+        self.assertFalse(stop_res["running"])
+
+        # Reload from persisted config file
+        reloaded = OpenAILocalServer(config_path=self.cfg_path)
+        self.assertEqual(reloaded.port, self.port)
+        self.assertTrue(reloaded.cors_enabled)
+        self.assertTrue(reloaded.auto_start)
+        self.assertTrue(reloaded.require_auth)
+        self.assertEqual(reloaded.api_key, saved_key)
+
+    def test_port_conflict_reports_clear_error_and_alternate_port(self):
+        blocker = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            blocker.bind(("127.0.0.1", self.port))
+            blocker.listen(1)
+            res = self.srv.start(port=self.port)
+            self.assertFalse(res["success"])
+            self.assertFalse(res["running"])
+            self.assertTrue(res.get("port_conflict"))
+            self.assertIn(str(self.port), res.get("error", ""))
+            alt_port = res.get("suggested_port")
+            self.assertIsInstance(alt_port, int)
+            self.assertNotEqual(alt_port, self.port)
+
+            # Starting on the suggested alternate port succeeds
+            res2 = self.srv.start(port=alt_port)
+            self.assertTrue(res2["success"])
+            self.assertTrue(res2["running"])
+            self.assertEqual(res2["port"], alt_port)
+        finally:
+            blocker.close()
+
+    def test_windows_disables_so_reuseaddr_for_port_conflict_detection(self):
+        import os
+
+        seen_nt_opts = []
+        orig_setsockopt = socket.socket.setsockopt
+
+        def _spy_setsockopt(sock, level, optname, value):
+            seen_nt_opts.append((level, optname, value))
+            return orig_setsockopt(sock, level, optname, value)
+
+        with (
+            patch.object(os, "name", "nt"),
+            patch.object(socket.socket, "setsockopt", _spy_setsockopt),
+        ):
+            srv_nt = bridge_server._LoopbackOpenAIHTTPServer(
+                ("127.0.0.1", 0), bridge_server.OpenAILocalHandler, self.srv
+            )
+            try:
+                self.assertFalse(srv_nt.allow_reuse_address)
+            finally:
+                srv_nt.server_close()
+        self.assertNotIn((socket.SOL_SOCKET, socket.SO_REUSEADDR, 1), seen_nt_opts)
+
+        # Also verify WinError 10048 (WSAEADDRINUSE) is classified as port_conflict
+        win_exc = OSError(
+            10048, "Only one usage of each socket address is normally permitted"
+        )
+        with patch.object(
+            bridge_server, "_LoopbackOpenAIHTTPServer", side_effect=win_exc
+        ):
+            res = self.srv.start(port=self.port)
+        self.assertFalse(res["success"])
+        self.assertTrue(res.get("port_conflict"))
+        self.assertIsInstance(res.get("suggested_port"), int)
+        self.assertNotEqual(res["suggested_port"], self.port)
+
+    def test_get_v1_models_lists_ollama_and_gguf_models(self):
+        self.srv.start(port=self.port)
+        fake_ollama = [
+            {"name": "qwen2.5-coder:7b", "size_gb": 4.7},
+            {"name": "flux-local:img", "model_type": "image", "runtime": "sd.cpp"},
+        ]
+        fake_gguf = [
+            {
+                "name": "ternary-bonsai-2.5-27b-q2_0",
+                "path": "/tmp/fake.gguf",
+                "size_gb": 8.0,
+                "runtime": "llama.cpp",
+            }
+        ]
+        mock_sc = MagicMock()
+        mock_sc.list_installed_gguf_models.return_value = fake_gguf
+
+        with (
+            patch.object(
+                bridge_server,
+                "get_all_installed_local_models",
+                return_value=(fake_ollama, True),
+            ),
+            patch.object(
+                bridge_server, "_get_active_sidecar_manager", return_value=mock_sc
+            ),
+        ):
+            with urllib.request.urlopen(
+                f"http://127.0.0.1:{self.port}/v1/models", timeout=5
+            ) as resp:
+                self.assertEqual(resp.status, 200)
+                data = json.loads(resp.read().decode("utf-8"))
+
+        self.assertEqual(data["object"], "list")
+        ids = [item["id"] for item in data["data"]]
+        self.assertIn("qwen2.5-coder:7b", ids)
+        self.assertIn("ternary-bonsai-2.5-27b-q2_0", ids)
+        self.assertNotIn("flux-local:img", ids)
+
+    def test_chat_completions_non_streaming_and_streaming_sse(self):
+        self.srv.start(port=self.port)
+
+        def _fake_infer(
+            model_name,
+            prompt,
+            temperature=0.3,
+            num_ctx=4096,
+            on_token=None,
+            abort_fn=None,
+            **kwargs,
+        ):
+            if callable(on_token):
+                for tok in ("Hello", " ", "from", " ", "HUGUR"):
+                    on_token(tok)
+                return True, "Hello from HUGUR"
+            return True, f"Echo[{model_name}]: {prompt}"
+
+        with patch.object(
+            bridge_server, "_execute_local_ollama_query", side_effect=_fake_infer
+        ):
+            # 1. Non-streaming JSON
+            req_body = json.dumps(
+                {
+                    "model": "qwen2.5-coder:7b",
+                    "messages": [{"role": "user", "content": "Say hi"}],
+                    "stream": False,
+                }
+            ).encode("utf-8")
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{self.port}/v1/chat/completions",
+                data=req_body,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                payload = json.loads(resp.read().decode("utf-8"))
+            self.assertEqual(payload["object"], "chat.completion")
+            self.assertEqual(payload["model"], "qwen2.5-coder:7b")
+            self.assertEqual(payload["choices"][0]["message"]["role"], "assistant")
+            self.assertIn("Say hi", payload["choices"][0]["message"]["content"])
+            self.assertEqual(payload["choices"][0]["finish_reason"], "stop")
+            self.assertGreater(payload["usage"]["total_tokens"], 0)
+
+            # 2. Streaming SSE
+            stream_body = json.dumps(
+                {
+                    "model": "qwen2.5-coder:7b",
+                    "messages": [{"role": "user", "content": "Stream test"}],
+                    "stream": True,
+                }
+            ).encode("utf-8")
+            sreq = urllib.request.Request(
+                f"http://127.0.0.1:{self.port}/v1/chat/completions",
+                data=stream_body,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(sreq, timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                self.assertIn("text/event-stream", resp.headers.get("Content-Type", ""))
+                raw_sse = resp.read().decode("utf-8")
+
+        data_lines = [ln[6:] for ln in raw_sse.splitlines() if ln.startswith("data: ")]
+        self.assertGreaterEqual(len(data_lines), 3)
+        self.assertEqual(data_lines[-1], "[DONE]")
+        assembled = []
+        saw_stop = False
+        for chunk_str in data_lines[:-1]:
+            chunk = json.loads(chunk_str)
+            self.assertEqual(chunk["object"], "chat.completion.chunk")
+            choice = chunk["choices"][0]
+            if choice.get("delta", {}).get("content"):
+                assembled.append(choice["delta"]["content"])
+            if choice.get("finish_reason") == "stop":
+                saw_stop = True
+        self.assertEqual("".join(assembled), "Hello from HUGUR")
+        self.assertTrue(saw_stop)
+
+    def test_bearer_auth_negative_control_and_key_rotation(self):
+        self.srv.start(port=self.port)
+        self.srv.update_config({"require_auth": True})
+        valid_key = self.srv.api_key
+
+        # Missing Authorization header -> 401 OpenAI error JSON
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(f"http://127.0.0.1:{self.port}/v1/models", timeout=5)
+        self.assertEqual(ctx.exception.code, 401)
+        err_json = json.loads(ctx.exception.read().decode("utf-8"))
+        self.assertIn("error", err_json)
+        self.assertEqual(err_json["error"]["code"], "invalid_api_key")
+
+        # Wrong Bearer token -> 401
+        wrong_token = "".join(["wrong", "-", "bearer", "-", "token"])
+        req_wrong = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}/v1/models",
+            headers={"Authorization": f"Bearer {wrong_token}"},
+        )
+        with self.assertRaises(urllib.error.HTTPError) as ctx2:
+            urllib.request.urlopen(req_wrong, timeout=5)
+        self.assertEqual(ctx2.exception.code, 401)
+
+        # Valid Bearer token -> 200
+        req_ok = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}/v1/models",
+            headers={"Authorization": f"Bearer {valid_key}"},
+        )
+        with patch.object(
+            bridge_server, "get_all_installed_local_models", return_value=([], False)
+        ):
+            with urllib.request.urlopen(req_ok, timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+
+        # Rotate key -> old key now rejected with 401
+        rot = self.srv.update_config({"rotate_key": True})
+        self.assertNotEqual(rot["api_key"], valid_key)
+        with self.assertRaises(urllib.error.HTTPError) as ctx3:
+            urllib.request.urlopen(req_ok, timeout=5)
+        self.assertEqual(ctx3.exception.code, 401)
+
+        # Verify Authorization header is redacted in logs
+        logs_res = self.srv.get_logs()
+        self.assertGreaterEqual(logs_res["total"], 4)
+        for entry in logs_res["logs"]:
+            auth_val = entry.get("headers", {}).get("Authorization", "")
+            if auth_val:
+                self.assertEqual(auth_val, "Bearer [REDACTED]")
+                self.assertNotIn(valid_key, json.dumps(entry))
+                self.assertNotIn(wrong_token, json.dumps(entry))
+
+    def test_cors_toggle_scoped_strictly_to_openai_listener(self):
+        self.srv.start(port=self.port)
+        # Also spin up internal bridge to verify its _ALLOWED_ORIGINS guard remains intact
+        bridge = ThreadingHTTPServer(("127.0.0.1", 0), PAIBridgeHandler)
+        bridge_port = bridge.server_address[1]
+        bridge_thread = threading.Thread(target=bridge.serve_forever, daemon=True)
+        bridge_thread.start()
+        try:
+            # CORS disabled -> OPTIONS returns 403 without ACAO
+            opt_req = urllib.request.Request(
+                f"http://127.0.0.1:{self.port}/v1/chat/completions",
+                headers={"Origin": "http://localhost:3000"},
+                method="OPTIONS",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(opt_req, timeout=5)
+            self.assertEqual(ctx.exception.code, 403)
+            self.assertIsNone(ctx.exception.headers.get("Access-Control-Allow-Origin"))
+
+            # Enable CORS -> OPTIONS returns 204 with ACAO, POST returns ACAO
+            self.srv.update_config({"cors_enabled": True})
+            with urllib.request.urlopen(opt_req, timeout=5) as resp:
+                self.assertEqual(resp.status, 204)
+                self.assertEqual(
+                    resp.headers.get("Access-Control-Allow-Origin"),
+                    "http://localhost:3000",
+                )
+
+            # Internal bridge MUST still reject external Origin with 403
+            bridge_req = urllib.request.Request(
+                f"http://127.0.0.1:{bridge_port}/api/local-server/status",
+                headers={
+                    "Origin": "http://localhost:3000",
+                    "X-PAI-Token": PAI_BRIDGE_TOKEN,
+                },
+            )
+            with self.assertRaises(urllib.error.HTTPError) as bctx:
+                urllib.request.urlopen(bridge_req, timeout=5)
+            self.assertEqual(bctx.exception.code, 403)
+        finally:
+            bridge.shutdown()
+            bridge.server_close()
+
+    def test_route_isolation_and_host_rebinding_guard(self):
+        self.srv.start(port=self.port)
+
+        # Internal /api/* routes must NOT exist on OpenAI listener
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(
+                f"http://127.0.0.1:{self.port}/api/local-server/status", timeout=5
+            )
+        self.assertEqual(ctx.exception.code, 404)
+
+        # Non-loopback Host header rejected with 403 (DNS rebinding negative control)
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        try:
+            conn.putrequest("GET", "/v1/models", skip_host=True)
+            conn.putheader("Host", "evil.example.com")
+            conn.endheaders()
+            resp = conn.getresponse()
+            self.assertEqual(resp.status, 403)
+        finally:
+            conn.close()
+
+    def test_log_ring_buffer_bounded_at_500_entries(self):
+        for i in range(550):
+            self.srv.record_log(
+                method="GET",
+                path="/v1/models",
+                status=200 if i % 2 == 0 else 401,
+                latency_ms=1.2,
+                headers={"Authorization": f"Bearer secret-{i}"},
+            )
+        logs_all = self.srv.get_logs(status_filter="all", limit=500)
+        self.assertEqual(logs_all["total"], _OPENAI_LOG_BUFFER_MAX)
+        self.assertEqual(len(logs_all["logs"]), _OPENAI_LOG_BUFFER_MAX)
+        # Newest entry is first (id == 550)
+        self.assertEqual(logs_all["logs"][0]["id"], 550)
+        self.assertEqual(
+            logs_all["logs"][0]["headers"]["Authorization"], "Bearer [REDACTED]"
+        )
+
+        logs_err = self.srv.get_logs(status_filter="err", limit=500)
+        self.assertTrue(all(e["status"] >= 400 for e in logs_err["logs"]))
+
+
+class TestBridgeLocalServerControlEndpoints(unittest.TestCase):
+    """Tests for internal /api/local-server/* control endpoints on PAIBridgeHandler."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.bridge = ThreadingHTTPServer(("127.0.0.1", 0), PAIBridgeHandler)
+        cls.bridge_port = cls.bridge.server_address[1]
+        cls.base_url = f"http://127.0.0.1:{cls.bridge_port}"
+        cls.thread = threading.Thread(target=cls.bridge.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.bridge.shutdown()
+        cls.bridge.server_close()
+
+    def test_control_routes_require_bridge_token(self):
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(
+                f"{self.base_url}/api/local-server/status", timeout=5
+            )
+        self.assertEqual(ctx.exception.code, 403)
+
+    def test_authenticated_start_status_logs_stop_flow(self):
+        tmp = tempfile.TemporaryDirectory()
+        iso_srv = OpenAILocalServer(
+            config_path=Path(tmp.name) / "local_server_config.json"
+        )
+        free_port = _alloc_free_port()
+        try:
+            with patch.object(bridge_server, "_openai_local_server", iso_srv):
+                # Start via internal bridge
+                req_start = urllib.request.Request(
+                    f"{self.base_url}/api/local-server/start",
+                    data=json.dumps({"port": free_port}).encode("utf-8"),
+                    headers={
+                        "Content-Type": "application/json",
+                        "X-PAI-Token": PAI_BRIDGE_TOKEN,
+                    },
+                    method="POST",
+                )
+                with urllib.request.urlopen(req_start, timeout=5) as resp:
+                    start_data = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(start_data["success"])
+                self.assertTrue(start_data["running"])
+                self.assertEqual(start_data["port"], free_port)
+
+                # Hit /v1/models on the dedicated port
+                with patch.object(
+                    bridge_server,
+                    "get_all_installed_local_models",
+                    return_value=([], False),
+                ):
+                    with urllib.request.urlopen(
+                        f"http://127.0.0.1:{free_port}/v1/models", timeout=5
+                    ) as mresp:
+                        self.assertEqual(mresp.status, 200)
+
+                # Read logs via internal bridge
+                req_logs = urllib.request.Request(
+                    f"{self.base_url}/api/local-server/logs",
+                    headers={"X-PAI-Token": PAI_BRIDGE_TOKEN},
+                )
+                with urllib.request.urlopen(req_logs, timeout=5) as lresp:
+                    logs_data = json.loads(lresp.read().decode("utf-8"))
+                self.assertGreaterEqual(logs_data["total"], 1)
+                self.assertEqual(logs_data["logs"][0]["path"], "/v1/models")
+
+                # Stop via internal bridge
+                req_stop = urllib.request.Request(
+                    f"{self.base_url}/api/local-server/stop",
+                    data=b"{}",
+                    headers={
+                        "Content-Type": "application/json",
+                        "X-PAI-Token": PAI_BRIDGE_TOKEN,
+                    },
+                    method="POST",
+                )
+                with urllib.request.urlopen(req_stop, timeout=5) as sresp:
+                    stop_data = json.loads(sresp.read().decode("utf-8"))
+                self.assertFalse(stop_data["running"])
+        finally:
+            iso_srv.stop()
+            tmp.cleanup()
+
+
+if __name__ == "__main__":
+    unittest.main()

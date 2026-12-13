@@ -20,11 +20,11 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 if __package__ == "research":
     from research import credential_store, mcp_client
-    from research.capabilities import ToolRequest
+    from research.capabilities import Risk, ToolRequest
 else:
     import credential_store
     import mcp_client
-    from capabilities import ToolRequest
+    from capabilities import Risk, ToolRequest
 
 
 BUILTIN_MCP_REGISTRY_CATALOG: List[Dict[str, Any]] = [
@@ -801,6 +801,18 @@ class MCPHubManager:
                     old_client.close()
                 except Exception:
                     pass
+
+    def is_tool_readonly(self, server: str, tool_name: str) -> bool:
+        """Returns True only when a connected server exposes `tool_name` as Risk.READ under server policy."""
+        client = self.get_live_clients().get(server)
+        if client is None:
+            return False
+        tdef = client.available_tools.get(tool_name)
+        if tdef is None:
+            return False
+        if not client._tool_permitted_by_policy(tdef):
+            return False
+        return tdef.risk == Risk.READ
 
     def execute_tool(
         self,

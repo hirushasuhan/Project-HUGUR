@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import base64
 import concurrent.futures
+import errno
 import hmac
 import io
 import json
@@ -27,6 +28,7 @@ import platform
 import re
 import secrets
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -37,6 +39,7 @@ import urllib.parse
 import urllib.request
 import uuid
 import webbrowser
+from collections import deque
 from dataclasses import asdict, is_dataclass
 from functools import partial
 from http.server import (
@@ -48,6 +51,18 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 _log = logging.getLogger(__name__)
+
+
+def _safe_asdict(val: Any) -> Any:
+    if val is None:
+        return None
+    try:
+        if is_dataclass(val):
+            return asdict(val)
+    except Exception:
+        _log.debug("_safe_asdict: dataclass conversion failed", exc_info=True)
+    return None
+
 
 # Add app directory, research directory and repository root to sys.path
 CURR_DIR = Path(__file__).resolve().parent
@@ -85,17 +100,6 @@ def append_log(msg: str) -> None:
         sys.stderr.flush()
     except Exception:
         pass
-
-
-def _safe_asdict(val: Any) -> Any:
-    if val is None:
-        return None
-    try:
-        if is_dataclass(val):
-            return asdict(val)
-    except Exception:
-        _log.debug("_safe_asdict: dataclass conversion failed", exc_info=True)
-    return None
 
 
 def _import_research_module(module_name: str) -> Any:
@@ -292,6 +296,7 @@ TicketBoard = _office_control_plane_mod.TicketBoard
 _conversation_dag_mod = _import_research_module("conversation_dag")
 ConversationDAG = _conversation_dag_mod.ConversationDAG
 extract_distilled_conclusion = _conversation_dag_mod.extract_distilled_conclusion
+_DAG_UNSET = getattr(_conversation_dag_mod, "_UNSET", object())
 
 _topic_router_mod = _import_research_module("topic_router")
 SemanticTopicRouter = _topic_router_mod.SemanticTopicRouter
@@ -355,6 +360,65 @@ def _can_route_model_via_cloud(model_name: str) -> bool:
     if m_low in ("auto", "auto:fast", "auto:smart", "fusion"):
         return bool(has_usable_cloud_keys())
     return bool(is_cloud_model(model_name))
+
+
+def _call_cloud_chat_with_fallback(
+    model_name: str,
+    prompt: str,
+    history: Optional[List[Dict[str, Any]]] = None,
+    system_prompt: str = "",
+    temperature: float = 0.3,
+    max_tokens: int = 2048,
+    timeout: float = 45.0,
+) -> Tuple[bool, str, str, str]:
+    """Delegate a cloud chat fallback request to query_cloud_ai with policy checks.
+
+    Returns a 4-tuple ``(ok, reply_text, used_model, error_message)``.
+    """
+    req_model = (model_name or "").strip()
+    if not is_internet_enabled():
+        return False, "", req_model, "Internet access is disabled."
+    if not has_usable_cloud_keys():
+        return False, "", req_model, "No usable cloud API keys configured."
+
+    if req_model and (
+        is_cloud_model(req_model)
+        or req_model.lower() in ("auto", "auto:fast", "auto:smart", "fusion")
+    ):
+        target_model = req_model
+    else:
+        target_model = (get_active_cloud_model() or "").strip() or "auto"
+
+    effective_prompt = str(prompt or "")
+    if history:
+        turns: List[str] = []
+        for item in history:
+            if not isinstance(item, dict):
+                continue
+            role = str(item.get("role") or "user").strip().capitalize()
+            content = str(item.get("content") or "").strip()
+            if content:
+                turns.append(f"{role}: {content}")
+        if turns:
+            effective_prompt = "\n".join(turns) + f"\nUser: {effective_prompt}"
+
+    sys_p = (
+        system_prompt
+        if system_prompt
+        else "You are a helpful, accurate engineering AI assistant. Answer the user's request directly."
+    )
+    ok, reply = query_cloud_ai(
+        prompt=effective_prompt,
+        system_prompt=sys_p,
+        model=target_model,
+        temperature=temperature,
+        max_tokens=max_tokens,
+        timeout=timeout,
+    )
+    reply_str = str(reply or "")
+    if ok and reply_str.strip():
+        return True, reply_str, target_model, ""
+    return False, "", target_model, reply_str or "Cloud AI fallback failed."
 
 
 def _build_desktop_model_callbacks(active_model: str):
@@ -643,13 +707,17 @@ def _build_idle_office_state(registry: Optional[Any] = None) -> Dict[str, Any]:
     budget_snap: Dict[str, Any] = {}
     ctrl_snap: Dict[str, Any] = {}
     try:
-        org_roster = _office_control.load_org_roster()
-        b_cfg = _office_control.load_budget_config()
+        ctrl_snap = _office_control.snapshot()
+        raw_roster = ctrl_snap.get("org_chart") if isinstance(ctrl_snap, dict) else {}
+        org_roster = raw_roster if isinstance(raw_roster, dict) else {}
+        raw_b_cfg = (
+            ctrl_snap.get("budget_config") if isinstance(ctrl_snap, dict) else {}
+        )
+        b_cfg = raw_b_cfg if isinstance(raw_b_cfg, dict) else {}
         budget_snap = BudgetPolicy(
             calls_limit=int(b_cfg.get("calls_limit", 28)),
             token_budget=int(b_cfg.get("token_budget", 120_000)),
         ).snapshot()
-        ctrl_snap = _office_control.snapshot()
     except Exception:
         _log.warning("Office state load failed; using defaults", exc_info=True)
         org_roster = {}
@@ -891,15 +959,130 @@ class ChatJobManager:
                 out.append(d)
             return out
 
+    @staticmethod
+    def _validate_session_id(session_id: str) -> str:
+        raw = str(session_id or "").strip()
+        if not raw or ".." in raw or "/" in raw or "\\" in raw or "\x00" in raw:
+            raise ValueError("Invalid session_id.")
+        clean_sid = re.sub(r"[^a-zA-Z0-9_\-]", "_", raw)
+        if not clean_sid:
+            raise ValueError("Invalid session_id.")
+        return clean_sid
+
+    def load_or_migrate_session_dag(
+        self, session_id: str, persist_if_migrated: bool = False
+    ) -> ConversationDAG:
+        """Loads `{session_id}_dag.json` or lazily migrates legacy flat `{session_id}.json`."""
+        clean_sid = self._validate_session_id(session_id)
+        base = self.sessions_dir.resolve()
+        dag_path = (base / f"{clean_sid}_dag.json").resolve()
+        if not dag_path.is_relative_to(base):
+            raise ValueError("Unsafe DAG session path rejected.")
+        if dag_path.is_file():
+            return ConversationDAG.load(self.sessions_dir, clean_sid)
+
+        flat_path = (base / f"{clean_sid}.json").resolve()
+        if flat_path.is_relative_to(base) and flat_path.is_file():
+            try:
+                data = json.loads(flat_path.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    msgs = data.get("messages") or []
+                    title = str(data.get("title") or "")
+                    dag = ConversationDAG.from_legacy_messages(
+                        clean_sid, msgs, title=title
+                    )
+                    if persist_if_migrated and dag.turns:
+                        dag.save(self.sessions_dir)
+                    return dag
+            except Exception:
+                _log.debug(
+                    "ChatJobManager.load_or_migrate_session_dag suppressed exception",
+                    exc_info=True,
+                )
+        return ConversationDAG(session_id=clean_sid)
+
+    def sync_flat_session_from_dag(self, session_id: str, dag: ConversationDAG) -> None:
+        """Mirrors the DAG's active path to `{session_id}.json` for legacy session list consumers."""
+        try:
+            self.sessions_dir.mkdir(parents=True, exist_ok=True)
+            clean_sid = self._validate_session_id(session_id)
+            base = self.sessions_dir.resolve()
+            sess_file = (base / f"{clean_sid}.json").resolve()
+            if not sess_file.is_relative_to(base):
+                return
+            now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ")
+            data: Dict[str, Any] = {
+                "id": session_id,
+                "title": "Conversation",
+                "createdAt": now_iso,
+                "updatedAt": now_iso,
+                "messages": [],
+            }
+            if sess_file.is_file():
+                try:
+                    existing = json.loads(sess_file.read_text(encoding="utf-8"))
+                    if isinstance(existing, dict):
+                        data.update(existing)
+                except Exception:
+                    _log.debug(
+                        "ChatJobManager.sync_flat_session_from_dag suppressed exception",
+                        exc_info=True,
+                    )
+            active_path = dag.get_active_path()
+            data["messages"] = [
+                {
+                    "role": node.role,
+                    "text": node.content,
+                    "turn_id": node.turn_id,
+                    "parent_turn_id": node.parent_turn_id,
+                    "topic_id": node.topic_id,
+                    "edited": bool(node.edited),
+                }
+                for node in active_path
+            ]
+            data["updatedAt"] = now_iso
+            if (
+                data.get("title") in ("Conversation", "New Conversation")
+                and active_path
+            ):
+                first_user = next(
+                    (n.content for n in active_path if n.role == "user" and n.content),
+                    "",
+                )
+                if first_user:
+                    clean_t = re.sub(r"^[\/\#\*\-\s]+", "", first_user).strip()
+                    data["title"] = (
+                        (clean_t[:28] + "...")
+                        if len(clean_t) > 28
+                        else (clean_t or "Conversation")
+                    )
+            sess_file.write_text(
+                json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8"
+            )
+        except Exception as e:
+            append_log(f"[SessionDisk] Error syncing flat session {session_id}: {e}")
+
     def save_turn_to_session_disk(
         self,
         session_id: str,
         user_record: Dict[str, Any],
         assistant_record: Dict[str, Any],
-    ) -> None:
+        *,
+        parent_turn_id: Any = _DAG_UNSET,
+        topic_id: str = "",
+        regenerate: bool = False,
+    ) -> Dict[str, Any]:
+        dag_meta: Dict[str, Any] = {}
         try:
             self.sessions_dir.mkdir(parents=True, exist_ok=True)
             clean_sid = re.sub(r"[^a-zA-Z0-9_\-]", "_", session_id)
+            # Load or lazily migrate DAG BEFORE mutating the flat session JSON so first-turn writes are not duplicated
+            preloaded_dag: Optional[ConversationDAG] = None
+            try:
+                preloaded_dag = self.load_or_migrate_session_dag(session_id)
+            except Exception:
+                preloaded_dag = None
+
             sess_file = self.sessions_dir / f"{clean_sid}.json"
             data = {
                 "id": session_id,
@@ -919,12 +1102,13 @@ class ChatJobManager:
 
             data.setdefault("messages", [])
             msgs = data["messages"]
-            if (
-                not msgs
-                or msgs[-1].get("text") != user_record.get("text")
-                or msgs[-1].get("role") != "user"
-            ):
-                msgs.append(user_record)
+            if not regenerate:
+                if (
+                    not msgs
+                    or msgs[-1].get("text") != user_record.get("text")
+                    or msgs[-1].get("role") != "user"
+                ):
+                    msgs.append(user_record)
             msgs.append(assistant_record)
             data["updatedAt"] = time.strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -944,7 +1128,11 @@ class ChatJobManager:
 
             # Sync topic-scoped ConversationDAG (fail-closed on secrets per T48)
             try:
-                dag = ConversationDAG.load(self.sessions_dir, session_id)
+                dag = (
+                    preloaded_dag
+                    if preloaded_dag is not None
+                    else ConversationDAG.load(self.sessions_dir, session_id)
+                )
                 u_txt = str(
                     user_record.get("text") or user_record.get("content") or ""
                 ).strip()
@@ -953,31 +1141,87 @@ class ChatJobManager:
                     or assistant_record.get("content")
                     or ""
                 ).strip()
-                tid = str(assistant_record.get("topic_id") or "").strip()
+                tid = str(topic_id or assistant_record.get("topic_id") or "").strip()
                 if u_txt and a_txt:
                     if not tid or tid not in dag.branches:
-                        dec, dag = SemanticTopicRouter().route(
-                            u_txt,
-                            dag=dag,
-                            has_project=bool(
+                        if (
+                            parent_turn_id is not _DAG_UNSET
+                            and parent_turn_id
+                            and str(parent_turn_id) in dag.turns
+                        ):
+                            tid = dag.turns[str(parent_turn_id)].topic_id
+                        elif (
+                            dag.active_topic_id
+                            and dag.active_topic_id in dag.branches
+                            and (regenerate or parent_turn_id is not _DAG_UNSET)
+                        ):
+                            tid = dag.active_topic_id
+                        else:
+                            dec, dag = SemanticTopicRouter().route(
+                                u_txt,
+                                dag=dag,
+                                has_project=bool(
+                                    assistant_record.get("workspace_attached")
+                                ),
+                            )
+                            dag.session_id = clean_sid
+                            tid = dec.target_topic_id
+
+                    if tid in dag.branches:
+                        dag.switch_active_branch(tid)
+
+                    if (
+                        regenerate
+                        and parent_turn_id is not _DAG_UNSET
+                        and parent_turn_id
+                        and str(parent_turn_id) in dag.turns
+                    ):
+                        u_turn = dag.turns[str(parent_turn_id)]
+                        a_turn = dag.append_turn(
+                            tid,
+                            "assistant",
+                            a_txt,
+                            distilled_conclusion=extract_distilled_conclusion(a_txt),
+                            uses_workspace=bool(
                                 assistant_record.get("workspace_attached")
                             ),
+                            parent_turn_id=u_turn.turn_id,
                         )
-                        tid = dec.target_topic_id
-                    dag.append_turn(
-                        tid,
-                        "user",
-                        u_txt,
-                        uses_workspace=bool(assistant_record.get("workspace_attached")),
-                    )
-                    dag.append_turn(
-                        tid,
-                        "assistant",
-                        a_txt,
-                        distilled_conclusion=extract_distilled_conclusion(a_txt),
-                        uses_workspace=bool(assistant_record.get("workspace_attached")),
-                    )
+                    else:
+                        u_turn = dag.append_turn(
+                            tid,
+                            "user",
+                            u_txt,
+                            uses_workspace=bool(
+                                assistant_record.get("workspace_attached")
+                            ),
+                            parent_turn_id=parent_turn_id,
+                        )
+                        a_turn = dag.append_turn(
+                            tid,
+                            "assistant",
+                            a_txt,
+                            distilled_conclusion=extract_distilled_conclusion(a_txt),
+                            uses_workspace=bool(
+                                assistant_record.get("workspace_attached")
+                            ),
+                            parent_turn_id=u_turn.turn_id,
+                        )
                     dag.save(self.sessions_dir)
+                    self.sync_flat_session_from_dag(session_id, dag)
+
+                    tree_snap = dag.serialize_tree_response()
+                    u_sibs = dag.get_siblings(u_turn.turn_id, topic_id=tid)
+                    a_sibs = dag.get_siblings(a_turn.turn_id, topic_id=tid)
+                    dag_meta = {
+                        "topic_id": tid,
+                        "user_turn_id": u_turn.turn_id,
+                        "assistant_turn_id": a_turn.turn_id,
+                        "user_sibling_count": len(u_sibs),
+                        "assistant_sibling_count": len(a_sibs),
+                        "branches": tree_snap.get("branches", []),
+                        "active_path": tree_snap.get("active_path", []),
+                    }
                     try:
                         ids = agent_trace_otel.TraceCollector.new_ids()
                         _trace_collector.record_span(
@@ -1009,6 +1253,7 @@ class ChatJobManager:
                 )
         except Exception as e:
             append_log(f"[SessionDisk] Error auto-saving session {session_id}: {e}")
+        return dag_meta
 
     def load_session_history(
         self, session_id: str, max_messages: int = 20
@@ -1172,11 +1417,8 @@ def _run_cowork_step_llm(
         )
     if use_cloud or (is_internet_enabled() and has_usable_cloud_keys()):
         try:
-            ok_c, reply_c = query_cloud_ai(
-                prompt=f"{sys_prompt}\n\n{step_prompt}",
-                model=active_m,
-                temperature=0.25,
-                max_tokens=max_tokens,
+            ok_c, reply_c, _, _ = _call_cloud_chat_with_fallback(
+                active_m, step_prompt, history=[], system_prompt=sys_prompt
             )
             if ok_c and str(reply_c).strip():
                 return True, reply_c
@@ -1610,8 +1852,8 @@ def _spawn_ollama_daemon(models_path: str, timeout: float = 8.0) -> bool:
         return False
 
 
-def is_ollama_running(timeout: float = 1.0) -> bool:
-    """Return True if the local Ollama daemon responds on 127.0.0.1:11434."""
+def is_ollama_running(timeout: float = 0.8) -> bool:
+    """Fast, read-only loopback probe to check whether Ollama is listening on 127.0.0.1:11434."""
     for endpoint in (
         "http://127.0.0.1:11434/api/version",
         "http://127.0.0.1:11434/api/tags",
@@ -1620,11 +1862,11 @@ def is_ollama_running(timeout: float = 1.0) -> bool:
             req = urllib.request.Request(
                 endpoint, headers={"User-Agent": "HUGUR-Desktop/1.5"}
             )
-            with urllib.request.urlopen(req, timeout=timeout) as r:
-                if r.status == 200:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                if resp.status == 200:
                     return True
         except Exception:
-            _log.debug("Ollama probe failed for %s", endpoint, exc_info=True)
+            _log.debug("is_ollama_running probe failed for %s", endpoint, exc_info=True)
     return False
 
 
@@ -1708,8 +1950,11 @@ def save_projects_data(data: Dict[str, Any]) -> None:
 
 
 def get_current_project_path() -> str:
-    """Return the active project path from persisted projects config, or empty string."""
-    return str(load_projects_data().get("active_project") or "")
+    """Return the active project workspace path from projects.json, or an empty string."""
+    data = load_projects_data()
+    if isinstance(data, dict):
+        return str(data.get("active_project") or "").strip()
+    return ""
 
 
 def get_project_codebase_context(
@@ -1850,6 +2095,7 @@ def set_installed_image_model(model_tag: str, is_installed: bool = True) -> None
         cur = [m for m in cur if m.get("tag", "").lower() != clean_tag]
     try:
         p.write_text(json.dumps(cur, indent=2), encoding="utf-8")
+        invalidate_local_models_cache()
     except Exception:
         _log.debug(
             "set_installed_image_model (line 1597) suppressed exception", exc_info=True
@@ -1866,7 +2112,31 @@ def is_vision_model_installed() -> bool:
     return False
 
 
-def get_all_installed_local_models() -> Tuple[List[Dict[str, Any]], bool]:
+_LOCAL_MODELS_CACHE_LOCK = threading.Lock()
+_LOCAL_MODELS_CACHE: Optional[Tuple[List[Dict[str, Any]], bool]] = None
+_LOCAL_MODELS_CACHE_TS: float = 0.0
+_LOCAL_MODELS_CACHE_TTL: float = 10.0
+_LOCAL_MODELS_NEGATIVE_TTL: float = 3.0
+_LOCAL_MODELS_INFLIGHT: Optional[threading.Event] = None
+_LOCAL_MODELS_GENERATION: int = 0
+
+
+def invalidate_local_models_cache() -> None:
+    """Invalidate cached local model discovery results so the next read rescans."""
+    global _LOCAL_MODELS_CACHE, _LOCAL_MODELS_CACHE_TS, _LOCAL_MODELS_GENERATION
+    with _LOCAL_MODELS_CACHE_LOCK:
+        _LOCAL_MODELS_CACHE = None
+        _LOCAL_MODELS_CACHE_TS = 0.0
+        _LOCAL_MODELS_GENERATION += 1
+
+
+def _materialize_local_models(models: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Return fresh shallow copies of cached model dicts with up-to-date is_active flags."""
+    current = get_current_model()
+    return [{**m, "is_active": m.get("name", "") == current} for m in models]
+
+
+def _scan_installed_local_models() -> Tuple[List[Dict[str, Any]], bool]:
     """Scan local models from Ollama /api/tags, disk manifests (~/.ollama/models/manifests), and local image models."""
     models_dict: Dict[str, Dict[str, Any]] = {}
     ollama_online = False
@@ -1887,7 +2157,7 @@ def get_all_installed_local_models() -> Tuple[List[Dict[str, Any]], bool]:
                 "name": name,
                 "size_gb": size_gb,
                 "modified_at": m.get("modified_at", ""),
-                "is_active": name == get_current_model(),
+                "is_active": False,
             }
         ollama_online = True
     except Exception:
@@ -1897,8 +2167,10 @@ def get_all_installed_local_models() -> Tuple[List[Dict[str, Any]], bool]:
         )
 
     # 2. Disk manifest scanning across active configured directory + known persistent roots
-    manifest_dirs = [Path(get_model_storage_path()) / "manifests"]
-    for extra_r in get_known_storage_roots():
+    storage_path = get_model_storage_path()
+    known_roots = get_known_storage_roots()
+    manifest_dirs = [Path(storage_path) / "manifests"]
+    for extra_r in known_roots:
         manifest_dirs.append(Path(extra_r) / "manifests")
     manifest_dirs.append(Path.home() / ".ollama" / "models" / "manifests")
     seen_dirs = set()
@@ -1947,7 +2219,7 @@ def get_all_installed_local_models() -> Tuple[List[Dict[str, Any]], bool]:
                                 "name": full_name,
                                 "size_gb": size_gb,
                                 "modified_at": m_time,
-                                "is_active": full_name == get_current_model(),
+                                "is_active": False,
                             }
                     except Exception:
                         _log.debug(
@@ -1962,7 +2234,7 @@ def get_all_installed_local_models() -> Tuple[List[Dict[str, Any]], bool]:
 
     # 3. Merge locally installed image synthesis models (stable-diffusion.cpp GGUF/safetensors + free presets)
     active_sc = SidecarRuntimeManager(
-        storage_root=get_model_storage_path(), extra_roots=get_known_storage_roots()
+        storage_root=storage_path, extra_roots=known_roots
     )
     disk_img_models = active_sc.list_installed_local_image_models()
     disk_img_tags = {
@@ -1989,7 +2261,7 @@ def get_all_installed_local_models() -> Tuple[List[Dict[str, Any]], bool]:
                     else 2.3,
                 ),
                 "modified_at": "",
-                "is_active": tag == get_current_model(),
+                "is_active": False,
                 "model_type": "image",
                 "runtime": im.get("runtime", "stable-diffusion.cpp"),
                 "category": im.get("category", "Image Synthesis (Local)"),
@@ -2003,7 +2275,7 @@ def get_all_installed_local_models() -> Tuple[List[Dict[str, Any]], bool]:
                 "name": gname,
                 "size_gb": gm.get("size_gb", 7.67),
                 "modified_at": "",
-                "is_active": gname == get_current_model(),
+                "is_active": False,
                 "model_type": "text",
                 "runtime": gm.get("runtime", "llama.cpp"),
                 "category": gm.get(
@@ -2013,6 +2285,56 @@ def get_all_installed_local_models() -> Tuple[List[Dict[str, Any]], bool]:
 
     model_list = sorted(list(models_dict.values()), key=lambda x: x["name"])
     return model_list, ollama_online
+
+
+def get_all_installed_local_models(
+    force_refresh: bool = False,
+) -> Tuple[List[Dict[str, Any]], bool]:
+    """Return locally installed models and Ollama online status with TTL caching and single-flight coalescing."""
+    global _LOCAL_MODELS_CACHE, _LOCAL_MODELS_CACHE_TS, _LOCAL_MODELS_INFLIGHT
+
+    while True:
+        wait_event: Optional[threading.Event] = None
+        cached_hit: Optional[Tuple[List[Dict[str, Any]], bool]] = None
+        with _LOCAL_MODELS_CACHE_LOCK:
+            if not force_refresh and _LOCAL_MODELS_CACHE is not None:
+                cached_models, cached_online = _LOCAL_MODELS_CACHE
+                ttl = (
+                    _LOCAL_MODELS_CACHE_TTL
+                    if cached_online
+                    else _LOCAL_MODELS_NEGATIVE_TTL
+                )
+                if (time.monotonic() - _LOCAL_MODELS_CACHE_TS) < ttl:
+                    cached_hit = (cached_models, cached_online)
+            if cached_hit is None:
+                if _LOCAL_MODELS_INFLIGHT is not None:
+                    wait_event = _LOCAL_MODELS_INFLIGHT
+                else:
+                    inflight_event = threading.Event()
+                    _LOCAL_MODELS_INFLIGHT = inflight_event
+                    scan_gen = _LOCAL_MODELS_GENERATION
+                    break
+        if cached_hit is not None:
+            return _materialize_local_models(cached_hit[0]), cached_hit[1]
+        if wait_event is not None:
+            wait_event.wait()
+
+    model_list: List[Dict[str, Any]] = []
+    ollama_online = False
+    scan_ok = False
+    try:
+        model_list, ollama_online = _scan_installed_local_models()
+        scan_ok = True
+    finally:
+        with _LOCAL_MODELS_CACHE_LOCK:
+            if scan_ok and _LOCAL_MODELS_GENERATION == scan_gen:
+                _LOCAL_MODELS_CACHE = (model_list, ollama_online)
+                _LOCAL_MODELS_CACHE_TS = time.monotonic()
+            if _LOCAL_MODELS_INFLIGHT is inflight_event:
+                _LOCAL_MODELS_INFLIGHT = None
+            inflight_event.set()
+
+    return _materialize_local_models(model_list), ollama_online
 
 
 def delete_local_model(model_name: str) -> Tuple[bool, str]:
@@ -2239,6 +2561,8 @@ def delete_local_model(model_name: str) -> Tuple[bool, str]:
     ):
         set_installed_image_model(clean_target, is_installed=False)
 
+    invalidate_local_models_cache()
+
     # 6. Active model fallback if the uninstalled model was active
     cur_m = get_current_model()
     if cur_m and (cur_m.lower() == clean_target or cur_m.lower() == pure_model):
@@ -2442,6 +2766,7 @@ def refresh_recommended_catalog() -> List[Dict[str, Any]]:
             exc_info=True,
         )
 
+    invalidate_local_models_cache()
     return load_recommended_catalog()
 
 
@@ -2680,6 +3005,7 @@ def set_model_storage_path(new_path: str) -> bool:
                 known.insert(0, str(p_dir))
             data["known_storage_roots"] = known[:8]
         cfg_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        invalidate_local_models_cache()
         if sys.platform == "win32" and os.environ.get("PAI_DISABLE_WINREG") != "1":
             try:
                 import winreg
@@ -3059,6 +3385,20 @@ def detect_system_hardware() -> Dict[str, Any]:
     return hw
 
 
+def get_system_hardware_info() -> Dict[str, Any]:
+    """Return normalized system hardware info with keys expected by pc_diagnostics."""
+    raw = detect_system_hardware()
+    info: Dict[str, Any] = dict(raw) if isinstance(raw, dict) else {}
+    if info.get("cpu_cores") is None:
+        info["cpu_cores"] = info.get("cores", "-")
+    if info.get("cpu_threads") is None:
+        info["cpu_threads"] = info.get("threads", "-")
+    if info.get("ram_available_gb") is None:
+        avail = info.get("ram_avail_gb")
+        info["ram_available_gb"] = avail if avail is not None else "-"
+    return info
+
+
 def _get_or_compile_windows_folder_picker() -> Optional[str]:
     """Return precompiled Win32 GUI folder picker binary (FINDING-14: no on-demand csc.exe compilation)."""
     if sys.platform != "win32":
@@ -3288,6 +3628,39 @@ if ($res -eq [System.Windows.Forms.DialogResult]::OK -and $f.SelectedPath) {
     return None
 
 
+def _read_zip_member_bounded(
+    z,
+    member_name: str,
+    max_bytes: int,
+    chunk_size: int = 65536,
+) -> bytes:
+    """Read a ZIP member via bounded chunked streaming so spoofed file_size headers cannot bypass caps."""
+    if max_bytes < 0:
+        raise ValueError(
+            f"Uncompressed ZIP budget exhausted before reading '{member_name}'"
+        )
+    info = z.getinfo(member_name)
+    if info.file_size > max_bytes:
+        raise ValueError(
+            f"Uncompressed ZIP entry '{member_name}' exceeds {max_bytes} byte cap"
+        )
+
+    chunks = []
+    total = 0
+    with z.open(member_name, "r") as src:
+        while True:
+            chunk = src.read(chunk_size)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise ValueError(
+                    f"Decompressed ZIP entry '{member_name}' exceeds {max_bytes} byte cap"
+                )
+            chunks.append(chunk)
+    return b"".join(chunks)
+
+
 def parse_uploaded_file_content(
     filename: str, raw_bytes: bytes, max_chars: int = 40000
 ) -> Dict[str, Any]:
@@ -3330,12 +3703,9 @@ def parse_uploaded_file_content(
                 _MAX_DECOMP = 10 * 1024 * 1024
                 with zipfile.ZipFile(io.BytesIO(raw_bytes)) as z:
                     if "word/document.xml" in z.namelist():
-                        info = z.getinfo("word/document.xml")
-                        if info.file_size > _MAX_DECOMP:
-                            raise ValueError(
-                                "Uncompressed docx entry exceeds 10 MiB cap"
-                            )
-                        xml_bytes = z.read("word/document.xml")
+                        xml_bytes = _read_zip_member_bounded(
+                            z, "word/document.xml", _MAX_DECOMP
+                        )
                         tree = ET.fromstring(xml_bytes)
                         paras = []
                         for p in tree.iter():
@@ -3360,15 +3730,15 @@ def parse_uploaded_file_content(
         elif ext in ("xlsx", "xls"):
             try:
                 _MAX_DECOMP = 10 * 1024 * 1024
+                remaining_budget = _MAX_DECOMP
                 with zipfile.ZipFile(io.BytesIO(raw_bytes)) as z:
                     shared_strings = []
                     if "xl/sharedStrings.xml" in z.namelist():
-                        info = z.getinfo("xl/sharedStrings.xml")
-                        if info.file_size > _MAX_DECOMP:
-                            raise ValueError(
-                                "Uncompressed xlsx sharedStrings exceeds 10 MiB cap"
-                            )
-                        stree = ET.fromstring(z.read("xl/sharedStrings.xml"))
+                        ss_bytes = _read_zip_member_bounded(
+                            z, "xl/sharedStrings.xml", remaining_budget
+                        )
+                        remaining_budget -= len(ss_bytes)
+                        stree = ET.fromstring(ss_bytes)
                         for si in stree.iter():
                             if si.tag.endswith("si"):
                                 item_text = "".join(
@@ -3385,10 +3755,11 @@ def parse_uploaded_file_content(
                     ]
                     sheet_rows = []
                     for sheet_name in sheets[:3]:  # read up to 3 sheets
-                        info = z.getinfo(sheet_name)
-                        if info.file_size > _MAX_DECOMP:
-                            continue
-                        stree = ET.fromstring(z.read(sheet_name))
+                        sheet_bytes = _read_zip_member_bounded(
+                            z, sheet_name, remaining_budget
+                        )
+                        remaining_budget -= len(sheet_bytes)
+                        stree = ET.fromstring(sheet_bytes)
                         for row in stree.iter():
                             if row.tag.endswith("row"):
                                 cols = []
@@ -5130,7 +5501,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         elif not origin:
             # Same-origin request — no ACAO header needed
             pass
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header(
+            "Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS"
+        )
         self.send_header(
             "Access-Control-Allow-Headers",
             "Content-Type, Authorization, X-PAI-Token, X-HUGUR-Token",
@@ -5164,12 +5537,22 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
 
     def _send_error_response(self, code: int, message: str) -> None:
         try:
+            # Drain small unread request bodies before closing so Windows Winsock
+            # does not emit TCP RST (WSAECONNRESET) while the client reads the 4xx response.
+            try:
+                content_len = int(self.headers.get("Content-Length", 0) or 0)
+            except (TypeError, ValueError):
+                content_len = 0
+            if 0 < content_len <= 65536 and not getattr(self, "_body_drained", False):
+                self._body_drained = True
+                self.rfile.read(content_len)
             raw = json.dumps({"error": message}).encode("utf-8")
             self.send_response(code)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
             self.wfile.write(raw)
+            self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
             pass
 
@@ -5189,6 +5572,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._send_cors_headers()
             self.end_headers()
             self.wfile.write(raw)
+            self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
             pass
 
@@ -5200,6 +5584,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 self._send_error_response(413, "Payload Too Large")
                 return {}
             if length > 0:
+                self._body_drained = True
                 raw = self.rfile.read(length).decode("utf-8")
                 return json.loads(raw)
         except Exception:
@@ -5841,6 +6226,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 key=os.path.getmtime,
                 reverse=True,
             ):
+                if f.name.endswith("_dag.json"):
+                    continue
                 try:
                     sess_list.append(json.loads(f.read_text(encoding="utf-8")))
                 except Exception:
@@ -5849,8 +6236,253 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         exc_info=True,
                     )
             self._send_json({"success": True, "sessions": sess_list})
+        elif path.startswith("/api/sessions/") and path.endswith("/dag"):
+            self._handle_session_dag_get(path)
+        # 16. Local OpenAI-Compatible Loopback Server Controls
+        elif path == "/api/local-server/status":
+            self._send_json(_openai_local_server.get_status())
+        elif path == "/api/local-server/logs":
+            status_filter = (
+                (query_params.get("status", ["all"])[0] or "all").strip().lower()
+            )
+            try:
+                limit = max(
+                    1, min(500, int(query_params.get("limit", ["200"])[0] or "200"))
+                )
+            except ValueError:
+                limit = 200
+            self._send_json(
+                _openai_local_server.get_logs(status_filter=status_filter, limit=limit)
+            )
         else:
             self._send_json({"error": f"Unknown endpoint: {path}"}, status=404)
+
+    def do_PATCH(self) -> None:
+        if not self._validate_request():
+            return
+        parsed_url = urllib.parse.urlparse(self.path)
+        path = parsed_url.path
+        # FINDING-01: Require token on all API routes
+        if path.startswith("/api/"):
+            if not self._validate_api_token():
+                return
+        body = self._read_json_body()
+        if path.startswith("/api/sessions/") and "/turns/" in path:
+            self._handle_session_turn_patch(path, body)
+        else:
+            self._send_json({"error": f"Unknown endpoint: {path}"}, status=404)
+
+    def do_DELETE(self) -> None:
+        if not self._validate_request():
+            return
+        parsed_url = urllib.parse.urlparse(self.path)
+        path = parsed_url.path
+        # FINDING-01: Require token on all API routes
+        if path.startswith("/api/"):
+            if not self._validate_api_token():
+                return
+        if path.startswith("/api/sessions/") and "/turns/" in path:
+            self._handle_session_turn_delete(path)
+        else:
+            self._send_json({"error": f"Unknown endpoint: {path}"}, status=404)
+
+    @staticmethod
+    def _parse_session_dag_path(
+        path: str,
+    ) -> Tuple[Optional[str], Optional[str], Optional[str]]:
+        """Parses `/api/sessions/<id>/<action>[/<turn_id>]` safely with path-traversal rejection."""
+        raw_parts = [urllib.parse.unquote(p) for p in path.strip("/").split("/")]
+        if len(raw_parts) < 4 or raw_parts[0] != "api" or raw_parts[1] != "sessions":
+            return None, None, None
+        session_id = raw_parts[2]
+        if (
+            not session_id
+            or ".." in session_id
+            or "/" in session_id
+            or "\\" in session_id
+            or "\x00" in session_id
+        ):
+            return None, None, None
+        if len(raw_parts) == 4 and raw_parts[3] == "dag":
+            return session_id, "dag", None
+        if (
+            len(raw_parts) == 5
+            and raw_parts[3] == "branches"
+            and raw_parts[4] in ("switch", "fork")
+        ):
+            return session_id, f"branches/{raw_parts[4]}", None
+        if len(raw_parts) == 5 and raw_parts[3] == "turns":
+            turn_id = raw_parts[4]
+            if (
+                not turn_id
+                or ".." in turn_id
+                or "/" in turn_id
+                or "\\" in turn_id
+                or "\x00" in turn_id
+            ):
+                return None, None, None
+            return session_id, "turns", turn_id
+        return None, None, None
+
+    def _handle_session_dag_get(self, path: str) -> None:
+        session_id, action, _ = self._parse_session_dag_path(path)
+        if not session_id or action != "dag":
+            self._send_json(
+                {"success": False, "error": "Invalid session DAG path."}, status=400
+            )
+            return
+        try:
+            dag = _chat_job_manager.load_or_migrate_session_dag(
+                session_id, persist_if_migrated=False
+            )
+            self._send_json(dag.serialize_tree_response())
+        except ValueError as exc:
+            self._send_json({"success": False, "error": str(exc)}, status=400)
+        except Exception as exc:
+            self._send_json(
+                {"success": False, "error": f"Failed to load session DAG: {exc}"},
+                status=500,
+            )
+
+    def _handle_session_branch_switch(self, path: str, body: Dict[str, Any]) -> None:
+        session_id, action, _ = self._parse_session_dag_path(path)
+        if not session_id or action != "branches/switch":
+            self._send_json(
+                {"success": False, "error": "Invalid branch switch path."}, status=400
+            )
+            return
+        topic_id = str(body.get("topic_id") or "").strip()
+        turn_id = str(body.get("turn_id") or "").strip()
+        if not topic_id and not turn_id:
+            self._send_json(
+                {"success": False, "error": "Either topic_id or turn_id is required."},
+                status=400,
+            )
+            return
+        try:
+            dag = _chat_job_manager.load_or_migrate_session_dag(
+                session_id, persist_if_migrated=False
+            )
+            if turn_id:
+                dag.switch_to_turn(turn_id, topic_id=topic_id or None)
+            else:
+                target = dag.switch_active_branch(topic_id)
+                if target is None:
+                    self._send_json(
+                        {"success": False, "error": f"Branch not found: {topic_id}"},
+                        status=404,
+                    )
+                    return
+            dag.save(_chat_job_manager.sessions_dir)
+            _chat_job_manager.sync_flat_session_from_dag(session_id, dag)
+            self._send_json(dag.serialize_tree_response())
+        except KeyError as exc:
+            self._send_json({"success": False, "error": str(exc)}, status=404)
+        except ValueError as exc:
+            self._send_json({"success": False, "error": str(exc)}, status=400)
+        except Exception as exc:
+            self._send_json(
+                {"success": False, "error": f"Failed to switch branch: {exc}"},
+                status=500,
+            )
+
+    def _handle_session_branch_fork(self, path: str, body: Dict[str, Any]) -> None:
+        session_id, action, _ = self._parse_session_dag_path(path)
+        if not session_id or action != "branches/fork":
+            self._send_json(
+                {"success": False, "error": "Invalid branch fork path."}, status=400
+            )
+            return
+        turn_id = str(body.get("turn_id") or "").strip()
+        label = str(body.get("label") or "").strip()
+        if not turn_id:
+            self._send_json(
+                {"success": False, "error": "turn_id is required to fork a branch."},
+                status=400,
+            )
+            return
+        try:
+            dag = _chat_job_manager.load_or_migrate_session_dag(
+                session_id, persist_if_migrated=False
+            )
+            new_branch = dag.fork_from_turn(turn_id, label=label or None, activate=True)
+            dag.save(_chat_job_manager.sessions_dir)
+            _chat_job_manager.sync_flat_session_from_dag(session_id, dag)
+            resp = dag.serialize_tree_response()
+            resp["branch"] = new_branch.to_dict()
+            self._send_json(resp)
+        except KeyError as exc:
+            self._send_json({"success": False, "error": str(exc)}, status=404)
+        except ValueError as exc:
+            self._send_json({"success": False, "error": str(exc)}, status=400)
+        except Exception as exc:
+            self._send_json(
+                {"success": False, "error": f"Failed to fork branch: {exc}"}, status=500
+            )
+
+    def _handle_session_turn_patch(self, path: str, body: Dict[str, Any]) -> None:
+        session_id, action, turn_id = self._parse_session_dag_path(path)
+        if not session_id or action != "turns" or not turn_id:
+            self._send_json(
+                {"success": False, "error": "Invalid turn edit path."}, status=400
+            )
+            return
+        new_content = str(
+            body.get("content")
+            if body.get("content") is not None
+            else body.get("text") or ""
+        )
+        if not new_content.strip():
+            self._send_json(
+                {"success": False, "error": "Updated turn content is required."},
+                status=400,
+            )
+            return
+        try:
+            dag = _chat_job_manager.load_or_migrate_session_dag(
+                session_id, persist_if_migrated=False
+            )
+            updated_turn = dag.edit_turn_in_place(turn_id, new_content)
+            dag.save(_chat_job_manager.sessions_dir)
+            _chat_job_manager.sync_flat_session_from_dag(session_id, dag)
+            resp = dag.serialize_tree_response()
+            resp["turn"] = updated_turn.to_dict()
+            self._send_json(resp)
+        except KeyError as exc:
+            self._send_json({"success": False, "error": str(exc)}, status=404)
+        except ValueError as exc:
+            self._send_json({"success": False, "error": str(exc)}, status=400)
+        except Exception as exc:
+            self._send_json(
+                {"success": False, "error": f"Failed to edit turn: {exc}"}, status=500
+            )
+
+    def _handle_session_turn_delete(self, path: str) -> None:
+        session_id, action, turn_id = self._parse_session_dag_path(path)
+        if not session_id or action != "turns" or not turn_id:
+            self._send_json(
+                {"success": False, "error": "Invalid turn delete path."}, status=400
+            )
+            return
+        try:
+            dag = _chat_job_manager.load_or_migrate_session_dag(
+                session_id, persist_if_migrated=False
+            )
+            reparented_to = dag.delete_turn(turn_id)
+            dag.save(_chat_job_manager.sessions_dir)
+            _chat_job_manager.sync_flat_session_from_dag(session_id, dag)
+            resp = dag.serialize_tree_response()
+            resp["deleted_turn_id"] = turn_id
+            resp["reparented_to"] = reparented_to
+            self._send_json(resp)
+        except KeyError as exc:
+            self._send_json({"success": False, "error": str(exc)}, status=404)
+        except ValueError as exc:
+            self._send_json({"success": False, "error": str(exc)}, status=400)
+        except Exception as exc:
+            self._send_json(
+                {"success": False, "error": f"Failed to delete turn: {exc}"}, status=500
+            )
 
     def do_POST(self) -> None:
         if not self._validate_request():
@@ -7078,7 +7710,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             )
         elif path == "/api/finetune/generate":
             rid = str(body.get("recipe_id") or "gemma3-270m").strip()
-            ds_path = str(body.get("dataset_path") or "").strip()
+            ds_path = (
+                ""
+                if body.get("dataset_path") is None
+                else str(body.get("dataset_path"))
+            )
             out_name = str(body.get("output_name") or "hugur-custom-lora").strip()
             steps = int(body.get("max_steps") or 60)
             lora_r = int(body.get("lora_r") or 16)
@@ -7715,6 +8351,35 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._handle_tools_plagiarism(body)
         elif path == "/api/tools/extract_file":
             self._handle_tools_extract_file(body)
+        elif path.startswith("/api/sessions/") and path.endswith("/branches/switch"):
+            self._handle_session_branch_switch(path, body)
+        elif path.startswith("/api/sessions/") and path.endswith("/branches/fork"):
+            self._handle_session_branch_fork(path, body)
+        # 18. Local OpenAI-Compatible Loopback Server Controls
+        elif path == "/api/local-server/start":
+            res = _openai_local_server.start(
+                port=body.get("port") if isinstance(body, dict) else None
+            )
+            code = (
+                409
+                if res.get("port_conflict")
+                else (200 if res.get("success") else 400)
+            )
+            self._send_json(res, status=code)
+        elif path == "/api/local-server/stop":
+            self._send_json(_openai_local_server.stop())
+        elif path == "/api/local-server/config":
+            res = _openai_local_server.update_config(
+                body if isinstance(body, dict) else {}
+            )
+            code = (
+                409
+                if res.get("port_conflict")
+                else (200 if res.get("success") else 400)
+            )
+            self._send_json(res, status=code)
+        elif path == "/api/local-server/logs/clear":
+            self._send_json(_openai_local_server.clear_logs())
         else:
             self._send_json({"error": f"Unknown endpoint: {path}"}, status=404)
 
@@ -7811,11 +8476,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 )
         if use_cloud or (is_internet_enabled() and has_usable_cloud_keys()):
             try:
-                ok_c, reply_c = query_cloud_ai(
-                    prompt=f"{sys_prompt}\n\n{user_prompt}",
-                    model=active_m,
-                    temperature=temperature,
-                    max_tokens=1600,
+                ok_c, reply_c, _, _ = _call_cloud_chat_with_fallback(
+                    active_m, user_prompt, history=[], system_prompt=sys_prompt
                 )
                 if ok_c and str(reply_c).strip():
                     return True, reply_c
@@ -8685,22 +9347,28 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         run_id = (qp.get("run_id", [""])[0] or "").strip()
         task_id = (qp.get("task_id", [""])[0] or "").strip()
         lookup_id = run_id or (f"cowork_{task_id}" if task_id else "")
+        snap: Optional[Dict[str, Any]] = None
         with _TEAM_RUNS_LOCK:
             if lookup_id and lookup_id in _TEAM_RUNS:
                 raw_snap = _TEAM_RUNS[lookup_id]
+                snap = {k: v for k, v in raw_snap.items() if not str(k).startswith("_")}
             elif (
                 not lookup_id
                 and _TEAM_LATEST_RUN_ID
                 and _TEAM_LATEST_RUN_ID in _TEAM_RUNS
             ):
                 raw_snap = _TEAM_RUNS[_TEAM_LATEST_RUN_ID]
-            else:
-                raw_snap = _build_idle_office_state()
+                snap = {k: v for k, v in raw_snap.items() if not str(k).startswith("_")}
+        built_idle = snap is None
+        if built_idle:
+            raw_snap = _build_idle_office_state()
             snap = {k: v for k, v in raw_snap.items() if not str(k).startswith("_")}
         if not snap.get("tickets") or not (snap.get("tickets") or {}).get("tickets"):
             snap["tickets"] = _backlog_ticket_board.snapshot()
-        snap.setdefault("org_chart", _office_control.load_org_roster())
-        snap["office_control"] = _office_control.snapshot()
+        if "org_chart" not in snap:
+            snap["org_chart"] = _office_control.load_org_roster()
+        if not built_idle or "office_control" not in snap:
+            snap["office_control"] = _office_control.snapshot()
         self._send_json({"success": True, **snap})
 
     def _handle_team_office_control(
@@ -9559,7 +10227,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         if kind == "time":
             return pc_diagnostics.format_clock_report()
         if kind == "doctor":
-            hw = detect_system_hardware()
+            hw = get_system_hardware_info()
             installed, _ = get_all_installed_local_models()
             return pc_diagnostics.get_system_doctor_report(
                 hardware_info=hw,
@@ -9685,6 +10353,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             create_physical_model_folder(
                 target_storage, clean_model, model_type="image"
             )
+            invalidate_local_models_cache()
             has_hf = bool(get_provider_key("huggingface"))
             has_cf = bool(
                 get_provider_key("cloudflare")
@@ -9760,6 +10429,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 )
                 if m_type == "image":
                     set_installed_image_model(clean_model, is_installed=True)
+                invalidate_local_models_cache()
                 _emit_sse({"status": "success", "message": msg_prov})
             elif not dl_abort.is_set():
                 _emit_sse({"status": "error", "error": msg_prov})
@@ -9834,6 +10504,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 create_physical_model_folder(
                     target_storage, model_name, model_type="text"
                 )
+                invalidate_local_models_cache()
             else:
                 err_data = json.dumps(
                     {
@@ -11011,10 +11682,10 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
 
         # Dual-layer Session Memory Hydration & Topic-Branch Isolation (Plan 03 / Phase 1)
         session_id_val = str(body.get("session_id") or "").strip()
-        if (not history or not isinstance(history, list)) and session_id_val:
-            history = _chat_job_manager.load_session_history(
-                session_id_val, max_messages=20
-            )
+        has_explicit_parent = "parent_turn_id" in body
+        explicit_parent_turn_id = body.get("parent_turn_id")
+        explicit_topic_id = str(body.get("topic_id") or "").strip()
+        is_regenerate_req = bool(body.get("regenerate", False))
 
         topic_isolation_enabled = (
             os.environ.get("HUGUR_TOPIC_ISOLATION", "1").strip() != "0"
@@ -11027,13 +11698,85 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             if (active_graph_bridge and active_graph_bridge.nodes)
             else None
         )
-        session_dag = (
-            ConversationDAG.load(_chat_job_manager.sessions_dir, session_id_val)
-            if (session_id_val and topic_isolation_enabled)
-            else None
-        )
+        session_dag = None
+        if session_id_val and (
+            topic_isolation_enabled or has_explicit_parent or explicit_topic_id
+        ):
+            try:
+                session_dag = _chat_job_manager.load_or_migrate_session_dag(
+                    session_id_val
+                )
+            except Exception:
+                session_dag = None
+
+        # Build model history from the selected DAG path when parent_turn_id or topic_id is provided
+        if session_dag is not None and (has_explicit_parent or explicit_topic_id):
+            if has_explicit_parent:
+                pid_str = (
+                    str(explicit_parent_turn_id).strip()
+                    if explicit_parent_turn_id is not None
+                    else ""
+                )
+                if pid_str and pid_str in session_dag.turns:
+                    history = session_dag.get_history_for_parent(
+                        pid_str,
+                        include_parent=(not is_regenerate_req),
+                        max_turns=20,
+                    )
+                else:
+                    history = []
+            elif explicit_topic_id and explicit_topic_id in session_dag.branches:
+                history = session_dag.get_branch_history(
+                    explicit_topic_id, max_turns=20
+                )
+        elif (not history or not isinstance(history, list)) and session_id_val:
+            if session_dag is not None and session_dag.branches:
+                history = session_dag.get_branch_history(max_turns=20)
+            else:
+                history = _chat_job_manager.load_session_history(
+                    session_id_val, max_messages=20
+                )
+
         topic_routing: Optional[TopicRoutingDecision] = None
-        if topic_isolation_enabled:
+        if session_dag is not None and (has_explicit_parent or explicit_topic_id):
+            target_tid = (
+                explicit_topic_id
+                if (explicit_topic_id and explicit_topic_id in session_dag.branches)
+                else ""
+            )
+            if (
+                not target_tid
+                and has_explicit_parent
+                and explicit_parent_turn_id
+                and str(explicit_parent_turn_id) in session_dag.turns
+            ):
+                target_tid = session_dag.turns[str(explicit_parent_turn_id)].topic_id
+            if not target_tid:
+                target_tid = session_dag.active_topic_id or ""
+            target_branch = session_dag.branches.get(target_tid) if target_tid else None
+            coref_explicit = resolve_conversational_coreference(
+                history, mention_clean_query
+            )
+            topic_routing = TopicRoutingDecision(
+                decision="same_topic",
+                target_topic_id=target_tid,
+                target_topic_label=target_branch.label
+                if target_branch
+                else "Main Conversation",
+                similarity_active=1.0,
+                similarity_best_dormant=0.0,
+                attach_workspace=bool(
+                    project_path
+                    and (target_branch.uses_workspace if target_branch else True)
+                ),
+                attach_project_skills=bool(project_path),
+                isolated_history=list(history or []),
+                aligned_search_query=coref_explicit.rewritten_query
+                or mention_clean_query,
+                coref=coref_explicit,
+                reason="Explicit DAG parent_turn_id / topic_id branch continuation.",
+            )
+        elif topic_isolation_enabled:
             try:
                 topic_routing, session_dag = SemanticTopicRouter().route(
                     mention_clean_query,
@@ -12534,6 +13277,54 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
     def _handle_chat(self, body: Dict[str, Any]) -> None:
         """Execute chat completion synchronously."""
         res = self._execute_chat_pipeline_sync(body)
+        session_id = str(body.get("session_id") or "").strip()
+        if res.get("success") and session_id:
+            prompt = str(body.get("prompt") or "").strip()
+            _tr_meta = res.get("topic_routing") or {}
+            user_rec = {
+                "role": "user",
+                "text": prompt,
+                "timestamp": time.strftime("%I:%M %p"),
+            }
+            assistant_rec = {
+                "role": "assistant",
+                "text": res.get("response", ""),
+                "thinking": res.get("thinking", ""),
+                "topic_id": str(body.get("topic_id") or _tr_meta.get("topic_id") or ""),
+                "workspace_attached": bool(_tr_meta.get("attach_workspace", False)),
+                "model": res.get("model", ""),
+                "timestamp": time.strftime("%I:%M %p"),
+            }
+            dag_parent = (
+                body.get("parent_turn_id") if "parent_turn_id" in body else _DAG_UNSET
+            )
+            dag_meta = _chat_job_manager.save_turn_to_session_disk(
+                session_id,
+                user_rec,
+                assistant_rec,
+                parent_turn_id=dag_parent,
+                topic_id=str(body.get("topic_id") or _tr_meta.get("topic_id") or ""),
+                regenerate=bool(body.get("regenerate", False)),
+            )
+            if dag_meta:
+                res["user_turn_id"] = dag_meta.get("user_turn_id")
+                res["assistant_turn_id"] = dag_meta.get("assistant_turn_id")
+                res["user_sibling_count"] = dag_meta.get("user_sibling_count", 1)
+                res["assistant_sibling_count"] = dag_meta.get(
+                    "assistant_sibling_count", 1
+                )
+                res["dag_active_path"] = dag_meta.get("active_path", [])
+                if isinstance(res.get("topic_routing"), dict):
+                    res["topic_routing"]["topic_id"] = dag_meta.get("topic_id") or res[
+                        "topic_routing"
+                    ].get("topic_id")
+                    res["topic_routing"]["branches"] = dag_meta.get("branches", [])
+                else:
+                    res["topic_routing"] = {
+                        "decision": "same_topic",
+                        "topic_id": dag_meta.get("topic_id", ""),
+                        "branches": dag_meta.get("branches", []),
+                    }
         status = 200 if res.get("success", True) else 400
         self._send_json(res, status=status)
 
@@ -12685,9 +13476,44 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         "openui_profile": res.get("openui_profile", "off"),
                         "timestamp": time.strftime("%I:%M %p"),
                     }
-                    _chat_job_manager.save_turn_to_session_disk(
-                        session_id, user_rec, assistant_rec
+                    dag_parent = (
+                        body.get("parent_turn_id")
+                        if "parent_turn_id" in body
+                        else _DAG_UNSET
                     )
+                    dag_meta = _chat_job_manager.save_turn_to_session_disk(
+                        session_id,
+                        user_rec,
+                        assistant_rec,
+                        parent_turn_id=dag_parent,
+                        topic_id=str(
+                            body.get("topic_id") or _tr_meta.get("topic_id") or ""
+                        ),
+                        regenerate=bool(body.get("regenerate", False)),
+                    )
+                    if dag_meta:
+                        res["user_turn_id"] = dag_meta.get("user_turn_id")
+                        res["assistant_turn_id"] = dag_meta.get("assistant_turn_id")
+                        res["user_sibling_count"] = dag_meta.get(
+                            "user_sibling_count", 1
+                        )
+                        res["assistant_sibling_count"] = dag_meta.get(
+                            "assistant_sibling_count", 1
+                        )
+                        res["dag_active_path"] = dag_meta.get("active_path", [])
+                        if isinstance(res.get("topic_routing"), dict):
+                            res["topic_routing"]["topic_id"] = dag_meta.get(
+                                "topic_id"
+                            ) or res["topic_routing"].get("topic_id")
+                            res["topic_routing"]["branches"] = dag_meta.get(
+                                "branches", []
+                            )
+                        else:
+                            res["topic_routing"] = {
+                                "decision": "same_topic",
+                                "topic_id": dag_meta.get("topic_id", ""),
+                                "branches": dag_meta.get("branches", []),
+                            }
                     _chat_job_manager.update_job(
                         task_id, status="completed", phase="Done", result=res
                     )
@@ -12776,6 +13602,1081 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         )
 
 
+# ==============================================================================
+# DEDICATED OPENAI-COMPATIBLE LOOPBACK SERVER (Isolated from internal /api/*)
+# ==============================================================================
+
+_OPENAI_DEFAULT_PORT = 1234
+_OPENAI_LOG_BUFFER_MAX = 500
+_OPENAI_HTTP_STATUS_TEXT = {
+    200: "200 OK",
+    204: "204 No Content",
+    400: "400 Bad Request",
+    401: "401 Unauthorized",
+    403: "403 Forbidden",
+    404: "404 Not Found",
+    409: "409 Conflict",
+    413: "413 Payload Too Large",
+    500: "500 Internal Server Error",
+    502: "502 Bad Gateway",
+}
+
+
+def _generate_local_openai_api_key() -> str:
+    """Generate a local-only Bearer key separate from PAI_BRIDGE_TOKEN."""
+    return "sk-hugur-" + secrets.token_urlsafe(24)
+
+
+def _mask_local_openai_api_key(key: str) -> str:
+    """Return a display-safe masked preview of the local Bearer key."""
+    if not key:
+        return ""
+    if len(key) <= 4:
+        return "••••••••"
+    prefix = "sk-hugur-" if key.startswith("sk-hugur-") else ""
+    return f"{prefix}••••••••{key[-4:]}"
+
+
+def _redact_openai_request_headers(headers: Any) -> Dict[str, str]:
+    """Extract safe request headers for logging, always redacting Authorization."""
+    redacted: Dict[str, str] = {}
+    if not headers:
+        return redacted
+    for key in ("Host", "Origin", "User-Agent", "Content-Type", "Authorization"):
+        val = headers.get(key)
+        if not val:
+            continue
+        if key == "Authorization":
+            val_str = str(val).strip()
+            if val_str.lower().startswith("bearer "):
+                redacted[key] = "Bearer [REDACTED]"
+            else:
+                redacted[key] = "[REDACTED]"
+        else:
+            redacted[key] = str(val)[:256]
+    return redacted
+
+
+def _format_openai_messages_to_prompt(messages: List[Dict[str, Any]]) -> str:
+    """Convert OpenAI chat messages array into a structured prompt for local inference."""
+    lines: List[str] = []
+    for msg in messages:
+        if not isinstance(msg, dict):
+            continue
+        role = str(msg.get("role", "user")).strip().lower() or "user"
+        raw_content = msg.get("content", "")
+        if isinstance(raw_content, list):
+            parts: List[str] = []
+            for item in raw_content:
+                if isinstance(item, dict) and item.get("type") == "text":
+                    parts.append(str(item.get("text", "")))
+                elif isinstance(item, str):
+                    parts.append(item)
+            content = "\n".join(p for p in parts if p)
+        else:
+            content = str(raw_content or "")
+        if role == "system":
+            lines.append(f"System: {content}")
+        elif role == "assistant":
+            lines.append(f"Assistant: {content}")
+        elif role == "tool":
+            lines.append(f"Tool: {content}")
+        else:
+            lines.append(f"User: {content}")
+    if len(lines) == 1 and lines[0].startswith("User: "):
+        return lines[0][len("User: ") :]
+    lines.append("Assistant:")
+    return "\n\n".join(lines)
+
+
+def _is_valid_openai_host(host_header: str, bound_port: int) -> bool:
+    """Validate Host header matches loopback binding (DNS rebinding guard)."""
+    if not host_header:
+        return False
+    h = host_header.strip().lower()
+    allowed = {
+        f"127.0.0.1:{bound_port}",
+        "127.0.0.1",
+        f"localhost:{bound_port}",
+        "localhost",
+        f"[::1]:{bound_port}",
+        "[::1]",
+    }
+    return h in allowed
+
+
+def _find_free_loopback_port(preferred: int) -> int:
+    """Find an available loopback port near preferred, falling back to OS ephemeral."""
+    start = max(1024, min(65500, preferred + 1))
+    for cand in range(start, min(65535, start + 25)):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            try:
+                s.bind(("127.0.0.1", cand))
+                return cand
+            except OSError:
+                continue
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+class _LoopbackOpenAIHTTPServer(ThreadingHTTPServer):
+    """ThreadingHTTPServer bound strictly to 127.0.0.1 for OpenAI-compatible API."""
+
+    # On Windows, SO_REUSEADDR allows binding over an actively listening socket
+    # instead of raising WSAEADDRINUSE, breaking port-conflict detection.
+    # Enable SO_REUSEADDR only on POSIX where it only permits TIME_WAIT reuse.
+    allow_reuse_address = os.name != "nt"
+    daemon_threads = True
+
+    def __init__(
+        self,
+        server_address: Tuple[str, int],
+        handler_cls: Any,
+        owner: "OpenAILocalServer",
+    ):
+        self.openai_server = owner
+        super().__init__(server_address, handler_cls)
+
+    def server_bind(self) -> None:
+        self.allow_reuse_address = os.name != "nt"
+        super().server_bind()
+
+
+class OpenAILocalHandler(BaseHTTPRequestHandler):
+    """Isolated HTTP handler serving /v1/models and /v1/chat/completions only.
+
+    Never exposes internal /api/* routes, PAI_BRIDGE_TOKEN, or desktop filesystem actions.
+    """
+
+    def log_message(self, format: str, *args: Any) -> None:
+        return  # Logged structurally into OpenAILocalServer's bounded ring buffer
+
+    @property
+    def _owner(self) -> "OpenAILocalServer":
+        return self.server.openai_server  # type: ignore[attr-defined]
+
+    def _emit_cors_headers(self) -> None:
+        if not self._owner.cors_enabled:
+            return
+        origin = (self.headers.get("Origin") or "").strip()
+        self.send_header("Access-Control-Allow-Origin", origin if origin else "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header(
+            "Access-Control-Allow-Headers",
+            "Authorization, Content-Type, X-Requested-With",
+        )
+        self.send_header("Access-Control-Max-Age", "600")
+        self.send_header("Vary", "Origin")
+
+    def _send_openai_json(self, payload: Dict[str, Any], status: int = 200) -> None:
+        try:
+            raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Connection", "close")
+            self._emit_cors_headers()
+            self.end_headers()
+            self.wfile.write(raw)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+            pass
+
+    def _send_openai_error(
+        self,
+        status: int,
+        message: str,
+        err_type: str = "invalid_request_error",
+        code: Optional[str] = None,
+        param: Optional[str] = None,
+    ) -> None:
+        self._send_openai_json(
+            {
+                "error": {
+                    "message": message,
+                    "type": err_type,
+                    "param": param,
+                    "code": code,
+                }
+            },
+            status=status,
+        )
+
+    def _validate_host(self, started: float, method: str, path: str) -> bool:
+        bound_port = self.server.server_address[1]
+        host_hdr = self.headers.get("Host", "")
+        if not _is_valid_openai_host(host_hdr, bound_port):
+            msg = "Forbidden: invalid Host header"
+            self._owner.record_log(
+                method=method,
+                path=path,
+                status=403,
+                latency_ms=(time.perf_counter() - started) * 1000.0,
+                error=msg,
+                headers=self.headers,
+            )
+            self._send_openai_error(
+                403, msg, err_type="permission_error", code="invalid_host"
+            )
+            return False
+        return True
+
+    def _validate_bearer_auth(self, started: float, method: str, path: str) -> bool:
+        if not self._owner.require_auth:
+            return True
+        auth_hdr = (self.headers.get("Authorization") or "").strip()
+        expected = self._owner.api_key
+        token = ""
+        if auth_hdr.lower().startswith("bearer "):
+            token = auth_hdr[7:].strip()
+        if not token or not expected or not hmac.compare_digest(token, expected):
+            msg = "Incorrect API key provided or missing Authorization: Bearer header."
+            self._owner.record_log(
+                method=method,
+                path=path,
+                status=401,
+                latency_ms=(time.perf_counter() - started) * 1000.0,
+                error="Invalid or missing Bearer token",
+                headers=self.headers,
+            )
+            self._send_openai_error(
+                401, msg, err_type="invalid_request_error", code="invalid_api_key"
+            )
+            return False
+        return True
+
+    def do_OPTIONS(self) -> None:
+        started = time.perf_counter()
+        path = urllib.parse.urlparse(self.path).path
+        if not self._validate_host(started, "OPTIONS", path):
+            return
+        if not path.startswith("/v1/"):
+            msg = f"Unknown endpoint: {path}"
+            self._owner.record_log(
+                method="OPTIONS",
+                path=path,
+                status=404,
+                latency_ms=(time.perf_counter() - started) * 1000.0,
+                error=msg,
+                headers=self.headers,
+            )
+            self._send_openai_error(404, msg, code="not_found")
+            return
+        if not self._owner.cors_enabled:
+            msg = "CORS is disabled on the HUGUR Local OpenAI Server."
+            self._owner.record_log(
+                method="OPTIONS",
+                path=path,
+                status=403,
+                latency_ms=(time.perf_counter() - started) * 1000.0,
+                error="CORS disabled",
+                headers=self.headers,
+            )
+            self._send_openai_error(
+                403, msg, err_type="permission_error", code="cors_disabled"
+            )
+            return
+        self._owner.record_log(
+            method="OPTIONS",
+            path=path,
+            status=204,
+            latency_ms=(time.perf_counter() - started) * 1000.0,
+            headers=self.headers,
+        )
+        try:
+            self.send_response(204)
+            self._emit_cors_headers()
+            self.send_header("Connection", "close")
+            self.end_headers()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+            pass
+
+    def do_GET(self) -> None:
+        started = time.perf_counter()
+        path = urllib.parse.urlparse(self.path).path
+        if not self._validate_host(started, "GET", path):
+            return
+        if path in ("/v1/models", "/v1/models/"):
+            if not self._validate_bearer_auth(started, "GET", path):
+                return
+            models_payload = self._owner.list_openai_models()
+            self._owner.record_log(
+                method="GET",
+                path="/v1/models",
+                status=200,
+                latency_ms=(time.perf_counter() - started) * 1000.0,
+                headers=self.headers,
+            )
+            self._send_openai_json(models_payload, status=200)
+            return
+        if path.startswith("/v1/models/"):
+            if not self._validate_bearer_auth(started, "GET", path):
+                return
+            requested_id = urllib.parse.unquote(path[len("/v1/models/") :]).strip()
+            models_payload = self._owner.list_openai_models()
+            matched = next(
+                (
+                    m
+                    for m in models_payload.get("data", [])
+                    if m.get("id", "").lower() == requested_id.lower()
+                ),
+                None,
+            )
+            if matched:
+                self._owner.record_log(
+                    method="GET",
+                    path=path,
+                    model=matched.get("id", ""),
+                    status=200,
+                    latency_ms=(time.perf_counter() - started) * 1000.0,
+                    headers=self.headers,
+                )
+                self._send_openai_json(matched, status=200)
+            else:
+                msg = f"The model '{requested_id}' does not exist."
+                self._owner.record_log(
+                    method="GET",
+                    path=path,
+                    model=requested_id,
+                    status=404,
+                    latency_ms=(time.perf_counter() - started) * 1000.0,
+                    error=msg,
+                    headers=self.headers,
+                )
+                self._send_openai_error(404, msg, code="model_not_found")
+            return
+
+        msg = f"Unknown endpoint: {path}"
+        self._owner.record_log(
+            method="GET",
+            path=path,
+            status=404,
+            latency_ms=(time.perf_counter() - started) * 1000.0,
+            error=msg,
+            headers=self.headers,
+        )
+        self._send_openai_error(404, msg, code="not_found")
+
+    def do_POST(self) -> None:
+        started = time.perf_counter()
+        path = urllib.parse.urlparse(self.path).path
+        if not self._validate_host(started, "POST", path):
+            return
+        if path not in ("/v1/chat/completions", "/v1/chat/completions/"):
+            msg = f"Unknown endpoint: {path}"
+            self._owner.record_log(
+                method="POST",
+                path=path,
+                status=404,
+                latency_ms=(time.perf_counter() - started) * 1000.0,
+                error=msg,
+                headers=self.headers,
+            )
+            self._send_openai_error(404, msg, code="not_found")
+            return
+        if not self._validate_bearer_auth(started, "POST", "/v1/chat/completions"):
+            return
+
+        try:
+            length = int(self.headers.get("Content-Length", 0))
+        except ValueError:
+            length = 0
+        if length > _MAX_REQUEST_BODY:
+            msg = "Request body exceeds maximum allowed size."
+            self._owner.record_log(
+                method="POST",
+                path="/v1/chat/completions",
+                status=413,
+                latency_ms=(time.perf_counter() - started) * 1000.0,
+                error=msg,
+                headers=self.headers,
+            )
+            self._send_openai_error(413, msg, code="payload_too_large")
+            return
+
+        try:
+            raw_body = self.rfile.read(length).decode("utf-8") if length > 0 else "{}"
+            body = json.loads(raw_body)
+            if not isinstance(body, dict):
+                raise ValueError("JSON body must be an object")
+        except Exception as exc:
+            msg = f"Invalid JSON payload: {exc}"
+            self._owner.record_log(
+                method="POST",
+                path="/v1/chat/completions",
+                status=400,
+                latency_ms=(time.perf_counter() - started) * 1000.0,
+                error="Invalid JSON payload",
+                headers=self.headers,
+            )
+            self._send_openai_error(400, msg, code="invalid_json")
+            return
+
+        model_name = str(body.get("model") or "").strip()
+        messages = body.get("messages")
+        if not model_name:
+            msg = "Missing required parameter: 'model'."
+            self._owner.record_log(
+                method="POST",
+                path="/v1/chat/completions",
+                status=400,
+                latency_ms=(time.perf_counter() - started) * 1000.0,
+                error=msg,
+                headers=self.headers,
+            )
+            self._send_openai_error(400, msg, param="model", code="missing_model")
+            return
+        if not isinstance(messages, list) or len(messages) == 0:
+            msg = "Missing or invalid required parameter: 'messages' must be a non-empty list."
+            self._owner.record_log(
+                method="POST",
+                path="/v1/chat/completions",
+                model=model_name,
+                status=400,
+                latency_ms=(time.perf_counter() - started) * 1000.0,
+                error=msg,
+                headers=self.headers,
+            )
+            self._send_openai_error(400, msg, param="messages", code="invalid_messages")
+            return
+
+        try:
+            temperature = float(body.get("temperature", 0.7))
+        except (TypeError, ValueError):
+            temperature = 0.7
+        temperature = max(0.0, min(2.0, temperature))
+
+        max_tokens_raw = body.get("max_tokens")
+        num_ctx = 4096
+        if max_tokens_raw is not None:
+            try:
+                req_max = max(64, min(32768, int(max_tokens_raw)))
+                num_ctx = max(num_ctx, min(32768, req_max * 2))
+            except (TypeError, ValueError):
+                pass
+
+        stream = bool(body.get("stream", False))
+        prompt_text = _format_openai_messages_to_prompt(messages)
+        prompt_tokens = max(1, len(prompt_text) // 4)
+        completion_id = f"chatcmpl-{uuid.uuid4().hex[:24]}"
+        created_ts = int(time.time())
+
+        if stream:
+            self._handle_streaming_completion(
+                started=started,
+                completion_id=completion_id,
+                created_ts=created_ts,
+                model_name=model_name,
+                prompt_text=prompt_text,
+                prompt_tokens=prompt_tokens,
+                temperature=temperature,
+                num_ctx=num_ctx,
+            )
+            return
+
+        ok, reply_text = _execute_local_ollama_query(
+            model_name=model_name,
+            prompt=prompt_text,
+            temperature=temperature,
+            num_ctx=num_ctx,
+        )
+        if not ok:
+            err_msg = str(reply_text or "Local inference backend returned an error.")
+            status_code = (
+                404
+                if "not found" in err_msg.lower() or "not installed" in err_msg.lower()
+                else 502
+            )
+            self._owner.record_log(
+                method="POST",
+                path="/v1/chat/completions",
+                model=model_name,
+                stream=False,
+                status=status_code,
+                latency_ms=(time.perf_counter() - started) * 1000.0,
+                token_estimate=prompt_tokens,
+                error=err_msg[:240],
+                headers=self.headers,
+            )
+            self._send_openai_error(
+                status_code,
+                err_msg,
+                err_type="server_error"
+                if status_code >= 500
+                else "invalid_request_error",
+                code="model_not_found" if status_code == 404 else "backend_error",
+            )
+            return
+
+        completion_tokens = max(1, len(reply_text) // 4) if reply_text else 0
+        resp_payload = {
+            "id": completion_id,
+            "object": "chat.completion",
+            "created": created_ts,
+            "model": model_name,
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {
+                        "role": "assistant",
+                        "content": reply_text,
+                    },
+                    "finish_reason": "stop",
+                }
+            ],
+            "usage": {
+                "prompt_tokens": prompt_tokens,
+                "completion_tokens": completion_tokens,
+                "total_tokens": prompt_tokens + completion_tokens,
+            },
+        }
+        self._owner.record_log(
+            method="POST",
+            path="/v1/chat/completions",
+            model=model_name,
+            stream=False,
+            status=200,
+            latency_ms=(time.perf_counter() - started) * 1000.0,
+            token_estimate=prompt_tokens + completion_tokens,
+            headers=self.headers,
+        )
+        self._send_openai_json(resp_payload, status=200)
+
+    def _handle_streaming_completion(
+        self,
+        started: float,
+        completion_id: str,
+        created_ts: int,
+        model_name: str,
+        prompt_text: str,
+        prompt_tokens: int,
+        temperature: float,
+        num_ctx: int,
+    ) -> None:
+        disconnected = [False]
+        emitted_chars = [0]
+
+        def _write_sse_chunk(chunk_obj: Dict[str, Any]) -> None:
+            if disconnected[0]:
+                return
+            try:
+                line = f"data: {json.dumps(chunk_obj, ensure_ascii=False)}\n\n".encode(
+                    "utf-8"
+                )
+                self.wfile.write(line)
+                self.wfile.flush()
+            except (
+                BrokenPipeError,
+                ConnectionResetError,
+                ConnectionAbortedError,
+                OSError,
+            ):
+                disconnected[0] = True
+
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("X-Accel-Buffering", "no")
+            self.send_header("Connection", "close")
+            self._emit_cors_headers()
+            self.end_headers()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+            disconnected[0] = True
+            return
+
+        # Emit initial role delta per OpenAI SSE specification
+        _write_sse_chunk(
+            {
+                "id": completion_id,
+                "object": "chat.completion.chunk",
+                "created": created_ts,
+                "model": model_name,
+                "choices": [
+                    {
+                        "index": 0,
+                        "delta": {"role": "assistant", "content": ""},
+                        "finish_reason": None,
+                    }
+                ],
+            }
+        )
+
+        def _on_token(tok: str) -> None:
+            if not tok or disconnected[0]:
+                return
+            emitted_chars[0] += len(tok)
+            _write_sse_chunk(
+                {
+                    "id": completion_id,
+                    "object": "chat.completion.chunk",
+                    "created": created_ts,
+                    "model": model_name,
+                    "choices": [
+                        {
+                            "index": 0,
+                            "delta": {"content": tok},
+                            "finish_reason": None,
+                        }
+                    ],
+                }
+            )
+
+        ok, full_text = _execute_local_ollama_query(
+            model_name=model_name,
+            prompt=prompt_text,
+            temperature=temperature,
+            num_ctx=num_ctx,
+            on_token=_on_token,
+            abort_fn=lambda: disconnected[0],
+        )
+
+        err_msg = ""
+        if ok and emitted_chars[0] == 0 and full_text:
+            # Backend returned non-streamed text despite on_token callback
+            _on_token(full_text)
+        elif not ok:
+            err_msg = str(full_text or "Local inference backend returned an error.")
+            if not disconnected[0]:
+                _write_sse_chunk(
+                    {
+                        "error": {
+                            "message": err_msg,
+                            "type": "server_error",
+                            "param": None,
+                            "code": "backend_error",
+                        }
+                    }
+                )
+
+        completion_tokens = max(1, emitted_chars[0] // 4) if emitted_chars[0] > 0 else 0
+        self._owner.record_log(
+            method="POST",
+            path="/v1/chat/completions",
+            model=model_name,
+            stream=True,
+            status=200 if ok else 502,
+            latency_ms=(time.perf_counter() - started) * 1000.0,
+            token_estimate=prompt_tokens + completion_tokens,
+            error=err_msg[:240] if err_msg else "",
+            headers=self.headers,
+        )
+
+        if not disconnected[0]:
+            if ok:
+                _write_sse_chunk(
+                    {
+                        "id": completion_id,
+                        "object": "chat.completion.chunk",
+                        "created": created_ts,
+                        "model": model_name,
+                        "choices": [
+                            {
+                                "index": 0,
+                                "delta": {},
+                                "finish_reason": "stop",
+                            }
+                        ],
+                    }
+                )
+            try:
+                self.wfile.write(b"data: [DONE]\n\n")
+                self.wfile.flush()
+            except (
+                BrokenPipeError,
+                ConnectionResetError,
+                ConnectionAbortedError,
+                OSError,
+            ):
+                disconnected[0] = True
+
+
+class OpenAILocalServer:
+    """Lifecycle-managed loopback OpenAI-compatible HTTP server (127.0.0.1)."""
+
+    def __init__(self, config_path: Optional[Path] = None) -> None:
+        self._lock = threading.Lock()
+        self._logs_lock = threading.Lock()
+        self._config_path = config_path or (
+            Path.home() / ".pai" / "local_server_config.json"
+        )
+        self._logs: deque = deque(maxlen=_OPENAI_LOG_BUFFER_MAX)
+        self._log_seq: int = 0
+        self._httpd: Optional[_LoopbackOpenAIHTTPServer] = None
+        self._thread: Optional[threading.Thread] = None
+        self._bound_port: Optional[int] = None
+        self._last_error: str = ""
+        self._suggested_port: Optional[int] = None
+
+        self.host: str = HOST  # Strictly 127.0.0.1 (Threat T21)
+        self.port: int = _OPENAI_DEFAULT_PORT
+        self.require_auth: bool = False
+        self.api_key: str = _generate_local_openai_api_key()
+        self.cors_enabled: bool = False
+        self.auto_start: bool = False
+        self._load_config()
+
+    def _load_config(self) -> None:
+        try:
+            if self._config_path.is_file():
+                raw = json.loads(self._config_path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    p = int(raw.get("port", _OPENAI_DEFAULT_PORT))
+                    if 1024 <= p <= 65535:
+                        self.port = p
+                    self.require_auth = bool(raw.get("require_auth", False))
+                    key = str(raw.get("api_key") or "").strip()
+                    if key:
+                        self.api_key = key
+                    self.cors_enabled = bool(raw.get("cors_enabled", False))
+                    self.auto_start = bool(raw.get("auto_start", False))
+        except Exception:
+            _log.debug(
+                "OpenAILocalServer._load_config fallback to defaults", exc_info=True
+            )
+
+    def _save_config(self) -> None:
+        try:
+            self._config_path.parent.mkdir(parents=True, exist_ok=True)
+            payload = {
+                "port": self.port,
+                "require_auth": self.require_auth,
+                "api_key": self.api_key,
+                "cors_enabled": self.cors_enabled,
+                "auto_start": self.auto_start,
+            }
+            tmp_path = self._config_path.with_suffix(".json.tmp")
+            tmp_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+            try:
+                if os.name != "nt":
+                    os.chmod(tmp_path, 0o600)
+            except OSError:
+                pass
+            os.replace(tmp_path, self._config_path)
+        except Exception:
+            _log.warning("OpenAILocalServer._save_config failed", exc_info=True)
+
+    @property
+    def is_running(self) -> bool:
+        return (
+            self._httpd is not None
+            and self._thread is not None
+            and self._thread.is_alive()
+        )
+
+    def list_openai_models(self) -> Dict[str, Any]:
+        """Return OpenAI /v1/models payload from Ollama + installed GGUF sidecar models."""
+        seen: Set[str] = set()
+        items: List[Dict[str, Any]] = []
+        now_ts = int(time.time())
+
+        try:
+            installed_local, _ = get_all_installed_local_models()
+        except Exception:
+            installed_local = []
+
+        for m in installed_local:
+            if not isinstance(m, dict):
+                continue
+            if m.get("model_type") == "image" or m.get("runtime") == "sd.cpp":
+                continue
+            name = str(m.get("name") or "").strip()
+            if not name or name.lower() in seen:
+                continue
+            seen.add(name.lower())
+            items.append(
+                {
+                    "id": name,
+                    "object": "model",
+                    "created": now_ts,
+                    "owned_by": "hugur-local",
+                }
+            )
+
+        try:
+            gguf_models = _get_active_sidecar_manager().list_installed_gguf_models()
+        except Exception:
+            gguf_models = []
+
+        for gm in gguf_models:
+            if not isinstance(gm, dict):
+                continue
+            name = str(gm.get("name") or "").strip()
+            if not name or name.lower() in seen:
+                continue
+            seen.add(name.lower())
+            items.append(
+                {
+                    "id": name,
+                    "object": "model",
+                    "created": now_ts,
+                    "owned_by": "hugur-llama-cpp",
+                }
+            )
+
+        return {"object": "list", "data": items}
+
+    def record_log(
+        self,
+        method: str,
+        path: str,
+        status: int,
+        latency_ms: float,
+        model: str = "",
+        stream: bool = False,
+        token_estimate: int = 0,
+        error: str = "",
+        headers: Any = None,
+    ) -> Dict[str, Any]:
+        with self._logs_lock:
+            self._log_seq += 1
+            entry = {
+                "id": self._log_seq,
+                "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "time_display": time.strftime("%H:%M:%S"),
+                "method": method,
+                "path": path,
+                "model": model or "",
+                "stream": bool(stream),
+                "status": int(status),
+                "status_text": _OPENAI_HTTP_STATUS_TEXT.get(int(status), str(status)),
+                "latency_ms": round(max(0.0, float(latency_ms)), 1),
+                "token_estimate": max(0, int(token_estimate)),
+                "error": error or "",
+                "headers": _redact_openai_request_headers(headers),
+            }
+            self._logs.append(entry)
+            return entry
+
+    def get_logs(self, status_filter: str = "all", limit: int = 200) -> Dict[str, Any]:
+        with self._logs_lock:
+            all_entries = list(self._logs)
+        total = len(all_entries)
+        if status_filter == "2xx":
+            filtered = [e for e in all_entries if 200 <= e["status"] < 300]
+        elif status_filter in ("err", "error", "4xx", "5xx", "4xx/5xx"):
+            filtered = [e for e in all_entries if e["status"] >= 400]
+        else:
+            filtered = all_entries
+        # Newest first for live log table
+        filtered = list(reversed(filtered))[:limit]
+        return {
+            "success": True,
+            "total": total,
+            "count": len(filtered),
+            "logs": filtered,
+        }
+
+    def clear_logs(self) -> Dict[str, Any]:
+        with self._logs_lock:
+            self._logs.clear()
+        return {"success": True, "total": 0}
+
+    def get_status(self) -> Dict[str, Any]:
+        with self._lock:
+            running = self.is_running
+            active_port = (
+                self._bound_port if running and self._bound_port else self.port
+            )
+            return {
+                "success": True,
+                "running": running,
+                "host": self.host,
+                "port": active_port,
+                "configured_port": self.port,
+                "base_url": f"http://{self.host}:{active_port}/v1",
+                "require_auth": self.require_auth,
+                "api_key": self.api_key,
+                "api_key_masked": _mask_local_openai_api_key(self.api_key),
+                "cors_enabled": self.cors_enabled,
+                "auto_start": self.auto_start,
+                "last_error": self._last_error,
+                "suggested_port": self._suggested_port,
+                "log_count": len(self._logs),
+            }
+
+    def start(self, port: Optional[Any] = None) -> Dict[str, Any]:
+        with self._lock:
+            target_port = self.port
+            if port is not None and str(port).strip() != "":
+                try:
+                    parsed = int(port)
+                    if not (1024 <= parsed <= 65535):
+                        return {
+                            "success": False,
+                            "running": self.is_running,
+                            "error": "Port must be between 1024 and 65535.",
+                        }
+                    target_port = parsed
+                except (TypeError, ValueError):
+                    return {
+                        "success": False,
+                        "running": self.is_running,
+                        "error": "Port must be a valid integer.",
+                    }
+
+            if self.is_running:
+                if self._bound_port == target_port:
+                    self._last_error = ""
+                    self._suggested_port = None
+                    return self._unlocked_status()
+                self._unlocked_stop()
+
+            try:
+                httpd = _LoopbackOpenAIHTTPServer(
+                    (self.host, target_port), OpenAILocalHandler, self
+                )
+            except OSError as exc:
+                is_conflict = (
+                    exc.errno in (errno.EADDRINUSE, 10048, 10013)
+                    or getattr(exc, "winerror", None) in (10048, 10013)
+                    or "address already in use" in str(exc).lower()
+                )
+                alt_port = (
+                    _find_free_loopback_port(target_port) if is_conflict else None
+                )
+                err_msg = (
+                    f"Port {target_port} is already in use on {self.host}. Switch to port {alt_port}?"
+                    if is_conflict and alt_port
+                    else f"Failed to bind {self.host}:{target_port}: {exc}"
+                )
+                self._last_error = err_msg
+                self._suggested_port = alt_port
+                return {
+                    "success": False,
+                    "running": False,
+                    "port_conflict": is_conflict,
+                    "port": target_port,
+                    "suggested_port": alt_port,
+                    "error": err_msg,
+                }
+
+            self.port = target_port
+            self._bound_port = int(httpd.server_address[1])
+            self._httpd = httpd
+            self._last_error = ""
+            self._suggested_port = None
+            self._thread = threading.Thread(
+                target=httpd.serve_forever,
+                name=f"hugur-openai-loopback-{self._bound_port}",
+                daemon=True,
+            )
+            self._thread.start()
+            self._save_config()
+            return self._unlocked_status()
+
+    def _unlocked_stop(self) -> None:
+        httpd = self._httpd
+        thread = self._thread
+        self._httpd = None
+        self._thread = None
+        self._bound_port = None
+        if httpd is not None:
+            try:
+                httpd.shutdown()
+            except Exception:
+                _log.debug(
+                    "OpenAILocalServer._unlocked_stop: httpd.shutdown failed",
+                    exc_info=True,
+                )
+            try:
+                httpd.server_close()
+            except Exception:
+                _log.debug(
+                    "OpenAILocalServer._unlocked_stop: httpd.server_close failed",
+                    exc_info=True,
+                )
+        if (
+            thread is not None
+            and thread.is_alive()
+            and thread is not threading.current_thread()
+        ):
+            thread.join(timeout=2.0)
+
+    def _unlocked_status(self) -> Dict[str, Any]:
+        running = self.is_running
+        active_port = self._bound_port if running and self._bound_port else self.port
+        return {
+            "success": True,
+            "running": running,
+            "host": self.host,
+            "port": active_port,
+            "configured_port": self.port,
+            "base_url": f"http://{self.host}:{active_port}/v1",
+            "require_auth": self.require_auth,
+            "api_key": self.api_key,
+            "api_key_masked": _mask_local_openai_api_key(self.api_key),
+            "cors_enabled": self.cors_enabled,
+            "auto_start": self.auto_start,
+            "last_error": self._last_error,
+            "suggested_port": self._suggested_port,
+            "log_count": len(self._logs),
+        }
+
+    def stop(self) -> Dict[str, Any]:
+        with self._lock:
+            self._unlocked_stop()
+            self._last_error = ""
+            self._suggested_port = None
+            return self._unlocked_status()
+
+    def update_config(self, updates: Dict[str, Any]) -> Dict[str, Any]:
+        port_changed = False
+        new_port = self.port
+        was_running = False
+        with self._lock:
+            was_running = self.is_running
+            if (
+                "port" in updates
+                and updates["port"] is not None
+                and str(updates["port"]).strip() != ""
+            ):
+                try:
+                    parsed = int(updates["port"])
+                    if not (1024 <= parsed <= 65535):
+                        return {
+                            "success": False,
+                            "running": was_running,
+                            "error": "Port must be between 1024 and 65535.",
+                        }
+                    if parsed != self.port:
+                        new_port = parsed
+                        port_changed = True
+                except (TypeError, ValueError):
+                    return {
+                        "success": False,
+                        "running": was_running,
+                        "error": "Port must be a valid integer.",
+                    }
+
+            if "require_auth" in updates:
+                self.require_auth = bool(updates["require_auth"])
+            if "cors_enabled" in updates:
+                self.cors_enabled = bool(updates["cors_enabled"])
+            if "auto_start" in updates:
+                self.auto_start = bool(updates["auto_start"])
+            if updates.get("rotate_key"):
+                self.api_key = _generate_local_openai_api_key()
+
+            if not port_changed:
+                self._save_config()
+                return self._unlocked_status()
+
+            if not was_running:
+                self.port = new_port
+                self._last_error = ""
+                self._suggested_port = None
+                self._save_config()
+                return self._unlocked_status()
+
+        # Running and port changed: restart on new port
+        res = self.start(port=new_port)
+        return res
+
+
+_openai_local_server = OpenAILocalServer()
+
+
 def run_bridge_server():
     """Start the bridge HTTP server with optional --port override and readiness marker.
 
@@ -12802,6 +14703,18 @@ def run_bridge_server():
     # FINDING-01: Readiness marker for Tauri/desktop_launcher port discovery (no token in stdout)
     print(f'PAI_BRIDGE_READY {{"port": {actual_port}}}', flush=True)
     threading.Thread(target=ensure_hugur_cli_on_path, daemon=True).start()
+    if _openai_local_server.auto_start:
+        auto_res = _openai_local_server.start()
+        if auto_res.get("success"):
+            print(
+                f"HUGUR Local OpenAI Server auto-started on {auto_res.get('base_url')}",
+                flush=True,
+            )
+        else:
+            print(
+                f"HUGUR Local OpenAI Server auto-start skipped: {auto_res.get('error')}",
+                flush=True,
+            )
     print(
         "================================================================================"
     )
@@ -12814,11 +14727,13 @@ def run_bridge_server():
         server.serve_forever()
     except KeyboardInterrupt:
         print("\nShutting down bridge server...")
+        _openai_local_server.stop()
         server.server_close()
     except Exception as e:
         log_path = Path.home() / ".pai" / "bridge_error.log"
         log_path.parent.mkdir(parents=True, exist_ok=True)
         log_path.write_text(f"serve_forever error: {e}\n", encoding="utf-8")
+        _openai_local_server.stop()
         server.server_close()
 
 

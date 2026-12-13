@@ -48,6 +48,11 @@ from packaging.build_payload import (  # noqa: E402
     sha256_file,
 )
 
+RESEARCH_DIR = REPO_ROOT / "research"
+if str(RESEARCH_DIR) not in sys.path:
+    sys.path.insert(0, str(RESEARCH_DIR))
+import ed25519_ref  # noqa: E402
+
 
 class TestInstallerP5(unittest.TestCase):
     """Milestone P5 Test Suite covering Inno Setup script, builder, installer, and uninstaller."""
@@ -66,8 +71,35 @@ class TestInstallerP5(unittest.TestCase):
             / f"python-{PINNED_PYTHON_VERSION}-embed-amd64.zip"
         )
 
+        # Ephemeral Ed25519 keypair for end-to-end launcher signature verification in test_04
+        cls.class_tmp = tempfile.mkdtemp(prefix="pai_p5_class_")
+        cls.test_secret = os.urandom(32)
+        pub_hex = ed25519_ref.secret_to_public(cls.test_secret).hex()
+        prod_trust = json.loads(
+            (cls.repo_root / "research" / "trust.json").read_text(encoding="utf-8")
+        )
+        cls.test_trust_json = Path(cls.class_tmp) / "test_trust.json"
+        cls.test_trust_json.write_text(
+            json.dumps(
+                {
+                    "keys": [
+                        {"id": "test-p5-1", "public_hex": pub_hex, "revoked": False}
+                    ],
+                    "constitution_sha256": prod_trust["constitution_sha256"],
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+        cls.sign_manifest_fn = staticmethod(
+            lambda data, sec=cls.test_secret: (
+                ed25519_ref.sign(sec, data).hex() + "\n"
+            ).encode("ascii")
+        )
+
     @classmethod
     def tearDownClass(cls) -> None:
+        shutil.rmtree(cls.class_tmp, ignore_errors=True)
         real_install = Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "PAI"
         if (real_install / "manifest.json").is_file():
             try:
@@ -374,6 +406,8 @@ class TestInstallerP5(unittest.TestCase):
             tag=DEFAULT_TAG,
             version="1.1.0-rc1",
             platform="win-x64",
+            launcher_trust_json=self.test_trust_json,
+            sign_manifest_fn=self.sign_manifest_fn,
         )
         installer_exe = Path(build_res["installer_path"])
 

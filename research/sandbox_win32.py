@@ -590,8 +590,9 @@ class Win32Sandbox:
 
         timed_out = False
         while True:
-            # Drain available bytes from pipe
-            while len(pipe_output) < self.max_output_bytes:
+            # Drain available bytes from pipe (continue draining and discarding past
+            # max_output_bytes so a flooding child never deadlocks on a full pipe buffer)
+            while (time.time() - t0) < self.timeout_sec:
                 avail = wintypes.DWORD(0)
                 if not self.k32.PeekNamedPipe(
                     hReadOut, None, 0, None, ctypes.byref(avail), None
@@ -599,9 +600,7 @@ class Win32Sandbox:
                     break
                 if avail.value == 0:
                     break
-                to_read = min(
-                    4096, avail.value, self.max_output_bytes - len(pipe_output)
-                )
+                to_read = min(4096, avail.value)
                 if (
                     not self.k32.ReadFile(
                         hReadOut, chunk, to_read, ctypes.byref(bytes_read), None
@@ -609,7 +608,9 @@ class Win32Sandbox:
                     or bytes_read.value == 0
                 ):
                     break
-                pipe_output.extend(chunk.raw[: bytes_read.value])
+                remaining = self.max_output_bytes - len(pipe_output)
+                if remaining > 0:
+                    pipe_output.extend(chunk.raw[: min(bytes_read.value, remaining)])
 
             wait_res = self.k32.WaitForSingleObject(pi.hProcess, 50)
             if wait_res != WAIT_TIMEOUT:
@@ -666,7 +667,7 @@ class Win32Sandbox:
         if os.path.exists(out_file):
             try:
                 with open(out_file, "r", encoding="utf-8", errors="replace") as f:
-                    file_out = f.read(65536)
+                    file_out = f.read(self.max_output_bytes)
                     if file_out:
                         stdout_str = (
                             (stdout_str + "\n" + file_out).strip()
@@ -676,10 +677,13 @@ class Win32Sandbox:
             except Exception:
                 _log.debug("sandbox: stdout file read failed", exc_info=True)
 
+        if len(stdout_str) > self.max_output_bytes:
+            stdout_str = stdout_str[: self.max_output_bytes]
+
         if os.path.exists(err_file):
             try:
                 with open(err_file, "r", encoding="utf-8", errors="replace") as f:
-                    stderr_str = f.read(65536)
+                    stderr_str = f.read(self.max_output_bytes)
             except Exception:
                 _log.debug("sandbox: stderr file read failed", exc_info=True)
 

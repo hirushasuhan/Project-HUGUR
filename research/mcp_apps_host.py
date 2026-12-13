@@ -116,6 +116,48 @@ def build_csp_header(csp: McpAppCspConfig) -> str:
     )
 
 
+_META_TAG_RE = re.compile(
+    r"<meta\b(?:[^\"'>]|\"[^\"]*\"|'[^']*')*>", re.IGNORECASE | re.DOTALL
+)
+_HTTP_EQUIV_CSP_RE = re.compile(
+    r"\bhttp-equiv\s*=\s*(?:\"[^\"]*content-security-policy[^\"]*\"|'[^']*content-security-policy[^']*'|content-security-policy(?:-report-only)?\b)",
+    re.IGNORECASE,
+)
+_HEAD_OPEN_RE = re.compile(r"<head\b[^>]*>", re.IGNORECASE)
+_HTML_OPEN_RE = re.compile(r"<html\b[^>]*>", re.IGNORECASE)
+_DOCTYPE_RE = re.compile(r"<!doctype\b[^>]*>", re.IGNORECASE)
+
+
+def inject_csp_meta(html_content: str, csp_header: str) -> str:
+    """Strips existing CSP meta tags and injects a single host-controlled CSP meta tag (T50)."""
+    raw_html = str(html_content or "")
+    cleaned = _META_TAG_RE.sub(
+        lambda m: "" if _HTTP_EQUIV_CSP_RE.search(m.group(0)) else m.group(0),
+        raw_html,
+    )
+    escaped_csp = (
+        str(csp_header or "")
+        .replace("&", "&amp;")
+        .replace('"', "&quot;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+    )
+    meta_tag = f'<meta http-equiv="Content-Security-Policy" content="{escaped_csp}" />'
+    if _HEAD_OPEN_RE.search(cleaned):
+        return _HEAD_OPEN_RE.sub(
+            lambda m: f"{m.group(0)}\n{meta_tag}", cleaned, count=1
+        )
+    if _HTML_OPEN_RE.search(cleaned):
+        return _HTML_OPEN_RE.sub(
+            lambda m: f"{m.group(0)}\n<head>{meta_tag}</head>", cleaned, count=1
+        )
+    if _DOCTYPE_RE.search(cleaned):
+        return _DOCTYPE_RE.sub(
+            lambda m: f"{m.group(0)}\n<head>{meta_tag}</head>", cleaned, count=1
+        )
+    return f"{meta_tag}\n{cleaned}"
+
+
 def _thinking_graph_explorer_html() -> str:
     return """<!DOCTYPE html>
 <html lang="en">
@@ -211,6 +253,7 @@ def _thinking_graph_explorer_html() -> str:
     callHostTool("graph_reflect_annotate", { outcome: "useful", note: "Verified in Explorer", code_node_ids: lastPayload.seed_node_ids || [] }, true);
   };
   window.addEventListener("message", function(ev){
+    if (ev.source !== window.parent) return;
     const msg = ev.data || {};
     if (msg.method === "ui/notifications/tool-result" && msg.params) {
       render(msg.params.structuredContent || msg.params);
@@ -254,6 +297,7 @@ def _desktop_autonomy_live_html() -> str:
     window.parent.postMessage({ jsonrpc: "2.0", id: Date.now(), method: "tools/call", params: { name: "desktop_abort", arguments: {}, confirm: true } }, "*");
   };
   window.addEventListener("message", function(ev){
+    if (ev.source !== window.parent) return;
     const msg = ev.data || {};
     if (msg.method === "ui/notifications/tool-result" && msg.params) {
       const d = msg.params.structuredContent || msg.params;
@@ -308,6 +352,7 @@ def _skill_eval_viewer_html() -> str:
     document.getElementById("save-state").textContent = "Dispatched eager save.";
   };
   window.addEventListener("message", function(ev){
+    if (ev.source !== window.parent) return;
     const msg = ev.data || {};
     if (msg.method === "ui/notifications/tool-result" && msg.params) {
       const d = msg.params.structuredContent || msg.params;
@@ -390,6 +435,7 @@ def _hardware_resource_inspector_html() -> str:
   document.getElementById("btn-hw-refresh").addEventListener("click", () => sendTool("refresh_hardware_deep_status", {}, false));
   document.getElementById("btn-hw-reclaim").addEventListener("click", () => sendTool("reclaim_idle_memory", {}, true));
   window.addEventListener("message", (ev) => {
+    if (ev.source !== window.parent) return;
     const m = ev.data || {};
     if (m.method === "ui/notifications/tool-result" && m.params && m.params.structuredContent) {
       renderHw(m.params.structuredContent);
@@ -427,6 +473,7 @@ def _eval_replay_matrix_html() -> str:
   <div class="panel"><strong>Overmind Replay &amp; Trajectory Matrix</strong><pre id="eval-json">Awaiting trace/comparison data...</pre></div>
 <script>
 window.addEventListener("message", (ev) => {
+  if (ev.source !== window.parent) return;
   const m = ev.data || {};
   if (m.method === "ui/notifications/tool-result" && m.params && m.params.structuredContent) {
     document.getElementById("eval-json").textContent = JSON.stringify(m.params.structuredContent, null, 2);
@@ -533,10 +580,11 @@ class McpAppsHostManager:
         ok, err = validate_ui_resource(res)
         if not ok:
             raise ValueError(err)
+        csp_header = build_csp_header(res.csp)
         return {
             **res.to_descriptor(),
-            "csp_header": build_csp_header(res.csp),
-            "html": res.html_content,
+            "csp_header": csp_header,
+            "html": inject_csp_meta(res.html_content, csp_header),
         }
 
     def dispatch_app_tool_call(

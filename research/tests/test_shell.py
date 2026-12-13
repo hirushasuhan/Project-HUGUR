@@ -999,31 +999,46 @@ class TestInteractiveShellADR014(unittest.TestCase):
     # -------------------------------------------------------------------------
     def test_subcommand_noise_suppression_when_shell_active(self) -> None:
         """
-        Asserts that 'Sandbox execution boundary verified fail-closed.' is printed
-        once at shell startup, but suppressed during subcommand turns within the shell.
+        Asserts that the sandbox boundary probe banner is printed on direct CLI
+        code execution, but suppressed during subcommand turns within the shell
+        (where shell startup already enforces and prints the boundary notice).
         """
         # Direct CLI call: message is printed
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop("PAI_SHELL_ACTIVE", None)
-            with patch("sys.stdout", new_callable=io.StringIO) as mock_out:
+            with (
+                patch("sys.stdout", new_callable=io.StringIO) as mock_out,
+                patch("sys.stderr", new_callable=io.StringIO),
+            ):
                 with patch("pai.enforce_sandbox_boundary"):
-                    from pai import cmd_chat
+                    from pai import cmd_code
 
-                    cmd_chat(MagicMock(prompt="", json=False))
+                    cmd_code(
+                        MagicMock(
+                            task=None, tests=None, json=False, allow_unverified=False
+                        )
+                    )
                     self.assertIn(
-                        "Sandbox execution boundary verified fail-closed.",
+                        "Sandbox execution boundary probe passed fail-closed.",
                         mock_out.getvalue(),
                     )
 
         # Inside shell: message is suppressed
         with patch.dict(os.environ, {"PAI_SHELL_ACTIVE": "1"}):
-            with patch("sys.stdout", new_callable=io.StringIO) as mock_out:
+            with (
+                patch("sys.stdout", new_callable=io.StringIO) as mock_out,
+                patch("sys.stderr", new_callable=io.StringIO),
+            ):
                 with patch("pai.enforce_sandbox_boundary"):
-                    from pai import cmd_chat
+                    from pai import cmd_code
 
-                    cmd_chat(MagicMock(prompt="", json=False))
+                    cmd_code(
+                        MagicMock(
+                            task=None, tests=None, json=False, allow_unverified=False
+                        )
+                    )
                     self.assertNotIn(
-                        "Sandbox execution boundary verified fail-closed.",
+                        "Sandbox execution boundary probe passed fail-closed.",
                         mock_out.getvalue(),
                     )
 

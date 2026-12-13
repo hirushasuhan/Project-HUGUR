@@ -139,10 +139,12 @@ class LinuxSandbox:
         max_output_bytes: int = 65536,
         extra_ro_binds: Optional[List[str]] = None,
         extra_writable_dirs: Optional[List[str]] = None,
+        max_processes: int = 1,
     ):
         self.memory_mb = min(float(memory_mb), 2048.0)
         self.timeout_sec = min(float(timeout_sec), 30.0)
         self.max_output_bytes = max_output_bytes
+        self.max_processes = max(1, int(max_processes))
         self.scratch_dir = scratch_dir or tempfile.mkdtemp(prefix="pai_sandbox_linux_")
         self._owned_scratch = scratch_dir is None
         self.extra_ro_binds = extra_ro_binds or []
@@ -201,8 +203,8 @@ try:
         pass
     try:
         if os.getuid() != 0:
-            # Bound process proliferation inside sandbox
-            resource.setrlimit(resource.RLIMIT_NPROC, (16, 16))
+            # Bound process proliferation inside sandbox (POSIX RLIMIT_NPROC applies per real UID)
+            resource.setrlimit(resource.RLIMIT_NPROC, ({self.max_processes}, {self.max_processes}))
     except Exception:
         pass
 except ImportError:
@@ -361,13 +363,13 @@ exec(code, {{'__name__': '__main__', '__file__': target}})
                 wall_time_sec=0.0,
             )
 
-        launcher_path = self._prepare_launcher(script_path)
-        cmd = self._build_bwrap_args(
-            launcher_path, script_path, extra_args=args, extra_env=extra_env
-        )
-
         start_time = time.monotonic()
         try:
+            launcher_path = self._prepare_launcher(script_path)
+            cmd = self._build_bwrap_args(
+                launcher_path, script_path, extra_args=args, extra_env=extra_env
+            )
+
             # Notice: No preexec_fn with RLIMIT_NPROC! bwrap creates namespaces freely;
             # limits are enforced inside the sandbox by _pai_launcher.py.
             # Secrets passed over private stdin pipe rather than host-visible argv (DoD Section 4).

@@ -17,6 +17,7 @@ Tests:
 
 from __future__ import annotations
 
+import datetime
 import json
 import os
 import shutil
@@ -25,6 +26,9 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
+
+from cryptography.hazmat.primitives.asymmetric import ed25519
 
 # Ensure repo root is on sys.path
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -32,10 +36,9 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from packaging.build_payload import (  # noqa: E402
+    DEFAULT_PLATFORM,
     DEFAULT_TAG,
-    EXPECTED_BINARY_SHA256,
     EXPECTED_CORE_TREE,
-    EXPECTED_RESEARCH_TREE,
     PINNED_PYTHON_VERSION,
     RC1_RESEARCH_TREE,
     SUPPORTED_PLATFORMS,
@@ -51,6 +54,7 @@ from packaging.build_payload import (  # noqa: E402
     build_payload,
     extract_embed_python_zip,
     extract_tag_archive,
+    load_release_pins,
     scan_and_validate_payload,
     sha256_file,
     verify_binary,
@@ -61,14 +65,10 @@ from packaging.build_payload import (  # noqa: E402
 
 # Import research modules read-only for ADR-005 updater compatibility verification
 sys.path.insert(0, str(REPO_ROOT / "research"))
-import datetime  # noqa: E402
-from unittest.mock import patch  # noqa: E402
-
 import ed25519_ref  # noqa: E402
 import pai_core_bridge  # noqa: E402
 import pai_setup  # noqa: E402
 import updater  # noqa: E402
-from cryptography.hazmat.primitives.asymmetric import ed25519  # noqa: E402
 
 # ==============================================================================
 # Finding FZ Note: Catalog Bundling & Test Isolation Rules
@@ -227,16 +227,14 @@ class TestBuildPayloadP1(unittest.TestCase):
         )
         self.assertEqual(res_tree, RC1_RESEARCH_TREE)
 
-        # Invariant check for the current pre-freeze pinned research tree (Milestone D1)
-        current_res_tree = (
-            subprocess.check_output(
-                ["git", "rev-parse", "HEAD:research"],
-                cwd=self.repo_root,
-            )
-            .decode("ascii")
-            .strip()
-        )
-        self.assertEqual(current_res_tree, EXPECTED_RESEARCH_TREE)
+        # Invariant check: every tag pinned in packaging/release_pins.json must match git records
+        pins = load_release_pins()
+        self.assertIn(DEFAULT_TAG, pins["tags"])
+        for pin_tag, pin_trees in pins["tags"].items():
+            c_sha, core_t, res_t = verify_tag_and_trees(self.repo_root, tag=pin_tag)
+            self.assertEqual(core_t, pin_trees["core_tree"])
+            self.assertEqual(res_t, pin_trees["research_tree"])
+            self.assertEqual(len(c_sha), 40)
 
         # Hostile input: tampered expected research tree
         tampered_res = "ffffffffffffffffffffffffffffffffffffffff"
@@ -260,20 +258,19 @@ class TestBuildPayloadP1(unittest.TestCase):
 
     def test_05_binary_hash_verification_and_1_byte_tamper(self) -> None:
         """Control: correct binary succeeds. Hostile: 1-byte tampered binary fails closed."""
-        # Negative control
-        actual_sha = verify_binary(
-            self.binary_path, expected_sha256=EXPECTED_BINARY_SHA256
-        )
-        self.assertEqual(actual_sha.lower(), EXPECTED_BINARY_SHA256.lower())
+        expected_sha = sha256_file(self.binary_path)
+        # Positive control
+        actual_sha = verify_binary(self.binary_path, expected_sha256=expected_sha)
+        self.assertEqual(actual_sha.lower(), expected_sha.lower())
 
-        # Hostile input: create copy with 1 byte modified (past the MZ magic header)
-        tampered_bin = Path(self.tmp_dir) / "pai-core-tampered.exe"
+        # Hostile input: create copy with 1 byte modified (past the MZ/ELF magic header)
+        tampered_bin = Path(self.tmp_dir) / self.binary_path.name
         bin_data = bytearray(self.binary_path.read_bytes())
         bin_data[64] ^= 0x01
         tampered_bin.write_bytes(bytes(bin_data))
 
         with self.assertRaises(BinaryHashMismatchError):
-            verify_binary(tampered_bin, expected_sha256=EXPECTED_BINARY_SHA256)
+            verify_binary(tampered_bin, expected_sha256=expected_sha)
 
         # Ensure build_payload fails closed on tampered binary
         out = Path(self.tmp_dir) / "build_bin_tampered"
@@ -283,7 +280,7 @@ class TestBuildPayloadP1(unittest.TestCase):
                 out_dir=out,
                 tag=DEFAULT_TAG,
                 binary_path=tampered_bin,
-                expected_binary_sha256=EXPECTED_BINARY_SHA256,
+                expected_binary_sha256=expected_sha,
             )
 
     def test_06_missing_binary_fails_closed(self) -> None:
@@ -368,7 +365,7 @@ class TestBuildPayloadP1(unittest.TestCase):
         manifest = res["manifest"]
         self.assertEqual(manifest["format"], 1)
         self.assertEqual(manifest["product"], "pai-core")
-        self.assertEqual(manifest["platform"], "win-x64")
+        self.assertEqual(manifest["platform"], DEFAULT_PLATFORM)
         self.assertEqual(manifest["version"], "1.0.0")
         self.assertTrue(len(manifest["constitution_sha256"]) == 64)
         self.assertEqual(manifest["trees"]["core"], EXPECTED_CORE_TREE)
@@ -376,7 +373,7 @@ class TestBuildPayloadP1(unittest.TestCase):
 
         files = manifest["files"]
         self.assertGreaterEqual(len(files), 100)
-        self.assertIn("bin/pai-core.exe", files)
+        self.assertIn(f"bin/{self.binary_path.name}", files)
         self.assertIn("research/pai.py", files)
         self.assertIn("research/trust.json", files)
 
@@ -436,7 +433,7 @@ class TestBuildPayloadP1(unittest.TestCase):
             out_dir=out,
             tag=DEFAULT_TAG,
             binary_path=self.binary_path,
-            platform="win-x64",
+            platform=DEFAULT_PLATFORM,
         )
         manifest_p = Path(res["manifest_path"])
         self.assertTrue(manifest_p.is_file())
@@ -473,7 +470,7 @@ class TestBuildPayloadP1(unittest.TestCase):
         verified = u._verify_release_py(str(out), check_rollback=False)
         self.assertEqual(verified.version, "1.0.0")
         self.assertEqual(verified.key_id, "test-key-ephemeral")
-        self.assertEqual(verified.manifest.get("platform"), "win-x64")
+        self.assertEqual(verified.manifest.get("platform"), DEFAULT_PLATFORM)
         self.assertEqual(
             verified.manifest.get("trees"),
             {"core": EXPECTED_CORE_TREE, "research": RC1_RESEARCH_TREE},
@@ -492,7 +489,7 @@ class TestBuildPayloadP1(unittest.TestCase):
             verified_pub = u.verify_release(str(out), check_rollback=False)
             self.assertEqual(verified_pub.version, "1.0.0")
             self.assertEqual(verified_pub.key_id, "test-key-ephemeral")
-            self.assertEqual(verified_pub.manifest.get("platform"), "win-x64")
+            self.assertEqual(verified_pub.manifest.get("platform"), DEFAULT_PLATFORM)
             self.assertEqual(
                 verified_pub.manifest.get("trees"),
                 {"core": EXPECTED_CORE_TREE, "research": RC1_RESEARCH_TREE},
@@ -509,14 +506,14 @@ class TestBuildPayloadP1(unittest.TestCase):
                 os.environ.pop("PAI_DIR", None)
 
         # Negative control 1: Tampered file in payload -> UpdateRejected (SHA-256 mismatch)
-        target_f = out / "bin" / "pai-core.exe"
+        target_f = out / "bin" / self.binary_path.name
         orig_bytes = target_f.read_bytes()
         tampered_bytes = bytearray(orig_bytes)
         tampered_bytes[-1] ^= 0x01
         target_f.write_bytes(bytes(tampered_bytes))
         with self.assertRaisesRegex(
             updater.UpdateRejected,
-            r"SHA-256 mismatch \(tampered\?\): bin/pai-core\.exe",
+            rf"SHA-256 mismatch \(tampered\?\): bin/{self.binary_path.name.replace('.', r'\.')}",
         ):
             u._verify_release_py(str(out), check_rollback=False)
         target_f.write_bytes(orig_bytes)  # restore
