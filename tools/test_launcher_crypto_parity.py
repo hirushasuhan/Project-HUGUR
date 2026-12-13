@@ -239,6 +239,8 @@ def _compile_harness(build_dir: Path) -> Path:
             "-o",
             str(out_bin),
         ]
+        if sys.platform == "win32" and Path(cc).stem.lower() == "gcc":
+            cmd.insert(-2, "-static-libgcc")
     else:
         cl = shutil.which("cl")
         if not cl:
@@ -342,7 +344,7 @@ class TestLauncherCryptoParity(unittest.TestCase):
             s_hex = Path(td) / "manifest.sig.hex"
             m_path.write_bytes(manifest_bytes)
             s_raw.write_bytes(sig)
-            s_hex.write_text(sig.hex() + "\r\n", encoding="ascii")
+            s_hex.write_bytes((sig.hex() + "\r\n").encode("ascii"))
 
             # Valid raw 64-byte sig
             self.assertEqual(
