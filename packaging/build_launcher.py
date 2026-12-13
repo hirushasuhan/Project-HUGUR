@@ -49,6 +49,7 @@ HARDENING_FLAGS_GCC = [
     "-Wl,--dynamicbase",
     "-Wl,--nxcompat",
     "-Wl,--high-entropy-va",
+    "-Wl,--no-insert-timestamp",
     "-lbcrypt",
 ]
 HARDENING_FLAGS_MSVC = [
