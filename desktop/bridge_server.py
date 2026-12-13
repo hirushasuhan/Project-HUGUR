@@ -5922,7 +5922,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._send_json(finetune_studio.build_group_safe_splits(extra_pairs=extra_pairs, max_examples=max_ex))
         elif path == "/api/finetune/generate":
             rid = str(body.get("recipe_id") or "gemma3-270m").strip()
-            ds_path = str(body.get("dataset_path") or "").strip()
+            ds_path = "" if body.get("dataset_path") is None else str(body.get("dataset_path"))
             out_name = str(body.get("output_name") or "hugur-custom-lora").strip()
             steps = int(body.get("max_steps") or 60)
             lora_r = int(body.get("lora_r") or 16)
