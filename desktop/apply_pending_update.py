@@ -420,6 +420,7 @@ def check_and_apply_pending() -> bool:
                 "splash.html",
                 "splash.js",
                 "style.css",
+                "poller.js",
                 "app.js",
                 "manifest.json",
                 "mcp_app_host.js",

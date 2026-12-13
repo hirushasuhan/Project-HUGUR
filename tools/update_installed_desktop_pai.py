@@ -93,6 +93,7 @@ def update_pai_installation():
             "splash.html",
             "splash.js",
             "style.css",
+            "poller.js",
             "app.js",
             "manifest.json",
             "mcp_app_host.js",
