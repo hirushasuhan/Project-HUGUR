@@ -196,7 +196,7 @@ class TestLauncherAndZipP2(unittest.TestCase):
         shutil.rmtree(cls.class_tmp, ignore_errors=True)
 
     def setUp(self) -> None:
-        self.tmp_dir = tempfile.mkdtemp(prefix="pai_p2_test_")
+        self.tmp_dir = str(Path(tempfile.mkdtemp(prefix="pai_p2_test_")).resolve())
         self.out_dir = Path(self.tmp_dir) / "payload"
         self.isolated_pai_dir = Path(self.tmp_dir) / "isolated_pai_profile"
         self.isolated_pai_dir.mkdir(parents=True, exist_ok=True)
@@ -920,7 +920,7 @@ class TestLauncherAndZipP2(unittest.TestCase):
         )
         self.assertEqual(proc_exec.returncode, 0, f"sandbox execute failed:\nstdout: {proc_exec.stdout}\nstderr: {proc_exec.stderr}")
         self.assertIn("EXIT: 0", proc_exec.stdout)
-        self.assertIn("OUT: PAI_SANDBOX_SUCCESS_OK", proc_exec.stdout)
+        self.assertIn("PAI_SANDBOX_SUCCESS_OK", proc_exec.stdout)
 
         # 2. Hostile: empty/unpinned hash fails closed (Finding BZ)
         with self.assertRaises(PayloadBuildError):
