@@ -318,6 +318,212 @@ class TestPaiDirResolution(unittest.TestCase):
                 self.assertIn("failing closed", str(cm.exception))
 
 
+class TestWin32PipeDraining(unittest.TestCase):
+    """Cross-platform unit tests for Win32Sandbox.execute() pipe draining and output capping."""
+
+    def _make_mocked_sandbox(self, scratch_dir: str, fake_k32, timeout_sec: float = 0.25, max_output_bytes: int = 65536):
+        from unittest import mock
+        from sandbox_win32 import Win32Sandbox
+
+        fake_adv = mock.MagicMock()
+        fake_adv.ConvertStringSecurityDescriptorToSecurityDescriptorW.return_value = 1
+        with mock.patch("sandbox_win32._get_k32", return_value=fake_k32), \
+             mock.patch("sandbox_win32._get_uenv", return_value=mock.MagicMock()), \
+             mock.patch("sandbox_win32._get_adv", return_value=fake_adv):
+            sb = Win32Sandbox(memory_mb=512.0, timeout_sec=timeout_sec, max_output_bytes=max_output_bytes)
+        sb.scratch_dir = scratch_dir
+        sb._owned_scratch = False
+        sb._is_setup = True
+        sb.hJob = 1
+        sb.psid = 1
+        sb.k32 = fake_k32
+        sb.adv = fake_adv
+        return sb
+
+    def test_stdout_pipe_flood_drains_without_deadlock(self):
+        """A9 regression: draining must continue past max_output_bytes so a 200 KB stdout flood does not deadlock."""
+        import ctypes
+        import time
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory(prefix="pai_win32_pipe_test_") as td:
+            script_path = os.path.join(td, "flood.py")
+            with open(script_path, "w", encoding="utf-8") as f:
+                f.write("# simulated flood script\n")
+
+            pipe_cap = 65536
+            pending = bytearray(b"FLOOD_MARKER_START\n" + b"A" * 200000)
+            pipe_buf = bytearray()
+            state = {"exited": False, "terminated": False}
+
+            def pump_child():
+                if state["exited"]:
+                    return
+                space = pipe_cap - len(pipe_buf)
+                if space > 0 and pending:
+                    take = min(space, len(pending))
+                    pipe_buf.extend(pending[:take])
+                    del pending[:take]
+                if not pending:
+                    with open(os.path.join(td, "std_output.txt"), "w", encoding="utf-8") as out_f:
+                        out_f.write("B" * 200000)
+                    state["exited"] = True
+
+            class FakeK32:
+                def CreatePipe(self, h_read, h_write, sa, size):
+                    return 1
+
+                def SetHandleInformation(self, handle, mask, flags):
+                    return 1
+
+                def InitializeProcThreadAttributeList(self, buf, count, flags, size_ptr):
+                    if buf is None:
+                        ctypes.cast(size_ptr, ctypes.POINTER(ctypes.c_uint32)).contents.value = 64
+                    return 1
+
+                def UpdateProcThreadAttribute(self, *args):
+                    return 1
+
+                def CreateProcessW(self, *args):
+                    return 1
+
+                def AssignProcessToJobObject(self, job, proc):
+                    return 1
+
+                def ResumeThread(self, thread):
+                    pump_child()
+                    return 1
+
+                def PeekNamedPipe(self, h_read, buf, buf_size, read_ptr, avail_ptr, left_ptr):
+                    pump_child()
+                    ctypes.cast(avail_ptr, ctypes.POINTER(ctypes.c_uint32)).contents.value = len(pipe_buf)
+                    return 1
+
+                def ReadFile(self, h_read, chunk_buf, to_read, bytes_read_ptr, overlapped):
+                    n = min(int(to_read), len(pipe_buf))
+                    if n > 0:
+                        data = bytes(pipe_buf[:n])
+                        del pipe_buf[:n]
+                        ctypes.memmove(chunk_buf, data, n)
+                    ctypes.cast(bytes_read_ptr, ctypes.POINTER(ctypes.c_uint32)).contents.value = n
+                    pump_child()
+                    return 1
+
+                def WaitForSingleObject(self, proc, ms):
+                    pump_child()
+                    if state["exited"]:
+                        return 0
+                    time.sleep(0.02)
+                    return 0x00000102  # WAIT_TIMEOUT
+
+                def TerminateJobObject(self, job, code):
+                    state["terminated"] = True
+                    return 1
+
+                def GetExitCodeProcess(self, proc, code_ptr):
+                    ctypes.cast(code_ptr, ctypes.POINTER(ctypes.c_uint32)).contents.value = 0
+                    return 1
+
+                def CloseHandle(self, handle):
+                    return 1
+
+                def DeleteProcThreadAttributeList(self, buf):
+                    return 1
+
+                def LocalFree(self, ptr):
+                    return 0
+
+            sb = self._make_mocked_sandbox(td, FakeK32(), timeout_sec=0.25, max_output_bytes=65536)
+            with mock.patch("sandbox_win32.ensure_sandbox_runtime", return_value="python.exe"):
+                res = sb.execute(script_path)
+
+            self.assertFalse(state["terminated"], "Child deadlocked and had to be terminated by timeout")
+            self.assertEqual(res.status, "ok")
+            self.assertEqual(res.exit_code, 0)
+            self.assertEqual(len(res.stdout), 65536)
+            self.assertIn("FLOOD_MARKER_START", res.stdout)
+
+    def test_infinite_pipe_flood_respects_timeout(self):
+        """Negative control: an unbounded continuous stdout flood still terminates at timeout_sec."""
+        import ctypes
+        import time
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory(prefix="pai_win32_inf_pipe_test_") as td:
+            script_path = os.path.join(td, "inf_flood.py")
+            with open(script_path, "w", encoding="utf-8") as f:
+                f.write("# simulated infinite flood script\n")
+
+            state = {"terminated": False}
+
+            class InfiniteFloodK32:
+                def CreatePipe(self, *args):
+                    return 1
+
+                def SetHandleInformation(self, *args):
+                    return 1
+
+                def InitializeProcThreadAttributeList(self, buf, count, flags, size_ptr):
+                    if buf is None:
+                        ctypes.cast(size_ptr, ctypes.POINTER(ctypes.c_uint32)).contents.value = 64
+                    return 1
+
+                def UpdateProcThreadAttribute(self, *args):
+                    return 1
+
+                def CreateProcessW(self, *args):
+                    return 1
+
+                def AssignProcessToJobObject(self, *args):
+                    return 1
+
+                def ResumeThread(self, *args):
+                    return 1
+
+                def PeekNamedPipe(self, h_read, buf, buf_size, read_ptr, avail_ptr, left_ptr):
+                    ctypes.cast(avail_ptr, ctypes.POINTER(ctypes.c_uint32)).contents.value = 4096
+                    return 1
+
+                def ReadFile(self, h_read, chunk_buf, to_read, bytes_read_ptr, overlapped):
+                    n = min(int(to_read), 4096)
+                    ctypes.memmove(chunk_buf, b"X" * n, n)
+                    ctypes.cast(bytes_read_ptr, ctypes.POINTER(ctypes.c_uint32)).contents.value = n
+                    return 1
+
+                def WaitForSingleObject(self, proc, ms):
+                    time.sleep(0.02)
+                    return 0x00000102  # WAIT_TIMEOUT
+
+                def TerminateJobObject(self, job, code):
+                    state["terminated"] = True
+                    return 1
+
+                def GetExitCodeProcess(self, proc, code_ptr):
+                    ctypes.cast(code_ptr, ctypes.POINTER(ctypes.c_uint32)).contents.value = 99
+                    return 1
+
+                def CloseHandle(self, handle):
+                    return 1
+
+                def DeleteProcThreadAttributeList(self, buf):
+                    return 1
+
+                def LocalFree(self, ptr):
+                    return 0
+
+            sb = self._make_mocked_sandbox(td, InfiniteFloodK32(), timeout_sec=0.15, max_output_bytes=65536)
+            t_start = time.monotonic()
+            with mock.patch("sandbox_win32.ensure_sandbox_runtime", return_value="python.exe"):
+                res = sb.execute(script_path)
+            elapsed = time.monotonic() - t_start
+
+            self.assertTrue(state["terminated"])
+            self.assertEqual(res.status, "timeout")
+            self.assertEqual(res.exit_code, 99)
+            self.assertEqual(len(res.stdout), 65536)
+            self.assertLess(elapsed, 1.5)
+
+
 if __name__ == "__main__":
     unittest.main()
 
