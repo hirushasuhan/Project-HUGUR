@@ -21,7 +21,7 @@ from unittest import mock
 _TESTS_DIR = Path(__file__).resolve().parent
 _RESEARCH_DIR = _TESTS_DIR.parent
 _REPO_ROOT = _RESEARCH_DIR.parent
-for _p in (str(_REPO_ROOT), str(_RESEARCH_DIR), str(_REPO_ROOT / "desktop")):
+for _p in (str(_REPO_ROOT), str(_RESEARCH_DIR)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
@@ -44,12 +44,11 @@ def _make_signed_release_zip(tmp_dir: Path, *, version: str = "9.9.1", tamper_si
 
     trust_dir = tmp_dir / "research"
     trust_dir.mkdir(parents=True, exist_ok=True)
-    (trust_dir / "trust.json").write_text(
+    (trust_dir / "trust.json").write_bytes(
         json.dumps({
             "keys": [{"id": "rel-test", "public_hex": pub_hex, "revoked": False}],
             "constitution_sha256": const_sha,
-        }),
-        encoding="utf-8",
+        }).encode("utf-8")
     )
 
     rel_files = {
@@ -208,6 +207,8 @@ class TestSharedUpdateVerification(unittest.TestCase):
                         if st["status"] in ("ready", "error"):
                             break
                         time.sleep(0.05)
+                    if getattr(mgr, "_download_thread", None):
+                        mgr._download_thread.join(timeout=10.0)
                 final_state = mgr.get_status()["download_state"]
                 self.assertEqual(final_state["status"], "error", f"Tampered signature must not enter ready: {final_state}")
                 self.assertEqual(final_state["verification"]["signature"]["status"], "failed")
@@ -261,52 +262,57 @@ class TestSecurityStatusAndHitlResolution(unittest.TestCase):
             "spec": {"command": "npm run build --prefix desktop", "shell": "powershell"},
         })
 
-        # 1. GET /api/security/status exposes pending action with safety_note and update_verification
-        status, sec = self._req("GET", "/api/security/status")
-        self.assertEqual(status, 200)
-        self.assertTrue(sec["success"])
-        pending_ids = [a["action_id"] for a in sec["pending_actions"]]
-        self.assertIn(action_id, pending_ids)
-        matched = next(a for a in sec["pending_actions"] if a["action_id"] == action_id)
-        self.assertTrue(matched.get("safety_note"))
-        self.assertIn("update_verification", sec)
-        self.assertIn("verification", sec["update_verification"])
-        self.assertIn("mcp_servers", sec)
+        try:
+            # 1. GET /api/security/status exposes pending action with safety_note and update_verification
+            status, sec = self._req("GET", "/api/security/status")
+            self.assertEqual(status, 200)
+            self.assertTrue(sec["success"])
+            pending_ids = [a["action_id"] for a in sec["pending_actions"]]
+            self.assertIn(action_id, pending_ids)
+            matched = next(a for a in sec["pending_actions"] if a["action_id"] == action_id)
+            self.assertTrue(matched.get("safety_note"))
+            self.assertIn("update_verification", sec)
+            self.assertIn("verification", sec["update_verification"])
+            self.assertIn("mcp_servers", sec)
 
-        # 2. Negative control: approving without confirm: true returns 403 and preserves pending action
-        st_403, d_403 = self._req("POST", "/api/desktop/confirm_action", {
-            "action_id": action_id,
-            "approved": True,
-            "confirm": False,
-        })
-        self.assertEqual(st_403, 403)
-        self.assertFalse(d_403["success"])
+            # 2. Negative control: approving without confirm: true returns 403 and preserves pending action
+            st_403, d_403 = self._req("POST", "/api/desktop/confirm_action", {
+                "action_id": action_id,
+                "approved": True,
+                "confirm": False,
+            })
+            self.assertEqual(st_403, 403)
+            self.assertFalse(d_403["success"])
 
-        # 3. Decline action cleanly
-        st_cancel, d_cancel = self._req("POST", "/api/desktop/confirm_action", {
-            "action_id": action_id,
-            "approved": False,
-            "confirm": False,
-        })
-        self.assertEqual(st_cancel, 200)
-        self.assertEqual(d_cancel["status"], "cancelled")
+            # 3. Decline action cleanly
+            st_cancel, d_cancel = self._req("POST", "/api/desktop/confirm_action", {
+                "action_id": action_id,
+                "approved": False,
+                "confirm": False,
+            })
+            self.assertEqual(st_cancel, 200)
+            self.assertEqual(d_cancel["status"], "cancelled")
 
-        # 4. Subsequent click/reload on the already-resolved action returns 200 already_resolved (zero stale 404)
-        st_again, d_again = self._req("POST", "/api/desktop/confirm_action", {
-            "action_id": action_id,
-            "approved": False,
-            "confirm": False,
-        })
-        self.assertEqual(st_again, 200)
-        self.assertTrue(d_again.get("already_resolved"))
-        self.assertEqual(d_again["status"], "cancelled")
+            # 4. Subsequent click/reload on the already-resolved action returns 200 already_resolved (zero stale 404)
+            st_again, d_again = self._req("POST", "/api/desktop/confirm_action", {
+                "action_id": action_id,
+                "approved": False,
+                "confirm": False,
+            })
+            self.assertEqual(st_again, 200)
+            self.assertTrue(d_again.get("already_resolved"))
+            self.assertEqual(d_again["status"], "cancelled")
 
-        # 5. GET /api/security/status now exposes action in resolved_actions and removes from pending_actions
-        st_after, sec_after = self._req("GET", "/api/security/status")
-        self.assertEqual(st_after, 200)
-        self.assertNotIn(action_id, [a["action_id"] for a in sec_after["pending_actions"]])
-        self.assertIn(action_id, sec_after["resolved_actions"])
-        self.assertEqual(sec_after["resolved_actions"][action_id]["status"], "cancelled")
+            # 5. GET /api/security/status now exposes action in resolved_actions and removes from pending_actions
+            st_after, sec_after = self._req("GET", "/api/security/status")
+            self.assertEqual(st_after, 200)
+            self.assertNotIn(action_id, [a["action_id"] for a in sec_after["pending_actions"]])
+            self.assertIn(action_id, sec_after["resolved_actions"])
+            self.assertEqual(sec_after["resolved_actions"][action_id]["status"], "cancelled")
+        finally:
+            with bridge_server._pending_hitl_lock:
+                bridge_server._pending_hitl_actions.pop(action_id, None)
+                bridge_server._resolved_hitl_actions.pop(action_id, None)
 
     def test_mcp_toggle_persists_policy_flags_and_enforces_confirm(self) -> None:
         with tempfile.TemporaryDirectory() as td:

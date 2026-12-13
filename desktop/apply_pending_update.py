@@ -338,13 +338,13 @@ def verify_staged_update(
             result["signature"] = {
                 "status": "simulated",
                 "label": "Simulated (Dev Test)",
-                "detail": "Developer simulation flow — no release signature checked.",
+                "detail": "Developer simulation flow - no release signature checked.",
             }
             result["digest"] = {
                 "status": "simulated",
                 "label": "Simulated",
                 "sha256": None,
-                "detail": "Developer simulation flow — no archive payload hashed.",
+                "detail": "Developer simulation flow - no archive payload hashed.",
             }
             return result
         result["error"] = f"Staged update archive missing or invalid: {staged_path}"
