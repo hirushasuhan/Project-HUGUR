@@ -182,8 +182,8 @@ def redact_diagnostics_text(text: str, extra_secrets: Optional[List[str]] = None
             out = out.replace(home_str, "~")
             out = out.replace(home_str.replace("\\", "/"), "~")
             out = out.replace(home_str.replace("/", "\\"), "~")
-    except Exception:
-        pass
+    except (RuntimeError, OSError):
+        _log.debug("redact_diagnostics_text: Path.home() unavailable", exc_info=True)
     for h_pat in _HOME_PATH_PATTERNS:
         out = h_pat.sub("~", out)
 
@@ -246,7 +246,7 @@ def _collect_known_runtime_secrets() -> List[str]:
                 except Exception:
                     continue
     except Exception:
-        pass
+        _log.debug("_collect_known_runtime_secrets: failed to inspect provider keys", exc_info=True)
     return found
 
 
@@ -280,7 +280,7 @@ class _BridgeLogStore:
         if self._file_handler is not None:
             try:
                 self._file_handler.close()
-            except Exception:
+            except (OSError, ValueError):
                 pass
             self._file_handler = None
         try:
@@ -342,8 +342,8 @@ class _BridgeLogStore:
                         exc_info=None,
                     )
                     self._file_handler.emit(rec)
-                except Exception:
-                    pass
+                except (OSError, ValueError):
+                    self._file_handler = None
             subscribers = list(self._subscribers)
 
         for sub_q in subscribers:
@@ -353,7 +353,7 @@ class _BridgeLogStore:
                 try:
                     sub_q.get_nowait()
                     sub_q.put_nowait(entry)
-                except Exception:
+                except (queue.Empty, queue.Full):
                     pass
         return entry
 
@@ -414,7 +414,7 @@ class _BridgeLogStore:
             if self._file_handler is not None:
                 try:
                     self._file_handler.flush()
-                except Exception:
+                except (OSError, ValueError):
                     pass
             log_path = self._log_file
             ring_snapshot = list(self._entries)
@@ -456,7 +456,7 @@ class _BridgeLoggingHandler(logging.Handler):
                 src = "bridge-server"
             self._store.record(msg, level=lvl, source=src)
         except Exception:
-            pass
+            self.handleError(record)
 
 
 _bridge_log_store = _BridgeLogStore()
@@ -487,12 +487,12 @@ for p in [str(CURR_DIR), str(RESEARCH_DIR), str(REPO_ROOT), str(CURR_DIR / "rese
 if sys.stdout is None:
     try:
         sys.stdout = open(os.devnull, "w", encoding="utf-8")
-    except Exception:
+    except OSError:
         pass
 if sys.stderr is None:
     try:
         sys.stderr = open(os.devnull, "w", encoding="utf-8")
-    except Exception:
+    except OSError:
         pass
 
 
@@ -504,7 +504,7 @@ def append_log(msg: str, level: Optional[str] = None, source: Optional[str] = No
         if sys.stderr is not None:
             sys.stderr.write(f"[{entry['ts_iso']}] [{entry['level']}] [{entry['source']}] {entry['message']}\n")
             sys.stderr.flush()
-    except Exception:
+    except (OSError, ValueError):
         pass
 
 
