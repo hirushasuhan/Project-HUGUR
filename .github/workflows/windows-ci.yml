@@ -76,10 +76,48 @@ jobs:
         run: |
           cargo build --release
 
-      - name: Run Full Python Test Suite (All 37 Modules)
+      - name: Verify Win32 Sandbox Boundary Probe (Fail-closed gate)
+        run: |
+          python tools/ci_gate_runner.py sandbox-probe
+
+      - name: Run Win32 Sandbox Adversarial Test Suite (Assert Zero Skips)
+        run: |
+          python tools/ci_gate_runner.py sandbox-suite
+
+      - name: Execute M2a Adversarial Containment Matrix on Windows CI
         working-directory: research
         run: |
-          python -m unittest discover -s tests -v
+          python run_m2a_matrix.py
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "=== M2A MATRIX EXECUTION LOG ON FAILURE ==="
+            if (Test-Path ../docs/evidence/m2a_sandbox_raw.log) {
+              Get-Content ../docs/evidence/m2a_sandbox_raw.log
+            }
+            exit 1
+          }
+          foreach ($f in @("../docs/evidence/m2a_sandbox_results.json", "../docs/evidence/m2a_sandbox_raw.log")) {
+            if (-not (Test-Path $f) -or (Get-Item $f).Length -eq 0) {
+              Write-Error "FATAL: $f is missing or empty"
+              exit 1
+            }
+          }
+
+      - name: Upload Windows M2a Sandbox Evidence Artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-m2a-sandbox-evidence
+          path: |
+            docs/evidence/m2a_sandbox_results.json
+            docs/evidence/m2a_sandbox_raw.log
+          if-no-files-found: error
+
+      - name: Run Full Python Test Suite (Fail-Closed Floor & Allowlist Gate)
+        env:
+          PAI_USE_RUST_CORE: "1"
+          PAI_REQUIRE_RUST_CORE: "1"
+        run: |
+          python tools/ci_gate_runner.py full-suite
 
       - name: Run Shadow BA & BB Gate Tests
         run: |
@@ -189,43 +227,8 @@ jobs:
           cargo build --release
 
       - name: Differential Integration Test Suites (Rust Core vs Python Reference)
-        working-directory: research
         run: |
-          python -c "
-          import sys, os, unittest
-          sys.path.insert(0, 'tests')
-          sys.path.insert(0, '.')
-
-          ALLOWED_SKIP_REASONS = [
-              'Directory junctions are Windows-specific',
-              'Symlinks require privilege on Windows',
-              'Symlinks not supported on this user/platform',
-              'mklink /J not permitted in current environment',
-              'mklink /J failed',
-          ]
-
-          for flag_val in ('0', '1'):
-              os.environ['PAI_USE_RUST_CORE'] = flag_val
-              print(f'=== RUNNING DIFFERENTIAL SUITES WITH PAI_USE_RUST_CORE={flag_val} ===')
-              loader = unittest.TestLoader()
-              suites = [
-                  loader.loadTestsFromName('test_bridge_differential'),
-                  loader.loadTestsFromName('test_ingest_differential'),
-                  loader.loadTestsFromName('test_updater_differential'),
-              ]
-              all_suite = unittest.TestSuite(suites)
-              runner = unittest.TextTestRunner(verbosity=2)
-              result = runner.run(all_suite)
-              if not result.wasSuccessful():
-                  sys.exit(f'FATAL: Differential tests failed with PAI_USE_RUST_CORE={flag_val} (failures={len(result.failures)}, errors={len(result.errors)})')
-              if result.testsRun < 45:
-                  sys.exit(f'FATAL: Expected at least 45 differential tests, but only {result.testsRun} were executed!')
-              for test_case, reason in result.skipped:
-                  reason_str = str(reason).strip()
-                  if not any(allowed in reason_str for allowed in ALLOWED_SKIP_REASONS):
-                      sys.exit(f'FATAL: Differential test \'{test_case}\' skipped with unauthorized reason: {reason_str}')
-              print(f'SUCCESS: All {result.testsRun} differential tests passed with PAI_USE_RUST_CORE={flag_val} ({len(result.skipped)} allowed skips).')
-          "
+          python tools/ci_gate_runner.py differential
 
       - name: Windows Real-Tree Parity Regression Gate (Adversarial Hazards & Shadow Verification)
         run: |
@@ -262,38 +265,12 @@ jobs:
           fi
 
       - name: Verify Bubblewrap Functional Check on Linux (Fail-closed gate)
-        working-directory: research
         run: |
-          python -c "
-          import shutil, sys
-          from sandbox_linux import is_bwrap_available, is_bwrap_functional, probe_linux_boundary
-          if not is_bwrap_available():
-              sys.exit('FATAL: bwrap executable not found in PATH on Linux CI')
-          if not is_bwrap_functional():
-              sys.exit('FATAL: is_bwrap_functional() returned False on Linux CI (unprivileged namespaces restricted or mount resolution failed)')
-          ok, msg = probe_linux_boundary()
-          if not ok:
-              sys.exit(f'FATAL: probe_linux_boundary() failed on Linux CI: {msg}')
-          print('Bubblewrap sandbox and behavioural probe verified successfully on Linux CI:', msg)
-          "
+          python tools/ci_gate_runner.py sandbox-probe
 
       - name: Run Linux Sandbox Adversarial Test Suite (Assert Zero Skips)
-        working-directory: research
         run: |
-          python -c "
-          import unittest, sys
-          loader = unittest.TestLoader()
-          suite = loader.loadTestsFromName('tests.test_sandbox_linux')
-          runner = unittest.TextTestRunner(verbosity=2)
-          result = runner.run(suite)
-          if not result.wasSuccessful():
-              sys.exit(f'FATAL: Linux sandbox tests failed (failures={len(result.failures)}, errors={len(result.errors)})')
-          if result.testsRun == 0:
-              sys.exit('FATAL: Zero Linux sandbox tests were executed!')
-          if len(result.skipped) > 0:
-              sys.exit(f'FATAL: {len(result.skipped)} Linux sandbox tests were skipped on Linux CI! Zero skips allowed on Linux host.')
-          print(f'All {result.testsRun} Linux sandbox tests ran and passed with ZERO skips.')
-          "
+          python tools/ci_gate_runner.py sandbox-suite
 
       - name: Execute M2a Adversarial Containment Matrix on Linux CI
         working-directory: research
@@ -321,9 +298,11 @@ jobs:
           cargo build --release
 
       - name: Run Full Test Suite on Linux (Procfs Telemetry & Bubblewrap Sandbox)
-        working-directory: research
+        env:
+          PAI_USE_RUST_CORE: "1"
+          PAI_REQUIRE_RUST_CORE: "1"
         run: |
-          python -m unittest discover -s tests -v
+          python tools/ci_gate_runner.py full-suite
 
       - name: Run Shadow BA & BB Gate Tests on Linux
         run: |
@@ -348,39 +327,8 @@ jobs:
           python pai.py route chat --explain-route
 
       - name: Differential Integration Test Suites (Rust Core vs Python Reference on Linux)
-        working-directory: research
         run: |
-          python -c "
-          import sys, os, unittest
-          sys.path.insert(0, 'tests')
-          sys.path.insert(0, '.')
-
-          ALLOWED_SKIP_REASONS = [
-              'Directory junctions are Windows-specific',
-          ]
-
-          for flag_val in ('0', '1'):
-              os.environ['PAI_USE_RUST_CORE'] = flag_val
-              print(f'=== RUNNING DIFFERENTIAL SUITES ON LINUX WITH PAI_USE_RUST_CORE={flag_val} ===')
-              loader = unittest.TestLoader()
-              suites = [
-                  loader.loadTestsFromName('test_bridge_differential'),
-                  loader.loadTestsFromName('test_ingest_differential'),
-                  loader.loadTestsFromName('test_updater_differential'),
-              ]
-              all_suite = unittest.TestSuite(suites)
-              runner = unittest.TextTestRunner(verbosity=2)
-              result = runner.run(all_suite)
-              if not result.wasSuccessful():
-                  sys.exit(f'FATAL: Linux differential tests failed with PAI_USE_RUST_CORE={flag_val} (failures={len(result.failures)}, errors={len(result.errors)})')
-              if result.testsRun < 45:
-                  sys.exit(f'FATAL: Expected at least 45 differential tests on Linux, but only {result.testsRun} were executed!')
-              for test_case, reason in result.skipped:
-                  reason_str = str(reason).strip()
-                  if not any(allowed in reason_str for allowed in ALLOWED_SKIP_REASONS):
-                      sys.exit(f'FATAL: Linux differential test \'{test_case}\' skipped with unauthorized reason: {reason_str}')
-              print(f'SUCCESS: All {result.testsRun} differential tests passed on Linux with PAI_USE_RUST_CORE={flag_val} ({len(result.skipped)} allowed skips).')
-          "
+          python tools/ci_gate_runner.py differential
 
       - name: Run Cross-Platform Rust Verifier, Launcher & Payload Suites on Linux
         run: |
