@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
 import threading
 import unittest
@@ -10,6 +11,7 @@ import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+from unittest import mock
 
 try:
     import _bootstrap  # noqa: F401
@@ -26,11 +28,13 @@ if str(REPO_ROOT) not in sys.path:
 if str(RESEARCH_DIR) not in sys.path:
     sys.path.insert(0, str(RESEARCH_DIR))
 
+import humanizer_engine
 from desktop.bridge_server import PAIBridgeHandler, PAI_BRIDGE_TOKEN
 from humanizer_engine import (
     AIDetector,
     GrammarChecker,
     PlagiarismChecker,
+    PyODStylometricScorer,
     SemanticGuard,
     TextHumanizer,
     scrub_watermarks,
@@ -253,6 +257,159 @@ class TestHumanizerEngine(unittest.TestCase):
         para_rep = PlagiarismChecker.check_originality(para, reference_text=src)
         self.assertLess(para_rep["similarity_percent"], 25.0)
         self.assertGreater(para_rep["originality_score"], 75.0)
+
+    def test_extract_features_and_detect_overlapping_phrase_parity(self):
+        # Overlapping phrases: longer phrase takes precedence in extract_features,
+        # while AIDetector.analyze keeps longest-first nested phrase flags up to 4.
+        sample = (
+            "In the wild, elephants face severe threats to their survival across vast landscapes. "
+            "This serves as a testament to how they play an irreplaceable role in dense tropical forests."
+        )
+        _, patterns = PyODStylometricScorer.extract_features(sample)
+        found_phrases = {p["pattern"]: p["count"] for p in patterns if p["category"] == "AI Phrase / Collocation"}
+
+        # Longest phrases must claim their spans so shorter nested phrases do not double-count
+        self.assertEqual(found_phrases.get("face severe threats to their survival"), 1)
+        self.assertNotIn("severe threats to their survival", found_phrases)
+        self.assertNotIn("severe threats", found_phrases)
+        self.assertEqual(found_phrases.get("across vast landscapes"), 1)
+        self.assertNotIn("vast landscapes", found_phrases)
+        self.assertEqual(found_phrases.get("serves as a testament to"), 1)
+        self.assertNotIn("serves as a", found_phrases)
+        self.assertNotIn("testament to", found_phrases)
+        self.assertEqual(found_phrases.get("dense tropical forests"), 1)
+        self.assertNotIn("dense forests", found_phrases)
+        # Preserve trailing-comma word-boundary behavior for 'in the wild,' (followed by space)
+        self.assertNotIn("in the wild,", found_phrases)
+
+        rep = AIDetector.analyze(sample)
+        self.assertEqual(len(rep["sentence_analysis"]), 2)
+        sent0_flags = [f for f in rep["sentence_analysis"][0]["flags"] if f.startswith("AI phrase:")]
+        sent1_flags = [f for f in rep["sentence_analysis"][1]["flags"] if f.startswith("AI phrase:")]
+        # Each sentence caps AI phrase flags at 4 in descending phrase-length order
+        self.assertEqual(len(sent0_flags), 4)
+        self.assertEqual(
+            sent0_flags,
+            [
+                "AI phrase: 'face severe threats to their survival'",
+                "AI phrase: 'severe threats to their survival'",
+                "AI phrase: 'across vast landscapes'",
+                "AI phrase: 'vast landscapes'",
+            ],
+        )
+        self.assertEqual(len(sent1_flags), 4)
+        self.assertEqual(
+            sent1_flags,
+            [
+                "AI phrase: 'play an irreplaceable role in'",
+                "AI phrase: 'serves as a testament to'",
+                "AI phrase: 'dense tropical forests'",
+                "AI phrase: 'irreplaceable role in'",
+            ],
+        )
+
+    def test_humanize_cascading_replacements_case_and_contractions_parity(self):
+        # Cascading phrases:
+        # - 'captured the human imagination' -> "held people's attention" -> "stuck in people's minds"
+        # - 'magnificent mammals' -> 'remarkable creatures' -> 'striking creatures'
+        # - 'serves as a' -> 'acts as a' -> 'functions like a'
+        src = (
+            "These magnificent mammals have captured the human imagination. "
+            "The trunk serves as a vital guide, and researchers do not doubt that it is essential. "
+            "Do not ignore how they cannot survive without corridors."
+        )
+        res_std = TextHumanizer.humanize(src, mode="deterministic", tone="standard", strength="strong")
+        out_std = res_std["humanized_text"]
+        self.assertTrue(res_std["success"])
+        # Verify cascading replacements ran (second-stage phrase replaced too)
+        self.assertNotIn("captured the human imagination", out_std.lower())
+        self.assertNotIn("held people's attention", out_std.lower())
+        self.assertNotIn("magnificent mammals", out_std.lower())
+        self.assertNotIn("remarkable creatures", out_std.lower())
+        self.assertNotIn("serves as a", out_std.lower())
+        self.assertNotIn("acts as a", out_std.lower())
+        self.assertIn("functions like a", out_std.lower())
+        # Verify contractions
+        self.assertIn("don't", out_std)
+        self.assertIn("can't", out_std)
+        self.assertIn("it's", out_std)
+
+        # Verify uppercase and title-case preservation on deterministic rewrite
+        rewritten_upper = TextHumanizer._rewrite_sentence_deterministic(
+            "Do not skip this VITAL and CRUCIAL step.",
+            sent_idx=0,
+            tone="standard",
+            strength="balanced",
+        )
+        self.assertTrue(rewritten_upper.startswith("Don't "))
+        self.assertTrue(any(tok in rewritten_upper for tok in ("ESSENTIAL", "KEY", "CORE")))
+        self.assertTrue(any(tok in rewritten_upper for tok in ("IMPORTANT", "KEY", "MAIN")))
+
+        # Academic tone preserves formal non-contracted forms
+        res_acad = TextHumanizer.humanize(src, mode="deterministic", tone="academic", strength="balanced")
+        out_acad = res_acad["humanized_text"]
+        self.assertTrue(res_acad["success"])
+        self.assertIn("do not", out_acad.lower())
+        self.assertIn("cannot", out_acad.lower())
+
+    def test_semantic_guard_precompiled_negation_parity(self):
+        # Correlative 'not only ... but' is excluded from polarity shift counting
+        orig_corr = "The system is not only fast, but also reliable for telemetry."
+        cand_corr = "The system is fast and reliable for telemetry."
+        v_corr = SemanticGuard.verify_preservation(orig_corr, cand_corr)
+        self.assertTrue(v_corr.passed)
+        self.assertEqual(v_corr.polarity_warnings, [])
+
+        # Litotes and implicit negation credit under allow_heavy_paraphrase=True
+        orig_imp = "Elephants play an irreplaceable role in forest ecosystems."
+        cand_litotes = "Elephants can't be replaced in forest ecosystems."
+        v_litotes = SemanticGuard.verify_preservation(orig_imp, cand_litotes, allow_heavy_paraphrase=True)
+        self.assertEqual(v_litotes.polarity_warnings, [])
+
+        cand_imp_neg = "Forest ecosystems cannot replace elephants."
+        v_imp = SemanticGuard.verify_preservation(orig_imp, cand_imp_neg, allow_heavy_paraphrase=True)
+        self.assertEqual(v_imp.polarity_warnings, [])
+
+    def test_bounded_regex_compile_calls_across_detect_humanize_and_guard(self):
+        multi_sentence = " ".join([AI_SAMPLE_PROSE] * 6)
+
+        with mock.patch.object(humanizer_engine.re, "compile", wraps=re.compile) as compile_spy:
+            AIDetector.analyze(multi_sentence)
+            self.assertEqual(
+                compile_spy.call_count,
+                0,
+                f"AIDetector.analyze should not recompile regexes, got {compile_spy.call_count}",
+            )
+
+        with mock.patch.object(humanizer_engine.re, "compile", wraps=re.compile) as compile_spy:
+            SemanticGuard.verify_preservation(multi_sentence, multi_sentence, allow_heavy_paraphrase=True)
+            self.assertEqual(
+                compile_spy.call_count,
+                0,
+                f"SemanticGuard.verify_preservation should not recompile regexes, got {compile_spy.call_count}",
+            )
+
+        with mock.patch.object(humanizer_engine.re, "compile", wraps=re.compile) as compile_spy:
+            TextHumanizer._rewrite_sentence_deterministic(
+                "Moreover, these magnificent mammals — truly robust, seamless, and pivotal — do not fail.",
+                sent_idx=0,
+                tone="standard",
+                strength="strong",
+            )
+            self.assertEqual(
+                compile_spy.call_count,
+                0,
+                f"_rewrite_sentence_deterministic should not recompile regexes, got {compile_spy.call_count}",
+            )
+
+        with mock.patch.object(humanizer_engine.re, "compile", wraps=re.compile) as compile_spy:
+            TextHumanizer.humanize(multi_sentence, mode="deterministic", tone="standard", strength="strong")
+            # Bounded constant-per-document compiles only (not proportional to sentence count or buzzword count)
+            self.assertLessEqual(
+                compile_spy.call_count,
+                20,
+                f"TextHumanizer.humanize recompiled regexes too many times: {compile_spy.call_count}",
+            )
 
 
 class TestToolsBridgeEndpoints(unittest.TestCase):
