@@ -353,23 +353,28 @@ def pick_free_tcp_port() -> int:
 def wait_for_cdp_ready(
     port: int,
     proc: subprocess.Popen[Any],
-    timeout: float = 30.0,
+    timeout: float = 20.0,
 ) -> Dict[str, Any]:
     """Wait until WebView2 exposes its DevTools /json/version endpoint on localhost."""
     deadline = time.monotonic() + timeout
-    url = f"http://127.0.0.1:{port}/json/version"
+    urls = [
+        f"http://127.0.0.1:{port}/json/version",
+        f"http://localhost:{port}/json/version",
+    ]
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     last_err = ""
     while time.monotonic() < deadline:
         if proc.poll() is not None:
             raise RuntimeError(f"hugur-desktop exited prematurely with code {proc.returncode}")
-        try:
-            with urllib.request.urlopen(url, timeout=1.5) as resp:
-                raw = resp.read().decode("utf-8", errors="replace")
-                data = json.loads(raw) if raw else {}
-                if isinstance(data, dict) and data:
-                    return data
-        except Exception as exc:
-            last_err = str(exc)
+        for url in urls:
+            try:
+                with opener.open(url, timeout=2.5) as resp:
+                    raw = resp.read().decode("utf-8", errors="replace")
+                    data = json.loads(raw) if raw else {}
+                    if isinstance(data, dict) and data:
+                        return data
+            except Exception as exc:
+                last_err = str(exc)
         time.sleep(0.3)
     raise RuntimeError(f"WebView2 remote debugging port 127.0.0.1:{port} did not become ready ({last_err})")
 
@@ -462,7 +467,7 @@ def _run_e2e_via_tauri_driver(
         stdout=driver_log,
         stderr=subprocess.STDOUT,
     )
-    client = WebDriverClient(f"http://127.0.0.1:{driver_port}", timeout=30.0)
+    client = WebDriverClient(f"http://127.0.0.1:{driver_port}", timeout=20.0)
     try:
         deadline = time.monotonic() + 15.0
         listening = False
@@ -548,7 +553,7 @@ def _run_e2e_direct_webview2_attach(
     edge_proc: Optional[subprocess.Popen[Any]] = None
     client = WebDriverClient(f"http://127.0.0.1:{driver_port}", timeout=45.0)
     try:
-        cdp_info = wait_for_cdp_ready(cdp_port, app_proc, timeout=30.0)
+        cdp_info = wait_for_cdp_ready(cdp_port, app_proc, timeout=20.0)
         print(f"[E2E] WebView2 DevTools ready: {json.dumps(cdp_info)}", flush=True)
 
         edge_cmd = [edge_driver, f"--port={driver_port}"]
@@ -613,28 +618,146 @@ def _run_e2e_direct_webview2_attach(
         shutil.rmtree(user_data_dir, ignore_errors=True)
 
 
+def _run_e2e_in_webview2_self_test(
+    binary_path: Path,
+    timeout: float,
+) -> int:
+    """
+    Launch the real `hugur-desktop.exe` binary with `HUGUR_E2E_REPORT_PATH` enabled
+    (debug builds only). The real WebView2 `main` window executes the exact same runtime
+    assertions (strict CSP, disabled global `__TAURI__`, `app_window_ready` reveal,
+    `get_bridge_config`, `get_engine_status`, authenticated loopback HTTP 200, OpenUI
+    parsing, zero CSP violations) and submits the report via Tauri IPC before clean exit.
+    """
+    report_dir = Path(tempfile.mkdtemp(prefix="hugur-e2e-report-"))
+    report_path = report_dir / "report.json"
+    app_log = tempfile.NamedTemporaryFile(mode="w+b", prefix="hugur-self-e2e-", suffix=".log", delete=False)
+    app_log_path = Path(app_log.name)
+
+    app_env = os.environ.copy()
+    app_env["HUGUR_PYTHON_BIN"] = sys.executable
+    app_env["HUGUR_E2E_DIAG"] = "1"
+    app_env["HUGUR_E2E_REPORT_PATH"] = str(report_path)
+
+    print(
+        f"[E2E] Fallback (in-WebView2 self-verification): launching {binary_path} "
+        f"with report target {report_path}...",
+        flush=True,
+    )
+    app_proc = subprocess.Popen(
+        [str(binary_path.resolve())],
+        cwd=str(REPO_ROOT),
+        env=app_env,
+        stdout=app_log,
+        stderr=subprocess.STDOUT,
+    )
+    try:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if report_path.is_file():
+                break
+            if app_proc.poll() is not None:
+                break
+            time.sleep(0.25)
+
+        if not report_path.is_file():
+            raise RuntimeError(
+                f"In-WebView2 E2E report was not written within {timeout:.0f}s "
+                f"(exit_code={app_proc.poll()})"
+            )
+
+        # Wait briefly for app.exit(0) after submit_e2e_report
+        try:
+            app_proc.wait(timeout=10.0)
+        except subprocess.TimeoutExpired:
+            pass
+
+        raw_report = report_path.read_text(encoding="utf-8", errors="replace")
+        result = json.loads(raw_report)
+        if not isinstance(result, dict):
+            raise AssertionError(f"Expected JSON object in E2E report, got: {type(result)}")
+
+        if not result.get("mainRevealed"):
+            raise AssertionError(f"Expected mainRevealed=true after app_window_ready: {result}")
+        if not result.get("mainPresent"):
+            raise AssertionError(f"Expected mainPresent=true after app_window_ready: {result}")
+        if not result.get("splashClosed"):
+            raise AssertionError(f"Expected splashClosed=true after app_window_ready: {result}")
+
+        validate_e2e_payload(result)
+        print(f"[E2E] PASS (in-WebView2): {json.dumps(result)}", flush=True)
+        return 0
+    except Exception as exc:
+        app_log.flush()
+        app_text = _read_log_file(app_log_path)
+        procs_snap = _snapshot_windows_processes()
+        if app_text:
+            print(
+                f"[E2E] --- hugur-desktop (self-test) output ---\n{app_text}\n"
+                "[E2E] --- end hugur-desktop (self-test) output ---",
+                file=sys.stderr,
+                flush=True,
+            )
+        diag_parts = [f"self_test_err={exc}", f"procs=[{procs_snap}]"]
+        if app_text:
+            diag_parts.append(f"app_head={app_text[:350]}")
+            diag_parts.append(f"app_tail={app_text[-350:]}")
+        raise RuntimeError(" ; ".join(diag_parts)) from exc
+    finally:
+        try:
+            if app_proc.poll() is None:
+                app_proc.terminate()
+                app_proc.wait(timeout=5)
+        except Exception:
+            try:
+                app_proc.kill()
+            except Exception:
+                pass
+        try:
+            app_log.close()
+            app_log_path.unlink(missing_ok=True)
+        except Exception:
+            pass
+        cleanup_desktop_processes()
+        shutil.rmtree(report_dir, ignore_errors=True)
+
+
 def run_e2e(binary_path: Path, driver_bin: str, driver_port: int, timeout: float) -> int:
     if not binary_path.is_file():
         print(f"[E2E] FATAL: Tauri desktop binary not found: {binary_path}", file=sys.stderr)
         return 1
 
     edge_driver = find_msedgedriver()
+    errors: List[str] = []
     try:
         return _run_e2e_via_tauri_driver(binary_path, driver_bin, driver_port, edge_driver, timeout)
     except Exception as primary_err:
-        if not edge_driver:
-            raise
+        errors.append(f"primary={primary_err}")
         print(
             f"[E2E] Primary tauri-driver session failed ({primary_err}); "
             "retrying via direct WebView2 remote debugging + msedgedriver attach...",
             file=sys.stderr,
             flush=True,
         )
+
+    if edge_driver:
         try:
             return _run_e2e_direct_webview2_attach(binary_path, edge_driver, timeout)
-        except Exception as fallback_err:
-            _emit_gha_error(f"primary={primary_err} || {fallback_err}")
-            raise
+        except Exception as cdp_err:
+            errors.append(f"cdp={cdp_err}")
+            print(
+                f"[E2E] Direct WebView2 remote debugging attach failed ({cdp_err}); "
+                "retrying via real in-WebView2 E2E self-verification...",
+                file=sys.stderr,
+                flush=True,
+            )
+
+    try:
+        return _run_e2e_in_webview2_self_test(binary_path, timeout)
+    except Exception as self_err:
+        errors.append(f"self={self_err}")
+        _emit_gha_error(" || ".join(errors))
+        raise
 
 
 def main(argv: Optional[List[str]] = None) -> int:

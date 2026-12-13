@@ -72,6 +72,90 @@ export function getCspViolations(): CspViolationRecord[] {
   return cspViolations.slice();
 }
 
+export async function maybeRunE2ESelfTest(): Promise<void> {
+  if (!isTauriRuntime()) {
+    return;
+  }
+  let enabled = false;
+  try {
+    enabled = Boolean(await invoke<boolean>("get_e2e_mode"));
+  } catch {
+    return;
+  }
+  if (!enabled) {
+    return;
+  }
+
+  try {
+    // Allow splash window WM_CLOSE to settle and OpenUI bundle to finish loading
+    await new Promise((r) => setTimeout(r, 250));
+    const waitDeadline = Date.now() + 8000;
+    const winObj = window as unknown as Record<string, unknown>;
+    while (!winObj.__HugurOpenUI && Date.now() < waitDeadline) {
+      await new Promise((r) => setTimeout(r, 100));
+    }
+
+    const globalTauriPresent = typeof winObj["__TAURI__"] !== "undefined";
+    const isTauriNow = isTauriRuntime();
+    const bridgeConfig = await invokeTauriCommand<{ port: number; token: string }>("get_bridge_config");
+    const engineStatus = await invokeTauriCommand<Record<string, unknown>>("get_engine_status");
+
+    let bridgeHttpStatus = 0;
+    let bridgeOk = false;
+    let bridgeError: string | null = null;
+    if (bridgeConfig && bridgeConfig.port && bridgeConfig.token) {
+      try {
+        const resp = await fetch(`http://127.0.0.1:${bridgeConfig.port}/api/models/recommended`, {
+          method: "GET",
+          headers: { "X-PAI-Token": bridgeConfig.token },
+        });
+        bridgeHttpStatus = resp.status;
+        bridgeOk = resp.ok;
+      } catch (err) {
+        bridgeError = String(err);
+      }
+    }
+
+    let openuiParsed = false;
+    let openuiError: string | null = null;
+    try {
+      const oui = winObj.__HugurOpenUI as { parseOpenUI?: (src: string) => unknown } | undefined;
+      if (oui && typeof oui.parseOpenUI === "function") {
+        const parsed = oui.parseOpenUI('root = Card(title="E2E Strict CSP Check")');
+        openuiParsed = Boolean(parsed);
+      }
+    } catch (err) {
+      openuiError = String(err);
+    }
+
+    const report = {
+      ok: true,
+      globalTauriPresent,
+      isTauri: isTauriNow,
+      bridgeConfig: bridgeConfig
+        ? { port: bridgeConfig.port, tokenLength: String(bridgeConfig.token || "").length }
+        : null,
+      engineStatus,
+      bridgeHttpStatus,
+      bridgeOk,
+      bridgeError,
+      openuiParsed,
+      openuiError,
+      cspViolations: getCspViolations(),
+    };
+
+    await invoke("submit_e2e_report", { report });
+  } catch (err) {
+    try {
+      await invoke("submit_e2e_report", {
+        report: { ok: false, error: String(err) },
+      });
+    } catch {
+      // Ignore secondary reporting failure
+    }
+  }
+}
+
 declare global {
   interface Window {
     __HUGUR_E2E__?: Readonly<{

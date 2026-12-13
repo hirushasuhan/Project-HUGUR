@@ -175,6 +175,58 @@ fn app_window_ready(app: tauri::AppHandle) {
     reveal_main_and_close_splash(&app);
 }
 
+#[cfg(debug_assertions)]
+#[tauri::command]
+fn get_e2e_mode() -> bool {
+    std::env::var("HUGUR_E2E_REPORT_PATH")
+        .map(|v| !v.trim().is_empty())
+        .unwrap_or(false)
+}
+
+#[cfg(debug_assertions)]
+#[tauri::command]
+fn submit_e2e_report(
+    app: tauri::AppHandle,
+    state: tauri::State<AppState>,
+    mut report: serde_json::Value,
+) -> Result<(), String> {
+    let report_path = std::env::var("HUGUR_E2E_REPORT_PATH")
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| "E2E report mode is not enabled".to_string())?;
+
+    let main_revealed = state.main_revealed.load(Ordering::SeqCst);
+    let splash_closed = app.get_webview_window("splash").is_none();
+    let main_present = app.get_webview_window("main").is_some();
+
+    if let Some(obj) = report.as_object_mut() {
+        obj.insert("mainRevealed".to_string(), serde_json::json!(main_revealed));
+        obj.insert("splashClosed".to_string(), serde_json::json!(splash_closed));
+        obj.insert("mainPresent".to_string(), serde_json::json!(main_present));
+    }
+
+    let serialized = serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?;
+    let tmp_path = format!("{}.tmp", report_path);
+    std::fs::write(&tmp_path, serialized).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp_path, &report_path).map_err(|e| e.to_string())?;
+    e2e_diag(&format!("wrote E2E self-test report to {}", report_path));
+
+    let exit_handle = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(150));
+        let st = exit_handle.state::<AppState>();
+        if let Ok(mut lock) = st.bridge_child.lock() {
+            if let Some(mut child) = lock.take() {
+                let _ = child.kill();
+            }
+        }
+        exit_handle.exit(0);
+    });
+
+    Ok(())
+}
+
 #[allow(dead_code)]
 fn is_bridge_running_on_port(port: u16) -> bool {
     TcpStream::connect_timeout(
@@ -378,7 +430,7 @@ fn main() {
         port
     ));
 
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             let state = app.state::<AppState>();
             if !state.main_revealed.load(Ordering::SeqCst) {
@@ -400,20 +452,41 @@ fn main() {
             bridge_port: Mutex::new(port),
             bridge_token: Mutex::new(token),
             main_revealed: AtomicBool::new(false),
-        })
-        .invoke_handler(tauri::generate_handler![
-            get_engine_status,
-            get_bridge_config,
-            set_window_theme,
-            set_startup_progress,
-            app_window_ready,
-            app_window_minimize,
-            app_window_unminimize,
-            app_window_toggle_maximize,
-            app_window_close,
-            set_close_behavior,
-            app_window_exit
-        ])
+        });
+
+    #[cfg(debug_assertions)]
+    let builder = builder.invoke_handler(tauri::generate_handler![
+        get_engine_status,
+        get_bridge_config,
+        set_window_theme,
+        set_startup_progress,
+        app_window_ready,
+        app_window_minimize,
+        app_window_unminimize,
+        app_window_toggle_maximize,
+        app_window_close,
+        set_close_behavior,
+        app_window_exit,
+        get_e2e_mode,
+        submit_e2e_report
+    ]);
+
+    #[cfg(not(debug_assertions))]
+    let builder = builder.invoke_handler(tauri::generate_handler![
+        get_engine_status,
+        get_bridge_config,
+        set_window_theme,
+        set_startup_progress,
+        app_window_ready,
+        app_window_minimize,
+        app_window_unminimize,
+        app_window_toggle_maximize,
+        app_window_close,
+        set_close_behavior,
+        app_window_exit
+    ]);
+
+    builder
         .setup(|app| {
             e2e_diag(&format!(
                 "setup() entered (has_main={}, has_splash={})",

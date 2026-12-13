@@ -3,7 +3,7 @@
  * Communicates with local loopback bridge server on dynamic loopback port with token auth.
  */
 
-import { isTauriRuntime, invokeTauriCommand } from "./assets/tauri-bridge.mjs";
+import { isTauriRuntime, invokeTauriCommand, maybeRunE2ESelfTest } from "./assets/tauri-bridge.mjs";
 
 let API_BASE = "http://127.0.0.1:8765";
 let PAI_BRIDGE_TOKEN = "";
@@ -413,6 +413,7 @@ async function bootstrapStudioApp() {
     browserOverlay.style.display = "none";
   }
   await invokeTauri("app_window_ready");
+  void maybeRunE2ESelfTest();
 
   if (deferredPreflight && deferredPreflight.success && deferredPreflight.models) {
     if (!preflightDismissed && (!deferredPreflight.ready || (deferredPreflight.ollama && !deferredPreflight.ollama.running))) {
