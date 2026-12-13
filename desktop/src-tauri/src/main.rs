@@ -92,7 +92,7 @@ fn apply_native_titlebar_theme(window: &tauri::WebviewWindow, dark: bool) {
     }
 
     if let Ok(hwnd) = window.hwnd() {
-        let raw_hwnd = hwnd.0 as *mut std::ffi::c_void;
+        let raw_hwnd = hwnd.0;
         let dark_val: i32 = if dark { 1 } else { 0 };
         let caption_color: u32 = if dark { 0x0000_0000 } else { 0x00FF_FFFF };
         let text_color: u32 = if dark { 0x00FF_FFFF } else { 0x0000_0000 };
