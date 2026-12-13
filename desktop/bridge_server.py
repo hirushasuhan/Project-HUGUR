@@ -4868,8 +4868,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 env_vals = (s.get("env") or {}).values() if isinstance(s.get("env"), dict) else ()
                 hdr_vals = (s.get("headers") or {}).values() if isinstance(s.get("headers"), dict) else ()
                 has_placeholder = any(
-                    _mcp_hub_mod.VAULT_PLACEHOLDER_SEARCH_RE.search(str(v))
-                    for v in (*env_vals, *hdr_vals)
+                    _mcp_hub_mod.VAULT_PLACEHOLDER_SEARCH_RE.search(str(cfg_val))
+                    for cfg_val in (*env_vals, *hdr_vals)
                 )
                 item["has_vault_secret"] = bool(
                     (item.get("credential_ref") and item["credential_ref"] in vault_refs) or has_placeholder
