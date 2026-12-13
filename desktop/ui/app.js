@@ -10060,6 +10060,18 @@ function setupAntigravity() {
     if (!task) return;
 
     const useTeam = toggleAgTeamMode ? toggleAgTeamMode.checked : true;
+    const ok = await showPaiConfirm({
+      title: "Start Autonomous Agent Run",
+      badge: "Autonomous",
+      message: `Start autonomous supervisor for: "${task}"?`,
+      safety: activeProjectPath
+        ? `Scoped to registered workspace: ${activeProjectPath}`
+        : "Runs autonomous agent steps in the background.",
+      confirmText: "Start Run",
+      cancelText: "Cancel",
+    });
+    if (!ok) return;
+
     appendLog(`[START] Running autonomous task supervisor: "${task}"`);
     if (useTeam) {
       appendLog(`[AI TEAM] Delegating execution steps to PM, Architect, Specialist & QA...`);
@@ -10073,6 +10085,7 @@ function setupAntigravity() {
           task,
           project_path: activeProjectPath,
           use_team: useTeam,
+          confirm: true,
         }),
       });
       const data = await res.json();

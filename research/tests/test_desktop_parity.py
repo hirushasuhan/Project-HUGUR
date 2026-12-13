@@ -360,7 +360,7 @@ class TestAntigravityRunSymbol(unittest.TestCase):
         with patch("desktop.bridge_server.ensure_ollama_server"), \
              patch("desktop.bridge_server.append_log"), \
              patch("research.antigravity_driver.run_antigravity_continuous_task", side_effect=_fake_task) as mock_task:
-            handler._handle_antigravity_run({"task": "Build a demo app", "use_team": False})
+            handler._handle_antigravity_run({"task": "Build a demo app", "use_team": False, "confirm": True})
             self.assertTrue(called.wait(timeout=3.0), "Background task did not invoke run_antigravity_continuous_task")
 
         mock_task.assert_called_once_with(

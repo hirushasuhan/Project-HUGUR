@@ -667,5 +667,405 @@ class TestUpdaterAtomFallbackAndSemver(unittest.TestCase):
         self.assertTrue(xxe_res["rate_limited"])
 
 
+class TestWorkspaceGuardsAndSensitiveRoutes(unittest.TestCase):
+    """Centralized workspace allowlist, secret filtering, validate_path, and antigravity confirm guards."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), PAIBridgeHandler)
+        cls.port = cls.server.server_address[1]
+        cls.base_url = f"http://127.0.0.1:{cls.port}"
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    def _request_json(self, method: str, path: str, body: dict | None = None, headers: dict | None = None):
+        hdrs = {"X-PAI-Token": PAI_BRIDGE_TOKEN}
+        data = None
+        if body is not None:
+            hdrs["Content-Type"] = "application/json"
+            data = json.dumps(body).encode("utf-8")
+        if headers:
+            hdrs.update(headers)
+        req = urllib.request.Request(f"{self.base_url}{path}", data=data, headers=hdrs, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                return resp.status, json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as err:
+            raw = err.read().decode("utf-8", errors="replace")
+            try:
+                parsed = json.loads(raw)
+            except Exception:
+                parsed = {"raw": raw}
+            return err.code, parsed
+
+    def test_project_files_blocks_unregistered_and_hides_secrets(self):
+        with tempfile.TemporaryDirectory() as td_reg, tempfile.TemporaryDirectory() as td_unreg:
+            reg = Path(td_reg)
+            unreg = Path(td_unreg)
+            (reg / "main.py").write_text("print('hello')\n", encoding="utf-8")
+            (reg / ".env").write_text("APP_MODE=dev\n", encoding="utf-8")
+            (reg / "credentials.json").write_text("{}\n", encoding="utf-8")
+            (unreg / "secret_host.txt").write_text("host data\n", encoding="utf-8")
+
+            fake_projects = {"active_project": str(reg), "projects": [{"name": "RegApp", "path": str(reg)}]}
+            fake_cf = MagicMock()
+            fake_cf.list_folders.return_value = []
+
+            with patch.object(bridge_server, "load_projects_data", return_value=fake_projects), \
+                 patch.object(bridge_server, "_connected_folders_mgr", fake_cf):
+                # Negative control: unregistered host path returns 403
+                st_unreg, d_unreg = self._request_json(
+                    "GET", f"/api/projects/files?path={urllib.parse.quote(str(unreg))}"
+                )
+                self.assertEqual(st_unreg, 403)
+                self.assertEqual(d_unreg.get("files"), [])
+
+                # Positive control: registered project lists clean files and hides secret files
+                st_reg, d_reg = self._request_json(
+                    "GET", f"/api/projects/files?path={urllib.parse.quote(str(reg))}"
+                )
+                self.assertEqual(st_reg, 200)
+                names = [f["name"] for f in d_reg.get("files", [])]
+                self.assertIn("main.py", names)
+                self.assertNotIn(".env", names)
+                self.assertNotIn("credentials.json", names)
+
+    def test_project_file_content_blocks_unregistered_secrets_and_reads_valid(self):
+        # Construct secret dynamically at runtime so repo secret scanner stays clean
+        fake_gh_token = "ghp_" + ("A1b2C3d4E5f6" * 3)
+        with tempfile.TemporaryDirectory() as td_reg, tempfile.TemporaryDirectory() as td_unreg:
+            reg = Path(td_reg)
+            unreg = Path(td_unreg)
+            (reg / "app.py").write_text("x = 1 + 1\n", encoding="utf-8")
+            (reg / ".env").write_text("ENV_VAL=1\n", encoding="utf-8")
+            (reg / "leaked.txt").write_text(f"token={fake_gh_token}\n", encoding="utf-8")
+            (unreg / "outside.txt").write_text("outside\n", encoding="utf-8")
+
+            fake_projects = {"active_project": str(reg), "projects": [{"name": "RegApp", "path": str(reg)}]}
+            fake_cf = MagicMock()
+            fake_cf.list_folders.return_value = []
+
+            with patch.object(bridge_server, "load_projects_data", return_value=fake_projects), \
+                 patch.object(bridge_server, "_connected_folders_mgr", fake_cf):
+                # Unregistered workspace -> 403
+                st1, _ = self._request_json(
+                    "GET",
+                    f"/api/projects/file/content?path={urllib.parse.quote(str(unreg))}&file=outside.txt",
+                )
+                self.assertEqual(st1, 403)
+
+                # Secret filename (.env) -> 403
+                st2, _ = self._request_json(
+                    "GET",
+                    f"/api/projects/file/content?path={urllib.parse.quote(str(reg))}&file=.env",
+                )
+                self.assertEqual(st2, 403)
+
+                # Embedded secret content -> 403 and never returns raw secret value
+                st3, d3 = self._request_json(
+                    "GET",
+                    f"/api/projects/file/content?path={urllib.parse.quote(str(reg))}&file=leaked.txt",
+                )
+                self.assertEqual(st3, 403)
+                self.assertNotIn(fake_gh_token, json.dumps(d3))
+
+                # Path traversal -> 403
+                st4, _ = self._request_json(
+                    "GET",
+                    f"/api/projects/file/content?path={urllib.parse.quote(str(reg))}&file=../outside.txt",
+                )
+                self.assertEqual(st4, 403)
+
+                # Valid file in registered workspace -> 200
+                st_ok, d_ok = self._request_json(
+                    "GET",
+                    f"/api/projects/file/content?path={urllib.parse.quote(str(reg))}&file=app.py",
+                )
+                self.assertEqual(st_ok, 200)
+                self.assertEqual(d_ok.get("content"), "x = 1 + 1\n")
+
+    def test_project_file_save_blocks_unregistered_secrets_and_writes_valid(self):
+        fake_gh_token = "ghp_" + ("Z9y8X7w6V5u4" * 3)
+        with tempfile.TemporaryDirectory() as td_reg, tempfile.TemporaryDirectory() as td_unreg:
+            reg = Path(td_reg)
+            unreg = Path(td_unreg)
+
+            fake_projects = {"active_project": str(reg), "projects": [{"name": "RegApp", "path": str(reg)}]}
+            fake_cf = MagicMock()
+            fake_cf.list_folders.return_value = []
+
+            with patch.object(bridge_server, "load_projects_data", return_value=fake_projects), \
+                 patch.object(bridge_server, "_connected_folders_mgr", fake_cf):
+                # Unregistered workspace -> 403 and no write on disk
+                st1, _ = self._request_json(
+                    "POST",
+                    "/api/projects/file/save",
+                    {"path": str(unreg), "file": "pwn.txt", "content": "nope"},
+                )
+                self.assertEqual(st1, 403)
+                self.assertFalse((unreg / "pwn.txt").exists())
+
+                # Secret filename -> 403 and no write on disk
+                st2, _ = self._request_json(
+                    "POST",
+                    "/api/projects/file/save",
+                    {"path": str(reg), "file": ".env", "content": "FOO=bar\n"},
+                )
+                self.assertEqual(st2, 403)
+                self.assertFalse((reg / ".env").exists())
+
+                # Embedded secret content -> 403 and no write on disk
+                st3, d3 = self._request_json(
+                    "POST",
+                    "/api/projects/file/save",
+                    {"path": str(reg), "file": "notes.txt", "content": f"key = {fake_gh_token}\n"},
+                )
+                self.assertEqual(st3, 403)
+                self.assertFalse((reg / "notes.txt").exists())
+                self.assertNotIn(fake_gh_token, json.dumps(d3))
+
+                # Valid edit in registered workspace -> 200 and persisted
+                st_ok, d_ok = self._request_json(
+                    "POST",
+                    "/api/projects/file/save",
+                    {"path": str(reg), "file": "src/hello.py", "content": "def greet():\n    return 'hi'\n"},
+                )
+                self.assertEqual(st_ok, 200)
+                self.assertTrue(d_ok.get("success"))
+                self.assertEqual((reg / "src" / "hello.py").read_text(encoding="utf-8"), "def greet():\n    return 'hi'\n")
+
+    def test_validate_path_blocks_unregistered_and_requires_explicit_create_confirm(self):
+        with tempfile.TemporaryDirectory() as td_reg, tempfile.TemporaryDirectory() as td_unreg:
+            reg = Path(td_reg)
+            unreg_new = Path(td_unreg) / "should_not_exist"
+            reg_sub = reg / "new_subdir"
+
+            fake_projects = {"active_project": str(reg), "projects": [{"name": "RegApp", "path": str(reg)}]}
+            fake_cf = MagicMock()
+            fake_cf.list_folders.return_value = []
+
+            with patch.object(bridge_server, "load_projects_data", return_value=fake_projects), \
+                 patch.object(bridge_server, "_connected_folders_mgr", fake_cf):
+                # Unregistered path -> 403 and does NOT create directory
+                st1, d1 = self._request_json(
+                    "POST",
+                    "/api/projects/validate_path",
+                    {"path": str(unreg_new), "create": True, "confirm": True},
+                )
+                self.assertEqual(st1, 403)
+                self.assertFalse(d1.get("success"))
+                self.assertFalse(unreg_new.exists())
+
+                # Registered workspace non-existent subdir without creation -> validates without makedirs
+                st2, d2 = self._request_json(
+                    "POST",
+                    "/api/projects/validate_path",
+                    {"path": str(reg_sub)},
+                )
+                self.assertEqual(st2, 200)
+                self.assertTrue(d2.get("success"))
+                self.assertFalse(d2.get("exists"))
+                self.assertFalse(d2.get("created"))
+                self.assertFalse(reg_sub.exists())
+
+                # create=True without confirm=True -> 403 and no directory created
+                st3, _ = self._request_json(
+                    "POST",
+                    "/api/projects/validate_path",
+                    {"path": str(reg_sub), "create": True},
+                )
+                self.assertEqual(st3, 403)
+                self.assertFalse(reg_sub.exists())
+
+                # Explicit create=True + confirm=True under registered root -> 200 and creates directory
+                st4, d4 = self._request_json(
+                    "POST",
+                    "/api/projects/validate_path",
+                    {"path": str(reg_sub), "create": True, "confirm": True},
+                )
+                self.assertEqual(st4, 200)
+                self.assertTrue(d4.get("success"))
+                self.assertTrue(d4.get("created"))
+                self.assertTrue(reg_sub.is_dir())
+
+    def test_antigravity_run_fails_closed_without_confirm_and_enforces_workspace_scope(self):
+        with tempfile.TemporaryDirectory() as td_reg, tempfile.TemporaryDirectory() as td_unreg:
+            reg = Path(td_reg)
+            unreg = Path(td_unreg)
+            fake_projects = {"active_project": str(reg), "projects": [{"name": "RegApp", "path": str(reg)}]}
+            fake_cf = MagicMock()
+            fake_cf.list_folders.return_value = []
+
+            with patch.object(bridge_server, "load_projects_data", return_value=fake_projects), \
+                 patch.object(bridge_server, "_connected_folders_mgr", fake_cf), \
+                 patch.object(bridge_server, "ensure_ollama_server", return_value=True), \
+                 patch.object(bridge_server._agent_executor, "submit") as mock_submit:
+                # Omitted confirm, False, string "true", and integer 1 must all fail closed with 403
+                for bad_payload in (
+                    {"task": "Refactor module", "project_path": str(reg)},
+                    {"task": "Refactor module", "project_path": str(reg), "confirm": False},
+                    {"task": "Refactor module", "project_path": str(reg), "confirm": "true"},
+                    {"task": "Refactor module", "project_path": str(reg), "confirm": 1},
+                ):
+                    st, _ = self._request_json("POST", "/api/antigravity/run", bad_payload)
+                    self.assertEqual(st, 403, f"Expected 403 for payload {bad_payload}")
+                mock_submit.assert_not_called()
+
+                # Unregistered project_path with confirm=True must fail closed with 403
+                st_unreg, _ = self._request_json(
+                    "POST",
+                    "/api/antigravity/run",
+                    {"task": "Refactor module", "project_path": str(unreg), "confirm": True},
+                )
+                self.assertEqual(st_unreg, 403)
+                mock_submit.assert_not_called()
+
+                # Confirmed run with registered project_path succeeds and submits background job
+                st_ok, d_ok = self._request_json(
+                    "POST",
+                    "/api/antigravity/run",
+                    {"task": "Refactor module", "project_path": str(reg), "confirm": True},
+                )
+                self.assertEqual(st_ok, 200)
+                self.assertTrue(d_ok.get("success"))
+                mock_submit.assert_called_once()
+
+    def test_app_js_antigravity_prompts_confirm_and_sends_confirm_true(self):
+        app_js = (REPO_ROOT / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
+        m = re.search(r"function setupAntigravity\(\)\s*\{[\s\S]*?\n\}", app_js)
+        self.assertIsNotNone(m, "setupAntigravity() not found in desktop/ui/app.js")
+        fn_body = m.group(0)
+        self.assertIn("showPaiConfirm", fn_body)
+        self.assertIn("confirm: true", fn_body)
+
+    def test_connected_folder_membership_and_symlink_rejection(self):
+        with tempfile.TemporaryDirectory() as td_cf, tempfile.TemporaryDirectory() as td_outside:
+            cf_dir = Path(td_cf)
+            out_dir = Path(td_outside)
+            (cf_dir / "readme.txt").write_text("connected folder ok\n", encoding="utf-8")
+            (out_dir / "secret.txt").write_text("outside data\n", encoding="utf-8")
+
+            fake_projects = {"active_project": "", "projects": []}
+            fake_folder = MagicMock()
+            fake_folder.host_path = str(cf_dir)
+            fake_cf = MagicMock()
+            fake_cf.list_folders.return_value = [fake_folder]
+
+            with patch.object(bridge_server, "load_projects_data", return_value=fake_projects), \
+                 patch.object(bridge_server, "_connected_folders_mgr", fake_cf):
+                # Positive control: connected folder is recognized by workspace_guard
+                st_ok, d_ok = self._request_json(
+                    "GET",
+                    f"/api/projects/file/content?path={urllib.parse.quote(str(cf_dir))}&file=readme.txt",
+                )
+                self.assertEqual(st_ok, 200)
+                self.assertEqual(d_ok.get("content"), "connected folder ok\n")
+
+                # Negative control: symlink inside connected folder pointing outside is rejected with 403
+                link_path = cf_dir / "escape.txt"
+                try:
+                    os.symlink(str(out_dir / "secret.txt"), str(link_path))
+                except (OSError, NotImplementedError):
+                    self.skipTest("Symlinks not supported on this user/platform")
+
+                st_list, d_list = self._request_json(
+                    "GET",
+                    f"/api/projects/files?path={urllib.parse.quote(str(cf_dir))}",
+                )
+                self.assertEqual(st_list, 200)
+                self.assertNotIn("escape.txt", [f["name"] for f in d_list.get("files", [])])
+
+                st_read, _ = self._request_json(
+                    "GET",
+                    f"/api/projects/file/content?path={urllib.parse.quote(str(cf_dir))}&file=escape.txt",
+                )
+                self.assertEqual(st_read, 403)
+
+                st_save, _ = self._request_json(
+                    "POST",
+                    "/api/projects/file/save",
+                    {"path": str(cf_dir), "file": "escape.txt", "content": "overwrite"},
+                )
+                self.assertEqual(st_save, 403)
+                self.assertEqual((out_dir / "secret.txt").read_text(encoding="utf-8"), "outside data\n")
+
+
+class TestBridgeRouteSecurityAudit(unittest.TestCase):
+    """CI route-coverage audit: ensures security-sensitive /api/* routes have auth and automated guard tests."""
+
+    SECURITY_SENSITIVE_ROUTES = {
+        ("GET", "/api/projects/files"),
+        ("GET", "/api/projects/file/content"),
+        ("POST", "/api/projects/file/save"),
+        ("POST", "/api/projects/validate_path"),
+        ("POST", "/api/desktop/open_preview"),
+        ("POST", "/api/antigravity/run"),
+    }
+
+    SENSITIVE_PREFIXES = (
+        "/api/projects/file",
+        "/api/projects/validate_path",
+        "/api/desktop/open_preview",
+        "/api/antigravity/",
+    )
+
+    @classmethod
+    def setUpClass(cls):
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), PAIBridgeHandler)
+        cls.port = cls.server.server_address[1]
+        cls.base_url = f"http://127.0.0.1:{cls.port}"
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    def test_all_security_sensitive_routes_are_audited_and_covered_by_tests(self):
+        bridge_src = (REPO_ROOT / "desktop" / "bridge_server.py").read_text(encoding="utf-8")
+        discovered_api_routes = set(re.findall(r'path\s*(?:==|in\s*\([^)]*)\s*"(/api/[a-zA-Z0-9_/\-]+)"', bridge_src))
+        # Also include all literal "/api/..." strings in route dispatch blocks
+        discovered_api_routes |= set(re.findall(r'"(/api/[a-zA-Z0-9_/\-]+)"', bridge_src))
+        self.assertGreaterEqual(len(discovered_api_routes), 150, "Expected full /api/* route table in bridge_server.py")
+
+        # 1. Verify any route matching sensitive prefixes is registered in SECURITY_SENSITIVE_ROUTES
+        audited_paths = {route for _method, route in self.SECURITY_SENSITIVE_ROUTES}
+        sensitive_discovered = {
+            r for r in discovered_api_routes
+            if any(r.startswith(pref) for pref in self.SENSITIVE_PREFIXES)
+        }
+        missing_from_audit = sensitive_discovered - audited_paths
+        self.assertEqual(
+            missing_from_audit,
+            set(),
+            f"Security-sensitive /api/* routes missing from CI route audit: {sorted(missing_from_audit)}",
+        )
+
+        # 2. Verify every audited route is explicitly referenced in security test suites
+        test_corpus = (
+            (REPO_ROOT / "research" / "tests" / "test_desktop_security.py").read_text(encoding="utf-8")
+            + "\n"
+            + (REPO_ROOT / "research" / "tests" / "test_virtual_office_and_scheduler.py").read_text(encoding="utf-8")
+        )
+        for _method, route in sorted(self.SECURITY_SENSITIVE_ROUTES):
+            self.assertIn(route, test_corpus, f"Audited route {route} has no guard test reference")
+
+    def test_all_security_sensitive_routes_reject_unauthenticated_requests_with_403(self):
+        for method, route in sorted(self.SECURITY_SENSITIVE_ROUTES):
+            data = json.dumps({}).encode("utf-8") if method == "POST" else None
+            headers = {"Content-Type": "application/json"} if method == "POST" else {}
+            req = urllib.request.Request(f"{self.base_url}{route}", data=data, headers=headers, method=method)
+            with self.assertRaises(urllib.error.HTTPError, msg=f"Unauthenticated {method} {route} must return 403") as ctx:
+                urllib.request.urlopen(req, timeout=5)
+            self.assertEqual(ctx.exception.code, 403, f"Unauthenticated {method} {route} returned {ctx.exception.code}")
+            ctx.exception.close()
+
+
 if __name__ == "__main__":
     unittest.main()
