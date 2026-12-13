@@ -2153,6 +2153,17 @@ body.light-theme .slash-commands-popup {
   flex-direction: column;
   gap: 2px;
 }
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
 .slash-item,
 .slash-popup-item {
   display: flex;
@@ -2161,14 +2172,29 @@ body.light-theme .slash-commands-popup {
   padding: 8px 10px;
   border-radius: var(--radius-sm);
   cursor: pointer;
-  border-left: 2px solid transparent;
+  border-left: 3px solid transparent;
 }
 .slash-item:hover,
+.slash-item.active,
 .slash-item.selected,
+.slash-item[aria-selected="true"],
 .slash-popup-item:hover,
-.slash-popup-item.selected {
+.slash-popup-item.active,
+.slash-popup-item.selected,
+.slash-popup-item[aria-selected="true"] {
+  background: rgba(255, 255, 255, 0.08);
+  border-left: 3px solid var(--text-main);
+}
+body.light-theme .slash-item:hover,
+body.light-theme .slash-item.active,
+body.light-theme .slash-item.selected,
+body.light-theme .slash-item[aria-selected="true"],
+body.light-theme .slash-popup-item:hover,
+body.light-theme .slash-popup-item.active,
+body.light-theme .slash-popup-item.selected,
+body.light-theme .slash-popup-item[aria-selected="true"] {
   background: var(--bg-card-hover);
-  border-left: 2px solid var(--text-main);
+  border-left: 3px solid var(--text-main);
 }
 .slash-item-left { display: flex; align-items: center; gap: 10px; }
 .slash-cmd-pill {
@@ -4084,8 +4110,8 @@ body:has(#floating-download-widget:not(.hidden)) .floating-update-widget { botto
 .mention-division-pills {
   display: flex;
   flex-wrap: nowrap;
-  gap: 5px;
-  padding: 6px 10px;
+  gap: 6px;
+  padding: 8px 10px;
   overflow-x: auto;
   border-bottom: 1px solid var(--border-subtle);
   background: var(--bg-surface);
@@ -4101,12 +4127,18 @@ body:has(#floating-download-widget:not(.hidden)) .floating-update-widget { botto
   background: transparent;
   color: var(--text-muted);
   cursor: pointer;
+  transition: background var(--trans-fast), color var(--trans-fast), border-color var(--trans-fast);
 }
 .mention-div-chip.active,
+.mention-div-chip[aria-pressed="true"],
 .mention-div-chip:hover {
   background: var(--btn-primary-bg);
   color: var(--btn-primary-fg);
   border-color: var(--btn-primary-bg);
+}
+.mention-div-chip:focus-visible {
+  outline: 2px solid var(--text-main);
+  outline-offset: 2px;
 }
 .mention-agent-badges {
   display: flex;

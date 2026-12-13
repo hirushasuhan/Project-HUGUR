@@ -295,6 +295,7 @@ const mentionAgentsPopup = document.getElementById("mention-agents-popup");
 const mentionAgentsList = document.getElementById("mention-agents-list");
 const mentionDivisionPills = document.getElementById("mention-division-pills");
 const mentionPopupTitle = document.getElementById("mention-popup-title");
+const chatAutocompleteStatus = document.getElementById("chat-autocomplete-status");
 
 // MCP & Plugins DOM
 const formAddMcp = document.getElementById("form-add-mcp");
@@ -1122,8 +1123,229 @@ function setupPcControlBar() {
   }
 }
 
+class ChatAutocompleteController {
+  constructor(inputEl, statusEl) {
+    this.inputEl = inputEl;
+    this.statusEl = statusEl;
+    this.popups = new Map();
+    this.activeKey = null;
+    this._announceTimer = null;
+    this._outsideClickBound = false;
+  }
+
+  register(key, { popupEl, listEl, optionIdPrefix, onClose } = {}) {
+    if (!popupEl || !listEl) return;
+    this.popups.set(key, {
+      popupEl,
+      listEl,
+      optionIdPrefix: optionIdPrefix || `${key}-option`,
+      activeIndex: 0,
+      onClose: typeof onClose === "function" ? onClose : null,
+    });
+    if (!this._outsideClickBound) {
+      this._outsideClickBound = true;
+      document.addEventListener("click", (e) => {
+        if (!this.activeKey) return;
+        const activePopup = this.popups.get(this.activeKey);
+        if (!activePopup) return;
+        const path = typeof e.composedPath === "function" ? e.composedPath() : [];
+        const insidePopup = activePopup.popupEl.contains(e.target) || path.includes(activePopup.popupEl);
+        const onInput = e.target === this.inputEl || path.includes(this.inputEl);
+        if (!insidePopup && !onInput) {
+          this.close(this.activeKey);
+        }
+      });
+    }
+  }
+
+  isOpen(key) {
+    const entry = this.popups.get(key);
+    return Boolean(entry && !entry.popupEl.classList.contains("hidden"));
+  }
+
+  isAnyOpen() {
+    return this.activeKey !== null && this.isOpen(this.activeKey);
+  }
+
+  getActiveIndex(key) {
+    const entry = this.popups.get(key);
+    return entry ? entry.activeIndex : 0;
+  }
+
+  setActiveIndex(key, index, { sync = true, scroll = true } = {}) {
+    const entry = this.popups.get(key);
+    if (!entry) return;
+    entry.activeIndex = Math.max(0, index);
+    if (sync) {
+      this.syncActiveItem(key, { scroll });
+    }
+  }
+
+  getOptionId(key, index) {
+    const entry = this.popups.get(key);
+    const prefix = entry ? entry.optionIdPrefix : `${key}-option`;
+    return `${prefix}-${index}`;
+  }
+
+  getOptions(key) {
+    const entry = this.popups.get(key);
+    if (!entry) return [];
+    return Array.from(entry.listEl.querySelectorAll('[role="option"]'));
+  }
+
+  getActiveOption(key) {
+    const options = this.getOptions(key);
+    const entry = this.popups.get(key);
+    if (!entry || !options.length) return null;
+    const idx = Math.max(0, Math.min(entry.activeIndex, options.length - 1));
+    return options[idx] || null;
+  }
+
+  open(key) {
+    const entry = this.popups.get(key);
+    if (!entry) return;
+    if (this.activeKey && this.activeKey !== key) {
+      this.close(this.activeKey);
+    }
+    this.activeKey = key;
+    entry.popupEl.classList.remove("hidden");
+    if (this.inputEl) {
+      this.inputEl.setAttribute("aria-expanded", "true");
+      if (entry.listEl.id) {
+        this.inputEl.setAttribute("aria-controls", entry.listEl.id);
+      }
+    }
+    this.syncActiveItem(key, { scroll: false });
+  }
+
+  close(key, { restoreFocus = false } = {}) {
+    const entry = this.popups.get(key);
+    if (!entry) return;
+    const wasOpen = !entry.popupEl.classList.contains("hidden");
+    entry.popupEl.classList.add("hidden");
+    if (this.activeKey === key) {
+      this.activeKey = null;
+      if (this.inputEl) {
+        this.inputEl.setAttribute("aria-expanded", "false");
+        this.inputEl.removeAttribute("aria-controls");
+        this.inputEl.removeAttribute("aria-activedescendant");
+      }
+      this.clearAnnouncement();
+    }
+    if (wasOpen && entry.onClose) {
+      entry.onClose();
+    }
+    if (restoreFocus && this.inputEl) {
+      this.inputEl.focus();
+    }
+  }
+
+  closeAll({ restoreFocus = false } = {}) {
+    for (const key of this.popups.keys()) {
+      this.close(key, { restoreFocus: false });
+    }
+    if (restoreFocus && this.inputEl) {
+      this.inputEl.focus();
+    }
+  }
+
+  syncActiveItem(key, { scroll = true } = {}) {
+    const entry = this.popups.get(key);
+    if (!entry) return null;
+    const options = this.getOptions(key);
+    if (!options.length) {
+      entry.activeIndex = 0;
+      if (this.activeKey === key && this.inputEl) {
+        this.inputEl.removeAttribute("aria-activedescendant");
+      }
+      return null;
+    }
+    entry.activeIndex = Math.max(0, Math.min(entry.activeIndex, options.length - 1));
+    let activeEl = null;
+    options.forEach((item, idx) => {
+      if (!item.id) {
+        item.id = this.getOptionId(key, idx);
+      }
+      const isActive = idx === entry.activeIndex;
+      item.classList.toggle("active", isActive);
+      item.setAttribute("aria-selected", isActive ? "true" : "false");
+      if (isActive) {
+        activeEl = item;
+        if (scroll && typeof item.scrollIntoView === "function") {
+          item.scrollIntoView({ block: "nearest" });
+        }
+      }
+    });
+    if (this.activeKey === key && this.inputEl) {
+      if (activeEl && activeEl.id) {
+        this.inputEl.setAttribute("aria-activedescendant", activeEl.id);
+      } else {
+        this.inputEl.removeAttribute("aria-activedescendant");
+      }
+    }
+    return activeEl;
+  }
+
+  moveActive(key, delta) {
+    const entry = this.popups.get(key);
+    if (!entry) return null;
+    const options = this.getOptions(key);
+    if (!options.length) return null;
+    entry.activeIndex = (entry.activeIndex + delta + options.length) % options.length;
+    return this.syncActiveItem(key, { scroll: true });
+  }
+
+  announce(message, { delayMs = 150 } = {}) {
+    if (!this.statusEl) return;
+    if (this._announceTimer) {
+      clearTimeout(this._announceTimer);
+      this._announceTimer = null;
+    }
+    const text = String(message || "").trim();
+    if (!text) {
+      this.statusEl.textContent = "";
+      return;
+    }
+    const applyText = () => {
+      this._announceTimer = null;
+      if (!this.statusEl) return;
+      if (this.statusEl.textContent === text) {
+        this.statusEl.textContent = "";
+        requestAnimationFrame(() => {
+          if (this.statusEl) this.statusEl.textContent = text;
+        });
+      } else {
+        this.statusEl.textContent = text;
+      }
+    };
+    if (delayMs <= 0) {
+      applyText();
+    } else {
+      this._announceTimer = setTimeout(applyText, delayMs);
+    }
+  }
+
+  clearAnnouncement() {
+    if (this._announceTimer) {
+      clearTimeout(this._announceTimer);
+      this._announceTimer = null;
+    }
+    if (this.statusEl) {
+      this.statusEl.textContent = "";
+    }
+  }
+}
+
+const chatAutocompleteController = new ChatAutocompleteController(chatInput, chatAutocompleteStatus);
+
 function setupSlashCommands() {
   if (!slashCommandsPopup || !slashCommandsList || !chatInput) return;
+
+  chatAutocompleteController.register("slash", {
+    popupEl: slashCommandsPopup,
+    listEl: slashCommandsList,
+    optionIdPrefix: "slash-option",
+  });
 
   const ZERO_ARG_SLASH_COMMANDS = new Set([
     "/clear", "/team", "/supervisor", "/antigravity",
@@ -1134,6 +1356,11 @@ function setupSlashCommands() {
     "/battery", "/processes", "/time", "/github status", "/ci", "/pr",
     "/deps", "/release-radar", "/scope"
   ]);
+
+  function updateActiveSlashItem() {
+    chatAutocompleteController.syncActiveItem("slash");
+    activeSlashIndex = chatAutocompleteController.getActiveIndex("slash");
+  }
 
   function renderSlashList(filterText = "") {
     const raw = String(filterText || "");
@@ -1153,16 +1380,24 @@ function setupSlashCommands() {
     slashCommandsList.innerHTML = "";
     if (filtered.length === 0) {
       slashCommandsList.innerHTML = `<div class="slash-item empty">No matching slash commands</div>`;
-      return false;
+      chatAutocompleteController.setActiveIndex("slash", 0, { sync: true, scroll: false });
+      activeSlashIndex = 0;
+      return { hasMatches: false, count: 0 };
     }
 
     const shown = filtered.slice(0, 40);
-    activeSlashIndex = Math.min(activeSlashIndex, shown.length - 1);
-    if (activeSlashIndex < 0) activeSlashIndex = 0;
+    let nextIdx = Math.min(chatAutocompleteController.getActiveIndex("slash"), shown.length - 1);
+    if (nextIdx < 0) nextIdx = 0;
+    chatAutocompleteController.setActiveIndex("slash", nextIdx, { sync: false });
+    activeSlashIndex = nextIdx;
 
     shown.forEach((item, idx) => {
       const el = document.createElement("div");
-      el.className = `slash-item ${idx === activeSlashIndex ? "active" : ""}`;
+      const isSelected = idx === nextIdx;
+      el.id = chatAutocompleteController.getOptionId("slash", idx);
+      el.setAttribute("role", "option");
+      el.setAttribute("aria-selected", isSelected ? "true" : "false");
+      el.className = `slash-item ${isSelected ? "active" : ""}`;
       el.innerHTML = `
         <div class="slash-item-left">
           <span class="slash-cmd-pill font-mono-target">${escapeHtml(item.cmd)}</span>
@@ -1174,31 +1409,19 @@ function setupSlashCommands() {
         applySlashCommand(item.cmd);
       });
       el.addEventListener("mouseenter", () => {
+        chatAutocompleteController.setActiveIndex("slash", idx, { scroll: false });
         activeSlashIndex = idx;
-        updateActiveSlashItem();
       });
       slashCommandsList.appendChild(el);
     });
-    return true;
-  }
-
-  function updateActiveSlashItem() {
-    const items = slashCommandsList.querySelectorAll(".slash-item:not(.empty)");
-    items.forEach((item, idx) => {
-      if (idx === activeSlashIndex) {
-        item.classList.add("active");
-        item.scrollIntoView({ block: "nearest" });
-      } else {
-        item.classList.remove("active");
-      }
-    });
+    chatAutocompleteController.syncActiveItem("slash", { scroll: false });
+    return { hasMatches: true, count: filtered.length };
   }
 
   function applySlashCommand(cmd) {
     const isZeroArg = ZERO_ARG_SLASH_COMMANDS.has(String(cmd || "").toLowerCase());
     chatInput.value = isZeroArg ? cmd : (cmd + (cmd.includes(" ") ? "" : " "));
-    slashCommandsPopup.classList.add("hidden");
-    chatInput.focus();
+    chatAutocompleteController.close("slash", { restoreFocus: true });
     chatInput.setSelectionRange(chatInput.value.length, chatInput.value.length);
   }
 
@@ -1210,46 +1433,57 @@ function setupSlashCommands() {
 
     const val = chatInput.value;
     if (val.startsWith("/")) {
+      chatAutocompleteController.setActiveIndex("slash", 0, { sync: false });
       activeSlashIndex = 0;
-      const hasMatches = renderSlashList(val);
+      const { hasMatches, count } = renderSlashList(val);
       // Hide popup automatically once arguments begin (e.g. "/youtube open music") so Enter submits normally
       if (/\s/.test(val) && !hasMatches) {
-        slashCommandsPopup.classList.add("hidden");
+        chatAutocompleteController.close("slash");
       } else {
-        slashCommandsPopup.classList.remove("hidden");
+        chatAutocompleteController.open("slash");
+        chatAutocompleteController.announce(
+          hasMatches
+            ? `${count} matching slash ${count === 1 ? "command" : "commands"} available.`
+            : "No matching slash commands."
+        );
       }
     } else {
-      slashCommandsPopup.classList.add("hidden");
+      chatAutocompleteController.close("slash");
     }
   });
 
   chatInput.addEventListener("keydown", (e) => {
-    if (slashCommandsPopup.classList.contains("hidden")) return;
+    if (!chatAutocompleteController.isOpen("slash")) return;
 
-    const items = slashCommandsList.querySelectorAll(".slash-item:not(.empty)");
+    const items = chatAutocompleteController.getOptions("slash");
     if (!items.length) {
-      if (e.key === "Escape" || (e.key === "Enter" && !e.shiftKey)) {
-        slashCommandsPopup.classList.add("hidden");
+      if (e.key === "Escape") {
+        e.preventDefault();
+        chatAutocompleteController.close("slash", { restoreFocus: true });
+      } else if (e.key === "Enter" && !e.shiftKey) {
+        chatAutocompleteController.close("slash");
       }
       return;
     }
 
     if (e.key === "ArrowDown") {
       e.preventDefault();
-      activeSlashIndex = (activeSlashIndex + 1) % items.length;
-      updateActiveSlashItem();
+      chatAutocompleteController.moveActive("slash", 1);
+      activeSlashIndex = chatAutocompleteController.getActiveIndex("slash");
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
-      activeSlashIndex = (activeSlashIndex - 1 + items.length) % items.length;
-      updateActiveSlashItem();
+      chatAutocompleteController.moveActive("slash", -1);
+      activeSlashIndex = chatAutocompleteController.getActiveIndex("slash");
     } else if (e.key === "Tab") {
-      const activeEl = slashCommandsList.querySelector(".slash-item.active .slash-cmd-pill");
+      const activeOption = chatAutocompleteController.getActiveOption("slash");
+      const activeEl = activeOption ? activeOption.querySelector(".slash-cmd-pill") : null;
       if (activeEl) {
         e.preventDefault();
         applySlashCommand(activeEl.textContent.trim());
       }
     } else if (e.key === "Enter" && !e.shiftKey) {
-      const activeEl = slashCommandsList.querySelector(".slash-item.active .slash-cmd-pill");
+      const activeOption = chatAutocompleteController.getActiveOption("slash");
+      const activeEl = activeOption ? activeOption.querySelector(".slash-cmd-pill") : null;
       if (activeEl) {
         const selectedCmd = activeEl.textContent.trim();
         const currentTrimmed = chatInput.value.trim().toLowerCase();
@@ -1258,7 +1492,7 @@ function setupSlashCommands() {
           (currentTrimmed === selectedCmd.toLowerCase() && ZERO_ARG_SLASH_COMMANDS.has(selectedCmd.toLowerCase())) ||
           /\s/.test(chatInput.value) && currentTrimmed !== "/internet" && currentTrimmed !== "/factcheck" && currentTrimmed !== "/github"
         ) {
-          slashCommandsPopup.classList.add("hidden");
+          chatAutocompleteController.close("slash");
           return;
         }
         e.preventDefault();
@@ -1266,13 +1500,7 @@ function setupSlashCommands() {
       }
     } else if (e.key === "Escape") {
       e.preventDefault();
-      slashCommandsPopup.classList.add("hidden");
-    }
-  });
-
-  document.addEventListener("click", (e) => {
-    if (!slashCommandsPopup.contains(e.target) && e.target !== chatInput) {
-      slashCommandsPopup.classList.add("hidden");
+      chatAutocompleteController.close("slash", { restoreFocus: true });
     }
   });
 }
@@ -1336,6 +1564,28 @@ function getFilteredAgencyAgents(query = "", division = "all", limit = 45) {
 function setupMentionAutocomplete() {
   if (!mentionAgentsPopup || !mentionAgentsList || !chatInput) return;
 
+  chatAutocompleteController.register("mention", {
+    popupEl: mentionAgentsPopup,
+    listEl: mentionAgentsList,
+    optionIdPrefix: "mention-option",
+    onClose: () => {
+      currentMentionRange = null;
+    },
+  });
+
+  function getDivisionDefinitions() {
+    return [
+      { id: "all", label: `All (${agencyCatalog.length})`, announceLabel: "All divisions" },
+      { id: "engineering", label: "Engineering", announceLabel: "Engineering" },
+      { id: "design", label: "Design & UI", announceLabel: "Design and UI" },
+      { id: "security", label: "Security", announceLabel: "Security" },
+      { id: "testing", label: "Testing & QA", announceLabel: "Testing and QA" },
+      { id: "product", label: "Product", announceLabel: "Product" },
+      { id: "project-management", label: "PM", announceLabel: "Project Management" },
+      { id: "specialized", label: "Specialized", announceLabel: "Specialized" },
+    ];
+  }
+
   function detectMentionAtCursor() {
     const pos = typeof chatInput.selectionStart === "number" ? chatInput.selectionStart : chatInput.value.length;
     const before = chatInput.value.slice(0, pos);
@@ -1345,43 +1595,95 @@ function setupMentionAutocomplete() {
     return { start: atPos, end: pos, query: m[1] || "" };
   }
 
-  function renderDivisionChips() {
+  function updateActiveMentionItem() {
+    chatAutocompleteController.syncActiveItem("mention");
+    activeMentionIndex = chatAutocompleteController.getActiveIndex("mention");
+  }
+
+  function renderDivisionChips({ preserveFocusDivision = null } = {}) {
     if (!mentionDivisionPills) return;
-    const topDivs = [
-      { id: "all", label: `All (${agencyCatalog.length})` },
-      { id: "engineering", label: "Engineering" },
-      { id: "design", label: "Design & UI" },
-      { id: "security", label: "Security" },
-      { id: "testing", label: "Testing & QA" },
-      { id: "product", label: "Product" },
-      { id: "project-management", label: "PM" },
-      { id: "specialized", label: "Specialized" },
-    ];
+    const topDivs = getDivisionDefinitions();
+    const existingChips = Array.from(mentionDivisionPills.querySelectorAll(".mention-div-chip"));
+    const canUpdateInPlace =
+      existingChips.length === topDivs.length &&
+      existingChips.every((el, idx) => el.dataset.division === topDivs[idx].id);
+
+    if (canUpdateInPlace) {
+      topDivs.forEach((d, idx) => {
+        const btn = existingChips[idx];
+        const isPressed = activeMentionDivision === d.id;
+        btn.classList.toggle("active", isPressed);
+        btn.setAttribute("aria-pressed", isPressed ? "true" : "false");
+        btn.textContent = d.label;
+      });
+      return;
+    }
+
+    const focusedDivision =
+      preserveFocusDivision ||
+      (document.activeElement && mentionDivisionPills.contains(document.activeElement)
+        ? document.activeElement.dataset.division
+        : null);
+
     mentionDivisionPills.innerHTML = "";
     topDivs.forEach((d) => {
       const btn = document.createElement("button");
       btn.type = "button";
-      btn.className = `mention-div-chip ${activeMentionDivision === d.id ? "active" : ""}`;
+      const isPressed = activeMentionDivision === d.id;
+      btn.className = `mention-div-chip ${isPressed ? "active" : ""}`;
+      btn.dataset.division = d.id;
+      btn.setAttribute("aria-pressed", isPressed ? "true" : "false");
       btn.textContent = d.label;
-      btn.addEventListener("mousedown", (ev) => {
-        ev.preventDefault();
+      btn.addEventListener("click", () => {
         activeMentionDivision = d.id;
+        chatAutocompleteController.setActiveIndex("mention", 0, { sync: false });
         activeMentionIndex = 0;
-        renderDivisionChips();
-        renderMentionList(currentMentionRange ? currentMentionRange.query : "");
+        renderDivisionChips({ preserveFocusDivision: d.id });
+        renderMentionList(currentMentionRange ? currentMentionRange.query : "", { announceImmediate: true });
       });
       mentionDivisionPills.appendChild(btn);
     });
+
+    if (focusedDivision) {
+      const targetBtn = mentionDivisionPills.querySelector(
+        `.mention-div-chip[data-division="${CSS.escape(focusedDivision)}"]`
+      );
+      if (targetBtn) {
+        targetBtn.focus();
+      }
+    }
   }
 
-  function updateActiveMentionItem() {
-    const items = mentionAgentsList.querySelectorAll(".slash-item:not(.empty)");
-    items.forEach((item, idx) => {
-      if (idx === activeMentionIndex) {
-        item.classList.add("active");
-        item.scrollIntoView({ block: "nearest" });
-      } else {
-        item.classList.remove("active");
+  if (mentionDivisionPills) {
+    mentionDivisionPills.addEventListener("keydown", (e) => {
+      if (!chatAutocompleteController.isOpen("mention")) return;
+      const chips = Array.from(mentionDivisionPills.querySelectorAll(".mention-div-chip"));
+      const currentIdx = chips.indexOf(document.activeElement);
+
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        chatAutocompleteController.close("mention", { restoreFocus: true });
+      } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        const options = chatAutocompleteController.getOptions("mention");
+        if (options.length > 1) {
+          chatAutocompleteController.moveActive("mention", e.key === "ArrowDown" ? 1 : -1);
+          activeMentionIndex = chatAutocompleteController.getActiveIndex("mention");
+        } else {
+          chatAutocompleteController.syncActiveItem("mention");
+          activeMentionIndex = chatAutocompleteController.getActiveIndex("mention");
+        }
+        chatInput.focus();
+      } else if (e.key === "Tab") {
+        if (!e.shiftKey && currentIdx === chips.length - 1) {
+          e.preventDefault();
+          chatInput.focus();
+        } else if (e.shiftKey && currentIdx === 0) {
+          e.preventDefault();
+          chatInput.focus();
+        }
       }
     });
   }
@@ -1394,19 +1696,19 @@ function setupMentionAutocomplete() {
     const inserted = `@${handle} `;
     chatInput.value = before + inserted + after;
     const nextCursor = (before + inserted).length;
-    mentionAgentsPopup.classList.add("hidden");
+    chatAutocompleteController.close("mention", { restoreFocus: true });
     currentMentionRange = null;
-    chatInput.focus();
     chatInput.setSelectionRange(nextCursor, nextCursor);
     chatInput.style.height = "auto";
     chatInput.style.height = `${Math.max(Math.min(chatInput.scrollHeight, 150), 42)}px`;
   }
 
-  function renderMentionList(queryText = "") {
+  function renderMentionList(queryText = "", { announceImmediate = false } = {}) {
     if (!agencyCatalogLoaded) {
       mentionAgentsList.innerHTML = `<div class="slash-item empty">Loading Agency Specialist catalog...</div>`;
+      chatAutocompleteController.syncActiveItem("mention", { scroll: false });
       loadAgencyCatalog().then(() => {
-        if (!mentionAgentsPopup.classList.contains("hidden")) {
+        if (chatAutocompleteController.isOpen("mention")) {
           renderDivisionChips();
           renderMentionList(queryText);
         }
@@ -1419,19 +1721,34 @@ function setupMentionAutocomplete() {
       mentionPopupTitle.textContent = `Specialist Agency Agents (${filtered.length} matching / ${agencyCatalog.length} total)`;
     }
 
+    const divDef = getDivisionDefinitions().find((d) => d.id === activeMentionDivision);
+    const divSuffix = activeMentionDivision !== "all" && divDef ? ` in ${divDef.announceLabel}` : "";
+
     mentionAgentsList.innerHTML = "";
     if (filtered.length === 0) {
       mentionAgentsList.innerHTML = `<div class="slash-item empty">No matching @agent found</div>`;
+      chatAutocompleteController.setActiveIndex("mention", 0, { sync: true, scroll: false });
+      activeMentionIndex = 0;
+      chatAutocompleteController.announce(
+        `No matching specialist agents found${divSuffix}.`,
+        { delayMs: announceImmediate ? 0 : 150 }
+      );
       return;
     }
 
-    activeMentionIndex = Math.min(activeMentionIndex, filtered.length - 1);
-    if (activeMentionIndex < 0) activeMentionIndex = 0;
+    let nextIdx = Math.min(chatAutocompleteController.getActiveIndex("mention"), filtered.length - 1);
+    if (nextIdx < 0) nextIdx = 0;
+    chatAutocompleteController.setActiveIndex("mention", nextIdx, { sync: false });
+    activeMentionIndex = nextIdx;
 
     filtered.forEach((ag, idx) => {
       const handle = ag.short_alias || ag.id;
       const el = document.createElement("div");
-      el.className = `slash-item ${idx === activeMentionIndex ? "active" : ""}`;
+      const isSelected = idx === nextIdx;
+      el.id = chatAutocompleteController.getOptionId("mention", idx);
+      el.setAttribute("role", "option");
+      el.setAttribute("aria-selected", isSelected ? "true" : "false");
+      el.className = `slash-item ${isSelected ? "active" : ""}`;
       el.dataset.handle = handle;
       el.innerHTML = `
         <div class="slash-item-left" style="min-width: 0; flex: 1;">
@@ -1450,69 +1767,80 @@ function setupMentionAutocomplete() {
         insertMentionHandle(handle);
       });
       el.addEventListener("mouseenter", () => {
+        chatAutocompleteController.setActiveIndex("mention", idx, { scroll: false });
         activeMentionIndex = idx;
-        updateActiveMentionItem();
       });
       mentionAgentsList.appendChild(el);
     });
+
+    chatAutocompleteController.syncActiveItem("mention", { scroll: false });
+    chatAutocompleteController.announce(
+      `${filtered.length} matching specialist ${filtered.length === 1 ? "agent" : "agents"}${divSuffix}.`,
+      { delayMs: announceImmediate ? 0 : 150 }
+    );
   }
 
   function refreshMentionPopup() {
     const det = detectMentionAtCursor();
     if (det) {
       currentMentionRange = det;
+      chatAutocompleteController.setActiveIndex("mention", 0, { sync: false });
       activeMentionIndex = 0;
-      if (slashCommandsPopup) slashCommandsPopup.classList.add("hidden");
+      chatAutocompleteController.open("mention");
       renderDivisionChips();
       renderMentionList(det.query);
-      mentionAgentsPopup.classList.remove("hidden");
     } else {
       currentMentionRange = null;
-      mentionAgentsPopup.classList.add("hidden");
+      chatAutocompleteController.close("mention");
     }
   }
 
   chatInput.addEventListener("input", refreshMentionPopup);
   chatInput.addEventListener("click", refreshMentionPopup);
   chatInput.addEventListener("keydown", (e) => {
-    if (mentionAgentsPopup.classList.contains("hidden")) return;
-    const items = mentionAgentsList.querySelectorAll(".slash-item:not(.empty)");
-    if (!items.length) {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        mentionAgentsPopup.classList.add("hidden");
-      }
+    if (!chatAutocompleteController.isOpen("mention")) return;
+
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      chatAutocompleteController.close("mention", { restoreFocus: true });
       return;
     }
+
+    if (e.key === "Tab" && !e.shiftKey) {
+      const targetChip =
+        mentionDivisionPills &&
+        (mentionDivisionPills.querySelector('.mention-div-chip[aria-pressed="true"]') ||
+          mentionDivisionPills.querySelector(".mention-div-chip"));
+      if (targetChip) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        targetChip.focus();
+        return;
+      }
+    }
+
+    const items = chatAutocompleteController.getOptions("mention");
+    if (!items.length) return;
 
     if (e.key === "ArrowDown") {
       e.preventDefault();
       e.stopImmediatePropagation();
-      activeMentionIndex = (activeMentionIndex + 1) % items.length;
-      updateActiveMentionItem();
+      chatAutocompleteController.moveActive("mention", 1);
+      activeMentionIndex = chatAutocompleteController.getActiveIndex("mention");
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
       e.stopImmediatePropagation();
-      activeMentionIndex = (activeMentionIndex - 1 + items.length) % items.length;
-      updateActiveMentionItem();
-    } else if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) {
-      const activeEl = mentionAgentsList.querySelector(".slash-item.active");
+      chatAutocompleteController.moveActive("mention", -1);
+      activeMentionIndex = chatAutocompleteController.getActiveIndex("mention");
+    } else if (e.key === "Enter" && !e.shiftKey) {
+      const activeEl = chatAutocompleteController.getActiveOption("mention");
       const h = activeEl ? activeEl.dataset.handle : "";
       if (h) {
         e.preventDefault();
         e.stopImmediatePropagation();
         insertMentionHandle(h);
       }
-    } else if (e.key === "Escape") {
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      mentionAgentsPopup.classList.add("hidden");
-    }
-  });
-
-  document.addEventListener("click", (e) => {
-    if (!mentionAgentsPopup.contains(e.target) && e.target !== chatInput) {
-      mentionAgentsPopup.classList.add("hidden");
     }
   });
 }
@@ -2086,8 +2414,8 @@ function setupChat() {
       stopCurrentChatGeneration();
       return;
     }
-    if (slashCommandsPopup && !slashCommandsPopup.classList.contains("hidden")) {
-      slashCommandsPopup.classList.add("hidden");
+    if (chatAutocompleteController.isAnyOpen()) {
+      chatAutocompleteController.closeAll();
     }
     const prompt = chatInput.value.trim();
     if (!prompt && currentChatAttachments.length === 0) return;
