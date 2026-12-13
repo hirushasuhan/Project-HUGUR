@@ -516,5 +516,193 @@ class TestCloudAISSRFAndHeaders(unittest.TestCase, _TempEnvMixin):
             self.assertIsNone(spoof_req.get_header("X-goog-api-key"))
 
 
+class TestSearchWebShortCircuitAndParallelFallbacks(unittest.TestCase, _TempEnvMixin):
+    def setUp(self) -> None:
+        self._setup_temp_dirs()
+
+    def tearDown(self) -> None:
+        self._teardown_temp_dirs()
+
+    @staticmethod
+    def _make_resp(body: bytes):
+        class _Resp:
+            def read(self, n: int = -1):
+                if n is None or n < 0:
+                    return body
+                return body[:n]
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        return _Resp()
+
+    def test_full_tier1_response_issues_single_http_request(self) -> None:
+        ddg_html = "".join(
+            f"<a class='result-link' href='https://example.com/{i}'>Result {i}</a>"
+            f"<td class='result-snippet'>Clean factual snippet {i}.</td>"
+            for i in range(1, 6)
+        ).encode("utf-8")
+        seen_urls = []
+
+        def _fake_urlopen(req, timeout=6.0):
+            url = req.full_url if isinstance(req, urllib.request.Request) else str(req)
+            seen_urls.append(url)
+            return self._make_resp(ddg_html)
+
+        with patch.object(internet_service, "validate_url", return_value=(None, ["93.184.216.34"])), \
+             patch("urllib.request.urlopen", side_effect=_fake_urlopen):
+            ok, msg, results = internet_service.search_web("who is the quantum llm research paper", max_results=5)
+            self.assertTrue(ok)
+            self.assertEqual(len(results), 5)
+            self.assertIn("Result 1", msg)
+            self.assertEqual(len(seen_urls), 1)
+            self.assertIn("lite.duckduckgo.com", seen_urls[0])
+
+    def test_tier1_secondary_short_circuits_before_fallbacks(self) -> None:
+        primary_html = (
+            b"<a class='result-link' href='https://example.com/1'>Primary One</a>"
+            b"<td class='result-snippet'>Primary snippet one.</td>"
+        )
+        secondary_html = (
+            b"<a class='result-link' href='https://example.com/2'>Secondary Two</a>"
+            b"<td class='result-snippet'>Secondary snippet two.</td>"
+            b"<a class='result-link' href='https://example.com/3'>Secondary Three</a>"
+            b"<td class='result-snippet'>Secondary snippet three.</td>"
+        )
+        seen_urls = []
+
+        def _fake_urlopen(req, timeout=6.0):
+            url = req.full_url if isinstance(req, urllib.request.Request) else str(req)
+            seen_urls.append(url)
+            if len(seen_urls) == 1:
+                return self._make_resp(primary_html)
+            return self._make_resp(secondary_html)
+
+        with patch.object(internet_service, "validate_url", return_value=(None, ["93.184.216.34"])), \
+             patch("urllib.request.urlopen", side_effect=_fake_urlopen):
+            ok, _msg, results = internet_service.search_web("who is the president of France", max_results=3)
+            self.assertTrue(ok)
+            self.assertEqual([r["title"] for r in results], ["Primary One", "Secondary Two", "Secondary Three"])
+            self.assertEqual(len(seen_urls), 2)
+
+    def test_out_of_order_fallbacks_merge_in_canonical_tier_order_and_deduplicate(self) -> None:
+        import time
+
+        def _fake_urlopen(req, timeout=6.0):
+            url = req.full_url if isinstance(req, urllib.request.Request) else str(req)
+            if "lite.duckduckgo.com" in url:
+                return self._make_resp(b"<html>empty</html>")
+            if "en.wikipedia.org/api/rest_v1/page/summary" in url:
+                time.sleep(0.12)
+                return self._make_resp(json.dumps({
+                    "title": "Shared Topic",
+                    "extract": "Canonical Wikipedia summary extract.",
+                    "content_urls": {"desktop": {"page": "https://en.wikipedia.org/wiki/Shared_Topic"}},
+                }).encode("utf-8"))
+            if "en.wikipedia.org/w/api.php" in url:
+                time.sleep(0.08)
+                return self._make_resp(json.dumps({
+                    "query": {
+                        "search": [
+                            {"title": "shared topic", "snippet": "Duplicate lowercase title from Wiki search."},
+                            {"title": "Wiki Search Item", "snippet": "Unique snippet from Wiki search."},
+                        ]
+                    }
+                }).encode("utf-8"))
+            if "wikidata.org" in url:
+                time.sleep(0.04)
+                return self._make_resp(json.dumps({
+                    "search": [
+                        {"id": "Q1", "label": "Entity One", "description": "Wikidata description."},
+                    ]
+                }).encode("utf-8"))
+            if "hn.algolia.com" in url:
+                # Finishes fastest, must still appear after Wikipedia and Wikidata
+                return self._make_resp(json.dumps({
+                    "hits": [
+                        {"title": "SHARED TOPIC", "url": "https://hn.example/dup", "points": 99, "author": "a", "created_at": "2026-01-01"},
+                        {"title": "HN Story Item", "url": "https://hn.example/story", "points": 50, "author": "b", "created_at": "2026-01-01"},
+                    ]
+                }).encode("utf-8"))
+            if "api.duckduckgo.com" in url:
+                return self._make_resp(json.dumps({
+                    "Heading": "DDG Instant Item",
+                    "AbstractText": "Instant answer fallback snippet.",
+                    "AbstractURL": "https://duckduckgo.com/instant",
+                }).encode("utf-8"))
+            return self._make_resp(b"{}")
+
+        with patch.object(internet_service, "validate_url", return_value=(None, ["93.184.216.34"])), \
+             patch("urllib.request.urlopen", side_effect=_fake_urlopen):
+            ok, _msg, results = internet_service.search_web("quantum", max_results=5, timeout=4.0)
+            self.assertTrue(ok)
+            self.assertEqual(
+                [r["title"] for r in results],
+                [
+                    "Shared Topic",
+                    "Wiki Search Item",
+                    "Entity One (Wikidata Q1)",
+                    "HN Story Item",
+                    "DDG Instant Item",
+                ],
+            )
+            self.assertEqual(results[0]["source"], "Wikipedia")
+            self.assertEqual(results[0]["snippet"], "Canonical Wikipedia summary extract.")
+
+    def test_straggler_fallback_does_not_block_past_deadline(self) -> None:
+        import time
+
+        release_straggler = threading.Event()
+
+        def _fake_urlopen(req, timeout=6.0):
+            url = req.full_url if isinstance(req, urllib.request.Request) else str(req)
+            if "lite.duckduckgo.com" in url:
+                return self._make_resp(b"<html>empty</html>")
+            if "en.wikipedia.org/api/rest_v1/page/summary" in url:
+                release_straggler.wait(timeout=3.0)
+                return self._make_resp(b"{}")
+            if "en.wikipedia.org/w/api.php" in url:
+                return self._make_resp(json.dumps({
+                    "query": {"search": [{"title": "Fast Wiki Result", "snippet": "Returned before deadline."}]}
+                }).encode("utf-8"))
+            return self._make_resp(b"{}")
+
+        try:
+            with patch.object(internet_service, "validate_url", return_value=(None, ["93.184.216.34"])), \
+                 patch("urllib.request.urlopen", side_effect=_fake_urlopen):
+                t0 = time.monotonic()
+                ok, _msg, results = internet_service.search_web("fastquery", max_results=5, timeout=0.25)
+                elapsed = time.monotonic() - t0
+                self.assertTrue(ok)
+                self.assertEqual([r["title"] for r in results], ["Fast Wiki Result"])
+                self.assertLess(elapsed, 1.0, f"search_web blocked on straggler thread ({elapsed:.2f}s)")
+        finally:
+            release_straggler.set()
+
+    def test_offline_mode_spawns_no_requests_or_thread_pool(self) -> None:
+        internet_service.set_internet_enabled(False)
+        with patch("urllib.request.urlopen") as mock_open, \
+             patch("concurrent.futures.ThreadPoolExecutor") as mock_pool:
+            ok, msg, results = internet_service.search_web("quantum research paper")
+            self.assertFalse(ok)
+            self.assertIn("Internet access is disabled", msg)
+            self.assertEqual(results, [])
+            mock_open.assert_not_called()
+            mock_pool.assert_not_called()
+
+    def test_guarded_urlopen_caches_openers_by_allow_private(self) -> None:
+        internet_service._GUARDED_OPENERS.clear()
+        op_pub_1 = internet_service._get_guarded_opener(allow_private=False)
+        op_pub_2 = internet_service._get_guarded_opener(allow_private=False)
+        op_priv_1 = internet_service._get_guarded_opener(allow_private=True)
+        op_priv_2 = internet_service._get_guarded_opener(allow_private=True)
+        self.assertIs(op_pub_1, op_pub_2)
+        self.assertIs(op_priv_1, op_priv_2)
+        self.assertIsNot(op_pub_1, op_priv_1)
+
+
 if __name__ == "__main__":
     unittest.main()
