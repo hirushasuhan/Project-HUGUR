@@ -819,6 +819,114 @@ class TestTernaryBonsaiAndImageGeneration(unittest.TestCase):
                 self.assertTrue(ok2)
                 self.assertNotIn("--no-kv-offload", captured_cmds[-1])
 
+    def test_assess_model_hardware_fit_hoisted_vs_direct_parity_all_modes(self) -> None:
+        cases = [
+            # (expected_mode, model_name, size_gb, avail_ram_mb, vram_mb)
+            ("GPU_FULL", "ternary-bonsai-2.5-27b-q2_0", 7.15, 16000.0, 12288),
+            ("HYBRID_GPU_RAM_OFFLOAD", "ternary-bonsai-2.5-27b-q2_0", 7.15, 8000.0, 6144),
+            ("CPU_RAM_ONLY", "ternary-bonsai-2.5-27b-q2_0", 7.15, 12000.0, None),
+            ("LOW_HEADROOM_WARN", "ternary-bonsai-2.5-27b-q2_0", 7.15, 900.0, 4096),
+            ("LOW_HEADROOM_WARN", "ternary-bonsai-2.5-27b-q2_0", 7.15, 900.0, None),
+        ]
+        for expected_mode, model_name, size_gb, avail_ram_mb, vram_mb in cases:
+            snap = {"avail_ram_mb": avail_ram_mb}
+            with patch.object(local_sidecars.hardware_telemetry.HardwareTelemetry, "get_system_snapshot", return_value=snap) as snap_mock, \
+                 patch.object(local_sidecars, "_detect_nvidia_vram_mb", return_value=vram_mb) as vram_mock:
+                direct = local_sidecars.assess_model_hardware_fit(model_name, size_gb)
+                self.assertEqual(snap_mock.call_count, 1)
+                self.assertEqual(vram_mock.call_count, 1)
+
+            with patch.object(local_sidecars.hardware_telemetry.HardwareTelemetry, "get_system_snapshot", side_effect=AssertionError("should not probe RAM")), \
+                 patch.object(local_sidecars, "_detect_nvidia_vram_mb", side_effect=AssertionError("should not probe VRAM")):
+                hoisted = local_sidecars.assess_model_hardware_fit(
+                    model_name,
+                    size_gb,
+                    avail_ram_mb=avail_ram_mb,
+                    vram_mb=vram_mb,
+                )
+
+            self.assertEqual(direct.fit_mode, expected_mode)
+            self.assertEqual(hoisted, direct)
+            self.assertEqual(hoisted.to_dict(), direct.to_dict())
+
+    def test_load_recommended_catalog_hoists_hardware_probe_once_or_zero(self) -> None:
+        import json
+        repo_root = str(Path(__file__).resolve().parent.parent.parent)
+        if repo_root not in sys.path:
+            sys.path.insert(0, repo_root)
+        from desktop import bridge_server
+
+        ls_mod = bridge_server._local_sidecars_mod
+        snap = {"avail_ram_mb": 12288.0}
+
+        with tempfile.TemporaryDirectory() as td:
+            # 1. With 6 matching sidecar models, probes execute exactly once
+            cfg_many = Path(td) / "catalog_many.json"
+            many_items = [
+                {"name": "Llama 3.2 3B", "tag": "llama3.2:3b", "runtime": "ollama", "size_gb": 2.0},
+            ] + [
+                {
+                    "name": f"ternary-bonsai-2.5-27b-q2_0-{i}",
+                    "tag": f"ternary-bonsai-2.5-27b-q2_0-{i}",
+                    "runtime": "llama.cpp-ternary" if i % 2 == 0 else "stable-diffusion.cpp",
+                    "size_gb": 7.15 if i % 2 == 0 else 6.8,
+                }
+                for i in range(6)
+            ]
+            cfg_many.write_text(json.dumps(many_items), encoding="utf-8")
+
+            with patch.object(bridge_server, "get_recommended_catalog_path", return_value=cfg_many), \
+                 patch.object(bridge_server, "DEFAULT_RECOMMENDED_MODELS", []), \
+                 patch.object(ls_mod.hardware_telemetry.HardwareTelemetry, "get_system_snapshot", return_value=snap) as snap_mock, \
+                 patch.object(ls_mod, "_detect_nvidia_vram_mb", return_value=6144) as vram_mock:
+                recs = bridge_server.load_recommended_catalog(installed_names=set())
+
+            self.assertEqual(snap_mock.call_count, 1)
+            self.assertEqual(vram_mock.call_count, 1)
+            self.assertEqual(len(recs), 7)
+            self.assertNotIn("vram_fit", recs[0])
+            for rec in recs[1:]:
+                self.assertIn("vram_fit", rec)
+                self.assertEqual(rec["vram_fit"]["fit_mode"], "HYBRID_GPU_RAM_OFFLOAD")
+
+            # 2. With zero matching sidecar models, probes execute zero times
+            cfg_none = Path(td) / "catalog_none.json"
+            none_items = [
+                {"name": "Llama 3.2 3B", "tag": "llama3.2:3b", "runtime": "ollama", "size_gb": 2.0},
+                {"name": "No Size Sidecar", "tag": "nosize", "runtime": "llama.cpp", "size_gb": 0},
+            ]
+            cfg_none.write_text(json.dumps(none_items), encoding="utf-8")
+
+            with patch.object(bridge_server, "get_recommended_catalog_path", return_value=cfg_none), \
+                 patch.object(bridge_server, "DEFAULT_RECOMMENDED_MODELS", []), \
+                 patch.object(ls_mod.hardware_telemetry.HardwareTelemetry, "get_system_snapshot", return_value=snap) as snap_mock_zero, \
+                 patch.object(ls_mod, "_detect_nvidia_vram_mb", return_value=6144) as vram_mock_zero:
+                recs_none = bridge_server.load_recommended_catalog(installed_names=set())
+
+            self.assertEqual(snap_mock_zero.call_count, 0)
+            self.assertEqual(vram_mock_zero.call_count, 0)
+            self.assertEqual(len(recs_none), 2)
+            for rec in recs_none:
+                self.assertNotIn("vram_fit", rec)
+
+    def test_sidecar_status_summary_hoists_hardware_probe(self) -> None:
+        mgr = local_sidecars.SidecarRuntimeManager()
+        snap = {"avail_ram_mb": 16384.0}
+        with patch.object(local_sidecars, "find_llama_server_binary", return_value=None), \
+             patch.object(local_sidecars, "find_sd_cpp_binary", return_value=None), \
+             patch.object(mgr, "list_installed_gguf_models", return_value=[]), \
+             patch.object(mgr, "list_installed_local_image_models", return_value=[]), \
+             patch.object(mgr, "is_llama_server_running", return_value=False), \
+             patch.object(local_sidecars.hardware_telemetry.HardwareTelemetry, "get_system_snapshot", return_value=snap) as snap_mock, \
+             patch.object(local_sidecars, "_detect_nvidia_vram_mb", return_value=8192) as vram_mock:
+            summary = mgr.sidecar_status_summary()
+
+        self.assertEqual(snap_mock.call_count, 1)
+        self.assertEqual(vram_mock.call_count, 1)
+        self.assertIn("ternary_bonsai_2_5", summary["hardware_fit"])
+        self.assertIn("flux_1_schnell_q4", summary["hardware_fit"])
+        self.assertEqual(summary["hardware_fit"]["flux_1_schnell_q4"]["fit_mode"], "GPU_FULL")
+
 
 if __name__ == "__main__":
     unittest.main()

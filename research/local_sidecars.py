@@ -602,11 +602,35 @@ class HardwareFitAssessment:
         return asdict(self)
 
 
-def assess_model_hardware_fit(model_name: str, size_gb: float) -> HardwareFitAssessment:
-    """Computes VRAM + RAM fit & accurate layer offload using real model block count."""
-    snap = hardware_telemetry.HardwareTelemetry().get_system_snapshot()
+_UNSET: Any = object()
+
+
+def probe_hardware_fit_inputs() -> Tuple[float, Optional[int]]:
+    """Probes host available RAM (MB) and NVIDIA VRAM (MB) once without CPU sleep."""
+    snap = hardware_telemetry.HardwareTelemetry(cpu_sample_ms=0).get_system_snapshot()
     avail_ram_mb = float(snap.get("avail_ram_mb") or 0.0)
     vram_mb = _detect_nvidia_vram_mb()
+    return avail_ram_mb, vram_mb
+
+
+def assess_model_hardware_fit(
+    model_name: str,
+    size_gb: float,
+    *,
+    avail_ram_mb: Any = _UNSET,
+    vram_mb: Any = _UNSET,
+) -> HardwareFitAssessment:
+    """Computes VRAM + RAM fit & accurate layer offload using real model block count."""
+    if avail_ram_mb is _UNSET and vram_mb is _UNSET:
+        avail_ram_mb, vram_mb = probe_hardware_fit_inputs()
+    else:
+        if avail_ram_mb is _UNSET:
+            snap = hardware_telemetry.HardwareTelemetry(cpu_sample_ms=0).get_system_snapshot()
+            avail_ram_mb = float(snap.get("avail_ram_mb") or 0.0)
+        else:
+            avail_ram_mb = float(avail_ram_mb or 0.0)
+        if vram_mb is _UNSET:
+            vram_mb = _detect_nvidia_vram_mb()
     needed_mb = float(size_gb) * 1024.0 + 768.0
     total_layers = _estimate_model_layers(model_name)
 
@@ -1242,6 +1266,38 @@ class SidecarRuntimeManager:
             return False, f"Local image generation error: {re.sub(r'[A-Za-z]:\\\\Users\\\\[^\\\\\\s]+', '<user>', str(exc))}", None, None
 
 
+    def sidecar_status_summary(self) -> Dict[str, Any]:
+        """Returns clean hardware fit + installed binary + model summary for UI & Router."""
+        llama_bin = find_llama_server_binary()
+        sd_bin = find_sd_cpp_binary()
+        ggufs = self.list_installed_gguf_models()
+        img_models = self.list_installed_local_image_models()
+        avail_ram_mb, vram_mb = probe_hardware_fit_inputs()
+        bonsai_fit = assess_model_hardware_fit(
+            "ternary-bonsai-2.5-27b-q2_0",
+            7.67,
+            avail_ram_mb=avail_ram_mb,
+            vram_mb=vram_mb,
+        ).to_dict()
+        flux_fit = assess_model_hardware_fit(
+            "flux-1-schnell-q4",
+            6.8,
+            avail_ram_mb=avail_ram_mb,
+            vram_mb=vram_mb,
+        ).to_dict()
+        return {
+            "llama_cpp_available": llama_bin is not None,
+            "llama_cpp_running": self.is_llama_server_running(timeout=0.3),
+            "sd_cpp_available": sd_bin is not None,
+            "installed_gguf": ggufs,
+            "installed_local_image": img_models,
+            "hardware_fit": {
+                "ternary_bonsai_2_5": bonsai_fit,
+                "flux_1_schnell_q4": flux_fit,
+            },
+        }
+
+
 def _format_sdcpp_friendly_error(raw_log: str, model_tag: str = "") -> str:
     """Extracts user-friendly actionable error from sd-cli output without exposing raw CUDA/DLL paths."""
     txt = (raw_log or "").strip()
@@ -1263,23 +1319,3 @@ def _format_sdcpp_friendly_error(raw_log: str, model_tag: str = "") -> str:
     cleaned_line = re.sub(r"\s*---\s*[A-Za-z0-9_.-]+\.(?:cpp|hpp):\d+$", "", cleaned_line)
     cleaned_line = re.sub(r"(?:[A-Za-z]:)?(?:\\\\|/)?(?:Users|home)(?:\\\\|/)[^\\\\/\s]+", "<user>", cleaned_line)
     return f"Could not generate image with '{model_tag or 'local engine'}': {cleaned_line[:180]}"
-
-    def sidecar_status_summary(self) -> Dict[str, Any]:
-        """Returns clean hardware fit + installed binary + model summary for UI & Router."""
-        llama_bin = find_llama_server_binary()
-        sd_bin = find_sd_cpp_binary()
-        ggufs = self.list_installed_gguf_models()
-        img_models = self.list_installed_local_image_models()
-        bonsai_fit = assess_model_hardware_fit("ternary-bonsai-2.5-27b-q2_0", 7.67).to_dict()
-        flux_fit = assess_model_hardware_fit("flux-1-schnell-q4", 6.8).to_dict()
-        return {
-            "llama_cpp_available": llama_bin is not None,
-            "llama_cpp_running": self.is_llama_server_running(timeout=0.3),
-            "sd_cpp_available": sd_bin is not None,
-            "installed_gguf": ggufs,
-            "installed_local_image": img_models,
-            "hardware_fit": {
-                "ternary_bonsai_2_5": bonsai_fit,
-                "flux_1_schnell_q4": flux_fit,
-            },
-        }
