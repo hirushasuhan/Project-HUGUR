@@ -176,7 +176,7 @@ def update_pai_installation():
     try:
         sys.path.insert(0, str(repo_root))
         from packaging.build_launcher import build_launcher
-        built_pai = build_launcher(bin_dir / "pai.exe")
+        built_pai = build_launcher(bin_dir / "pai.exe", core_binary=bin_dir / "pai-core.exe")
         shutil.copy2(built_pai, bin_dir / "hugur.exe")
         stale_cmd = bin_dir / "hugur.cmd"
         if stale_cmd.is_file():

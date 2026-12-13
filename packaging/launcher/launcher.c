@@ -6,11 +6,12 @@
  *
  * Responsibilities:
  *  1. Resolve installation root relative to launcher location (bin\pai.exe or pai.exe).
- *  2. Load and parse manifest.json to extract the pinned SHA-256 of bin\pai-core.exe.
- *  3. Verify bin\pai-core.exe SHA-256 against manifest before execution (fail-closed).
+ *  2. Verify bin\pai-core.exe SHA-256 against compile-time PAI_PINNED_CORE_SHA256 (fail-closed).
+ *  3. Invoke bin\pai-core.exe --verify-release <install_root> to verify Ed25519 manifest.sig,
+ *     Constitution hash, path safety, file digests, and absence of unlisted files.
  *  4. Enforce security boundary:
  *     - Set PAI_CORE_BIN to <install_root>\bin\pai-core.exe.
- *     - Set PAI_CORE_SHA256 to the pinned hash (overrides user environment, Finding BE).
+ *     - Set PAI_CORE_SHA256 to the compile-time pinned hash (overrides user environment, Finding BE).
  *     - Set PAI_INSTALL_DIR to <install_root>.
  *     - Clear dangerous Python variables: PYTHONPATH, PYTHONHOME, PYTHONSTARTUP.
  *  5. Discover Python runtime:
@@ -42,6 +43,13 @@
 #define PAI_MAX_PATH 32768
 #define SHA256_HEX_LEN 64
 #define SHA256_BYTE_LEN 32
+
+#ifndef PAI_PINNED_CORE_SHA256
+#error "PAI_PINNED_CORE_SHA256 must be defined at compile time (64-char hex SHA-256 of pai-core.exe)"
+#endif
+
+#define PAI_STR_HELPER(x) #x
+#define PAI_STR(x) PAI_STR_HELPER(x)
 
 /* Helper: print wide error message to stderr */
 static void print_error(const wchar_t *msg) {
@@ -218,96 +226,106 @@ static BOOL extract_tag_or_version_from_manifest(const wchar_t *manifest_path, w
 }
 
 /*
- * Parse manifest.json to extract the SHA-256 for bin/pai-core.exe.
- * Defends against decoy entries by locating the "files" object boundary first (Finding BR).
+ * Extract and validate the compile-time pinned SHA-256 of bin\pai-core.exe.
+ * Handles both quoted (-DPAI_PINNED_CORE_SHA256="...") and unquoted macro forms
+ * across GCC, Clang, and MSVC command-line parsers.
  */
-static BOOL extract_core_sha256_from_manifest(const wchar_t *manifest_path, char *sha256_out) {
-    HANDLE hFile = CreateFileW(manifest_path, GENERIC_READ, FILE_SHARE_READ, NULL,
-                               OPEN_EXISTING, 0, NULL);
-    if (hFile == INVALID_HANDLE_VALUE) {
+static BOOL get_pinned_core_sha256(char *sha256_out) {
+    const char *raw = PAI_STR(PAI_PINNED_CORE_SHA256);
+    size_t len = strlen(raw);
+    while (len >= 2 && raw[0] == '"' && raw[len - 1] == '"') {
+        raw++;
+        len -= 2;
+    }
+    if (len != SHA256_HEX_LEN) {
         return FALSE;
     }
-
-    LARGE_INTEGER size;
-    if (!GetFileSizeEx(hFile, &size) || size.QuadPart > 10 * 1024 * 1024 || size.QuadPart < 32) {
-        CloseHandle(hFile);
-        return FALSE;
-    }
-
-    DWORD file_size = (DWORD)size.QuadPart;
-    char *buf = (char *)malloc(file_size + 1);
-    if (!buf) {
-        CloseHandle(hFile);
-        return FALSE;
-    }
-
-    DWORD bytesRead = 0;
-    if (!ReadFile(hFile, buf, file_size, &bytesRead, NULL) || bytesRead != file_size) {
-        free(buf);
-        CloseHandle(hFile);
-        return FALSE;
-    }
-    CloseHandle(hFile);
-    buf[file_size] = '\0';
-
-    /* Locate "files" dictionary boundary */
-    const char *files_sec = strstr(buf, "\"files\"");
-    if (!files_sec) {
-        free(buf);
-        return FALSE;
-    }
-
-    /* From files_sec, find exact key "bin/pai-core.exe" or "bin\\pai-core.exe" */
-    const char *key1 = "\"bin/pai-core.exe\"";
-    const char *pos = strstr(files_sec, key1);
-    if (!pos) {
-        const char *key2 = "\"bin\\\\pai-core.exe\"";
-        pos = strstr(files_sec, key2);
-    }
-    if (!pos) {
-        free(buf);
-        return FALSE;
-    }
-
-    /* From key pos, find "sha256" within the file object */
-    const char *sha_key = "\"sha256\"";
-    const char *sha_pos = strstr(pos, sha_key);
-    if (!sha_pos) {
-        free(buf);
-        return FALSE;
-    }
-
-    /* Verify sha_pos is within the same JSON object (before the next file key or closing brace) */
-    const char *obj_close = strchr(pos, '}');
-    if (obj_close && sha_pos > obj_close) {
-        free(buf);
-        return FALSE;
-    }
-
-    /* Locate opening quote of sha256 value */
-    const char *val_start = strchr(sha_pos + strlen(sha_key), '"');
-    if (!val_start) {
-        free(buf);
-        return FALSE;
-    }
-    val_start++; /* skip opening quote */
-
-    /* Verify 64 hex characters followed by closing quote */
     for (int i = 0; i < SHA256_HEX_LEN; i++) {
-        char c = val_start[i];
+        char c = raw[i];
         if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) {
-            free(buf);
             return FALSE;
         }
         sha256_out[i] = (char)tolower((unsigned char)c);
     }
-    if (val_start[SHA256_HEX_LEN] != '"') {
-        free(buf);
+    sha256_out[SHA256_HEX_LEN] = '\0';
+    return TRUE;
+}
+
+/*
+ * Delegate full Ed25519 manifest.sig, Constitution, path safety, file digest,
+ * and unlisted-file verification to the SHA-256-verified pai-core.exe binary.
+ */
+static BOOL verify_release_with_core(const wchar_t *core_bin_path, const wchar_t *install_root) {
+    size_t cmd_len = wcslen(core_bin_path) + wcslen(install_root) + 64;
+    wchar_t *verify_cmdline = (wchar_t *)malloc(cmd_len * sizeof(wchar_t));
+    if (!verify_cmdline) {
+        print_error(L"Out of memory allocating release verification command line.");
         return FALSE;
     }
-    sha256_out[SHA256_HEX_LEN] = '\0';
 
-    free(buf);
+    _snwprintf(verify_cmdline, cmd_len, L"\"%ls\" --verify-release \"%ls\"", core_bin_path, install_root);
+    verify_cmdline[cmd_len - 1] = L'\0';
+
+    SECURITY_ATTRIBUTES sa;
+    ZeroMemory(&sa, sizeof(sa));
+    sa.nLength = sizeof(sa);
+    sa.bInheritHandle = TRUE;
+
+    /* Redirect verifier stdout to NUL so JSON CLI commands (e.g. doctor --json) keep clean stdout. */
+    HANDLE hNul = CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                              &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+    ZeroMemory(&si, sizeof(si));
+    si.cb = sizeof(si);
+    ZeroMemory(&pi, sizeof(pi));
+
+    if (hNul != INVALID_HANDLE_VALUE) {
+        si.dwFlags = STARTF_USESTDHANDLES;
+        si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+        si.hStdOutput = hNul;
+        si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+    }
+
+    BOOL created = CreateProcessW(
+        core_bin_path,
+        verify_cmdline,
+        NULL,
+        NULL,
+        TRUE,
+        0,
+        NULL,
+        NULL,
+        &si,
+        &pi
+    );
+
+    free(verify_cmdline);
+    if (hNul != INVALID_HANDLE_VALUE) {
+        CloseHandle(hNul);
+    }
+
+    if (!created) {
+        DWORD err = GetLastError();
+        fwprintf(stderr, L"[PAI Launcher Error] Failed to execute pai-core.exe --verify-release (error code %lu).\n", err);
+        fflush(stderr);
+        return FALSE;
+    }
+
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD exit_code = 1;
+    GetExitCodeProcess(pi.hProcess, &exit_code);
+
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+
+    if (exit_code != 0) {
+        fwprintf(stderr, L"[PAI Launcher Error] Release verification failed (pai-core --verify-release exited with code %lu).\n", exit_code);
+        fflush(stderr);
+        return FALSE;
+    }
+
     return TRUE;
 }
 
@@ -378,14 +396,14 @@ int wmain(int argc, wchar_t *argv[]) {
         }
     }
 
-    /* 3. Parse manifest.json and extract expected pai-core.exe hash */
+    /* 3. Load compile-time pinned pai-core.exe SHA-256 */
     char expected_sha256[SHA256_HEX_LEN + 1];
-    if (!extract_core_sha256_from_manifest(manifest_path, expected_sha256)) {
-        print_error_f(L"Failed to read or parse bin/pai-core.exe SHA-256 in %ls", manifest_path);
+    if (!get_pinned_core_sha256(expected_sha256)) {
+        print_error(L"Invalid compile-time PAI_PINNED_CORE_SHA256 constant.");
         return 1;
     }
 
-    /* 4. Verify pai-core.exe existence and integrity */
+    /* 4. Verify pai-core.exe existence and integrity against compile-time pinned SHA-256 */
     wchar_t core_bin_path[PAI_MAX_PATH];
     _snwprintf(core_bin_path, PAI_MAX_PATH, L"%ls\\bin\\pai-core.exe", install_root);
     if (!file_exists(core_bin_path)) {
@@ -403,6 +421,11 @@ int wmain(int argc, wchar_t *argv[]) {
         fwprintf(stderr, L"[PAI Launcher Error] pai-core.exe SHA-256 verification failed (tampered or corrupt binary).\n");
         fwprintf(stderr, L"  Expected: %hs\n  Actual:   %hs\n", expected_sha256, actual_sha256);
         fflush(stderr);
+        return 1;
+    }
+
+    /* 4b. Delegate Ed25519 manifest.sig and release tree verification to verified pai-core.exe */
+    if (!verify_release_with_core(core_bin_path, install_root)) {
         return 1;
     }
 

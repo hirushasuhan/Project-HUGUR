@@ -243,12 +243,17 @@ def build_portable_zip(
     try:
         stage.mkdir(parents=True, exist_ok=True)
 
-        # 1. Build launcher executable in an isolated temporary location
+        # 1. Build launcher executable in an isolated temporary location (pinned to pai-core.exe)
         launcher_bin = None
         if platform == "win-x64":
+            resolved_core_bin = (
+                Path(binary_path).resolve()
+                if binary_path is not None
+                else (repo / "core" / "target" / "release" / "pai-core.exe")
+            )
             launcher_build_tmp = tempfile.mkdtemp(prefix="pai_build_launcher_")
             launcher_target = Path(launcher_build_tmp) / "pai.exe"
-            built_launcher = build_launcher(launcher_target)
+            built_launcher = build_launcher(launcher_target, core_binary=resolved_core_bin)
             launcher_bin = built_launcher
 
         # 2. Prepare extra files (install.bat and uninstall.bat)

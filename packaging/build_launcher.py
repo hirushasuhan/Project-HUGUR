@@ -12,17 +12,29 @@ fail-closed native PE executable (`pai.exe`).
 from __future__ import annotations
 
 import argparse
+import hashlib
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 logger = logging.getLogger("build_launcher")
 
 LAUNCHER_SRC = Path(__file__).resolve().parent / "launcher" / "launcher.c"
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def compute_sha256(path: Path) -> str:
+    """Computes lowercase hex SHA-256 digest of a file."""
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest().lower()
 
 
 class LauncherBuildError(Exception):
@@ -150,17 +162,43 @@ def verify_launcher_pe(binary_path: Path) -> None:
 
 def build_launcher(
     out_path: Path,
+    core_binary: Optional[Path | str] = None,
     source_path: Optional[Path] = None,
     compiler: Optional[str] = None,
     icon_path: Optional[Path] = None,
+    pinned_core_sha256: Optional[str] = None,
 ) -> Path:
     """
-    Compiles launcher.c into a native Windows executable at out_path.
+    Compiles launcher.c into a native Windows executable at out_path, pinning
+    PAI_PINNED_CORE_SHA256 at compile time from the built pai-core.exe binary.
     Optionally embeds an icon resource if an icon file and resource compiler are available.
     """
     src = Path(source_path) if source_path else LAUNCHER_SRC
     if not src.is_file():
         raise LauncherBuildError(f"Launcher source file not found at {src}")
+
+    if core_binary is not None:
+        core_bin_p = Path(core_binary).resolve()
+        if not core_bin_p.is_file():
+            raise LauncherBuildError(f"Core binary not found at {core_bin_p}")
+        core_sha256 = compute_sha256(core_bin_p)
+        if pinned_core_sha256 and pinned_core_sha256.lower() != core_sha256:
+            raise LauncherBuildError(
+                f"Provided pinned_core_sha256 ({pinned_core_sha256}) does not match "
+                f"core binary SHA-256 ({core_sha256})"
+            )
+    elif pinned_core_sha256 is not None:
+        core_sha256 = pinned_core_sha256.strip().lower()
+    else:
+        raise LauncherBuildError(
+            "build_launcher requires core_binary (path to built pai-core.exe) "
+            "or pinned_core_sha256 to embed PAI_PINNED_CORE_SHA256 at compile time."
+        )
+
+    if not _SHA256_RE.match(core_sha256):
+        raise LauncherBuildError(
+            f"Invalid PAI_PINNED_CORE_SHA256 value (expected 64 lowercase hex chars): {core_sha256!r}"
+        )
 
     target = Path(out_path).resolve()
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -219,9 +257,11 @@ def build_launcher(
     try:
         extra_objs = [str(res_obj)] if res_obj else []
         if comp_type in ("gcc", "clang"):
-            cmd = [comp_exec] + flags + [str(src)] + extra_objs + ["-o", str(target)]
+            pin_flag = f'-DPAI_PINNED_CORE_SHA256="{core_sha256}"'
+            cmd = [comp_exec, pin_flag] + flags + [str(src)] + extra_objs + ["-o", str(target)]
         elif comp_type == "cl":
-            cmd = [comp_exec] + flags + [str(src)] + extra_objs + [f"/Fe:{target}"]
+            pin_flag = f'/DPAI_PINNED_CORE_SHA256="{core_sha256}"'
+            cmd = [comp_exec, pin_flag] + flags + [str(src)] + extra_objs + [f"/Fe:{target}"]
         else:
             raise LauncherBuildError(f"Unsupported compiler type: {comp_type}")
 
@@ -255,6 +295,16 @@ def main() -> None:
         help="Target output executable path (e.g. dist/bin/pai.exe)",
     )
     parser.add_argument(
+        "--core-binary",
+        default=None,
+        help="Path to built pai-core.exe whose SHA-256 will be pinned into the launcher",
+    )
+    parser.add_argument(
+        "--pinned-core-sha256",
+        default=None,
+        help="Explicit 64-char hex SHA-256 to pin (alternative to --core-binary)",
+    )
+    parser.add_argument(
         "--compiler",
         "-c",
         default=None,
@@ -264,7 +314,12 @@ def main() -> None:
 
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     out_p = Path(args.out)
-    built = build_launcher(out_p, compiler=args.compiler)
+    built = build_launcher(
+        out_p,
+        core_binary=args.core_binary,
+        compiler=args.compiler,
+        pinned_core_sha256=args.pinned_core_sha256,
+    )
     print(f"Launcher built: {built} ({built.stat().st_size} bytes)")
 
 

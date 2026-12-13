@@ -286,7 +286,8 @@ class TestInstallerP5(unittest.TestCase):
 
         installer_path = Path(res["installer_path"])
         self.assertTrue(installer_path.is_file())
-        self.assertGreater(installer_path.stat().st_size, 10 * 1024 * 1024)
+        min_size = 10 * 1024 * 1024 if self.cached_python_zip.is_file() else 500 * 1024
+        self.assertGreater(installer_path.stat().st_size, min_size)
 
         # Validate PE properties
         pe_info = verify_installer_pe(installer_path)

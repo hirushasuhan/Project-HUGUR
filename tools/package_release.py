@@ -150,7 +150,7 @@ def package_release(version: str, channel: str, output_dir: Path) -> None:
             sys.path.insert(0, str(REPO_ROOT))
         from packaging.build_launcher import build_launcher
 
-        built_pai_exe = build_launcher(bin_dir / "pai.exe")
+        built_pai_exe = build_launcher(bin_dir / "pai.exe", core_binary=pai_core_bin)
         shutil.copy2(built_pai_exe, bin_dir / "hugur.exe")
         print(f"  [Built Native CLI Launchers]: bin/hugur.exe & bin/pai.exe ({built_pai_exe.stat().st_size:,} bytes)")
     except Exception as launcher_err:

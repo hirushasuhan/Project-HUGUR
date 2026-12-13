@@ -256,10 +256,11 @@ def build_inno_installer(
         resolved_payload = Path(temp_payload_ctx.name)
         logger.info("Building fresh payload from tag '%s' into %s", tag, resolved_payload)
 
-        # Build native launcher
+        # Build native launcher pinned to built pai-core.exe
+        core_bin_path = repo_root / "core" / "target" / "release" / "pai-core.exe"
         temp_launcher_ctx = tempfile.TemporaryDirectory(prefix="pai_launcher_")
         launcher_target = Path(temp_launcher_ctx.name) / "pai.exe"
-        built_launcher = build_launcher(launcher_target)
+        built_launcher = build_launcher(launcher_target, core_binary=core_bin_path)
 
         packaging_dir = repo_root / "packaging"
         extra_files = {
@@ -274,8 +275,7 @@ def build_inno_installer(
             repo_root=repo_root,
             out_dir=resolved_payload,
             tag=tag,
-            expected_binary_sha256=EXPECTED_BINARY_SHA256,
-            expected_core_tree=EXPECTED_CORE_TREE,
+            binary_path=core_bin_path,
             expected_research_tree=expected_research_tree,
             platform=platform,
             version=version,

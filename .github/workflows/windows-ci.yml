@@ -341,3 +341,75 @@ jobs:
               print(f'SUCCESS: All {result.testsRun} differential tests passed on Linux with PAI_USE_RUST_CORE={flag_val} ({len(result.skipped)} allowed skips).')
           "
 
+  packaging-ci:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'  # Pinned CI Python runtime (Finding DZ)
+
+      - name: Install Python dependencies
+        working-directory: research
+        run: |
+          python -m pip install --upgrade pip
+          if (Test-Path requirements.txt) { pip install -r requirements.txt }
+          pip install cryptography
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Ensure Deterministic C Compiler on PATH
+        shell: pwsh
+        run: |
+          $cc = Get-Command gcc, clang, cl -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $cc) {
+            if (Test-Path "C:\msys64\mingw64\bin\gcc.exe") {
+              "C:\msys64\mingw64\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+              $env:PATH = "C:\msys64\mingw64\bin;$env:PATH"
+            }
+          }
+          python -c "from packaging.build_launcher import find_c_compiler, get_toolchain_info; print(find_c_compiler()); print(get_toolchain_info())"
+
+      - name: Build Release Rust Core Binary
+        working-directory: core
+        run: |
+          cargo build --release
+
+      - name: Compile Pinned Native C Launcher
+        run: |
+          python packaging/build_launcher.py --out dist/bin/pai.exe --core-binary core/target/release/pai-core.exe
+
+      - name: Cache Official Pinned Embeddable Python Zip
+        shell: pwsh
+        run: |
+          $zipPath = Join-Path $env:TEMP "python-3.14.0-embed-amd64.zip"
+          if (-not (Test-Path $zipPath)) {
+            Invoke-WebRequest -Uri "https://www.python.org/ftp/python/3.14.0/python-3.14.0-embed-amd64.zip" -OutFile $zipPath
+          }
+          $actual = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          $expected = "8d4d3590c10449d78aa4375f534e6d5f3027d67fdc362dd1a882279db6f90fdf"
+          if ($actual -ne $expected) {
+            Remove-Item -LiteralPath $zipPath -Force
+            Write-Error "Pinned Python embed zip SHA-256 mismatch: got $actual, expected $expected"
+            exit 1
+          }
+
+      - name: Run Packaging Payload Tests (tools/test_build_payload.py)
+        run: |
+          python -m unittest tools/test_build_payload.py -v
+
+      - name: Run Launcher & Portable Zip Tests (tools/test_launcher_and_zip.py)
+        run: |
+          python -m unittest tools/test_launcher_and_zip.py -v
+
+      - name: Run Inno Setup Installer Tests (tools/test_installer_p5.py)
+        run: |
+          python -m unittest tools/test_installer_p5.py -v
+
+

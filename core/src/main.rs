@@ -11,7 +11,18 @@ use std::path::{Path, PathBuf};
 use std::process;
 
 use pai_core::conformance::{run_all_conformance, run_differential_validation};
+use pai_core::updater::{verify_release, TrustConfig};
 use pai_core::win32::get_system_snapshot;
+
+/// Compile-time embedded trust root (`research/trust.json`).
+/// Production builds always embed `research/trust.json` with zero runtime override.
+/// Test builds may override at compile time via `PAI_EMBEDDED_TRUST_JSON`.
+const EMBEDDED_TRUST_JSON: &str = match option_env!("PAI_EMBEDDED_TRUST_JSON") {
+    Some(json) => json,
+    None => include_str!("../../research/trust.json"),
+};
+
+const DEFAULT_VERIFY_PRODUCT: &str = "pai-core";
 
 fn print_help() {
     println!("HUGUR AI Core v0.1.0 (VS2 & VS3)");
@@ -24,6 +35,9 @@ fn print_help() {
     println!("                             (defaults to ../research/conformance if omitted)");
     println!("    --differential <FILE>    Run differential fuzz validation dataset from FILE");
     println!("    --bridge, --json-bridge  Run JSON-in/JSON-out IPC bridge reading stdin, writing stdout");
+    println!(
+        "    --verify-release <DIR>   Verify release directory against embedded Ed25519 trust root"
+    );
     println!("    --telemetry              Query and display host hardware telemetry (Win32)");
     println!("    --json                   Emit JSON output (used with --telemetry)");
     println!("    --help, -h               Print this help message and exit");
@@ -87,6 +101,7 @@ fn main() {
     let mut i = 1;
     let mut conformance_dir: Option<PathBuf> = None;
     let mut differential_file: Option<PathBuf> = None;
+    let mut verify_release_dir: Option<PathBuf> = None;
     let mut telemetry_mode = false;
     let mut json_output = false;
     let mut bridge_mode = false;
@@ -127,6 +142,15 @@ fn main() {
                     process::exit(1);
                 }
             }
+            "--verify-release" => {
+                if i + 1 < args.len() && !args[i + 1].starts_with('-') {
+                    verify_release_dir = Some(PathBuf::from(&args[i + 1]));
+                    i += 1;
+                } else {
+                    eprintln!("Error: --verify-release requires a directory path argument");
+                    process::exit(1);
+                }
+            }
             other => {
                 eprintln!("Error: Unknown argument '{}'", other);
                 print_help();
@@ -134,6 +158,43 @@ fn main() {
             }
         }
         i += 1;
+    }
+
+    if let Some(ref dir) = verify_release_dir {
+        if !dir.is_dir() {
+            eprintln!(
+                "Release verification FAILURE: directory does not exist: {}",
+                dir.display()
+            );
+            process::exit(1);
+        }
+
+        let trust: TrustConfig = match serde_json::from_str(EMBEDDED_TRUST_JSON) {
+            Ok(cfg) => cfg,
+            Err(e) => {
+                eprintln!(
+                    "Release verification FAILURE: embedded trust.json is invalid: {}",
+                    e
+                );
+                process::exit(1);
+            }
+        };
+
+        match verify_release(dir, &trust, DEFAULT_VERIFY_PRODUCT, false, None) {
+            Ok(verified) => {
+                println!(
+                    "Release verification SUCCESS: version={} key_id={} files={}",
+                    verified.version,
+                    verified.key_id,
+                    verified.files.len()
+                );
+                return;
+            }
+            Err(err) => {
+                eprintln!("Release verification FAILURE: {}", err);
+                process::exit(1);
+            }
+        }
     }
 
     if bridge_mode {

@@ -39,9 +39,17 @@ mkdir "%STAGING_DIR%"
 xcopy /E /I /Y /Q "%SOURCE_DIR%\*" "%STAGING_DIR%\" >nul
 if errorlevel 1 goto copy_failed
 
-:: 2. Verify staging files against manifest and perform safe atomic swap with rollback (Finding BV)
+:: 2. Verify staged payload signature and integrity via pai-core --verify-release and perform atomic swap with rollback (Finding BV)
 :: Note: PAI_TEST_FAIL_SWAP_MOVE is strictly an internal test hook for rollback negative control tests (Finding BZ).
-echo Verifying staged files against manifest.json...
+echo Verifying staged payload signature and integrity via pai-core...
+if not exist "%STAGING_DIR%\bin\pai-core.exe" (
+    echo [ERROR] Staged verifier binary bin\pai-core.exe is missing.
+    goto verify_failed
+)
+"%STAGING_DIR%\bin\pai-core.exe" --verify-release "%STAGING_DIR%"
+if errorlevel 1 goto verify_failed
+echo [OK] Staged payload signature and integrity verified by pai-core.
+
 set "PAI_STAGING_DIR=%STAGING_DIR%"
 set "PAI_TARGET_DIR=%TARGET_DIR%"
 
@@ -49,38 +57,6 @@ powershell -NoProfile -Command ^
     "$ErrorActionPreference = 'Stop';" ^
     "$stage = $env:PAI_STAGING_DIR;" ^
     "$target = $env:PAI_TARGET_DIR;" ^
-    "$manifestPath = Join-Path $stage 'manifest.json';" ^
-    "if (-not (Test-Path -LiteralPath $manifestPath)) { Write-Error 'manifest.json missing in staging.'; exit 1 }" ^
-    "$manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json;" ^
-    "$files = $manifest.files;" ^
-    "if (-not $files) { Write-Error 'manifest.json has empty files entry.'; exit 1 }" ^
-    "$manifestSet = @{};" ^
-    "foreach ($prop in $files.psobject.Properties) {" ^
-    "    $rel = $prop.Name.Replace('/', [IO.Path]::DirectorySeparatorChar);" ^
-    "    $manifestSet[$rel.ToLowerInvariant()] = $true;" ^
-    "    $targetFile = Join-Path $stage $rel;" ^
-    "    if (-not (Test-Path -LiteralPath $targetFile)) { Write-Error ('Missing staged file: ' + $rel); exit 1 }" ^
-    "    $actualSize = (Get-Item -LiteralPath $targetFile).Length;" ^
-    "    if ($actualSize -ne $prop.Value.size) { Write-Error ('Size mismatch for: ' + $rel); exit 1 }" ^
-    "    $actualHash = (Get-FileHash -LiteralPath $targetFile -Algorithm SHA256).Hash.ToLower();" ^
-    "    if ($actualHash -ne $prop.Value.sha256.ToLower()) { Write-Error ('SHA-256 mismatch for: ' + $rel); exit 1 }" ^
-    "}" ^
-    "$stagedItems = Get-ChildItem -LiteralPath $stage -Recurse -File;" ^
-    "foreach ($item in $stagedItems) {" ^
-    "    $relPath = $item.FullName.Substring($stage.Length).TrimStart([IO.Path]::DirectorySeparatorChar);" ^
-    "    if ($relPath -ieq 'manifest.json' -or $relPath -ieq 'manifest.sig') { continue }" ^
-    "    if ($relPath -match '__pycache__' -or $relPath.EndsWith('.pyc')) { continue }" ^
-    "    if (-not $manifestSet.ContainsKey($relPath.ToLowerInvariant())) {" ^
-    "        Write-Error ('Unlisted file in payload staging directory: ' + $relPath);" ^
-    "        exit 1" ^
-    "    }" ^
-    "}" ^
-    "$hasSig = Test-Path -LiteralPath (Join-Path $stage 'manifest.sig');" ^
-    "if ($hasSig) {" ^
-    "    Write-Host '[OK] All staged files verified against manifest checksums (signature file present).' -ForegroundColor Green;" ^
-    "} else {" ^
-    "    Write-Host '[OK] All staged files verified against manifest.json checksums.' -ForegroundColor Green;" ^
-    "}" ^
     "$backup = $target + '_backup';" ^
     "if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Recurse -Force };" ^
     "$hadTarget = Test-Path -LiteralPath $target;" ^
