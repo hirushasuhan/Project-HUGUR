@@ -75,9 +75,15 @@ def get_service_environment() -> Dict[str, str]:
 
 def get_official_ollama_path() -> Path:
     """
-    Returns the official per-user Ollama server executable path on Windows.
+    Returns the official per-user Ollama server executable path on Windows,
+    or the standard system installation path on Linux.
     PATH lookup is strictly prohibited (ADR-014).
     """
+    if sys.platform.startswith("linux"):
+        for candidate in (Path("/usr/local/bin/ollama"), Path("/usr/bin/ollama")):
+            if candidate.is_file():
+                return candidate
+        return Path("/usr/local/bin/ollama")
     local_app_data = os.environ.get("LOCALAPPDATA")
     if not local_app_data:
         local_app_data = str(Path.home() / "AppData" / "Local")
@@ -232,8 +238,8 @@ class OllamaServiceManager:
             logger.warning("Ollama executable not found at official path (%s)", target_exe)
             return False
 
-        # Step 3: Authenticode verification on the exact target binary
-        if self.verify_authenticode:
+        # Step 3: Authenticode verification on the exact target binary (Windows only)
+        if self.verify_authenticode and sys.platform == "win32":
             from pai_setup import verify_authenticode_publisher
             verify_authenticode_publisher(target_exe)
 

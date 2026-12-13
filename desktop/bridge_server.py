@@ -1363,6 +1363,38 @@ def ensure_ollama_server(timeout: float = 8.0, custom_models_path: Optional[str]
                     except Exception:
                         _log.debug('ensure_ollama_server (line 1438) suppressed exception', exc_info=True)
                     time.sleep(0.8)
+                elif sys.platform.startswith("linux"):
+                    try:
+                        try:
+                            from research.service_manager import OllamaServiceManager
+                        except ImportError:
+                            from service_manager import OllamaServiceManager
+                        mgr = OllamaServiceManager.get_instance()
+                        had_child = mgr.child_pid is not None or mgr.child_process is not None
+                        mgr.stop_service()
+                        if not had_child or mgr.is_running(timeout=0.5):
+                            try:
+                                subprocess.run(
+                                    ["pkill", "-TERM", "-x", "ollama"],
+                                    capture_output=True,
+                                    timeout=3.0,
+                                )
+                            except FileNotFoundError:
+                                import signal
+                                for entry in Path("/proc").iterdir():
+                                    if not entry.name.isdigit():
+                                        continue
+                                    pid = int(entry.name)
+                                    if pid == os.getpid():
+                                        continue
+                                    try:
+                                        if (entry / "comm").read_text(encoding="ascii", errors="ignore").strip() == "ollama":
+                                            os.kill(pid, signal.SIGTERM)
+                                    except (OSError, PermissionError):
+                                        continue
+                    except Exception:
+                        _log.debug('ensure_ollama_server linux stop suppressed exception', exc_info=True)
+                    time.sleep(0.8)
                 is_online = False
         else:
             _CURRENT_ACTIVE_OLLAMA_PATH = resolved_models
@@ -2427,7 +2459,12 @@ def detect_system_hardware() -> Dict[str, Any]:
                 "gpus": gpu_names or ["Integrated / Dedicated Graphics Adapter"],
                 "ram_total_gb": round(tot_mb / 1024.0, 2),
                 "ram_avail_gb": round(av_mb / 1024.0, 2),
-                "storage": deep.get("storage") or {"drive": "C:", "total_gb": 0.0, "free_gb": 0.0, "used_gb": 0.0},
+                "storage": deep.get("storage") or {
+                    "drive": "C:\\" if sys.platform == "win32" else "/",
+                    "total_gb": 0.0,
+                    "free_gb": 0.0,
+                    "used_gb": 0.0,
+                },
             }
             _HARDWARE_CACHE_TS = now
             return _HARDWARE_CACHE
@@ -2436,7 +2473,7 @@ def detect_system_hardware() -> Dict[str, Any]:
 
     if _HARDWARE_CACHE is not None:
         try:
-            total, used, free = shutil.disk_usage("C:" if sys.platform == "win32" else "/")
+            total, used, free = shutil.disk_usage("C:\\" if sys.platform == "win32" else "/")
             _HARDWARE_CACHE["storage"]["total_gb"] = round(total / (1024**3), 1)
             _HARDWARE_CACHE["storage"]["free_gb"] = round(free / (1024**3), 1)
             _HARDWARE_CACHE["storage"]["used_gb"] = round(used / (1024**3), 1)
@@ -2500,9 +2537,10 @@ def detect_system_hardware() -> Dict[str, Any]:
             _log.debug('detect_system_hardware (line 2574) suppressed exception', exc_info=True)
 
     # Storage telemetry
+    storage_root = "C:\\" if sys.platform == "win32" else "/"
     total, used, free = 0, 0, 0
     try:
-        total, used, free = shutil.disk_usage("C:")
+        total, used, free = shutil.disk_usage(storage_root)
     except Exception:
         _log.debug('detect_system_hardware (line 2581) suppressed exception', exc_info=True)
 
@@ -2518,7 +2556,7 @@ def detect_system_hardware() -> Dict[str, Any]:
         "gpus": gpus,
         "ram_total_gb": ram_total_gb,
         "storage": {
-            "drive": "C:",
+            "drive": storage_root,
             "total_gb": round(total / (1024**3), 1),
             "free_gb": round(free / (1024**3), 1),
             "used_gb": round(used / (1024**3), 1),
@@ -2650,57 +2688,60 @@ if ($res -eq [System.Windows.Forms.DialogResult]::OK -and $f.SelectedPath) {
         except Exception:
             _log.debug('open_native_folder_dialog (line 2725) suppressed exception', exc_info=True)
 
-        # 3. Tertiary Fallback: Tkinter with topmost window
-        try:
-            with tempfile.NamedTemporaryFile(delete=False, suffix=".txt") as tmp:
-                tmp_path = tmp.name
+    # 3. Tertiary Fallback: Tkinter with topmost window (also primary on Linux/POSIX)
+    try:
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".txt") as tmp:
+            tmp_path = tmp.name
 
-            py_code = (
-                "import sys, os, tkinter as tk, tkinter.filedialog as fd\n"
-                "try:\n"
-                "    r = tk.Tk()\n"
-                "    r.withdraw()\n"
-                "    r.attributes('-topmost', True)\n"
-                "    t = sys.argv[1] if len(sys.argv) > 1 else 'Select Folder'\n"
-                "    out_path = sys.argv[2] if len(sys.argv) > 2 else ''\n"
-                "    init_dir = sys.argv[3] if len(sys.argv) > 3 and os.path.isdir(sys.argv[3]) else None\n"
-                "    p = fd.askdirectory(title=t, initialdir=init_dir, parent=r)\n"
-                "    r.destroy()\n"
-                "    if p and os.path.isdir(p) and out_path:\n"
-                "        with open(out_path, 'w', encoding='utf-8') as f:\n"
-                "            f.write(os.path.normpath(p))\n"
-                "except Exception:\n"
-                "    pass\n"
-            )
-            python_dir = os.path.dirname(sys.executable)
-            pythonw_bin = os.path.join(python_dir, "pythonw.exe")
-            bin_to_run = pythonw_bin if os.path.exists(pythonw_bin) else sys.executable
-            flags = 0x08000000 if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
+        py_code = (
+            "import sys, os, tkinter as tk, tkinter.filedialog as fd\n"
+            "try:\n"
+            "    r = tk.Tk()\n"
+            "    r.withdraw()\n"
+            "    try:\n"
+            "        r.attributes('-topmost', True)\n"
+            "    except Exception:\n"
+            "        pass\n"
+            "    t = sys.argv[1] if len(sys.argv) > 1 else 'Select Folder'\n"
+            "    out_path = sys.argv[2] if len(sys.argv) > 2 else ''\n"
+            "    init_dir = sys.argv[3] if len(sys.argv) > 3 and os.path.isdir(sys.argv[3]) else None\n"
+            "    p = fd.askdirectory(title=t, initialdir=init_dir, parent=r)\n"
+            "    r.destroy()\n"
+            "    if p and os.path.isdir(p) and out_path:\n"
+            "        with open(out_path, 'w', encoding='utf-8') as f:\n"
+            "            f.write(os.path.normpath(p))\n"
+            "except Exception:\n"
+            "    pass\n"
+        )
+        python_dir = os.path.dirname(sys.executable)
+        pythonw_bin = os.path.join(python_dir, "pythonw.exe")
+        bin_to_run = pythonw_bin if (sys.platform == "win32" and os.path.exists(pythonw_bin)) else sys.executable
+        flags = 0x08000000 if (sys.platform == "win32" and hasattr(subprocess, "CREATE_NO_WINDOW")) else 0
 
-            cmd = [bin_to_run, "-c", py_code, title, tmp_path]
-            if initial_path and os.path.isdir(initial_path):
-                cmd.append(initial_path)
+        cmd = [bin_to_run, "-c", py_code, title, tmp_path]
+        if initial_path and os.path.isdir(initial_path):
+            cmd.append(initial_path)
 
-            subprocess.run(
-                cmd,
-                capture_output=True,
-                creationflags=flags,
-                timeout=180.0,
-            )
+        subprocess.run(
+            cmd,
+            capture_output=True,
+            creationflags=flags,
+            timeout=180.0,
+        )
 
-            selected_path = ""
-            if os.path.exists(tmp_path):
-                with open(tmp_path, "r", encoding="utf-8") as f:
-                    selected_path = f.read().strip()
-                try:
-                    os.remove(tmp_path)
-                except Exception:
-                    _log.debug('open_native_folder_dialog (line 2772) suppressed exception', exc_info=True)
+        selected_path = ""
+        if os.path.exists(tmp_path):
+            with open(tmp_path, "r", encoding="utf-8") as f:
+                selected_path = f.read().strip()
+            try:
+                os.remove(tmp_path)
+            except Exception:
+                _log.debug('open_native_folder_dialog (line 2772) suppressed exception', exc_info=True)
 
-            if selected_path and os.path.isdir(selected_path):
-                return os.path.normpath(selected_path)
-        except Exception:
-            _log.debug('open_native_folder_dialog (line 2777) suppressed exception', exc_info=True)
+        if selected_path and os.path.isdir(selected_path):
+            return os.path.normpath(selected_path)
+    except Exception:
+        _log.debug('open_native_folder_dialog (line 2777) suppressed exception', exc_info=True)
 
     return None
 

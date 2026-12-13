@@ -141,14 +141,41 @@ class TestServiceManagerADR014(unittest.TestCase):
             "Ollama digital signature did not match the publisher certificate known to HUGUR. "
             "If Ollama was recently updated or renewed its certificate, start Ollama manually from the Start Menu, or run 'hugur setup'."
         )
-        with patch.object(mgr, "is_running", return_value=False):
-            with patch("pai_setup.verify_authenticode_publisher", side_effect=OllamaVerificationError(guidance_err)):
-                with patch("subprocess.Popen") as mock_popen:
-                    with self.assertRaises(OllamaVerificationError) as ctx:
-                        mgr.start_service()
-                    mock_popen.assert_not_called()
-                    self.assertIn("Ollama digital signature did not match", str(ctx.exception))
-                    self.assertIn("Start Menu", str(ctx.exception))
+        with patch("service_manager.sys.platform", "win32"):
+            with patch.object(mgr, "is_running", return_value=False):
+                with patch("pai_setup.verify_authenticode_publisher", side_effect=OllamaVerificationError(guidance_err)):
+                    with patch("subprocess.Popen") as mock_popen:
+                        with self.assertRaises(OllamaVerificationError) as ctx:
+                            mgr.start_service()
+                        mock_popen.assert_not_called()
+                        self.assertIn("Ollama digital signature did not match", str(ctx.exception))
+                        self.assertIn("Start Menu", str(ctx.exception))
+
+    def test_linux_official_path_and_skip_authenticode(self) -> None:
+        """On Linux, get_official_ollama_path checks pinned /usr/local/bin and /usr/bin paths and skips Authenticode."""
+        with patch("service_manager.sys.platform", "linux"):
+            with patch.object(Path, "is_file", side_effect=[False, True]):
+                self.assertEqual(get_official_ollama_path(), Path("/usr/bin/ollama"))
+            with patch.object(Path, "is_file", side_effect=[True]):
+                self.assertEqual(get_official_ollama_path(), Path("/usr/local/bin/ollama"))
+
+            fake_bin = Path(self.tmp_dir) / "ollama"
+            fake_bin.write_bytes(b"\x7fELF_MOCK_BINARY")
+            mgr = OllamaServiceManager(
+                config_dir=self.config_dir,
+                executable_path=fake_bin,
+                verify_authenticode=True,
+            )
+            with patch.object(mgr, "is_running", side_effect=[False, True]), \
+                 patch("pai_setup.verify_authenticode_publisher") as mock_auth, \
+                 patch("subprocess.Popen") as mock_popen:
+                mock_proc = MagicMock()
+                mock_proc.pid = 7777
+                mock_proc.poll.return_value = None
+                mock_popen.return_value = mock_proc
+                self.assertTrue(mgr.start_service())
+                mock_auth.assert_not_called()
+                mock_popen.assert_called_once()
 
     # -------------------------------------------------------------------------
     # 3b. Child Environment Sanitized (Finding DS)

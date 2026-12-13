@@ -449,5 +449,198 @@ class TestLiveHttpBridgeEndpoints(unittest.TestCase):
         self.assertTrue(call_mut["needs_confirmation"])
 
 
+class TestLinuxPlatformGuardsAndFallbacks(unittest.TestCase):
+    def test_open_native_folder_dialog_runs_tkinter_fallback_on_linux(self):
+        from desktop import bridge_server
+
+        with tempfile.TemporaryDirectory() as selected_dir:
+            def _fake_run(cmd, **kwargs):
+                # cmd is [bin_to_run, "-c", py_code, title, tmp_path, ...]
+                out_path = cmd[4]
+                Path(out_path).write_text(selected_dir, encoding="utf-8")
+                return mock.MagicMock(returncode=0)
+
+            with mock.patch.object(bridge_server.sys, "platform", "linux"), \
+                 mock.patch.object(bridge_server.subprocess, "run", side_effect=_fake_run) as mock_run:
+                picked = bridge_server.open_native_folder_dialog(
+                    title="Select Workspace",
+                    initial_path=selected_dir,
+                )
+                self.assertEqual(picked, os.path.normpath(selected_dir))
+                mock_run.assert_called_once()
+                self.assertIn("tkinter", mock_run.call_args[0][0][2])
+
+    def test_detect_system_hardware_uses_root_drive_on_linux(self):
+        from desktop import bridge_server
+
+        old_cache = bridge_server._HARDWARE_CACHE
+        old_ts = bridge_server._HARDWARE_CACHE_TS
+        try:
+            bridge_server._HARDWARE_CACHE = None
+            bridge_server._HARDWARE_CACHE_TS = 0.0
+            with mock.patch.object(bridge_server.sys, "platform", "linux"), \
+                 mock.patch.object(bridge_server, "hardware_deep_probe", None):
+                hw = bridge_server.detect_system_hardware()
+            self.assertEqual(hw["storage"]["drive"], "/")
+            self.assertGreater(hw["storage"]["total_gb"], 0.0)
+            self.assertGreater(hw["storage"]["free_gb"], 0.0)
+        finally:
+            bridge_server._HARDWARE_CACHE = old_cache
+            bridge_server._HARDWARE_CACHE_TS = old_ts
+
+    def test_t53_linux_symlink_validation_allows_system_roots_and_rejects_tmp(self):
+        import stat as stat_mod
+
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            trusted_root = td_path / "trusted_lib"
+            trusted_root.mkdir()
+            real_lib = trusted_root / "libnvidia-ml.so.550.54.14"
+            real_lib.write_bytes(b"\x7fELF_FAKE_NVML")
+            soname_link = trusted_root / "libnvidia-ml.so.1"
+            soname_link.symlink_to(real_lib)
+
+            # Symlink escaping to /tmp must be rejected even when root-owned
+            evil_tmp = Path(tempfile.gettempdir()) / f"hugur_evil_nvml_{os.getpid()}.so"
+            evil_tmp.write_bytes(b"\x7fELF_EVIL")
+            escape_link = trusted_root / "libnvidia-ml-escape.so.1"
+            escape_link.symlink_to(evil_tmp)
+            try:
+                fake_root_stat = mock.MagicMock(st_mode=stat_mod.S_IFREG | 0o644, st_uid=0)
+                fake_user_stat = mock.MagicMock(st_mode=stat_mod.S_IFREG | 0o644, st_uid=1000)
+
+                # Valid SONAME symlink inside allowlisted root + root-owned -> accepted
+                with mock.patch.object(hardware_deep_probe, "_LINUX_TRUSTED_SYSTEM_ROOTS", (trusted_root,)), \
+                     mock.patch.object(Path, "stat", return_value=fake_root_stat):
+                    resolved = hardware_deep_probe._resolve_trusted_linux_path(soname_link)
+                    self.assertEqual(resolved, real_lib.resolve())
+
+                # Non-root-owned file inside allowlisted root -> rejected
+                with mock.patch.object(hardware_deep_probe, "_LINUX_TRUSTED_SYSTEM_ROOTS", (trusted_root,)), \
+                     mock.patch.object(Path, "stat", return_value=fake_user_stat):
+                    self.assertIsNone(hardware_deep_probe._resolve_trusted_linux_path(soname_link))
+
+                # Symlink resolving to /tmp -> rejected
+                with mock.patch.object(hardware_deep_probe, "_LINUX_TRUSTED_SYSTEM_ROOTS", (trusted_root,)), \
+                     mock.patch.object(Path, "stat", return_value=fake_root_stat):
+                    self.assertIsNone(hardware_deep_probe._resolve_trusted_linux_path(escape_link))
+            finally:
+                evil_tmp.unlink(missing_ok=True)
+
+    def test_nvml_source_and_advisories_on_linux(self):
+        fake_lib = mock.MagicMock()
+
+        def _fake_count(ptr):
+            ptr._obj.value = 1
+            return 0
+
+        def _fake_handle(idx, ptr):
+            ptr._obj.value = 1
+            return 0
+
+        def _fake_name(handle, buf, size):
+            buf.value = b"NVIDIA RTX 4090"
+            return 0
+
+        def _fake_mem(handle, ptr):
+            ptr._obj.total = 24 * 1024 * 1024 * 1024
+            ptr._obj.used = 23 * 1024 * 1024 * 1024
+            ptr._obj.free = 512 * 1024 * 1024
+            return 0
+
+        fake_lib.nvmlDeviceGetCount_v2.side_effect = _fake_count
+        fake_lib.nvmlDeviceGetHandleByIndex_v2.side_effect = _fake_handle
+        fake_lib.nvmlDeviceGetName.side_effect = _fake_name
+        fake_lib.nvmlDeviceGetMemoryInfo.side_effect = _fake_mem
+        fake_lib.nvmlDeviceGetUtilizationRates.return_value = 1
+        fake_lib.nvmlDeviceGetTemperature.return_value = 1
+        fake_lib.nvmlDeviceGetPowerUsage.return_value = 1
+        fake_lib.nvmlDeviceGetEnforcedPowerLimit.return_value = 1
+        fake_lib.nvmlDeviceGetClockInfo.return_value = 1
+        fake_lib.nvmlDeviceGetCudaComputeCapability.return_value = 1
+        fake_lib.nvmlDeviceGetCurrentClocksThrottleReasons.return_value = 1
+        fake_lib.nvmlDeviceGetComputeRunningProcesses_v3.return_value = 1
+
+        with mock.patch.object(hardware_deep_probe.sys, "platform", "linux"), \
+             mock.patch.object(hardware_deep_probe, "_load_nvml_dll", return_value=(fake_lib, "")):
+            res = hardware_deep_probe._query_gpus_via_nvml()
+            self.assertIsNotNone(res)
+            self.assertEqual(res["source"], "linux-nvml")
+            self.assertEqual(len(res["gpus"]), 1)
+
+            with mock.patch.object(hardware_deep_probe, "read_memory_commit_info", return_value={
+                "available": True, "source": "linux-procfs",
+                "total_phys_mb": 16384.0, "avail_phys_mb": 1200.0,
+                "commit_pct": 92.5,
+            }), mock.patch.object(hardware_deep_probe, "probe_gpus", return_value=res):
+                snap = hardware_deep_probe.get_deep_hardware_snapshot(cpu_sample_ms=5)
+                self.assertEqual(snap["gpu"]["source"], "linux-nvml")
+                joined = " ".join(snap["advisories"])
+                self.assertNotIn("Windows Commit Charge", joined)
+                self.assertNotIn("WDDM", joined)
+                self.assertIn("System memory commit pressure high", joined)
+                self.assertIn("host-RAM spillover", joined)
+
+    def test_memory_optimizer_get_host_ram_stats_on_linux(self):
+        from research import memory_optimizer
+
+        with mock.patch.object(memory_optimizer.sys, "platform", "linux"), \
+             mock.patch.object(memory_optimizer.memory_probe, "get_windows_ram_stats", return_value=None):
+            stats = memory_optimizer.get_host_ram_stats()
+            self.assertGreater(stats["total_ram_mb"], 0.0)
+            self.assertGreater(stats["avail_ram_mb"], 0.0)
+
+    def test_ensure_ollama_server_restarts_on_linux_when_models_path_changes(self):
+        from desktop import bridge_server
+        from research.service_manager import OllamaServiceManager
+
+        old_path = bridge_server._CURRENT_ACTIVE_OLLAMA_PATH
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                dir_a = Path(td) / "models_a"
+                dir_b = Path(td) / "models_b"
+                dir_a.mkdir()
+                dir_b.mkdir()
+                bridge_server._CURRENT_ACTIVE_OLLAMA_PATH = str(dir_a.resolve())
+
+                fake_resp = mock.MagicMock()
+                fake_resp.status = 200
+                fake_resp.__enter__.return_value = fake_resp
+                fake_resp.__exit__.return_value = False
+
+                fake_mgr = mock.MagicMock()
+                fake_mgr.child_pid = None
+                fake_mgr.child_process = None
+                fake_mgr.is_running.return_value = False
+
+                with mock.patch.object(bridge_server.sys, "platform", "linux"), \
+                     mock.patch.object(bridge_server.urllib.request, "urlopen", return_value=fake_resp), \
+                     mock.patch.object(OllamaServiceManager, "get_instance", return_value=fake_mgr), \
+                     mock.patch.object(bridge_server.subprocess, "run") as mock_sub, \
+                     mock.patch.object(bridge_server.time, "sleep"), \
+                     mock.patch.object(bridge_server, "_spawn_ollama_daemon", return_value=True) as mock_spawn:
+                    ok = bridge_server.ensure_ollama_server(custom_models_path=str(dir_b))
+                    self.assertTrue(ok)
+                    fake_mgr.stop_service.assert_called_once()
+                    mock_sub.assert_called_once_with(
+                        ["pkill", "-TERM", "-x", "ollama"],
+                        capture_output=True,
+                        timeout=3.0,
+                    )
+                    mock_spawn.assert_called_once_with(str(dir_b.resolve()), timeout=8.0)
+        finally:
+            bridge_server._CURRENT_ACTIVE_OLLAMA_PATH = old_path
+
+    def test_ui_files_have_no_windows_only_settings_or_fallback_strings(self):
+        index_html = (_ROOT_DIR / "desktop" / "ui" / "index.html").read_text(encoding="utf-8")
+        app_js = (_ROOT_DIR / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
+
+        self.assertNotIn("Windows Task Tray", index_html)
+        self.assertNotIn("Windows Desktop Notification", index_html)
+        self.assertNotIn("Windows Taskbar Notification Area", index_html)
+        self.assertNotIn("C:\\\\Users\\\\hp\\\\.ollama\\\\models", app_js)
+        self.assertNotIn('|| "Windows 11"', app_js)
+
+
 if __name__ == "__main__":
     unittest.main()

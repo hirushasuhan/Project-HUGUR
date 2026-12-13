@@ -138,16 +138,54 @@ def _resolve_pinned_system_dll(filename: str, extra_dirs: Tuple[Path, ...] = ())
     return None
 
 
+_LINUX_TRUSTED_SYSTEM_ROOTS: Tuple[Path, ...] = (
+    Path("/usr/lib"),
+    Path("/usr/lib64"),
+    Path("/lib"),
+    Path("/usr/bin"),
+    Path("/usr/local/nvidia"),
+)
+
+
+def _resolve_trusted_linux_path(candidate: Path) -> Optional[Path]:
+    """Resolves a Linux library or binary path (allowing standard system symlinks)
+    and verifies the canonical target resides under an allowlisted system root and is root-owned (T53)."""
+    try:
+        resolved = candidate.resolve(strict=True)
+        if not resolved.is_file():
+            return None
+        in_allowed_root = False
+        for root in _LINUX_TRUSTED_SYSTEM_ROOTS:
+            try:
+                if resolved.is_relative_to(root) or (root.exists() and resolved.is_relative_to(root.resolve())):
+                    in_allowed_root = True
+                    break
+            except Exception:
+                continue
+        if not in_allowed_root:
+            return None
+        if resolved.stat().st_uid != 0:
+            return None
+        return resolved
+    except Exception:
+        return None
+
+
 def _load_nvml_dll() -> Tuple[Optional[Any], str]:
     """Safely loads NVIDIA NVML using System32-pinned path & LOAD_LIBRARY_SEARCH_SYSTEM32 (T53)."""
     global _NVML_DLL, _NVML_INITIALIZED, _NVML_LOAD_ERROR
     if sys.platform != "win32":
-        # On Linux, check standard system lib directories strictly by absolute path
-        for p in ("/usr/lib/x86_64-linux-gnu/libnvidia-ml.so.1", "/usr/lib64/libnvidia-ml.so.1", "/usr/lib/libnvidia-ml.so.1"):
-            pp = Path(p)
-            if pp.is_file() and not os.path.islink(pp):
+        # On Linux, resolve standard system lib paths (including SONAME symlinks) and enforce root-owned allowlisted roots (T53)
+        for p in (
+            "/usr/lib/x86_64-linux-gnu/libnvidia-ml.so.1",
+            "/usr/lib64/libnvidia-ml.so.1",
+            "/usr/lib/libnvidia-ml.so.1",
+            "/usr/local/nvidia/lib64/libnvidia-ml.so.1",
+        ):
+            resolved = _resolve_trusted_linux_path(Path(p))
+            if resolved is not None:
                 try:
-                    lib = ctypes.CDLL(str(pp))
+                    lib = ctypes.CDLL(str(resolved))
                     if lib.nvmlInit_v2() == 0:
                         return lib, ""
                 except Exception as exc:
@@ -519,7 +557,11 @@ def _query_gpus_via_nvml() -> Optional[Dict[str, Any]]:
             "compute_processes": gpu_procs,
         })
 
-    return {"available": bool(devices), "source": "win32-nvml", "gpus": devices}
+    return {
+        "available": bool(devices),
+        "source": "win32-nvml" if sys.platform == "win32" else "linux-nvml",
+        "gpus": devices,
+    }
 
 
 def _lookup_process_basename(pid: int, nvml_lib: Any = None) -> str:
@@ -549,8 +591,9 @@ def _query_gpus_via_nvidia_smi() -> Optional[Dict[str, Any]]:
                 break
     else:
         for cand in (Path("/usr/bin/nvidia-smi"), Path("/usr/local/nvidia/bin/nvidia-smi")):
-            if cand.is_file() and not os.path.islink(cand):
-                smi_path = cand
+            resolved = _resolve_trusted_linux_path(cand)
+            if resolved is not None:
+                smi_path = resolved
                 break
 
     if smi_path is None:
@@ -691,14 +734,25 @@ def get_deep_hardware_snapshot(cpu_sample_ms: int = 20, storage_path: Optional[s
     advisories: List[str] = []
     commit_pct = mem_commit.get("commit_pct")
     if commit_pct is not None and commit_pct >= 88.0:
-        advisories.append(
-            f"Windows Commit Charge high ({commit_pct:.1f}%): allocating large GGUF mmaps or PyTorch tensors risks commit failure."
-        )
+        if sys.platform == "win32":
+            advisories.append(
+                f"Windows Commit Charge high ({commit_pct:.1f}%): allocating large GGUF mmaps or PyTorch tensors risks commit failure."
+            )
+        else:
+            advisories.append(
+                f"System memory commit pressure high ({commit_pct:.1f}%): allocating large GGUF mmaps or PyTorch tensors risks OOM or allocation failure."
+            )
     if wddm_sysmem_risk:
-        advisories.append(
-            "Dedicated GPU free VRAM < 1 GB: local LLM weights risk WDDM shared-RAM fallback (3x-10x slower decode). "
-            "Evict idle models or cap --ctx-size."
-        )
+        if sys.platform == "win32":
+            advisories.append(
+                "Dedicated GPU free VRAM < 1 GB: local LLM weights risk WDDM shared-RAM fallback (3x-10x slower decode). "
+                "Evict idle models or cap --ctx-size."
+            )
+        else:
+            advisories.append(
+                "Dedicated GPU free VRAM < 1 GB: local LLM weights risk host-RAM spillover or OOM (3x-10x slower decode). "
+                "Evict idle models or cap --ctx-size."
+            )
 
     return {
         "schema_version": 2,

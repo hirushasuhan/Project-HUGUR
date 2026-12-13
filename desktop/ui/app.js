@@ -7783,7 +7783,8 @@ function setupModels() {
           checkInstallPathStorage(data.path);
         }
       } catch (e) {
-        if (installModalPathInput) installModalPathInput.value = "C:\\Users\\hp\\.ollama\\models";
+        if (installModalPathInput) installModalPathInput.value = "";
+        showToast("Could not load default model storage path from local bridge.", "error", "Storage Path Error");
       }
     });
   }
@@ -10993,7 +10994,7 @@ async function loadDoctorTelemetry() {
     const hw = data.hardware || {};
 
     const elPlatform = document.getElementById("doc-platform");
-    if (elPlatform) elPlatform.textContent = hw.os || data.platform || "Windows 11";
+    if (elPlatform) elPlatform.textContent = hw.os || data.platform || "Unknown OS";
 
     const elCpu = document.getElementById("doc-cpu");
     const deep = data.deep_hardware || {};
