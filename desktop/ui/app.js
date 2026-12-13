@@ -358,7 +358,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   setupNavigation();
   setupCustomModelDropdown();
   setupChat();
-  setupVirtualModelsBar();
+  setupChatOptionsPopover();
   setupProjects();
   setupTeam();
   setupSkills();
@@ -606,6 +606,7 @@ function setupNavigation() {
     } else {
       showToast("Switched back to standard single-assistant chat mode", "info");
     }
+    syncChatOptionsUI();
   });
 
   const offlineConfirmModal = document.getElementById("offline-confirm-modal");
@@ -617,18 +618,21 @@ function setupNavigation() {
     btnCancelOfflineModal.addEventListener("click", () => {
       if (offlineConfirmModal) offlineConfirmModal.classList.add("hidden");
       if (toggleInternet) toggleInternet.checked = true;
+      syncChatOptionsUI();
     });
   }
   if (btnCloseOfflineModal) {
     btnCloseOfflineModal.addEventListener("click", () => {
       if (offlineConfirmModal) offlineConfirmModal.classList.add("hidden");
       if (toggleInternet) toggleInternet.checked = true;
+      syncChatOptionsUI();
     });
   }
   if (btnConfirmOfflineModal) {
     btnConfirmOfflineModal.addEventListener("click", async () => {
       if (offlineConfirmModal) offlineConfirmModal.classList.add("hidden");
       if (toggleInternet) toggleInternet.checked = false;
+      syncChatOptionsUI();
       await applyInternetState(false);
     });
   }
@@ -639,6 +643,7 @@ function setupNavigation() {
       // User is attempting to turn OFF internet: prompt confirmation modal first
       e.preventDefault();
       toggleInternet.checked = true; // keep checked visually until confirmed
+      syncChatOptionsUI();
       if (offlineConfirmModal) {
         offlineConfirmModal.classList.remove("hidden");
       } else {
@@ -647,6 +652,7 @@ function setupNavigation() {
       return;
     }
     // Re-enabling internet
+    syncChatOptionsUI();
     await applyInternetState(true);
   });
 
@@ -660,9 +666,11 @@ function setupNavigation() {
     if (val && toggleInternet && !toggleInternet.checked) {
       e.preventDefault();
       toggleFactcheck.checked = false;
+      syncChatOptionsUI();
       showToast("Live fact-checking requires internet access, which is currently disabled.", "warning", "Offline Mode");
       return;
     }
+    syncChatOptionsUI();
     localStorage.setItem("pai_factcheck_enabled", val ? "true" : "false");
     try {
       await fetch(`${API_BASE}/api/settings/toggle`, {
@@ -690,6 +698,7 @@ async function applyInternetState(val) {
     if (toggleInternet) toggleInternet.checked = isNowOnline;
 
     updateInternetUIState(isNowOnline, data.active_model);
+    syncChatOptionsUI();
 
     if (isNowOnline) {
       showToast("Real-Time Internet grounding and cloud models enabled.", "info", "Internet Online");
@@ -726,6 +735,7 @@ function updateInternetUIState(isOnline, switchedModel) {
       }
     }
   }
+  syncChatOptionsUI();
 
   // 2. Web search panel inputs
   const toolSearchQuery = document.getElementById("tool-search-query");
@@ -790,6 +800,7 @@ function updateInternetUIState(isOnline, switchedModel) {
 }
 
 function switchTab(tab) {
+  closeChatOptionsPopover();
   let requestedToolCard = null;
   if (tab === "search") {
     tab = "tools";
@@ -1065,6 +1076,7 @@ function setupPcControlBar() {
       if (d && d.success) {
         chkPc.checked = !!d.control_enabled;
         if (btnAbort) btnAbort.classList.toggle("hidden", !d.control_enabled);
+        syncChatOptionsUI();
       }
     })
     .catch(() => {});
@@ -1085,6 +1097,7 @@ function setupPcControlBar() {
       });
       if (!ok) {
         chkPc.checked = false;
+        syncChatOptionsUI();
         return;
       }
     }
@@ -1098,16 +1111,19 @@ function setupPcControlBar() {
       if (data.success) {
         chkPc.checked = !!data.control_enabled;
         if (btnAbort) btnAbort.classList.toggle("hidden", !data.control_enabled);
+        syncChatOptionsUI();
         showToast(
           data.control_enabled ? "PC Control Mode enabled (0,0 corner = Emergency Stop)" : "PC Control Mode disabled",
           data.control_enabled ? "info" : "success"
         );
       } else {
         chkPc.checked = !wantOn;
+        syncChatOptionsUI();
         showToast(data.error || "Failed to toggle PC Control Mode", "error");
       }
     } catch (err) {
       chkPc.checked = !wantOn;
+      syncChatOptionsUI();
       showToast(`PC Control error: ${err.message}`, "error");
     }
   });
@@ -2133,17 +2149,49 @@ function setupChat() {
       chatInput.value = "";
       return;
     }
-    if (lowerPrompt === "/internet on" || lowerPrompt === "/internet off") {
-      const val = lowerPrompt.endsWith("on");
+    if (lowerPrompt === "/internet" || lowerPrompt === "/internet on" || lowerPrompt === "/internet off") {
+      const val = lowerPrompt === "/internet" ? !toggleInternet.checked : lowerPrompt.endsWith("on");
       toggleInternet.checked = val;
       toggleInternet.dispatchEvent(new Event("change"));
       chatInput.value = "";
       return;
     }
-    if (lowerPrompt === "/factcheck on" || lowerPrompt === "/factcheck off") {
-      const val = lowerPrompt.endsWith("on");
+    if (lowerPrompt === "/factcheck" || lowerPrompt === "/factcheck on" || lowerPrompt === "/factcheck off") {
+      const val = lowerPrompt === "/factcheck" ? !toggleFactcheck.checked : lowerPrompt.endsWith("on");
       toggleFactcheck.checked = val;
       toggleFactcheck.dispatchEvent(new Event("change"));
+      chatInput.value = "";
+      return;
+    }
+    if (lowerPrompt === "/deep" || lowerPrompt === "/deep on" || lowerPrompt === "/deep off") {
+      const chkDeep = document.getElementById("chk-deep-think-mode");
+      if (chkDeep) {
+        const val = lowerPrompt === "/deep" ? !chkDeep.checked : lowerPrompt.endsWith("on");
+        chkDeep.checked = val;
+        chkDeep.dispatchEvent(new Event("change"));
+        showToast(`Deep Think mode ${chkDeep.checked ? "enabled" : "disabled"}`, "info");
+      }
+      chatInput.value = "";
+      return;
+    }
+    if (lowerPrompt === "/council" || lowerPrompt === "/council on" || lowerPrompt === "/council off") {
+      const chkCouncil = document.getElementById("chk-chat-council-mode");
+      if (chkCouncil) {
+        const val = lowerPrompt === "/council" ? !chkCouncil.checked : lowerPrompt.endsWith("on");
+        chkCouncil.checked = val;
+        chkCouncil.dispatchEvent(new Event("change"));
+        showToast(`Model Council mode ${chkCouncil.checked ? "enabled" : "disabled"}`, "info");
+      }
+      chatInput.value = "";
+      return;
+    }
+    if (lowerPrompt === "/desktop" || lowerPrompt === "/desktop on" || lowerPrompt === "/desktop off") {
+      const chkPc = document.getElementById("chk-pc-control-mode");
+      if (chkPc) {
+        const val = lowerPrompt === "/desktop" ? !chkPc.checked : lowerPrompt.endsWith("on");
+        chkPc.checked = val;
+        chkPc.dispatchEvent(new Event("change"));
+      }
       chatInput.value = "";
       return;
     }
@@ -3997,6 +4045,7 @@ function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "",
           const btnAbort = document.getElementById("btn-pc-abort");
           if (chkPc) chkPc.checked = true;
           if (btnAbort) btnAbort.classList.remove("hidden");
+          syncChatOptionsUI();
           regeneratePrompt(promptForRetry);
         } else {
           btnEnablePc.disabled = false;
@@ -7291,6 +7340,7 @@ function renderSkillsList(skills) {
           showToast(`Skill "${skill.name}" ${val ? "activated" : "deactivated"}`, "info", "Skill Updated");
           if (skill.id === "internet") toggleInternet.checked = val;
           if (skill.id === "factcheck") toggleFactcheck.checked = val;
+          syncChatOptionsUI();
           loadSkills();
         }
       } catch (err) {
@@ -9627,65 +9677,121 @@ function classifyModelStrategy(modelName) {
   return "auto";
 }
 
-function setupVirtualModelsBar() {
-  const bar = document.getElementById("virtual-models-bar");
-  if (!bar) return;
-  bar.querySelectorAll(".btn-vmodel").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const targetModel = btn.getAttribute("data-model");
-      if (targetModel) {
-        switchModel(targetModel);
+const CHAT_OPTION_MODE_CHIPS = [
+  { id: "toggle-internet", label: "Internet" },
+  { id: "toggle-factcheck", label: "Fact-Check" },
+  { id: "chk-deep-think-mode", label: "Deep Think" },
+  { id: "chk-chat-council-mode", label: "Model Council" },
+  { id: "toggle-team-mode", label: "AI Team" },
+  { id: "chk-pc-control-mode", label: "PC Control" },
+];
+
+function closeChatOptionsPopover({ restoreFocus = false } = {}) {
+  const popover = document.getElementById("chat-options-popover");
+  const trigger = document.getElementById("btn-chat-options");
+  if (!popover || !trigger) return;
+  const wasOpen = !popover.classList.contains("hidden");
+  popover.classList.add("hidden");
+  trigger.classList.remove("is-open");
+  trigger.setAttribute("aria-expanded", "false");
+  if (wasOpen && restoreFocus) {
+    trigger.focus();
+  }
+}
+
+function syncChatOptionsUI() {
+  const chipsContainer = document.getElementById("chat-active-mode-chips");
+  const badge = document.getElementById("chat-options-badge");
+  const activeModes = [];
+
+  CHAT_OPTION_MODE_CHIPS.forEach((mode) => {
+    const input = document.getElementById(mode.id);
+    if (input && input.checked) {
+      activeModes.push({ ...mode, input });
+    }
+  });
+
+  if (chipsContainer) {
+    chipsContainer.textContent = "";
+    activeModes.forEach((mode) => {
+      const chip = document.createElement("span");
+      chip.className = "chat-mode-chip";
+      chip.dataset.modeId = mode.id;
+
+      const textSpan = document.createElement("span");
+      textSpan.textContent = mode.label;
+
+      const removeBtn = document.createElement("button");
+      removeBtn.type = "button";
+      removeBtn.className = "chat-mode-chip-remove";
+      removeBtn.setAttribute("aria-label", `Disable ${mode.label}`);
+      removeBtn.title = `Disable ${mode.label}`;
+      removeBtn.textContent = "×";
+      removeBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        mode.input.checked = false;
+        mode.input.dispatchEvent(new Event("change"));
+      });
+
+      chip.appendChild(textSpan);
+      chip.appendChild(removeBtn);
+      chipsContainer.appendChild(chip);
+    });
+  }
+
+  if (badge) {
+    badge.textContent = String(activeModes.length);
+    badge.classList.toggle("hidden", activeModes.length === 0);
+  }
+}
+
+function setupChatOptionsPopover() {
+  const wrapper = document.getElementById("chat-options-wrapper");
+  const trigger = document.getElementById("btn-chat-options");
+  const popover = document.getElementById("chat-options-popover");
+
+  if (trigger && popover) {
+    trigger.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const willOpen = popover.classList.contains("hidden");
+      popover.classList.toggle("hidden", !willOpen);
+      trigger.classList.toggle("is-open", willOpen);
+      trigger.setAttribute("aria-expanded", String(willOpen));
+    });
+
+    document.addEventListener("click", (e) => {
+      if (popover.classList.contains("hidden")) return;
+      if (wrapper && !wrapper.contains(e.target)) {
+        closeChatOptionsPopover();
       }
     });
+
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && !popover.classList.contains("hidden")) {
+        e.preventDefault();
+        closeChatOptionsPopover({ restoreFocus: true });
+      }
+    });
+  }
+
+  ["chk-deep-think-mode", "chk-chat-council-mode"].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) {
+      el.addEventListener("change", () => syncChatOptionsUI());
+    }
   });
+
+  syncChatOptionsUI();
 }
 
 function updateVirtualModelsBarActive(modelName) {
   const current = modelName || activeModel || "auto";
-  const strategyTier = classifyModelStrategy(current);
-
-  // Synchronize active highlight on the strategy presets
-  document.querySelectorAll(".btn-vmodel").forEach((btn) => {
-    const targetModel = btn.getAttribute("data-model");
-    if (targetModel === strategyTier) {
-      btn.classList.add("active");
-    } else {
-      btn.classList.remove("active");
-    }
-  });
 
   // Synchronize header dropdown to match active model if present
   if (headerModelSelect && headerModelSelect.value !== current) {
     const matchingOpt = Array.from(headerModelSelect.options).find(opt => opt.value === current);
     if (matchingOpt) {
       headerModelSelect.value = current;
-    }
-  }
-
-  // Update real-time chat header engine badge
-  const badgeDot = document.querySelector(".engine-badge-dot");
-  const badgeText = document.getElementById("chat-engine-badge-text");
-  if (badgeText) {
-    const isVirtual = ["auto", "auto:fast", "auto:smart", "fusion"].includes(current.toLowerCase());
-    if (isVirtual) {
-      const labels = {
-        "auto": "Auto (Balanced)",
-        "auto:fast": "Fast (Low-Latency)",
-        "auto:smart": "Smart (Reasoning R1)",
-        "fusion": "Dual Fusion (Draft + Review)"
-      };
-      badgeText.textContent = `Strategy: ${labels[current.toLowerCase()] || current}`;
-      if (badgeDot) {
-        badgeDot.className = current === "fusion" ? "engine-badge-dot fusion" : "engine-badge-dot cloud";
-      }
-    } else {
-      const badge = typeof getModelCategoryBadge === "function" ? getModelCategoryBadge(current) : { label: "Auto", cssClass: "auto" };
-      badgeText.textContent = `Engine: ${current} [${badge.label}]`;
-      if (badgeDot) {
-        const isCloud = (window.__cloudProviders || []).some(p => (p.models || []).includes(current)) ||
-                        (window.__configuredCloudModels || []).some(cm => cm.model_name === current);
-        badgeDot.className = isCloud ? "engine-badge-dot cloud" : "engine-badge-dot";
-      }
     }
   }
 }
