@@ -11,29 +11,28 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.12'  # Pinned CI Python runtime (Finding DZ)
 
       - name: Install dependencies
-        working-directory: research
         run: |
-          python -m pip install --upgrade pip
-          if (Test-Path requirements.txt) { pip install -r requirements.txt }
-          pip install cryptography
+          python -m pip install --require-hashes -r .github/requirements-ci.txt
 
       - name: Set up Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: '1.100.1'
 
       - name: Build Release Rust Core Binary
         working-directory: core
         run: |
-          cargo build --release
+          cargo build --locked --release
 
       - name: Run Full Python Test Suite (All 37 Modules)
         working-directory: research
@@ -64,26 +63,24 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
 
       - name: Set up Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
+          toolchain: '1.100.1'
           components: rustfmt, clippy
 
       - name: Set up Python for conformance drift check
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.12'
 
       - name: Install Python dependencies
-        working-directory: research
         run: |
-          python -m pip install --upgrade pip
-          if (Test-Path requirements.txt) { pip install -r requirements.txt }
-          pip install cryptography
+          python -m pip install --require-hashes -r .github/requirements-ci.txt
 
       - name: Conformance Drift Check
         run: |
@@ -98,12 +95,12 @@ jobs:
       - name: Rust Clippy
         working-directory: core
         run: |
-          cargo clippy --all-targets -- -D warnings -A clippy::needless_bool
+          cargo clippy --locked --all-targets -- -D warnings -A clippy::needless_bool
 
       - name: Rust Test Suite
         working-directory: core
         run: |
-          cargo test
+          cargo test --locked
 
       - name: Verify Unsafe Isolation (win32.rs only per ADR-009)
         run: |
@@ -116,7 +113,7 @@ jobs:
       - name: Conformance Vectors CLI Runner
         working-directory: core
         run: |
-          cargo run -- --conformance ../research/conformance
+          cargo run --locked -- --conformance ../research/conformance
 
       - name: Differential Fuzz Verification (10,000 cases)
         working-directory: research
@@ -126,9 +123,9 @@ jobs:
       - name: Rust Win32 Telemetry Check
         working-directory: core
         run: |
-          cargo build
-          cargo run -- --telemetry
-          cargo run -- --telemetry --json
+          cargo build --locked
+          cargo run --locked -- --telemetry
+          cargo run --locked -- --telemetry --json
 
       - name: Telemetry Parity Check (Python vs Rust ±5% per ADR-009)
         working-directory: research
@@ -145,7 +142,7 @@ jobs:
       - name: Build Release Rust Core Binary
         working-directory: core
         run: |
-          cargo build --release
+          cargo build --locked --release
 
       - name: Differential Integration Test Suites (Rust Core vs Python Reference)
         working-directory: research
@@ -194,21 +191,18 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.12'  # Pinned CI Python runtime (Finding DZ)
 
       - name: Install dependencies
-        working-directory: research
         run: |
-          python -m pip install --upgrade pip
-          if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
-          pip install cryptography
+          python -m pip install --require-hashes -r .github/requirements-ci.txt
 
       - name: Install bubblewrap for M2 Linux sandbox
         run: |
@@ -263,7 +257,7 @@ jobs:
 
       - name: Upload Linux M2a Sandbox Evidence Artifact
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: linux-m2a-sandbox-evidence
           path: |
@@ -272,12 +266,14 @@ jobs:
           if-no-files-found: error
 
       - name: Set up Rust toolchain for Linux Differential Gate
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: '1.100.1'
 
       - name: Build Release Rust Core Binary on Linux
         working-directory: core
         run: |
-          cargo build --release
+          cargo build --locked --release
 
       - name: Run Full Test Suite on Linux (Procfs Telemetry & Bubblewrap Sandbox)
         working-directory: research

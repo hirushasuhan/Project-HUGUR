@@ -65,6 +65,9 @@ HUGUR AI (PAI) uses a multi-tier architecture:
 
 ### Python Research & Policy Suites (run from `research/` unless noted)
 ```powershell
+# From repo root (matches CI hash-pinned test dependencies for OpenSSL cross-checks)
+python -m pip install --require-hashes -r .github/requirements-ci.txt
+
 cd research
 python -m unittest discover -s tests -v                         # Full unittest suite (incl. test_claims.py)
 python -m unittest discover -s tests -p "test_claims.py" -v     # Security claims lint across repo docs/code
@@ -75,10 +78,10 @@ python conformance.py --fuzz 10000 --seed 42                    # Cross-language
 ```powershell
 cd core
 cargo fmt --all --check
-cargo clippy --all-targets -- -D warnings -A clippy::needless_bool
-cargo test
-cargo run -- --conformance ../research/conformance
-cargo build --release
+cargo clippy --locked --all-targets -- -D warnings -A clippy::needless_bool
+cargo test --locked
+cargo run --locked -- --conformance ../research/conformance
+cargo build --locked --release
 ```
 
 ### Cross-Repo, Differential & Pin Audits (run from repo root)
