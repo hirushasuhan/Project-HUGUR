@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import zipfile
 from pathlib import Path
 
@@ -120,7 +121,22 @@ class TestReleaseVersionAlignment(unittest.TestCase):
             self.assertIn("desktop/ui/VERSION", mismatches[0])
 
 
+def _fake_build_launcher(out_path: Path, *args, **kwargs) -> Path:
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_bytes(b"MZ-dummy-native-launcher")
+    return out_path
+
+
 class TestPackageReleaseSmokeChecks(unittest.TestCase):
+    def setUp(self):
+        if str(REPO_ROOT) not in sys.path:
+            sys.path.insert(0, str(REPO_ROOT))
+        import packaging.build_launcher
+
+        patcher = mock.patch.object(packaging.build_launcher, "build_launcher", side_effect=_fake_build_launcher)
+        patcher.start()
+        self.addCleanup(patcher.stop)
     def test_package_release_passes_smoke_check_on_valid_fixture(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "repo"
