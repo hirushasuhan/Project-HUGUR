@@ -116,9 +116,12 @@
           </div>
         </div>
 
-        <div class="status-indicator">
-          <span class="status-dot online" id="server-status-dot"></span>
-          <span class="status-label" id="server-status-text">Engine Ready</span>
+        <div class="status-indicator" id="server-status-bar">
+          <div class="status-indicator-main">
+            <span class="status-dot connecting" id="server-status-dot"></span>
+            <span class="status-label" id="server-status-text">Connecting...</span>
+          </div>
+          <button type="button" class="status-reconnect-btn hidden" id="btn-bridge-reconnect">Reconnect</button>
         </div>
       </div>
     </aside>

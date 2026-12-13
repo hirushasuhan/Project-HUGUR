@@ -563,11 +563,18 @@ body.light-theme .nav-item.active {
 .system-status {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 8px;
   font-size: 11.5px;
   font-family: var(--font-mono);
   color: var(--text-muted);
   padding: 2px 4px;
+}
+.status-indicator-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
 }
 .status-dot,
 .status-indicator-dot {
@@ -577,14 +584,140 @@ body.light-theme .nav-item.active {
   background: var(--text-dim);
   flex-shrink: 0;
 }
+.status-dot.connecting {
+  background: var(--text-muted);
+  opacity: 0.75;
+}
 .status-dot.online {
   background: var(--accent-green);
+}
+.status-dot.degraded {
+  background: #f59e0b;
 }
 .status-dot.offline {
   background: var(--accent-red);
 }
 .status-label {
   color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.status-reconnect-btn {
+  background: transparent;
+  border: none;
+  padding: 0;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: color 0.15s ease;
+}
+.status-reconnect-btn:hover {
+  color: var(--text-main);
+}
+.status-reconnect-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.status-reconnect-btn.hidden,
+.sidebar.collapsed .status-reconnect-btn {
+  display: none;
+}
+
+/* Shared Inline Panel Error / Retry Row */
+.bridge-inline-error {
+  grid-column: 1 / -1;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border-radius: 6px;
+  border: 1px solid rgba(185, 28, 28, 0.45);
+  background: rgba(127, 29, 29, 0.18);
+  color: #fca5a5;
+  font-size: 12px;
+  font-family: var(--font-mono);
+  line-height: 1.45;
+  box-sizing: border-box;
+}
+.bridge-inline-error.is-warning {
+  border-color: rgba(217, 119, 6, 0.45);
+  background: rgba(120, 53, 15, 0.18);
+  color: #fcd34d;
+}
+.bridge-inline-error-body {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.bridge-inline-error-icon {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  color: #f87171;
+}
+.bridge-inline-error.is-warning .bridge-inline-error-icon {
+  color: #fbbf24;
+}
+.bridge-inline-error-msg {
+  overflow-wrap: anywhere;
+}
+.bridge-inline-retry-btn {
+  padding: 4px 10px;
+  border-radius: 4px;
+  border: 1px solid var(--border-strong, #2e2e2e);
+  background: var(--bg-surface, #141414);
+  color: var(--text-main, #e5e5e5);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+.bridge-inline-retry-btn:hover:not(:disabled) {
+  background: var(--bg-hover, #1f1f1f);
+  border-color: var(--text-muted, #666);
+}
+.bridge-inline-retry-btn:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+.model-storage-path.is-error {
+  color: #f87171;
+}
+body.light-theme .bridge-inline-error,
+:root[data-theme="light"] .bridge-inline-error {
+  border-color: rgba(185, 28, 28, 0.35);
+  background: rgba(254, 226, 226, 0.75);
+  color: #991b1b;
+}
+body.light-theme .bridge-inline-error-icon,
+:root[data-theme="light"] .bridge-inline-error-icon {
+  color: #dc2626;
+}
+body.light-theme .bridge-inline-error.is-warning,
+:root[data-theme="light"] .bridge-inline-error.is-warning {
+  border-color: rgba(180, 83, 9, 0.35);
+  background: rgba(254, 243, 199, 0.8);
+  color: #92400e;
+}
+body.light-theme .bridge-inline-retry-btn,
+:root[data-theme="light"] .bridge-inline-retry-btn {
+  background: #ffffff;
+  border-color: #d4d4d4;
+  color: #171717;
+}
+body.light-theme .model-storage-path.is-error,
+:root[data-theme="light"] .model-storage-path.is-error {
+  color: #b91c1c;
 }
 
 /* ==========================================================================

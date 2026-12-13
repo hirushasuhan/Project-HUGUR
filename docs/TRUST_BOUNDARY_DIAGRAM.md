@@ -95,7 +95,7 @@ flowchart TB
 ```mermaid
 flowchart LR
     WEB_ORIGIN["Arbitrary Browser Tab (Untrusted Origin)"] -.->|"B1 Blocked: 403 on External Origin / Missing Token"| BRIDGE_API
-    UI_APP["HUGUR Studio WebView (Strict CSP + sanitizeUrl)"] <-->|"Tauri IPC (get_bridge_config) + 127.0.0.1:port"| TAURI_HOST["hugur-desktop.exe (Tauri Rust)"]
+    UI_APP["HUGUR Studio WebView (Strict CSP + sanitizeUrl + Bounded Polling)"] <-->|"Tauri IPC (get_bridge_config) + 127.0.0.1/localhost:port"| TAURI_HOST["hugur-desktop.exe (Tauri Rust)"]
     TAURI_HOST -->|"Spawns pythonw.exe --port 0 with PAI_BRIDGE_TOKEN"| BRIDGE_API["bridge_server.py (127.0.0.1:dynamic_port)"]
 
     subgraph BRIDGE_CAPS["Bridge Capabilities and Crossings"]

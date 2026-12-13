@@ -394,12 +394,12 @@ _ALLOWED_ORIGINS = frozenset({
 
 
 def _is_valid_origin(origin: str, bound_port: int) -> bool:
-    """Return True if origin is Tauri or same loopback host:port."""
+    """Return True if origin is Tauri or same loopback host:port (127.0.0.1 or localhost)."""
     if not origin:
         return True  # Same-origin requests omit Origin
     if origin in _ALLOWED_ORIGINS:
         return True
-    return origin == f"http://127.0.0.1:{bound_port}"
+    return origin in (f"http://127.0.0.1:{bound_port}", f"http://localhost:{bound_port}")
 
 
 def _is_valid_host(host_header: str, bound_port: int) -> bool:
@@ -1305,6 +1305,19 @@ def set_current_model(m: str) -> None:
 
 
 _CURRENT_ACTIVE_OLLAMA_PATH: Optional[str] = None
+
+
+def _check_ollama_online(timeout: float = 0.5) -> bool:
+    """Fast loopback probe checking whether the local Ollama daemon is responding."""
+    try:
+        try:
+            from research.service_manager import OllamaServiceManager
+        except ImportError:
+            from service_manager import OllamaServiceManager
+        return bool(OllamaServiceManager.get_instance().is_running(timeout=timeout))
+    except Exception:
+        _log.debug("_check_ollama_online probe failed", exc_info=True)
+        return False
 
 
 def _spawn_ollama_daemon(models_path: str, timeout: float = 8.0) -> bool:
@@ -6325,13 +6338,16 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
 
     def _handle_status(self) -> None:
         p_data = load_projects_data()
+        ollama_online = _check_ollama_online()
         self._send_json({
             "version": get_pai_version(),
             "active_model": get_current_model(),
             "active_project": p_data.get("active_project", ""),
             "internet_enabled": is_internet_enabled(),
             "factcheck_enabled": is_factcheck_enabled(),
-            "status": "ready",
+            "bridge_ok": True,
+            "ollama_online": ollama_online,
+            "status": "ready" if ollama_online else "degraded",
         })
 
     def _handle_get_models(self) -> None:

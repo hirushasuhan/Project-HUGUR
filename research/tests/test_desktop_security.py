@@ -132,8 +132,64 @@ class TestBridgeTokenAuthAndNetworkSecurity(unittest.TestCase):
         self.assertTrue(_is_valid_origin("http://tauri.localhost", self.port))
         self.assertTrue(_is_valid_origin("https://tauri.localhost", self.port))
         self.assertTrue(_is_valid_origin(f"http://127.0.0.1:{self.port}", self.port))
+        self.assertTrue(_is_valid_origin(f"http://localhost:{self.port}", self.port))
         self.assertFalse(_is_valid_origin("http://evil.com", self.port))
+        self.assertFalse(_is_valid_origin("http://localhost.evil.com", self.port))
         self.assertFalse(_is_valid_origin(f"http://127.0.0.1:{self.port + 1}", self.port))
+        self.assertFalse(_is_valid_origin(f"http://localhost:{self.port + 1}", self.port))
+
+    def test_localhost_origin_succeeds_with_valid_token_and_echoes_acao(self):
+        origin = f"http://localhost:{self.port}"
+        req = urllib.request.Request(
+            f"{self.base_url}/api/models/recommended",
+            headers={
+                "X-HUGUR-Token": PAI_BRIDGE_TOKEN,
+                "Host": f"localhost:{self.port}",
+                "Origin": origin,
+            },
+        )
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(resp.headers.get("Access-Control-Allow-Origin"), origin)
+            self.assertNotEqual(resp.headers.get("Access-Control-Allow-Origin"), "*")
+
+    def test_localhost_origin_without_token_still_rejected_with_403(self):
+        req = urllib.request.Request(
+            f"{self.base_url}/api/models/recommended",
+            headers={
+                "Host": f"localhost:{self.port}",
+                "Origin": f"http://localhost:{self.port}",
+            },
+        )
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(req, timeout=5)
+        self.assertEqual(ctx.exception.code, 403)
+
+    def test_status_reports_ready_when_ollama_online(self):
+        with patch.object(bridge_server, "_check_ollama_online", return_value=True):
+            req = urllib.request.Request(
+                f"{self.base_url}/api/status",
+                headers={"X-PAI-Token": PAI_BRIDGE_TOKEN},
+            )
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                data = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(data.get("bridge_ok"))
+                self.assertTrue(data.get("ollama_online"))
+                self.assertEqual(data.get("status"), "ready")
+
+    def test_status_reports_degraded_when_ollama_offline(self):
+        with patch.object(bridge_server, "_check_ollama_online", return_value=False):
+            req = urllib.request.Request(
+                f"{self.base_url}/api/status",
+                headers={"X-PAI-Token": PAI_BRIDGE_TOKEN},
+            )
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                data = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(data.get("bridge_ok"))
+                self.assertFalse(data.get("ollama_online"))
+                self.assertEqual(data.get("status"), "degraded")
 
     def test_host_validation_logic(self):
         self.assertTrue(_is_valid_host(f"127.0.0.1:{self.port}", self.port))
