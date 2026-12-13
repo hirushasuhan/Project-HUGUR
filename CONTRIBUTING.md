@@ -18,6 +18,9 @@ git clone https://github.com/hirushasuhan/Project-HUGUR.git
 cd Project-HUGUR
 .\install.bat
 hugur doctor --skip-smoke
+pip install ruff==0.17.6 pre-commit
+pre-commit install
+git config blame.ignoreRevsFile .git-blame-ignore-revs
 ```
 
 ---
@@ -47,6 +50,13 @@ All pull requests are expected to satisfy the repository architectural invariant
 ---
 
 ## 3. Running Verification Suites Before Submitting a PR
+
+### Python Lint, Formatting & Pre-Commit (from Repository Root)
+```powershell
+ruff check .
+ruff format --check .
+pre-commit run --all-files
+```
 
 ### Python Research & Policy Suites
 ```powershell
