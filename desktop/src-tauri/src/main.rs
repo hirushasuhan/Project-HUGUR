@@ -285,6 +285,8 @@ fn spawn_bridge_daemon() -> (Option<Child>, u16, String) {
     cmd.arg("--port");
     cmd.arg("0");
     cmd.env("PAI_BRIDGE_TOKEN", &token);
+    cmd.env("PYTHONUNBUFFERED", "1");
+    cmd.env("PYTHONIOENCODING", "utf-8");
 
     if let Some(script_dir) = script.parent() {
         cmd.current_dir(script_dir);
@@ -302,28 +304,30 @@ fn spawn_bridge_daemon() -> (Option<Child>, u16, String) {
     let mut actual_port = 8765u16;
 
     if let Some(stdout) = child.stdout.take() {
-        let mut reader = BufReader::new(stdout);
-        let mut line = String::new();
-        for _ in 0..30 {
-            line.clear();
-            match reader.read_line(&mut line) {
-                Ok(0) => break,
-                Ok(_) => {
-                    if let Some(idx) = line.find("PAI_BRIDGE_READY") {
-                        let rest = &line[idx + "PAI_BRIDGE_READY".len()..];
-                        if let Ok(val) = serde_json::from_str::<serde_json::Value>(rest.trim()) {
-                            if let Some(p) = val.get("port").and_then(|v| v.as_u64()) {
-                                actual_port = p as u16;
-                                break;
+        let (tx, rx) = std::sync::mpsc::channel::<u16>();
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            let mut line = String::new();
+            for _ in 0..30 {
+                line.clear();
+                match reader.read_line(&mut line) {
+                    Ok(0) => break,
+                    Ok(_) => {
+                        if let Some(idx) = line.find("PAI_BRIDGE_READY") {
+                            let rest = &line[idx + "PAI_BRIDGE_READY".len()..];
+                            if let Ok(val) = serde_json::from_str::<serde_json::Value>(rest.trim())
+                            {
+                                if let Some(p) = val.get("port").and_then(|v| v.as_u64()) {
+                                    let _ = tx.send(p as u16);
+                                    break;
+                                }
                             }
                         }
                     }
+                    Err(_) => break,
                 }
-                Err(_) => break,
             }
-        }
-
-        std::thread::spawn(move || {
+            drop(tx);
             let mut buf = [0u8; 1024];
             let mut r = reader.into_inner();
             while let Ok(n) = r.read(&mut buf) {
@@ -332,6 +336,10 @@ fn spawn_bridge_daemon() -> (Option<Child>, u16, String) {
                 }
             }
         });
+
+        if let Ok(p) = rx.recv_timeout(Duration::from_secs(10)) {
+            actual_port = p;
+        }
     }
 
     (Some(child), actual_port, token)

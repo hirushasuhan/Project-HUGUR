@@ -81,6 +81,24 @@ class WebDriverClient:
         self.session_id = str(sid)
         return self.session_id
 
+    def create_attached_edge_session(self, debugger_address: str) -> str:
+        payload = {
+            "capabilities": {
+                "alwaysMatch": {
+                    "ms:edgeOptions": {
+                        "debuggerAddress": debugger_address,
+                    }
+                }
+            }
+        }
+        res = self._request("POST", "/session", payload)
+        value = res.get("value", res)
+        sid = value.get("sessionId") or res.get("sessionId")
+        if not sid:
+            raise WebDriverError(f"Missing sessionId in attached Edge WebDriver response: {res}")
+        self.session_id = str(sid)
+        return self.session_id
+
     def window_handles(self) -> List[str]:
         assert self.session_id is not None
         res = self._request("GET", f"/session/{self.session_id}/window/handles")
@@ -146,7 +164,7 @@ def cleanup_desktop_processes() -> None:
     """Ensure no orphaned hugur-desktop or bridge_server.py processes linger after E2E."""
     if sys.platform != "win32":
         return
-    for image in ("hugur-desktop.exe", "tauri-driver.exe"):
+    for image in ("hugur-desktop.exe", "tauri-driver.exe", "msedgedriver.exe"):
         try:
             subprocess.run(
                 ["taskkill", "/F", "/T", "/IM", image],
@@ -326,13 +344,75 @@ def validate_e2e_payload(result: Dict[str, Any]) -> None:
         raise AssertionError(f"Unexpected CSP violations detected at runtime: {violations}")
 
 
-def run_e2e(binary_path: Path, driver_bin: str, driver_port: int, timeout: float) -> int:
-    if not binary_path.is_file():
-        print(f"[E2E] FATAL: Tauri desktop binary not found: {binary_path}", file=sys.stderr)
-        return 1
+def pick_free_tcp_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
 
+
+def wait_for_cdp_ready(
+    port: int,
+    proc: subprocess.Popen[Any],
+    timeout: float = 30.0,
+) -> Dict[str, Any]:
+    """Wait until WebView2 exposes its DevTools /json/version endpoint on localhost."""
+    deadline = time.monotonic() + timeout
+    url = f"http://127.0.0.1:{port}/json/version"
+    last_err = ""
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            raise RuntimeError(f"hugur-desktop exited prematurely with code {proc.returncode}")
+        try:
+            with urllib.request.urlopen(url, timeout=1.5) as resp:
+                raw = resp.read().decode("utf-8", errors="replace")
+                data = json.loads(raw) if raw else {}
+                if isinstance(data, dict) and data:
+                    return data
+        except Exception as exc:
+            last_err = str(exc)
+        time.sleep(0.3)
+    raise RuntimeError(f"WebView2 remote debugging port 127.0.0.1:{port} did not become ready ({last_err})")
+
+
+def _read_log_file(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8", errors="replace").strip()
+    except Exception:
+        return ""
+
+
+def _verify_active_session(client: WebDriverClient, timeout: float) -> None:
+    print("[E2E] Waiting for splash-to-main reveal (app_window_ready)...", flush=True)
+    wait_for_main_window_reveal(client, timeout=timeout)
+    print("[E2E] Main window revealed and splash dismissed.", flush=True)
+
+    print(
+        "[E2E] Verifying strict CSP, disabled global Tauri, IPC commands, bridge handshake, and OpenUI...",
+        flush=True,
+    )
+    result = client.execute_async_script(E2E_VERIFICATION_SCRIPT)
+    validate_e2e_payload(result)
+    print(f"[E2E] PASS: {json.dumps(result)}", flush=True)
+
+    # Request clean app exit so bridge_server.py child process terminates before session teardown
+    try:
+        client.execute_async_script(
+            "const done = arguments[arguments.length - 1];"
+            "try { window.__HUGUR_E2E__?.invoke('app_window_exit'); } catch (_) {}"
+            "done(true);"
+        )
+    except Exception:
+        pass
+
+
+def _run_e2e_via_tauri_driver(
+    binary_path: Path,
+    driver_bin: str,
+    driver_port: int,
+    edge_driver: Optional[str],
+    timeout: float,
+) -> int:
     driver_cmd = [driver_bin, "--port", str(driver_port)]
-    edge_driver = find_msedgedriver()
     if edge_driver:
         driver_cmd.extend(["--native-driver", edge_driver])
         print(f"[E2E] Using native WebDriver: {edge_driver}", flush=True)
@@ -350,7 +430,7 @@ def run_e2e(binary_path: Path, driver_bin: str, driver_port: int, timeout: float
         stdout=driver_log,
         stderr=subprocess.STDOUT,
     )
-    client = WebDriverClient(f"http://127.0.0.1:{driver_port}", timeout=60.0)
+    client = WebDriverClient(f"http://127.0.0.1:{driver_port}", timeout=30.0)
     try:
         deadline = time.monotonic() + 15.0
         listening = False
@@ -365,37 +445,17 @@ def run_e2e(binary_path: Path, driver_bin: str, driver_port: int, timeout: float
 
         print(f"[E2E] Launching {binary_path} via tauri-driver...", flush=True)
         client.create_session(str(binary_path.resolve()))
-
-        print("[E2E] Waiting for splash-to-main reveal (app_window_ready)...", flush=True)
-        wait_for_main_window_reveal(client, timeout=timeout)
-        print("[E2E] Main window revealed and splash dismissed.", flush=True)
-
-        print(
-            "[E2E] Verifying strict CSP, disabled global Tauri, IPC commands, bridge handshake, and OpenUI...",
-            flush=True,
-        )
-        result = client.execute_async_script(E2E_VERIFICATION_SCRIPT)
-        validate_e2e_payload(result)
-        print(f"[E2E] PASS: {json.dumps(result)}", flush=True)
-
-        # Request clean app exit so bridge_server.py child process terminates before session teardown
-        try:
-            client.execute_async_script(
-                "const done = arguments[arguments.length - 1];"
-                "try { window.__HUGUR_E2E__?.invoke('app_window_exit'); } catch (_) {}"
-                "done(true);"
-            )
-        except Exception:
-            pass
+        _verify_active_session(client, timeout=timeout)
         return 0
     except Exception:
-        try:
-            driver_log.flush()
-            log_text = driver_log_path.read_text(encoding="utf-8", errors="replace").strip()
-            if log_text:
-                print(f"[E2E] --- tauri-driver output ---\n{log_text}\n[E2E] --- end tauri-driver output ---", file=sys.stderr, flush=True)
-        except Exception:
-            pass
+        driver_log.flush()
+        log_text = _read_log_file(driver_log_path)
+        if log_text:
+            print(
+                f"[E2E] --- tauri-driver output ---\n{log_text}\n[E2E] --- end tauri-driver output ---",
+                file=sys.stderr,
+                flush=True,
+            )
         raise
     finally:
         client.delete_session()
@@ -413,6 +473,122 @@ def run_e2e(binary_path: Path, driver_bin: str, driver_port: int, timeout: float
         except Exception:
             pass
         cleanup_desktop_processes()
+
+
+def _run_e2e_direct_webview2_attach(
+    binary_path: Path,
+    edge_driver: str,
+    timeout: float,
+) -> int:
+    """
+    Launch hugur-desktop.exe directly with WebView2 remote debugging enabled and attach
+    msedgedriver via `debuggerAddress`. Used as a resilient fallback when tauri-driver's
+    native WebView2 launcher stalls on CI runners.
+    """
+    cdp_port = pick_free_tcp_port()
+    driver_port = pick_free_tcp_port()
+    user_data_dir = Path(tempfile.mkdtemp(prefix="hugur-wv2-e2e-"))
+    app_log = tempfile.NamedTemporaryFile(mode="w+b", prefix="hugur-app-", suffix=".log", delete=False)
+    app_log_path = Path(app_log.name)
+    edge_log = tempfile.NamedTemporaryFile(mode="w+b", prefix="msedgedriver-", suffix=".log", delete=False)
+    edge_log_path = Path(edge_log.name)
+
+    app_env = os.environ.copy()
+    app_env["HUGUR_PYTHON_BIN"] = sys.executable
+    app_env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = f"--remote-debugging-port={cdp_port}"
+    app_env["WEBVIEW2_USER_DATA_FOLDER"] = str(user_data_dir)
+
+    print(
+        f"[E2E] Fallback: launching {binary_path} with WebView2 remote debugging on 127.0.0.1:{cdp_port}...",
+        flush=True,
+    )
+    app_proc = subprocess.Popen(
+        [str(binary_path.resolve())],
+        cwd=str(REPO_ROOT),
+        env=app_env,
+        stdout=app_log,
+        stderr=subprocess.STDOUT,
+    )
+    edge_proc: Optional[subprocess.Popen[Any]] = None
+    client = WebDriverClient(f"http://127.0.0.1:{driver_port}", timeout=45.0)
+    try:
+        cdp_info = wait_for_cdp_ready(cdp_port, app_proc, timeout=30.0)
+        print(f"[E2E] WebView2 DevTools ready: {json.dumps(cdp_info)}", flush=True)
+
+        edge_cmd = [edge_driver, f"--port={driver_port}"]
+        print(f"[E2E] Starting {edge_cmd} to attach to 127.0.0.1:{cdp_port}...", flush=True)
+        edge_proc = subprocess.Popen(
+            edge_cmd,
+            cwd=str(REPO_ROOT),
+            env=os.environ.copy(),
+            stdout=edge_log,
+            stderr=subprocess.STDOUT,
+        )
+        if not wait_for_tcp_port("127.0.0.1", driver_port, timeout=15.0):
+            raise RuntimeError(f"msedgedriver did not listen on 127.0.0.1:{driver_port} in time")
+
+        client.create_attached_edge_session(f"127.0.0.1:{cdp_port}")
+        _verify_active_session(client, timeout=timeout)
+        return 0
+    except Exception:
+        app_log.flush()
+        edge_log.flush()
+        app_text = _read_log_file(app_log_path)
+        edge_text = _read_log_file(edge_log_path)
+        if app_text:
+            print(
+                f"[E2E] --- hugur-desktop output ---\n{app_text}\n[E2E] --- end hugur-desktop output ---",
+                file=sys.stderr,
+                flush=True,
+            )
+        if edge_text:
+            print(
+                f"[E2E] --- msedgedriver output ---\n{edge_text}\n[E2E] --- end msedgedriver output ---",
+                file=sys.stderr,
+                flush=True,
+            )
+        raise
+    finally:
+        client.delete_session()
+        for proc in (edge_proc, app_proc):
+            if proc is None:
+                continue
+            try:
+                proc.terminate()
+                proc.wait(timeout=5)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+        for handle, path in ((app_log, app_log_path), (edge_log, edge_log_path)):
+            try:
+                handle.close()
+                path.unlink(missing_ok=True)
+            except Exception:
+                pass
+        cleanup_desktop_processes()
+        shutil.rmtree(user_data_dir, ignore_errors=True)
+
+
+def run_e2e(binary_path: Path, driver_bin: str, driver_port: int, timeout: float) -> int:
+    if not binary_path.is_file():
+        print(f"[E2E] FATAL: Tauri desktop binary not found: {binary_path}", file=sys.stderr)
+        return 1
+
+    edge_driver = find_msedgedriver()
+    try:
+        return _run_e2e_via_tauri_driver(binary_path, driver_bin, driver_port, edge_driver, timeout)
+    except Exception as primary_err:
+        if not edge_driver:
+            raise
+        print(
+            f"[E2E] Primary tauri-driver session failed ({primary_err}); "
+            "retrying via direct WebView2 remote debugging + msedgedriver attach...",
+            file=sys.stderr,
+            flush=True,
+        )
+        return _run_e2e_direct_webview2_attach(binary_path, edge_driver, timeout)
 
 
 def main(argv: Optional[List[str]] = None) -> int:
