@@ -99,6 +99,10 @@ def _import_research_module(module_name: str) -> Any:
 
 
 _cloud_ai_mod = _import_research_module("cloud_ai")
+_service_manager_mod = _import_research_module("service_manager")
+OLLAMA_LOOPBACK_ENDPOINT = _service_manager_mod.OLLAMA_LOOPBACK_ENDPOINT
+fetch_ollama_tags = _service_manager_mod.fetch_ollama_tags
+probe_ollama_endpoint = _service_manager_mod.probe_ollama_endpoint
 CLOUD_PROVIDERS = _cloud_ai_mod.CLOUD_PROVIDERS
 VIRTUAL_MODELS = _cloud_ai_mod.VIRTUAL_MODELS
 add_configured_model = _cloud_ai_mod.add_configured_model
@@ -1337,20 +1341,21 @@ def ensure_ollama_server(timeout: float = 8.0, custom_models_path: Optional[str]
     resolved_models = str(Path(models_dir).resolve())
 
     # Check if Ollama is currently online
-    is_online = False
-    try:
-        req = urllib.request.Request("http://127.0.0.1:11434/api/version", headers={"User-Agent": "HUGUR-Desktop/1.5"})
-        with urllib.request.urlopen(req, timeout=1.0) as r:
-            if r.status == 200:
-                is_online = True
-    except Exception:
-        try:
-            req = urllib.request.Request("http://127.0.0.1:11434/api/tags", headers={"User-Agent": "HUGUR-Desktop/1.5"})
-            with urllib.request.urlopen(req, timeout=1.0) as r:
-                if r.status == 200:
-                    is_online = True
-        except Exception:
-            _log.debug("Ollama /api/tags probe failed", exc_info=True)
+    is_online = probe_ollama_endpoint(
+        OLLAMA_LOOPBACK_ENDPOINT,
+        path="/api/version",
+        timeout=1.0,
+        headers={"User-Agent": "HUGUR-Desktop/1.5"},
+    )
+    if not is_online:
+        is_online = probe_ollama_endpoint(
+            OLLAMA_LOOPBACK_ENDPOINT,
+            path="/api/tags",
+            timeout=1.0,
+            headers={"User-Agent": "HUGUR-Desktop/1.5"},
+        )
+        if not is_online:
+            _log.debug("Ollama /api/tags probe failed")
 
     # If custom_models_path is provided and different from the currently running daemon path, restart it
     if is_online:
@@ -1540,21 +1545,23 @@ def get_all_installed_local_models() -> Tuple[List[Dict[str, Any]], bool]:
 
     # 1. Probe Ollama live endpoint
     try:
-        req = urllib.request.Request("http://127.0.0.1:11434/api/tags", headers={"User-Agent": "HUGUR-Desktop/1.5"})
-        with urllib.request.urlopen(req, timeout=1.5) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-            for m in data.get("models", []):
-                name = m.get("name", "")
-                if not name:
-                    continue
-                size_gb = round(m.get("size", 0) / (1024 ** 3), 2)
-                models_dict[name.lower()] = {
-                    "name": name,
-                    "size_gb": size_gb,
-                    "modified_at": m.get("modified_at", ""),
-                    "is_active": name == get_current_model(),
-                }
-            ollama_online = True
+        data = fetch_ollama_tags(
+            OLLAMA_LOOPBACK_ENDPOINT,
+            timeout=1.5,
+            headers={"User-Agent": "HUGUR-Desktop/1.5"},
+        )
+        for m in data.get("models", []):
+            name = m.get("name", "")
+            if not name:
+                continue
+            size_gb = round(m.get("size", 0) / (1024 ** 3), 2)
+            models_dict[name.lower()] = {
+                "name": name,
+                "size_gb": size_gb,
+                "modified_at": m.get("modified_at", ""),
+                "is_active": name == get_current_model(),
+            }
+        ollama_online = True
     except Exception:
         _log.debug('get_all_installed_local_models (line 1633) suppressed exception', exc_info=True)
 
@@ -9807,7 +9814,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         if not task_prompt:
             self._send_json({"error": "Task prompt required"}, status=400)
             return
-        if body.get("confirm") is False:
+        if body.get("confirm") is not True:
             self._send_json({"error": "Explicit user confirmation required (confirm: true)"}, status=403)
             return
 
