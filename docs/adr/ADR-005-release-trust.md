@@ -14,6 +14,12 @@ The original design embedded a hash of the Safety Constitution "in the binary's 
 ## Tested (`tests/test_updater.py`, 23 tests)
 Tampered payload/manifest, wrong/revoked key, garbage and malleated signatures, rollback/replay, Constitution drift, unlisted files, path traversal, symlinks, oversize manifest, tampered installed release, plus RFC 8032 vector 1 and a cross-check against `cryptography`.
 
+## Complementary CI Build Provenance (SLSA)
+To close the download-time verification gap for CI-built GitHub Releases without weakening the offline key boundary above, `.github/workflows/release.yml` generates GitHub native SLSA build provenance attestations (`actions/attest-build-provenance@v2`) via GitHub OIDC (`id-token: write`, `attestations: write`) for all four published release outputs (`pai-payload-*.zip`, `pai-desktop-*.zip`, `manifest.json`, and `SHA256SUMS.txt`).
+
+* **What SLSA build provenance provides:** Release consumers can verify with one command (`gh attestation verify <file> --repo hirushasuhan/Project-HUGUR`) that a downloaded GitHub Release asset was built by `.github/workflows/release.yml` in `hirushasuhan/Project-HUGUR` from a specific audited commit SHA, without any long-lived signing secrets in CI.
+* **Boundary with offline Ed25519 signing:** SLSA provenance complements—and does not replace—offline Ed25519 manifest signing (`research/sign_release.py`, which writes `manifest.json` and `manifest.sig`). The offline Ed25519 private key remains strictly outside GitHub Actions secrets and repository files, and runtime self-update verification (`research/updater.py`, `core/src/updater.rs`) continues to enforce the offline trust root (`trust.json`) and pinned Constitution SHA-256.
+
 ## Limits
 * Privilege separation is OS configuration (separate Windows account + ACLs) that the Phase 2/4 installer must perform; Python cannot enforce it.
 * `ed25519_ref.py` is verify-grade only (not constant-time signing); Rust will use a vetted library.

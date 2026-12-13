@@ -15,6 +15,47 @@ Security fixes are applied on the active `master` development branch and shipped
 
 ---
 
+## Verifying Release Artifacts
+
+Every official GitHub Release built by `.github/workflows/release.yml` publishes GitHub native SLSA build provenance attestations (via `actions/attest-build-provenance@v2` and GitHub OIDC) for all four release assets:
+
+- `pai-desktop-<version>-win-x64.zip`
+- `pai-payload-<version>-win-x64.zip`
+- `manifest.json`
+- `SHA256SUMS.txt`
+
+### Verify SLSA Build Provenance with GitHub CLI
+
+Install [GitHub CLI (`gh`)](https://cli.github.com/) (v2.49.0 or later) and run:
+
+```bash
+gh attestation verify <file> --repo hirushasuhan/Project-HUGUR
+```
+
+For example, to verify a downloaded Windows archive or checksum file:
+
+```bash
+gh attestation verify pai-desktop-1.5.0-win-x64.zip --repo hirushasuhan/Project-HUGUR
+gh attestation verify pai-payload-1.5.0-win-x64.zip --repo hirushasuhan/Project-HUGUR
+gh attestation verify manifest.json --repo hirushasuhan/Project-HUGUR
+gh attestation verify SHA256SUMS.txt --repo hirushasuhan/Project-HUGUR
+```
+
+To additionally pin verification to the official release workflow file:
+
+```bash
+gh attestation verify <file> \
+  --repo hirushasuhan/Project-HUGUR \
+  --signer-workflow hirushasuhan/Project-HUGUR/.github/workflows/release.yml
+```
+
+### Trust Boundary: CI Provenance vs. Offline Ed25519 Release Signing
+
+- **GitHub SLSA Build Provenance** cryptographically binds each downloaded GitHub Release artifact to this repository, `.github/workflows/release.yml`, and the exact source commit SHA using ephemeral GitHub OIDC credentials. It does not require storing any private signing keys in GitHub Actions secrets.
+- **Offline Ed25519 Manifest Signing ([ADR-005](docs/adr/ADR-005-release-trust.md))** is a separate, offline trust anchor (`research/sign_release.py` generating `manifest.json` and `manifest.sig`) used by the runtime updater (`research/updater.py`, `core/src/updater.rs`) together with the pinned `docs/CONSTITUTION.md` SHA-256 in `research/trust.json`. The offline Ed25519 private signing key never enters GitHub Actions secrets or repository files.
+
+---
+
 ## Coordinated Vulnerability Disclosure
 
 **Please do not report security vulnerabilities through public GitHub Issues, Discussions, or Pull Requests.**
