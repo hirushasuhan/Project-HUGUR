@@ -123,10 +123,12 @@
       const statusCard = _el("div", "hw-panel-card");
       const topRow = _el("div", "hw-panel-row");
       topRow.appendChild(_el("span", "hw-panel-label", "Compute & Memory Tier"));
+      const isWin = String(data.platform || data.os || "").toLowerCase().includes("win");
+      const spillLabel = isWin ? " | WDDM SPILL RISK" : " | VRAM SPILL RISK";
       const tierBadge = _el(
         "span",
         "badge " + (budget.compute_tier === "COMPRESSED" ? "badge-unverified" : "badge-info"),
-        (budget.compute_tier || "BALANCED") + (data.wddm_spillover_risk ? " | WDDM SPILL RISK" : "")
+        (budget.compute_tier || "BALANCED") + (data.wddm_spillover_risk ? spillLabel : "")
       );
       topRow.appendChild(tierBadge);
       statusCard.appendChild(topRow);

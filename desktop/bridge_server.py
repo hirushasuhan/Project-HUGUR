@@ -88,6 +88,12 @@ def append_log(msg: str) -> None:
         pass
 
 
+try:
+    from desktop import platform_ops
+except ImportError:
+    import platform_ops
+
+
 def _import_research_module(module_name: str) -> Any:
     """Import ``research.<module_name>``, falling back to bare ``<module_name>``."""
     import importlib
@@ -1305,11 +1311,17 @@ def set_current_model(m: str) -> None:
 
 
 _CURRENT_ACTIVE_OLLAMA_PATH: Optional[str] = None
+_LAST_OLLAMA_STATUS_MESSAGE: str = ""
+
+
+def get_last_ollama_status_message() -> str:
+    """Return the latest actionable Ollama lifecycle status message (if any)."""
+    return _LAST_OLLAMA_STATUS_MESSAGE
 
 
 def _spawn_ollama_daemon(models_path: str, timeout: float = 8.0) -> bool:
     """Delegate Ollama service lifecycle to research.service_manager.OllamaServiceManager (FINDING-10)."""
-    global _CURRENT_ACTIVE_OLLAMA_PATH
+    global _CURRENT_ACTIVE_OLLAMA_PATH, _LAST_OLLAMA_STATUS_MESSAGE
     target_dir = str(Path(models_path).resolve())
     os.environ["OLLAMA_MODELS"] = target_dir
     try:
@@ -1320,19 +1332,23 @@ def _spawn_ollama_daemon(models_path: str, timeout: float = 8.0) -> bool:
         mgr = OllamaServiceManager.get_instance()
         if mgr.is_running():
             _CURRENT_ACTIVE_OLLAMA_PATH = target_dir
+            _LAST_OLLAMA_STATUS_MESSAGE = ""
             return True
         ok = mgr.start_service(readiness_timeout=timeout)
         if ok:
             _CURRENT_ACTIVE_OLLAMA_PATH = target_dir
+            _LAST_OLLAMA_STATUS_MESSAGE = ""
         return ok
     except Exception as exc:
-        append_log(f"[Ollama] OllamaServiceManager delegation failed ({exc}).")
+        _LAST_OLLAMA_STATUS_MESSAGE = f"OllamaServiceManager delegation failed ({exc})."
+        append_log(f"[Ollama] {_LAST_OLLAMA_STATUS_MESSAGE}")
         return False
 
 
 def ensure_ollama_server(timeout: float = 8.0, custom_models_path: Optional[str] = None) -> bool:
     """Ensure Ollama daemon is running on 127.0.0.1:11434 pointing to desired models path."""
-    global _CURRENT_ACTIVE_OLLAMA_PATH
+    global _CURRENT_ACTIVE_OLLAMA_PATH, _LAST_OLLAMA_STATUS_MESSAGE
+    _LAST_OLLAMA_STATUS_MESSAGE = ""
     models_dir = custom_models_path or get_model_storage_path()
     resolved_models = str(Path(models_dir).resolve())
 
@@ -1352,18 +1368,29 @@ def ensure_ollama_server(timeout: float = 8.0, custom_models_path: Optional[str]
         except Exception:
             _log.debug("Ollama /api/tags probe failed", exc_info=True)
 
-    # If custom_models_path is provided and different from the currently running daemon path, restart it
+    # If custom_models_path is provided and different from the currently running daemon path, stop & respawn it
     if is_online:
-        if _CURRENT_ACTIVE_OLLAMA_PATH is not None and custom_models_path:
-            if _CURRENT_ACTIVE_OLLAMA_PATH != resolved_models:
-                if sys.platform == "win32":
-                    try:
-                        flags = 0x08000000 if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
-                        subprocess.run(["taskkill", "/F", "/IM", "ollama.exe"], capture_output=True, creationflags=flags, timeout=3.0)
-                    except Exception:
-                        _log.debug('ensure_ollama_server (line 1438) suppressed exception', exc_info=True)
-                    time.sleep(0.8)
-                is_online = False
+        if custom_models_path and _CURRENT_ACTIVE_OLLAMA_PATH != resolved_models:
+            try:
+                try:
+                    from research.service_manager import OllamaServiceManager
+                except ImportError:
+                    from service_manager import OllamaServiceManager
+                mgr = OllamaServiceManager.get_instance()
+            except Exception:
+                mgr = None
+
+            stopped, stop_msg = platform_ops.stop_ollama_for_storage_switch(
+                mgr,
+                resolved_models,
+                port_release_timeout=5.0,
+            )
+            if not stopped:
+                _LAST_OLLAMA_STATUS_MESSAGE = stop_msg
+                append_log(f"[Ollama] {stop_msg}")
+                _log.warning("[Ollama] %s", stop_msg)
+                return False
+            is_online = False
         else:
             _CURRENT_ACTIVE_OLLAMA_PATH = resolved_models
 
@@ -2419,6 +2446,7 @@ def detect_system_hardware() -> Dict[str, Any]:
                 v_tot = g.get("vram_total_mb")
                 label = g.get("name") or "Graphics Adapter"
                 gpu_names.append(f"{label} ({round(v_tot / 1024.0, 1)} GB VRAM)" if v_tot else label)
+            default_root = platform_ops.get_default_storage_root()
             _HARDWARE_CACHE = {
                 "os": deep.get("os") or platform.platform(),
                 "cpu": cpu.get("name") or (platform.processor() or "Multi-Core Processor"),
@@ -2427,7 +2455,7 @@ def detect_system_hardware() -> Dict[str, Any]:
                 "gpus": gpu_names or ["Integrated / Dedicated Graphics Adapter"],
                 "ram_total_gb": round(tot_mb / 1024.0, 2),
                 "ram_avail_gb": round(av_mb / 1024.0, 2),
-                "storage": deep.get("storage") or {"drive": "C:", "total_gb": 0.0, "free_gb": 0.0, "used_gb": 0.0},
+                "storage": deep.get("storage") or {"drive": default_root, "total_gb": 0.0, "free_gb": 0.0, "used_gb": 0.0},
             }
             _HARDWARE_CACHE_TS = now
             return _HARDWARE_CACHE
@@ -2436,7 +2464,9 @@ def detect_system_hardware() -> Dict[str, Any]:
 
     if _HARDWARE_CACHE is not None:
         try:
-            total, used, free = shutil.disk_usage("C:" if sys.platform == "win32" else "/")
+            default_root = platform_ops.get_default_storage_root()
+            total, used, free = shutil.disk_usage(default_root)
+            _HARDWARE_CACHE["storage"]["drive"] = default_root
             _HARDWARE_CACHE["storage"]["total_gb"] = round(total / (1024**3), 1)
             _HARDWARE_CACHE["storage"]["free_gb"] = round(free / (1024**3), 1)
             _HARDWARE_CACHE["storage"]["used_gb"] = round(used / (1024**3), 1)
@@ -2500,9 +2530,10 @@ def detect_system_hardware() -> Dict[str, Any]:
             _log.debug('detect_system_hardware (line 2574) suppressed exception', exc_info=True)
 
     # Storage telemetry
+    default_root = platform_ops.get_default_storage_root()
     total, used, free = 0, 0, 0
     try:
-        total, used, free = shutil.disk_usage("C:")
+        total, used, free = shutil.disk_usage(default_root)
     except Exception:
         _log.debug('detect_system_hardware (line 2581) suppressed exception', exc_info=True)
 
@@ -2518,7 +2549,7 @@ def detect_system_hardware() -> Dict[str, Any]:
         "gpus": gpus,
         "ram_total_gb": ram_total_gb,
         "storage": {
-            "drive": "C:",
+            "drive": default_root,
             "total_gb": round(total / (1024**3), 1),
             "free_gb": round(free / (1024**3), 1),
             "used_gb": round(used / (1024**3), 1),
@@ -2545,164 +2576,35 @@ def _get_or_compile_windows_folder_picker() -> Optional[str]:
 
 
 def open_native_folder_dialog(title: str = "Select Project Workspace Folder", initial_path: str = "") -> Optional[str]:
-    """Open modern native Windows File Explorer folder picker dialog (IFileOpenDialog with FOS_PICKFOLDERS)."""
-    if sys.platform == "win32":
-        # 1. Primary: Native Modern Windows Explorer Dialog (IFileOpenDialog with FOS_PICKFOLDERS)
-        try:
-            picker_exe = _get_or_compile_windows_folder_picker()
-            if picker_exe and os.path.isfile(picker_exe):
-                temp_dir = tempfile.gettempdir()
-                out_txt = os.path.join(temp_dir, f"pai_picked_{os.getpid()}_{int(time.time()*1000)}.txt")
-                cmd = [picker_exe, title, out_txt]
-                if initial_path and os.path.isdir(initial_path):
-                    cmd.append(initial_path)
-                flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) if sys.platform == "win32" else 0
-                proc = subprocess.run(
-                    cmd,
-                    capture_output=True,
-                    creationflags=flags,
-                    timeout=300.0,
-                )
-                if proc.returncode == 0:
-                    if os.path.isfile(out_txt):
-                        with open(out_txt, "r", encoding="utf-8") as f:
-                            selected_path = f.read().strip()
-                        try:
-                            os.remove(out_txt)
-                        except Exception:
-                            _log.debug('open_native_folder_dialog (line 2647) suppressed exception', exc_info=True)
-                        if selected_path and os.path.isdir(selected_path):
-                            return os.path.normpath(selected_path)
-                elif proc.returncode == 2:
-                    # User explicitly clicked Cancel! Return immediately - do not spawn fallback dialogs.
-                    try:
-                        if os.path.isfile(out_txt):
-                            os.remove(out_txt)
-                    except Exception:
-                        _log.debug('open_native_folder_dialog (line 2656) suppressed exception', exc_info=True)
-                    return None
-        except Exception:
-            _log.debug('open_native_folder_dialog (line 2659) suppressed exception', exc_info=True)
+    """Open native OS folder picker dialog via desktop.platform_ops and return selected path (or None)."""
+    res = platform_ops.open_native_folder_dialog(
+        title=title,
+        initial_path=initial_path,
+        picker_exe_resolver=_get_or_compile_windows_folder_picker,
+    )
+    return res.path
 
-        # 2. Secondary Fallback: PowerShell FolderBrowserDialog using dedicated .ps1 file
-        try:
-            temp_dir = tempfile.gettempdir()
-            out_txt = os.path.join(temp_dir, f"pai_picked_ps_{os.getpid()}_{int(time.time()*1000)}.txt")
-            ps1_file = os.path.join(temp_dir, f"pai_picker_{os.getpid()}_{int(time.time()*1000)}.ps1")
-            ps_code = """param([string]$dlgTitle, [string]$targetOut, [string]$initPath)
-Add-Type -AssemblyName System.Windows.Forms
-$top = New-Object System.Windows.Forms.Form
-$top.TopMost = $true
-$top.WindowState = [System.Windows.Forms.FormWindowState]::Minimized
-$top.Show()
-$top.Activate()
-$f = New-Object System.Windows.Forms.FolderBrowserDialog
-$f.Description = if ($dlgTitle) { $dlgTitle } else { "Select Folder" }
-$f.ShowNewFolderButton = $true
-if ($initPath -and [System.IO.Directory]::Exists($initPath)) {
-    $f.SelectedPath = $initPath
-}
-$res = $f.ShowDialog($top)
-$top.Dispose()
-if ($res -eq [System.Windows.Forms.DialogResult]::OK -and $f.SelectedPath) {
-    [System.IO.File]::WriteAllText($targetOut, $f.SelectedPath, [System.Text.Encoding]::UTF8)
-    exit 0
-} else {
-    exit 2
-}
-"""
-            with open(ps1_file, "w", encoding="utf-8") as f:
-                f.write(ps_code)
 
-            cmd = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ps1_file, title, out_txt]
-            if initial_path and os.path.isdir(initial_path):
-                cmd.append(initial_path)
+_DEFAULT_OPEN_NATIVE_FOLDER_DIALOG = open_native_folder_dialog
 
-            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) if sys.platform == "win32" else 0
-            ps_proc = subprocess.run(
-                cmd,
-                capture_output=True,
-                creationflags=flags,
-                timeout=180.0,
-            )
-            try:
-                os.remove(ps1_file)
-            except Exception:
-                _log.debug('open_native_folder_dialog (line 2705) suppressed exception', exc_info=True)
 
-            if ps_proc.returncode == 0 and os.path.isfile(out_txt):
-                with open(out_txt, "r", encoding="utf-8") as f:
-                    selected_path = f.read().strip()
-                try:
-                    os.remove(out_txt)
-                except Exception:
-                    _log.debug('open_native_folder_dialog (line 2713) suppressed exception', exc_info=True)
-                if selected_path and os.path.isdir(selected_path):
-                    return os.path.normpath(selected_path)
-            elif ps_proc.returncode == 2:
-                # Cancelled in PowerShell dialog
-                try:
-                    if os.path.isfile(out_txt):
-                        os.remove(out_txt)
-                except Exception:
-                    _log.debug('open_native_folder_dialog (line 2722) suppressed exception', exc_info=True)
-                return None
-        except Exception:
-            _log.debug('open_native_folder_dialog (line 2725) suppressed exception', exc_info=True)
-
-        # 3. Tertiary Fallback: Tkinter with topmost window
-        try:
-            with tempfile.NamedTemporaryFile(delete=False, suffix=".txt") as tmp:
-                tmp_path = tmp.name
-
-            py_code = (
-                "import sys, os, tkinter as tk, tkinter.filedialog as fd\n"
-                "try:\n"
-                "    r = tk.Tk()\n"
-                "    r.withdraw()\n"
-                "    r.attributes('-topmost', True)\n"
-                "    t = sys.argv[1] if len(sys.argv) > 1 else 'Select Folder'\n"
-                "    out_path = sys.argv[2] if len(sys.argv) > 2 else ''\n"
-                "    init_dir = sys.argv[3] if len(sys.argv) > 3 and os.path.isdir(sys.argv[3]) else None\n"
-                "    p = fd.askdirectory(title=t, initialdir=init_dir, parent=r)\n"
-                "    r.destroy()\n"
-                "    if p and os.path.isdir(p) and out_path:\n"
-                "        with open(out_path, 'w', encoding='utf-8') as f:\n"
-                "            f.write(os.path.normpath(p))\n"
-                "except Exception:\n"
-                "    pass\n"
-            )
-            python_dir = os.path.dirname(sys.executable)
-            pythonw_bin = os.path.join(python_dir, "pythonw.exe")
-            bin_to_run = pythonw_bin if os.path.exists(pythonw_bin) else sys.executable
-            flags = 0x08000000 if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
-
-            cmd = [bin_to_run, "-c", py_code, title, tmp_path]
-            if initial_path and os.path.isdir(initial_path):
-                cmd.append(initial_path)
-
-            subprocess.run(
-                cmd,
-                capture_output=True,
-                creationflags=flags,
-                timeout=180.0,
-            )
-
-            selected_path = ""
-            if os.path.exists(tmp_path):
-                with open(tmp_path, "r", encoding="utf-8") as f:
-                    selected_path = f.read().strip()
-                try:
-                    os.remove(tmp_path)
-                except Exception:
-                    _log.debug('open_native_folder_dialog (line 2772) suppressed exception', exc_info=True)
-
-            if selected_path and os.path.isdir(selected_path):
-                return os.path.normpath(selected_path)
-        except Exception:
-            _log.debug('open_native_folder_dialog (line 2777) suppressed exception', exc_info=True)
-
-    return None
+def _open_native_folder_dialog_result(
+    title: str = "Select Project Workspace Folder",
+    initial_path: str = "",
+) -> platform_ops.FolderDialogResult:
+    """Return structured FolderDialogResult while preserving compatibility with tests that patch open_native_folder_dialog."""
+    if open_native_folder_dialog is _DEFAULT_OPEN_NATIVE_FOLDER_DIALOG:
+        return platform_ops.open_native_folder_dialog(
+            title=title,
+            initial_path=initial_path,
+            picker_exe_resolver=_get_or_compile_windows_folder_picker,
+        )
+    picked = open_native_folder_dialog(title=title, initial_path=initial_path)
+    if isinstance(picked, platform_ops.FolderDialogResult):
+        return picked
+    if picked:
+        return platform_ops.FolderDialogResult(path=str(picked))
+    return platform_ops.FolderDialogResult(cancelled=True)
 
 
 def parse_uploaded_file_content(filename: str, raw_bytes: bytes, max_chars: int = 40000) -> Dict[str, Any]:
@@ -4844,9 +4746,12 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 self._send_json({"success": False, "error": "Storage path is required."}, status=400)
             else:
                 ok_set = set_model_storage_path(custom_p)
-                ensure_ollama_server(custom_models_path=custom_p)
+                ollama_ok = ensure_ollama_server(custom_models_path=custom_p)
                 st = get_disk_free_for_path(custom_p)
-                self._send_json({"success": ok_set, "path": get_model_storage_path(), "storage": st})
+                resp_payload: Dict[str, Any] = {"success": ok_set, "path": get_model_storage_path(), "storage": st}
+                if not ollama_ok and _LAST_OLLAMA_STATUS_MESSAGE:
+                    resp_payload["ollama_warning"] = _LAST_OLLAMA_STATUS_MESSAGE
+                self._send_json(resp_payload)
         # 2e. Validate or Create Project Directory Path
         elif path == "/api/projects/validate_path":
             target_p = body.get("path", "").strip()
@@ -6420,6 +6325,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         avail_gb = round(float(mem["avail_phys_mb"]) / 1024.0, 2) if mem.get("avail_phys_mb") is not None else hw.get("ram_avail_gb", hw["ram_total_gb"])
         self._send_json({
             "platform": hw["os"],
+            "platform_os": platform_ops.get_platform_os(),
             "python_version": sys.version.split()[0],
             "ram": {
                 "total_gb": hw["ram_total_gb"],
@@ -7530,7 +7436,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         _begin_sse()
         _emit_sse({"status": f"Connecting to Ollama & checking {clean_model}...", "completed": 0, "total": 100})
         if not ensure_ollama_server(custom_models_path=target_storage):
-            _emit_sse({"status": "error", "error": "Ollama service is offline and could not be started. Please start Ollama."})
+            err_msg = _LAST_OLLAMA_STATUS_MESSAGE or "Ollama service is offline and could not be started. Please start Ollama."
+            _emit_sse({"status": "error", "error": err_msg})
             return
 
         readiness_ol = assess_install_and_run_readiness(clean_model, target_path=target_storage)
@@ -7583,10 +7490,17 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 _log.debug('PAIBridgeHandler._handle_pull_model (line 7628) suppressed exception', exc_info=True)
 
     def _handle_select_folder(self, title: str = "Select Project Workspace Folder", initial_path: str = "") -> None:
-        """Open native Windows folder picker dialog and return selected path."""
-        folder = open_native_folder_dialog(title=title, initial_path=initial_path)
-        if folder:
-            self._send_json({"success": True, "path": folder, "name": Path(folder).name})
+        """Open native OS folder picker dialog and return selected path or structured status."""
+        res = _open_native_folder_dialog_result(title=title, initial_path=initial_path)
+        if res.path:
+            self._send_json({"success": True, "path": res.path, "name": Path(res.path).name})
+        elif res.unavailable:
+            self._send_json({
+                "success": False,
+                "cancelled": False,
+                "error_code": res.error_code or "dialog_unavailable",
+                "error": res.message or "Native folder picker is unavailable on this host. Enter the path manually.",
+            })
         else:
             self._send_json({"success": False, "cancelled": True})
 
@@ -7633,13 +7547,22 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
 
         desktop_dir = Path.home() / "Desktop"
         init_dir = str(desktop_dir) if desktop_dir.is_dir() else str(Path.home())
-        selected_folder = open_native_folder_dialog(
+        dialog_res = _open_native_folder_dialog_result(
             title="Choose Folder to Save Image (Default: Desktop)",
             initial_path=init_dir,
         )
-        if not selected_folder:
-            self._send_json({"success": False, "cancelled": True})
+        if not dialog_res.path:
+            if dialog_res.unavailable:
+                self._send_json({
+                    "success": False,
+                    "cancelled": False,
+                    "error_code": dialog_res.error_code or "dialog_unavailable",
+                    "error": dialog_res.message or "Native folder picker is unavailable on this host.",
+                })
+            else:
+                self._send_json({"success": False, "cancelled": True})
             return
+        selected_folder = dialog_res.path
 
         dest_dir = Path(selected_folder).resolve()
         if not dest_dir.is_dir():

@@ -138,26 +138,96 @@ def _resolve_pinned_system_dll(filename: str, extra_dirs: Tuple[Path, ...] = ())
     return None
 
 
-def _load_nvml_dll() -> Tuple[Optional[Any], str]:
-    """Safely loads NVIDIA NVML using System32-pinned path & LOAD_LIBRARY_SEARCH_SYSTEM32 (T53)."""
-    global _NVML_DLL, _NVML_INITIALIZED, _NVML_LOAD_ERROR
-    if sys.platform != "win32":
-        # On Linux, check standard system lib directories strictly by absolute path
-        for p in ("/usr/lib/x86_64-linux-gnu/libnvidia-ml.so.1", "/usr/lib64/libnvidia-ml.so.1", "/usr/lib/libnvidia-ml.so.1"):
-            pp = Path(p)
-            if pp.is_file() and not os.path.islink(pp):
-                try:
-                    lib = ctypes.CDLL(str(pp))
-                    if lib.nvmlInit_v2() == 0:
-                        return lib, ""
-                except Exception as exc:
-                    return None, str(exc)
-        return None, "nvml_not_present"
+_LINUX_ALLOWLISTED_SYSTEM_DIRS: Tuple[Path, ...] = (
+    Path("/usr/lib"),
+    Path("/usr/lib64"),
+    Path("/lib"),
+    Path("/usr/bin"),
+    Path("/usr/local/nvidia"),
+)
 
+
+def _validate_linux_trusted_path(
+    candidate: Path,
+    allowlisted_dirs: Tuple[Path, ...] = _LINUX_ALLOWLISTED_SYSTEM_DIRS,
+) -> Optional[Path]:
+    """T53 Linux validator: accept symlinks only when canonical target is root-owned, non-writable, and allowlisted."""
+    if sys.platform == "win32":
+        return None
+    try:
+        if not candidate.is_absolute():
+            return None
+        resolved = candidate.resolve(strict=True)
+        if not resolved.is_file():
+            return None
+
+        # Verify canonical target stays within one of the allowlisted system directories
+        allowed_roots: List[Path] = []
+        for root in allowlisted_dirs:
+            allowed_roots.append(root)
+            try:
+                if root.exists():
+                    allowed_roots.append(root.resolve(strict=True))
+            except OSError:
+                pass
+
+        in_allowlist = False
+        for root in allowed_roots:
+            try:
+                resolved.relative_to(root)
+                in_allowlist = True
+                break
+            except ValueError:
+                continue
+        if not in_allowlist:
+            return None
+
+        st = os.stat(resolved)
+        if st.st_uid != 0:
+            return None
+        if (st.st_mode & 0o022) != 0:
+            return None
+        return resolved
+    except Exception:
+        return None
+
+
+def _load_nvml_dll() -> Tuple[Optional[Any], str]:
+    """Safely loads NVIDIA NVML using pinned system paths & T53 symlink/ownership validation."""
+    global _NVML_DLL, _NVML_INITIALIZED, _NVML_LOAD_ERROR
     with _NVML_LOCK:
         if _NVML_DLL is not None and _NVML_INITIALIZED:
             return _NVML_DLL, ""
         if _NVML_LOAD_ERROR and _NVML_DLL is None:
+            return None, _NVML_LOAD_ERROR
+
+        if sys.platform != "win32":
+            linux_candidates = (
+                "/usr/lib/x86_64-linux-gnu/libnvidia-ml.so.1",
+                "/usr/lib/aarch64-linux-gnu/libnvidia-ml.so.1",
+                "/usr/lib64/libnvidia-ml.so.1",
+                "/usr/lib/libnvidia-ml.so.1",
+                "/usr/local/nvidia/lib64/libnvidia-ml.so.1",
+                "/usr/local/nvidia/lib/libnvidia-ml.so.1",
+            )
+            for p in linux_candidates:
+                valid_path = _validate_linux_trusted_path(Path(p))
+                if valid_path is None:
+                    continue
+                try:
+                    lib = ctypes.CDLL(str(valid_path))
+                    rc = lib.nvmlInit_v2() if hasattr(lib, "nvmlInit_v2") else lib.nvmlInit()
+                    if rc != 0:
+                        _NVML_LOAD_ERROR = f"nvml_init_rc_{rc}"
+                        return None, _NVML_LOAD_ERROR
+                    _NVML_DLL = lib
+                    _NVML_INITIALIZED = True
+                    _NVML_LOAD_ERROR = ""
+                    return lib, ""
+                except Exception as exc:
+                    _NVML_LOAD_ERROR = f"nvml_load_error:{type(exc).__name__}"
+                    return None, _NVML_LOAD_ERROR
+            _NVML_LOAD_ERROR = "nvml_not_present"
             return None, _NVML_LOAD_ERROR
 
         prog_files = Path(os.environ.get("ProgramW6432") or os.environ.get("ProgramFiles") or r"C:\Program Files")
@@ -304,6 +374,142 @@ def _query_static_host_metadata() -> Dict[str, Any]:
                             "driver_version": str(g.get("DriverVersion") or ""),
                         })
                     meta["dxgi_adapters"] = adapters
+        except Exception:
+            pass
+    elif sys.platform.startswith("linux"):
+        # Read Linux CPU model, physical core count, and frequency from /proc/cpuinfo
+        try:
+            cpuinfo_text = Path("/proc/cpuinfo").read_text(encoding="utf-8", errors="replace")
+            model_name = ""
+            cpu_mhz_max: Optional[float] = None
+            core_pairs = set()
+            cur_phys: Optional[str] = None
+            cur_core: Optional[str] = None
+            reported_cpu_cores: Optional[int] = None
+            for raw_line in cpuinfo_text.splitlines():
+                line = raw_line.strip()
+                if not line:
+                    if cur_phys is not None and cur_core is not None:
+                        core_pairs.add((cur_phys, cur_core))
+                    cur_phys = None
+                    cur_core = None
+                    continue
+                k, sep, v = line.partition(":")
+                if not sep:
+                    continue
+                key = k.strip().lower()
+                val = v.strip()
+                if not model_name and key in ("model name", "hardware", "processor") and val and not val.isdigit():
+                    model_name = val
+                elif key == "physical id":
+                    cur_phys = val
+                elif key == "core id":
+                    cur_core = val
+                elif key == "cpu cores" and val.isdigit():
+                    reported_cpu_cores = int(val)
+                elif key == "cpu mhz":
+                    try:
+                        mhz = float(val)
+                        if cpu_mhz_max is None or mhz > cpu_mhz_max:
+                            cpu_mhz_max = mhz
+                    except ValueError:
+                        pass
+            if cur_phys is not None and cur_core is not None:
+                core_pairs.add((cur_phys, cur_core))
+            if model_name:
+                meta["cpu_name"] = ingest.defang_envelope_markers(model_name)
+            if core_pairs:
+                meta["physical_cores"] = max(1, len(core_pairs))
+            elif reported_cpu_cores:
+                meta["physical_cores"] = max(1, reported_cpu_cores)
+            if cpu_mhz_max is not None:
+                meta["cpu_max_mhz"] = int(round(cpu_mhz_max))
+        except Exception:
+            pass
+
+        # Read Linux sysfs max CPU frequency and L2/L3 cache sizes
+        try:
+            max_freq_p = Path("/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq")
+            if max_freq_p.is_file():
+                khz_txt = max_freq_p.read_text(encoding="ascii", errors="ignore").strip()
+                if khz_txt.isdigit():
+                    meta["cpu_max_mhz"] = max(1, int(khz_txt) // 1000)
+        except Exception:
+            pass
+
+        try:
+            cache_root = Path("/sys/devices/system/cpu/cpu0/cache")
+            if cache_root.is_dir():
+                for idx_dir in sorted(cache_root.glob("index*")):
+                    lvl_p = idx_dir / "level"
+                    sz_p = idx_dir / "size"
+                    if not (lvl_p.is_file() and sz_p.is_file()):
+                        continue
+                    lvl_txt = lvl_p.read_text(encoding="ascii", errors="ignore").strip()
+                    sz_txt = sz_p.read_text(encoding="ascii", errors="ignore").strip().upper()
+                    kb_val: Optional[int] = None
+                    if sz_txt.endswith("K") and sz_txt[:-1].isdigit():
+                        kb_val = int(sz_txt[:-1])
+                    elif sz_txt.endswith("M") and sz_txt[:-1].isdigit():
+                        kb_val = int(sz_txt[:-1]) * 1024
+                    elif sz_txt.isdigit():
+                        kb_val = int(sz_txt) // 1024
+                    if kb_val is None:
+                        continue
+                    if lvl_txt == "2" and (meta["l2_cache_kb"] is None or kb_val > meta["l2_cache_kb"]):
+                        meta["l2_cache_kb"] = kb_val
+                    elif lvl_txt == "3" and (meta["l3_cache_kb"] is None or kb_val > meta["l3_cache_kb"]):
+                        meta["l3_cache_kb"] = kb_val
+        except Exception:
+            pass
+
+        # Detect Vulkan via T53-validated libvulkan.so.1
+        for vk_cand in (
+            "/usr/lib/x86_64-linux-gnu/libvulkan.so.1",
+            "/usr/lib/aarch64-linux-gnu/libvulkan.so.1",
+            "/usr/lib64/libvulkan.so.1",
+            "/usr/lib/libvulkan.so.1",
+        ):
+            if _validate_linux_trusted_path(Path(vk_cand)) is not None:
+                meta["vulkan_present"] = True
+                break
+
+        # Enumerate DRM display adapters from /sys/class/drm/card*/device/vendor
+        try:
+            drm_root = Path("/sys/class/drm")
+            if drm_root.is_dir():
+                vendor_map = {
+                    "0x10de": ("nvidia", "NVIDIA Graphics Adapter"),
+                    "0x1002": ("amd", "AMD Radeon Graphics Adapter"),
+                    "0x8086": ("intel", "Intel Graphics Adapter"),
+                }
+                adapters_linux: List[Dict[str, Any]] = []
+                for card_dir in sorted(drm_root.glob("card*")):
+                    if "-" in card_dir.name or not card_dir.name[4:].isdigit():
+                        continue
+                    vendor_p = card_dir / "device" / "vendor"
+                    if not vendor_p.is_file():
+                        continue
+                    vendor_hex = vendor_p.read_text(encoding="ascii", errors="ignore").strip().lower()
+                    dev_p = card_dir / "device" / "device"
+                    dev_hex = dev_p.read_text(encoding="ascii", errors="ignore").strip().lower() if dev_p.is_file() else ""
+                    driver_name = ""
+                    uevent_p = card_dir / "device" / "uevent"
+                    if uevent_p.is_file():
+                        for uline in uevent_p.read_text(encoding="utf-8", errors="ignore").splitlines():
+                            if uline.startswith("DRIVER="):
+                                driver_name = uline.partition("=")[2].strip()
+                                break
+                    vendor_key, base_label = vendor_map.get(vendor_hex, ("other", "DRM Display Adapter"))
+                    pci_suffix = f" ({vendor_hex.removeprefix('0x')}:{dev_hex.removeprefix('0x')})" if dev_hex else ""
+                    adapter_name = ingest.defang_envelope_markers(f"{base_label}{pci_suffix}")
+                    adapters_linux.append({
+                        "name": adapter_name,
+                        "vendor": vendor_key,
+                        "reported_adapter_ram_mb": None,
+                        "driver_version": ingest.defang_envelope_markers(driver_name),
+                    })
+                meta["dxgi_adapters"] = adapters_linux
         except Exception:
             pass
 
@@ -519,7 +725,8 @@ def _query_gpus_via_nvml() -> Optional[Dict[str, Any]]:
             "compute_processes": gpu_procs,
         })
 
-    return {"available": bool(devices), "source": "win32-nvml", "gpus": devices}
+    nvml_source = "win32-nvml" if sys.platform == "win32" else "linux-nvml"
+    return {"available": bool(devices), "source": nvml_source, "gpus": devices}
 
 
 def _lookup_process_basename(pid: int, nvml_lib: Any = None) -> str:
@@ -549,8 +756,9 @@ def _query_gpus_via_nvidia_smi() -> Optional[Dict[str, Any]]:
                 break
     else:
         for cand in (Path("/usr/bin/nvidia-smi"), Path("/usr/local/nvidia/bin/nvidia-smi")):
-            if cand.is_file() and not os.path.islink(cand):
-                smi_path = cand
+            valid_smi = _validate_linux_trusted_path(cand)
+            if valid_smi is not None:
+                smi_path = valid_smi
                 break
 
     if smi_path is None:
@@ -691,14 +899,25 @@ def get_deep_hardware_snapshot(cpu_sample_ms: int = 20, storage_path: Optional[s
     advisories: List[str] = []
     commit_pct = mem_commit.get("commit_pct")
     if commit_pct is not None and commit_pct >= 88.0:
-        advisories.append(
-            f"Windows Commit Charge high ({commit_pct:.1f}%): allocating large GGUF mmaps or PyTorch tensors risks commit failure."
-        )
+        if sys.platform == "win32":
+            advisories.append(
+                f"Windows Commit Charge high ({commit_pct:.1f}%): allocating large GGUF mmaps or PyTorch tensors risks commit failure."
+            )
+        else:
+            advisories.append(
+                f"Linux memory commit high ({commit_pct:.1f}%): allocating large GGUF mmaps or PyTorch tensors risks OOM or swap pressure."
+            )
     if wddm_sysmem_risk:
-        advisories.append(
-            "Dedicated GPU free VRAM < 1 GB: local LLM weights risk WDDM shared-RAM fallback (3x-10x slower decode). "
-            "Evict idle models or cap --ctx-size."
-        )
+        if sys.platform == "win32":
+            advisories.append(
+                "Dedicated GPU free VRAM < 1 GB: local LLM weights risk WDDM shared-RAM fallback (3x-10x slower decode). "
+                "Evict idle models or cap --ctx-size."
+            )
+        else:
+            advisories.append(
+                "Dedicated GPU free VRAM < 1 GB: local LLM weights risk host-RAM spillover (3x-10x slower decode). "
+                "Evict idle models or cap --ctx-size."
+            )
 
     return {
         "schema_version": 2,

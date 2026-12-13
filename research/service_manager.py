@@ -75,13 +75,24 @@ def get_service_environment() -> Dict[str, str]:
 
 def get_official_ollama_path() -> Path:
     """
-    Returns the official per-user Ollama server executable path on Windows.
+    Returns the official pinned Ollama server executable path for the current OS.
     PATH lookup is strictly prohibited (ADR-014).
     """
-    local_app_data = os.environ.get("LOCALAPPDATA")
-    if not local_app_data:
-        local_app_data = str(Path.home() / "AppData" / "Local")
-    return Path(local_app_data) / "Programs" / "Ollama" / "ollama.exe"
+    if sys.platform == "win32":
+        local_app_data = os.environ.get("LOCALAPPDATA")
+        if not local_app_data:
+            local_app_data = str(Path.home() / "AppData" / "Local")
+        return Path(local_app_data) / "Programs" / "Ollama" / "ollama.exe"
+
+    # Linux/POSIX pinned system locations (never consult PATH)
+    linux_candidates = (
+        Path("/usr/local/bin/ollama"),
+        Path("/usr/bin/ollama"),
+    )
+    for cand in linux_candidates:
+        if cand.is_file():
+            return cand
+    return linux_candidates[0]
 
 
 def get_ollama_consent_mode(config_dir: Optional[str | Path] = None) -> str:
@@ -232,28 +243,25 @@ class OllamaServiceManager:
             logger.warning("Ollama executable not found at official path (%s)", target_exe)
             return False
 
-        # Step 3: Authenticode verification on the exact target binary
-        if self.verify_authenticode:
+        # Step 3: Authenticode verification on Windows PE binaries
+        if self.verify_authenticode and (sys.platform == "win32" or target_exe.suffix.lower() == ".exe"):
             from pai_setup import verify_authenticode_publisher
             verify_authenticode_publisher(target_exe)
 
-        # Step 4: Launch 'ollama.exe serve' as child process
+        # Step 4: Launch 'ollama serve' as managed child process
         cmd = [str(target_exe), "serve"]
-        flags = 0
+        popen_kwargs: Dict[str, Any] = {
+            "env": get_service_environment(),
+            "stdout": subprocess.DEVNULL,
+            "stderr": subprocess.DEVNULL,
+        }
         if sys.platform == "win32":
-            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
-
-        # Explicit loopback environment stripping caller OLLAMA_* network vars (Finding DS)
-        service_env = get_service_environment()
+            popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+        else:
+            popen_kwargs["start_new_session"] = True
 
         try:
-            proc = subprocess.Popen(
-                cmd,
-                creationflags=flags,
-                env=service_env,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
+            proc = subprocess.Popen(cmd, **popen_kwargs)
             self.child_process = proc
             self.child_pid = proc.pid
 
@@ -313,8 +321,54 @@ class OllamaServiceManager:
                     )
             except Exception as e:
                 logger.warning("taskkill failed for PID %s: %s", target_pid, e)
+        elif target_pid is not None and sys.platform != "win32":
+            # POSIX: send SIGTERM then SIGKILL to the managed process group (start_new_session=True)
+            def _signal_group(sig: int) -> None:
+                try:
+                    os.killpg(target_pid, sig)
+                except ProcessLookupError:
+                    pass
+                except PermissionError:
+                    try:
+                        os.kill(target_pid, sig)
+                    except ProcessLookupError:
+                        pass
 
-        if proc is not None:
+            _signal_group(signal.SIGTERM)
+            exited = False
+            if proc is not None:
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
+                try:
+                    proc.wait(timeout=3.0)
+                    exited = True
+                except subprocess.TimeoutExpired:
+                    exited = False
+                except Exception:
+                    exited = True
+            else:
+                deadline = time.monotonic() + 3.0
+                while time.monotonic() < deadline:
+                    try:
+                        os.kill(target_pid, 0)
+                    except ProcessLookupError:
+                        exited = True
+                        break
+                    except PermissionError:
+                        break
+                    time.sleep(0.1)
+
+            if not exited:
+                _signal_group(signal.SIGKILL)
+                if proc is not None:
+                    try:
+                        proc.wait(timeout=2.0)
+                    except Exception:
+                        pass
+
+        if proc is not None and sys.platform == "win32":
             try:
                 proc.terminate()
                 proc.wait(timeout=2.0)
