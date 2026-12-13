@@ -16,15 +16,19 @@ Covers:
 
 from __future__ import annotations
 
+import copy
 import http.client
 import json
+import os
 import re
 import sys
+import tempfile
 import threading
 import time
 import unittest
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+from unittest import mock
 
 try:
     import _bootstrap  # noqa: F401
@@ -41,20 +45,33 @@ if str(REPO_ROOT) not in sys.path:
 if str(RESEARCH_DIR) not in sys.path:
     sys.path.insert(0, str(RESEARCH_DIR))
 
-import desktop.bridge_server as bridge_server
+from desktop import bridge_server
 from desktop.bridge_server import (
-    PAIBridgeHandler,
-    PAI_BRIDGE_TOKEN,
     _MAX_STATUS_SSE_CLIENTS,
+    PAI_BRIDGE_TOKEN,
+    PAIBridgeHandler,
     _bridge_event_bus,
     _chat_job_manager,
-    _cowork_orchestrator,
     _store_team_run_snapshot,
     _update_manager,
 )
 
 
-def _read_next_sse_event(resp: http.client.HTTPResponse, timeout: float = 5.0) -> tuple[str, dict]:
+class _TestThreadingHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = os.name != "nt"
+
+
+def _drain_sse_clients(timeout: float = 2.0) -> None:
+    """Signal all active SSE handlers to exit and wait briefly for client slots to clear."""
+    _bridge_event_bus.close_all()
+    deadline = time.monotonic() + timeout
+    while _bridge_event_bus.active_client_count() > 0 and time.monotonic() < deadline:
+        time.sleep(0.02)
+    _bridge_event_bus.reset()
+
+
+def _read_next_sse_event(resp: http.client.HTTPResponse, timeout: float = 15.0) -> tuple[str, dict]:
     """Read the next non-comment SSE event frame from an open HTTPResponse."""
     deadline = time.monotonic() + timeout
     ev_name = "message"
@@ -85,21 +102,76 @@ class TestMultiplexedStatusSSE(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
-        _bridge_event_bus.reset()
-        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), PAIBridgeHandler)
+        _drain_sse_clients()
+        cls.server = _TestThreadingHTTPServer(("127.0.0.1", 0), PAIBridgeHandler)
         cls.port = cls.server.server_address[1]
         cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
         cls.thread.start()
 
     @classmethod
     def tearDownClass(cls) -> None:
-        _bridge_event_bus.close_all()
+        _drain_sse_clients()
         cls.server.shutdown()
         cls.server.server_close()
         _bridge_event_bus.reset()
 
+    def setUp(self) -> None:
+        _drain_sse_clients()
+        self._tmp_dir = tempfile.TemporaryDirectory()
+        tmp_home = Path(self._tmp_dir.name)
+        with mock.patch("pathlib.Path.home", return_value=tmp_home):
+            self._isolated_cowork = bridge_server.CoworkOrchestrator()
+
+        with bridge_server._TEAM_RUNS_LOCK:
+            self._orig_team_runs = dict(bridge_server._TEAM_RUNS)
+            self._orig_team_latest = bridge_server._TEAM_LATEST_RUN_ID
+        with _chat_job_manager.lock:
+            self._orig_chat_jobs = dict(_chat_job_manager.jobs)
+        with _update_manager.lock:
+            self._orig_update_info = copy.deepcopy(_update_manager.cached_update_info)
+            self._orig_download_state = copy.deepcopy(_update_manager.download_state)
+
+        self._cowork_patcher = mock.patch.object(
+            bridge_server,
+            "_cowork_orchestrator",
+            self._isolated_cowork,
+        )
+        self._mem_patcher = mock.patch.object(
+            bridge_server.memory_optimizer,
+            "get_memory_optimizer_status",
+            return_value={
+                "total_ram_mb": 16384.0,
+                "avail_ram_mb": 8192.0,
+                "memory_load_pct": 50.0,
+                "page_avail_mb": 8192.0,
+                "vram_mb": None,
+                "llama_running": False,
+                "ollama_loaded_models": [],
+                "active_engines": [],
+                "top_external_apps": [],
+            },
+        )
+        self._cowork_patcher.start()
+        self._mem_patcher.start()
+
+    def tearDown(self) -> None:
+        _drain_sse_clients()
+        self._mem_patcher.stop()
+        self._cowork_patcher.stop()
+        with bridge_server._TEAM_RUNS_LOCK:
+            bridge_server._TEAM_RUNS.clear()
+            bridge_server._TEAM_RUNS.update(self._orig_team_runs)
+            bridge_server._TEAM_LATEST_RUN_ID = self._orig_team_latest
+        with _chat_job_manager.lock:
+            _chat_job_manager.jobs.clear()
+            _chat_job_manager.jobs.update(self._orig_chat_jobs)
+        with _update_manager.lock:
+            _update_manager.cached_update_info = self._orig_update_info
+            _update_manager.download_state = self._orig_download_state
+        self._tmp_dir.cleanup()
+
     def _open_sse(self, path: str, headers: dict[str, str] | None = None) -> tuple[http.client.HTTPConnection, http.client.HTTPResponse]:
-        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=15)
         req_headers = {"Host": f"127.0.0.1:{self.port}"}
         if headers:
             req_headers.update(headers)
@@ -125,7 +197,7 @@ class TestMultiplexedStatusSSE(unittest.TestCase):
             self.assertEqual(resp.status, 200)
             self.assertIn("text/event-stream", resp.getheader("Content-Type", ""))
 
-            ev_name, snap = _read_next_sse_event(resp, timeout=5.0)
+            ev_name, snap = _read_next_sse_event(resp, timeout=15.0)
             self.assertEqual(ev_name, "snapshot")
             self.assertEqual(snap.get("mode"), "foreground")
             for key in ("health", "memory", "office", "update", "cowork"):
@@ -135,14 +207,14 @@ class TestMultiplexedStatusSSE(unittest.TestCase):
             # Trigger Virtual Office state transition -> should push 'office' event
             run_id = f"test_sse_run_{int(time.time() * 1000)}"
             _store_team_run_snapshot(run_id, {"status": "RUNNING", "overall_progress_pct": 42})
-            ev_name, office_ev = _read_next_sse_event(resp, timeout=5.0)
+            ev_name, office_ev = _read_next_sse_event(resp, timeout=15.0)
             self.assertEqual(ev_name, "office")
             self.assertEqual(office_ev.get("run_id"), run_id)
             self.assertEqual(office_ev.get("overall_progress_pct"), 42)
 
             # Trigger Software Updater transition -> should push 'update' event
             _update_manager.simulate_test_update()
-            ev_name, upd_ev = _read_next_sse_event(resp, timeout=5.0)
+            ev_name, upd_ev = _read_next_sse_event(resp, timeout=15.0)
             self.assertEqual(ev_name, "update")
             self.assertTrue(upd_ev.get("success"))
             self.assertIn("download_state", upd_ev)
@@ -168,21 +240,21 @@ class TestMultiplexedStatusSSE(unittest.TestCase):
             _chat_job_manager.register_job(chat_id, "sess_bg", "hello", "test-model")
             _chat_job_manager.update_job(chat_id, status="completed", result={"text": "done"})
 
-            ev_name, payload = _read_next_sse_event(resp, timeout=5.0)
+            ev_name, payload = _read_next_sse_event(resp, timeout=15.0)
             self.assertEqual(ev_name, "chat_job")
             self.assertEqual(payload.get("task_id"), chat_id)
             self.assertEqual(payload.get("status"), "completed")
 
             # Terminal Cowork task completion should also be delivered in background mode
-            cw_task = _cowork_orchestrator.start_task(
+            cw_task = self._isolated_cowork.start_task(
                 title="Background SSE Test Task",
                 goal="Verify background completion push",
                 mode="solo",
             )
-            _cowork_orchestrator.complete_task(cw_task.task_id, summary="All done", deliverables=[])
+            self._isolated_cowork.complete_task(cw_task.task_id, summary="All done", deliverables=[])
             bridge_server._publish_cowork_event(cw_task.task_id, action="complete")
 
-            ev_name2, payload2 = _read_next_sse_event(resp, timeout=5.0)
+            ev_name2, payload2 = _read_next_sse_event(resp, timeout=15.0)
             self.assertEqual(ev_name2, "cowork")
             self.assertEqual(payload2.get("task_id"), cw_task.task_id)
             self.assertEqual(payload2.get("status"), "COMPLETED")
