@@ -223,7 +223,9 @@
       if (resp.status === 403 && data && data.hitl_required) {
         if (typeof onConfirmMutation === "function") {
           const prevActive =
-            typeof document !== "undefined" && document.activeElement instanceof HTMLElement
+            typeof document !== "undefined" &&
+            typeof HTMLElement !== "undefined" &&
+            document.activeElement instanceof HTMLElement
               ? document.activeElement
               : null;
           let ok = false;

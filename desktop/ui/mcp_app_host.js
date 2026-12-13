@@ -605,7 +605,12 @@
     async openPane(uri, initialPayload) {
       const drawer = this._ensureDrawer();
       const wasOpen = drawer.style.display !== "none" && drawer.style.display !== "";
-      const openerCandidate = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      const openerCandidate =
+        typeof document !== "undefined" &&
+        typeof HTMLElement !== "undefined" &&
+        document.activeElement instanceof HTMLElement
+          ? document.activeElement
+          : null;
       if (!wasOpen) {
         this._openerEl = openerCandidate && !drawer.contains(openerCandidate) ? openerCandidate : null;
       }
