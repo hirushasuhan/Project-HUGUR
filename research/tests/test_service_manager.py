@@ -23,11 +23,18 @@ if str(RESEARCH_DIR) not in sys.path:
 
 from service_manager import (
     DEFAULT_CONSENT_MODE,
+    OLLAMA_MAX_RESPONSE_BYTES,
     SERVICE_OFFLINE_GUIDANCE,
     OllamaServiceManager,
+    evict_ollama_model,
+    fetch_ollama_ps,
+    fetch_ollama_tags,
+    fetch_ollama_version,
     get_official_ollama_path,
     get_ollama_consent_mode,
+    probe_ollama_endpoint,
     set_ollama_consent_mode,
+    validate_ollama_loopback_endpoint,
 )
 from pai_setup import OllamaVerificationError
 
@@ -343,6 +350,86 @@ class TestServiceManagerADR014(unittest.TestCase):
                 err_msg = str(ctx.exception)
                 self.assertNotIn("WinError 10061", err_msg, "Raw socket error code must be suppressed")
                 self.assertIn("Local AI service (Ollama) is not running on 127.0.0.1:11434", err_msg)
+
+
+class TestOllamaLoopbackHttpHelpers(unittest.TestCase):
+    """Tests shared loopback Ollama HTTP helpers (proxy bypass, 1 MiB cap, loopback enforcement)."""
+
+    def test_non_loopback_and_disallowed_schemes_rejected(self) -> None:
+        bad_endpoints = [
+            "http://example.com:11434",
+            "http://192.168.1.50:11434",
+            "http://10.0.0.5:11434",
+            "file:///etc/passwd",
+            "ftp://127.0.0.1:11434",
+        ]
+        for ep in bad_endpoints:
+            with self.assertRaises(ValueError, msg=f"Expected ValueError for {ep}"):
+                validate_ollama_loopback_endpoint(ep)
+            with self.assertRaises(ValueError, msg=f"Expected ValueError for fetch_ollama_tags({ep})"):
+                fetch_ollama_tags(ep)
+
+    def test_proxy_handler_bypass_and_json_helpers(self) -> None:
+        import urllib.request
+
+        def _make_opener(payload_bytes: bytes, status: int = 200):
+            mock_resp = MagicMock()
+            mock_resp.status = status
+            mock_resp.read.return_value = payload_bytes
+            mock_resp.__enter__.return_value = mock_resp
+            mock_opener = MagicMock()
+            mock_opener.open.return_value = mock_resp
+            return mock_opener
+
+        # /api/version
+        opener_ver = _make_opener(b'{"version": "0.6.1"}')
+        with patch("urllib.request.build_opener", return_value=opener_ver) as mock_build:
+            data = fetch_ollama_version("http://127.0.0.1:11434")
+            self.assertEqual(data["version"], "0.6.1")
+            handler = mock_build.call_args[0][0]
+            self.assertIsInstance(handler, urllib.request.ProxyHandler)
+            self.assertEqual(handler.proxies, {})
+
+        # /api/tags
+        opener_tags = _make_opener(b'{"models": [{"name": "llama3.2:3b"}]}')
+        with patch("urllib.request.build_opener", return_value=opener_tags):
+            data = fetch_ollama_tags("http://localhost:11434")
+            self.assertEqual(data["models"][0]["name"], "llama3.2:3b")
+
+        # /api/ps
+        opener_ps = _make_opener(b'{"models": [{"name": "qwen2.5-coder:7b"}]}')
+        with patch("urllib.request.build_opener", return_value=opener_ps):
+            data = fetch_ollama_ps("http://127.0.0.1:11434")
+            self.assertEqual(data["models"][0]["name"], "qwen2.5-coder:7b")
+
+        # probe_ollama_endpoint
+        opener_probe = _make_opener(b"", status=200)
+        with patch("urllib.request.build_opener", return_value=opener_probe):
+            self.assertTrue(probe_ollama_endpoint("http://127.0.0.1:11434", path="/api/version"))
+
+        # evict_ollama_model (keep_alive: 0)
+        opener_evict = _make_opener(b'{"done": true}')
+        with patch("urllib.request.build_opener", return_value=opener_evict):
+            self.assertTrue(evict_ollama_model("llama3.2:3b", endpoint="http://127.0.0.1:11434"))
+            sent_req = opener_evict.open.call_args[0][0]
+            self.assertEqual(sent_req.get_method(), "POST")
+            self.assertTrue(sent_req.full_url.endswith("/api/generate"))
+            sent_body = json.loads(sent_req.data.decode("utf-8"))
+            self.assertEqual(sent_body["model"], "llama3.2:3b")
+            self.assertEqual(sent_body["keep_alive"], 0)
+
+    def test_oversized_response_rejected_fail_closed(self) -> None:
+        oversized_payload = b"x" * (OLLAMA_MAX_RESPONSE_BYTES + 1)
+        mock_resp = MagicMock()
+        mock_resp.status = 200
+        mock_resp.read.return_value = oversized_payload
+        mock_resp.__enter__.return_value = mock_resp
+        mock_opener = MagicMock()
+        mock_opener.open.return_value = mock_resp
+
+        with patch("urllib.request.build_opener", return_value=mock_opener):
+            with self.assertRaises(ValueError):
+                fetch_ollama_tags("http://127.0.0.1:11434")
 
 
 if __name__ == "__main__":
