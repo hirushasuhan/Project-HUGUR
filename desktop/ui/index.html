@@ -791,6 +791,7 @@
             <div class="model-storage-info">
               <span class="model-storage-label">Model Storage Directory (Weights Installation Destination)</span>
               <span class="model-storage-path font-mono-target" id="model-storage-path-display">Loading path...</span>
+              <div class="linked-gguf-roots-bar" id="linked-gguf-roots-bar" aria-label="Linked External GGUF Folders"></div>
             </div>
             <div class="model-storage-actions">
               <span class="storage-free-badge" id="storage-free-display">-- GB Free</span>
@@ -800,6 +801,10 @@
               <button type="button" class="btn btn-secondary btn-sm flex-center-gap" id="btn-change-model-path" title="Select custom folder or drive to save models">
                 <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>
                 <span>Change Storage Folder</span>
+              </button>
+              <button type="button" class="btn btn-secondary btn-sm flex-center-gap" id="btn-import-local-gguf" title="Link an existing local folder of .gguf weights without copying files">
+                <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>
+                <span>Import Local GGUF</span>
               </button>
             </div>
           </div>
@@ -831,6 +836,31 @@
                 <svg class="btn-icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 3 21 3 21 9"></polyline><polyline points="9 21 3 21 3 15"></polyline><line x1="21" y1="3" x2="14" y2="10"></line><line x1="3" y1="21" x2="10" y2="14"></line></svg>
                 <span>View Popup &nearr;</span>
               </button>
+            </div>
+          </div>
+
+          <!-- Discover & Search Models (Hugging Face GGUF Live Search) -->
+          <div class="glass-card mb-4" id="discover-models-card">
+            <div class="flex-between mb-3" style="flex-wrap: wrap; gap: 10px;">
+              <h3 class="card-title flex-center-gap" style="margin-bottom: 0;">
+                <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"></circle><path d="M21 21l-4.35-4.35"></path></svg>
+                <span>Discover &amp; Search Models</span>
+              </h3>
+              <button type="button" class="btn btn-secondary btn-sm flex-center-gap" id="btn-discover-refresh" title="Refresh catalog and re-run active search">
+                <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
+                <span>Check for Updates</span>
+              </button>
+            </div>
+            <div class="hf-search-bar mb-3">
+              <input type="text" id="hf-search-input" class="form-input font-mono-target" placeholder="Search Hugging Face GGUF models... (e.g. qwen2.5-coder, llama-3.2)" aria-label="Search Hugging Face GGUF models" />
+              <button type="button" id="btn-hf-search" class="btn btn-primary btn-sm">Search</button>
+            </div>
+            <div id="hf-offline-notice" class="hf-offline-notice hidden" role="status">
+              <span class="hf-offline-dot"></span>
+              <span id="hf-offline-notice-text">Offline Mode is active. Enable Internet in the top bar to search Hugging Face GGUF models.</span>
+            </div>
+            <div id="hf-search-results" class="hf-search-results">
+              <div class="text-muted text-xs font-mono">Search Hugging Face for GGUF repositories to compare quantizations and live GPU/RAM fit badges.</div>
             </div>
           </div>
 
