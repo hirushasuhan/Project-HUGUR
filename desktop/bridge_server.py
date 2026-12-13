@@ -9993,12 +9993,19 @@ def _find_free_loopback_port(preferred: int) -> int:
 class _LoopbackOpenAIHTTPServer(ThreadingHTTPServer):
     """ThreadingHTTPServer bound strictly to 127.0.0.1 for OpenAI-compatible API."""
 
-    allow_reuse_address = True
+    # On Windows, SO_REUSEADDR allows binding over an actively listening socket
+    # instead of raising WSAEADDRINUSE, breaking port-conflict detection.
+    # Enable SO_REUSEADDR only on POSIX where it only permits TIME_WAIT reuse.
+    allow_reuse_address = os.name != "nt"
     daemon_threads = True
 
     def __init__(self, server_address: Tuple[str, int], handler_cls: Any, owner: "OpenAILocalServer"):
         self.openai_server = owner
         super().__init__(server_address, handler_cls)
+
+    def server_bind(self) -> None:
+        self.allow_reuse_address = os.name != "nt"
+        super().server_bind()
 
 
 class OpenAILocalHandler(BaseHTTPRequestHandler):
@@ -10736,6 +10743,7 @@ class OpenAILocalServer:
             except OSError as exc:
                 is_conflict = (
                     exc.errno in (errno.EADDRINUSE, 10048, 10013)
+                    or getattr(exc, "winerror", None) in (10048, 10013)
                     or "address already in use" in str(exc).lower()
                 )
                 alt_port = _find_free_loopback_port(target_port) if is_conflict else None

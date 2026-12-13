@@ -122,6 +122,35 @@ class TestOpenAILocalServer(unittest.TestCase):
         finally:
             blocker.close()
 
+    def test_windows_disables_so_reuseaddr_for_port_conflict_detection(self):
+        import os
+
+        seen_nt_opts = []
+        orig_setsockopt = socket.socket.setsockopt
+
+        def _spy_setsockopt(sock, level, optname, value):
+            seen_nt_opts.append((level, optname, value))
+            return orig_setsockopt(sock, level, optname, value)
+
+        with patch.object(os, "name", "nt"), patch.object(socket.socket, "setsockopt", _spy_setsockopt):
+            srv_nt = bridge_server._LoopbackOpenAIHTTPServer(
+                ("127.0.0.1", 0), bridge_server.OpenAILocalHandler, self.srv
+            )
+            try:
+                self.assertFalse(srv_nt.allow_reuse_address)
+            finally:
+                srv_nt.server_close()
+        self.assertNotIn((socket.SOL_SOCKET, socket.SO_REUSEADDR, 1), seen_nt_opts)
+
+        # Also verify WinError 10048 (WSAEADDRINUSE) is classified as port_conflict
+        win_exc = OSError(10048, "Only one usage of each socket address is normally permitted")
+        with patch.object(bridge_server, "_LoopbackOpenAIHTTPServer", side_effect=win_exc):
+            res = self.srv.start(port=self.port)
+        self.assertFalse(res["success"])
+        self.assertTrue(res.get("port_conflict"))
+        self.assertIsInstance(res.get("suggested_port"), int)
+        self.assertNotEqual(res["suggested_port"], self.port)
+
     def test_get_v1_models_lists_ollama_and_gguf_models(self):
         self.srv.start(port=self.port)
         fake_ollama = [
