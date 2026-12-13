@@ -3270,7 +3270,71 @@ def _defang_release_text(text: str) -> str:
     return re.sub(r"\s+", " ", cleaned).strip()
 
 
+def _resolve_install_root_for_releases() -> Optional[Path]:
+    for env_key in ("HUGUR_INSTALL_DIR", "PAI_INSTALL_DIR"):
+        env_val = os.environ.get(env_key, "").strip()
+        if env_val:
+            return Path(env_val)
+    local_app = os.environ.get("LOCALAPPDATA", "").strip()
+    if local_app:
+        for prog_name in ("HUGUR", "PAI"):
+            cand = Path(local_app) / "Programs" / prog_name
+            if cand.is_dir():
+                return cand
+    if sys.platform == "darwin":
+        app_support = Path.home() / "Library" / "Application Support"
+        for prog_name in ("HUGUR", "PAI"):
+            cand = app_support / prog_name
+            if cand.is_dir():
+                return cand
+    elif sys.platform != "win32":
+        xdg_data = Path(os.environ.get("XDG_DATA_HOME", "").strip() or (Path.home() / ".local" / "share"))
+        for prog_name in ("HUGUR", "PAI"):
+            cand = xdg_data / prog_name
+            if cand.is_dir():
+                return cand
+    return None
+
+
+def _resolve_active_release_dir_from_pointer() -> Optional[Path]:
+    env_rel = os.environ.get("PAI_ACTIVE_RELEASE_DIR", "").strip()
+    if env_rel:
+        p = Path(env_rel)
+        if p.is_dir() and not p.is_symlink():
+            return p
+    install_root = _resolve_install_root_for_releases()
+    if install_root is None:
+        return None
+    curr_json = install_root / "releases" / "current.json"
+    if not curr_json.is_file():
+        return None
+    try:
+        doc = json.loads(curr_json.read_text(encoding="utf-8"))
+        ver = str(doc.get("version") or "").strip() if isinstance(doc, dict) else ""
+        if ver and ".." not in ver and "/" not in ver and "\\" not in ver:
+            rel_dir = install_root / "releases" / ver
+            if rel_dir.is_dir() and not rel_dir.is_symlink():
+                return rel_dir
+    except Exception:
+        _log.debug("_resolve_active_release_dir_from_pointer suppressed exception", exc_info=True)
+    return None
+
+
 def get_pai_version() -> str:
+    install_root = _resolve_install_root_for_releases()
+    if install_root is not None:
+        curr_json = install_root / "releases" / "current.json"
+        if curr_json.is_file():
+            try:
+                doc = json.loads(curr_json.read_text(encoding="utf-8"))
+                ver = str(doc.get("version") or "").strip() if isinstance(doc, dict) else ""
+                if ver and ".." not in ver and "/" not in ver and "\\" not in ver:
+                    rel_dir = install_root / "releases" / ver
+                    if rel_dir.is_dir():
+                        return ver
+            except Exception:
+                _log.debug('get_pai_version current.json suppressed exception', exc_info=True)
+
     curr_dir = Path(__file__).resolve().parent
     candidates = [curr_dir / "ui" / "VERSION", curr_dir / "VERSION"]
     local_app = os.environ.get("LOCALAPPDATA", "").strip()
@@ -3995,19 +4059,21 @@ class PAIUpdateManager:
 
         append_log(f"[Updater] Applying update to version {target_v}. Staging atomic swap.")
         try:
-            local_app = os.environ.get("LOCALAPPDATA", "")
-            if local_app:
-                hugur_prog = Path(local_app) / "Programs" / "HUGUR"
-                pai_prog = Path(local_app) / "Programs" / "PAI"
-                if hugur_prog.is_dir():
-                    pai_dir = hugur_prog
-                elif pai_prog.is_dir():
-                    pai_dir = pai_prog
+            pai_dir = _resolve_install_root_for_releases()
+            if pai_dir is None:
+                local_app = os.environ.get("LOCALAPPDATA", "").strip()
+                if local_app:
+                    pai_dir = Path(local_app) / "Programs" / "HUGUR"
                 else:
-                    pai_dir = hugur_prog
-            else:
-                pai_dir = Path(__file__).resolve().parent.parent
+                    pai_dir = Path(__file__).resolve().parent.parent
             pai_dir.mkdir(parents=True, exist_ok=True)
+            app_pid_raw = os.environ.get("PAI_APP_PID", "").strip()
+            app_pid: Optional[int] = int(app_pid_raw) if app_pid_raw.isdigit() and int(app_pid_raw) > 1 else None
+            if app_pid is None and os.name != "nt":
+                ppid = os.getppid()
+                if ppid > 1:
+                    app_pid = ppid
+            launch_exe = os.environ.get("PAI_LAUNCH_EXE", "").strip() or None
             swap_file = pai_dir / "pending_update.json"
             swap_file.write_text(
                 json.dumps({
@@ -4019,22 +4085,34 @@ class PAIUpdateManager:
                     "expected_sha256": exp_sha,
                     "is_simulated": is_sim,
                     "bridge_pid": os.getpid(),
+                    "app_pid": app_pid,
+                    "launch_exe": launch_exe,
                     "ready": True,
                 }, indent=2),
                 encoding="utf-8",
             )
 
-            # Spawn detached background applicator to perform file swap and restart
-            py_bin = pai_dir / "python" / "pythonw.exe"
+            # Spawn detached background applicator to perform release-slot swap and restart
+            py_bin = (
+                pai_dir / "python" / "pythonw.exe"
+                if sys.platform == "win32"
+                else pai_dir / "python" / "bin" / "python3"
+            )
             if not py_bin.is_file():
                 py_bin = Path(sys.executable)
 
-            applicator = pai_dir / "apply_pending_update.py"
+            applicator = Path(__file__).resolve().parent / "apply_pending_update.py"
             if not applicator.is_file():
-                applicator = Path(__file__).resolve().parent / "apply_pending_update.py"
+                applicator = pai_dir / "apply_pending_update.py"
+            if not applicator.is_file():
+                applicator = pai_dir / "desktop" / "apply_pending_update.py"
 
-            flags = 0x08000000 | 0x00000200 if sys.platform == "win32" else 0
-            subprocess.Popen([str(py_bin), str(applicator), "--restart"], cwd=str(pai_dir), creationflags=flags)
+            popen_kwargs: Dict[str, Any] = {"cwd": str(pai_dir)}
+            if sys.platform == "win32":
+                popen_kwargs["creationflags"] = 0x08000000 | 0x00000200
+            else:
+                popen_kwargs["start_new_session"] = True
+            subprocess.Popen([str(py_bin), str(applicator), "--restart"], **popen_kwargs)
             append_log(f"[Updater] Launched background applicator for v{target_v}.")
         except Exception as exc:
             append_log(f"[Updater] Error launching update applicator: {exc}")
@@ -4051,7 +4129,13 @@ _update_manager = PAIUpdateManager()
 
 
 def _resolve_ui_dir(desktop_dir: Optional[Path] = None) -> Path:
-    """Resolve static UI directory (``ui/`` first, flat install fallback)."""
+    """Resolve static UI directory (active release slot first when desktop_dir is None, then ui/ and flat fallback)."""
+    if desktop_dir is None:
+        active_rel = _resolve_active_release_dir_from_pointer()
+        if active_rel is not None:
+            for cand in (active_rel / "ui", active_rel / "desktop" / "ui", active_rel):
+                if cand.is_dir() and (cand / "index.html").is_file():
+                    return cand
     base = desktop_dir or Path(__file__).resolve().parent
     ui_sub = base / "ui"
     if ui_sub.is_dir() and (ui_sub / "index.html").is_file():
@@ -9847,8 +9931,52 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         })
 
 
+def _is_posix_parent_alive(parent_pid: int, initial_ppid: int) -> bool:
+    """Check whether the monitored POSIX parent process is still alive."""
+    if parent_pid <= 1:
+        return False
+    if parent_pid == initial_ppid:
+        cur_ppid = os.getppid()
+        if cur_ppid != initial_ppid or cur_ppid <= 1:
+            return False
+    try:
+        os.kill(parent_pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def _start_parent_watchdog(
+    server: ThreadingHTTPServer,
+    parent_pid: int,
+    poll_interval: float = 0.25,
+) -> Optional[threading.Thread]:
+    """Start a POSIX daemon watchdog thread that shuts down the bridge when its parent exits."""
+    if os.name == "nt" or parent_pid <= 1:
+        return None
+    initial_ppid = os.getppid()
+
+    def _watch() -> None:
+        while True:
+            if not _is_posix_parent_alive(parent_pid, initial_ppid):
+                try:
+                    server.shutdown()
+                    server.server_close()
+                except Exception:
+                    pass
+                os._exit(0)
+            time.sleep(poll_interval)
+
+    t = threading.Thread(target=_watch, name="pai-parent-watchdog", daemon=True)
+    t.start()
+    return t
+
+
 def run_bridge_server():
-    """Start the bridge HTTP server with optional --port override and readiness marker.
+    """Start the bridge HTTP server with optional --port override, readiness marker,
+    and POSIX parent-PID watchdog.
 
     FINDING-01: Supports ephemeral port (port=0), reads PAI_BRIDGE_TOKEN from env,
     prints PAI_BRIDGE_READY JSON marker on stdout for Tauri/launcher discovery.
@@ -9856,6 +9984,12 @@ def run_bridge_server():
     global PORT
     parser = argparse.ArgumentParser(description="HUGUR Desktop Bridge Server")
     parser.add_argument("--port", type=int, default=PORT, help="Port to bind (0 for ephemeral)")
+    parser.add_argument(
+        "--parent-pid",
+        type=int,
+        default=None,
+        help="Optional parent PID to monitor on POSIX (0 disables watchdog)",
+    )
     args, _unknown = parser.parse_known_args()
     PORT = args.port
 
@@ -9867,6 +10001,18 @@ def run_bridge_server():
         log_path.write_text(f"Server init error: {e}\n", encoding="utf-8")
         return
 
+    # POSIX parent-PID watchdog (Windows relies on Tauri Job Object JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)
+    if os.name != "nt" and os.environ.get("PAI_WATCH_PARENT", "1").strip() != "0":
+        monitored_pid = args.parent_pid
+        if monitored_pid is None:
+            env_ppid = (os.environ.get("PAI_PARENT_PID") or os.environ.get("PAI_APP_PID") or "").strip()
+            if env_ppid.isdigit():
+                monitored_pid = int(env_ppid)
+            else:
+                monitored_pid = os.getppid()
+        if monitored_pid and monitored_pid > 1:
+            _start_parent_watchdog(server, monitored_pid)
+
     actual_port = server.server_address[1]
     # FINDING-01: Readiness marker for Tauri/desktop_launcher port discovery (no token in stdout)
     print(f'PAI_BRIDGE_READY {{"port": {actual_port}}}', flush=True)
@@ -9876,7 +10022,7 @@ def run_bridge_server():
     print(f"Strict loopback binding verified (Threat T21 Compliant).")
     print(f"================================================================================")
     try:
-        server.serve_forever()
+        server.serve_forever(poll_interval=0.25)
     except KeyboardInterrupt:
         print("\nShutting down bridge server...")
         server.server_close()

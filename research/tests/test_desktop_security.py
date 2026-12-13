@@ -297,7 +297,7 @@ class TestUpdaterSecurity(unittest.TestCase):
             with patch.dict(os.environ, {"LOCALAPPDATA": td}):
                 self.assertFalse(check_and_apply_pending())
 
-            # 4. Positive control: valid CI archive + matching manifest SHA-256 installs & updates VERSION
+            # 4. Positive control: valid CI archive + matching manifest SHA-256 installs into releases/<version>/
             (pai_dir / "pending_update.json").write_text(json.dumps({
                 "target_version": "1.5.0-beta.4",
                 "staged_path": str(good_zip),
@@ -306,9 +306,14 @@ class TestUpdaterSecurity(unittest.TestCase):
             }), encoding="utf-8")
             with patch.dict(os.environ, {"LOCALAPPDATA": td}):
                 self.assertTrue(check_and_apply_pending())
-            self.assertEqual((pai_dir / "VERSION").read_text(encoding="utf-8").strip(), "1.5.0-beta.4")
-            self.assertEqual((pai_dir / "ui" / "VERSION").read_text(encoding="utf-8").strip(), "1.5.0-beta.4")
-            self.assertTrue((pai_dir / "research" / "thought_graph.py").is_file())
+            slot_dir = pai_dir / "releases" / "1.5.0-beta.4"
+            curr_doc = json.loads((pai_dir / "releases" / "current.json").read_text(encoding="utf-8"))
+            self.assertEqual(curr_doc["version"], "1.5.0-beta.4")
+            self.assertEqual((slot_dir / "VERSION").read_text(encoding="utf-8").strip(), "1.5.0-beta.4")
+            self.assertEqual((slot_dir / "ui" / "VERSION").read_text(encoding="utf-8").strip(), "1.5.0-beta.4")
+            self.assertTrue((slot_dir / "research" / "thought_graph.py").is_file())
+            # Legacy flat root VERSION must not be modified in place
+            self.assertEqual((pai_dir / "VERSION").read_text(encoding="utf-8").strip(), "1.5.0-beta.1")
 
             # 5. Negative control: downgrade rollback rejected fail-closed after install
             (pai_dir / "pending_update.json").write_text(json.dumps({
@@ -420,9 +425,14 @@ class TestUpdaterSecurity(unittest.TestCase):
 
                     applied = check_and_apply_pending()
                     self.assertTrue(applied)
-                    self.assertEqual((hugur_dir / "VERSION").read_text(encoding="utf-8").strip(), "1.5.2")
-                    self.assertEqual((hugur_dir / "ui" / "VERSION").read_text(encoding="utf-8").strip(), "1.5.2")
-                    self.assertTrue((hugur_dir / "desktop" / "ui" / "assets" / "hugur-logo-512.png").is_file())
+                    slot_dir = hugur_dir / "releases" / "1.5.2"
+                    curr_doc = json.loads((hugur_dir / "releases" / "current.json").read_text(encoding="utf-8"))
+                    self.assertEqual(curr_doc["version"], "1.5.2")
+                    self.assertEqual((slot_dir / "VERSION").read_text(encoding="utf-8").strip(), "1.5.2")
+                    self.assertEqual((slot_dir / "ui" / "VERSION").read_text(encoding="utf-8").strip(), "1.5.2")
+                    self.assertTrue((slot_dir / "ui" / "assets" / "hugur-logo-512.png").is_file())
+                    # Legacy flat root files remain untouched
+                    self.assertEqual((hugur_dir / "VERSION").read_text(encoding="utf-8").strip(), "1.5.1-beta.2")
             finally:
                 srv.shutdown()
                 srv.server_close()
@@ -452,10 +462,12 @@ class TestUpdaterSecurity(unittest.TestCase):
             }), encoding="utf-8")
             with patch.dict(os.environ, {"LOCALAPPDATA": td}):
                 self.assertTrue(check_and_apply_pending())
-            # ui/manifest.json must stay in ui/, never overwrite root ADR-005 manifest.json
+            # ui/manifest.json stays inside the new release slot ui/, never overwriting root ADR-005 manifest.json
             loaded_root = json.loads((pai_dir / "manifest.json").read_text(encoding="utf-8"))
             self.assertIn("bin/pai-core.exe", loaded_root.get("files", {}))
-            self.assertIn("HUGUR Studio PWA", (pai_dir / "ui" / "manifest.json").read_text(encoding="utf-8"))
+            slot_ui_manifest = pai_dir / "releases" / "1.5.2" / "ui" / "manifest.json"
+            self.assertIn("HUGUR Studio PWA", slot_ui_manifest.read_text(encoding="utf-8"))
+            self.assertFalse((pai_dir / "releases" / "1.5.2" / "manifest.json").exists())
 
 
 class TestUIAndCSPSecurity(unittest.TestCase):
