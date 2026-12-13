@@ -8319,84 +8319,118 @@ function closeCustomModelMenu() {
   });
 }
 
-function getModelCategoryBadge(modelName) {
-  const m = (modelName || "").toLowerCase();
+const MODEL_TIER_KEYWORDS = {
+  reasoning: [
+    "bonsai",
+    "ternary",
+    "r1",
+    "reasoner",
+    "deepseek-r1",
+    "o1",
+    "o3",
+    "qwq",
+    "thinking",
+  ],
+  code: ["coder", "starcoder"],
+  pro: [
+    "deepseek",
+    "hydrogen",
+    "carbon",
+    "pro",
+    "ultra",
+    "opus",
+    "sonnet",
+    "70b",
+    "405b",
+    "large",
+  ],
+  fast: [
+    "flash-lite",
+    "instant",
+    "tiny",
+    "lite",
+    "nano",
+    "haiku",
+    "1b",
+    "1.5b",
+    "2b",
+    "e2b",
+  ],
+  balanced: [
+    "flash",
+    "versatile",
+    "balanced",
+    "turbo",
+    "3b",
+    "4b",
+    "7b",
+    "8b",
+    "9b",
+    "12b",
+    "14b",
+    "27b",
+    "32b",
+  ],
+};
+
+const MODEL_TIER_BADGES = {
+  reasoning: { label: "Reasoning", cssClass: "reasoning" },
+  code: { label: "Code", cssClass: "code" },
+  pro: { label: "Pro", cssClass: "pro" },
+  fast: { label: "Fast", cssClass: "fast" },
+  balanced: { label: "Balanced", cssClass: "balanced" },
+  general: { label: "General", cssClass: "general" },
+};
+
+const MODEL_TIER_STRATEGY = {
+  reasoning: "auto:smart",
+  code: "auto:smart",
+  pro: "auto:smart",
+  fast: "auto:fast",
+  balanced: "auto",
+  general: "auto",
+};
+
+function classifyModelTier(modelName) {
+  const m = String(modelName || "").toLowerCase();
 
   // 1. Deep Reasoning & Math models
-  if (
-    m.includes("bonsai") ||
-    m.includes("ternary") ||
-    m.includes("r1") ||
-    m.includes("reasoner") ||
-    m.includes("deepseek-r1") ||
-    m.includes("o1") ||
-    m.includes("o3") ||
-    m.includes("qwq")
-  ) {
-    return { label: "Reasoning", cssClass: "reasoning" };
+  if (MODEL_TIER_KEYWORDS.reasoning.some((kw) => m.includes(kw))) {
+    return "reasoning";
   }
 
   // 2. Code specialized models
   if (
-    m.includes("coder") ||
-    m.includes("starcoder") ||
+    MODEL_TIER_KEYWORDS.code.some((kw) => m.includes(kw)) ||
     (m.includes("code") && !m.includes("decode"))
   ) {
-    return { label: "Code", cssClass: "code" };
+    return "code";
   }
 
   // 3. Pro / Flagship / Frontier / High-parameter models
-  if (
-    m.includes("hydrogen") ||
-    m.includes("carbon") ||
-    m.includes("pro") ||
-    m.includes("ultra") ||
-    m.includes("opus") ||
-    m.includes("sonnet") ||
-    m.includes("70b") ||
-    m.includes("405b") ||
-    m.includes("large")
-  ) {
-    return { label: "Pro", cssClass: "pro" };
+  if (MODEL_TIER_KEYWORDS.pro.some((kw) => m.includes(kw))) {
+    return "pro";
   }
 
   // 4. Ultra-Fast / lightweight models (must check BEFORE regular flash!)
   if (
-    m.includes("flash-lite") ||
-    m.includes("instant") ||
-    (m.includes("mini") && !m.includes("gemini")) ||
-    m.includes("tiny") ||
-    m.includes("lite") ||
-    m.includes("nano") ||
-    m.includes("haiku") ||
-    m.includes("1b") ||
-    m.includes("1.5b") ||
-    m.includes("2b") ||
-    m.includes("e2b")
+    MODEL_TIER_KEYWORDS.fast.some((kw) => m.includes(kw)) ||
+    (m.includes("mini") && !m.includes("gemini"))
   ) {
-    return { label: "Fast", cssClass: "fast" };
+    return "fast";
   }
 
   // 5. Balanced / Versatile / Medium Workhorse models
-  if (
-    m.includes("flash") ||
-    m.includes("versatile") ||
-    m.includes("balanced") ||
-    m.includes("turbo") ||
-    m.includes("3b") ||
-    m.includes("4b") ||
-    m.includes("7b") ||
-    m.includes("8b") ||
-    m.includes("9b") ||
-    m.includes("12b") ||
-    m.includes("14b") ||
-    m.includes("27b") ||
-    m.includes("32b")
-  ) {
-    return { label: "Balanced", cssClass: "balanced" };
+  if (MODEL_TIER_KEYWORDS.balanced.some((kw) => m.includes(kw))) {
+    return "balanced";
   }
 
-  return { label: "General", cssClass: "general" };
+  return "general";
+}
+
+function getModelCategoryBadge(modelName) {
+  const tier = classifyModelTier(modelName);
+  return { ...(MODEL_TIER_BADGES[tier] || MODEL_TIER_BADGES.general) };
 }
 
 function updateTriggerLabel(labelText) {
@@ -9581,50 +9615,14 @@ function initApiKeyModals() {
 
 function classifyModelStrategy(modelName) {
   if (!modelName) return "auto";
-  const m = modelName.toLowerCase();
+  const m = String(modelName).toLowerCase();
   if (m === "auto" || m === "pai-auto") return "auto";
   if (m === "auto:fast" || m === "fast") return "auto:fast";
   if (m === "auto:smart" || m === "smart") return "auto:smart";
   if (m === "fusion" || m === "auto:fusion") return "fusion";
 
-  // Fast heuristics: lightweight parameter models / ultra-fast inference
-  if (
-    m.includes("flash-lite") ||
-    m.includes("instant") ||
-    (m.includes("mini") && !m.includes("gemini")) ||
-    m.includes("tiny") ||
-    m.includes("lite") ||
-    m.includes("nano") ||
-    m.includes("haiku") ||
-    m.includes("1b") ||
-    m.includes("1.5b") ||
-    m.includes("2b") ||
-    m.includes("e2b")
-  ) {
-    return "auto:fast";
-  }
-
-  // Smart heuristics: reasoning models, coder models, frontier & large parameter models
-  if (
-    m.includes("deepseek") ||
-    m.includes("r1") ||
-    m.includes("reasoner") ||
-    m.includes("coder") ||
-    m.includes("hydrogen") ||
-    m.includes("carbon") ||
-    m.includes("pro") ||
-    m.includes("ultra") ||
-    m.includes("opus") ||
-    m.includes("sonnet") ||
-    m.includes("70b") ||
-    m.includes("405b") ||
-    m.includes("large") ||
-    m.includes("thinking")
-  ) {
-    return "auto:smart";
-  }
-
-  return "auto";
+  const tier = classifyModelTier(modelName);
+  return MODEL_TIER_STRATEGY[tier] || "auto";
 }
 
 function setupVirtualModelsBar() {
