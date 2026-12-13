@@ -1,14 +1,5 @@
-import { z } from "zod";
-
-// Disable runtime JIT codegen (`new Function`) so OpenUI works cleanly under strict CSP
-if (typeof (z as any).config === "function") {
-  try {
-    (z as any).config({ jitless: true });
-  } catch {
-    // ignore if unsupported
-  }
-}
-
+// Imported first so Zod runs with `jitless: true` before any @openuidev/* schema initializes
+import "./zodJitless";
 import { parse, autoClose } from "@openuidev/lang-core";
 import { Renderer } from "@openuidev/react-lang";
 import { ThemeProvider } from "@openuidev/react-ui";
