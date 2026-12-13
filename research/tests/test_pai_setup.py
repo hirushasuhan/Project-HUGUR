@@ -25,7 +25,6 @@ import io
 import json
 import os
 import shutil
-import socketserver
 import subprocess
 import sys
 import tempfile
@@ -34,6 +33,7 @@ import time
 import unittest
 import urllib.error
 from pathlib import Path
+from typing import Any, Dict, Optional
 from unittest.mock import MagicMock, patch
 
 TESTS_DIR = Path(__file__).resolve().parent
@@ -50,19 +50,16 @@ RESEARCH_DIR = Path(__file__).resolve().parent.parent
 if str(RESEARCH_DIR) not in sys.path:
     sys.path.insert(0, str(RESEARCH_DIR))
 
-import ed25519_ref
-
-from pai_setup import (
-    CatalogSecurityError,
-    HardwareProfile,
-    ModelFitReport,
-    OllamaVerificationError,
-    DownloadCancelledError,
-    ModelPullError,
+import ed25519_ref  # noqa: E402
+from pai_setup import (  # noqa: E402
     CancelToken,
-    PullProgressTracker,
-    ConsoleProgressBar,
+    CatalogSecurityError,
+    DownloadCancelledError,
+    HardwareProfile,
+    ModelPullError,
+    OllamaVerificationError,
     ProgressEmitter,
+    PullProgressTracker,
     canonical_json_bytes,
     collect_hardware_survey,
     delete_ollama_model,
@@ -71,16 +68,12 @@ from pai_setup import (
     format_eta_human,
     get_highest_seen_catalog_version,
     load_trust_keys,
-    main,
     normalize_digest,
     plan_model_selection,
     probe_ollama_daemon,
     pull_model_stream,
     query_ollama_model_digest,
-    record_catalog_version,
     run_setup,
-    survey_disk_free,
-    survey_gpu_windows,
     survey_ram_windows,
     verify_authenticode_publisher,
     verify_catalog_payload,
@@ -268,9 +261,7 @@ class TestPaiSetupP3(unittest.TestCase):
             fails closed even if valid-looking trust files exist in env or profile paths.
         """
         rogue_key_id = "rogue-key-ck-unauthorized"
-        rogue_trust_content = json.dumps({
-            "keys": [{"id": rogue_key_id, "public_hex": TEST_PUB_HEX, "revoked": False}]
-        })
+        rogue_trust_content = json.dumps({"keys": [{"id": rogue_key_id, "public_hex": TEST_PUB_HEX, "revoked": False}]})
 
         # Set up rogue trust file in a temp path
         rogue_trust_path = Path(self.tmp_dir) / "rogue_trust.json"
@@ -752,17 +743,24 @@ class TestPaiSetupP3(unittest.TestCase):
           - socket.create_connection is intercepted to guarantee fail-closed enforcement.
         """
         import socket
+
         import pai_setup
 
         # Case A: External installer downloader removed completely
-        self.assertFalse(hasattr(pai_setup, "download_ollama_installer"), "download_ollama_installer must be deleted per Finding DQ")
-        self.assertFalse(hasattr(pai_setup, "StrictRedirectHandler"), "StrictRedirectHandler must be deleted per Finding DQ")
-        self.assertFalse(hasattr(pai_setup, "OLLAMA_OFFICIAL_INSTALLER_URL"), "OLLAMA_OFFICIAL_INSTALLER_URL must be deleted per Finding DQ")
+        self.assertFalse(
+            hasattr(pai_setup, "download_ollama_installer"), "download_ollama_installer must be deleted per Finding DQ"
+        )
+        self.assertFalse(
+            hasattr(pai_setup, "StrictRedirectHandler"), "StrictRedirectHandler must be deleted per Finding DQ"
+        )
+        self.assertFalse(
+            hasattr(pai_setup, "OLLAMA_OFFICIAL_INSTALLER_URL"),
+            "OLLAMA_OFFICIAL_INSTALLER_URL must be deleted per Finding DQ",
+        )
 
         # Case B: Loopback-only network policy enforcement
         loopback_hosts = {"127.0.0.1", "localhost", "::1"}
         recorded_connections = []
-        real_create_connection = socket.create_connection
 
         def guarded_create_connection(address, *args, **kwargs):
             host = address[0]
@@ -781,7 +779,9 @@ class TestPaiSetupP3(unittest.TestCase):
             # 2. Probe Ollama path: strictly loopback
             probe_result = probe_ollama_daemon()
             self.assertFalse(probe_result["running"])
-            self.assertTrue(all(h in loopback_hosts for h in recorded_connections), "Ollama probe must only contact loopback")
+            self.assertTrue(
+                all(h in loopback_hosts for h in recorded_connections), "Ollama probe must only contact loopback"
+            )
 
             # 3. Catalog verify path: zero network calls (pure cryptographic verification)
             recorded_connections.clear()
@@ -1139,6 +1139,7 @@ class TestPaiSetupP3(unittest.TestCase):
           - The downloaded model MUST NOT be deleted (left in place for user).
           - Passing allow_unverified=True bypasses the check with a warning and does not delete.
         """
+
         def make_success_resp():
             r = MagicMock()
             r.status = 200
@@ -1277,23 +1278,25 @@ class TestPaiSetupP3(unittest.TestCase):
 
             def do_GET(self):
                 if self.path == "/api/tags":
-                    body = json.dumps({
-                        "models": [
-                            {
-                                "name": "qwen2.5:0.5b",
-                                "model": "qwen2.5:0.5b",
-                                "modified_at": "2026-10-27T00:00:00Z",
-                                "size": 397750176,
-                                "digest": qwen_bare_digest,
-                            },
-                            {
-                                "name": "no-digest:7b",
-                                "model": "no-digest:7b",
-                                "modified_at": "2026-10-27T00:00:00Z",
-                                "size": 1000000,
-                            },
-                        ]
-                    }).encode("utf-8")
+                    body = json.dumps(
+                        {
+                            "models": [
+                                {
+                                    "name": "qwen2.5:0.5b",
+                                    "model": "qwen2.5:0.5b",
+                                    "modified_at": "2026-10-27T00:00:00Z",
+                                    "size": 397750176,
+                                    "digest": qwen_bare_digest,
+                                },
+                                {
+                                    "name": "no-digest:7b",
+                                    "model": "no-digest:7b",
+                                    "modified_at": "2026-10-27T00:00:00Z",
+                                    "size": 1000000,
+                                },
+                            ]
+                        }
+                    ).encode("utf-8")
                     self.send_response(200)
                     self.send_header("Content-Type", "application/json")
                     self.send_header("Content-Length", str(len(body)))
@@ -1486,8 +1489,6 @@ class TestPaiSetupP3(unittest.TestCase):
         self.assertEqual(tracker.total_expected, 2000)
         self.assertEqual(tracker.percent, 25.0)
 
-
-
     # -------------------------------------------------------------------------
     # Milestone P6 & Finding DP: Subcommand Parity, Golden Help Comparison, and Shadow Isolation
     # -------------------------------------------------------------------------
@@ -1503,6 +1504,7 @@ class TestPaiSetupP3(unittest.TestCase):
              record shadow discrepancy entries (preserves N+1 window integrity).
         """
         import difflib
+
         pai_py = RESEARCH_DIR / "pai.py"
         golden_dir = Path(__file__).resolve().parent / "golden"
         self.assertTrue(golden_dir.is_dir(), f"Golden directory not found: {golden_dir}")
@@ -1511,7 +1513,9 @@ class TestPaiSetupP3(unittest.TestCase):
         env["PYTHONPATH"] = str(RESEARCH_DIR)
 
         # Test A: pai setup --help works and lists options
-        proc_help = subprocess.run([sys.executable, str(pai_py), "setup", "--help"], capture_output=True, text=True, env=env)
+        proc_help = subprocess.run(
+            [sys.executable, str(pai_py), "setup", "--help"], capture_output=True, text=True, env=env
+        )
         self.assertEqual(proc_help.returncode, 0, f"pai setup --help failed: {proc_help.stderr}")
         self.assertIn("--survey-only", proc_help.stdout)
         self.assertIn("--catalog", proc_help.stdout)
@@ -1521,8 +1525,17 @@ class TestPaiSetupP3(unittest.TestCase):
         # Note (Finding DZ): Golden files were generated on Python 3.14; CI workflow runs Python 3.12.
         is_generator_py = sys.version_info[:2] == (3, 14)
         baseline_subcommands = (
-            "doctor", "clear-shadow", "calibrate", "models", "route",
-            "code", "analyze", "docs", "forecast", "chat", "generate"
+            "doctor",
+            "clear-shadow",
+            "calibrate",
+            "models",
+            "route",
+            "code",
+            "analyze",
+            "docs",
+            "forecast",
+            "chat",
+            "generate",
         )
         for sub in baseline_subcommands:
             p = subprocess.run([sys.executable, str(pai_py), sub, "--help"], capture_output=True, text=True, env=env)
@@ -1532,20 +1545,21 @@ class TestPaiSetupP3(unittest.TestCase):
             golden_text = golden_file.read_text(encoding="utf-8")
             if is_generator_py:
                 self.assertEqual(
-                    p.stdout,
-                    golden_text,
-                    f"Subcommand '{sub} --help' diverged from tag 8ce81cb golden baseline"
+                    p.stdout, golden_text, f"Subcommand '{sub} --help' diverged from tag 8ce81cb golden baseline"
                 )
             else:
                 self.assertIn(sub, p.stdout)
 
         # Test C: Top-level pai --help differs from tag 8ce81cb golden copy by exactly the 'setup' addition (Finding DP, DZ, EE)
-        proc_main_help = subprocess.run([sys.executable, str(pai_py), "--help"], capture_output=True, text=True, env=env)
+        proc_main_help = subprocess.run(
+            [sys.executable, str(pai_py), "--help"], capture_output=True, text=True, env=env
+        )
         self.assertEqual(proc_main_help.returncode, 0)
         golden_main = (golden_dir / "help_pai.txt").read_text(encoding="utf-8")
 
         # Strip newly added cognitive / cowork / cloud subcommands when verifying against the legacy 8ce81cb tag baseline
         import re
+
         filtered_help = proc_main_help.stdout
         for cmd in ["memory", "voice", "cowork", "council", "cloud"]:
             filtered_help = re.sub(r"," + cmd, "", filtered_help)
@@ -1563,19 +1577,21 @@ class TestPaiSetupP3(unittest.TestCase):
         self.assertEqual(
             normalize_ws(normalized_help),
             normalize_ws(golden_main),
-            "Top-level help text diverged from 8ce81cb baseline after removing setup additions"
+            "Top-level help text diverged from 8ce81cb baseline after removing setup additions",
         )
 
         # Verify unified diff between baseline and current consists solely of lines containing 'setup' (Finding EE)
-        diff = list(difflib.unified_diff(
-            golden_main.splitlines(keepends=True),
-            filtered_help.splitlines(keepends=True),
-            fromfile="golden_8ce81cb",
-            tofile="current_pai",
-        ))
-        added_lines = [l for l in diff if l.startswith("+") and not l.startswith("+++")]
-        for l in added_lines:
-            self.assertIn("setup", l, f"Unexpected added line in help diff: {l}")
+        diff = list(
+            difflib.unified_diff(
+                golden_main.splitlines(keepends=True),
+                filtered_help.splitlines(keepends=True),
+                fromfile="golden_8ce81cb",
+                tofile="current_pai",
+            )
+        )
+        added_lines = [line for line in diff if line.startswith("+") and not line.startswith("+++")]
+        for line in added_lines:
+            self.assertIn("setup", line, f"Unexpected added line in help diff: {line}")
 
         # Test D: Shadow isolation - pai setup must NOT write shadow comparisons
         shadow_test_log = Path(self.tmp_dir) / "test_shadow_isolation.jsonl"
@@ -1614,14 +1630,20 @@ class TestPaiSetupP3(unittest.TestCase):
           - CLI --survey-only emits total_ram_mb: null, avail_ram_mb: null, ram_source: 'unavailable'.
         """
         # Case A: HardwareTelemetry returns empty or None fields
-        with patch("hardware_telemetry.HardwareTelemetry.get_system_snapshot", return_value={"total_ram_gb": None, "avail_ram_mb": None}):
+        with patch(
+            "hardware_telemetry.HardwareTelemetry.get_system_snapshot",
+            return_value={"total_ram_gb": None, "avail_ram_mb": None},
+        ):
             tot, avail, src = survey_ram_windows()
             self.assertIsNone(tot, "Total RAM must be None when telemetry returns None")
             self.assertIsNone(avail, "Available RAM must be None when telemetry returns None")
             self.assertEqual(src, "unavailable", "ram_source must be 'unavailable'")
 
         # Case B: HardwareTelemetry raises exception
-        with patch("hardware_telemetry.HardwareTelemetry.get_system_snapshot", side_effect=RuntimeError("Simulated WMI failure")):
+        with patch(
+            "hardware_telemetry.HardwareTelemetry.get_system_snapshot",
+            side_effect=RuntimeError("Simulated WMI failure"),
+        ):
             tot, avail, src = survey_ram_windows()
             self.assertIsNone(tot)
             self.assertIsNone(avail)
@@ -1660,11 +1682,11 @@ class TestPaiSetupP3(unittest.TestCase):
         self.assertFalse(report.is_preselected, "Model must NEVER be preselected when RAM is unknown (Finding DR)")
         self.assertTrue(
             any("RAM_UNKNOWN" in r for r in report.rejection_reasons),
-            f"Expected RAM_UNKNOWN rejection reason, got: {report.rejection_reasons}"
+            f"Expected RAM_UNKNOWN rejection reason, got: {report.rejection_reasons}",
         )
         self.assertTrue(
             any("model preselection disabled" in r for r in report.rejection_reasons),
-            f"Expected informative message, got: {report.rejection_reasons}"
+            f"Expected informative message, got: {report.rejection_reasons}",
         )
 
         # Case D: Catalog planning with unknown RAM preselects 0 models
@@ -1674,15 +1696,16 @@ class TestPaiSetupP3(unittest.TestCase):
         self.assertEqual(len(preselected), 0, "Zero models may be preselected when RAM survey is unavailable")
 
         # Case E: CLI --survey-only emits null RAM and ram_source 'unavailable'
-        pai_py = RESEARCH_DIR / "pai.py"
         env = os.environ.copy()
         env["PYTHONPATH"] = str(RESEARCH_DIR)
         with patch("pai_setup.survey_ram_windows", return_value=(None, None, "unavailable")):
             import pai_setup
+
             parser = pai_setup.build_setup_parser()
             args = parser.parse_args(["--survey-only"])
             import io
             from contextlib import redirect_stdout
+
             f = io.StringIO()
             with patch("pai_setup.collect_hardware_survey") as mock_survey:
                 mock_survey.return_value = profile_no_ram
@@ -1698,6 +1721,7 @@ class TestPaiSetupP3(unittest.TestCase):
     def test_30_real_hardware_telemetry_ram_survey_windows(self) -> None:
         """Finding DY: runs the real survey without stubs and asserts ram_source == 'telemetry'."""
         from hardware_telemetry import HardwareTelemetry
+
         tot_mb, avail_mb, src = survey_ram_windows()
         snap = HardwareTelemetry().get_system_snapshot()
         self.assertEqual(src, "telemetry")
@@ -1722,6 +1746,7 @@ class TestPaiSetupP3(unittest.TestCase):
         """
         import datetime
         from unittest.mock import patch
+
         import pai_setup
 
         # Create a catalog with issued_utc 150 days ago (> 90 days)
@@ -1836,8 +1861,9 @@ class TestPaiSetupP3(unittest.TestCase):
           (c) bundled catalog fails verification (bad signature) -> pai setup stops fail-closed (exit 1).
         """
         from unittest.mock import patch
+
         import pai_setup
-        from pai_setup import build_setup_parser, run_setup, HardwareProfile
+        from pai_setup import HardwareProfile, build_setup_parser
 
         parser = build_setup_parser()
         mock_profile = HardwareProfile(
@@ -1863,13 +1889,15 @@ class TestPaiSetupP3(unittest.TestCase):
         fake_default_cat.write_text(json.dumps(valid_cat), encoding="utf-8")
 
         # Branch (a): no --catalog + catalog at default path -> loaded successfully (Finding EP)
-        with patch.object(pai_setup, "DEFAULT_CATALOG_PATH", fake_default_cat), \
-             patch("pai_setup.load_trust_keys", return_value=TEST_TRUST_KEYS), \
-             patch("pai_setup.get_highest_seen_catalog_version", return_value=0), \
-             patch("pai_setup.record_catalog_version"), \
-             patch("pai_setup.collect_hardware_survey", return_value=mock_profile), \
-             patch("pai_setup.probe_ollama_daemon", return_value={"running": True, "version": "0.1.0"}), \
-             patch("pai_setup.load_and_verify_catalog", wraps=pai_setup.load_and_verify_catalog) as spy_load_catalog:
+        with (
+            patch.object(pai_setup, "DEFAULT_CATALOG_PATH", fake_default_cat),
+            patch("pai_setup.load_trust_keys", return_value=TEST_TRUST_KEYS),
+            patch("pai_setup.get_highest_seen_catalog_version", return_value=0),
+            patch("pai_setup.record_catalog_version"),
+            patch("pai_setup.collect_hardware_survey", return_value=mock_profile),
+            patch("pai_setup.probe_ollama_daemon", return_value={"running": True, "version": "0.1.0"}),
+            patch("pai_setup.load_and_verify_catalog", wraps=pai_setup.load_and_verify_catalog) as spy_load_catalog,
+        ):
             args_a = parser.parse_args(["--progress-json"])
             capture_a = io.StringIO()
             old_stdout = sys.stdout
@@ -1893,9 +1921,11 @@ class TestPaiSetupP3(unittest.TestCase):
 
         # Branch (b): --pull-preselected with no catalog anywhere -> CATALOG_REQUIRED (Finding EP)
         nonexistent_cat = Path(self.tmp_dir) / "does_not_exist_catalog.json"
-        with patch.object(pai_setup, "DEFAULT_CATALOG_PATH", nonexistent_cat), \
-             patch("pai_setup.collect_hardware_survey", return_value=mock_profile), \
-             patch("pai_setup.probe_ollama_daemon", return_value={"running": True, "version": "0.1.0"}):
+        with (
+            patch.object(pai_setup, "DEFAULT_CATALOG_PATH", nonexistent_cat),
+            patch("pai_setup.collect_hardware_survey", return_value=mock_profile),
+            patch("pai_setup.probe_ollama_daemon", return_value={"running": True, "version": "0.1.0"}),
+        ):
             args_b = parser.parse_args(["--pull-preselected", "--progress-json"])
             capture_b = io.StringIO()
             old_stdout, old_stderr = sys.stdout, sys.stderr
@@ -1918,10 +1948,12 @@ class TestPaiSetupP3(unittest.TestCase):
         fake_corrupt_cat = Path(self.tmp_dir) / "catalog_corrupt.json"
         fake_corrupt_cat.write_text(json.dumps(corrupt_cat), encoding="utf-8")
 
-        with patch.object(pai_setup, "DEFAULT_CATALOG_PATH", fake_corrupt_cat), \
-             patch("pai_setup.load_trust_keys", return_value=TEST_TRUST_KEYS), \
-             patch("pai_setup.collect_hardware_survey", return_value=mock_profile), \
-             patch("pai_setup.probe_ollama_daemon", return_value={"running": True, "version": "0.1.0"}):
+        with (
+            patch.object(pai_setup, "DEFAULT_CATALOG_PATH", fake_corrupt_cat),
+            patch("pai_setup.load_trust_keys", return_value=TEST_TRUST_KEYS),
+            patch("pai_setup.collect_hardware_survey", return_value=mock_profile),
+            patch("pai_setup.probe_ollama_daemon", return_value={"running": True, "version": "0.1.0"}),
+        ):
             args_c = parser.parse_args([])
             rc_c = run_setup(args_c)
             self.assertEqual(rc_c, 1, "run_setup with corrupt bundled catalog must halt fail-closed with exit 1")

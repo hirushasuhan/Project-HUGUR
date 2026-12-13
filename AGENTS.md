@@ -63,6 +63,17 @@ HUGUR AI (PAI) uses a multi-tier architecture:
 
 ## 4. Build, Lint & Verification Commands
 
+### Local Pre-Commit & Python Lint/Format (`pyproject.toml`, `.pre-commit-config.yaml`)
+```powershell
+pip install pre-commit ruff==0.17.6
+pre-commit install                                               # Enable local git pre-commit hooks (Ruff, secrets, cargo fmt/clippy)
+pre-commit run --all-files                                       # Run all configured pre-commit hooks manually
+
+ruff check --select E9,F601,F821,F823 .                          # Repo-wide critical Python bug check (matches python-lint CI)
+ruff check --force-exclude <changed_files.py>                    # Full E,F,W,I lint check on changed Python files
+ruff format --check --force-exclude <changed_files.py>           # Formatting check on changed Python files
+```
+
 ### Python Research & Policy Suites (run from `research/` unless noted)
 ```powershell
 cd research

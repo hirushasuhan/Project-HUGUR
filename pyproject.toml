@@ -1,0 +1,42 @@
+[tool.ruff]
+target-version = "py312"
+line-length = 120
+extend-exclude = ["scratch"]
+
+[tool.ruff.lint]
+# Phased diff-based rollout:
+# - Repo-wide CI always enforces critical bug rules (E9, F601, F821, F823) across all
+#   production directories (research/, tools/, packaging/, desktop/, tests/).
+# - Diff-based CI and pre-commit enforce full E, F, W, I (excluding E501 until
+#   formatting debt is cleared) and `ruff format --check` on every changed Python file.
+select = ["E", "F", "W", "I"]
+ignore = ["E501"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+skip-magic-trailing-comma = false
+line-ending = "auto"
+
+# ---------------------------------------------------------------------------
+# Directory-Level Ratchet Path (Repo-Wide Full Enforcement)
+# ---------------------------------------------------------------------------
+# Outside release freeze windows (check `python tools/check_pins.py` before
+# editing `research/`), maintainers can promote production directories one at
+# a time into repo-wide full `E,F,W,I` and format enforcement in this order:
+#
+#   1. tools/      (26 files) — release/audit utilities; lowest blast radius
+#   2. packaging/  ( 4 files) — installer/launcher build scripts
+#   3. tests/      ( 3 files) — top-level E2E security suites
+#   4. desktop/    ( 3 files) — loopback bridge & updater applicator
+#   5. research/  (181 files) — core Python runtime & unit tests (coordinate
+#                               tree-hash pins in packaging/build_payload.py,
+#                               tools/check_n_plus_1.py, docs/FREEZE_CHECKLIST.md)
+#
+# Promotion steps per directory:
+#   ruff check --fix <dir>
+#   ruff format <dir>
+#   ruff check <dir> && ruff format --check <dir>
+#   # Then add `<dir>` to the repo-wide full-lint step in `.github/workflows/windows-ci.yml`.
+# Once all five directories are clean, remove `E501` from `ignore` if desired
+# and switch `python-lint` to repo-wide `ruff check .` and `ruff format --check .`.

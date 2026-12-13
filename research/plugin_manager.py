@@ -15,7 +15,7 @@ import json
 import re
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 try:
     from research import ingest, mcp_client, net_guard
@@ -34,19 +34,118 @@ _PLUGIN_INJECTION_PATTERNS = (
     re.compile(r"\[\[SRC:"),
 )
 
-_SKILL_QUERY_STOPWORDS = frozenset({
-    "the", "and", "for", "with", "that", "this", "from", "into", "about", "what", "who", "whom",
-    "whose", "when", "where", "which", "why", "how", "are", "was", "were", "been", "being", "aye",
-    "you", "your", "yours", "can", "could", "would", "should", "will", "shall", "may", "might",
-    "must", "does", "did", "done", "has", "have", "had", "not", "but", "yet", "also", "very",
-    "just", "only", "more", "most", "some", "any", "all", "one", "two", "its", "it's", "hey",
-    "hello", "hi", "thanks", "thank", "please", "tell", "give", "show", "explain", "mean",
-    # Singlish grammatical / conversational stopwords
-    "meka", "meya", "eeka", "eka", "ekak", "oyaa", "oyage", "oya", "mage", "api", "apita",
-    "mokakda", "mokadda", "kawda", "kauda", "kohomada", "koheda", "kiyanna", "denna",
-    "balanna", "thiyena", "thiyenawa", "inna", "wela", "wage", "nisa", "nathuwa", "hari",
-    "poddak", "tikak", "hodai", "hoda", "karanna", "pulwanda", "puluwan", "wenna", "oni", "one",
-})
+_SKILL_QUERY_STOPWORDS = frozenset(
+    {
+        "the",
+        "and",
+        "for",
+        "with",
+        "that",
+        "this",
+        "from",
+        "into",
+        "about",
+        "what",
+        "who",
+        "whom",
+        "whose",
+        "when",
+        "where",
+        "which",
+        "why",
+        "how",
+        "are",
+        "was",
+        "were",
+        "been",
+        "being",
+        "aye",
+        "you",
+        "your",
+        "yours",
+        "can",
+        "could",
+        "would",
+        "should",
+        "will",
+        "shall",
+        "may",
+        "might",
+        "must",
+        "does",
+        "did",
+        "done",
+        "has",
+        "have",
+        "had",
+        "not",
+        "but",
+        "yet",
+        "also",
+        "very",
+        "just",
+        "only",
+        "more",
+        "most",
+        "some",
+        "any",
+        "all",
+        "one",
+        "two",
+        "its",
+        "it's",
+        "hey",
+        "hello",
+        "hi",
+        "thanks",
+        "thank",
+        "please",
+        "tell",
+        "give",
+        "show",
+        "explain",
+        "mean",
+        # Singlish grammatical / conversational stopwords
+        "meka",
+        "meya",
+        "eeka",
+        "eka",
+        "ekak",
+        "oyaa",
+        "oyage",
+        "oya",
+        "mage",
+        "api",
+        "apita",
+        "mokakda",
+        "mokadda",
+        "kawda",
+        "kauda",
+        "kohomada",
+        "koheda",
+        "kiyanna",
+        "denna",
+        "balanna",
+        "thiyena",
+        "thiyenawa",
+        "inna",
+        "wela",
+        "wage",
+        "nisa",
+        "nathuwa",
+        "hari",
+        "poddak",
+        "tikak",
+        "hodai",
+        "hoda",
+        "karanna",
+        "pulwanda",
+        "puluwan",
+        "wenna",
+        "oni",
+        "one",
+    }
+)
 
 _SHORT_TECH_TOKENS = frozenset({"ui", "ux", "js", "ts", "py", "rs", "go", "ci", "cd", "pr", "qa", "db", "ai", "ml"})
 
@@ -75,7 +174,7 @@ def parse_skill_md_frontmatter(skill_text: str) -> tuple[Dict[str, str], str]:
         val = v.strip().strip('"').strip("'").strip()
         if key:
             meta[key] = val
-    body = "\n".join(lines[end_idx + 1:]).strip()
+    body = "\n".join(lines[end_idx + 1 :]).strip()
     return meta, body
 
 
@@ -83,7 +182,7 @@ def sanitize_skill_slug(raw: str) -> str:
     """Normalizes a skill identifier into safe kebab-case (max 56 chars)."""
     s = re.sub(r"[^a-zA-Z0-9\-]+", "-", str(raw or "").strip().lower()).strip("-")
     s = re.sub(r"-{2,}", "-", s)
-    return (s[:56].strip("-") or "custom-workflow")
+    return s[:56].strip("-") or "custom-workflow"
 
 
 _ECC_SKILLS_CACHE: Optional[List[Dict[str, Any]]] = None
@@ -176,12 +275,14 @@ class PluginScanner:
         findings: List[str] = []
         critical_block = False
 
-        combined_text = "\n".join([
-            str(manifest.get("name", "")),
-            str(manifest.get("description", "")),
-            str(manifest.get("skill_prompt", "")),
-            str(skill_text or ""),
-        ])
+        combined_text = "\n".join(
+            [
+                str(manifest.get("name", "")),
+                str(manifest.get("description", "")),
+                str(manifest.get("skill_prompt", "")),
+                str(skill_text or ""),
+            ]
+        )
 
         # 1. Secret leak scan
         secret_hit = ingest.scan_secret_content(combined_text)
@@ -339,7 +440,9 @@ class PluginBundleManager:
                 if not isinstance(raw_m, dict):
                     return None
                 manifest = dict(raw_m)
-            raw_skill_text = skill_md_path.read_text(encoding="utf-8", errors="replace") if skill_md_path.is_file() else ""
+            raw_skill_text = (
+                skill_md_path.read_text(encoding="utf-8", errors="replace") if skill_md_path.is_file() else ""
+            )
             fm, body_without_fm = parse_skill_md_frontmatter(raw_skill_text)
             effective_body = body_without_fm or raw_skill_text or str(manifest.get("skill_prompt") or "")
 
@@ -411,11 +514,13 @@ class PluginBundleManager:
 
         roots_to_scan: List[tuple[Path, str]] = [(ws_root / ".hugur" / "skills", ".hugur/skills")]
         if include_external:
-            roots_to_scan.extend([
-                (ws_root / ".claude" / "skills", ".claude/skills"),
-                (ws_root / ".cursor" / "skills", ".cursor/skills"),
-                (ws_root / ".agent" / "skills", ".agent/skills"),
-            ])
+            roots_to_scan.extend(
+                [
+                    (ws_root / ".claude" / "skills", ".claude/skills"),
+                    (ws_root / ".cursor" / "skills", ".cursor/skills"),
+                    (ws_root / ".agent" / "skills", ".agent/skills"),
+                ]
+            )
 
         out: List[Dict[str, Any]] = []
         seen_slugs: set[str] = set()
@@ -490,7 +595,8 @@ class PluginBundleManager:
         """Reads a plugin/skill's full SKILL.md, metadata, and Level 3 resources safely."""
         target = next(
             (
-                p for p in self.load_all_custom_plugins(project_path=project_path, include_external=include_external)
+                p
+                for p in self.load_all_custom_plugins(project_path=project_path, include_external=include_external)
                 if p.get("id") == skill_id or p.get("slug") == skill_id
             ),
             None,
@@ -576,7 +682,9 @@ class PluginBundleManager:
         clean_item.setdefault("scope", "global")
         if not clean_item.get("slug"):
             clean_item["slug"] = sanitize_skill_slug(
-                str(clean_item.get("id") or clean_item.get("name") or "custom").replace("learned_", "").replace("_", "-")
+                str(clean_item.get("id") or clean_item.get("name") or "custom")
+                .replace("learned_", "")
+                .replace("_", "-")
             )
         if not clean_item.get("slash_command"):
             clean_item["slash_command"] = f"/{clean_item['slug']}"
@@ -607,7 +715,8 @@ class PluginBundleManager:
         q_low = (query or "").lower()
         raw_tokens = re.findall(r"[a-zA-Z0-9_]{2,}", q_low)
         tokens = {
-            tok for tok in raw_tokens
+            tok
+            for tok in raw_tokens
             if tok not in _SKILL_QUERY_STOPWORDS and (len(tok) >= 3 or tok in _SHORT_TECH_TOKENS)
         }
         synonym_map = {
@@ -659,10 +768,7 @@ class PluginBundleManager:
             clean_body = ingest.defang_envelope_markers(body).replace("[[SRC:", "[ [SRC:")
             tags = [str(t).lower() for t in (p.get("tags") or []) if str(t).strip()]
             tag_parts = {
-                part
-                for t in tags
-                for part in re.split(r"[-_\s]+", t)
-                if part and part not in _SKILL_QUERY_STOPWORDS
+                part for t in tags for part in re.split(r"[-_\s]+", t) if part and part not in _SKILL_QUERY_STOPWORDS
             }
             desc_str = str(p.get("description") or "")
             hay = f"{pid} {p.get('slug', '')} {p.get('name', '')} {p.get('category', '')} {desc_str} {' '.join(tags)} {clean_body}".lower()
@@ -670,7 +776,9 @@ class PluginBundleManager:
 
             if q_tokens:
                 tag_hits = sum(2 for tok in q_tokens if tok in tags or tok in tag_parts)
-                text_hits = sum(1 for tok in q_tokens if tok in hay_tokens and (len(tok) >= 3 or tok in _SHORT_TECH_TOKENS))
+                text_hits = sum(
+                    1 for tok in q_tokens if tok in hay_tokens and (len(tok) >= 3 or tok in _SHORT_TECH_TOKENS)
+                )
                 overlap = tag_hits + text_hits
             else:
                 tag_hits = 0
@@ -683,7 +791,21 @@ class PluginBundleManager:
             if not is_forced and q_tokens:
                 if p.get("pinned") or p.get("category") == "User Workflow Style":
                     # Apply pinned user habits when the prompt actually mentions relevant workflow terms or general build intent
-                    if overlap == 0 and not any(tok in q_tokens for tok in ("build", "create", "code", "html", "css", "app", "ui", "script", "workflow", "project")):
+                    if overlap == 0 and not any(
+                        tok in q_tokens
+                        for tok in (
+                            "build",
+                            "create",
+                            "code",
+                            "html",
+                            "css",
+                            "app",
+                            "ui",
+                            "script",
+                            "workflow",
+                            "project",
+                        )
+                    ):
                         continue
                 elif overlap < 3 and tag_hits < 2:
                     continue
@@ -697,38 +819,41 @@ class PluginBundleManager:
                 + usage_bonus
             )
             body_limit = 1800 if is_forced else 750
-            candidates.append({
-                "id": pid,
-                "slug": str(p.get("slug") or ""),
-                "slash_command": str(p.get("slash_command") or ""),
-                "scope": str(p.get("scope") or "global"),
-                "score": score,
-                "forced": is_forced,
-                "name": str(p.get("name", pid or "plugin")),
-                "category": str(p.get("category", "Extension")),
-                "description": ingest.defang_envelope_markers(desc_str).strip()[:220],
-                "auto_learned": is_learned,
-                "usage_count": int(p.get("usage_count", 0) or 0),
-                "body": clean_body[:body_limit],
-                "level3_files": list(p.get("level3_files") or []),
-            })
+            candidates.append(
+                {
+                    "id": pid,
+                    "slug": str(p.get("slug") or ""),
+                    "slash_command": str(p.get("slash_command") or ""),
+                    "scope": str(p.get("scope") or "global"),
+                    "score": score,
+                    "forced": is_forced,
+                    "name": str(p.get("name", pid or "plugin")),
+                    "category": str(p.get("category", "Extension")),
+                    "description": ingest.defang_envelope_markers(desc_str).strip()[:220],
+                    "auto_learned": is_learned,
+                    "usage_count": int(p.get("usage_count", 0) or 0),
+                    "body": clean_body[:body_limit],
+                    "level3_files": list(p.get("level3_files") or []),
+                }
+            )
 
         if base_catalog:
             active_builtin_names = [
-                str(item.get("name"))
-                for item in base_catalog
-                if item.get("enabled") and item.get("name")
+                str(item.get("name")) for item in base_catalog if item.get("enabled") and item.get("name")
             ]
             if active_builtin_names:
-                candidates.insert(0, {
-                    "id": "_core_capabilities",
-                    "score": 999,
-                    "name": "Active Core Capabilities",
-                    "category": "Core",
-                    "auto_learned": False,
-                    "usage_count": 0,
-                    "body": "Enabled built-in capabilities: " + ", ".join(active_builtin_names[:8]),
-                })
+                candidates.insert(
+                    0,
+                    {
+                        "id": "_core_capabilities",
+                        "score": 999,
+                        "name": "Active Core Capabilities",
+                        "category": "Core",
+                        "auto_learned": False,
+                        "usage_count": 0,
+                        "body": "Enabled built-in capabilities: " + ", ".join(active_builtin_names[:8]),
+                    },
+                )
 
         candidates.sort(key=lambda c: -int(c["score"]))
         return candidates[:max_items]
@@ -786,35 +911,41 @@ class PluginBundleManager:
             skill_cmd = str(p.get("slash_command") or (f"/{slug}" if slug else "")).strip().lower()
             if skill_cmd and skill_cmd not in seen_cmds:
                 seen_cmds.add(skill_cmd)
-                cmds.append({
-                    "cmd": skill_cmd,
-                    "desc": str(p.get("description") or f"Run {p.get('name', slug)} workflow")[:120],
-                    "cat": scope_lbl,
-                    "skill_id": str(p.get("id") or ""),
-                    "template": "",
-                })
-            for sc in (p.get("slash_commands") or []):
+                cmds.append(
+                    {
+                        "cmd": skill_cmd,
+                        "desc": str(p.get("description") or f"Run {p.get('name', slug)} workflow")[:120],
+                        "cat": scope_lbl,
+                        "skill_id": str(p.get("id") or ""),
+                        "template": "",
+                    }
+                )
+            for sc in p.get("slash_commands") or []:
                 if isinstance(sc, dict) and sc.get("cmd"):
                     cmd_str = str(sc["cmd"])
                     if cmd_str not in seen_cmds:
                         seen_cmds.add(cmd_str)
-                        cmds.append({
-                            "cmd": cmd_str,
-                            "desc": str(sc.get("desc") or p.get("description") or "Plugin command"),
-                            "cat": f"Plugin:{p.get('name', p.get('id', 'custom'))}",
-                            "skill_id": str(p.get("id") or ""),
-                            "template": str(sc.get("template") or ""),
-                        })
+                        cmds.append(
+                            {
+                                "cmd": cmd_str,
+                                "desc": str(sc.get("desc") or p.get("description") or "Plugin command"),
+                                "cat": f"Plugin:{p.get('name', p.get('id', 'custom'))}",
+                                "skill_id": str(p.get("id") or ""),
+                                "template": str(sc.get("template") or ""),
+                            }
+                        )
         for ec in load_ecc_commands_catalog():
             cmd_str = str(ec.get("cmd") or "").strip()
             if cmd_str and cmd_str not in seen_cmds:
                 seen_cmds.add(cmd_str)
-                cmds.append({
-                    "cmd": cmd_str,
-                    "desc": str(ec.get("desc") or f"ECC command {cmd_str}"),
-                    "cat": str(ec.get("cat") or "ECC Workflow"),
-                    "template": "",
-                })
+                cmds.append(
+                    {
+                        "cmd": cmd_str,
+                        "desc": str(ec.get("desc") or f"ECC command {cmd_str}"),
+                        "cat": str(ec.get("cat") or "ECC Workflow"),
+                        "template": "",
+                    }
+                )
         return cmds
 
 
@@ -837,7 +968,7 @@ def resolve_skill_slash_command(
         target_slug = sub_parts[0].lower().lstrip("/")
         rest = sub_parts[1].strip() if len(sub_parts) > 1 else ""
     elif head.startswith("/skill:"):
-        target_slug = head[len("/skill:"):].strip().lstrip("/")
+        target_slug = head[len("/skill:") :].strip().lstrip("/")
     else:
         target_slug = head.lstrip("/")
 

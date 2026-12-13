@@ -16,7 +16,7 @@ import re
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 try:
     from hardware_telemetry import HardwareTelemetry
@@ -70,7 +70,9 @@ def _parse_score_from_reply(text: str, default: float = 0.65) -> float:
     parsed = extract_structured_verdict(text)
     if "<confidence>" in text.lower():
         return parsed["confidence"]
-    m = re.search(r"\b(?:score|rating|soundness)\s*[:=]\s*([0-9]+(?:\.[0-9]+)?)\s*(?:/\s*(10|5|100))?", text, re.IGNORECASE)
+    m = re.search(
+        r"\b(?:score|rating|soundness)\s*[:=]\s*([0-9]+(?:\.[0-9]+)?)\s*(?:/\s*(10|5|100))?", text, re.IGNORECASE
+    )
     if m:
         raw = float(m.group(1))
         denom = float(m.group(2)) if m.group(2) else (1.0 if raw <= 1.0 else 10.0)
@@ -82,6 +84,7 @@ def _parse_score_from_reply(text: str, default: float = 0.65) -> float:
 @dataclass
 class ThinkToolsResult:
     """Structured output of a full ThinkToolsPipeline pass."""
+
     goal: str
     stages: List[Dict[str, Any]] = field(default_factory=list)
     final_synthesis: str = ""
@@ -170,11 +173,11 @@ class ThinkToolsPipeline:
                 constraints=["Ground claims in observed facts", "Include <verdict> and <confidence> tags"],
             )
             if persona_block:
-                sys_prompt = f"{sys_prompt}\n\n<active_persona_and_skills>\n{persona_block}\n</active_persona_and_skills>"
-            user_prompt = (
-                f"Stage: {stage_name}\n"
-                f"Goal: {goal}\n"
-                + (f"\nPrior Reasoning Context:\n{prior_summary}\n" if prior_summary else "")
+                sys_prompt = (
+                    f"{sys_prompt}\n\n<active_persona_and_skills>\n{persona_block}\n</active_persona_and_skills>"
+                )
+            user_prompt = f"Stage: {stage_name}\nGoal: {goal}\n" + (
+                f"\nPrior Reasoning Context:\n{prior_summary}\n" if prior_summary else ""
             )
             try:
                 ok, raw_reply = self.llm_fn(stage_name + "\n" + sys_prompt, user_prompt)
@@ -191,7 +194,9 @@ class ThinkToolsPipeline:
                 try:
                     tfiles = list(touched_files or [])
                     if not tfiles:
-                        tfiles = re.findall(r"\b[\w./\\-]+\.(?:py|js|ts|rs|html|css)\b", f"{goal}\n{parsed['response']}")[:6]
+                        tfiles = re.findall(
+                            r"\b[\w./\\-]+\.(?:py|js|ts|rs|html|css)\b", f"{goal}\n{parsed['response']}"
+                        )[:6]
                     if tfiles:
                         aff = graph_bridge.affected(tfiles, hops=2)
                         code_nodes_for_stage = list(aff.seeds[:12])
@@ -200,8 +205,10 @@ class ThinkToolsPipeline:
                         extra_meta["import_cycles"] = aff.cycles_detected[:3]
                 except Exception:
                     pass
-            node_type = "critique" if stage_name in ("LaserLogic", "BrutalHonesty") else (
-                "synthesis" if stage_name == "ProofGuard" else "thought"
+            node_type = (
+                "critique"
+                if stage_name in ("LaserLogic", "BrutalHonesty")
+                else ("synthesis" if stage_name == "ProofGuard" else "thought")
             )
             node = self.graph.add_node(
                 content=f"[{stage_name}] {parsed['response']}",
@@ -219,16 +226,20 @@ class ThinkToolsPipeline:
                 first_id = node.node_id
             prev_id = node.node_id
 
-            records.append({
-                "stage": stage_name,
-                "node_id": node.node_id,
-                "response": parsed["response"],
-                "thinking": parsed["thinking"],
-                "confidence": parsed["confidence"],
-                "verdict": parsed["verdict"],
-                "citations": parsed["citations"],
-            })
-            prior_summary = (prior_summary + f"\n\n[{stage_name} ({node.confidence:.2f})]: {parsed['response'][:700]}").strip()[-4500:]
+            records.append(
+                {
+                    "stage": stage_name,
+                    "node_id": node.node_id,
+                    "response": parsed["response"],
+                    "thinking": parsed["thinking"],
+                    "confidence": parsed["confidence"],
+                    "verdict": parsed["verdict"],
+                    "citations": parsed["citations"],
+                }
+            )
+            prior_summary = (
+                prior_summary + f"\n\n[{stage_name} ({node.confidence:.2f})]: {parsed['response'][:700]}"
+            ).strip()[-4500:]
 
         final_rec = records[-1] if records else {}
         avg_conf = sum(r["confidence"] for r in records) / len(records) if records else 0.7
@@ -250,6 +261,7 @@ class ThinkToolsPipeline:
 @dataclass
 class ToTResult:
     """Outcome of Tree-of-Thoughts exploration."""
+
     goal: str
     strategy: str
     best_path: List[ThoughtNode] = field(default_factory=list)
@@ -302,10 +314,8 @@ class TreeOfThoughtsEngine:
             "Each option should explore a non-overlapping hypothesis or implementation strategy."
             + (f"\n\n<active_persona_and_skills>\n{persona_trim}\n</active_persona_and_skills>" if persona_trim else "")
         )
-        user_prompt = (
-            f"Goal: {goal}\n"
-            f"Current State: {parent_node.content}\n"
-            + (f"Context:\n{context[:2000]}\n" if context else "")
+        user_prompt = f"Goal: {goal}\nCurrent State: {parent_node.content}\n" + (
+            f"Context:\n{context[:2000]}\n" if context else ""
         )
         try:
             ok, raw = self.llm_fn(sys_prompt, user_prompt)
@@ -417,6 +427,7 @@ class TreeOfThoughtsEngine:
 
         strat = strategy.strip().lower()
         if strat == "dfs":
+
             def dfs(node: ThoughtNode, depth: int) -> None:
                 nonlocal explored, pruned, best_leaf, best_score
                 if depth >= self.max_depth or best_score >= self.early_stop_score:
@@ -434,7 +445,7 @@ class TreeOfThoughtsEngine:
                         best_score = score
                         best_leaf = child
                 scored.sort(key=lambda item: item[0], reverse=True)
-                for _, child in scored[:self.beam_width]:
+                for _, child in scored[: self.beam_width]:
                     if best_score >= self.early_stop_score:
                         break
                     dfs(child, depth + 1)
@@ -459,13 +470,11 @@ class TreeOfThoughtsEngine:
                 if not candidates or best_score >= self.early_stop_score:
                     break
                 candidates.sort(key=lambda item: item[0], reverse=True)
-                frontier = [node for _, node in candidates[:self.beam_width]]
+                frontier = [node for _, node in candidates[: self.beam_width]]
 
         best_path = self._trace_path(best_leaf)
         # Synthesize winning trajectory
-        path_text = "\n\n".join(
-            f"Step {i + 1} ({n.confidence:.2f}): {n.content}" for i, n in enumerate(best_path)
-        )
+        path_text = "\n\n".join(f"Step {i + 1} ({n.confidence:.2f}): {n.content}" for i, n in enumerate(best_path))
         synth_node = self.graph.add_node(
             content=f"Selected highest-scoring trajectory ({len(best_path)} steps, score={best_score:.2f}):\n{best_leaf.content}",
             node_type="synthesis",
@@ -527,13 +536,15 @@ class InferenceScaler:
                 confidence=score,
                 verdict=parsed["verdict"],
             )
-            candidates.append({
-                "index": idx,
-                "node_id": node.node_id,
-                "response": parsed["response"],
-                "score": score,
-                "verdict": parsed["verdict"],
-            })
+            candidates.append(
+                {
+                    "index": idx,
+                    "node_id": node.node_id,
+                    "response": parsed["response"],
+                    "score": score,
+                    "verdict": parsed["verdict"],
+                }
+            )
 
         candidates.sort(key=lambda c: c["score"], reverse=True)
         winner = candidates[0]
@@ -765,9 +776,7 @@ class RadialExplorer:
             return False, [], "ThoughtGraph has no nodes; cannot pass Zero-Incomplete-Leaves Gate."
 
         incomplete: List[str] = []
-        terminal_leaves: List[ThoughtNode] = [
-            node for node in graph.nodes.values() if not node.children_ids
-        ]
+        terminal_leaves: List[ThoughtNode] = [node for node in graph.nodes.values() if not node.children_ids]
         if not terminal_leaves:
             terminal_leaves = list(graph.nodes.values())
 

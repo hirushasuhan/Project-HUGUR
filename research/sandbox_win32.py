@@ -16,7 +16,6 @@ Infrastructure and OS-boundary errors are always propagated to callers.
 from __future__ import annotations
 
 import ctypes
-from ctypes import wintypes
 import logging
 import os
 import shutil
@@ -25,8 +24,9 @@ import sys
 import tempfile
 import time
 import uuid
+from ctypes import wintypes
 from dataclasses import dataclass
-from typing import Any, Dict, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 _log = logging.getLogger(__name__)
 
@@ -36,6 +36,7 @@ except ImportError:
     from subprocess_win32 import no_window_kwargs
 
 # ---- Win32 Struct Definitions -----------------------------------------------
+
 
 class SECURITY_CAPABILITIES(ctypes.Structure):
     # SAFETY: Matches Win32 SECURITY_CAPABILITIES in winnt.h.
@@ -167,7 +168,7 @@ _JOB_MEMORY_HEADROOM_MULTIPLIER = 2
 
 @dataclass
 class SandboxResult:
-    status: str            # "ok", "timeout", "memory_limit", "error", "terminated"
+    status: str  # "ok", "timeout", "memory_limit", "error", "terminated"
     exit_code: int
     stdout: str
     stderr: str
@@ -213,7 +214,6 @@ def _get_pai_dir() -> str:
         raise RuntimeError(f"Sandbox runtime directory {dir_label} is inaccessible; failing closed: {e}") from e
 
 
-
 def ensure_sandbox_runtime() -> str:
     """
     Ensures that an isolated read-only Python runtime exists in ~/.pai/sandbox_runtime.
@@ -233,8 +233,15 @@ def ensure_sandbox_runtime() -> str:
     if not (os.path.exists(target_exe) and os.path.exists(os.path.join(runtime_dir, "Lib"))):
         # Copy core executables and runtime DLLs
         for fn in [
-            "python.exe", "python3.dll", "python314.dll", "python313.dll", "python312.dll",
-            "python311.dll", "python310.dll", "vcruntime140.dll", "vcruntime140_1.dll"
+            "python.exe",
+            "python3.dll",
+            "python314.dll",
+            "python313.dll",
+            "python312.dll",
+            "python311.dll",
+            "python310.dll",
+            "vcruntime140.dll",
+            "vcruntime140_1.dll",
         ]:
             src_file = os.path.join(src_prefix, fn)
             if os.path.exists(src_file):
@@ -252,9 +259,7 @@ def ensure_sandbox_runtime() -> str:
         dst_lib = os.path.join(runtime_dir, "Lib")
         if os.path.exists(src_lib) and not os.path.exists(dst_lib):
             shutil.copytree(
-                src_lib,
-                dst_lib,
-                ignore=shutil.ignore_patterns("test", "ensurepip", "idlelib", "tkinter", "tcl*")
+                src_lib, dst_lib, ignore=shutil.ignore_patterns("test", "ensurepip", "idlelib", "tkinter", "tcl*")
             )
 
         # Grant ALL APPLICATION PACKAGES read-only access strictly to ~/.pai/sandbox_runtime
@@ -342,10 +347,7 @@ class Win32Sandbox:
 
         # SAFETY: Passing pointer to JOBOBJECT_EXTENDED_LIMIT_INFORMATION struct with correct size.
         ok = self.k32.SetInformationJobObject(
-            self.hJob,
-            JobObjectExtendedLimitInformation,
-            ctypes.byref(eli),
-            ctypes.sizeof(eli)
+            self.hJob, JobObjectExtendedLimitInformation, ctypes.byref(eli), ctypes.sizeof(eli)
         )
         if not ok:
             err = ctypes.get_last_error()
@@ -358,9 +360,9 @@ class Win32Sandbox:
             self.profile_name,
             self.profile_name,
             "HUGUR Sandbox Profile",
-            None,   # Zero capabilities
-            0,      # 0 capability count
-            ctypes.byref(raw_psid)
+            None,  # Zero capabilities
+            0,  # 0 capability count
+            ctypes.byref(raw_psid),
         )
         if hr != 0:
             raise OSError(f"CreateAppContainerProfile failed with HRESULT {hex(hr & 0xFFFFFFFF)}")
@@ -433,7 +435,9 @@ class Win32Sandbox:
 
         hReadOut = wintypes.HANDLE()
         hWriteOut = wintypes.HANDLE()
-        self.k32.CreatePipe(ctypes.byref(hReadOut), ctypes.byref(hWriteOut), ctypes.byref(sa), max(65536, self.max_output_bytes))
+        self.k32.CreatePipe(
+            ctypes.byref(hReadOut), ctypes.byref(hWriteOut), ctypes.byref(sa), max(65536, self.max_output_bytes)
+        )
         self.k32.SetHandleInformation(hReadOut, 1, 0)  # Read end non-inheritable
 
         # 1. Setup PROC_THREAD_ATTRIBUTE_LIST with PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES and HANDLE_LIST
@@ -455,7 +459,7 @@ class Win32Sandbox:
             ctypes.byref(sec_caps),
             ctypes.sizeof(sec_caps),
             None,
-            None
+            None,
         )
         if not ok:
             err = ctypes.get_last_error()
@@ -469,7 +473,7 @@ class Win32Sandbox:
             ctypes.byref(handle_array),
             ctypes.sizeof(handle_array),
             None,
-            None
+            None,
         )
         if not ok:
             err = ctypes.get_last_error()
@@ -509,7 +513,7 @@ class Win32Sandbox:
                 None,
                 self.scratch_dir,
                 ctypes.byref(si),
-                ctypes.byref(pi)
+                ctypes.byref(pi),
             )
         finally:
             if extra_env:
@@ -554,9 +558,12 @@ class Win32Sandbox:
                 if avail.value == 0:
                     break
                 to_read = min(4096, avail.value, self.max_output_bytes - len(pipe_output))
-                if not self.k32.ReadFile(hReadOut, chunk, to_read, ctypes.byref(bytes_read), None) or bytes_read.value == 0:
+                if (
+                    not self.k32.ReadFile(hReadOut, chunk, to_read, ctypes.byref(bytes_read), None)
+                    or bytes_read.value == 0
+                ):
                     break
-                pipe_output.extend(chunk.raw[:bytes_read.value])
+                pipe_output.extend(chunk.raw[: bytes_read.value])
 
             wait_res = self.k32.WaitForSingleObject(pi.hProcess, 50)
             if wait_res != WAIT_TIMEOUT:
@@ -594,7 +601,7 @@ class Win32Sandbox:
             to_read = min(4096, avail.value, self.max_output_bytes - len(pipe_output))
             if not self.k32.ReadFile(hReadOut, chunk, to_read, ctypes.byref(bytes_read), None) or bytes_read.value == 0:
                 break
-            pipe_output.extend(chunk.raw[:bytes_read.value])
+            pipe_output.extend(chunk.raw[: bytes_read.value])
 
         self.k32.CloseHandle(hReadOut)
         if pSD.value:
@@ -630,11 +637,7 @@ class Win32Sandbox:
             status = "error"
 
         return SandboxResult(
-            status=status,
-            exit_code=exit_code,
-            stdout=stdout_str,
-            stderr=stderr_str,
-            wall_time_sec=wall_time
+            status=status, exit_code=exit_code, stdout=stdout_str, stderr=stderr_str, wall_time_sec=wall_time
         )
 
     def cleanup(self) -> None:
@@ -779,7 +782,10 @@ with open('probe_report.txt', 'w', encoding='utf-8') as f:
         )
         pos_report = os.path.join(pos_control_dir, "probe_report.txt")
         if not os.path.exists(pos_report):
-            return False, f"Positive control failed to generate report: {p_proc.stderr.decode('utf-8', errors='replace')}"
+            return (
+                False,
+                f"Positive control failed to generate report: {p_proc.stderr.decode('utf-8', errors='replace')}",
+            )
 
         pos_findings = {}
         with open(pos_report, "r", encoding="utf-8") as f:
@@ -790,7 +796,10 @@ with open('probe_report.txt', 'w', encoding='utf-8') as f:
 
         for canary_key in ["network", "read_outside", "write_outside", "subprocess"]:
             if pos_findings.get(canary_key) != "LEAK":
-                return False, f"Positive control failed: '{canary_key}' did not report LEAK unisolated (got {pos_findings.get(canary_key)})"
+                return (
+                    False,
+                    f"Positive control failed: '{canary_key}' did not report LEAK unisolated (got {pos_findings.get(canary_key)})",
+                )
 
         # Step B: Reset canary with fresh token and run inside AppContainer + Job Object Sandbox
         with open(canary_file, "w", encoding="utf-8") as f:
@@ -827,7 +836,10 @@ with open('probe_report.txt', 'w', encoding='utf-8') as f:
             if state != "CONTAINED":
                 return False, f"Boundary compromise: canary '{canary}' was not contained (state: {state})"
 
-        return True, "Win32 AppContainer + Job Object boundary verified (all canaries contained, positive control passed, parent checks verified)"
+        return (
+            True,
+            "Win32 AppContainer + Job Object boundary verified (all canaries contained, positive control passed, parent checks verified)",
+        )
 
     finally:
         listener.close()

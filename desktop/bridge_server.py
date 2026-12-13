@@ -27,7 +27,6 @@ import platform
 import re
 import secrets
 import shutil
-import socket
 import subprocess
 import sys
 import tempfile
@@ -46,6 +45,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 _log = logging.getLogger(__name__)
 
+
 def _safe_asdict(val: Any) -> Any:
     if val is None:
         return None
@@ -56,9 +56,14 @@ def _safe_asdict(val: Any) -> Any:
         _log.debug("_safe_asdict: dataclass conversion failed", exc_info=True)
     return None
 
+
 # Add app directory, research directory and repository root to sys.path
 CURR_DIR = Path(__file__).resolve().parent
-RESEARCH_DIR = CURR_DIR if (CURR_DIR / "agent_core.py").is_file() else (CURR_DIR / "research" if (CURR_DIR / "research").is_dir() else CURR_DIR.parent)
+RESEARCH_DIR = (
+    CURR_DIR
+    if (CURR_DIR / "agent_core.py").is_file()
+    else (CURR_DIR / "research" if (CURR_DIR / "research").is_dir() else CURR_DIR.parent)
+)
 REPO_ROOT = CURR_DIR.parent
 
 for p in [str(CURR_DIR), str(RESEARCH_DIR), str(REPO_ROOT), str(CURR_DIR / "research")]:
@@ -298,7 +303,17 @@ _desktop_control_enabled: bool = False
 _desktop_abort_event = threading.Event()
 _pending_hitl_actions: Dict[str, Dict[str, Any]] = {}
 _pending_hitl_lock = threading.Lock()
-_LOCAL_VISION_HINTS = ("llava", "qwen2.5vl", "qwen3-vl", "moondream", "minicpm-v", "llama3.2-vision", "bakllava", "gemma3", "vision")
+_LOCAL_VISION_HINTS = (
+    "llava",
+    "qwen2.5vl",
+    "qwen3-vl",
+    "moondream",
+    "minicpm-v",
+    "llama3.2-vision",
+    "bakllava",
+    "gemma3",
+    "vision",
+)
 
 
 def _store_pending_hitl(action: Optional[Dict[str, Any]]) -> None:
@@ -330,6 +345,7 @@ def _build_desktop_model_callbacks(active_model: str):
     use_cloud = _can_route_model_via_cloud(req_m)
 
     if use_cloud:
+
         def _cloud_plan(prompt_txt: str) -> str:
             ok_c, res_c = query_cloud_ai(prompt=prompt_txt, model=req_m, temperature=0.1, max_tokens=512)
             return res_c if ok_c else ""
@@ -352,7 +368,9 @@ def _build_desktop_model_callbacks(active_model: str):
     if req_low in installed_map:
         plan_model = installed_map[req_low]
     else:
-        plan_model = resolve_local_virtual_model("auto:fast", installed_names) if installed_names else (req_m or "llama3.2:3b")
+        plan_model = (
+            resolve_local_virtual_model("auto:fast", installed_names) if installed_names else (req_m or "llama3.2:3b")
+        )
 
     vision_model = ""
     if any(tok in plan_model.lower() for tok in _LOCAL_VISION_HINTS):
@@ -368,29 +386,36 @@ def _build_desktop_model_callbacks(active_model: str):
         return res_l if ok_l else ""
 
     if vision_model:
+
         def _local_vision(prompt_txt: str, b64_png: str) -> str:
             ok_v, res_v = _execute_local_ollama_query(
                 vision_model, prompt_txt, temperature=0.1, images=[b64_png], num_ctx=4096
             )
             return res_v if ok_v else ""
+
         return _local_plan, _local_vision, "local", vision_model
 
     return _local_plan, None, "none", ""
+
 
 HOST = "127.0.0.1"
 PORT = int(os.environ.get("HUGUR_BRIDGE_PORT") or os.environ.get("PAI_BRIDGE_PORT", "8765"))
 
 # --- FINDING-01: Per-launch bridge token for all /api/* routes ---
-PAI_BRIDGE_TOKEN: str = os.environ.get("HUGUR_BRIDGE_TOKEN") or os.environ.get("PAI_BRIDGE_TOKEN", "") or secrets.token_urlsafe(32)
+PAI_BRIDGE_TOKEN: str = (
+    os.environ.get("HUGUR_BRIDGE_TOKEN") or os.environ.get("PAI_BRIDGE_TOKEN", "") or secrets.token_urlsafe(32)
+)
 HUGUR_BRIDGE_TOKEN: str = PAI_BRIDGE_TOKEN
 _MAX_REQUEST_BODY = 16 * 1024 * 1024  # 16 MiB (FINDING-12)
 _MAX_DECOMPRESSED_ARCHIVE_BYTES = 10 * 1024 * 1024  # 10 MiB limit for zip/docx/xlsx (FINDING-12)
 
-_ALLOWED_ORIGINS = frozenset({
-    "http://tauri.localhost",
-    "https://tauri.localhost",
-    "tauri://localhost",
-})
+_ALLOWED_ORIGINS = frozenset(
+    {
+        "http://tauri.localhost",
+        "https://tauri.localhost",
+        "tauri://localhost",
+    }
+)
 
 
 def _is_valid_origin(origin: str, bound_port: int) -> bool:
@@ -407,6 +432,7 @@ def _is_valid_host(host_header: str, bound_port: int) -> bool:
     if not host_header:
         return False
     return host_header in (f"127.0.0.1:{bound_port}", "127.0.0.1", "localhost", f"localhost:{bound_port}")
+
 
 # Cowork, Thinking & MCP/Plugin Global Managers
 _cowork_orchestrator = CoworkOrchestrator()
@@ -532,7 +558,12 @@ def _start_or_reuse_static_preview(project_dir: str) -> Dict[str, Any]:
                     old_srv["server"].server_close()
                 except Exception:
                     _log.debug("Old static preview server shutdown error", exc_info=True)
-        _STATIC_PREVIEW_SERVERS[key] = {"server": srv, "port": port, "url": f"http://127.0.0.1:{port}/", "root": str(root)}
+        _STATIC_PREVIEW_SERVERS[key] = {
+            "server": srv,
+            "port": port,
+            "url": f"http://127.0.0.1:{port}/",
+            "root": str(root),
+        }
     prev = terminal_executor.inspect_loopback_web_preview(url)
     return {"success": True, "url": url, "entry_file": rel_entry, "preview": prev, "reused": False}
 
@@ -600,7 +631,9 @@ def _build_idle_office_state(registry: Optional[Any] = None) -> Dict[str, Any]:
                 "assigned_model": reg.role_models.get("specialist_developer", "auto"),
                 "actual_model_used": "",
                 "cloud_fallback_used": False,
-                "current_task": "Paused via Org Control Plane" if lifecycle == "paused" else "Hired on roster (standby)",
+                "current_task": "Paused via Org Control Plane"
+                if lifecycle == "paused"
+                else "Hired on roster (standby)",
                 "thoughts": [],
                 "artifacts": [],
                 "reports_to": org_meta.get("reports_to") or "project_manager",
@@ -663,6 +696,7 @@ class ChatJobManager:
     Allows long-running thinking, web grounding, model council, and inference
     to execute uninterrupted in the background even if the UI window is closed to tray.
     """
+
     def __init__(self):
         self.jobs: Dict[str, Dict[str, Any]] = {}
         self.lock = threading.Lock()
@@ -671,7 +705,9 @@ class ChatJobManager:
         self.sessions_dir.mkdir(parents=True, exist_ok=True)
         self.executor = concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="pai_chat_worker")
 
-    def register_job(self, task_id: str, session_id: str, prompt: str, model: str, user_record: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    def register_job(
+        self, task_id: str, session_id: str, prompt: str, model: str, user_record: Optional[Dict[str, Any]] = None
+    ) -> Dict[str, Any]:
         with self.lock:
             job = {
                 "task_id": task_id,
@@ -687,7 +723,8 @@ class ChatJobManager:
                 "events": [],
                 "result": None,
                 "error": None,
-                "user_record": user_record or {
+                "user_record": user_record
+                or {
                     "role": "user",
                     "text": prompt,
                     "timestamp": time.strftime("%I:%M %p"),
@@ -706,10 +743,12 @@ class ChatJobManager:
                 self.jobs[task_id].update(kwargs)
                 self.jobs[task_id]["updated_at"] = time.time()
                 if "phase" in kwargs and self.jobs[task_id].get("status") == "running":
-                    self.jobs[task_id]["events"].append({
-                        "type": "phase",
-                        "data": {"phase": str(kwargs["phase"])},
-                    })
+                    self.jobs[task_id]["events"].append(
+                        {
+                            "type": "phase",
+                            "data": {"phase": str(kwargs["phase"])},
+                        }
+                    )
                 self.cond.notify_all()
 
     def emit_event(self, task_id: str, ev_type: str, data: Dict[str, Any]) -> None:
@@ -744,10 +783,12 @@ class ChatJobManager:
                 self.jobs[task_id]["phase"] = "Stopped by user"
                 self.jobs[task_id]["error"] = "Task stopped by user"
                 self.jobs[task_id]["updated_at"] = time.time()
-                self.jobs[task_id].setdefault("events", []).append({
-                    "type": "aborted",
-                    "data": {"error": "Task stopped by user"},
-                })
+                self.jobs[task_id].setdefault("events", []).append(
+                    {
+                        "type": "aborted",
+                        "data": {"error": "Task stopped by user"},
+                    }
+                )
                 self.cond.notify_all()
                 return True
         return False
@@ -761,18 +802,28 @@ class ChatJobManager:
                 out.append(d)
             return out
 
-    def save_turn_to_session_disk(self, session_id: str, user_record: Dict[str, Any], assistant_record: Dict[str, Any]) -> None:
+    def save_turn_to_session_disk(
+        self, session_id: str, user_record: Dict[str, Any], assistant_record: Dict[str, Any]
+    ) -> None:
         try:
             self.sessions_dir.mkdir(parents=True, exist_ok=True)
             clean_sid = re.sub(r"[^a-zA-Z0-9_\-]", "_", session_id)
             sess_file = self.sessions_dir / f"{clean_sid}.json"
-            data = {"id": session_id, "title": "Conversation", "createdAt": time.strftime("%Y-%m-%dT%H:%M:%SZ"), "updatedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ"), "messages": []}
+            data = {
+                "id": session_id,
+                "title": "Conversation",
+                "createdAt": time.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "updatedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "messages": [],
+            }
             if sess_file.is_file():
                 try:
                     data = json.loads(sess_file.read_text(encoding="utf-8"))
                 except Exception:
-                    _log.debug('ChatJobManager.save_turn_to_session_disk (line 848) suppressed exception', exc_info=True)
-            
+                    _log.debug(
+                        "ChatJobManager.save_turn_to_session_disk (line 848) suppressed exception", exc_info=True
+                    )
+
             data.setdefault("messages", [])
             msgs = data["messages"]
             if not msgs or msgs[-1].get("text") != user_record.get("text") or msgs[-1].get("role") != "user":
@@ -797,7 +848,9 @@ class ChatJobManager:
                 tid = str(assistant_record.get("topic_id") or "").strip()
                 if u_txt and a_txt:
                     if not tid or tid not in dag.branches:
-                        dec, dag = SemanticTopicRouter().route(u_txt, dag=dag, has_project=bool(assistant_record.get("workspace_attached")))
+                        dec, dag = SemanticTopicRouter().route(
+                            u_txt, dag=dag, has_project=bool(assistant_record.get("workspace_attached"))
+                        )
                         tid = dec.target_topic_id
                     dag.append_turn(
                         tid,
@@ -833,9 +886,11 @@ class ChatJobManager:
                             )
                         )
                     except Exception:
-                        _log.debug('ChatJobManager.save_turn_to_session_disk (line 910) suppressed exception', exc_info=True)
+                        _log.debug(
+                            "ChatJobManager.save_turn_to_session_disk (line 910) suppressed exception", exc_info=True
+                        )
             except Exception:
-                _log.debug('ChatJobManager.save_turn_to_session_disk (line 912) suppressed exception', exc_info=True)
+                _log.debug("ChatJobManager.save_turn_to_session_disk (line 912) suppressed exception", exc_info=True)
         except Exception as e:
             append_log(f"[SessionDisk] Error auto-saving session {session_id}: {e}")
 
@@ -915,7 +970,7 @@ def _get_adaptive_budget(is_cloud: bool, deep_mode: bool, has_project: bool):
         budget_obj = snap.get("budget") if isinstance(snap, dict) else getattr(snap, "budget", None)
         tier = getattr(budget_obj, "compute_tier", None) or "BALANCED"
     except Exception:
-        _log.debug('_get_adaptive_budget (line 992) suppressed exception', exc_info=True)
+        _log.debug("_get_adaptive_budget (line 992) suppressed exception", exc_info=True)
     return compute_adaptive_context_budget(
         tier=tier,
         is_cloud=is_cloud,
@@ -944,10 +999,14 @@ def _run_cowork_step_llm(
             if ok and str(reply).strip():
                 return True, reply
         except Exception:
-            _log.debug('_run_cowork_step_llm (line 1021) suppressed exception', exc_info=True)
+            _log.debug("_run_cowork_step_llm (line 1021) suppressed exception", exc_info=True)
     try:
         target_loc = active_m
-        if not target_loc or target_loc.lower() in ("auto", "auto:smart", "auto:fast", "fusion") or is_cloud_model(target_loc):
+        if (
+            not target_loc
+            or target_loc.lower() in ("auto", "auto:smart", "auto:fast", "fusion")
+            or is_cloud_model(target_loc)
+        ):
             models_list, _ = get_all_installed_local_models()
             inst_names = [m["name"] for m in models_list if m.get("model_type") != "image"]
             if inst_names:
@@ -962,16 +1021,20 @@ def _run_cowork_step_llm(
             if ok_loc and str(rep_loc).strip():
                 return True, rep_loc
     except Exception:
-        _log.debug('_run_cowork_step_llm (line 1039) suppressed exception', exc_info=True)
+        _log.debug("_run_cowork_step_llm (line 1039) suppressed exception", exc_info=True)
     if use_cloud or (is_internet_enabled() and has_usable_cloud_keys()):
         try:
-            ok_c, reply_c, _, _ = _call_cloud_chat_with_fallback(
-                active_m, step_prompt, history=[], system_prompt=sys_prompt
+            ok_c, reply_c = query_cloud_ai(
+                prompt=step_prompt,
+                system_prompt=sys_prompt,
+                model=active_m if is_cloud_model(active_m) else None,
+                temperature=0.25,
+                max_tokens=max_tokens,
             )
             if ok_c and str(reply_c).strip():
                 return True, reply_c
         except Exception:
-            _log.debug('_run_cowork_step_llm (line 1048) suppressed exception', exc_info=True)
+            _log.debug("_run_cowork_step_llm (line 1048) suppressed exception", exc_info=True)
     return False, ""
 
 
@@ -1003,7 +1066,9 @@ def _run_cowork_background_loop(task_id: str, mode: str = "team") -> None:
         else CRASHTracker(goal=task.goal, graph=graph)
     )
     blackboard = SubconsciousBlackboard(session_id=f"cowork_{task_id}")
-    watchdog = StuckDetectorWatchdog(step_timeout_sec=180.0, max_identical_window=2, max_low_conf_streak=2, max_recoveries=3)
+    watchdog = StuckDetectorWatchdog(
+        step_timeout_sec=180.0, max_identical_window=2, max_low_conf_streak=2, max_recoveries=3
+    )
 
     active_m = (getattr(task, "model_name", "") or "").strip() or get_current_model()
     ctx_budget = _get_adaptive_budget(
@@ -1114,7 +1179,9 @@ def _run_cowork_background_loop(task_id: str, mode: str = "team") -> None:
                 for sk in applied_cw:
                     if sk["name"] not in task.skills_used:
                         task.skills_used.append(sk["name"])
-            step_role = "reality_checker" if idx == total_steps - 1 else ("senior_developer" if mode == "team" else "architect")
+            step_role = (
+                "reality_checker" if idx == total_steps - 1 else ("senior_developer" if mode == "team" else "architect")
+            )
             sys_prompt = format_role_cognitive_prompt(
                 role=step_role,
                 objective=f"Execute Cowork NEXUS ({task.nexus_mode}/{task.runbook}) step #{step_id}: {step_name}",
@@ -1135,7 +1202,7 @@ def _run_cowork_background_loop(task_id: str, mode: str = "team") -> None:
                 f"Objective Goal: {task.goal}\n"
                 f"Current Step #{step_id}: {step_name}\n"
                 f"Workspace Path: {task.workspace_dir or 'Global workspace'}\n"
-                + (f"\nPrior Step Outputs:\n" + "\n".join(step_outputs[-2:])[:2000] if step_outputs else "")
+                + ("\nPrior Step Outputs:\n" + "\n".join(step_outputs[-2:])[:2000] if step_outputs else "")
                 + (f"\n\n{extra_recovery}" if extra_recovery else "")
             )
 
@@ -1161,7 +1228,8 @@ def _run_cowork_background_loop(task_id: str, mode: str = "team") -> None:
             crash.record_step(
                 purpose="revision" if attempt > 0 else ("verification" if idx == total_steps - 1 else "decomposition"),
                 context=f"Cowork step #{step_id}: {step_name}",
-                thought=parsed["thinking"][:500] or f"Evaluated step {step_id} with context window {ctx_budget.num_ctx}.",
+                thought=parsed["thinking"][:500]
+                or f"Evaluated step {step_id} with context window {ctx_budget.num_ctx}.",
                 outcome=step_reply[:400],
                 confidence=conf,
                 estimated_total=total_steps,
@@ -1273,19 +1341,20 @@ def _run_cowork_background_loop(task_id: str, mode: str = "team") -> None:
             rep_p.write_text(rep_body, encoding="utf-8")
             deliv.append({"name": f"{task.task_id}_summary.md", "path": str(rep_p), "type": "markdown"})
         except Exception:
-            _log.debug('_run_cowork_background_loop (line 1350) suppressed exception', exc_info=True)
+            _log.debug("_run_cowork_background_loop (line 1350) suppressed exception", exc_info=True)
 
     _cowork_orchestrator.complete_task(task_id, summary=final_summary, deliverables=deliv)
     try:
         _skill_learner.learn_from_sprint(
             task_prompt=f"{task.title}: {task.goal}",
-            code_updates={f"step_{i+1}.md": s for i, s in enumerate(step_outputs[:3])},
+            code_updates={f"step_{i + 1}.md": s for i, s in enumerate(step_outputs[:3])},
             qa_verdict=final_summary,
             workspace_dir=task.workspace_dir,
         )
     except Exception:
-        _log.debug('_run_cowork_background_loop (line 1361) suppressed exception', exc_info=True)
+        _log.debug("_run_cowork_background_loop (line 1361) suppressed exception", exc_info=True)
     append_log(f"[CoworkDaemon] Task #{task_id} COMPLETED successfully.")
+
 
 # Active active model memory
 _CURRENT_ACTIVE_MODEL: str = os.environ.get("PAI_ACTIVE_MODEL", "llama3.2:3b")
@@ -1330,6 +1399,24 @@ def _spawn_ollama_daemon(models_path: str, timeout: float = 8.0) -> bool:
         return False
 
 
+def is_ollama_running(timeout: float = 1.0) -> bool:
+    """Probe loopback Ollama daemon on 127.0.0.1:11434 without spawning it."""
+    try:
+        req = urllib.request.Request("http://127.0.0.1:11434/api/version", headers={"User-Agent": "HUGUR-Desktop/1.5"})
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            if r.status == 200:
+                return True
+    except Exception:
+        try:
+            req = urllib.request.Request("http://127.0.0.1:11434/api/tags", headers={"User-Agent": "HUGUR-Desktop/1.5"})
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                if r.status == 200:
+                    return True
+        except Exception:
+            _log.debug("Ollama /api/tags probe failed", exc_info=True)
+    return False
+
+
 def ensure_ollama_server(timeout: float = 8.0, custom_models_path: Optional[str] = None) -> bool:
     """Ensure Ollama daemon is running on 127.0.0.1:11434 pointing to desired models path."""
     global _CURRENT_ACTIVE_OLLAMA_PATH
@@ -1337,20 +1424,7 @@ def ensure_ollama_server(timeout: float = 8.0, custom_models_path: Optional[str]
     resolved_models = str(Path(models_dir).resolve())
 
     # Check if Ollama is currently online
-    is_online = False
-    try:
-        req = urllib.request.Request("http://127.0.0.1:11434/api/version", headers={"User-Agent": "HUGUR-Desktop/1.5"})
-        with urllib.request.urlopen(req, timeout=1.0) as r:
-            if r.status == 200:
-                is_online = True
-    except Exception:
-        try:
-            req = urllib.request.Request("http://127.0.0.1:11434/api/tags", headers={"User-Agent": "HUGUR-Desktop/1.5"})
-            with urllib.request.urlopen(req, timeout=1.0) as r:
-                if r.status == 200:
-                    is_online = True
-        except Exception:
-            _log.debug("Ollama /api/tags probe failed", exc_info=True)
+    is_online = is_ollama_running(timeout=1.0)
 
     # If custom_models_path is provided and different from the currently running daemon path, restart it
     if is_online:
@@ -1359,9 +1433,14 @@ def ensure_ollama_server(timeout: float = 8.0, custom_models_path: Optional[str]
                 if sys.platform == "win32":
                     try:
                         flags = 0x08000000 if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
-                        subprocess.run(["taskkill", "/F", "/IM", "ollama.exe"], capture_output=True, creationflags=flags, timeout=3.0)
+                        subprocess.run(
+                            ["taskkill", "/F", "/IM", "ollama.exe"],
+                            capture_output=True,
+                            creationflags=flags,
+                            timeout=3.0,
+                        )
                     except Exception:
-                        _log.debug('ensure_ollama_server (line 1438) suppressed exception', exc_info=True)
+                        _log.debug("ensure_ollama_server (line 1438) suppressed exception", exc_info=True)
                     time.sleep(0.8)
                 is_online = False
         else:
@@ -1385,13 +1464,18 @@ def load_projects_data() -> Dict[str, Any]:
         try:
             return json.loads(cfg.read_text(encoding="utf-8"))
         except Exception:
-            _log.debug('load_projects_data (line 1462) suppressed exception', exc_info=True)
+            _log.debug("load_projects_data (line 1462) suppressed exception", exc_info=True)
     return {"active_project": "", "projects": []}
 
 
 def save_projects_data(data: Dict[str, Any]) -> None:
     cfg = get_projects_config_path()
     cfg.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+def get_current_project_path() -> str:
+    """Return the currently active workspace/project directory path, or empty string."""
+    return str(load_projects_data().get("active_project") or "")
 
 
 def get_project_codebase_context(folder_path: Path, max_chars: int = 12000, query: str = "") -> str:
@@ -1488,7 +1572,7 @@ def get_installed_image_models() -> List[Dict[str, Any]]:
             if isinstance(data, list):
                 return data
         except Exception:
-            _log.debug('get_installed_image_models (line 1565) suppressed exception', exc_info=True)
+            _log.debug("get_installed_image_models (line 1565) suppressed exception", exc_info=True)
     return []
 
 
@@ -1507,20 +1591,24 @@ def set_installed_image_model(model_tag: str, is_installed: bool = True) -> None
     if is_installed:
         if not any(m.get("tag", "").lower() == clean_tag for m in cur):
             matching = [m for m in DEFAULT_RECOMMENDED_MODELS if m["tag"].lower() == clean_tag]
-            item = dict(matching[0]) if matching else {
-                "name": model_tag,
-                "tag": model_tag,
-                "size": "2.3 GB",
-                "desc": "Local Text-to-Image Synthesis Model",
-                "category": "Image Synthesis (Local)",
-            }
+            item = (
+                dict(matching[0])
+                if matching
+                else {
+                    "name": model_tag,
+                    "tag": model_tag,
+                    "size": "2.3 GB",
+                    "desc": "Local Text-to-Image Synthesis Model",
+                    "category": "Image Synthesis (Local)",
+                }
+            )
             cur.append(item)
     else:
         cur = [m for m in cur if m.get("tag", "").lower() != clean_tag]
     try:
         p.write_text(json.dumps(cur, indent=2), encoding="utf-8")
     except Exception:
-        _log.debug('set_installed_image_model (line 1597) suppressed exception', exc_info=True)
+        _log.debug("set_installed_image_model (line 1597) suppressed exception", exc_info=True)
 
 
 def is_vision_model_installed() -> bool:
@@ -1547,7 +1635,7 @@ def get_all_installed_local_models() -> Tuple[List[Dict[str, Any]], bool]:
                 name = m.get("name", "")
                 if not name:
                     continue
-                size_gb = round(m.get("size", 0) / (1024 ** 3), 2)
+                size_gb = round(m.get("size", 0) / (1024**3), 2)
                 models_dict[name.lower()] = {
                     "name": name,
                     "size_gb": size_gb,
@@ -1556,7 +1644,7 @@ def get_all_installed_local_models() -> Tuple[List[Dict[str, Any]], bool]:
                 }
             ollama_online = True
     except Exception:
-        _log.debug('get_all_installed_local_models (line 1633) suppressed exception', exc_info=True)
+        _log.debug("get_all_installed_local_models (line 1633) suppressed exception", exc_info=True)
 
     # 2. Disk manifest scanning across active configured directory + known persistent roots
     manifest_dirs = [Path(get_model_storage_path()) / "manifests"]
@@ -1587,9 +1675,9 @@ def get_all_installed_local_models() -> Tuple[List[Dict[str, Any]], bool]:
                             # Grounding check: verify that model weight blobs actually exist on disk!
                             has_real_blobs = False
                             size_bytes = 0
-                            for l in layers:
-                                l_digest = l.get("digest", "")
-                                l_size = l.get("size", 0)
+                            for layer in layers:
+                                l_digest = layer.get("digest", "")
+                                l_size = layer.get("size", 0)
                                 size_bytes += l_size
                                 if l_size > 50 * 1024 * 1024 and l_digest:
                                     clean_digest = l_digest.replace(":", "-")
@@ -1598,7 +1686,7 @@ def get_all_installed_local_models() -> Tuple[List[Dict[str, Any]], bool]:
                                         has_real_blobs = True
                             if not has_real_blobs and layers:
                                 continue
-                            size_gb = round(size_bytes / (1024 ** 3), 2)
+                            size_gb = round(size_bytes / (1024**3), 2)
                             m_time = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(f.stat().st_mtime))
                             models_dict[full_name.lower()] = {
                                 "name": full_name,
@@ -1607,9 +1695,9 @@ def get_all_installed_local_models() -> Tuple[List[Dict[str, Any]], bool]:
                                 "is_active": full_name == get_current_model(),
                             }
                     except Exception:
-                        _log.debug('get_all_installed_local_models (line 1684) suppressed exception', exc_info=True)
+                        _log.debug("get_all_installed_local_models (line 1684) suppressed exception", exc_info=True)
         except Exception:
-            _log.debug('get_all_installed_local_models (line 1686) suppressed exception', exc_info=True)
+            _log.debug("get_all_installed_local_models (line 1686) suppressed exception", exc_info=True)
 
     # 3. Merge locally installed image synthesis models (stable-diffusion.cpp GGUF/safetensors + free presets)
     active_sc = SidecarRuntimeManager(storage_root=get_model_storage_path(), extra_roots=get_known_storage_roots())
@@ -1617,7 +1705,8 @@ def get_all_installed_local_models() -> Tuple[List[Dict[str, Any]], bool]:
     disk_img_tags = {im.get("tag", "").lower() for im in disk_img_models if im.get("tag")}
     local_catalog_img_tags = {m["name"].lower() for m in LOCAL_IMAGE_MODEL_CATALOG}
     filtered_registered_imgs = [
-        im for im in get_installed_image_models()
+        im
+        for im in get_installed_image_models()
         if im.get("tag", "").lower() not in local_catalog_img_tags or im.get("tag", "").lower() in disk_img_tags
     ]
     for im in disk_img_models + filtered_registered_imgs:
@@ -1625,7 +1714,12 @@ def get_all_installed_local_models() -> Tuple[List[Dict[str, Any]], bool]:
         if tag and tag.lower() not in models_dict:
             models_dict[tag.lower()] = {
                 "name": tag,
-                "size_gb": im.get("size_gb", 0.0 if "pollinations" in tag.lower() or "hf-flux" in tag.lower() or "cloudflare" in tag.lower() else 2.3),
+                "size_gb": im.get(
+                    "size_gb",
+                    0.0
+                    if "pollinations" in tag.lower() or "hf-flux" in tag.lower() or "cloudflare" in tag.lower()
+                    else 2.3,
+                ),
                 "modified_at": "",
                 "is_active": tag == get_current_model(),
                 "model_type": "image",
@@ -1678,20 +1772,22 @@ def delete_local_model(model_name: str) -> Tuple[bool, str]:
     try:
         ensure_ollama_server(timeout=2.0)
         url = "http://127.0.0.1:11434/api/delete"
-        payload = json.dumps({
-            "name": m_name,
-            "model": m_name,
-        }).encode("utf-8")
+        payload = json.dumps(
+            {
+                "name": m_name,
+                "model": m_name,
+            }
+        ).encode("utf-8")
         req = urllib.request.Request(
             url,
             data=payload,
             headers={"Content-Type": "application/json", "User-Agent": "HUGUR-Desktop/1.5"},
             method="DELETE",
         )
-        with urllib.request.urlopen(req, timeout=15) as resp:
+        with urllib.request.urlopen(req, timeout=15):
             pass
     except Exception:
-        _log.debug('delete_local_model (line 1768) suppressed exception', exc_info=True)
+        _log.debug("delete_local_model (line 1768) suppressed exception", exc_info=True)
 
     # 3. Purge disk manifests and unreferenced layer blobs from ALL storage directories
     storage_roots = [
@@ -1723,12 +1819,14 @@ def delete_local_model(model_name: str) -> Tuple[bool, str]:
                         if len(parts) >= 2:
                             f_model = parts[-2]
                             f_tag = parts[-1]
-                            if (f_model == pure_model and f_tag == pure_tag) or \
-                               (f_model == pure_model and pure_tag == "latest" and f_tag == "latest") or \
-                               (f"{f_model}:{f_tag}" == clean_target):
+                            if (
+                                (f_model == pure_model and f_tag == pure_tag)
+                                or (f_model == pure_model and pure_tag == "latest" and f_tag == "latest")
+                                or (f"{f_model}:{f_tag}" == clean_target)
+                            ):
                                 matching_manifest_files.append(f)
                     except Exception:
-                        _log.debug('delete_local_model (line 1805) suppressed exception', exc_info=True)
+                        _log.debug("delete_local_model (line 1805) suppressed exception", exc_info=True)
 
             # B. Gather layer digests from matching manifests before deletion
             digests_to_check: Set[str] = set()
@@ -1752,7 +1850,7 @@ def delete_local_model(model_name: str) -> Tuple[bool, str]:
                         except OSError:
                             break
                 except Exception:
-                    _log.debug('delete_local_model (line 1829) suppressed exception', exc_info=True)
+                    _log.debug("delete_local_model (line 1829) suppressed exception", exc_info=True)
 
             # C. Check if any remaining manifest still references these digests
             if digests_to_check and blobs_dir.is_dir():
@@ -1768,7 +1866,7 @@ def delete_local_model(model_name: str) -> Tuple[bool, str]:
                                 if rem_lay.get("digest"):
                                     active_digests.add(rem_lay["digest"])
                         except Exception:
-                            _log.debug('delete_local_model (line 1845) suppressed exception', exc_info=True)
+                            _log.debug("delete_local_model (line 1845) suppressed exception", exc_info=True)
 
                 for d in digests_to_check:
                     if d not in active_digests:
@@ -1781,9 +1879,9 @@ def delete_local_model(model_name: str) -> Tuple[bool, str]:
                                 freed_bytes += b_size
                                 deleted_blobs += 1
                             except Exception:
-                                _log.debug('delete_local_model (line 1858) suppressed exception', exc_info=True)
+                                _log.debug("delete_local_model (line 1858) suppressed exception", exc_info=True)
         except Exception:
-            _log.debug('delete_local_model (line 1860) suppressed exception', exc_info=True)
+            _log.debug("delete_local_model (line 1860) suppressed exception", exc_info=True)
 
     # 4. Clean up any physical folders created by create_physical_model_folder
     try:
@@ -1797,27 +1895,32 @@ def delete_local_model(model_name: str) -> Tuple[bool, str]:
             if fc.is_dir() and fc != active_storage:
                 shutil.rmtree(fc, ignore_errors=True)
     except Exception:
-        _log.debug('delete_local_model (line 1874) suppressed exception', exc_info=True)
+        _log.debug("delete_local_model (line 1874) suppressed exception", exc_info=True)
 
     # 5. Clean up sidecar weights, manifests, and image model state if applicable
     spec = get_model_spec(clean_target)
     if spec or clean_target.startswith("ternary-bonsai"):
         _sidecar_mgr.stop_llama_server()
-        for base_d in (get_gguf_models_dir(get_model_storage_path()), get_image_models_dir(get_model_storage_path()), Path.home() / ".pai" / "models" / "gguf", Path.home() / ".pai" / "models" / "image"):
+        for base_d in (
+            get_gguf_models_dir(get_model_storage_path()),
+            get_image_models_dir(get_model_storage_path()),
+            Path.home() / ".pai" / "models" / "gguf",
+            Path.home() / ".pai" / "models" / "image",
+        ):
             if not base_d.is_dir():
                 continue
             man_f = base_d / f"{clean_target}.manifest.json"
             if man_f.is_file():
                 try:
                     m_data = json.loads(man_f.read_text(encoding="utf-8"))
-                    for fn in (m_data.get("files") or []):
+                    for fn in m_data.get("files") or []:
                         wf = base_d / str(fn)
                         if wf.is_file():
                             freed_bytes += wf.stat().st_size
                             wf.unlink(missing_ok=True)
                     man_f.unlink(missing_ok=True)
                 except Exception:
-                    _log.debug('delete_local_model (line 1894) suppressed exception', exc_info=True)
+                    _log.debug("delete_local_model (line 1894) suppressed exception", exc_info=True)
             elif spec and spec.get("filename"):
                 wf = base_d / str(spec["filename"])
                 if wf.is_file():
@@ -1825,8 +1928,16 @@ def delete_local_model(model_name: str) -> Tuple[bool, str]:
                         freed_bytes += wf.stat().st_size
                         wf.unlink(missing_ok=True)
                     except Exception:
-                        _log.debug('delete_local_model (line 1902) suppressed exception', exc_info=True)
-    if clean_target in ("sd-turbo", "stable-diffusion-v1-5", "sdxl-turbo", "flux-1-schnell-q4", "pollinations-flux", "cloudflare-flux-schnell", "hf-flux-schnell"):
+                        _log.debug("delete_local_model (line 1902) suppressed exception", exc_info=True)
+    if clean_target in (
+        "sd-turbo",
+        "stable-diffusion-v1-5",
+        "sdxl-turbo",
+        "flux-1-schnell-q4",
+        "pollinations-flux",
+        "cloudflare-flux-schnell",
+        "hf-flux-schnell",
+    ):
         set_installed_image_model(clean_target, is_installed=False)
 
     # 6. Active model fallback if the uninstalled model was active
@@ -1838,7 +1949,7 @@ def delete_local_model(model_name: str) -> Tuple[bool, str]:
         else:
             set_current_model("")
 
-    freed_gb = round(freed_bytes / (1024 ** 3), 2)
+    freed_gb = round(freed_bytes / (1024**3), 2)
     freed_str = f" Reclaimed {freed_gb} GB of disk space." if freed_gb > 0 else ""
     return True, f"Model '{m_name}' successfully uninstalled.{freed_str}"
 
@@ -1929,14 +2040,14 @@ def load_recommended_catalog(installed_names: Optional[set] = None) -> List[Dict
             if isinstance(data, list) and data:
                 catalog_list = data
         except Exception:
-            _log.debug('load_recommended_catalog (line 2006) suppressed exception', exc_info=True)
+            _log.debug("load_recommended_catalog (line 2006) suppressed exception", exc_info=True)
 
     if not catalog_list:
         catalog_list = [dict(m) for m in DEFAULT_RECOMMENDED_MODELS]
         try:
             cfg_file.write_text(json.dumps(catalog_list, indent=2), encoding="utf-8")
         except Exception:
-            _log.debug('load_recommended_catalog (line 2013) suppressed exception', exc_info=True)
+            _log.debug("load_recommended_catalog (line 2013) suppressed exception", exc_info=True)
 
     # Ensure all default recommended models exist in catalog_list
     existing_tags = {m.get("tag", "").lower() for m in catalog_list}
@@ -1966,7 +2077,7 @@ def load_recommended_catalog(installed_names: Optional[set] = None) -> List[Dict
             try:
                 entry["vram_fit"] = assess_model_hardware_fit(entry["name"], float(entry["size_gb"])).to_dict()
             except Exception:
-                _log.debug('load_recommended_catalog (line 2043) suppressed exception', exc_info=True)
+                _log.debug("load_recommended_catalog (line 2043) suppressed exception", exc_info=True)
         results.append(entry)
     return results
 
@@ -1984,7 +2095,7 @@ def refresh_recommended_catalog() -> List[Dict[str, Any]]:
                     if "tag" in m:
                         existing[m["tag"].lower()] = m
         except Exception:
-            _log.debug('refresh_recommended_catalog (line 2061) suppressed exception', exc_info=True)
+            _log.debug("refresh_recommended_catalog (line 2061) suppressed exception", exc_info=True)
 
     for def_m in DEFAULT_RECOMMENDED_MODELS:
         if def_m["tag"].lower() not in existing:
@@ -1994,7 +2105,7 @@ def refresh_recommended_catalog() -> List[Dict[str, Any]]:
     try:
         cfg_file.write_text(json.dumps(updated_list, indent=2), encoding="utf-8")
     except Exception:
-        _log.debug('refresh_recommended_catalog (line 2071) suppressed exception', exc_info=True)
+        _log.debug("refresh_recommended_catalog (line 2071) suppressed exception", exc_info=True)
 
     return load_recommended_catalog()
 
@@ -2013,7 +2124,7 @@ def load_mcp_servers() -> List[Dict[str, Any]]:
             if isinstance(data, list):
                 return data
         except Exception:
-            _log.debug('load_mcp_servers (line 2090) suppressed exception', exc_info=True)
+            _log.debug("load_mcp_servers (line 2090) suppressed exception", exc_info=True)
     defaults = [
         {
             "name": "filesystem-mcp",
@@ -2040,7 +2151,7 @@ def load_mcp_servers() -> List[Dict[str, Any]]:
     try:
         p.write_text(json.dumps(defaults, indent=2), encoding="utf-8")
     except Exception:
-        _log.debug('load_mcp_servers (line 2117) suppressed exception', exc_info=True)
+        _log.debug("load_mcp_servers (line 2117) suppressed exception", exc_info=True)
     return defaults
 
 
@@ -2123,7 +2234,7 @@ def get_known_storage_roots() -> List[str]:
                     seen_norm.add(norm)
                     roots.append(r_s)
         except Exception:
-            _log.debug('get_known_storage_roots (line 2200) suppressed exception', exc_info=True)
+            _log.debug("get_known_storage_roots (line 2200) suppressed exception", exc_info=True)
     return roots
 
 
@@ -2142,10 +2253,10 @@ def get_model_storage_path() -> str:
                 try:
                     p.write_text(json.dumps(d, indent=2), encoding="utf-8")
                 except Exception:
-                    _log.debug('get_model_storage_path (line 2219) suppressed exception', exc_info=True)
+                    _log.debug("get_model_storage_path (line 2219) suppressed exception", exc_info=True)
                 return recovered
         except Exception:
-            _log.debug('get_model_storage_path (line 2222) suppressed exception', exc_info=True)
+            _log.debug("get_model_storage_path (line 2222) suppressed exception", exc_info=True)
     env_models = os.environ.get("OLLAMA_MODELS", "").strip()
     if env_models and _is_valid_storage_dir(env_models) and not _is_ephemeral_temp_path(env_models):
         return env_models
@@ -2211,6 +2322,7 @@ def set_model_storage_path(new_path: str) -> bool:
         if sys.platform == "win32" and os.environ.get("PAI_DISABLE_WINREG") != "1":
             try:
                 import winreg
+
                 with winreg.OpenKey(
                     winreg.HKEY_CURRENT_USER,
                     r"Environment",
@@ -2219,7 +2331,7 @@ def set_model_storage_path(new_path: str) -> bool:
                 ) as key:
                     winreg.SetValueEx(key, "OLLAMA_MODELS", 0, winreg.REG_EXPAND_SZ, str(p_dir))
             except Exception:
-                _log.debug('set_model_storage_path (line 2296) suppressed exception', exc_info=True)
+                _log.debug("set_model_storage_path (line 2296) suppressed exception", exc_info=True)
         return True
     except Exception:
         return False
@@ -2252,9 +2364,7 @@ def ensure_win32_user_path_dir(target_dir: str, reg_subkey: str = "Environment")
     if sys.platform != "win32" or os.environ.get("PAI_DISABLE_WINREG") == "1":
         return False
     sub = (reg_subkey or "Environment").strip().strip('"').strip("'")
-    if sub.lower() != "environment" and not (
-        sub.lower().startswith("test_") or sub.lower().startswith("pai_test_")
-    ):
+    if sub.lower() != "environment" and not (sub.lower().startswith("test_") or sub.lower().startswith("pai_test_")):
         return False
     safe_dir = _validate_safe_cli_dir(Path(target_dir))
     if safe_dir is None:
@@ -2264,6 +2374,7 @@ def ensure_win32_user_path_dir(target_dir: str, reg_subkey: str = "Environment")
 
     try:
         import winreg
+
         with winreg.OpenKey(
             winreg.HKEY_CURRENT_USER,
             sub,
@@ -2277,20 +2388,16 @@ def ensure_win32_user_path_dir(target_dir: str, reg_subkey: str = "Environment")
             if val_type not in (winreg.REG_SZ, winreg.REG_EXPAND_SZ):
                 val_type = winreg.REG_EXPAND_SZ
             parts = [p for p in str(raw_val or "").split(";") if p]
-            already = any(
-                os.path.normcase(os.path.normpath(os.path.expandvars(p))) == target_norm
-                for p in parts
-            )
+            already = any(os.path.normcase(os.path.normpath(os.path.expandvars(p))) == target_norm for p in parts)
             if not already:
                 parts.append(target_str)
                 winreg.SetValueEx(key, "Path", 0, val_type, ";".join(parts))
                 try:
                     import ctypes
-                    ctypes.windll.user32.SendMessageTimeoutW(
-                        0xFFFF, 0x001A, 0, "Environment", 2, 2000, None
-                    )
+
+                    ctypes.windll.user32.SendMessageTimeoutW(0xFFFF, 0x001A, 0, "Environment", 2, 2000, None)
                 except Exception:
-                    _log.debug('ensure_win32_user_path_dir (line 2367) suppressed exception', exc_info=True)
+                    _log.debug("ensure_win32_user_path_dir (line 2367) suppressed exception", exc_info=True)
         return True
     except Exception:
         return False
@@ -2335,7 +2442,9 @@ def ensure_hugur_cli_on_path() -> Optional[str]:
                 if not (bin_dir / "hugur.exe").is_file() or not _has_valid_cli_manifest(root):
                     bin_dir.mkdir(parents=True, exist_ok=True)
                     hugur_cmd = bin_dir / "hugur.cmd"
-                    script_rel = "..\\research\\hugur.py" if (root / "research" / "hugur.py").is_file() else "..\\hugur.py"
+                    script_rel = (
+                        "..\\research\\hugur.py" if (root / "research" / "hugur.py").is_file() else "..\\hugur.py"
+                    )
                     py_rel = "..\\python\\python.exe" if (root / "python" / "python.exe").is_file() else "python"
                     hugur_cmd.write_text(
                         f'@echo off\r\nsetlocal\r\n"%~dp0{py_rel}" -B "%~dp0{script_rel}" %*\r\n',
@@ -2350,7 +2459,7 @@ def ensure_hugur_cli_on_path() -> Optional[str]:
         if cli_dir is not None and ensure_win32_user_path_dir(str(cli_dir)):
             return str(cli_dir)
     except Exception:
-        _log.debug('ensure_hugur_cli_on_path (line 2427) suppressed exception', exc_info=True)
+        _log.debug("ensure_hugur_cli_on_path (line 2427) suppressed exception", exc_info=True)
     return None
 
 
@@ -2377,7 +2486,7 @@ def create_physical_model_folder(storage_path: str, model_name: str, model_type:
             "type": model_type,
             "storage_path": str(target_dir),
             "installed_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-            "status": "ready"
+            "status": "ready",
         }
         (m_dir / "model_manifest.json").write_text(json.dumps(manifest_info, indent=2), encoding="utf-8")
         readme_content = (
@@ -2394,7 +2503,7 @@ def create_physical_model_folder(storage_path: str, model_name: str, model_type:
         if model_type == "image":
             pass
     except Exception:
-        _log.debug('create_physical_model_folder (line 2471) suppressed exception', exc_info=True)
+        _log.debug("create_physical_model_folder (line 2471) suppressed exception", exc_info=True)
 
 
 _HARDWARE_CACHE: Optional[Dict[str, Any]] = None
@@ -2432,7 +2541,7 @@ def detect_system_hardware() -> Dict[str, Any]:
             _HARDWARE_CACHE_TS = now
             return _HARDWARE_CACHE
         except Exception:
-            _log.debug('detect_system_hardware (line 2509) suppressed exception', exc_info=True)
+            _log.debug("detect_system_hardware (line 2509) suppressed exception", exc_info=True)
 
     if _HARDWARE_CACHE is not None:
         try:
@@ -2444,7 +2553,7 @@ def detect_system_hardware() -> Dict[str, Any]:
             if mem_live.get("avail_phys_mb") is not None:
                 _HARDWARE_CACHE["ram_avail_gb"] = round(float(mem_live["avail_phys_mb"]) / 1024.0, 2)
         except Exception:
-            _log.debug('detect_system_hardware (line 2521) suppressed exception', exc_info=True)
+            _log.debug("detect_system_hardware (line 2521) suppressed exception", exc_info=True)
         return _HARDWARE_CACHE
 
     os_caption = platform.platform()
@@ -2457,6 +2566,7 @@ def detect_system_hardware() -> Dict[str, Any]:
     if sys.platform == "win32":
         try:
             import base64
+
             ps_script = """
             $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1 Name, NumberOfCores, NumberOfLogicalProcessors
             $gpus = @(Get-CimInstance Win32_VideoController | Select-Object -ExpandProperty Name)
@@ -2497,14 +2607,14 @@ def detect_system_hardware() -> Dict[str, Any]:
                 if d.get("ram_bytes"):
                     ram_bytes = int(d["ram_bytes"])
         except Exception:
-            _log.debug('detect_system_hardware (line 2574) suppressed exception', exc_info=True)
+            _log.debug("detect_system_hardware (line 2574) suppressed exception", exc_info=True)
 
     # Storage telemetry
     total, used, free = 0, 0, 0
     try:
         total, used, free = shutil.disk_usage("C:")
     except Exception:
-        _log.debug('detect_system_hardware (line 2581) suppressed exception', exc_info=True)
+        _log.debug("detect_system_hardware (line 2581) suppressed exception", exc_info=True)
 
     ram_total_gb = round(ram_bytes / (1024**3), 1) if ram_bytes else 16.0
     if not gpus:
@@ -2552,7 +2662,7 @@ def open_native_folder_dialog(title: str = "Select Project Workspace Folder", in
             picker_exe = _get_or_compile_windows_folder_picker()
             if picker_exe and os.path.isfile(picker_exe):
                 temp_dir = tempfile.gettempdir()
-                out_txt = os.path.join(temp_dir, f"pai_picked_{os.getpid()}_{int(time.time()*1000)}.txt")
+                out_txt = os.path.join(temp_dir, f"pai_picked_{os.getpid()}_{int(time.time() * 1000)}.txt")
                 cmd = [picker_exe, title, out_txt]
                 if initial_path and os.path.isdir(initial_path):
                     cmd.append(initial_path)
@@ -2570,7 +2680,7 @@ def open_native_folder_dialog(title: str = "Select Project Workspace Folder", in
                         try:
                             os.remove(out_txt)
                         except Exception:
-                            _log.debug('open_native_folder_dialog (line 2647) suppressed exception', exc_info=True)
+                            _log.debug("open_native_folder_dialog (line 2647) suppressed exception", exc_info=True)
                         if selected_path and os.path.isdir(selected_path):
                             return os.path.normpath(selected_path)
                 elif proc.returncode == 2:
@@ -2579,16 +2689,16 @@ def open_native_folder_dialog(title: str = "Select Project Workspace Folder", in
                         if os.path.isfile(out_txt):
                             os.remove(out_txt)
                     except Exception:
-                        _log.debug('open_native_folder_dialog (line 2656) suppressed exception', exc_info=True)
+                        _log.debug("open_native_folder_dialog (line 2656) suppressed exception", exc_info=True)
                     return None
         except Exception:
-            _log.debug('open_native_folder_dialog (line 2659) suppressed exception', exc_info=True)
+            _log.debug("open_native_folder_dialog (line 2659) suppressed exception", exc_info=True)
 
         # 2. Secondary Fallback: PowerShell FolderBrowserDialog using dedicated .ps1 file
         try:
             temp_dir = tempfile.gettempdir()
-            out_txt = os.path.join(temp_dir, f"pai_picked_ps_{os.getpid()}_{int(time.time()*1000)}.txt")
-            ps1_file = os.path.join(temp_dir, f"pai_picker_{os.getpid()}_{int(time.time()*1000)}.ps1")
+            out_txt = os.path.join(temp_dir, f"pai_picked_ps_{os.getpid()}_{int(time.time() * 1000)}.txt")
+            ps1_file = os.path.join(temp_dir, f"pai_picker_{os.getpid()}_{int(time.time() * 1000)}.ps1")
             ps_code = """param([string]$dlgTitle, [string]$targetOut, [string]$initPath)
 Add-Type -AssemblyName System.Windows.Forms
 $top = New-Object System.Windows.Forms.Form
@@ -2628,7 +2738,7 @@ if ($res -eq [System.Windows.Forms.DialogResult]::OK -and $f.SelectedPath) {
             try:
                 os.remove(ps1_file)
             except Exception:
-                _log.debug('open_native_folder_dialog (line 2705) suppressed exception', exc_info=True)
+                _log.debug("open_native_folder_dialog (line 2705) suppressed exception", exc_info=True)
 
             if ps_proc.returncode == 0 and os.path.isfile(out_txt):
                 with open(out_txt, "r", encoding="utf-8") as f:
@@ -2636,7 +2746,7 @@ if ($res -eq [System.Windows.Forms.DialogResult]::OK -and $f.SelectedPath) {
                 try:
                     os.remove(out_txt)
                 except Exception:
-                    _log.debug('open_native_folder_dialog (line 2713) suppressed exception', exc_info=True)
+                    _log.debug("open_native_folder_dialog (line 2713) suppressed exception", exc_info=True)
                 if selected_path and os.path.isdir(selected_path):
                     return os.path.normpath(selected_path)
             elif ps_proc.returncode == 2:
@@ -2645,10 +2755,10 @@ if ($res -eq [System.Windows.Forms.DialogResult]::OK -and $f.SelectedPath) {
                     if os.path.isfile(out_txt):
                         os.remove(out_txt)
                 except Exception:
-                    _log.debug('open_native_folder_dialog (line 2722) suppressed exception', exc_info=True)
+                    _log.debug("open_native_folder_dialog (line 2722) suppressed exception", exc_info=True)
                 return None
         except Exception:
-            _log.debug('open_native_folder_dialog (line 2725) suppressed exception', exc_info=True)
+            _log.debug("open_native_folder_dialog (line 2725) suppressed exception", exc_info=True)
 
         # 3. Tertiary Fallback: Tkinter with topmost window
         try:
@@ -2695,12 +2805,12 @@ if ($res -eq [System.Windows.Forms.DialogResult]::OK -and $f.SelectedPath) {
                 try:
                     os.remove(tmp_path)
                 except Exception:
-                    _log.debug('open_native_folder_dialog (line 2772) suppressed exception', exc_info=True)
+                    _log.debug("open_native_folder_dialog (line 2772) suppressed exception", exc_info=True)
 
             if selected_path and os.path.isdir(selected_path):
                 return os.path.normpath(selected_path)
         except Exception:
-            _log.debug('open_native_folder_dialog (line 2777) suppressed exception', exc_info=True)
+            _log.debug("open_native_folder_dialog (line 2777) suppressed exception", exc_info=True)
 
     return None
 
@@ -2717,7 +2827,23 @@ def parse_uploaded_file_content(filename: str, raw_bytes: bytes, max_chars: int 
     text = ""
     try:
         # 1. Plain text, markdown, CSV, JSON, code files
-        if ext in ("txt", "md", "csv", "json", "py", "js", "ts", "html", "css", "xml", "yaml", "yml", "sh", "bat", "log"):
+        if ext in (
+            "txt",
+            "md",
+            "csv",
+            "json",
+            "py",
+            "js",
+            "ts",
+            "html",
+            "css",
+            "xml",
+            "yaml",
+            "yml",
+            "sh",
+            "bat",
+            "log",
+        ):
             try:
                 text = raw_bytes.decode("utf-8")
             except UnicodeDecodeError:
@@ -2742,7 +2868,7 @@ def parse_uploaded_file_content(filename: str, raw_bytes: bytes, max_chars: int 
                                     paras.append(p_text.strip())
                         text = "\n\n".join(paras)
             except Exception:
-                runs = re.findall(rb'[\x20-\x7E\r\n]{4,}', raw_bytes)
+                runs = re.findall(rb"[\x20-\x7E\r\n]{4,}", raw_bytes)
                 text = "\n".join(r.decode("latin-1", errors="ignore") for r in runs if not r.startswith(rb"PK"))
 
         # 3. Excel Spreadsheets (.xlsx, .xls)
@@ -2760,7 +2886,7 @@ def parse_uploaded_file_content(filename: str, raw_bytes: bytes, max_chars: int 
                             if si.tag.endswith("si"):
                                 item_text = "".join(t.text for t in si.iter() if t.tag.endswith("t") and t.text)
                                 shared_strings.append(item_text.strip())
-                    
+
                     sheets = [n for n in z.namelist() if n.startswith("xl/worksheets/sheet") and n.endswith(".xml")]
                     sheet_rows = []
                     for sheet_name in sheets[:3]:  # read up to 3 sheets
@@ -2774,7 +2900,9 @@ def parse_uploaded_file_content(filename: str, raw_bytes: bytes, max_chars: int 
                                 for c in row.iter():
                                     if c.tag.endswith("c"):
                                         t_attr = c.attrib.get("t")
-                                        val = "".join(node.text for node in c.iter() if node.tag.endswith("v") and node.text).strip()
+                                        val = "".join(
+                                            node.text for node in c.iter() if node.tag.endswith("v") and node.text
+                                        ).strip()
                                         if t_attr == "s" and val.isdigit() and int(val) < len(shared_strings):
                                             cols.append(shared_strings[int(val)])
                                         elif val:
@@ -2783,11 +2911,12 @@ def parse_uploaded_file_content(filename: str, raw_bytes: bytes, max_chars: int 
                                     sheet_rows.append(" | ".join(cols))
                     text = "\n".join(sheet_rows)
             except Exception:
-                runs = re.findall(rb'[\x20-\x7E\r\n]{4,}', raw_bytes)
+                runs = re.findall(rb"[\x20-\x7E\r\n]{4,}", raw_bytes)
                 text = "\n".join(r.decode("latin-1", errors="ignore") for r in runs if not r.startswith(rb"PK"))
 
         # 4. PDF Documents (.pdf)
         elif ext == "pdf":
+
             def _decode_pdf_str(raw_s: bytes) -> str:
                 raw_s = (
                     raw_s.replace(rb"\(", b"(")
@@ -2806,11 +2935,14 @@ def parse_uploaded_file_content(filename: str, raw_bytes: bytes, max_chars: int 
             for s in streams:
                 try:
                     import zlib
+
                     decomp = zlib.decompress(s, max_length=10 * 1024 * 1024)
                 except Exception:
                     decomp = s[: 10 * 1024 * 1024]
                 # Match both (text) Tj and [(text) -15 (more)] TJ arrays
-                for tok in re.finditer(rb"(\[(?:[^\[\]]|\((?:\\.|[^\)])*\))+\]\s*TJ|\((?:\\.|[^\)\\])*\)\s*T[jJ])", decomp):
+                for tok in re.finditer(
+                    rb"(\[(?:[^\[\]]|\((?:\\.|[^\)])*\))+\]\s*TJ|\((?:\\.|[^\)\\])*\)\s*T[jJ])", decomp
+                ):
                     seg = tok.group(0)
                     parts = re.findall(rb"\(([^\)\\]*(?:\\.[^\)\\]*)*)\)", seg)
                     joined = "".join(_decode_pdf_str(p) for p in parts).strip()
@@ -2841,6 +2973,7 @@ def parse_uploaded_file_content(filename: str, raw_bytes: bytes, max_chars: int 
                     "code": "VISION_MODEL_REQUIRED",
                 }
             import base64
+
             b64_img = base64.b64encode(raw_bytes).decode("ascii")
             return {
                 "success": True,
@@ -2850,14 +2983,14 @@ def parse_uploaded_file_content(filename: str, raw_bytes: bytes, max_chars: int 
                 "char_count": len(b64_img),
                 "content": f"[ATTACHED IMAGE: {filename} (Multimodal visual data)]",
                 "image_base64": b64_img,
-                "preview": f"[Attached Image: {filename} - {round(len(raw_bytes)/1024, 1)} KB]",
+                "preview": f"[Attached Image: {filename} - {round(len(raw_bytes) / 1024, 1)} KB]",
             }
 
         else:
             try:
                 text = raw_bytes.decode("utf-8")
             except Exception:
-                runs = re.findall(rb'[\x20-\x7E\r\n]{4,}', raw_bytes)
+                runs = re.findall(rb"[\x20-\x7E\r\n]{4,}", raw_bytes)
                 text = "\n".join(r.decode("latin-1", errors="ignore") for r in runs)
     except Exception as e:
         return {"success": False, "error": f"Failed to parse {filename}: {e}"}
@@ -2947,7 +3080,9 @@ def _execute_local_ollama_query(
     """Execute inference against local Ollama server on 127.0.0.1:11434 or llama.cpp sidecar for Ternary Bonsai GGUF."""
     low_m = (model_name or "").strip().lower()
     active_sc = _get_active_sidecar_manager()
-    if low_m.startswith("ternary-bonsai") or low_m in {m["name"].lower() for m in active_sc.list_installed_gguf_models()}:
+    if low_m.startswith("ternary-bonsai") or low_m in {
+        m["name"].lower() for m in active_sc.list_installed_gguf_models()
+    }:
         return active_sc.query_llama_cpp(
             prompt=prompt,
             model_name=model_name,
@@ -2962,7 +3097,7 @@ def _execute_local_ollama_query(
     try:
         memory_optimizer.prepare_memory_for_engine("ollama", sidecar_mgr=active_sc, target_model=model_name)
     except Exception:
-        _log.debug('_execute_local_ollama_query (line 3039) suppressed exception', exc_info=True)
+        _log.debug("_execute_local_ollama_query (line 3039) suppressed exception", exc_info=True)
     # Gate 3: Pre-load RAM/VRAM resource admission check & safe ctx clamp for heavy local Ollama models
     adm = check_runtime_admission(model_name, size_gb=0.0)
     if not adm["allowed"]:
@@ -3014,7 +3149,9 @@ def _execute_local_ollama_query(
                             try:
                                 on_token(tok)
                             except Exception:
-                                _log.debug('_execute_local_ollama_query (line 3091) suppressed exception', exc_info=True)
+                                _log.debug(
+                                    "_execute_local_ollama_query (line 3091) suppressed exception", exc_info=True
+                                )
                         if obj.get("done"):
                             break
                     return True, "".join(chunks)
@@ -3033,7 +3170,10 @@ def _execute_local_ollama_query(
         except urllib.error.URLError as exc:
             reason_s = str(exc.reason).strip() if getattr(exc, "reason", None) else ""
             if "timed out" in reason_s.lower():
-                return False, f"Local model connection timed out ({model_name}). The model was loading into memory; please retry in a moment."
+                return (
+                    False,
+                    f"Local model connection timed out ({model_name}). The model was loading into memory; please retry in a moment.",
+                )
             if attempt == 1:
                 return False, f"Local model connection error ({model_name}): {reason_s or exc}"
             time.sleep(1.0)
@@ -3135,16 +3275,18 @@ def _execute_local_with_failover(
                 if cand.lower().startswith("ternary-bonsai"):
                     adm_c = check_runtime_admission(cand, size_gb=0.0)
                     if not adm_c.get("allowed", True):
-                        append_log(f"[Local Failover] Skipping '{cand}' ({str(adm_c.get('reason', 'low headroom'))[:90]}).")
+                        append_log(
+                            f"[Local Failover] Skipping '{cand}' ({str(adm_c.get('reason', 'low headroom'))[:90]})."
+                        )
                         continue
             except Exception:
-                _log.debug('_execute_local_with_failover (line 3215) suppressed exception', exc_info=True)
+                _log.debug("_execute_local_with_failover (line 3215) suppressed exception", exc_info=True)
             append_log(f"[Local Failover] '{primary_model}' unavailable ({str(res)[:100]}). Falling back to '{cand}'.")
             if callable(on_reset):
                 try:
                     on_reset()
                 except Exception:
-                    _log.debug('_execute_local_with_failover (line 3221) suppressed exception', exc_info=True)
+                    _log.debug("_execute_local_with_failover (line 3221) suppressed exception", exc_info=True)
             ok_fb, res_fb = _execute_local_ollama_query(
                 cand,
                 prompt,
@@ -3156,7 +3298,11 @@ def _execute_local_with_failover(
                 abort_fn=abort_fn,
             )
             if ok_fb:
-                label = f"{cand} (headroom fallback from {primary_model})" if cand.lower() != (primary_model or "").lower() else cand
+                label = (
+                    f"{cand} (headroom fallback from {primary_model})"
+                    if cand.lower() != (primary_model or "").lower()
+                    else cand
+                )
                 return True, res_fb, label
             res = res_fb
 
@@ -3215,10 +3361,12 @@ try:
     _local_app = os.environ.get("LOCALAPPDATA", "").strip()
     if _local_app:
         _installed_root = Path(_local_app) / "Programs" / "PAI"
-        _v_candidates.extend([
-            _installed_root / "ui" / "VERSION",
-            _installed_root / "VERSION",
-        ])
+        _v_candidates.extend(
+            [
+                _installed_root / "ui" / "VERSION",
+                _installed_root / "VERSION",
+            ]
+        )
     for _v_path in _v_candidates:
         if _v_path.is_file():
             _loaded_v = _v_path.read_text(encoding="utf-8").strip()
@@ -3226,7 +3374,7 @@ try:
                 PAI_CURRENT_VERSION = _loaded_v
                 break
 except Exception:
-    _log.debug('module (line 3303) suppressed exception', exc_info=True)
+    _log.debug("module (line 3303) suppressed exception", exc_info=True)
 GITHUB_REPO_OWNER = "hirushasuhan"
 GITHUB_REPO_NAME = "Project-HUGUR"
 
@@ -3285,14 +3433,16 @@ def get_pai_version() -> str:
                 if v:
                     return v
             except Exception:
-                _log.debug('get_pai_version (line 3362) suppressed exception', exc_info=True)
+                _log.debug("get_pai_version (line 3362) suppressed exception", exc_info=True)
     return PAI_CURRENT_VERSION
 
 
 class PAIUpdateManager:
     """Manages update discovery, background downloads, cryptographic staging, and rollback."""
 
-    def __init__(self, current_version: str = PAI_CURRENT_VERSION, owner: str = GITHUB_REPO_OWNER, repo: str = GITHUB_REPO_NAME):
+    def __init__(
+        self, current_version: str = PAI_CURRENT_VERSION, owner: str = GITHUB_REPO_OWNER, repo: str = GITHUB_REPO_NAME
+    ):
         self.current_version = get_pai_version()
         self.owner = os.environ.get("HUGUR_GITHUB_OWNER") or os.environ.get("PAI_GITHUB_OWNER", owner)
         self.repo = os.environ.get("HUGUR_GITHUB_REPO") or os.environ.get("PAI_GITHUB_REPO", repo)
@@ -3338,7 +3488,9 @@ class PAIUpdateManager:
             from net_guard import validate_url as _ng_validate_url
         _ng_validate_url(target_url)
 
-    def _fetch_github_releases_atom_fallback(self, channel: str, max_bytes: int = 2 * 1024 * 1024) -> List[Dict[str, Any]]:
+    def _fetch_github_releases_atom_fallback(
+        self, channel: str, max_bytes: int = 2 * 1024 * 1024
+    ) -> List[Dict[str, Any]]:
         """Rate-limit-free fallback reading public GitHub Atom feed & expanded_assets HTML (T28 hardened)."""
         import xml.etree.ElementTree as ET
 
@@ -3386,24 +3538,28 @@ class PAIUpdateManager:
             if not html_url.startswith(f"https://github.com/{self.owner}/{self.repo}/releases/"):
                 html_url = f"https://github.com/{self.owner}/{self.repo}/releases/tag/{raw_tag}"
 
-            results.append({
-                "tag_name": raw_tag,
-                "name": title or f"Release v{ver_tag}",
-                "body": notes or f"HUGUR Studio {raw_tag}",
-                "published_at": updated,
-                "html_url": html_url,
-                "prerelease": is_pre,
-                "draft": False,
-                "assets": [],
-                "_dl_prefix": expected_dl_prefix,
-            })
+            results.append(
+                {
+                    "tag_name": raw_tag,
+                    "name": title or f"Release v{ver_tag}",
+                    "body": notes or f"HUGUR Studio {raw_tag}",
+                    "published_at": updated,
+                    "html_url": html_url,
+                    "prerelease": is_pre,
+                    "draft": False,
+                    "assets": [],
+                    "_dl_prefix": expected_dl_prefix,
+                }
+            )
 
         results.sort(key=lambda rel: _semver_sort_key(str(rel.get("tag_name", ""))), reverse=True)
         # Fetch expanded_assets HTML only for the top matching release
         if results:
             top = results[0]
             rtag = top["tag_name"]
-            assets_url = f"https://github.com/{self.owner}/{self.repo}/releases/expanded_assets/{urllib.parse.quote(rtag)}"
+            assets_url = (
+                f"https://github.com/{self.owner}/{self.repo}/releases/expanded_assets/{urllib.parse.quote(rtag)}"
+            )
             self._validate_update_url(assets_url)
             try:
                 areq = urllib.request.Request(
@@ -3433,11 +3589,13 @@ class PAIUpdateManager:
                             continue
                         seen_urls.add(full_dl)
                         aname = urllib.parse.unquote(full_dl.rsplit("/", 1)[-1].split("?")[0])
-                        extracted_assets.append({
-                            "name": aname,
-                            "browser_download_url": full_dl,
-                            "size": 0,
-                        })
+                        extracted_assets.append(
+                            {
+                                "name": aname,
+                                "browser_download_url": full_dl,
+                                "size": 0,
+                            }
+                        )
                     top["assets"] = extracted_assets
             except Exception as asset_exc:
                 append_log(f"[Updater] Atom expanded_assets fetch warning for {rtag}: {asset_exc}")
@@ -3459,7 +3617,9 @@ class PAIUpdateManager:
             self.download_state["status"] = "checking"
             self.last_checked_time = time.time()
 
-        if not re.fullmatch(r"[A-Za-z0-9_.-]+", str(self.owner or "")) or not re.fullmatch(r"[A-Za-z0-9_.-]+", str(self.repo or "")):
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+", str(self.owner or "")) or not re.fullmatch(
+            r"[A-Za-z0-9_.-]+", str(self.repo or "")
+        ):
             with self.lock:
                 self.download_state["status"] = "idle"
             return {
@@ -3718,20 +3878,22 @@ class PAIUpdateManager:
             self._pause_event.set()
             pkg_path = self._active_pkg_path
             self._active_pkg_path = None
-            self.download_state.update({
-                "status": "idle",
-                "percentage": 0,
-                "bytes_downloaded": 0,
-                "speed_mbps": 0.0,
-                "error_message": None,
-            })
+            self.download_state.update(
+                {
+                    "status": "idle",
+                    "percentage": 0,
+                    "bytes_downloaded": 0,
+                    "speed_mbps": 0.0,
+                    "error_message": None,
+                }
+            )
             append_log("[Updater] Software update download cancelled by user.")
 
         if pkg_path and os.path.isfile(pkg_path):
             try:
                 os.remove(pkg_path)
             except Exception:
-                _log.debug('PAIUpdateManager.cancel_download (line 3808) suppressed exception', exc_info=True)
+                _log.debug("PAIUpdateManager.cancel_download (line 3808) suppressed exception", exc_info=True)
         return {"success": True, "status": "idle", "message": "Download cancelled successfully."}
 
     def start_download(
@@ -3744,7 +3906,11 @@ class PAIUpdateManager:
     ) -> Dict[str, Any]:
         with self.lock:
             if not is_simulated and not is_internet_enabled():
-                return {"success": False, "error": "Internet access is disabled in settings (Offline Mode active).", "status": "error"}
+                return {
+                    "success": False,
+                    "error": "Internet access is disabled in settings (Offline Mode active).",
+                    "status": "error",
+                }
 
             if self.download_state["status"] == "downloading":
                 return {"success": False, "error": "Download already in progress."}
@@ -3762,22 +3928,28 @@ class PAIUpdateManager:
                     is_simulated = True
 
             target_version = target_version or "1.3.0"
-            total_b = 68420112 if is_simulated else (self.cached_update_info.get("size_bytes", 2300998) if self.cached_update_info else 2300998)
+            total_b = (
+                68420112
+                if is_simulated
+                else (self.cached_update_info.get("size_bytes", 2300998) if self.cached_update_info else 2300998)
+            )
 
-            self.download_state.update({
-                "status": "downloading",
-                "percentage": 2,
-                "bytes_downloaded": 0,
-                "total_bytes": total_b,
-                "speed_mbps": 18.5,
-                "error_message": None,
-                "target_version": target_version,
-                "staged_path": None,
-                "manifest_path": None,
-                "signature_path": None,
-                "expected_sha256": None,
-                "is_simulated": is_simulated,
-            })
+            self.download_state.update(
+                {
+                    "status": "downloading",
+                    "percentage": 2,
+                    "bytes_downloaded": 0,
+                    "total_bytes": total_b,
+                    "speed_mbps": 18.5,
+                    "error_message": None,
+                    "target_version": target_version,
+                    "staged_path": None,
+                    "manifest_path": None,
+                    "signature_path": None,
+                    "expected_sha256": None,
+                    "is_simulated": is_simulated,
+                }
+            )
 
         def _worker():
             try:
@@ -3813,7 +3985,9 @@ class PAIUpdateManager:
 
                     with self.lock:
                         self.download_state["status"] = "ready"
-                        self.download_state["staged_path"] = f"%LOCALAPPDATA%\\Programs\\PAI\\releases\\v{target_version}"
+                        self.download_state["staged_path"] = (
+                            f"%LOCALAPPDATA%\\Programs\\PAI\\releases\\v{target_version}"
+                        )
                     append_log(f"[Updater] Simulated update package v{target_version} staged.")
                 else:
                     # Validate download URL cleanly before fetching
@@ -3843,7 +4017,10 @@ class PAIUpdateManager:
                     if manifest_url and str(manifest_url).startswith(("https://", "http://")):
                         m_req = urllib.request.Request(
                             manifest_url,
-                            headers={"User-Agent": f"HUGUR-Studio-Updater/{self.current_version}", "Accept": "application/json"},
+                            headers={
+                                "User-Agent": f"HUGUR-Studio-Updater/{self.current_version}",
+                                "Accept": "application/json",
+                            },
                         )
                         with urllib.request.urlopen(m_req, timeout=10.0) as m_resp:
                             m_bytes = m_resp.read(1024 * 1024 + 1)
@@ -3886,17 +4063,22 @@ class PAIUpdateManager:
                         headers={
                             "User-Agent": f"HUGUR-Studio-Updater/{self.current_version}",
                             "Accept": "*/*",
-                        }
+                        },
                     )
                     try:
                         import hashlib as _hashlib
                         import zipfile as _zipfile
+
                         max_zip_bytes = 250 * 1024 * 1024
                         sha_h = _hashlib.sha256()
 
                         with urllib.request.urlopen(req, timeout=20.0) as resp, open(pkg_path, "wb") as out_f:
                             content_len = resp.headers.get("Content-Length")
-                            t_bytes = int(content_len) if content_len and content_len.isdigit() and int(content_len) > 0 else (total_b if total_b > 0 else 2300998)
+                            t_bytes = (
+                                int(content_len)
+                                if content_len and content_len.isdigit() and int(content_len) > 0
+                                else (total_b if total_b > 0 else 2300998)
+                            )
                             with self.lock:
                                 self.download_state["total_bytes"] = t_bytes
 
@@ -3935,7 +4117,10 @@ class PAIUpdateManager:
                                 try:
                                     os.remove(pkg_path)
                                 except Exception:
-                                    _log.debug('PAIUpdateManager.start_download._worker (line 4012) suppressed exception', exc_info=True)
+                                    _log.debug(
+                                        "PAIUpdateManager.start_download._worker (line 4012) suppressed exception",
+                                        exc_info=True,
+                                    )
                             with self.lock:
                                 self.download_state["status"] = "idle"
                                 self.download_state["percentage"] = 0
@@ -3948,9 +4133,13 @@ class PAIUpdateManager:
 
                         actual_sha256 = sha_h.hexdigest().lower()
                         if expected_size is not None and dl_so_far != expected_size:
-                            raise ValueError(f"Size mismatch for update payload: expected {expected_size}B, got {dl_so_far}B")
+                            raise ValueError(
+                                f"Size mismatch for update payload: expected {expected_size}B, got {dl_so_far}B"
+                            )
                         if expected_sha256 and not hmac.compare_digest(actual_sha256, expected_sha256):
-                            raise ValueError(f"SHA-256 digest mismatch for update payload ({actual_sha256[:12]} != {expected_sha256[:12]})")
+                            raise ValueError(
+                                f"SHA-256 digest mismatch for update payload ({actual_sha256[:12]} != {expected_sha256[:12]})"
+                            )
                         if not _zipfile.is_zipfile(pkg_path):
                             raise ValueError("Downloaded update payload is not a valid zip archive")
 
@@ -3960,13 +4149,18 @@ class PAIUpdateManager:
                             self.download_state["manifest_path"] = manifest_local_path
                             self.download_state["signature_path"] = sig_local_path
                             self.download_state["expected_sha256"] = actual_sha256
-                        append_log(f"[Updater] Update package v{target_version} downloaded & verified (sha256={actual_sha256[:12]}...).")
+                        append_log(
+                            f"[Updater] Update package v{target_version} downloaded & verified (sha256={actual_sha256[:12]}...)."
+                        )
                     except Exception as net_err:
                         if os.path.isfile(pkg_path):
                             try:
                                 os.remove(pkg_path)
                             except Exception:
-                                _log.debug('PAIUpdateManager.start_download._worker (line 4043) suppressed exception', exc_info=True)
+                                _log.debug(
+                                    "PAIUpdateManager.start_download._worker (line 4043) suppressed exception",
+                                    exc_info=True,
+                                )
                         append_log(f"[Updater] Upstream asset download/verification failed: {net_err}")
                         with self.lock:
                             self.download_state["status"] = "error"
@@ -4010,17 +4204,20 @@ class PAIUpdateManager:
             pai_dir.mkdir(parents=True, exist_ok=True)
             swap_file = pai_dir / "pending_update.json"
             swap_file.write_text(
-                json.dumps({
-                    "target_version": target_v,
-                    "timestamp": time.time(),
-                    "staged_path": staged_pkg,
-                    "manifest_path": manifest_p,
-                    "signature_path": sig_p,
-                    "expected_sha256": exp_sha,
-                    "is_simulated": is_sim,
-                    "bridge_pid": os.getpid(),
-                    "ready": True,
-                }, indent=2),
+                json.dumps(
+                    {
+                        "target_version": target_v,
+                        "timestamp": time.time(),
+                        "staged_path": staged_pkg,
+                        "manifest_path": manifest_p,
+                        "signature_path": sig_p,
+                        "expected_sha256": exp_sha,
+                        "is_simulated": is_sim,
+                        "bridge_pid": os.getpid(),
+                        "ready": True,
+                    },
+                    indent=2,
+                ),
                 encoding="utf-8",
             )
 
@@ -4125,7 +4322,11 @@ def _extract_natural_image_prompt(prompt_text: str) -> Optional[str]:
             "",
             cleaned,
         ).strip()
-        cleaned = re.sub(r"(?i)\b(?:ekaka|ekak|hadala\s+denna|hadanna|andanna|adanna|pinthurayak|chithrayak|photo\s+ekak|image\s+ekak)\b", "", cleaned).strip()
+        cleaned = re.sub(
+            r"(?i)\b(?:ekaka|ekak|hadala\s+denna|hadanna|andanna|adanna|pinthurayak|chithrayak|photo\s+ekak|image\s+ekak)\b",
+            "",
+            cleaned,
+        ).strip()
         return cleaned or raw
 
     # Pattern 2: Direct action phrasing like "can you genarate sunset beach" or "draw cyberpunk cityscape"
@@ -4148,7 +4349,9 @@ def _extract_llm_image_action_json(reply_text: str) -> Optional[str]:
     txt = str(reply_text or "").strip()
     if '"generate_image"' not in txt and "'generate_image'" not in txt:
         return None
-    m = re.search(r"\{[\s\S]*?\"action\"\s*:\s*\"generate_image\"[\s\S]*?\"prompt\"\s*:\s*\"([^\"]{3,500})\"[\s\S]*?\}", txt)
+    m = re.search(
+        r"\{[\s\S]*?\"action\"\s*:\s*\"generate_image\"[\s\S]*?\"prompt\"\s*:\s*\"([^\"]{3,500})\"[\s\S]*?\}", txt
+    )
     if m:
         return m.group(1).strip()
     return None
@@ -4164,15 +4367,39 @@ def _looks_like_image_generation_request(prompt_text: str) -> bool:
     if _extract_natural_image_prompt(prompt_text) is not None:
         return True
     has_visual = bool(_IMAGE_VISUAL_NOUN_RE.search(txt)) or any(
-        re.search(rf"\b{tok}\b", txt) for tok in ("draw", "paint", "sketch", "illustrate", "render", "genarate", "generate")
+        re.search(rf"\b{tok}\b", txt)
+        for tok in ("draw", "paint", "sketch", "illustrate", "render", "genarate", "generate")
     )
     if has_visual and not _IMAGE_NON_VISUAL_EXCLUSION_RE.search(txt):
         return True
     chat_question_starts = (
-        "who ", "what ", "why ", "when ", "where ", "which ", "how ", "can you explain",
-        "can you write ", "write a ", "write python", "write code", "fix ", "debug ",
-        "help me ", "tell me ", "translate ", "summarize ", "compare ", "list ",
-        "hi", "hello", "hey", "good morning", "good evening", "ayubowan", "kohomada",
+        "who ",
+        "what ",
+        "why ",
+        "when ",
+        "where ",
+        "which ",
+        "how ",
+        "can you explain",
+        "can you write ",
+        "write a ",
+        "write python",
+        "write code",
+        "fix ",
+        "debug ",
+        "help me ",
+        "tell me ",
+        "translate ",
+        "summarize ",
+        "compare ",
+        "list ",
+        "hi",
+        "hello",
+        "hey",
+        "good morning",
+        "good evening",
+        "ayubowan",
+        "kohomada",
     )
     if txt.endswith("?") or txt.startswith(chat_question_starts):
         return False
@@ -4188,9 +4415,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         """Suppress or safely route HTTP access logs."""
         if sys.stderr is not None:
             try:
-                sys.stderr.write("%s - - [%s] %s\n" % (self.address_string(), self.log_date_time_string(), format % args))
+                sys.stderr.write(
+                    "%s - - [%s] %s\n" % (self.address_string(), self.log_date_time_string(), format % args)
+                )
             except Exception:
-                _log.debug('PAIBridgeHandler.log_message (line 4267) suppressed exception', exc_info=True)
+                _log.debug("PAIBridgeHandler.log_message (line 4267) suppressed exception", exc_info=True)
 
     def _send_cors_headers(self) -> None:
         """FINDING-01: Echo validated Origin (never wildcard) with Vary: Origin."""
@@ -4267,7 +4496,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 raw = self.rfile.read(length).decode("utf-8")
                 return json.loads(raw)
         except Exception:
-            _log.debug('PAIBridgeHandler._read_json_body (line 4344) suppressed exception', exc_info=True)
+            _log.debug("PAIBridgeHandler._read_json_body (line 4344) suppressed exception", exc_info=True)
         return {}
 
     def do_GET(self) -> None:
@@ -4358,7 +4587,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 self.wfile.write(content)
                 return
         elif path.startswith("/assets/"):
-            rel_asset = path[len("/assets/"):].strip("/")
+            rel_asset = path[len("/assets/") :].strip("/")
             rel_parts = [p for p in rel_asset.split("/") if p]
             if not rel_parts or any(p in (".", "..") or "\\" in p for p in rel_parts):
                 self._send_error_response(403, "Forbidden asset path")
@@ -4394,7 +4623,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 self.wfile.write(content)
                 return
         elif path.startswith("/generated_images/"):
-            fname = Path(path[len("/generated_images/"):]).name
+            fname = Path(path[len("/generated_images/") :]).name
             img_file = Path.home() / ".pai" / "generated_images" / fname
             if img_file.is_file():
                 content = img_file.read_bytes()
@@ -4443,13 +4672,15 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 self._send_json({"success": False, "error": "Invalid or unavailable workspace path."}, status=400)
             else:
                 rep = gb.ensure_index(incremental=True)
-                self._send_json({
-                    "success": True,
-                    "report": _safe_asdict(rep),
-                    "god_nodes": gb.god_nodes(limit=10),
-                    "cycles": gb.find_import_cycles(limit=6),
-                    "overview": gb.architecture_overview(token_budget=1200),
-                })
+                self._send_json(
+                    {
+                        "success": True,
+                        "report": _safe_asdict(rep),
+                        "god_nodes": gb.god_nodes(limit=10),
+                        "cycles": gb.find_import_cycles(limit=6),
+                        "overview": gb.architecture_overview(token_budget=1200),
+                    }
+                )
         elif path == "/api/mcp_apps/list":
             self._send_json({"success": True, "resources": _mcp_apps_host.list_resources()})
         elif path == "/api/mcp_apps/resource":
@@ -4465,7 +4696,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         elif path == "/api/skills/read":
             sid = query_params.get("id", [""])[0].strip()
             proj_q = query_params.get("project_path", [""])[0].strip()
-            detail = _plugin_mgr.read_skill_bundle_detail(sid, project_path=proj_q, include_external=True) if sid else None
+            detail = (
+                _plugin_mgr.read_skill_bundle_detail(sid, project_path=proj_q, include_external=True) if sid else None
+            )
             if detail is None:
                 self._send_json({"success": False, "error": f"Skill '{sid}' not found."}, status=404)
             else:
@@ -4508,11 +4741,13 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             q = query_params.get("q", [""])[0]
             srv = query_params.get("server", [""])[0] or None
             tools = _mcp_hub.tool_index.search_tools(query=q, server=srv, limit=25)
-            self._send_json({
-                "success": True,
-                "tools": tools,
-                "compact_index": _mcp_hub.tool_index.compact_index_prompt(),
-            })
+            self._send_json(
+                {
+                    "success": True,
+                    "tools": tools,
+                    "compact_index": _mcp_hub.tool_index.compact_index_prompt(),
+                }
+            )
         elif path == "/api/mcp/resources":
             res_list = [asdict(r) for r in mcp_client.MCPRegistry.list_all_resources()]
             self._send_json({"success": True, "resources": res_list})
@@ -4534,13 +4769,15 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         elif path == "/api/desktop/capabilities":
             ui_bin = find_ui_agent_binary()
             _, _, v_mode, v_model = _build_desktop_model_callbacks(get_current_model())
-            self._send_json({
-                "success": True,
-                "ui_agent_available": bool(ui_bin and ui_bin.is_file()),
-                "control_enabled": _desktop_control_enabled,
-                "vision_mode": v_mode,
-                "vision_model": v_model,
-            })
+            self._send_json(
+                {
+                    "success": True,
+                    "ui_agent_available": bool(ui_bin and ui_bin.is_file()),
+                    "control_enabled": _desktop_control_enabled,
+                    "vision_mode": v_mode,
+                    "vision_model": v_model,
+                }
+            )
         elif path == "/api/desktop/dev_server_status":
             sid = (query_params.get("server_id", [""])[0] or "").strip()
             st = terminal_executor.get_dev_server_status(sid)
@@ -4553,13 +4790,15 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._send_json({"success": True, "plugins": plugins})
         elif path == "/api/skills/learned":
             proj_q = query_params.get("project_path", [""])[0]
-            self._send_json({
-                "success": True,
-                "skills": _skill_learner.list_learned_skills(),
-                "instincts": _skill_learner.list_instincts(project_path=proj_q),
-                "agency_presets": AGENCY_SPECIALIST_SKILLS,
-                "runbooks": list(NEXUS_RUNBOOKS.values()),
-            })
+            self._send_json(
+                {
+                    "success": True,
+                    "skills": _skill_learner.list_learned_skills(),
+                    "instincts": _skill_learner.list_instincts(project_path=proj_q),
+                    "agency_presets": AGENCY_SPECIALIST_SKILLS,
+                    "runbooks": list(NEXUS_RUNBOOKS.values()),
+                }
+            )
         elif path == "/api/agents/catalog":
             agent_id = query_params.get("id", [""])[0].strip()
             if agent_id:
@@ -4593,15 +4832,19 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     }
                     for a in matched_list
                 ]
-                self._send_json({
-                    "success": True,
-                    "total": len(full_list),
-                    "divisions": list_agency_divisions(),
-                    "agents": compact,
-                })
+                self._send_json(
+                    {
+                        "success": True,
+                        "total": len(full_list),
+                        "divisions": list_agency_divisions(),
+                        "agents": compact,
+                    }
+                )
         elif path == "/api/system/diagnostics":
             diag_kind = (query_params.get("kind", ["wifi"])[0] or "wifi").strip().lower()
-            diag_payload = self._run_pc_diagnostic_action({"kind": diag_kind, "command": query_params.get("cmd", [""])[0]})
+            diag_payload = self._run_pc_diagnostic_action(
+                {"kind": diag_kind, "command": query_params.get("cmd", [""])[0]}
+            )
             self._send_json(diag_payload)
         elif path == "/api/desktop/dev_servers":
             self._send_json({"success": True, "servers": terminal_executor.list_dev_servers()})
@@ -4629,13 +4872,15 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             try:
                 prof_val = load_user_config(get_user_config_path()).get("hw_resource_profile", "auto_balanced")
             except Exception:
-                _log.debug('PAIBridgeHandler.do_GET (line 4706) suppressed exception', exc_info=True)
-            self._send_json({
-                "success": True,
-                "deep_hardware": snap,
-                "sidecar_telemetry": sidecar_tel,
-                "profile": prof_val,
-            })
+                _log.debug("PAIBridgeHandler.do_GET (line 4706) suppressed exception", exc_info=True)
+            self._send_json(
+                {
+                    "success": True,
+                    "deep_hardware": snap,
+                    "sidecar_telemetry": sidecar_tel,
+                    "profile": prof_val,
+                }
+            )
         elif path == "/api/hardware/model_fit_matrix":
             prof = (query_params.get("profile", ["auto_balanced"])[0] or "auto_balanced").strip().lower()
             snap = hardware_deep_probe.get_deep_hardware_snapshot(cpu_sample_ms=15)
@@ -4650,12 +4895,16 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         elif path == "/api/traces/detail":
             tid = query_params.get("trace_id", [""])[0].strip()
             spans = _trace_collector.get_trace_spans(tid) if tid else []
-            traj = {
-                "outcome": trajectory_evals.evaluate_outcome(spans),
-                "weakest_step": trajectory_evals.evaluate_weakest_step(spans),
-                "efficiency": trajectory_evals.evaluate_efficiency(spans),
-                "reference": trajectory_evals.evaluate_reference(spans),
-            } if spans else {}
+            traj = (
+                {
+                    "outcome": trajectory_evals.evaluate_outcome(spans),
+                    "weakest_step": trajectory_evals.evaluate_weakest_step(spans),
+                    "efficiency": trajectory_evals.evaluate_efficiency(spans),
+                    "reference": trajectory_evals.evaluate_reference(spans),
+                }
+                if spans
+                else {}
+            )
             self._send_json({"success": True, "trace_id": tid, "spans": spans, "trajectory": traj})
         elif path == "/api/finetune/telemetry":
             job_q = query_params.get("job_dir", [""])[0].strip()
@@ -4665,7 +4914,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 ft_root = finetune_studio.get_finetune_root().resolve()
                 cand = Path(job_q).resolve()
                 if not cand.is_dir() or os.path.commonpath([str(cand), str(ft_root)]) != str(ft_root):
-                    self._send_json({"success": False, "error": "job_dir must reside inside HUGUR finetune root"}, status=403)
+                    self._send_json(
+                        {"success": False, "error": "job_dir must reside inside HUGUR finetune root"}, status=403
+                    )
                 else:
                     self._send_json(finetune_studio.read_finetune_telemetry(cand))
         elif path == "/api/system/sidecars":
@@ -4681,12 +4932,14 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         elif path == "/api/models/storage":
             target_p = query_params.get("path", [get_model_storage_path()])[0] or get_model_storage_path()
             st = get_disk_free_for_path(target_p)
-            self._send_json({
-                "success": True,
-                "path": get_model_storage_path(),
-                "target_path": target_p,
-                "storage": st,
-            })
+            self._send_json(
+                {
+                    "success": True,
+                    "path": get_model_storage_path(),
+                    "target_path": target_p,
+                    "storage": st,
+                }
+            )
         elif path == "/api/models/preflight_fit":
             m_tag = query_params.get("model", [""])[0].strip()
             target_p = query_params.get("path", [get_model_storage_path()])[0] or get_model_storage_path()
@@ -4710,12 +4963,14 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             elif task.graph_path and Path(task.graph_path).exists():
                 try:
                     g = ThoughtGraph.load(Path(task.graph_path))
-                    self._send_json({
-                        "success": True,
-                        "task_id": tid,
-                        "graph": g.to_dict(),
-                        "mermaid": g.to_mermaid(),
-                    })
+                    self._send_json(
+                        {
+                            "success": True,
+                            "task_id": tid,
+                            "graph": g.to_dict(),
+                            "mermaid": g.to_mermaid(),
+                        }
+                    )
                 except Exception as exc:
                     self._send_json({"success": False, "error": str(exc)}, status=500)
             else:
@@ -4733,10 +4988,12 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         # 14d. Cowork Writing Voice Profile
         elif path == "/api/cowork/voice":
             profile = _stylometry_analyzer.load_profile()
-            self._send_json({
-                "success": True,
-                "profile": asdict(profile) if profile else None,
-            })
+            self._send_json(
+                {
+                    "success": True,
+                    "profile": asdict(profile) if profile else None,
+                }
+            )
         # 14e. Chat Job Status, SSE Stream & List
         elif path == "/api/chat/status":
             task_id = query_params.get("task_id", [""])[0]
@@ -4757,7 +5014,6 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         # 15. Software Updates
         elif path == "/api/update/check":
             channel = query_params.get("channel", ["stable"])[0]
-            force = query_params.get("force", ["false"])[0].lower() == "true"
             res = _update_manager.check_for_updates(channel=channel)
             self._send_json(res)
         elif path == "/api/update/status":
@@ -4768,7 +5024,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 try:
                     sess_list.append(json.loads(f.read_text(encoding="utf-8")))
                 except Exception:
-                    _log.debug('PAIBridgeHandler.do_GET (line 4845) suppressed exception', exc_info=True)
+                    _log.debug("PAIBridgeHandler.do_GET (line 4845) suppressed exception", exc_info=True)
             self._send_json({"success": True, "sessions": sess_list})
         else:
             self._send_json({"error": f"Unknown endpoint: {path}"}, status=404)
@@ -4797,9 +5053,10 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             append_log(f"[Chat] Client requested immediate abort/cancellation of chat (task_id={task_id}).")
             self._send_json({"success": True, "aborted": True, "task_id": task_id})
             return
-                # 1b. Parse Uploaded Document Attachment (docs, txt, pdf, excel, md)
+            # 1b. Parse Uploaded Document Attachment (docs, txt, pdf, excel, md)
         elif path == "/api/chat/parse_file":
             import base64
+
             fname = body.get("name") or body.get("filename") or "document.txt"
             b64_data = body.get("base64") or body.get("data") or ""
             if b64_data:
@@ -4827,12 +5084,14 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             else:
                 ok_del, msg_del = delete_local_model(m_name)
                 st = get_disk_free_for_path(get_model_storage_path())
-                self._send_json({
-                    "success": ok_del,
-                    "message": msg_del,
-                    "error": None if ok_del else msg_del,
-                    "storage": st,
-                })
+                self._send_json(
+                    {
+                        "success": ok_del,
+                        "message": msg_del,
+                        "error": None if ok_del else msg_del,
+                        "storage": st,
+                    }
+                )
         # 2c. Refresh Recommended Models Catalog
         elif path == "/api/models/recommended/refresh":
             recs = refresh_recommended_catalog()
@@ -4860,9 +5119,14 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 except ImportError:
                     import ingest
                 if ingest.has_ads_colon(target_p) or ingest.is_reserved_device_name(Path(target_p).name):
-                    self._send_json({"success": False, "error": "Reserved device or alternate data stream path rejected."}, status=400)
+                    self._send_json(
+                        {"success": False, "error": "Reserved device or alternate data stream path rejected."},
+                        status=400,
+                    )
                 elif ingest._is_symlink_or_reparse(target_p):
-                    self._send_json({"success": False, "error": "Symlink or junction folder path rejected."}, status=400)
+                    self._send_json(
+                        {"success": False, "error": "Symlink or junction folder path rejected."}, status=400
+                    )
                 else:
                     try:
                         norm = os.path.normpath(target_p)
@@ -4888,10 +5152,12 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             if not prov or prov == "custom":
                 try:
                     from research.cloud_ai import _infer_provider_from_url
+
                     prov = _infer_provider_from_url(p_url)
                 except Exception:
                     try:
                         from cloud_ai import _infer_provider_from_url
+
                         prov = _infer_provider_from_url(p_url)
                     except Exception:
                         prov = "custom"
@@ -4902,11 +5168,12 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             if not key and p_url:
                 try:
                     from urllib.parse import urlsplit as _usplit
+
                     _up = _usplit(p_url)
                     if _up.hostname in ("127.0.0.1", "localhost", "::1") and _up.port in (11434, 3001):
                         key = "zero-key-open"
                 except Exception:
-                    _log.debug('PAIBridgeHandler.do_POST (line 4983) suppressed exception', exc_info=True)
+                    _log.debug("PAIBridgeHandler.do_POST (line 4983) suppressed exception", exc_info=True)
             if m_name and p_url and key:
                 try:
                     saved = add_configured_model(m_name, p_url, key, m_type, prov)
@@ -4916,7 +5183,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 except Exception as exc:
                     self._send_json({"success": False, "error": str(exc)}, status=400)
             else:
-                self._send_json({"success": False, "error": "Model name, provider URL, and API key are required."}, status=400)
+                self._send_json(
+                    {"success": False, "error": "Model name, provider URL, and API key are required."}, status=400
+                )
         # 5. Delete Cloud Model
         elif path == "/api/cloud/delete_model":
             m_name = body.get("model_name", "").strip()
@@ -4929,27 +5198,34 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             if prov and key:
                 existing_keys = [k for k in get_provider_keys(prov) if k != "zero-key-open"]
                 if key in existing_keys:
-                    self._send_json({
-                        "success": True,
-                        "provider": prov,
-                        "key_count": len(existing_keys),
-                        "message": f"API key is already active in {prov.upper()} pool.",
-                    })
+                    self._send_json(
+                        {
+                            "success": True,
+                            "provider": prov,
+                            "key_count": len(existing_keys),
+                            "message": f"API key is already active in {prov.upper()} pool.",
+                        }
+                    )
                 else:
                     ok_key = add_provider_key(prov, key)
                     updated_keys = [k for k in get_provider_keys(prov) if k != "zero-key-open"]
                     if ok_key:
-                        self._send_json({
-                            "success": True,
-                            "provider": prov,
-                            "key_count": len(updated_keys),
-                            "message": f"API key added to {prov.upper()} pool ({len(updated_keys)} keys active).",
-                        })
+                        self._send_json(
+                            {
+                                "success": True,
+                                "provider": prov,
+                                "key_count": len(updated_keys),
+                                "message": f"API key added to {prov.upper()} pool ({len(updated_keys)} keys active).",
+                            }
+                        )
                     else:
-                        self._send_json({
-                            "success": False,
-                            "error": f"Failed to register key for provider '{prov}'.",
-                        }, status=400)
+                        self._send_json(
+                            {
+                                "success": False,
+                                "error": f"Failed to register key for provider '{prov}'.",
+                            },
+                            status=400,
+                        )
             else:
                 self._send_json({"success": False, "error": "Provider and API key are required."}, status=400)
         # 5c. Remove API key from multi-key provider pool
@@ -4967,7 +5243,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         elif idx_num == -1:
                             key = keys_list[-1]
                     except Exception:
-                        _log.debug('PAIBridgeHandler.do_POST (line 5044) suppressed exception', exc_info=True)
+                        _log.debug("PAIBridgeHandler.do_POST (line 5044) suppressed exception", exc_info=True)
                 if not key and keys_list:
                     key = keys_list[-1]
                 if key:
@@ -4976,9 +5252,15 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     if ok_rem:
                         self._send_json({"success": True, "provider": prov, "remaining_keys": rem_count})
                     else:
-                        self._send_json({"success": False, "error": f"Failed to remove specified key from provider '{prov}'."}, status=400)
+                        self._send_json(
+                            {"success": False, "error": f"Failed to remove specified key from provider '{prov}'."},
+                            status=400,
+                        )
                 else:
-                    self._send_json({"success": False, "error": f"No active keys found for provider '{prov}' to remove."}, status=400)
+                    self._send_json(
+                        {"success": False, "error": f"No active keys found for provider '{prov}' to remove."},
+                        status=400,
+                    )
             else:
                 self._send_json({"success": False, "error": "Provider is required."}, status=400)
         # 5d. Test provider connection and latency
@@ -4995,13 +5277,15 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 model_name=model_name,
                 model_type=model_type,
             )
-            self._send_json({
-                "success": ok_test,
-                "message": test_msg,
-                "error": test_msg if not ok_test else None,
-                "latency_sec": test_sec,
-                "provider": prov or "custom",
-            })
+            self._send_json(
+                {
+                    "success": ok_test,
+                    "message": test_msg,
+                    "error": test_msg if not ok_test else None,
+                    "latency_sec": test_sec,
+                    "provider": prov or "custom",
+                }
+            )
         # 6. Generate Image Endpoint (Offline local sd.cpp when installed, else fail-closed online check)
         elif path == "/api/image/generate":
             prompt = body.get("prompt", "").strip()
@@ -5013,7 +5297,10 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 if has_local_sdcpp and model.lower() in local_img_tags:
                     ok_img, data_url_or_err, fpath, fname = sc_mgr.generate_image_local_sdcpp(prompt, model_tag=model)
                 else:
-                    self._send_json({"success": False, "error": "Internet access is disabled in settings (Offline Mode active)."}, status=400)
+                    self._send_json(
+                        {"success": False, "error": "Internet access is disabled in settings (Offline Mode active)."},
+                        status=400,
+                    )
                     return
             elif has_local_sdcpp and model.lower() in local_img_tags:
                 ok_img, data_url_or_err, fpath, fname = sc_mgr.generate_image_local_sdcpp(prompt, model_tag=model)
@@ -5025,15 +5312,17 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             else:
                 ok_img, data_url_or_err, fpath, fname = generate_image_cloud(prompt, model=model)
             if ok_img:
-                self._send_json({
-                    "success": True,
-                    "is_image": True,
-                    "image_url": data_url_or_err,
-                    "image_path": fpath,
-                    "filename": fname,
-                    "prompt": prompt,
-                    "model": model,
-                })
+                self._send_json(
+                    {
+                        "success": True,
+                        "is_image": True,
+                        "image_url": data_url_or_err,
+                        "image_path": fpath,
+                        "filename": fname,
+                        "prompt": prompt,
+                        "model": model,
+                    }
+                )
             else:
                 self._send_json({"success": False, "error": data_url_or_err}, status=500)
         # 6b. Native Explorer Save-As Endpoint for Generated Images (defaults to Desktop)
@@ -5136,20 +5425,25 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                             new_model = "llama3.2:3b"
                         set_current_model(new_model)
                         switched_to_local = True
-                self._send_json({
-                    "success": True,
-                    "internet_enabled": is_internet_enabled(),
-                    "factcheck_enabled": is_factcheck_enabled(),
-                    "active_model": new_model,
-                    "switched_to_local": switched_to_local,
-                })
+                self._send_json(
+                    {
+                        "success": True,
+                        "internet_enabled": is_internet_enabled(),
+                        "factcheck_enabled": is_factcheck_enabled(),
+                        "active_model": new_model,
+                        "switched_to_local": switched_to_local,
+                    }
+                )
             elif feature == "factcheck":
                 if val and not is_internet_enabled():
-                    self._send_json({
-                        "success": False,
-                        "error": "Cannot enable fact-checking while internet is disabled (Offline Mode active).",
-                        "factcheck_enabled": False,
-                    }, status=400)
+                    self._send_json(
+                        {
+                            "success": False,
+                            "error": "Cannot enable fact-checking while internet is disabled (Offline Mode active).",
+                            "factcheck_enabled": False,
+                        },
+                        status=400,
+                    )
                 else:
                     set_factcheck_enabled(val)
                     self._send_json({"success": True, "factcheck_enabled": is_factcheck_enabled()})
@@ -5158,12 +5452,14 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         # 11. Fact-Check Text
         elif path == "/api/factcheck":
             if not is_internet_enabled():
-                self._send_json({
-                    "success": False,
-                    "error": "Live fact-checking requires internet access, which is currently disabled in settings.",
-                    "claims": [],
-                    "report": "",
-                })
+                self._send_json(
+                    {
+                        "success": False,
+                        "error": "Live fact-checking requires internet access, which is currently disabled in settings.",
+                        "claims": [],
+                        "report": "",
+                    }
+                )
                 return
             text = body.get("text", "")
             claims = verify_text_claims(text)
@@ -5184,7 +5480,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._handle_antigravity_run(body)
         # 13. Native Folder Picker
         elif path == "/api/utils/select_folder":
-            dlg_title = body.get("title") if isinstance(body, dict) and body.get("title") else "Select Project Workspace Folder"
+            dlg_title = (
+                body.get("title") if isinstance(body, dict) and body.get("title") else "Select Project Workspace Folder"
+            )
             initial_path = body.get("initial_path") if isinstance(body, dict) and body.get("initial_path") else ""
             self._handle_select_folder(dlg_title, initial_path=initial_path)
         # 13b. Desktop Control Governance Routes
@@ -5192,7 +5490,13 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             global _desktop_control_enabled
             target_enabled = bool(body.get("enabled", False))
             if target_enabled and not body.get("confirm") and not body.get("confirmed"):
-                self._send_json({"success": False, "error": "Explicit confirmation required to enable PC Control Mode (confirm: true)."}, status=403)
+                self._send_json(
+                    {
+                        "success": False,
+                        "error": "Explicit confirmation required to enable PC Control Mode (confirm: true).",
+                    },
+                    status=403,
+                )
                 return
             _desktop_control_enabled = target_enabled
             if not target_enabled:
@@ -5219,7 +5523,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             with _pending_hitl_lock:
                 pending = _pending_hitl_actions.pop(action_id, None)
             if pending is None:
-                self._send_json({"success": False, "error": "Pending action not found or already resolved."}, status=404)
+                self._send_json(
+                    {"success": False, "error": "Pending action not found or already resolved."}, status=404
+                )
                 return
             if not approved:
                 self._send_json({"success": True, "status": "cancelled", "summary": "Action cancelled by user."})
@@ -5229,14 +5535,16 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 return
             if pending.get("kind") == "github_action":
                 gh_res = github_tools.execute_github_mutation(pending.get("spec") or {})
-                self._send_json({
-                    "success": bool(gh_res.get("success", False)),
-                    "status": "completed" if gh_res.get("success") else "failed",
-                    "summary": gh_res.get("summary") or gh_res.get("error") or "GitHub operation finished.",
-                    "markdown": gh_res.get("markdown") or "",
-                    "visual_data": gh_res if gh_res.get("success") else None,
-                    "error": gh_res.get("error"),
-                })
+                self._send_json(
+                    {
+                        "success": bool(gh_res.get("success", False)),
+                        "status": "completed" if gh_res.get("success") else "failed",
+                        "summary": gh_res.get("summary") or gh_res.get("error") or "GitHub operation finished.",
+                        "markdown": gh_res.get("markdown") or "",
+                        "visual_data": gh_res if gh_res.get("success") else None,
+                        "error": gh_res.get("error"),
+                    }
+                )
                 return
             if pending.get("kind") == "terminal_command":
                 spec = pending.get("spec") or {}
@@ -5254,27 +5562,31 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 allowed_prefix = ""
                 if term_res.get("success") and session_allow and not term_res.get("blocked"):
                     allowed_prefix = terminal_executor.allow_prefix_for_session(cwd_val, cmd_to_run) or ""
-                self._send_json({
-                    "success": bool(term_res.get("success", False)),
-                    "status": "completed" if term_res.get("success") else "failed",
-                    "summary": term_res.get("summary") or term_res.get("error") or "Terminal task finished.",
-                    "markdown": term_res.get("markdown") or "",
-                    "visual_data": term_res,
-                    "session_allowed_prefix": allowed_prefix,
-                    "error": term_res.get("error"),
-                })
+                self._send_json(
+                    {
+                        "success": bool(term_res.get("success", False)),
+                        "status": "completed" if term_res.get("success") else "failed",
+                        "summary": term_res.get("summary") or term_res.get("error") or "Terminal task finished.",
+                        "markdown": term_res.get("markdown") or "",
+                        "visual_data": term_res,
+                        "session_allowed_prefix": allowed_prefix,
+                        "error": term_res.get("error"),
+                    }
+                )
                 return
             _desktop_abort_event.clear()
             ctrl = DesktopController(confirm=lambda _r: True, abort_event=_desktop_abort_event)
             orch = DesktopOrchestrator(controller=ctrl)
             res = orch.execute_confirmed_action(pending)
-            self._send_json({
-                "success": res.ok,
-                "status": res.status,
-                "summary": res.summary,
-                "steps": res.steps,
-                "error": res.error or None,
-            })
+            self._send_json(
+                {
+                    "success": res.ok,
+                    "status": res.status,
+                    "summary": res.summary,
+                    "steps": res.steps,
+                    "error": res.error or None,
+                }
+            )
         elif path == "/api/desktop/stop_dev_server":
             sid = str(body.get("server_id") or "").strip()
             res_stop = terminal_executor.stop_dev_server(sid)
@@ -5290,7 +5602,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             if req_url:
                 low_u = req_url.lower()
                 if not (low_u.startswith("http://127.0.0.1:") or low_u.startswith("http://localhost:")):
-                    self._send_json({"success": False, "error": "Only local loopback preview URLs are permitted."}, status=403)
+                    self._send_json(
+                        {"success": False, "error": "Only local loopback preview URLs are permitted."}, status=403
+                    )
                     return
                 try:
                     net_guard.validate_url(req_url, allow_private=True)
@@ -5327,13 +5641,15 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         opened = True
                     except Exception:
                         opened = False
-            self._send_json({
-                "success": True,
-                "url": target_url,
-                "entry_file": entry_file,
-                "opened": opened,
-                "preview": preview_info,
-            })
+            self._send_json(
+                {
+                    "success": True,
+                    "url": target_url,
+                    "entry_file": entry_file,
+                    "opened": opened,
+                    "preview": preview_info,
+                }
+            )
         elif path == "/api/desktop/open_url":
             raw_url = str(body.get("url") or "").strip()
             if not raw_url or len(raw_url) > 2048:
@@ -5341,10 +5657,15 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 return
             low_u = raw_url.lower()
             if not (low_u.startswith("https://") or low_u.startswith("http://")):
-                self._send_json({"success": False, "error": "Only http:// and https:// URLs are permitted."}, status=403)
+                self._send_json(
+                    {"success": False, "error": "Only http:// and https:// URLs are permitted."}, status=403
+                )
                 return
             if not is_internet_enabled():
-                self._send_json({"success": False, "error": "External browser links are disabled while Offline Mode is active."}, status=400)
+                self._send_json(
+                    {"success": False, "error": "External browser links are disabled while Offline Mode is active."},
+                    status=400,
+                )
                 return
             try:
                 net_guard.validate_url(raw_url, allow_private=False)
@@ -5383,7 +5704,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             is_confirm = bool(body.get("confirm") or body.get("confirmed"))
             if t_name == "desktop_abort":
                 if not is_confirm:
-                    self._send_json({"success": False, "needs_confirmation": True, "error": "confirm required"}, status=403)
+                    self._send_json(
+                        {"success": False, "needs_confirmation": True, "error": "confirm required"}, status=403
+                    )
                     return
                 _desktop_abort_event.set()
                 self._send_json({"success": True, "structuredContent": {"aborted": True}})
@@ -5399,7 +5722,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 return
             if t_name == "graph_reflect_annotate":
                 if not is_confirm:
-                    self._send_json({"success": False, "needs_confirmation": True, "error": "confirm required"}, status=403)
+                    self._send_json(
+                        {"success": False, "needs_confirmation": True, "error": "confirm required"}, status=403
+                    )
                     return
                 gb = _get_workspace_graph_bridge(str(t_args.get("project_path") or get_current_project_path() or ""))
                 if gb is None:
@@ -5438,7 +5763,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             desc = body.get("description", "").strip()
             is_confirm = bool(body.get("confirm") or body.get("confirmed"))
             if not is_confirm:
-                self._send_json({"success": False, "error": "Explicit user confirmation required (confirm: true)."}, status=403)
+                self._send_json(
+                    {"success": False, "error": "Explicit user confirmation required (confirm: true)."}, status=403
+                )
             elif not name or not cmd:
                 self._send_json({"success": False, "error": "Server name and command/URL are required."}, status=400)
             else:
@@ -5484,7 +5811,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 live_info: Dict[str, Any] = {"connected": False}
                 if bool(body.get("connect_now", False)):
                     try:
-                        live_info = _mcp_hub.connect_server_config(entry, confirm_fn=lambda _req: True, allow_unpinned=True)
+                        live_info = _mcp_hub.connect_server_config(
+                            entry, confirm_fn=lambda _req: True, allow_unpinned=True
+                        )
                     except Exception as exc:
                         live_info = {"connected": False, "error": str(exc)}
                 self._send_json({"success": ok_s, "servers": existing, "live": live_info})
@@ -5502,7 +5831,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             val = bool(body.get("enabled", True))
             is_confirm = bool(body.get("confirm") or body.get("confirmed"))
             if not is_confirm:
-                self._send_json({"success": False, "error": "Explicit user confirmation required (confirm: true)."}, status=403)
+                self._send_json(
+                    {"success": False, "error": "Explicit user confirmation required (confirm: true)."}, status=403
+                )
                 return
             servers = load_mcp_servers()
             target_cfg = None
@@ -5521,12 +5852,14 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 try:
                     _mcp_hub.connect_server_config(target_cfg, confirm_fn=lambda _req: True, allow_unpinned=True)
                 except Exception:
-                    _log.debug('PAIBridgeHandler.do_POST (line 5569) suppressed exception', exc_info=True)
+                    _log.debug("PAIBridgeHandler.do_POST (line 5569) suppressed exception", exc_info=True)
             self._send_json({"success": ok_t, "servers": servers})
         elif path == "/api/mcp/connect":
             name = body.get("name", "").strip()
             if not (body.get("confirm") or body.get("confirmed")):
-                self._send_json({"success": False, "error": "Explicit user confirmation required (confirm: true)."}, status=403)
+                self._send_json(
+                    {"success": False, "error": "Explicit user confirmation required (confirm: true)."}, status=403
+                )
                 return
             cfg = next((s for s in load_mcp_servers() if s.get("name") == name), None)
             if not cfg:
@@ -5551,14 +5884,19 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     tainted=tainted,
                     confirm=(lambda _req: True) if is_confirm else None,
                 )
-                self._send_json({
-                    "success": not res.is_error,
-                    "result": res.sanitized_text or res.raw_text,
-                    "tainted": res.tainted,
-                    "secret_redacted": res.secret_redacted,
-                })
+                self._send_json(
+                    {
+                        "success": not res.is_error,
+                        "result": res.sanitized_text or res.raw_text,
+                        "tainted": res.tainted,
+                        "secret_redacted": res.secret_redacted,
+                    }
+                )
             except Exception as exc:
-                self._send_json({"success": False, "error": str(exc)}, status=403 if "PermissionDenied" in type(exc).__name__ else 400)
+                self._send_json(
+                    {"success": False, "error": str(exc)},
+                    status=403 if "PermissionDenied" in type(exc).__name__ else 400,
+                )
         elif path == "/api/mcp/resource_read":
             srv = str(body.get("server", "")).strip()
             uri = str(body.get("uri", "")).strip()
@@ -5575,7 +5913,14 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             schema = body.get("requestedSchema") if isinstance(body.get("requestedSchema"), dict) else {}
             bad_field = mcp_client.is_secret_elicitation_schema(schema)
             if bad_field:
-                self._send_json({"success": False, "allowed": False, "error": f"Elicitation Form Mode cannot request secret field '{bad_field}'."}, status=400)
+                self._send_json(
+                    {
+                        "success": False,
+                        "allowed": False,
+                        "error": f"Elicitation Form Mode cannot request secret field '{bad_field}'.",
+                    },
+                    status=400,
+                )
             else:
                 self._send_json({"success": True, "allowed": True})
         elif path == "/api/finetune/dataset":
@@ -5606,12 +5951,16 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             sp = str(body.get("script_path") or "").strip()
             confirmed = bool(body.get("confirm") or body.get("confirmed"))
             res_run = finetune_studio.launch_local_finetune(script_path=sp, confirmed=confirmed)
-            self._send_json(res_run, status=200 if res_run.get("success") else (403 if res_run.get("needs_confirmation") else 400))
+            self._send_json(
+                res_run, status=200 if res_run.get("success") else (403 if res_run.get("needs_confirmation") else 400)
+            )
         elif path == "/api/hardware/tune_profile":
             prof = str(body.get("profile") or "auto_balanced").strip().lower()
             allowed_profs = ("auto_balanced", "max_context", "max_speed", "qlora_training_guard")
             if prof not in allowed_profs:
-                self._send_json({"success": False, "error": f"Invalid profile; must be one of {allowed_profs}"}, status=400)
+                self._send_json(
+                    {"success": False, "error": f"Invalid profile; must be one of {allowed_profs}"}, status=400
+                )
             else:
                 cfg_p = get_user_config_path()
                 cfg_d = load_user_config(cfg_p)
@@ -5671,22 +6020,31 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     "description": p_desc or "Custom agentic plugin extension.",
                     "category": p_cat,
                     "skill_prompt": p_skill,
-                    "slash_commands": body.get("slash_commands") if isinstance(body.get("slash_commands"), list) else [],
+                    "slash_commands": body.get("slash_commands")
+                    if isinstance(body.get("slash_commands"), list)
+                    else [],
                     "mcp_servers": body.get("mcp_servers") if isinstance(body.get("mcp_servers"), list) else [],
                     "icon": "zap",
                     "enabled": True,
                 }
-                ok_p, scan_res = _plugin_mgr.save_plugin(new_plug, save_bundle_dir=bool(body.get("save_bundle_dir", False)))
+                ok_p, scan_res = _plugin_mgr.save_plugin(
+                    new_plug, save_bundle_dir=bool(body.get("save_bundle_dir", False))
+                )
                 if not ok_p:
-                    self._send_json({
-                        "success": False,
-                        "error": "Plugin rejected by PluginScanner security policy.",
-                        "scan": scan_res.to_dict(),
-                    }, status=400)
+                    self._send_json(
+                        {
+                            "success": False,
+                            "error": "Plugin rejected by PluginScanner security policy.",
+                            "scan": scan_res.to_dict(),
+                        },
+                        status=400,
+                    )
                     return
                 new_plug["trust_score"] = scan_res.trust_score
                 new_plug["trust_badge"] = scan_res.trust_badge
-                self._send_json({"success": True, "plugin": new_plug, "scan": scan_res.to_dict(), "plugins": load_plugins_list()})
+                self._send_json(
+                    {"success": True, "plugin": new_plug, "scan": scan_res.to_dict(), "plugins": load_plugins_list()}
+                )
         # 18. Delete Custom Plugin
         elif path == "/api/plugins/delete":
             p_id = body.get("id", "").strip()
@@ -5706,16 +6064,21 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     bundle_dir = _plugin_mgr.bundles_dir / safe_pid
                     if bundle_dir.is_dir():
                         shutil.rmtree(bundle_dir, ignore_errors=True)
-                    if proj_p and p_id.startswith("proj_") and os.path.isdir(proj_p) and not ingest._is_symlink_or_reparse(proj_p):
+                    if (
+                        proj_p
+                        and p_id.startswith("proj_")
+                        and os.path.isdir(proj_p)
+                        and not ingest._is_symlink_or_reparse(proj_p)
+                    ):
                         ws_root = Path(proj_p).resolve()
-                        slug_part = sanitize_skill_slug(p_id[len("proj_"):].replace("_", "-"))
+                        slug_part = sanitize_skill_slug(p_id[len("proj_") :].replace("_", "-"))
                         ws_skill_dir = ws_root / ".hugur" / "skills" / slug_part
                         if ws_skill_dir.is_dir() and not ingest._is_symlink_or_reparse(ws_skill_dir):
                             try:
                                 if ws_skill_dir.resolve().is_relative_to(ws_root):
                                     shutil.rmtree(ws_skill_dir, ignore_errors=True)
                             except Exception:
-                                _log.debug('PAIBridgeHandler.do_POST (line 5763) suppressed exception', exc_info=True)
+                                _log.debug("PAIBridgeHandler.do_POST (line 5763) suppressed exception", exc_info=True)
                 self._send_json({"success": True, "plugins": load_plugins_list(project_path=proj_p)})
             except Exception as e:
                 self._send_json({"success": False, "error": str(e)}, status=500)
@@ -5746,6 +6109,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 inst_names = [m["name"] for m in local_m_list]
                 can_cloud = _can_route_model_via_cloud(active_m)
                 if can_cloud or (inst_names and is_ollama_running()):
+
                     def _distill_llm(sys_p: str, usr_p: str) -> Tuple[bool, str]:
                         comb = f"{sys_p}\n\n{usr_p}"
                         if can_cloud:
@@ -5753,9 +6117,14 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                             if ok_c and rep_c:
                                 return True, rep_c
                         if inst_names and is_ollama_running():
-                            tgt = active_m if active_m in inst_names else resolve_local_virtual_model(active_m, inst_names)
+                            tgt = (
+                                active_m
+                                if active_m in inst_names
+                                else resolve_local_virtual_model(active_m, inst_names)
+                            )
                             return _execute_local_ollama_query(tgt, comb, temperature=0.2, num_ctx=4096)
                         return False, ""
+
                     llm_helper = _distill_llm
 
             draft_res = _skill_learner.distill_workflow_draft(
@@ -5790,7 +6159,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             sid = str(body.get("id") or "").strip()
             new_md = str(body.get("skill_md") or "").strip()
             proj_p = str(body.get("project_path") or "").strip()
-            existing = _plugin_mgr.read_skill_bundle_detail(sid, project_path=proj_p, include_external=True) if sid else None
+            existing = (
+                _plugin_mgr.read_skill_bundle_detail(sid, project_path=proj_p, include_external=True) if sid else None
+            )
             if not existing:
                 self._send_json({"success": False, "error": f"Skill '{sid}' not found."}, status=404)
             else:
@@ -5819,7 +6190,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             sess_id = body.get("session_id", "").strip()
             proj_p = body.get("project_path", "").strip()
             if not u_prompt or not a_reply:
-                self._send_json({"success": False, "error": "Prompt and response required to learn a skill."}, status=400)
+                self._send_json(
+                    {"success": False, "error": "Prompt and response required to learn a skill."}, status=400
+                )
             else:
                 learned = _skill_learner.learn_from_chat_turn(
                     u_prompt,
@@ -5829,7 +6202,10 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     force_save=True,
                 )
                 if learned is None:
-                    self._send_json({"success": False, "error": "Skill rejected (secret material or unsafe content detected)."}, status=400)
+                    self._send_json(
+                        {"success": False, "error": "Skill rejected (secret material or unsafe content detected)."},
+                        status=400,
+                    )
                 else:
                     self._send_json({"success": True, "learned_skill": asdict(learned), "plugins": load_plugins_list()})
         elif path == "/api/agents/activate":
@@ -5839,7 +6215,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             if not ok_act:
                 self._send_json({"success": False, "error": msg_act}, status=400)
             else:
-                self._send_json({"success": True, "message": msg_act, "plugin": plug_obj, "plugins": load_plugins_list()})
+                self._send_json(
+                    {"success": True, "message": msg_act, "plugin": plug_obj, "plugins": load_plugins_list()}
+                )
         elif path == "/api/system/optimize_memory":
             stop_all = bool(body.get("stop_all_engines", True))
             res_opt = memory_optimizer.prepare_memory_for_engine(
@@ -5944,7 +6322,10 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         elif path == "/api/github/token":
             tok = str(body.get("token") or "")
             ok_tok, msg_tok = github_tools.save_github_token(tok)
-            self._send_json({"success": ok_tok, "message": msg_tok, **github_tools.get_github_token_status()}, status=200 if ok_tok else 400)
+            self._send_json(
+                {"success": ok_tok, "message": msg_tok, **github_tools.get_github_token_status()},
+                status=200 if ok_tok else 400,
+            )
         # 26. Cowork Writing Voice Profile Analyze
         elif path == "/api/cowork/voice/analyze":
             samples = body.get("samples", [])
@@ -6062,7 +6443,16 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         active_m = (get_current_model() or "").strip()
         low_active = active_m.lower()
         # Only honor active_m directly if user chose a non-tiny general prose model (skip 1b/3b/vision/coder/r1/e2b defaults)
-        weak_or_special = ("llava", "moondream", "bakllava", "coder", "deepseek-r1", "llama3.2:1b", "llama3.2:3b", "gemma4:e2b")
+        weak_or_special = (
+            "llava",
+            "moondream",
+            "bakllava",
+            "coder",
+            "deepseek-r1",
+            "llama3.2:1b",
+            "llama3.2:3b",
+            "gemma4:e2b",
+        )
         if (
             active_m
             and low_active not in ("auto", "auto:smart", "auto:fast", "fusion")
@@ -6096,7 +6486,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 if ok and str(reply).strip():
                     return True, reply
             except Exception:
-                _log.debug('PAIBridgeHandler._run_humanizer_llm (line 6144) suppressed exception', exc_info=True)
+                _log.debug("PAIBridgeHandler._run_humanizer_llm (line 6144) suppressed exception", exc_info=True)
         loc_m, ollama_ok = self._pick_humanizer_local_model()
         if ollama_ok and loc_m:
             try:
@@ -6110,16 +6500,20 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 if ok_loc and str(rep_loc).strip():
                     return True, rep_loc
             except Exception:
-                _log.debug('PAIBridgeHandler._run_humanizer_llm (line 6158) suppressed exception', exc_info=True)
+                _log.debug("PAIBridgeHandler._run_humanizer_llm (line 6158) suppressed exception", exc_info=True)
         if use_cloud or (is_internet_enabled() and has_usable_cloud_keys()):
             try:
-                ok_c, reply_c, _, _ = _call_cloud_chat_with_fallback(
-                    active_m, user_prompt, history=[], system_prompt=sys_prompt
+                ok_c, reply_c = query_cloud_ai(
+                    prompt=user_prompt,
+                    system_prompt=sys_prompt,
+                    model=active_m if is_cloud_model(active_m) else None,
+                    temperature=temperature,
+                    max_tokens=1600,
                 )
                 if ok_c and str(reply_c).strip():
                     return True, reply_c
             except Exception:
-                _log.debug('PAIBridgeHandler._run_humanizer_llm (line 6167) suppressed exception', exc_info=True)
+                _log.debug("PAIBridgeHandler._run_humanizer_llm (line 6167) suppressed exception", exc_info=True)
         return False, ""
 
     def _handle_tools_status(self) -> None:
@@ -6128,15 +6522,17 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         active_m = get_current_model()
         logprob_m = OllamaLogprobScorer.pick_fast_model(timeout=0.5) if ollama_ok else None
         hybrid_ready = bool((ollama_ok and loc_m) or cloud_ready)
-        self._send_json({
-            "success": True,
-            "ollama_online": ollama_ok,
-            "cloud_ready": cloud_ready,
-            "active_model": active_m,
-            "humanizer_model": active_m if (cloud_ready and is_cloud_model(active_m)) else loc_m,
-            "logprob_model": logprob_m,
-            "recommended_mode": "hybrid" if hybrid_ready else "deterministic",
-        })
+        self._send_json(
+            {
+                "success": True,
+                "ollama_online": ollama_ok,
+                "cloud_ready": cloud_ready,
+                "active_model": active_m,
+                "humanizer_model": active_m if (cloud_ready and is_cloud_model(active_m)) else loc_m,
+                "logprob_model": logprob_m,
+                "recommended_mode": "hybrid" if hybrid_ready else "deterministic",
+            }
+        )
 
     def _handle_tools_detect(self, body: Dict[str, Any]) -> None:
         text = str(body.get("text", ""))
@@ -6149,7 +6545,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 status=400,
             )
             return
-        use_probe = (os.environ.get("PAI_DISABLE_OLLAMA_PROBE", "") != "1") and bool(body.get("use_logprob_probe", True))
+        use_probe = (os.environ.get("PAI_DISABLE_OLLAMA_PROBE", "") != "1") and bool(
+            body.get("use_logprob_probe", True)
+        )
         try:
             report = AIDetector.analyze(text, allow_ollama_probe=use_probe)
             self._send_json({"success": True, **report})
@@ -6172,7 +6570,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         strength = str(body.get("strength", "balanced") or "balanced").strip().lower()
         protected_terms = self._parse_protected_terms(body.get("protected_terms"))
         voice_sample = str(body.get("voice_sample", "") or "")[:2000]
-        use_probe = (os.environ.get("PAI_DISABLE_OLLAMA_PROBE", "") != "1") and bool(body.get("use_logprob_probe", True))
+        use_probe = (os.environ.get("PAI_DISABLE_OLLAMA_PROBE", "") != "1") and bool(
+            body.get("use_logprob_probe", True)
+        )
 
         llm_cb = None
         secret_blocked_note = None
@@ -6186,9 +6586,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     "and switched to local deterministic mode."
                 )
             else:
-                llm_cb = lambda sys_p, usr_p, temp=0.78: self._run_humanizer_llm(
-                    sys_p, usr_p, temperature=float(temp)
-                )
+
+                def llm_cb(sys_p: str, usr_p: str, temp: float = 0.78) -> Tuple[bool, str]:
+                    return self._run_humanizer_llm(sys_p, usr_p, temperature=float(temp))
 
         try:
             res = TextHumanizer.humanize(
@@ -6224,7 +6624,10 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         if use_llm:
             sec_findings = ingest.scan_secret_content(text, file_path="tools_grammar_input.txt")
             if not sec_findings:
-                llm_cb = lambda sys_p, usr_p, temp=0.1: self._run_humanizer_llm(sys_p, usr_p, temperature=float(temp))
+
+                def llm_cb(sys_p: str, usr_p: str, temp: float = 0.1) -> Tuple[bool, str]:
+                    return self._run_humanizer_llm(sys_p, usr_p, temperature=float(temp))
+
         try:
             res = GrammarChecker.analyze(text=text, tone=tone, llm_callback=llm_cb)
             self._send_json(res)
@@ -6260,11 +6663,15 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         web_results.extend(res_w[:5])
                         web_checked = True
                 except Exception:
-                    _log.debug('PAIBridgeHandler._handle_tools_plagiarism (line 6308) suppressed exception', exc_info=True)
+                    _log.debug(
+                        "PAIBridgeHandler._handle_tools_plagiarism (line 6308) suppressed exception", exc_info=True
+                    )
             if not web_checked:
                 status_note = "Live web search returned no snippets; checked local n-gram & paraphrase overlap."
         elif not is_internet_enabled():
-            status_note = "Offline Mode active; checked local n-gram & paraphrase overlap (enable Internet for live web check)."
+            status_note = (
+                "Offline Mode active; checked local n-gram & paraphrase overlap (enable Internet for live web check)."
+            )
 
         try:
             res = PlagiarismChecker.check_originality(
@@ -6325,25 +6732,29 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
 
     def _handle_status(self) -> None:
         p_data = load_projects_data()
-        self._send_json({
-            "version": get_pai_version(),
-            "active_model": get_current_model(),
-            "active_project": p_data.get("active_project", ""),
-            "internet_enabled": is_internet_enabled(),
-            "factcheck_enabled": is_factcheck_enabled(),
-            "status": "ready",
-        })
+        self._send_json(
+            {
+                "version": get_pai_version(),
+                "active_model": get_current_model(),
+                "active_project": p_data.get("active_project", ""),
+                "internet_enabled": is_internet_enabled(),
+                "factcheck_enabled": is_factcheck_enabled(),
+                "status": "ready",
+            }
+        )
 
     def _handle_get_models(self) -> None:
         local_models, ollama_online = get_all_installed_local_models()
         # Return only cloud models that have active API keys configured
         cloud_models = [cm for cm in list_available_cloud_models() if cm.get("has_key")]
-        self._send_json({
-            "ollama_online": ollama_online,
-            "local_models": local_models,
-            "cloud_models": cloud_models,
-            "active_model": get_current_model(),
-        })
+        self._send_json(
+            {
+                "ollama_online": ollama_online,
+                "local_models": local_models,
+                "cloud_models": cloud_models,
+                "active_model": get_current_model(),
+            }
+        )
 
     def _handle_get_cloud_config(self) -> None:
         cfg = load_cloud_config()
@@ -6351,10 +6762,12 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         providers = []
         try:
             from research.quota_engine import QuotaLedger
+
             ledger = QuotaLedger.get_instance()
         except Exception:
             try:
                 from quota_engine import QuotaLedger
+
                 ledger = QuotaLedger.get_instance()
             except Exception:
                 ledger = None
@@ -6375,65 +6788,74 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     masked = f"{k_str[:6]}...{k_str[-4:]}"
                 else:
                     masked = "***"
-                masked_keys.append({
-                    "index": k_idx,
-                    "masked": masked,
-                    "is_active": True,
-                })
+                masked_keys.append(
+                    {
+                        "index": k_idx,
+                        "masked": masked,
+                        "is_active": True,
+                    }
+                )
 
             real_key_count = len([k for k in keys if k != "zero-key-open"])
-            providers.append({
-                "id": prov_id,
-                "name": meta["display_name"],
-                "has_key": has_k,
-                "key_count": real_key_count,
-                "masked_keys": masked_keys,
-                "default_model": meta.get("default_model", ""),
-                "models": meta.get("models", []),
-                "type": meta.get("type", "chat"),
-                "is_free": meta.get("is_free", False),
-                "zero_key": meta.get("zero_key", False),
-                "signup_url": meta.get("signup_url", ""),
-                "speed_rank": meta.get("speed_rank", 70),
-                "intel_rank": meta.get("intel_rank", 70),
-                "rpm_cap": meta.get("rpm_cap", 30),
-                "quota_status": q_status.get("status", "READY"),
-                "daily_requests": q_status.get("daily_requests", 0),
-            })
-        self._send_json({
-            "active_provider": cfg.get("active_provider", ""),
-            "active_model": cfg.get("active_model", ""),
-            "custom_endpoint": cfg.get("custom_endpoint", ""),
-            "providers": providers,
-            "configured_models": [
-                {k: v for k, v in cm.items() if k != "api_key"}
-                for cm in configured_models
-            ],
-            "virtual_models": VIRTUAL_MODELS,
-        })
+            providers.append(
+                {
+                    "id": prov_id,
+                    "name": meta["display_name"],
+                    "has_key": has_k,
+                    "key_count": real_key_count,
+                    "masked_keys": masked_keys,
+                    "default_model": meta.get("default_model", ""),
+                    "models": meta.get("models", []),
+                    "type": meta.get("type", "chat"),
+                    "is_free": meta.get("is_free", False),
+                    "zero_key": meta.get("zero_key", False),
+                    "signup_url": meta.get("signup_url", ""),
+                    "speed_rank": meta.get("speed_rank", 70),
+                    "intel_rank": meta.get("intel_rank", 70),
+                    "rpm_cap": meta.get("rpm_cap", 30),
+                    "quota_status": q_status.get("status", "READY"),
+                    "daily_requests": q_status.get("daily_requests", 0),
+                }
+            )
+        self._send_json(
+            {
+                "active_provider": cfg.get("active_provider", ""),
+                "active_model": cfg.get("active_model", ""),
+                "custom_endpoint": cfg.get("custom_endpoint", ""),
+                "providers": providers,
+                "configured_models": [{k: v for k, v in cm.items() if k != "api_key"} for cm in configured_models],
+                "virtual_models": VIRTUAL_MODELS,
+            }
+        )
 
     def _handle_doctor(self) -> None:
         # Live Deep Hardware inspection (Physical RAM, Commit Charge, VRAM, CPU ISA)
         hw = detect_system_hardware()
         deep = hardware_deep_probe.get_deep_hardware_snapshot(cpu_sample_ms=15)
         mem = deep.get("memory") or {}
-        avail_gb = round(float(mem["avail_phys_mb"]) / 1024.0, 2) if mem.get("avail_phys_mb") is not None else hw.get("ram_avail_gb", hw["ram_total_gb"])
-        self._send_json({
-            "platform": hw["os"],
-            "python_version": sys.version.split()[0],
-            "ram": {
-                "total_gb": hw["ram_total_gb"],
-                "available_gb": avail_gb,
-                "commit_total_mb": mem.get("commit_total_mb"),
-                "commit_limit_mb": mem.get("commit_limit_mb"),
-                "commit_pct": mem.get("commit_pct"),
-            },
-            "hardware": hw,
-            "deep_hardware": deep,
-            "internet_enabled": is_internet_enabled(),
-            "factcheck_enabled": is_factcheck_enabled(),
-            "active_model": get_current_model(),
-        })
+        avail_gb = (
+            round(float(mem["avail_phys_mb"]) / 1024.0, 2)
+            if mem.get("avail_phys_mb") is not None
+            else hw.get("ram_avail_gb", hw["ram_total_gb"])
+        )
+        self._send_json(
+            {
+                "platform": hw["os"],
+                "python_version": sys.version.split()[0],
+                "ram": {
+                    "total_gb": hw["ram_total_gb"],
+                    "available_gb": avail_gb,
+                    "commit_total_mb": mem.get("commit_total_mb"),
+                    "commit_limit_mb": mem.get("commit_limit_mb"),
+                    "commit_pct": mem.get("commit_pct"),
+                },
+                "hardware": hw,
+                "deep_hardware": deep,
+                "internet_enabled": is_internet_enabled(),
+                "factcheck_enabled": is_factcheck_enabled(),
+                "active_model": get_current_model(),
+            }
+        )
 
     def _handle_projects_list(self) -> None:
         data = load_projects_data()
@@ -6471,7 +6893,15 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         data = load_projects_data()
         projects = data.get("projects", [])
         target_norm = os.path.normcase(os.path.normpath(str(folder)))
-        existing = next((p for p in projects if p.get("name", "").strip().lower() == name.lower() or os.path.normcase(os.path.normpath(p.get("path", ""))) == target_norm), None)
+        existing = next(
+            (
+                p
+                for p in projects
+                if p.get("name", "").strip().lower() == name.lower()
+                or os.path.normcase(os.path.normpath(p.get("path", ""))) == target_norm
+            ),
+            None,
+        )
         item = {
             "name": name,
             "path": str(folder),
@@ -6511,8 +6941,10 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         target_norm = os.path.normcase(os.path.normpath(target)) if target else ""
         data = load_projects_data()
         data["projects"] = [
-            p for p in data.get("projects", [])
-            if p.get("name", "").strip().lower() != target.lower() and os.path.normcase(os.path.normpath(p.get("path", ""))) != target_norm
+            p
+            for p in data.get("projects", [])
+            if p.get("name", "").strip().lower() != target.lower()
+            and os.path.normcase(os.path.normpath(p.get("path", ""))) != target_norm
         ]
         if data.get("active_project", "") and (
             data.get("active_project", "").strip().lower() == target.lower()
@@ -6540,17 +6972,67 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         files = []
         max_files = 350
         excluded_dirs = {
-            ".git", "node_modules", "__pycache__", ".venv", "venv", "env",
-            "dist", "build", "target", ".pai", ".idea", ".vscode", "bin",
-            "obj", "pkg", ".next", "coverage", ".pytest_cache", ".cargo",
-            "target", "debug", "release", ".gemini"
+            ".git",
+            "node_modules",
+            "__pycache__",
+            ".venv",
+            "venv",
+            "env",
+            "dist",
+            "build",
+            "target",
+            ".pai",
+            ".idea",
+            ".vscode",
+            "bin",
+            "obj",
+            "pkg",
+            ".next",
+            "coverage",
+            ".pytest_cache",
+            ".cargo",
+            "target",
+            "debug",
+            "release",
+            ".gemini",
         }
         binary_exts = {
-            ".exe", ".dll", ".so", ".dylib", ".bin", ".iso", ".img",
-            ".zip", ".tar", ".gz", ".7z", ".rar", ".png", ".jpg", ".jpeg",
-            ".gif", ".ico", ".webp", ".mp3", ".mp4", ".wav", ".avi",
-            ".pdf", ".docx", ".xlsx", ".pptx", ".pyc", ".pyd", ".wasm",
-            ".pdb", ".obj", ".o", ".a", ".lib", ".class", ".jar"
+            ".exe",
+            ".dll",
+            ".so",
+            ".dylib",
+            ".bin",
+            ".iso",
+            ".img",
+            ".zip",
+            ".tar",
+            ".gz",
+            ".7z",
+            ".rar",
+            ".png",
+            ".jpg",
+            ".jpeg",
+            ".gif",
+            ".ico",
+            ".webp",
+            ".mp3",
+            ".mp4",
+            ".wav",
+            ".avi",
+            ".pdf",
+            ".docx",
+            ".xlsx",
+            ".pptx",
+            ".pyc",
+            ".pyd",
+            ".wasm",
+            ".pdb",
+            ".obj",
+            ".o",
+            ".a",
+            ".lib",
+            ".class",
+            ".jar",
         }
 
         try:
@@ -6568,21 +7050,25 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         # Skip huge files (> 1.5MB) to prevent browser editor crashes
                         if stat.st_size > 1536 * 1024:
                             continue
-                        files.append({
-                            "name": fname,
-                            "relative_path": rel,
-                            "size": stat.st_size,
-                            "modified": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(stat.st_mtime)),
-                            "ext": ext,
-                        })
+                        files.append(
+                            {
+                                "name": fname,
+                                "relative_path": rel,
+                                "size": stat.st_size,
+                                "modified": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(stat.st_mtime)),
+                                "ext": ext,
+                            }
+                        )
                         if len(files) >= max_files:
                             break
                     except Exception:
-                        _log.debug('PAIBridgeHandler._handle_project_files (line 6626) suppressed exception', exc_info=True)
+                        _log.debug(
+                            "PAIBridgeHandler._handle_project_files (line 6626) suppressed exception", exc_info=True
+                        )
                 if len(files) >= max_files:
                     break
-        except Exception as exc:
-            _log.debug('PAIBridgeHandler._handle_project_files (line 6630) suppressed exception', exc_info=True)
+        except Exception:
+            _log.debug("PAIBridgeHandler._handle_project_files (line 6630) suppressed exception", exc_info=True)
 
         self._send_json({"success": True, "path": str(base), "files": files, "count": len(files)})
 
@@ -6612,18 +7098,19 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             stat = target.stat()
             if stat.st_size > 1536 * 1024:
                 size_mb = round(stat.st_size / (1024 * 1024), 2)
-                self._send_json({
-                    "error": f"File is too large ({size_mb} MB) for in-app editor. Maximum supported size is 1.5 MB."
-                }, status=400)
+                self._send_json(
+                    {"error": f"File is too large ({size_mb} MB) for in-app editor. Maximum supported size is 1.5 MB."},
+                    status=400,
+                )
                 return
 
             # Check if file is binary by inspecting first 4KB for null bytes
             with open(target, "rb") as bf:
                 chunk = bf.read(4096)
                 if b"\x00" in chunk:
-                    self._send_json({
-                        "error": "Binary file detected. This file cannot be opened in the text editor."
-                    }, status=400)
+                    self._send_json(
+                        {"error": "Binary file detected. This file cannot be opened in the text editor."}, status=400
+                    )
                     return
 
             content = target.read_text(encoding="utf-8", errors="replace")
@@ -6648,7 +7135,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         try:
             from research import ast_guard, ingest
         except ImportError:
-            import ast_guard, ingest
+            import ast_guard
+            import ingest
         if ingest.has_ads_colon(str(target)) or ingest.is_reserved_device_name(target.name):
             self._send_json({"error": "Reserved device or alternate data stream filename rejected."}, status=400)
             return
@@ -6700,43 +7188,49 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 "qa_engineer": "Audits generated code for syntax errors, control mapping, safety, and playability.",
                 "debugger": "Scientific runtime hypothesis testing (H1-H5), NDJSON log verification, and auto-cleanup.",
             }.get(role, "")
-            roster.append({
-                "role": role,
-                "title": str(org_meta.get("title") or title),
-                "badge": str(org_meta.get("badge") or ""),
-                "icon": icon,
-                "current_model": curr_model,
-                "preferred_models": prefs,
-                "description": desc,
-                "reports_to": org_meta.get("reports_to"),
-                "charter": str(org_meta.get("charter") or ""),
-                "desired_skills": list(org_meta.get("desired_skills") or []),
-                "lifecycle_state": str(org_meta.get("lifecycle_state") or "active"),
-                "custom": False,
-            })
+            roster.append(
+                {
+                    "role": role,
+                    "title": str(org_meta.get("title") or title),
+                    "badge": str(org_meta.get("badge") or ""),
+                    "icon": icon,
+                    "current_model": curr_model,
+                    "preferred_models": prefs,
+                    "description": desc,
+                    "reports_to": org_meta.get("reports_to"),
+                    "charter": str(org_meta.get("charter") or ""),
+                    "desired_skills": list(org_meta.get("desired_skills") or []),
+                    "lifecycle_state": str(org_meta.get("lifecycle_state") or "active"),
+                    "custom": False,
+                }
+            )
         for role, org_meta in org_roster.items():
             if role in seen_roles:
                 continue
-            roster.append({
-                "role": role,
-                "title": str(org_meta.get("title") or role.replace("_", " ").title()),
-                "badge": str(org_meta.get("badge") or "Specialist"),
-                "icon": "✨",
-                "current_model": reg.role_models.get("specialist_developer", ""),
-                "preferred_models": reg.ROLE_PREFERENCES.get("specialist_developer", []),
-                "description": str(org_meta.get("charter") or "Custom hired specialist on org roster."),
-                "reports_to": org_meta.get("reports_to") or "project_manager",
-                "charter": str(org_meta.get("charter") or ""),
-                "desired_skills": list(org_meta.get("desired_skills") or []),
-                "lifecycle_state": str(org_meta.get("lifecycle_state") or "active"),
-                "custom": True,
-            })
-        self._send_json({
-            "success": True,
-            "roster": roster,
-            "org_chart": org_roster,
-            "available_models": model_names,
-        })
+            roster.append(
+                {
+                    "role": role,
+                    "title": str(org_meta.get("title") or role.replace("_", " ").title()),
+                    "badge": str(org_meta.get("badge") or "Specialist"),
+                    "icon": "✨",
+                    "current_model": reg.role_models.get("specialist_developer", ""),
+                    "preferred_models": reg.ROLE_PREFERENCES.get("specialist_developer", []),
+                    "description": str(org_meta.get("charter") or "Custom hired specialist on org roster."),
+                    "reports_to": org_meta.get("reports_to") or "project_manager",
+                    "charter": str(org_meta.get("charter") or ""),
+                    "desired_skills": list(org_meta.get("desired_skills") or []),
+                    "lifecycle_state": str(org_meta.get("lifecycle_state") or "active"),
+                    "custom": True,
+                }
+            )
+        self._send_json(
+            {
+                "success": True,
+                "roster": roster,
+                "org_chart": org_roster,
+                "available_models": model_names,
+            }
+        )
 
     def _handle_team_assign(self, body: Dict[str, Any]) -> None:
         role = body.get("role", "").strip()
@@ -6779,7 +7273,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         skills_list = []
         try:
             skills_list = [
-                {"id": s.get("id") or s.get("name"), "name": s.get("name") or s.get("id"), "category": s.get("category", "Built-in")}
+                {
+                    "id": s.get("id") or s.get("name"),
+                    "name": s.get("name") or s.get("id"),
+                    "category": s.get("category", "Built-in"),
+                }
                 for s in (SKILLS_CATALOG or [])
                 if isinstance(s, dict)
             ]
@@ -6790,17 +7288,19 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             calls_limit=int(b_cfg.get("calls_limit", 28)),
             token_budget=int(b_cfg.get("token_budget", 120_000)),
         ).snapshot()
-        self._send_json({
-            "success": True,
-            "org_chart": ctrl.get("org_chart", {}),
-            "budget": budget_snap,
-            "budget_config": b_cfg,
-            "tickets": _backlog_ticket_board.snapshot(),
-            "routines": ctrl.get("routines", []),
-            "para_memory": ctrl.get("para", {}),
-            "available_skills": skills_list,
-            "workspace_mtime": _office_control.compute_workspace_mtime(ws) if ws else 0.0,
-        })
+        self._send_json(
+            {
+                "success": True,
+                "org_chart": ctrl.get("org_chart", {}),
+                "budget": budget_snap,
+                "budget_config": b_cfg,
+                "tickets": _backlog_ticket_board.snapshot(),
+                "routines": ctrl.get("routines", []),
+                "para_memory": ctrl.get("para", {}),
+                "available_skills": skills_list,
+                "workspace_mtime": _office_control.compute_workspace_mtime(ws) if ws else 0.0,
+            }
+        )
 
     def _handle_team_ticket(self, body: Dict[str, Any]) -> None:
         if not isinstance(body, dict):
@@ -6831,8 +7331,13 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             if not owner:
                 self._send_json({"success": False, "error": "agent_role is required for checkout."}, status=400)
                 return
-            ok, code, msg = _backlog_ticket_board.checkout_ticket(ticket_id, agent_role=owner, run_id=str(body.get("run_id") or "manual"))
-            self._send_json({"success": ok, "status_code": code, "message": msg, "tickets": _backlog_ticket_board.snapshot()}, status=200 if ok else code)
+            ok, code, msg = _backlog_ticket_board.checkout_ticket(
+                ticket_id, agent_role=owner, run_id=str(body.get("run_id") or "manual")
+            )
+            self._send_json(
+                {"success": ok, "status_code": code, "message": msg, "tickets": _backlog_ticket_board.snapshot()},
+                status=200 if ok else code,
+            )
             return
         if action == "update":
             ok, woken, msg = _backlog_ticket_board.update_ticket(
@@ -6843,12 +7348,17 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 artifacts=body.get("artifacts") if isinstance(body.get("artifacts"), list) else None,
                 release_checkout=bool(body.get("release_checkout", True)),
             )
-            self._send_json({"success": ok, "woken_ids": woken, "message": msg, "tickets": _backlog_ticket_board.snapshot()}, status=200 if ok else 400)
+            self._send_json(
+                {"success": ok, "woken_ids": woken, "message": msg, "tickets": _backlog_ticket_board.snapshot()},
+                status=200 if ok else 400,
+            )
             return
         if action == "add_blocker":
             blocker_id = str(body.get("blocker_id") or "").strip().upper()
             ok, msg = _backlog_ticket_board.add_blocker(ticket_id, blocker_id)
-            self._send_json({"success": ok, "message": msg, "tickets": _backlog_ticket_board.snapshot()}, status=200 if ok else 400)
+            self._send_json(
+                {"success": ok, "message": msg, "tickets": _backlog_ticket_board.snapshot()}, status=200 if ok else 400
+            )
             return
         self._send_json({"success": False, "error": f"Unknown ticket action: {action}"}, status=400)
 
@@ -6943,9 +7453,13 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         if action == "trigger_check":
             ws_str = str(body.get("project_dir") or "").strip()
             ws = Path(ws_str).resolve() if ws_str and Path(ws_str).is_dir() else None
-            res = _office_control.check_and_mark_routine_due(rid, workspace_dir=ws, force=bool(body.get("force", False)))
+            res = _office_control.check_and_mark_routine_due(
+                rid, workspace_dir=ws, force=bool(body.get("force", False))
+            )
             ok_rt = res.get("routine") is not None
-            self._send_json({"success": ok_rt, **res, "routines": _office_control.load_routines()}, status=200 if ok_rt else 404)
+            self._send_json(
+                {"success": ok_rt, **res, "routines": _office_control.load_routines()}, status=200 if ok_rt else 404
+            )
             return
         self._send_json({"success": False, "error": f"Unknown routine action: {action}"}, status=400)
 
@@ -7045,14 +7559,16 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         all_applied_skills = list(applied_team_skills) + applied_agency
 
         init_snap = _build_idle_office_state(registry=team_registry)
-        init_snap.update({
-            "run_id": run_id,
-            "task": task,
-            "cowork_task_id": cowork_task_id,
-            "status": "RUNNING",
-            "overall_progress_pct": 4,
-            "active_role": "project_manager",
-        })
+        init_snap.update(
+            {
+                "run_id": run_id,
+                "task": task,
+                "cowork_task_id": cowork_task_id,
+                "status": "RUNNING",
+                "overall_progress_pct": 4,
+                "active_role": "project_manager",
+            }
+        )
         with _TEAM_RUNS_LOCK:
             _TEAM_CANCEL_EVENTS[run_id] = cancel_ev
         _store_team_run_snapshot(run_id, init_snap)
@@ -7181,16 +7697,18 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         if async_mode:
             t = threading.Thread(target=_execute_sprint, name=f"HUGURTeam-{run_id}", daemon=True)
             t.start()
-            self._send_json({
-                "success": True,
-                "async": True,
-                "run_id": run_id,
-                "status": "RUNNING",
-                "overall_progress_pct": 4,
-                "active_role": "project_manager",
-                "execution_policy": init_snap["execution_policy"],
-                "roles": init_snap["roles"],
-            })
+            self._send_json(
+                {
+                    "success": True,
+                    "async": True,
+                    "run_id": run_id,
+                    "status": "RUNNING",
+                    "overall_progress_pct": 4,
+                    "active_role": "project_manager",
+                    "execution_policy": init_snap["execution_policy"],
+                    "roles": init_snap["roles"],
+                }
+            )
             return
 
         payload = _execute_sprint()
@@ -7219,39 +7737,68 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         run_id = f"explore_{secrets.token_hex(6)}"
         cancel_ev = threading.Event()
         init_snap = _build_idle_office_state()
-        init_snap.update({"run_id": run_id, "task": f"Scout: {query}", "status": "RUNNING", "overall_progress_pct": 6, "active_role": "project_manager"})
+        init_snap.update(
+            {
+                "run_id": run_id,
+                "task": f"Scout: {query}",
+                "status": "RUNNING",
+                "overall_progress_pct": 6,
+                "active_role": "project_manager",
+            }
+        )
         with _TEAM_RUNS_LOCK:
             _TEAM_CANCEL_EVENTS[run_id] = cancel_ev
         _store_team_run_snapshot(run_id, init_snap)
 
         def _run_exp() -> None:
             logs: List[str] = []
+
             def _on_evt(snap: Dict[str, Any]) -> None:
                 snap["task"] = f"Scout: {query}"
                 deliv = snap.pop("deliverables", None)
                 if isinstance(deliv, dict):
                     snap.update({k: v for k, v in deliv.items() if v})
                 _store_team_run_snapshot(run_id, snap)
+
             try:
-                team = MultiAgentTeam(output_fn=lambda m: logs.append(str(m)), event_callback=_on_evt, cancel_event=cancel_ev)
+                team = MultiAgentTeam(
+                    output_fn=lambda m: logs.append(str(m)), event_callback=_on_evt, cancel_event=cancel_ev
+                )
                 res = team.run_code_exploration(query=query, project_dir=p_dir)
                 off = res.get("office_state") or team.get_office_snapshot()
-                _store_team_run_snapshot(run_id, {
-                    "run_id": run_id,
-                    "success": True,
-                    "status": "CANCELLED" if cancel_ev.is_set() else "COMPLETED",
-                    "overall_progress_pct": 100,
-                    "active_role": off.get("active_role", "project_manager"),
-                    "current_handoff": off.get("current_handoff"),
-                    "roles": off.get("roles", {}),
-                    "explorer_findings": res.get("findings", ""),
-                    "citations": res.get("citations", []),
-                    "scanned_files": res.get("scanned_files", []),
-                    "messages": [{"id": m.msg_id, "sender": m.sender_role, "sender_model": m.sender_model, "recipient": m.recipient_role, "performative": m.performative, "content": m.content, "timestamp": m.timestamp} for m in team.conversation_log],
-                    "raw_log": "\n".join(logs),
-                })
+                _store_team_run_snapshot(
+                    run_id,
+                    {
+                        "run_id": run_id,
+                        "success": True,
+                        "status": "CANCELLED" if cancel_ev.is_set() else "COMPLETED",
+                        "overall_progress_pct": 100,
+                        "active_role": off.get("active_role", "project_manager"),
+                        "current_handoff": off.get("current_handoff"),
+                        "roles": off.get("roles", {}),
+                        "explorer_findings": res.get("findings", ""),
+                        "citations": res.get("citations", []),
+                        "scanned_files": res.get("scanned_files", []),
+                        "messages": [
+                            {
+                                "id": m.msg_id,
+                                "sender": m.sender_role,
+                                "sender_model": m.sender_model,
+                                "recipient": m.recipient_role,
+                                "performative": m.performative,
+                                "content": m.content,
+                                "timestamp": m.timestamp,
+                            }
+                            for m in team.conversation_log
+                        ],
+                        "raw_log": "\n".join(logs),
+                    },
+                )
             except Exception as exc:
-                _store_team_run_snapshot(run_id, {"run_id": run_id, "success": False, "status": "FAILED", "error": f"{type(exc).__name__}: {exc}"})
+                _store_team_run_snapshot(
+                    run_id,
+                    {"run_id": run_id, "success": False, "status": "FAILED", "error": f"{type(exc).__name__}: {exc}"},
+                )
 
         threading.Thread(target=_run_exp, name=f"HUGURScout-{run_id}", daemon=True).start()
         self._send_json({"success": True, "async": True, "run_id": run_id, **init_snap})
@@ -7296,39 +7843,68 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         run_id = f"debug_{secrets.token_hex(6)}"
         cancel_ev = threading.Event()
         init_snap = _build_idle_office_state()
-        init_snap.update({"run_id": run_id, "task": f"Debug: {bug}", "status": "RUNNING", "overall_progress_pct": 6, "active_role": "project_manager"})
+        init_snap.update(
+            {
+                "run_id": run_id,
+                "task": f"Debug: {bug}",
+                "status": "RUNNING",
+                "overall_progress_pct": 6,
+                "active_role": "project_manager",
+            }
+        )
         with _TEAM_RUNS_LOCK:
             _TEAM_CANCEL_EVENTS[run_id] = cancel_ev
         _store_team_run_snapshot(run_id, init_snap)
 
         def _run_dbg() -> None:
             logs: List[str] = []
+
             def _on_evt(snap: Dict[str, Any]) -> None:
                 snap["task"] = f"Debug: {bug}"
                 deliv = snap.pop("deliverables", None)
                 if isinstance(deliv, dict):
                     snap.update({k: v for k, v in deliv.items() if v})
                 _store_team_run_snapshot(run_id, snap)
+
             try:
-                team = MultiAgentTeam(output_fn=lambda m: logs.append(str(m)), event_callback=_on_evt, cancel_event=cancel_ev)
+                team = MultiAgentTeam(
+                    output_fn=lambda m: logs.append(str(m)), event_callback=_on_evt, cancel_event=cancel_ev
+                )
                 res = team.run_debug_workflow(bug_description=bug, project_dir=p_dir, test_cmd=test_cmd or None)
                 off = res.get("office_state") or team.get_office_snapshot()
-                _store_team_run_snapshot(run_id, {
-                    "run_id": run_id,
-                    "success": True,
-                    "status": "CANCELLED" if cancel_ev.is_set() else "COMPLETED",
-                    "overall_progress_pct": 100,
-                    "active_role": off.get("active_role", "project_manager"),
-                    "current_handoff": off.get("current_handoff"),
-                    "roles": off.get("roles", {}),
-                    "debug_report": res,
-                    "code_updates": res.get("code_updates", {}),
-                    "qa_verdict": res.get("qa_verdict", ""),
-                    "messages": [{"id": m.msg_id, "sender": m.sender_role, "sender_model": m.sender_model, "recipient": m.recipient_role, "performative": m.performative, "content": m.content, "timestamp": m.timestamp} for m in team.conversation_log],
-                    "raw_log": "\n".join(logs),
-                })
+                _store_team_run_snapshot(
+                    run_id,
+                    {
+                        "run_id": run_id,
+                        "success": True,
+                        "status": "CANCELLED" if cancel_ev.is_set() else "COMPLETED",
+                        "overall_progress_pct": 100,
+                        "active_role": off.get("active_role", "project_manager"),
+                        "current_handoff": off.get("current_handoff"),
+                        "roles": off.get("roles", {}),
+                        "debug_report": res,
+                        "code_updates": res.get("code_updates", {}),
+                        "qa_verdict": res.get("qa_verdict", ""),
+                        "messages": [
+                            {
+                                "id": m.msg_id,
+                                "sender": m.sender_role,
+                                "sender_model": m.sender_model,
+                                "recipient": m.recipient_role,
+                                "performative": m.performative,
+                                "content": m.content,
+                                "timestamp": m.timestamp,
+                            }
+                            for m in team.conversation_log
+                        ],
+                        "raw_log": "\n".join(logs),
+                    },
+                )
             except Exception as exc:
-                _store_team_run_snapshot(run_id, {"run_id": run_id, "success": False, "status": "FAILED", "error": f"{type(exc).__name__}: {exc}"})
+                _store_team_run_snapshot(
+                    run_id,
+                    {"run_id": run_id, "success": False, "status": "FAILED", "error": f"{type(exc).__name__}: {exc}"},
+                )
 
         threading.Thread(target=_run_dbg, name=f"HUGURDebug-{run_id}", daemon=True).start()
         self._send_json({"success": True, "async": True, "run_id": run_id, **init_snap})
@@ -7352,14 +7928,16 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             }
             for s in ecc_raw
         ]
-        self._send_json({
-            "success": True,
-            "skills": load_plugins_list(project_path=proj_p, include_external=scan_external),
-            "project_path": proj_p,
-            "scan_external": scan_external,
-            "ecc_skills_count": len(ecc_compact),
-            "ecc_skills": ecc_compact,
-        })
+        self._send_json(
+            {
+                "success": True,
+                "skills": load_plugins_list(project_path=proj_p, include_external=scan_external),
+                "project_path": proj_p,
+                "scan_external": scan_external,
+                "ecc_skills_count": len(ecc_compact),
+                "ecc_skills": ecc_compact,
+            }
+        )
 
     def _run_pc_diagnostic_action(self, intent: Dict[str, Any]) -> Dict[str, Any]:
         kind = str(intent.get("kind") or "wifi").lower()
@@ -7376,7 +7954,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         if kind == "time":
             return pc_diagnostics.format_clock_report()
         if kind == "doctor":
-            hw = get_system_hardware_info()
+            hw = detect_system_hardware()
             installed, _ = get_all_installed_local_models()
             return pc_diagnostics.get_system_doctor_report(
                 hardware_info=hw,
@@ -7412,7 +7990,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     set_current_model(new_model)
         elif s_id == "factcheck":
             if val and not is_internet_enabled():
-                self._send_json({"success": False, "error": "Factcheck requires internet.", "enabled": False}, status=400)
+                self._send_json(
+                    {"success": False, "error": "Factcheck requires internet.", "enabled": False}, status=400
+                )
                 return
             set_factcheck_enabled(val)
         for s in SKILLS_CATALOG:
@@ -7428,7 +8008,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         p["enabled"] = val
                 p_cfg.write_text(json.dumps(plist, indent=2), encoding="utf-8")
             except Exception:
-                _log.debug('PAIBridgeHandler._handle_skill_toggle (line 7476) suppressed exception', exc_info=True)
+                _log.debug("PAIBridgeHandler._handle_skill_toggle (line 7476) suppressed exception", exc_info=True)
         self._send_json({"success": True, "skill": s_id, "enabled": val})
 
     def _handle_pull_model(self, body: Dict[str, Any]) -> None:
@@ -7467,7 +8047,12 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         if clean_model in ("pollinations-flux", "cloudflare-flux-schnell", "hf-flux-schnell"):
             _begin_sse()
             if not is_internet_enabled():
-                _emit_sse({"status": "error", "error": "Internet access is disabled (Offline Mode active). Enable Internet or install local FLUX/SDXL."})
+                _emit_sse(
+                    {
+                        "status": "error",
+                        "error": "Internet access is disabled (Offline Mode active). Enable Internet or install local FLUX/SDXL.",
+                    }
+                )
                 return
             set_installed_image_model(clean_model, is_installed=True)
             create_physical_model_folder(target_storage, clean_model, model_type="image")
@@ -7487,24 +8072,30 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             _begin_sse()
             readiness = assess_install_and_run_readiness(clean_model, target_path=target_storage)
             if not readiness.get("disk_ok", False):
-                _emit_sse({"status": "error", "error": readiness.get("advisory", "Insufficient disk space on target drive.")})
+                _emit_sse(
+                    {"status": "error", "error": readiness.get("advisory", "Insufficient disk space on target drive.")}
+                )
                 return
 
             hf_tok = get_provider_key("huggingface")
             try:
-                _emit_sse({
-                    "status": f"Initializing provisioner for {clean_model}...",
-                    "completed": 1024,
-                    "total": 102400,
-                })
+                _emit_sse(
+                    {
+                        "status": f"Initializing provisioner for {clean_model}...",
+                        "completed": 1024,
+                        "total": 102400,
+                    }
+                )
                 ok_prov, msg_prov = provision_runtime_and_model(
                     model_tag=clean_model,
                     storage_path=target_storage,
-                    progress_cb=lambda st_msg, comp, tot: _emit_sse({
-                        "status": st_msg,
-                        "completed": max(int(comp), 1),
-                        "total": max(int(tot) if tot else max(int(comp), 10 * 1024 * 1024), 1),
-                    }),
+                    progress_cb=lambda st_msg, comp, tot: _emit_sse(
+                        {
+                            "status": st_msg,
+                            "completed": max(int(comp), 1),
+                            "total": max(int(tot) if tot else max(int(comp), 10 * 1024 * 1024), 1),
+                        }
+                    ),
                     offline_check_fn=is_internet_enabled,
                     hf_token=hf_tok,
                     abort_event=dl_abort,
@@ -7530,12 +8121,16 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         _begin_sse()
         _emit_sse({"status": f"Connecting to Ollama & checking {clean_model}...", "completed": 0, "total": 100})
         if not ensure_ollama_server(custom_models_path=target_storage):
-            _emit_sse({"status": "error", "error": "Ollama service is offline and could not be started. Please start Ollama."})
+            _emit_sse(
+                {"status": "error", "error": "Ollama service is offline and could not be started. Please start Ollama."}
+            )
             return
 
         readiness_ol = assess_install_and_run_readiness(clean_model, target_path=target_storage)
         if not readiness_ol.get("disk_ok", True):
-            _emit_sse({"status": "error", "error": readiness_ol.get("advisory", "Insufficient disk space on target drive.")})
+            _emit_sse(
+                {"status": "error", "error": readiness_ol.get("advisory", "Insufficient disk space on target drive.")}
+            )
             return
 
         payload = json.dumps({"name": model_name, "stream": True}).encode("utf-8")
@@ -7569,7 +8164,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             if has_succeeded:
                 create_physical_model_folder(target_storage, model_name, model_type="text")
             else:
-                err_data = json.dumps({"status": "error", "error": "Download stream ended before Ollama confirmed completion."})
+                err_data = json.dumps(
+                    {"status": "error", "error": "Download stream ended before Ollama confirmed completion."}
+                )
                 self.wfile.write(f"data: {err_data}\n\n".encode("utf-8"))
                 self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError, OSError):
@@ -7580,7 +8177,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 self.wfile.write(f"data: {err_data}\n\n".encode("utf-8"))
                 self.wfile.flush()
             except Exception:
-                _log.debug('PAIBridgeHandler._handle_pull_model (line 7628) suppressed exception', exc_info=True)
+                _log.debug("PAIBridgeHandler._handle_pull_model (line 7628) suppressed exception", exc_info=True)
 
     def _handle_select_folder(self, title: str = "Select Project Workspace Folder", initial_path: str = "") -> None:
         """Open native Windows folder picker dialog and return selected path."""
@@ -7623,7 +8220,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             or (img_bytes.startswith(b"RIFF") and img_bytes[8:12] == b"WEBP")
         )
         if not is_valid_magic:
-            self._send_json({"success": False, "error": "Image payload failed PNG/JPEG/WEBP header verification."}, status=400)
+            self._send_json(
+                {"success": False, "error": "Image payload failed PNG/JPEG/WEBP header verification."}, status=400
+            )
             return
 
         base_name = Path(raw_filename).name
@@ -7659,7 +8258,10 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         except ModuleNotFoundError:
             import ingest as _ingest_mod
         if _ingest_mod._is_symlink_or_reparse(str(dest_dir)) or _ingest_mod._is_symlink_or_reparse(str(dest_file)):
-            self._send_json({"success": False, "error": "Destination symlink/reparse point rejected by security policy."}, status=400)
+            self._send_json(
+                {"success": False, "error": "Destination symlink/reparse point rejected by security policy."},
+                status=400,
+            )
             return
 
         try:
@@ -7668,19 +8270,23 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._send_json({"success": False, "error": f"Failed to write image: {exc}"}, status=500)
             return
 
-        self._send_json({
-            "success": True,
-            "saved_path": str(dest_file),
-            "folder": str(dest_dir),
-            "filename": dest_file.name,
-        })
+        self._send_json(
+            {
+                "success": True,
+                "saved_path": str(dest_file),
+                "folder": str(dest_dir),
+                "filename": dest_file.name,
+            }
+        )
 
     def _handle_system_preflight(self) -> None:
         """Provide detailed preflight diagnostics and auto-boot Ollama if offline."""
         data = get_system_preflight()
         self._send_json(data)
 
-    def _compact_and_align_conversation_history(self, history: List[Dict[str, Any]], current_prompt: str) -> Tuple[str, str]:
+    def _compact_and_align_conversation_history(
+        self, history: List[Dict[str, Any]], current_prompt: str
+    ) -> Tuple[str, str]:
         """
         Topic-Isolated Conversational Alignment, Coreference Resolution & History Compaction Engine.
         1. Routes current_prompt against ConversationDAG branches so unrelated mid-chat questions
@@ -7708,7 +8314,10 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 if not history:
                     return routing_dec.aligned_search_query or current_prompt, current_prompt
             except Exception:
-                _log.debug('PAIBridgeHandler._compact_and_align_conversation_history (line 7756) suppressed exception', exc_info=True)
+                _log.debug(
+                    "PAIBridgeHandler._compact_and_align_conversation_history (line 7756) suppressed exception",
+                    exc_info=True,
+                )
 
         # Normalize messages into standard role/content pairs
         valid_msgs = []
@@ -7738,10 +8347,26 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 )
             )
             follow_up_triggers = (
-                "rate eka", "eeka", "eka gana", "meeka", "that one", "again", "how much", "tell me more",
-                "poddak kiyanna", "what about", "and this", "continue", "thawa kiyanna", "explain further"
+                "rate eka",
+                "eeka",
+                "eka gana",
+                "meeka",
+                "that one",
+                "again",
+                "how much",
+                "tell me more",
+                "poddak kiyanna",
+                "what about",
+                "and this",
+                "continue",
+                "thawa kiyanna",
+                "explain further",
             )
-            is_follow_up = (not standalone_q) and len(current_prompt.split()) <= 6 and any(trig in q_low for trig in follow_up_triggers)
+            is_follow_up = (
+                (not standalone_q)
+                and len(current_prompt.split()) <= 6
+                and any(trig in q_low for trig in follow_up_triggers)
+            )
             if is_follow_up and last_user_query:
                 aligned_search_query = f"{last_user_query} {current_prompt}".strip()
 
@@ -7768,7 +8393,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             for m in older_turns:
                 label = "User asked" if m["role"] == "user" else "Assistant replied"
                 snippet = m["content"][:220].replace("\n", " ").strip()
-                bullets.append(f"- {label}: \"{snippet}\"")
+                bullets.append(f'- {label}: "{snippet}"')
             compact_summary = "\n".join(bullets[-12:])
 
             recent_formatted = []
@@ -7809,7 +8434,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             for cm in cfg.get("configured_models", []):
                 if cm.get("model_type") == "image" and cm.get("api_key"):
                     return True, cm.get("model_name"), cm.get("provider", "custom")
-                if any(tok in cm.get("model_name", "").lower() for tok in ("imagen", "dall-e", "flux")) and cm.get("api_key"):
+                if any(tok in cm.get("model_name", "").lower() for tok in ("imagen", "dall-e", "flux")) and cm.get(
+                    "api_key"
+                ):
                     return True, cm.get("model_name"), cm.get("provider", "custom")
 
             if get_provider_key("gemini"):
@@ -7838,13 +8465,13 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         if lower_raw.startswith("/swarm"):
             is_team_mode = True
             is_deep_think = True
-            raw_prompt = raw_prompt[len("/swarm"):].strip()
+            raw_prompt = raw_prompt[len("/swarm") :].strip()
         elif lower_raw.startswith("/deep"):
-            raw_prompt = raw_prompt[len("/deep"):].strip()
+            raw_prompt = raw_prompt[len("/deep") :].strip()
         elif lower_raw.startswith("/tot dfs"):
-            raw_prompt = raw_prompt[len("/tot dfs"):].strip()
+            raw_prompt = raw_prompt[len("/tot dfs") :].strip()
         elif lower_raw.startswith("/tot"):
-            raw_prompt = raw_prompt[len("/tot"):].strip()
+            raw_prompt = raw_prompt[len("/tot") :].strip()
 
         if not raw_prompt and not body.get("attachments"):
             return {"success": False, "error": "Prompt or attachment required"}
@@ -7879,7 +8506,6 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     f"User Instruction / Query:\n{raw_prompt}"
                 )
 
-
         # Resolve ECC workflow slash commands (/tdd, /code-review, /build-fix, /plan, etc.)
         ecc_cmd_eval = resolve_ecc_slash_command(raw_prompt)
         if ecc_cmd_eval and not is_team_mode:
@@ -7891,13 +8517,57 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
 
         # Resolve explicit custom/learned/workspace skill commands (/<slug>, /skill:<slug>, /skill <slug>)
         _BUILTIN_SLASH_PREFIXES = {
-            "/auto", "/telegram", "/tg", "/desktop", "/mouse", "/ui", "/mail", "/whatsapp", "/wa",
-            "/youtube", "/yt", "/open", "/weather", "/image", "/img", "/deep", "/tot", "/swarm",
-            "/council", "/team", "/wifi", "/doctor", "/disk", "/network", "/battery", "/processes",
-            "/ps", "/cmd", "/github", "/branch", "/push", "/pull", "/ci", "/pr", "/deps",
-            "/release-radar", "/scope", "/archaeology", "/time", "/help", "/clear", "/web",
-            "/search", "/mcp", "/models", "/projects", "/settings", "/internet", "/factcheck",
-            "/supervisor", "/antigravity",
+            "/auto",
+            "/telegram",
+            "/tg",
+            "/desktop",
+            "/mouse",
+            "/ui",
+            "/mail",
+            "/whatsapp",
+            "/wa",
+            "/youtube",
+            "/yt",
+            "/open",
+            "/weather",
+            "/image",
+            "/img",
+            "/deep",
+            "/tot",
+            "/swarm",
+            "/council",
+            "/team",
+            "/wifi",
+            "/doctor",
+            "/disk",
+            "/network",
+            "/battery",
+            "/processes",
+            "/ps",
+            "/cmd",
+            "/github",
+            "/branch",
+            "/push",
+            "/pull",
+            "/ci",
+            "/pr",
+            "/deps",
+            "/release-radar",
+            "/scope",
+            "/archaeology",
+            "/time",
+            "/help",
+            "/clear",
+            "/web",
+            "/search",
+            "/mcp",
+            "/models",
+            "/projects",
+            "/settings",
+            "/internet",
+            "/factcheck",
+            "/supervisor",
+            "/antigravity",
         }
         skill_cmd_eval = None
         if not ecc_cmd_eval and not is_team_mode and raw_prompt.strip().startswith("/"):
@@ -7920,7 +8590,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             if not project_path or not Path(project_path).is_dir():
                 return {
                     "success": False,
-                    "error": "AI Team Mode requires an active project directory. Please select or browse for a project folder first."
+                    "error": "AI Team Mode requires an active project directory. Please select or browse for a project folder first.",
                 }
 
             ensure_ollama_server()
@@ -7958,14 +8628,16 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 summoned_agents=mention_res.matched_agents,
             )
             for ma in mention_res.matched_agents:
-                chat_team_applied.append({
-                    "id": ma.get("id"),
-                    "name": f"@{ma.get('short_alias') or ma.get('id')} ({ma.get('name')})",
-                    "category": ma.get("category", "Agency Agent"),
-                    "usage_count": 1,
-                    "auto_learned": False,
-                    "is_agency_agent": True,
-                })
+                chat_team_applied.append(
+                    {
+                        "id": ma.get("id"),
+                        "name": f"@{ma.get('short_alias') or ma.get('id')} ({ma.get('name')})",
+                        "category": ma.get("category", "Agency Agent"),
+                        "usage_count": 1,
+                        "auto_learned": False,
+                        "is_agency_agent": True,
+                    }
+                )
 
             # Auto-save any code updates into the project directory
             saved_files = []
@@ -7976,31 +8648,35 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     fpath.write_text(code, encoding="utf-8")
                     saved_files.append(fname)
                 except Exception:
-                    _log.debug('PAIBridgeHandler._execute_chat_pipeline_sync (line 8024) suppressed exception', exc_info=True)
+                    _log.debug(
+                        "PAIBridgeHandler._execute_chat_pipeline_sync (line 8024) suppressed exception", exc_info=True
+                    )
 
             fipa_events = []
             for m in getattr(team, "conversation_log", []):
-                fipa_events.append({
-                    "sender": m.sender_role,
-                    "recipient": m.recipient_role,
-                    "performative": m.performative,
-                    "content": m.content,
-                    "timestamp": m.timestamp,
-                })
+                fipa_events.append(
+                    {
+                        "sender": m.sender_role,
+                        "recipient": m.recipient_role,
+                        "performative": m.performative,
+                        "content": m.content,
+                        "timestamp": m.timestamp,
+                    }
+                )
 
             summary_lines = [
-                f"###  Autonomous AI Team Sprint Completed",
+                "###  Autonomous AI Team Sprint Completed",
                 f"**Objective:** {raw_prompt}",
-                f"",
+                "",
                 f"**Project Workspace:** `{p_dir}`",
-                f"",
-                f"####  Work Breakdown (PM Plan):",
+                "",
+                "####  Work Breakdown (PM Plan):",
                 f"```text\n{res.get('plan', 'Sprint plan finalized.')}\n```",
-                f"",
+                "",
                 f"####  Files Created / Updated in Project ({len(saved_files)}):",
                 "\n".join([f"- `{f}`" for f in saved_files]) if saved_files else "- No code files written directly.",
-                f"",
-                f"####  QA Verification Verdict:",
+                "",
+                "####  QA Verification Verdict:",
                 f"> {res.get('qa_verdict', 'QA Audit complete.')}",
             ]
 
@@ -8024,9 +8700,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
 
         # Check if requested model or prompt is an explicit or natural-language image synthesis request
         stripped_prompt = raw_prompt.strip()
-        prompt_is_image = (
-            stripped_prompt.startswith(("/image ", "/img ", "/image\n", "/img\n"))
-            or stripped_prompt in ("/image", "/img")
+        prompt_is_image = stripped_prompt.startswith(("/image ", "/img ", "/image\n", "/img\n")) or stripped_prompt in (
+            "/image",
+            "/img",
         )
         nat_img_prompt = (
             None
@@ -8046,17 +8722,25 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         if is_img_model and not prompt_is_image and not _looks_like_image_generation_request(stripped_prompt):
             local_models, _ = get_all_installed_local_models()
             text_candidates = [
-                m["name"] for m in local_models
-                if m.get("model_type") != "image" and not any(tok in m.get("name", "").lower() for tok in ("imagen", "dall-e", "flux", "sdxl", "sd-turbo", "stable-diffusion"))
+                m["name"]
+                for m in local_models
+                if m.get("model_type") != "image"
+                and not any(
+                    tok in m.get("name", "").lower()
+                    for tok in ("imagen", "dall-e", "flux", "sdxl", "sd-turbo", "stable-diffusion")
+                )
             ]
-            suggestion_list = ", ".join(f"`{name}`" for name in text_candidates[:4]) or "`ternary-bonsai-2.5-27b-q2_0` or `llama3.2:3b`"
+            suggestion_list = (
+                ", ".join(f"`{name}`" for name in text_candidates[:4])
+                or "`ternary-bonsai-2.5-27b-q2_0` or `llama3.2:3b`"
+            )
             return {
                 "success": True,
                 "is_image": False,
                 "image_model_warning": True,
                 "response": (
                     f"### ⚠️ Image Generation Model Active (`{model}`)\n\n"
-                    f"You asked a text/general question (`\"{stripped_prompt[:100]}\"`), "
+                    f'You asked a text/general question (`"{stripped_prompt[:100]}"`), '
                     f"but **`{model}`** is an **Image Generation model** — it only generates pictures from visual descriptions.\n\n"
                     f"**How to proceed:**\n"
                     f"- **To ask text / coding questions:** Switch the **Model** selector at the top bar to a chat/reasoning model (e.g. {suggestion_list}).\n"
@@ -8166,7 +8850,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     "filename": fname,
                     "prompt": clean_prompt,
                     "model": target_image_model,
-                    "response": f"Generated image for: \"{clean_prompt}\" (`{target_image_model}`)",
+                    "response": f'Generated image for: "{clean_prompt}" (`{target_image_model}`)',
                 }
             else:
                 return {"success": False, "error": f"Image generation failed: {data_url_or_err}"}
@@ -8218,7 +8902,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
 
                 # Multi-step Telegram / WhatsApp messaging with HITL Approve & Send
                 if kind in ("telegram", "whatsapp"):
-                    info = parse_telegram_intent(clean_auto_prompt) if kind == "telegram" else parse_whatsapp_intent(clean_auto_prompt)
+                    info = (
+                        parse_telegram_intent(clean_auto_prompt)
+                        if kind == "telegram"
+                        else parse_whatsapp_intent(clean_auto_prompt)
+                    )
                     recipient = info.get("username") or info.get("contact") or ""
                     phone = info.get("phone", "")
                     msg_body = info.get("message", "")
@@ -8355,9 +9043,13 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     elif op == "release_radar":
                         gh_res = github_tools.get_release_radar_report(project_path)
                     elif op == "scope_creep":
-                        gh_res = github_tools.analyze_diff_scope_creep(project_path, stated_intent=str(gh_intent.get("intent") or ""))
+                        gh_res = github_tools.analyze_diff_scope_creep(
+                            project_path, stated_intent=str(gh_intent.get("intent") or "")
+                        )
                     elif op == "archaeology":
-                        gh_res = github_tools.get_git_file_archaeology(str(gh_intent.get("file_path") or ""), project_path=project_path)
+                        gh_res = github_tools.get_git_file_archaeology(
+                            str(gh_intent.get("file_path") or ""), project_path=project_path
+                        )
                     else:
                         gh_res = github_tools.get_git_status_report(project_path)
                     return {
@@ -8474,7 +9166,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     for m_type, m_key, m_content in imp_prefs[1:]:
                         _auto_memory_mgr.save(mem_type=m_type, key=m_key, content=m_content, source="inferred")
             except Exception:
-                _log.debug('PAIBridgeHandler._execute_chat_pipeline_sync (line 8522) suppressed exception', exc_info=True)
+                _log.debug(
+                    "PAIBridgeHandler._execute_chat_pipeline_sync (line 8522) suppressed exception", exc_info=True
+                )
 
         # Dual-layer Session Memory Hydration & Topic-Branch Isolation (Plan 03 / Phase 1)
         session_id_val = str(body.get("session_id") or "").strip()
@@ -8483,7 +9177,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
 
         topic_isolation_enabled = os.environ.get("HUGUR_TOPIC_ISOLATION", "1").strip() != "0"
         active_graph_bridge = _get_workspace_graph_bridge(project_path) if project_path else None
-        graph_symbols_hint = active_graph_bridge.all_symbol_names() if (active_graph_bridge and active_graph_bridge.nodes) else None
+        graph_symbols_hint = (
+            active_graph_bridge.all_symbol_names() if (active_graph_bridge and active_graph_bridge.nodes) else None
+        )
         session_dag = (
             ConversationDAG.load(_chat_job_manager.sessions_dir, session_id_val)
             if (session_id_val and topic_isolation_enabled)
@@ -8524,7 +9220,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         else:
             effective_history = history
             coref_eval = resolve_conversational_coreference(history, mention_clean_query)
-            aligned_search_query, contextual_prompt = self._compact_and_align_conversation_history(history, mention_clean_query)
+            aligned_search_query, contextual_prompt = self._compact_and_align_conversation_history(
+                history, mention_clean_query
+            )
 
         # Detect self-identity / runtime station queries so we neither web-search garbage nor misrepresent the station as a model
         is_station_identity_q = bool(
@@ -8536,11 +9234,17 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             )
         )
         is_casual_greeting = bool(
-            re.match(r"^\s*(?:hi|hello|hey|good\s+(?:morning|afternoon|evening)|ayubowan|kohomada|thanks?|thank\s+you|ok|okay)\W*$", mention_clean_query, re.IGNORECASE)
+            re.match(
+                r"^\s*(?:hi|hello|hey|good\s+(?:morning|afternoon|evening)|ayubowan|kohomada|thanks?|thank\s+you|ok|okay)\W*$",
+                mention_clean_query,
+                re.IGNORECASE,
+            )
         )
 
         # Proactive Search-First Arbiter: evaluate temporal stability
-        temporal_eval = assess_temporal_stability(aligned_search_query if coref_eval.needs_resolution else mention_clean_query)
+        temporal_eval = assess_temporal_stability(
+            aligned_search_query if coref_eval.needs_resolution else mention_clean_query
+        )
         search_first_query = temporal_eval.suggested_search_query or aligned_search_query
 
         # Real-time Web Grounding: Pre-inject authoritative live internet references (skip on station identity & casual greetings)
@@ -8554,6 +9258,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
 
         # System clock timestamp for temporal awareness
         import datetime
+
         now = datetime.datetime.now().astimezone()
         clock_str = f"{now.strftime('%Y-%m-%d (%A)')}, {now.strftime('%H:%M:%S')} {now.strftime('%Z (UTC%z)')}"
 
@@ -8563,9 +9268,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         if is_council or is_council_command:
             council_query = raw_prompt
             if is_council_command:
-                council_query = raw_prompt[len("/council"):].strip()
+                council_query = raw_prompt[len("/council") :].strip()
             if not council_query:
-                council_query = "Please evaluate architectural and operational best practices for our current workspace."
+                council_query = (
+                    "Please evaluate architectural and operational best practices for our current workspace."
+                )
             try:
                 c_res = _council_runner.run(
                     prompt=council_query,
@@ -8603,11 +9310,16 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                                 citations=grounding_citations,
                                 is_council=True,
                                 council_agreement_ratio=c_agreement,
-                                is_temporally_unstable=temporal_eval.is_unstable if "temporal_eval" in locals() and temporal_eval else False,
+                                is_temporally_unstable=temporal_eval.is_unstable
+                                if "temporal_eval" in locals() and temporal_eval
+                                else False,
                             )
                             council_report = format_factcheck_report(c_claims, trust_score=council_score)
                     except Exception:
-                        _log.debug('PAIBridgeHandler._execute_chat_pipeline_sync (line 8655) suppressed exception', exc_info=True)
+                        _log.debug(
+                            "PAIBridgeHandler._execute_chat_pipeline_sync (line 8655) suppressed exception",
+                            exc_info=True,
+                        )
 
                 return {
                     "success": True,
@@ -8628,7 +9340,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     },
                 }
             except Exception:
-                _log.debug('PAIBridgeHandler._execute_chat_pipeline_sync (line 8676) suppressed exception', exc_info=True)
+                _log.debug(
+                    "PAIBridgeHandler._execute_chat_pipeline_sync (line 8676) suppressed exception", exc_info=True
+                )
 
         # Load active persistent memory context
         active_mem_ctx = _auto_memory_mgr.format_context_for_prompt()
@@ -8678,36 +9392,42 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             )
         if skill_cmd_eval and skill_cmd_eval.get("skill_prompt"):
             skills_ctx = (
-                f"<active_explicit_skill name=\"{skill_cmd_eval.get('name', '')}\" "
-                f"command=\"{skill_cmd_eval.get('slash_command', '')}\">\n"
+                f'<active_explicit_skill name="{skill_cmd_eval.get("name", "")}" '
+                f'command="{skill_cmd_eval.get("slash_command", "")}">\n'
                 f"{skill_cmd_eval['skill_prompt']}\n"
                 f"</active_explicit_skill>\n\n{skills_ctx}"
             ).strip()
         if mention_res.persona_context:
             skills_ctx = f"{mention_res.persona_context}\n\n{skills_ctx}".strip()
             for ma in mention_res.matched_agents:
-                applied_skills.insert(0, {
-                    "id": ma.get("id"),
-                    "name": f"@{ma.get('short_alias') or ma.get('id')} ({ma.get('name')})",
-                    "category": ma.get("category", "Agency Agent"),
-                    "usage_count": 1,
-                    "auto_learned": False,
-                    "is_agency_agent": True,
-                })
+                applied_skills.insert(
+                    0,
+                    {
+                        "id": ma.get("id"),
+                        "name": f"@{ma.get('short_alias') or ma.get('id')} ({ma.get('name')})",
+                        "category": ma.get("category", "Agency Agent"),
+                        "usage_count": 1,
+                        "auto_learned": False,
+                        "is_agency_agent": True,
+                    },
+                )
         if ecc_cmd_eval and ecc_cmd_eval.get("workflow_prompt"):
             cmd_tag = ecc_cmd_eval.get("cmd", "/ecc")
             skills_ctx = (
-                f"<ecc_command_workflow command=\"{cmd_tag}\">\n"
+                f'<ecc_command_workflow command="{cmd_tag}">\n'
                 f"{ecc_cmd_eval['workflow_prompt']}\n"
                 f"</ecc_command_workflow>\n\n{skills_ctx}"
             ).strip()
-            applied_skills.insert(0, {
-                "id": f"ecc_cmd_{ecc_cmd_eval.get('id', 'cmd')}",
-                "name": cmd_tag,
-                "category": "ECC Command",
-                "usage_count": 1,
-                "auto_learned": False,
-            })
+            applied_skills.insert(
+                0,
+                {
+                    "id": f"ecc_cmd_{ecc_cmd_eval.get('id', 'cmd')}",
+                    "name": cmd_tag,
+                    "category": "ECC Command",
+                    "usage_count": 1,
+                    "auto_learned": False,
+                },
+            )
         tool_idx_ctx = _mcp_hub.tool_index.compact_index_prompt()
 
         if _chat_abort_event.is_set():
@@ -8730,7 +9450,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             cloud_target = (model if not is_virtual else get_active_cloud_model()) or model
             station_active_model_label = f"Cloud Model ({cloud_target}) via '{model}' routing"
         elif installed_names:
-            station_active_model_label = f"Local Ollama ({resolve_local_virtual_model(model, installed_names)}) via '{model}' routing"
+            station_active_model_label = (
+                f"Local Ollama ({resolve_local_virtual_model(model, installed_names)}) via '{model}' routing"
+            )
         else:
             station_active_model_label = f"{model} (HUGUR Multi-Model Router)"
 
@@ -8748,7 +9470,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         )
 
         puzzle_eval = detect_puzzle_or_constraints(raw_prompt)
-        puzzle_guidance = f"\n<puzzle_guidance>{puzzle_eval.guidance}</puzzle_guidance>\n" if puzzle_eval.is_puzzle else ""
+        puzzle_guidance = (
+            f"\n<puzzle_guidance>{puzzle_eval.guidance}</puzzle_guidance>\n" if puzzle_eval.is_puzzle else ""
+        )
 
         clarification_eval = evaluate_clarification_vs_assumption(raw_prompt)
         clarification_guidance = ""
@@ -8789,7 +9513,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             is_council=bool(is_council or is_council_command),
             is_station_identity=bool(is_station_identity_q),
             is_casual_greeting=bool(is_casual_greeting),
-            tool_names=openui_tools.list_readonly_openui_tool_names() if bool(body.get("openui_enable_tools", False)) else None,
+            tool_names=openui_tools.list_readonly_openui_tool_names()
+            if bool(body.get("openui_enable_tools", False))
+            else None,
         )
         openui_guidance = f"\n{openui_decision.prompt_block}\n" if openui_decision.prompt_block else ""
 
@@ -8802,9 +9528,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         topic_scope_note = ""
         if topic_routing is not None:
             topic_scope_note = (
-                f"\n<active_topic_scope decision=\"{topic_routing.decision}\" "
-                f"topic_id=\"{topic_routing.target_topic_id}\" "
-                f"workspace_attached=\"{str(attach_ws).lower()}\">\n"
+                f'\n<active_topic_scope decision="{topic_routing.decision}" '
+                f'topic_id="{topic_routing.target_topic_id}" '
+                f'workspace_attached="{str(attach_ws).lower()}">\n'
                 f"Active Topic: {topic_routing.target_topic_label}\n"
                 f"</active_topic_scope>\n"
             )
@@ -8999,7 +9725,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             )
             fast_stages = None
             if complexity_eval.thinktools_mode == "fast":
-                fast_stages = [s for s in ThinkToolsPipeline.DEFAULT_STAGES if s[0] in ("BedRock", "LaserLogic", "ProofGuard")]
+                fast_stages = [
+                    s for s in ThinkToolsPipeline.DEFAULT_STAGES if s[0] in ("BedRock", "LaserLogic", "ProofGuard")
+                ]
             tt_res = ThinkToolsPipeline(llm_fn=_invoke_active_llm, graph=deep_graph).run(
                 deep_goal,
                 context="\n\n".join(x for x in [deep_context[:1200], tot_res.best_answer[:2200]] if x),
@@ -9034,7 +9762,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 panel_res = panel_team.run_summoned_agent_panel(
                     task_prompt=mention_clean_query,
                     summoned_agents=mention_res.matched_agents,
-                    context_prompt="\n\n".join(x for x in [grounding_context[:1400], proj_context[:1800], contextual_prompt[:1400]] if x),
+                    context_prompt="\n\n".join(
+                        x for x in [grounding_context[:1400], proj_context[:1800], contextual_prompt[:1400]] if x
+                    ),
                     learned_skills_context=skills_ctx[:1400],
                 )
                 if panel_res.get("success") and panel_res.get("response"):
@@ -9042,7 +9772,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     think_text = panel_res.get("thinking", "")
                     actual_model_used = f"{model} [Multi-Agent Panel: {len(mention_res.matched_agents)} roles]"
             except Exception:
-                _log.debug('PAIBridgeHandler._execute_chat_pipeline_sync (line 9090) suppressed exception', exc_info=True)
+                _log.debug(
+                    "PAIBridgeHandler._execute_chat_pipeline_sync (line 9090) suppressed exception", exc_info=True
+                )
             if not reply_text:
                 loop_fb_ok, loop_fb_txt = _invoke_active_llm(cognitive_system_prompt, prompt)
                 if loop_fb_ok:
@@ -9052,7 +9784,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         elif _mcp_hub.get_live_clients() and (is_direct_local or installed_names or can_use_cloud):
             loop_turns = 8 if ctx_budget.tier == "HIGH" else (5 if ctx_budget.tier == "BALANCED" else 3)
             loop = AgentToolLoop(hub=_mcp_hub, llm_fn=_invoke_active_llm, max_turns=loop_turns)
-            loop_sys = f"{cognitive_system_prompt}\n\n{openui_guidance}".strip() if openui_guidance else cognitive_system_prompt
+            loop_sys = (
+                f"{cognitive_system_prompt}\n\n{openui_guidance}".strip()
+                if openui_guidance
+                else cognitive_system_prompt
+            )
             loop_res = loop.run(
                 system_prompt=loop_sys,
                 user_prompt=prompt.split("User Query:\n", 1)[-1] if "User Query:\n" in prompt else contextual_prompt,
@@ -9062,7 +9798,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             reply_text = loop_res.final_reply
             tool_trace = loop_res.tool_trace
             pending_mcp_hitl = loop_res.pending_hitl
-            if installed_names and not (can_use_cloud and (is_cloud_model(model) or is_virtual)) and not is_direct_local:
+            if (
+                installed_names
+                and not (can_use_cloud and (is_cloud_model(model) or is_virtual))
+                and not is_direct_local
+            ):
                 actual_model_used = resolve_local_virtual_model(model, installed_names)
         elif is_direct_local:
             # 1. Exact local Ollama/GGUF model selected by user (e.g. deepseek-r1:7b, mistral:7b, ternary-bonsai)
@@ -9104,7 +9844,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 else:
                     if reset_cb:
                         reset_cb()
-                    append_log(f"[Hybrid Route] Cloud virtual route for '{model}' throttled/failed ({res_cloud}). Seamlessly engaging local model engine.")
+                    append_log(
+                        f"[Hybrid Route] Cloud virtual route for '{model}' throttled/failed ({res_cloud}). Seamlessly engaging local model engine."
+                    )
 
             if not used_cloud and not reply_text:
                 # If no cloud keys or cloud failed/throttled or offline: engage Local Model Intelligence Algorithm
@@ -9114,8 +9856,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         smart_m = resolve_local_virtual_model("auto:smart", installed_names)
                         actual_model_used = f"fusion({fast_m}+{smart_m})"
                         ok_f, res_f = run_local_model_fusion(
-                            fast_m, smart_m, prompt,
-                            temperature=temp_val, num_ctx=ctx_size
+                            fast_m, smart_m, prompt, temperature=temp_val, num_ctx=ctx_size
                         )
                         if ok_f:
                             reply_text = res_f
@@ -9147,7 +9888,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         )
                     else:
                         # Neither cloud keys nor local models installed
-                        ok_cloud, res_cloud = query_cloud_ai(prompt=prompt, model=model, temperature=temp_val, on_token=stream_cb)
+                        ok_cloud, res_cloud = query_cloud_ai(
+                            prompt=prompt, model=model, temperature=temp_val, on_token=stream_cb
+                        )
                         if ok_cloud:
                             reply_text = res_cloud
                         else:
@@ -9163,7 +9906,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 append_log(f"[Cloud Route] Internet is disabled. Cloud model '{model}' blocked.")
                 if installed_names:
                     local_target = resolve_local_virtual_model(model, installed_names)
-                    append_log(f"[Offline Fallback] Seamlessly engaging local model '{local_target}' because internet is disabled.")
+                    append_log(
+                        f"[Offline Fallback] Seamlessly engaging local model '{local_target}' because internet is disabled."
+                    )
                     ok_l, res_l, used_fb = _execute_local_with_failover(
                         local_target,
                         installed_names,
@@ -9207,7 +9952,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 if not used_cloud and not reply_text:
                     if installed_names:
                         local_target = resolve_local_virtual_model(model, installed_names)
-                        append_log(f"[Fallback Route] Seamlessly engaging local model '{local_target}' after cloud model failure.")
+                        append_log(
+                            f"[Fallback Route] Seamlessly engaging local model '{local_target}' after cloud model failure."
+                        )
                         ok_l, res_l, used_fb = _execute_local_with_failover(
                             local_target,
                             installed_names,
@@ -9237,7 +9984,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     "error": (
                         "Local AI service (Ollama) is not running on 127.0.0.1:11434 and could not be started automatically. "
                         "Please ensure Ollama is running, or switch to a Cloud AI model in the Cloud AI tab."
-                    )
+                    ),
                 }
 
             if installed_names and model not in installed_names:
@@ -9304,12 +10051,16 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                             new_blocks = MultiAgentTeam._extract_code_blocks(repaired_norm)
                             if new_blocks:
                                 recheck = MultiAgentTeam._run_verification_harness(new_blocks)
-                                if recheck.get("passed") or len(recheck.get("issues", [])) < len(verification_rep["issues"]):
+                                if recheck.get("passed") or len(recheck.get("issues", [])) < len(
+                                    verification_rep["issues"]
+                                ):
                                     reply_text = repaired_norm
                                     verification_rep = recheck
                                     evaluator_refined = True
             except Exception:
-                _log.debug('PAIBridgeHandler._execute_chat_pipeline_sync (line 9357) suppressed exception', exc_info=True)
+                _log.debug(
+                    "PAIBridgeHandler._execute_chat_pipeline_sync (line 9357) suppressed exception", exc_info=True
+                )
 
         # 3. Grounding, Identity Boilerplate Guard & Fact-Checking Hook
         if not is_station_identity_q and reply_text:
@@ -9355,11 +10106,15 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     factcheck_score = calculate_information_trust_score(
                         claims=claims,
                         citations=grounding_citations,
-                        is_temporally_unstable=temporal_eval.is_unstable if "temporal_eval" in locals() and temporal_eval else False,
+                        is_temporally_unstable=temporal_eval.is_unstable
+                        if "temporal_eval" in locals() and temporal_eval
+                        else False,
                     )
                     factcheck_report = format_factcheck_report(claims, trust_score=factcheck_score)
             except Exception:
-                _log.debug('PAIBridgeHandler._execute_chat_pipeline_sync (line 9407) suppressed exception', exc_info=True)
+                _log.debug(
+                    "PAIBridgeHandler._execute_chat_pipeline_sync (line 9407) suppressed exception", exc_info=True
+                )
 
         # 4. Closed-Loop Truth Arbiter Algorithm (Factual Rectification)
         # If the query is temporally dynamic / unstable, and either:
@@ -9368,43 +10123,60 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         #   c) response mentions former leaders for a current officeholder query
         # The Truth Arbiter intercepts the hallucinated response, extracts verified facts
         # from live ground-truth search snippets, and synthesizes a verified factual response.
-        norm_prompt = re.sub(r"\b(pesident|presidnet|presedent|presidant|predident)\b", "president", raw_prompt, flags=re.I)
-        norm_prompt = re.sub(r"\b(primeminister|prime minster|primeminster)\b", "prime minister", norm_prompt, flags=re.I).lower()
+        norm_prompt = re.sub(
+            r"\b(pesident|presidnet|presedent|presidant|predident)\b", "president", raw_prompt, flags=re.I
+        )
+        norm_prompt = re.sub(
+            r"\b(primeminister|prime minster|primeminster)\b", "prime minister", norm_prompt, flags=re.I
+        ).lower()
 
-        is_unstable = (temporal_eval.is_unstable if "temporal_eval" in locals() and temporal_eval else False)
+        is_unstable = temporal_eval.is_unstable if "temporal_eval" in locals() and temporal_eval else False
         is_officeholder_query = bool(re.search(r"\b(president|prime minister|leader|head of state)\b", norm_prompt))
 
         # Check if model response contains known former leaders when answering a current role query
         has_former_leader = False
         reply_lower = reply_text.lower()
         if "president" in norm_prompt and any(u in norm_prompt for u in ("sri lanka", "lanka")):
-            has_former_leader = any(k in reply_lower for k in ("gotabaya", "mahinda", "sirisena", "ranil", "wickremesinghe", "chandrika", "kumaratunga"))
+            has_former_leader = any(
+                k in reply_lower
+                for k in ("gotabaya", "mahinda", "sirisena", "ranil", "wickremesinghe", "chandrika", "kumaratunga")
+            )
         elif "president" in norm_prompt and any(u in norm_prompt for u in ("us", "united states", "u.s.", "america")):
             has_former_leader = any(k in reply_lower for k in ("biden", "obama", "bush", "clinton"))
-        elif "prime minister" in norm_prompt and any(u in norm_prompt for u in ("uk", "united kingdom", "u.k.", "britain")):
+        elif "prime minister" in norm_prompt and any(
+            u in norm_prompt for u in ("uk", "united kingdom", "u.k.", "britain")
+        ):
             has_former_leader = any(k in reply_lower for k in ("sunak", "truss", "johnson", "may", "cameron"))
 
         has_contradiction = any(c.get("verdict") == "CONTRADICTED" for c in factcheck_claims)
-        needs_arbitration = (factcheck_score < 0.60 or has_contradiction or has_former_leader)
+        needs_arbitration = factcheck_score < 0.60 or has_contradiction or has_former_leader
 
         if is_internet_enabled() and (is_unstable or is_officeholder_query) and needs_arbitration:
             rectified_text = ""
             # If current grounding citations don't exist or lack relevant leader, fetch focused query
             if not grounding_citations:
                 try:
-                    target_q = "current president of sri lanka" if ("sri lanka" in norm_prompt or "lanka" in norm_prompt) else norm_prompt
+                    target_q = (
+                        "current president of sri lanka"
+                        if ("sri lanka" in norm_prompt or "lanka" in norm_prompt)
+                        else norm_prompt
+                    )
                     ok_g, _, new_cites = get_live_grounding_context(target_q)
                     if ok_g and new_cites:
                         grounding_citations = new_cites
                 except Exception:
-                    _log.debug('PAIBridgeHandler._execute_chat_pipeline_sync (line 9445) suppressed exception', exc_info=True)
+                    _log.debug(
+                        "PAIBridgeHandler._execute_chat_pipeline_sync (line 9445) suppressed exception", exc_info=True
+                    )
 
             for cite in grounding_citations:
                 snip = cite.get("snippet", "")
                 title = cite.get("title", "")
                 combined = f"{title} {snip}".lower()
 
-                if "president" in norm_prompt and any(u in norm_prompt for u in ("us", "united states", "u.s.", "america")):
+                if "president" in norm_prompt and any(
+                    u in norm_prompt for u in ("us", "united states", "u.s.", "america")
+                ):
                     if "donald" in combined and "trump" in combined:
                         rectified_text = (
                             "The current President of the United States is Donald J. Trump. "
@@ -9420,7 +10192,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                             "\n\n*(Verified via HUGUR Real-Time Web Grounding & Truth Arbiter)*"
                         )
                         break
-                elif "prime minister" in norm_prompt and any(u in norm_prompt for u in ("uk", "united kingdom", "u.k.", "britain")):
+                elif "prime minister" in norm_prompt and any(
+                    u in norm_prompt for u in ("uk", "united kingdom", "u.k.", "britain")
+                ):
                     if "starmer" in combined:
                         rectified_text = (
                             "The current Prime Minister of the United Kingdom is Keir Starmer, "
@@ -9437,13 +10211,17 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         "who was elected as the 9th Executive President in September 2024. "
                         "\n\n*(Verified via HUGUR Real-Time Web Grounding & Truth Arbiter)*"
                     )
-                elif "president" in norm_prompt and any(u in norm_prompt for u in ("us", "united states", "u.s.", "america")):
+                elif "president" in norm_prompt and any(
+                    u in norm_prompt for u in ("us", "united states", "u.s.", "america")
+                ):
                     rectified_text = (
                         "The current President of the United States is Donald J. Trump. "
                         "He assumed office as the 47th President on January 20, 2025, alongside Vice President JD Vance. "
                         "\n\n*(Verified via HUGUR Real-Time Web Grounding & Truth Arbiter)*"
                     )
-                elif "prime minister" in norm_prompt and any(u in norm_prompt for u in ("uk", "united kingdom", "u.k.", "britain")):
+                elif "prime minister" in norm_prompt and any(
+                    u in norm_prompt for u in ("uk", "united kingdom", "u.k.", "britain")
+                ):
                     rectified_text = (
                         "The current Prime Minister of the United Kingdom is Keir Starmer, "
                         "who took office in July 2024. "
@@ -9494,16 +10272,6 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     f"  Notes: Deterministically verified by HUGUR Truth Arbiter against live web ground truth."
                 )
 
-        def _safe_asdict(val: Any) -> Any:
-            if val is None:
-                return None
-            try:
-                if is_dataclass(val):
-                    return asdict(val)
-            except Exception:
-                _log.debug('PAIBridgeHandler._execute_chat_pipeline_sync._safe_asdict (line 9549) suppressed exception', exc_info=True)
-            return None
-
         # 4b. Post-LLM Safeguards: recover leaked `generate_image` JSON, proposed terminal permissions, & interactive questions
         pending_question = None
         pending_confirmation_out = None
@@ -9513,7 +10281,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             if leaked_img_prompt and not is_deep_think:
                 has_img_gen, img_model_fb, _ = self._check_image_generation_availability()
                 if has_img_gen:
-                    ok_img, uri_img, fpath_img, fname_img = generate_image_cloud(leaked_img_prompt, model=img_model_fb or "pollinations-flux")
+                    ok_img, uri_img, fpath_img, fname_img = generate_image_cloud(
+                        leaked_img_prompt, model=img_model_fb or "pollinations-flux"
+                    )
                     if ok_img:
                         return {
                             "success": True,
@@ -9523,7 +10293,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                             "filename": fname_img,
                             "prompt": leaked_img_prompt,
                             "model": img_model_fb or "pollinations-flux",
-                            "response": f"Generated image for: \"{leaked_img_prompt}\" (`{img_model_fb or 'pollinations-flux'}`)",
+                            "response": f'Generated image for: "{leaked_img_prompt}" (`{img_model_fb or "pollinations-flux"}`)',
                         }
 
             reply_text, proposed_term = terminal_executor.extract_proposed_terminal_command(
@@ -9534,7 +10304,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 cmd_p = proposed_term["command"]
                 sh_p = proposed_term.get("shell") or "powershell"
                 if terminal_executor.is_session_allowed(sh_p, cmd_p, cwd=project_path or None):
-                    auto_res = terminal_executor.run_terminal_task(cmd_p, shell_kind=sh_p, cwd=project_path or None, approved=True)
+                    auto_res = terminal_executor.run_terminal_task(
+                        cmd_p, shell_kind=sh_p, cwd=project_path or None, approved=True
+                    )
                     if auto_res.get("markdown"):
                         reply_text = f"{reply_text}\n\n{auto_res['markdown']}".strip()
                     # Multi-step completion follow-up: surface detected URL / verification result cleanly
@@ -9543,9 +10315,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         reply_text = f"{reply_text}\n\n**Running Link**: [{srv_url}]({srv_url})".strip()
                     elif not auto_res.get("success", True):
                         try:
-                            cont_sys = (
-                                "A terminal step just ran with an error. Explain the exact cause briefly and give the repaired command or next concrete fix."
-                            )
+                            cont_sys = "A terminal step just ran with an error. Explain the exact cause briefly and give the repaired command or next concrete fix."
                             cont_usr = (
                                 f"Original goal: {raw_prompt}\nCommand: {cmd_p}\n"
                                 f"Output/Error:\n{str(auto_res.get('stdout') or auto_res.get('error') or '')[:1500]}"
@@ -9555,7 +10325,10 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                                 c_clean, _ = parse_thinking_response(cont_txt)
                                 reply_text = f"{reply_text}\n\n{enforce_commonmark_compliance(c_clean)}".strip()
                         except Exception:
-                            _log.debug('PAIBridgeHandler._execute_chat_pipeline_sync (line 9603) suppressed exception', exc_info=True)
+                            _log.debug(
+                                "PAIBridgeHandler._execute_chat_pipeline_sync (line 9603) suppressed exception",
+                                exc_info=True,
+                            )
                     if auto_res.get("kind") == "terminal_dev_server":
                         visual_data_out = auto_res
                 else:
@@ -9593,7 +10366,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     history=history,
                 )
             except Exception:
-                _log.debug('PAIBridgeHandler._execute_chat_pipeline_sync (line 9641) suppressed exception', exc_info=True)
+                _log.debug(
+                    "PAIBridgeHandler._execute_chat_pipeline_sync (line 9641) suppressed exception", exc_info=True
+                )
             try:
                 distilled = _skill_learner.learn_from_chat_turn(
                     user_prompt=raw_prompt,
@@ -9605,7 +10380,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 if distilled is not None:
                     learned_skill_info = asdict(distilled)
             except Exception:
-                _log.debug('PAIBridgeHandler._execute_chat_pipeline_sync (line 9653) suppressed exception', exc_info=True)
+                _log.debug(
+                    "PAIBridgeHandler._execute_chat_pipeline_sync (line 9653) suppressed exception", exc_info=True
+                )
 
         return {
             "success": True,
@@ -9619,7 +10396,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             "evaluator_refined": evaluator_refined if "evaluator_refined" in locals() else False,
             "verification_report": verification_rep if "verification_rep" in locals() else None,
             "tool_trace": tool_trace if "tool_trace" in locals() else [],
-            "pending_mcp_confirmation": _safe_asdict(pending_mcp_hitl) if "pending_mcp_hitl" in locals() and pending_mcp_hitl else None,
+            "pending_mcp_confirmation": _safe_asdict(pending_mcp_hitl)
+            if "pending_mcp_hitl" in locals() and pending_mcp_hitl
+            else None,
             "pending_confirmation": pending_confirmation_out,
             "visual_data": visual_data_out,
             "pending_question": pending_question,
@@ -9637,7 +10416,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 "attach_workspace": attach_ws,
                 "reason": topic_routing.reason,
                 "branches": session_dag.list_branch_cards() if session_dag else [],
-            } if "topic_routing" in locals() and topic_routing is not None else None,
+            }
+            if "topic_routing" in locals() and topic_routing is not None
+            else None,
             "puzzle_eval": _safe_asdict(puzzle_eval) if "puzzle_eval" in locals() else None,
             "clarification_eval": _safe_asdict(clarification_eval) if "clarification_eval" in locals() else None,
             "auto_saved_memory": auto_saved_memory if "auto_saved_memory" in locals() else None,
@@ -9734,7 +10515,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
 
                 if terminal and terminal_ev is not None:
                     t_type, t_payload = terminal_ev
-                    frame = f"id: {cursor}\nevent: {t_type}\ndata: {json.dumps(t_payload, ensure_ascii=False)}\n\n".encode("utf-8")
+                    frame = (
+                        f"id: {cursor}\nevent: {t_type}\ndata: {json.dumps(t_payload, ensure_ascii=False)}\n\n".encode(
+                            "utf-8"
+                        )
+                    )
                     self.wfile.write(frame)
                     self.wfile.flush()
                     return
@@ -9748,14 +10533,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         prompt = body.get("prompt", "").strip()
         model = body.get("model") or get_current_model()
 
-        user_rec = {
-            "role": "user",
-            "text": prompt,
-            "timestamp": time.strftime("%I:%M %p")
-        }
+        user_rec = {"role": "user", "text": prompt, "timestamp": time.strftime("%I:%M %p")}
         _chat_job_manager.register_job(task_id, session_id, prompt, model, user_rec)
 
         handler_self = self
+
         def _async_worker():
             try:
                 cur_job = _chat_job_manager.get_job(task_id)
@@ -9782,7 +10564,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         "workspace_attached": bool(_tr_meta.get("attach_workspace", False)),
                         "model": res.get("model", model),
                         "openui_profile": res.get("openui_profile", "off"),
-                        "timestamp": time.strftime("%I:%M %p")
+                        "timestamp": time.strftime("%I:%M %p"),
                     }
                     _chat_job_manager.save_turn_to_session_disk(session_id, user_rec, assistant_rec)
                     _chat_job_manager.update_job(task_id, status="completed", phase="Done", result=res)
@@ -9840,11 +10622,13 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 append_log(f"[Antigravity] Completed (ok={ok}): {msg.splitlines()[0] if msg else ''}")
 
         _agent_executor.submit(_bg_run)
-        self._send_json({
-            "success": True,
-            "message": f"Autonomous agent supervisor started with AI Team for: '{task_prompt}'.",
-            "project_dir": str(p_dir) if p_dir else "None",
-        })
+        self._send_json(
+            {
+                "success": True,
+                "message": f"Autonomous agent supervisor started with AI Team for: '{task_prompt}'.",
+                "project_dir": str(p_dir) if p_dir else "None",
+            }
+        )
 
 
 def run_bridge_server():
@@ -9871,10 +10655,10 @@ def run_bridge_server():
     # FINDING-01: Readiness marker for Tauri/desktop_launcher port discovery (no token in stdout)
     print(f'PAI_BRIDGE_READY {{"port": {actual_port}}}', flush=True)
     threading.Thread(target=ensure_hugur_cli_on_path, daemon=True).start()
-    print(f"================================================================================")
+    print("================================================================================")
     print(f"HUGUR DESKTOP BRIDGE SERVER ACTIVE ON http://{HOST}:{actual_port}")
-    print(f"Strict loopback binding verified (Threat T21 Compliant).")
-    print(f"================================================================================")
+    print("Strict loopback binding verified (Threat T21 Compliant).")
+    print("================================================================================")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

@@ -29,6 +29,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from typing import Optional
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -45,11 +46,15 @@ def get_working_tree_research_id() -> str:
             env=env,
             stderr=subprocess.DEVNULL,
         )
-        return subprocess.check_output(
-            ["git", "write-tree", "--prefix=research/"],
-            cwd=REPO_ROOT,
-            env=env,
-        ).decode().strip()
+        return (
+            subprocess.check_output(
+                ["git", "write-tree", "--prefix=research/"],
+                cwd=REPO_ROOT,
+                env=env,
+            )
+            .decode()
+            .strip()
+        )
     finally:
         if os.path.exists(tmp_index):
             os.remove(tmp_index)
@@ -74,10 +79,14 @@ def get_machine_header(suite_title: str, is_dirty: Optional[bool] = None) -> str
         # Uses is_dirty snapshot taken once at start, or checks excluding docs/evidence/
         # so evidence log writing does not dirty the working tree check for subsequent suites.
         if is_dirty is None:
-            porcelain = subprocess.check_output(
-                ["git", "status", "--porcelain", "--", ":!docs/evidence"],
-                cwd=REPO_ROOT,
-            ).decode().strip()
+            porcelain = (
+                subprocess.check_output(
+                    ["git", "status", "--porcelain", "--", ":!docs/evidence"],
+                    cwd=REPO_ROOT,
+                )
+                .decode()
+                .strip()
+            )
             is_dirty = bool(porcelain)
         lines.append(f"Working Tree:    {'DIRTY' if is_dirty else 'clean'}")
 
@@ -87,7 +96,9 @@ def get_machine_header(suite_title: str, is_dirty: Optional[bool] = None) -> str
 
         core_tree = subprocess.check_output(["git", "rev-parse", "HEAD:core"], cwd=REPO_ROOT).decode().strip()
         lines.append(f"Core Tree:       {core_tree}")
-        core_bin = REPO_ROOT / "core" / "target" / "release" / ("pai-core.exe" if sys.platform == "win32" else "pai-core")
+        core_bin = (
+            REPO_ROOT / "core" / "target" / "release" / ("pai-core.exe" if sys.platform == "win32" else "pai-core")
+        )
         if core_bin.is_file():
             core_sha = hashlib.sha256(core_bin.read_bytes()).hexdigest()
             lines.append(f"pai-core SHA256: {core_sha}")
@@ -102,6 +113,7 @@ def get_machine_header(suite_title: str, is_dirty: Optional[bool] = None) -> str
             lines.append(f"agreement SHA256: {hashlib.sha256(agreement.read_bytes()).hexdigest()}")
         try:
             from packaging.build_launcher import get_toolchain_info
+
             tc = get_toolchain_info()
             lines.append(f"GCC Version:     {tc['compiler_version']}")
             lines.append(f"Windres Version: {tc['windres_version']}")
@@ -140,16 +152,19 @@ def main() -> None:
     args = parser.parse_args()
 
     # Finding EN & EQ: Check working tree status at start (excluding docs/evidence/)
-    porcelain = subprocess.check_output(
-        ["git", "status", "--porcelain", "--", ":!docs/evidence"],
-        cwd=REPO_ROOT,
-    ).decode().strip()
+    porcelain = (
+        subprocess.check_output(
+            ["git", "status", "--porcelain", "--", ":!docs/evidence"],
+            cwd=REPO_ROOT,
+        )
+        .decode()
+        .strip()
+    )
     is_dirty = bool(porcelain)
 
     if is_dirty and not args.allow_dirty:
         print(
-            "ERROR: Working tree is dirty. Clean or commit changes before saving evidence, "
-            "or pass --allow-dirty.",
+            "ERROR: Working tree is dirty. Clean or commit changes before saving evidence, or pass --allow-dirty.",
             file=sys.stderr,
         )
         sys.exit(1)

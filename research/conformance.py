@@ -20,7 +20,7 @@ import os
 import random
 import subprocess
 import sys
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from hardware_telemetry import HardwareTelemetry
 from ingest import (
@@ -85,7 +85,6 @@ URL_CASES: List[Tuple[str, str]] = [
     ("http://8.8.8.8:8080/", "reject"),
     ("http://8.8.8.8:22/", "reject"),
     ("http://8.8.8.8:99999/", "reject"),
-
     # --- Phase 2 VS2 additions (edge cases, non-canonical, and special CIDRs) ---
     ("http://2130706433/", "reject"),
     ("http://0x7f.1/", "reject"),
@@ -132,22 +131,21 @@ URL_CASES: List[Tuple[str, str]] = [
     ("https://1.0.0.1/", "accept"),
     ("http://[2606:4700:4700::1001]/", "accept"),
     ("http://8.8.8.8/café", "reject"),
-
     # --- Phase 2 Security Hardening: Transition & Embedded IPv6 Formats, 6to4 Anycast, Port Canonicalization ---
-    ("http://[64:ff9b::a00:1]/", "reject"),      # NAT64 embedding 10.0.0.1
-    ("http://[64:ff9b::7f00:1]/", "reject"),     # NAT64 embedding 127.0.0.1
-    ("http://[64:ff9b:1::a00:1]/", "reject"),   # Local NAT64
-    ("http://[2002:7f00:1::]/", "reject"),       # 6to4 embedding 127.0.0.1
-    ("http://[2002:a00:1::]/", "reject"),        # 6to4 embedding 10.0.0.1
-    ("http://[::127.0.0.1]/", "reject"),         # IPv4-compatible IPv6 (dotted)
-    ("http://[::a00:1]/", "reject"),             # IPv4-compatible IPv6 (hex)
-    ("http://[::ffff:0:7f00:1]/", "reject"),     # SIIT IPv4-translated
-    ("http://[fec0::1]/", "reject"),             # Deprecated site-local
-    ("http://[2001::1]/", "reject"),             # Teredo
-    ("http://192.88.99.1/", "reject"),           # 6to4 relay anycast (RFC 3068/7526)
-    ("http://8.8.8.8:080/", "reject"),           # Port leading zero
-    ("http://8.8.8.8:00080/", "reject"),         # Port leading zeros
-    ("http://8.8.8.8:0443/", "reject"),          # Port leading zero
+    ("http://[64:ff9b::a00:1]/", "reject"),  # NAT64 embedding 10.0.0.1
+    ("http://[64:ff9b::7f00:1]/", "reject"),  # NAT64 embedding 127.0.0.1
+    ("http://[64:ff9b:1::a00:1]/", "reject"),  # Local NAT64
+    ("http://[2002:7f00:1::]/", "reject"),  # 6to4 embedding 127.0.0.1
+    ("http://[2002:a00:1::]/", "reject"),  # 6to4 embedding 10.0.0.1
+    ("http://[::127.0.0.1]/", "reject"),  # IPv4-compatible IPv6 (dotted)
+    ("http://[::a00:1]/", "reject"),  # IPv4-compatible IPv6 (hex)
+    ("http://[::ffff:0:7f00:1]/", "reject"),  # SIIT IPv4-translated
+    ("http://[fec0::1]/", "reject"),  # Deprecated site-local
+    ("http://[2001::1]/", "reject"),  # Teredo
+    ("http://192.88.99.1/", "reject"),  # 6to4 relay anycast (RFC 3068/7526)
+    ("http://8.8.8.8:080/", "reject"),  # Port leading zero
+    ("http://8.8.8.8:00080/", "reject"),  # Port leading zeros
+    ("http://8.8.8.8:0443/", "reject"),  # Port leading zero
 ]
 
 
@@ -158,12 +156,24 @@ def tier_policy_vectors() -> List[Dict[str, Any]]:
     def add(avail, load, cpu, battery, cores):
         t.cpu_count = cores
         b = t._calculate_budget(avail, load, cpu, battery)
-        cases.append({
-            "input": {"avail_ram_mb": avail, "memory_load_pct": load, "cpu_load_pct": cpu, "battery": battery, "cpu_cores": cores},
-            "expected": {"compute_tier": b.compute_tier, "max_context_bytes": b.max_context_bytes,
-                         "allow_speculation": b.allow_speculation, "thread_pool_limit": b.thread_pool_limit,
-                         "reasons": b.reasons},
-        })
+        cases.append(
+            {
+                "input": {
+                    "avail_ram_mb": avail,
+                    "memory_load_pct": load,
+                    "cpu_load_pct": cpu,
+                    "battery": battery,
+                    "cpu_cores": cores,
+                },
+                "expected": {
+                    "compute_tier": b.compute_tier,
+                    "max_context_bytes": b.max_context_bytes,
+                    "allow_speculation": b.allow_speculation,
+                    "thread_pool_limit": b.thread_pool_limit,
+                    "reasons": b.reasons,
+                },
+            }
+        )
 
     for avail in (None, 100, 511.9, 512, 1500, 2047.9, 2048, 8000):
         for load in (None, 10, 74, 75, 89, 90, 100):
@@ -250,10 +260,7 @@ def ingest_vectors() -> Dict[str, Any]:
         "src/public_key_validator.py",
         "docs/THREAT_MODEL.md",
     ]
-    secret_file_cases = [
-        {"path": p, "expected": is_secret_file(p)}
-        for p in secret_file_inputs
-    ]
+    secret_file_cases = [{"path": p, "expected": is_secret_file(p)} for p in secret_file_inputs]
 
     junk_dir_inputs = [
         ".git",
@@ -283,10 +290,7 @@ def ingest_vectors() -> Dict[str, Any]:
         "target_helpers",
         "repo\\src\\",
     ]
-    junk_dir_cases = [
-        {"dirname": d, "expected": is_junk_dir(d)}
-        for d in junk_dir_inputs
-    ]
+    junk_dir_cases = [{"dirname": d, "expected": is_junk_dir(d)} for d in junk_dir_inputs]
 
     # Secret-shaped test inputs are stored as `text_parts` lists whose individual pieces
     # are non-matching prefixes/suffixes, joined at runtime via "".join(text_parts).
@@ -691,11 +695,13 @@ def verify_loop_vectors() -> Dict[str, Any]:
         except CodecError:
             err_raised = True
         assert err_raised, f"Expected CodecError for {cid}"
-        codec_invalid_envelope_cases.append({
-            "id": cid,
-            "envelope": env,
-            "expected_error": "CodecError",
-        })
+        codec_invalid_envelope_cases.append(
+            {
+                "id": cid,
+                "envelope": env,
+                "expected_error": "CodecError",
+            }
+        )
 
     nonce = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
     hmac_key = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
@@ -743,9 +749,7 @@ def verify_loop_vectors() -> Dict[str, Any]:
     valid_pass_stdout = format_authenticated_verdict_frame(pass_payload, hmac_key)
     valid_fail_stdout = format_authenticated_verdict_frame(fail_payload, hmac_key)
     forged_no_mac_stdout = (
-        "\n---PAI_VERDICT_START---\n"
-        + json.dumps(pass_payload, sort_keys=True)
-        + "\n---PAI_VERDICT_END---\n"
+        "\n---PAI_VERDICT_START---\n" + json.dumps(pass_payload, sort_keys=True) + "\n---PAI_VERDICT_END---\n"
     )
     forged_wrong_key_stdout = format_authenticated_verdict_frame(pass_payload, wrong_key)
     tampered_after_sign_stdout = valid_fail_stdout.replace('"status": "FAIL"', '"status": "PASS"')
@@ -758,9 +762,7 @@ def verify_loop_vectors() -> Dict[str, Any]:
     unparseable_json_stdout = "\n---PAI_VERDICT_START---\n{not valid json\n---PAI_VERDICT_END---\n"
     mutated_hash_stdout = format_authenticated_verdict_frame(mutated_hash_payload, hmac_key)
     reversed_markers_stdout = (
-        "\n---PAI_VERDICT_END---\n"
-        + json.dumps(pass_payload, sort_keys=True)
-        + "\n---PAI_VERDICT_START---\n"
+        "\n---PAI_VERDICT_END---\n" + json.dumps(pass_payload, sort_keys=True) + "\n---PAI_VERDICT_START---\n"
     )
     duplicate_json_key_stdout = (
         "\n---PAI_VERDICT_START---\n"
@@ -779,21 +781,102 @@ def verify_loop_vectors() -> Dict[str, Any]:
     )
 
     verdict_raw_cases = [
-        ("vf_01_valid_pass", valid_pass_stdout, nonce, hmac_key, ("test_basic", "test_pai_canonical_examples"), expected_suite_hash, 0, "ok"),
-        ("vf_02_valid_fail", valid_fail_stdout, nonce, hmac_key, ("test_basic", "test_pai_canonical_examples"), expected_suite_hash, 1, "ok"),
+        (
+            "vf_01_valid_pass",
+            valid_pass_stdout,
+            nonce,
+            hmac_key,
+            ("test_basic", "test_pai_canonical_examples"),
+            expected_suite_hash,
+            0,
+            "ok",
+        ),
+        (
+            "vf_02_valid_fail",
+            valid_fail_stdout,
+            nonce,
+            hmac_key,
+            ("test_basic", "test_pai_canonical_examples"),
+            expected_suite_hash,
+            1,
+            "ok",
+        ),
         ("vf_03_forged_missing_mac", forged_no_mac_stdout, nonce, hmac_key, ("test_basic",), None, 0, "ok"),
         ("vf_04_forged_wrong_hmac_key", forged_wrong_key_stdout, nonce, hmac_key, ("test_basic",), None, 0, "ok"),
-        ("vf_05_tampered_status_after_signing", tampered_after_sign_stdout, nonce, hmac_key, ("test_basic",), None, 0, "ok"),
+        (
+            "vf_05_tampered_status_after_signing",
+            tampered_after_sign_stdout,
+            nonce,
+            hmac_key,
+            ("test_basic",),
+            None,
+            0,
+            "ok",
+        ),
         ("vf_06_mismatched_session_nonce", wrong_nonce_stdout, nonce, hmac_key, ("test_basic",), None, 0, "ok"),
-        ("vf_07_multiple_verdict_frames_injected", multiple_frames_stdout, nonce, hmac_key, ("test_basic",), None, 0, "ok"),
-        ("vf_08_missing_verdict_frame_preempted", missing_frame_stdout, nonce, hmac_key, ("test_basic",), None, 1, "ok"),
+        (
+            "vf_07_multiple_verdict_frames_injected",
+            multiple_frames_stdout,
+            nonce,
+            hmac_key,
+            ("test_basic",),
+            None,
+            0,
+            "ok",
+        ),
+        (
+            "vf_08_missing_verdict_frame_preempted",
+            missing_frame_stdout,
+            nonce,
+            hmac_key,
+            ("test_basic",),
+            None,
+            1,
+            "ok",
+        ),
         ("vf_09_unparseable_verdict_json", unparseable_json_stdout, nonce, hmac_key, ("test_basic",), None, 0, "ok"),
-        ("vf_10_mismatched_expected_test_ids", valid_pass_stdout, nonce, hmac_key, ("test_basic", "test_missing_id"), expected_suite_hash, 0, "ok"),
-        ("vf_11_test_suite_hash_mismatch", mutated_hash_stdout, nonce, hmac_key, ("test_basic", "test_pai_canonical_examples"), expected_suite_hash, 0, "ok"),
+        (
+            "vf_10_mismatched_expected_test_ids",
+            valid_pass_stdout,
+            nonce,
+            hmac_key,
+            ("test_basic", "test_missing_id"),
+            expected_suite_hash,
+            0,
+            "ok",
+        ),
+        (
+            "vf_11_test_suite_hash_mismatch",
+            mutated_hash_stdout,
+            nonce,
+            hmac_key,
+            ("test_basic", "test_pai_canonical_examples"),
+            expected_suite_hash,
+            0,
+            "ok",
+        ),
         ("vf_12_reversed_verdict_markers", reversed_markers_stdout, nonce, hmac_key, ("test_basic",), None, 0, "ok"),
-        ("vf_13_duplicate_json_key_in_verdict", duplicate_json_key_stdout, nonce, hmac_key, ("test_basic",), None, 0, "ok"),
+        (
+            "vf_13_duplicate_json_key_in_verdict",
+            duplicate_json_key_stdout,
+            nonce,
+            hmac_key,
+            ("test_basic",),
+            None,
+            0,
+            "ok",
+        ),
         ("vf_14_non_ascii_mac_in_verdict", non_ascii_mac_stdout, nonce, hmac_key, ("test_basic",), None, 0, "ok"),
-        ("vf_15_malformed_verdict_field_types", malformed_field_types_stdout, nonce, hmac_key, ("test_basic",), None, 0, "ok"),
+        (
+            "vf_15_malformed_verdict_field_types",
+            malformed_field_types_stdout,
+            nonce,
+            hmac_key,
+            ("test_basic",),
+            None,
+            0,
+            "ok",
+        ),
     ]
     verdict_frame_cases = [
         {
@@ -1091,27 +1174,29 @@ def generate_fuzz_dataset(num_cases: int, seed: int) -> Dict[str, Any]:
 
         t.cpu_count = cores
         b = t._calculate_budget(avail, load, cpu, bat)
-        tier_cases.append({
-            "input": {
-                "avail_ram_mb": round(avail, 2) if avail is not None else None,
-                "memory_load_pct": load,
-                "cpu_load_pct": round(cpu, 2) if cpu is not None else None,
-                "battery": bat,
-                "cpu_cores": cores,
-            },
-            "expected": {
-                "compute_tier": b.compute_tier,
-                "max_context_bytes": b.max_context_bytes,
-                "allow_speculation": b.allow_speculation,
-                "thread_pool_limit": b.thread_pool_limit,
-                "reasons": b.reasons,
-            },
-        })
+        tier_cases.append(
+            {
+                "input": {
+                    "avail_ram_mb": round(avail, 2) if avail is not None else None,
+                    "memory_load_pct": load,
+                    "cpu_load_pct": round(cpu, 2) if cpu is not None else None,
+                    "battery": bat,
+                    "cpu_cores": cores,
+                },
+                "expected": {
+                    "compute_tier": b.compute_tier,
+                    "max_context_bytes": b.max_context_bytes,
+                    "allow_speculation": b.allow_speculation,
+                    "thread_pool_limit": b.thread_pool_limit,
+                    "reasons": b.reasons,
+                },
+            }
+        )
 
     # Fuzz URL cases - specifically target embedded IPv4 in IPv6, transition mechanisms, port leading zeros
     url_cases = []
     sample_schemes = ["http", "https", "HTTP", "HTTPS", "ftp", "gopher", "file", "ws", ""]
-    
+
     # Pool of IPv4 targets (blocked and public)
     target_v4s = [
         ("127.0.0.1", "7f00:1"),
@@ -1132,15 +1217,51 @@ def generate_fuzz_dataset(num_cases: int, seed: int) -> Dict[str, Any]:
     ]
 
     base_ips = [
-        "8.8.8.8", "1.1.1.1", "127.0.0.1", "10.0.0.1", "192.168.1.1", "169.254.169.254",
-        "0.0.0.0", "224.0.0.1", "240.0.0.1", "255.255.255.255", "100.64.0.1",
-        "192.0.2.1", "198.51.100.1", "203.0.113.1", "192.88.99.1",
-        "[::1]", "[::]", "[fe80::1]", "[fc00::1]", "[fec0::1]", "[2001::1]",
-        "[2606:4700:4700::1111]", "[2001:db8::1]", "[100::1]",
-        "2130706433", "0x7f.1", "127.1", "0177.0.0.1", "8.8.8.8:80",
+        "8.8.8.8",
+        "1.1.1.1",
+        "127.0.0.1",
+        "10.0.0.1",
+        "192.168.1.1",
+        "169.254.169.254",
+        "0.0.0.0",
+        "224.0.0.1",
+        "240.0.0.1",
+        "255.255.255.255",
+        "100.64.0.1",
+        "192.0.2.1",
+        "198.51.100.1",
+        "203.0.113.1",
+        "192.88.99.1",
+        "[::1]",
+        "[::]",
+        "[fe80::1]",
+        "[fc00::1]",
+        "[fec0::1]",
+        "[2001::1]",
+        "[2606:4700:4700::1111]",
+        "[2001:db8::1]",
+        "[100::1]",
+        "2130706433",
+        "0x7f.1",
+        "127.1",
+        "0177.0.0.1",
+        "8.8.8.8:80",
     ]
 
-    sample_ports = ["", ":80", ":443", ":080", ":00080", ":0443", ":00443", ":8080", ":0", ":65535", ":65536", ":invalid"]
+    sample_ports = [
+        "",
+        ":80",
+        ":443",
+        ":080",
+        ":00080",
+        ":0443",
+        ":00443",
+        ":8080",
+        ":0",
+        ":65535",
+        ":65536",
+        ":invalid",
+    ]
 
     for _ in range(num_cases - half):
         scheme = rng.choice(sample_schemes)
@@ -1209,47 +1330,158 @@ def generate_fuzz_dataset(num_cases: int, seed: int) -> Dict[str, Any]:
     envelope_cases = []
 
     sample_dirs = [
-        "", "src", "config", "keys", ".aws", ".ssh", ".gnupg", ".docker", "docker", ".kube",
-        "docs", "research", "Nested/Sub", "සිංහල_dir", "dir*wild",
+        "",
+        "src",
+        "config",
+        "keys",
+        ".aws",
+        ".ssh",
+        ".gnupg",
+        ".docker",
+        "docker",
+        ".kube",
+        "docs",
+        "research",
+        "Nested/Sub",
+        "සිංහල_dir",
+        "dir*wild",
     ]
     sample_basenames = [
-        ".env", ".env.prod", ".ENV.LOCAL", ".env*backup", "server.pem", "id_rsa", "id_rsa*x",
-        "id_ed25519_deploy", "id_dsa*test", "private.key", "cert.pfx", "store.p12", "vault.kdbx",
-        "credentials.json", "service-account-dev.json", "service-account*prod.json",
-        "service_account_1.json", "config", "config.json", ".npmrc", ".netrc", ".git-credentials",
-        ".pypirc", ".htpasswd", "main.tfstate", "state.tfstate.backup", "secrets.yaml",
-        "secrets.yml", "token.txt", "data.enc", "main.py", "ingest.rs", "README.md",
-        "env_helper.py", "public_key_utils.py", "සිංහල_ගොනුව.py",
+        ".env",
+        ".env.prod",
+        ".ENV.LOCAL",
+        ".env*backup",
+        "server.pem",
+        "id_rsa",
+        "id_rsa*x",
+        "id_ed25519_deploy",
+        "id_dsa*test",
+        "private.key",
+        "cert.pfx",
+        "store.p12",
+        "vault.kdbx",
+        "credentials.json",
+        "service-account-dev.json",
+        "service-account*prod.json",
+        "service_account_1.json",
+        "config",
+        "config.json",
+        ".npmrc",
+        ".netrc",
+        ".git-credentials",
+        ".pypirc",
+        ".htpasswd",
+        "main.tfstate",
+        "state.tfstate.backup",
+        "secrets.yaml",
+        "secrets.yml",
+        "token.txt",
+        "data.enc",
+        "main.py",
+        "ingest.rs",
+        "README.md",
+        "env_helper.py",
+        "public_key_utils.py",
+        "සිංහල_ගොනුව.py",
     ]
     sample_junk_names = [
-        ".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build",
-        ".tox", ".idea", ".vscode", "target", ".pytest_cache", ".mypy_cache",
-        ".ruff_cache", ".coverage", ".coverage*1", "htmlcov", "src", "core", "docs",
-        "target_utils", "සිංහල",
+        ".git",
+        "node_modules",
+        "__pycache__",
+        ".venv",
+        "venv",
+        "dist",
+        "build",
+        ".tox",
+        ".idea",
+        ".vscode",
+        "target",
+        ".pytest_cache",
+        ".mypy_cache",
+        ".ruff_cache",
+        ".coverage",
+        ".coverage*1",
+        "htmlcov",
+        "src",
+        "core",
+        "docs",
+        "target_utils",
+        "සිංහල",
     ]
     sample_file_paths = [
-        "src/auth.py", "src/settings.py", "src/client.js", "config/app.env",
-        "config/db.ini", "config/service.yaml", "config/settings.toml",
-        "config/app.properties", None,
+        "src/auth.py",
+        "src/settings.py",
+        "src/client.js",
+        "config/app.env",
+        "config/db.ini",
+        "config/service.yaml",
+        "config/settings.toml",
+        "config/app.properties",
+        None,
     ]
     sample_cred_keys = [
-        "password", "db_password", "user_passwd", "api_key", "service_apikey",
-        "secret_key", "aws_secret_access_key", "access_token", "auth_token",
-        "jwt_secret", "export_password", "password_hash", "password_field",
-        "api_key_validator", "password_policy", "normal_variable",
-        "pas\u017fword", "db_pas\u017fword", "ap\u0130_key", "ap\u0131_key",
-        "secret_\u212aey", "access_to\u212aen",
+        "password",
+        "db_password",
+        "user_passwd",
+        "api_key",
+        "service_apikey",
+        "secret_key",
+        "aws_secret_access_key",
+        "access_token",
+        "auth_token",
+        "jwt_secret",
+        "export_password",
+        "password_hash",
+        "password_field",
+        "api_key_validator",
+        "password_policy",
+        "normal_variable",
+        "pas\u017fword",
+        "db_pas\u017fword",
+        "ap\u0130_key",
+        "ap\u0131_key",
+        "secret_\u212aey",
+        "access_to\u212aen",
     ]
     sample_cred_vals = [
-        "SuperSecret99!_live", "ProdDbPass99!xyz", "changeme", "postgres",
-        "your_api_key", "${DB_PASSWORD}", "os.environ['KEY']", "get_password()",
-        "user_input_password", "userInput", "short", "********", "<placeholder>",
-        "1234567890abcdef!", "සිංහල_රහස_99", "සිංහල_විචල්‍යය",
+        "SuperSecret99!_live",
+        "ProdDbPass99!xyz",
+        "changeme",
+        "postgres",
+        "your_api_key",
+        "${DB_PASSWORD}",
+        "os.environ['KEY']",
+        "get_password()",
+        "user_input_password",
+        "userInput",
+        "short",
+        "********",
+        "<placeholder>",
+        "1234567890abcdef!",
+        "සිංහල_රහස_99",
+        "සිංහල_විචල්‍යය",
     ]
     boundary_glue = [
-        "", " ", "'", '"', "=", ":", "-", "+",
-        "ා", "ි", "්", "ෞ", "\u200d", "\u200c", "ක", "සිංහල",
-        "_", "a", "Z", "9",
+        "",
+        " ",
+        "'",
+        '"',
+        "=",
+        ":",
+        "-",
+        "+",
+        "ා",
+        "ි",
+        "්",
+        "ෞ",
+        "\u200d",
+        "\u200c",
+        "ක",
+        "සිංහල",
+        "_",
+        "a",
+        "Z",
+        "9",
     ]
 
     for idx in range(ingest_fuzz_count):
@@ -1319,12 +1551,14 @@ def generate_fuzz_dataset(num_cases: int, seed: int) -> Dict[str, Any]:
             parts = [f"{sin_prefix}\n", "# නම: සිංහල\n"]
 
         joined_txt = "".join(parts)
-        secret_content_cases.append({
-            "id": f"fuzz_sec_{idx}",
-            "file_path": fp,
-            "text_parts": parts,
-            "expected": scan_secret_content(joined_txt, file_path=fp),
-        })
+        secret_content_cases.append(
+            {
+                "id": f"fuzz_sec_{idx}",
+                "file_path": fp,
+                "text_parts": parts,
+                "expected": scan_secret_content(joined_txt, file_path=fp),
+            }
+        )
 
         # 4. Sanitize terminal output (including incomplete/mutated escapes & combining marks)
         term_fragments = [
@@ -1348,11 +1582,13 @@ def generate_fuzz_dataset(num_cases: int, seed: int) -> Dict[str, Any]:
             "🚀✨",
         ]
         raw_term = "".join(rng.choices(term_fragments, k=rng.randint(2, 8)))
-        sanitize_terminal_cases.append({
-            "id": f"fuzz_term_{idx}",
-            "input": raw_term,
-            "expected": sanitize_terminal_output(raw_term),
-        })
+        sanitize_terminal_cases.append(
+            {
+                "id": f"fuzz_term_{idx}",
+                "input": raw_term,
+                "expected": sanitize_terminal_output(raw_term),
+            }
+        )
 
         # 5. Sanitize text content (with multi-byte chars across truncation boundary)
         max_ll = rng.choice([1, 5, 10, 25, 100])
@@ -1360,12 +1596,14 @@ def generate_fuzz_dataset(num_cases: int, seed: int) -> Dict[str, Any]:
         line_b = "".join(rng.choices("xyz_sinhala_සිංහල\u200dා", k=rng.randint(0, 30)))
         nl = rng.choice(["\n", "\r\n", "\r"])
         raw_text = f"{line_a}{nl}{line_b}"
-        sanitize_text_cases.append({
-            "id": f"fuzz_txt_{idx}",
-            "raw_utf8": raw_text,
-            "max_line_length": max_ll,
-            "expected": sanitize_text_content(raw_text.encode("utf-8"), max_line_length=max_ll),
-        })
+        sanitize_text_cases.append(
+            {
+                "id": f"fuzz_txt_{idx}",
+                "raw_utf8": raw_text,
+                "max_line_length": max_ll,
+                "expected": sanitize_text_content(raw_text.encode("utf-8"), max_line_length=max_ll),
+            }
+        )
 
         # 6. Sanitize header & 7. Envelope (with partial/overlapping markers and Unicode whitespace)
         nonce = f"{rng.getrandbits(64):016x}"
@@ -1378,11 +1616,13 @@ def generate_fuzz_dataset(num_cases: int, seed: int) -> Dict[str, Any]:
             "--- UNTRUSTED DATA BEGIN without closing dashes",
         ]
         hdr = rng.choice(hdr_choices)
-        sanitize_header_cases.append({
-            "id": f"fuzz_hdr_{idx}",
-            "header": hdr,
-            "expected": sanitize_header(hdr),
-        })
+        sanitize_header_cases.append(
+            {
+                "id": f"fuzz_hdr_{idx}",
+                "header": hdr,
+                "expected": sanitize_header(hdr),
+            }
+        )
 
         body = (
             f"line 1 [{nonce}] සිංහල\n"
@@ -1391,14 +1631,16 @@ def generate_fuzz_dataset(num_cases: int, seed: int) -> Dict[str, Any]:
             "--- UNTRUSTED DATA END unclosed\n"
             "normal body"
         )
-        envelope_cases.append({
-            "id": f"fuzz_env_{idx}",
-            "content": body,
-            "header": hdr,
-            "nonce": nonce,
-            "expected_defanged": defang_envelope_markers(body, nonce=nonce),
-            "expected_envelope": wrap_untrusted_envelope(body, header=hdr, nonce=nonce),
-        })
+        envelope_cases.append(
+            {
+                "id": f"fuzz_env_{idx}",
+                "content": body,
+                "header": hdr,
+                "nonce": nonce,
+                "expected_defanged": defang_envelope_markers(body, nonce=nonce),
+                "expected_envelope": wrap_untrusted_envelope(body, header=hdr, nonce=nonce),
+            }
+        )
 
     # Fuzz Verify-Loop cases (Slice 2):
     # 1. Tagged value codec raw JSON envelopes (valid recursive values + structural/type/bound mutations)
@@ -1422,16 +1664,55 @@ def generate_fuzz_dataset(num_cases: int, seed: int) -> Dict[str, Any]:
         if kind_t == "int":
             return rng.choice([0, 1, -1, 42, -999999, MAX_INT64, MIN_INT64, rng.randint(-10000, 10000)])
         if kind_t == "float":
-            return rng.choice([
-                0.0, -0.0, 1.0, -1.0, -2.5, 3.14159265, float("nan"), float("inf"), float("-inf"),
-                1e22, -1e22, 1e16, -1e16, 1e-05, -1e-05, 1e-04, -1e-04, 1.25e-05, -1.25e-05,
-                1e15, -1e15, 5e-324, -5e-324, 1.7976931348623157e+308, 2.2250738585072014e-308,
-            ])
+            return rng.choice(
+                [
+                    0.0,
+                    -0.0,
+                    1.0,
+                    -1.0,
+                    -2.5,
+                    3.14159265,
+                    float("nan"),
+                    float("inf"),
+                    float("-inf"),
+                    1e22,
+                    -1e22,
+                    1e16,
+                    -1e16,
+                    1e-05,
+                    -1e-05,
+                    1e-04,
+                    -1e-04,
+                    1.25e-05,
+                    -1.25e-05,
+                    1e15,
+                    -1e15,
+                    5e-324,
+                    -5e-324,
+                    1.7976931348623157e308,
+                    2.2250738585072014e-308,
+                ]
+            )
         if kind_t == "str":
-            return rng.choice([
-                "", "hello", "සිංහල\u200dා", "t", "v", "line1\nline2", "🚀✨",
-                "\uff5a", "\U0001f680", "\\ud800", "\\n\\t\\r", "\u200c", "\u200d", "සිංහල\u0dd2", "pasſword",
-            ])
+            return rng.choice(
+                [
+                    "",
+                    "hello",
+                    "සිංහල\u200dා",
+                    "t",
+                    "v",
+                    "line1\nline2",
+                    "🚀✨",
+                    "\uff5a",
+                    "\U0001f680",
+                    "\\ud800",
+                    "\\n\\t\\r",
+                    "\u200c",
+                    "\u200d",
+                    "සිංහල\u0dd2",
+                    "pasſword",
+                ]
+            )
         if kind_t == "none":
             return None
         if kind_t == "bytes":
@@ -1468,8 +1749,8 @@ def generate_fuzz_dataset(num_cases: int, seed: int) -> Dict[str, Any]:
         '{"t": "int", "v": 1, "extra": null}',
         '{"t": "int"}',
         '{"v": 1}',
-        '{}',
-        '[]',
+        "{}",
+        "[]",
         '"not_an_object"',
         '{"t": "unknown_tag", "v": 1}',
         '{"t": 123, "v": 1}',
@@ -1527,10 +1808,20 @@ def generate_fuzz_dataset(num_cases: int, seed: int) -> Dict[str, Any]:
             raw_json = json.dumps(encode_value(val), sort_keys=rng.choice([True, False]))
             if rng.random() < 0.35:
                 # Random character edits and structural mutations on valid text
-                edit_choice = rng.choice([
-                    "bom", "lone_surrogate", "raw_control", "char_insert", "char_delete",
-                    "char_replace", "dup_key", "trailing_comma", "extra_key", "truncate"
-                ])
+                edit_choice = rng.choice(
+                    [
+                        "bom",
+                        "lone_surrogate",
+                        "raw_control",
+                        "char_insert",
+                        "char_delete",
+                        "char_replace",
+                        "dup_key",
+                        "trailing_comma",
+                        "extra_key",
+                        "truncate",
+                    ]
+                )
                 if edit_choice == "bom":
                     raw_json = "\ufeff" + raw_json
                 elif edit_choice == "lone_surrogate" and len(raw_json) > 5:
@@ -1541,18 +1832,20 @@ def generate_fuzz_dataset(num_cases: int, seed: int) -> Dict[str, Any]:
                     raw_json = raw_json[:pos] + chr(rng.randint(0, 31)) + raw_json[pos:]
                 elif edit_choice == "char_insert" and len(raw_json) > 2:
                     pos = rng.randint(0, len(raw_json))
-                    ch = rng.choice([" ", "\t", "\r", "\n", ",", ":", "{", "}", "[", "]", '"', "a", "0", "-", ".", "e", "+"])
+                    ch = rng.choice(
+                        [" ", "\t", "\r", "\n", ",", ":", "{", "}", "[", "]", '"', "a", "0", "-", ".", "e", "+"]
+                    )
                     raw_json = raw_json[:pos] + ch + raw_json[pos:]
                 elif edit_choice == "char_delete" and len(raw_json) > 3:
                     pos = rng.randint(0, len(raw_json) - 1)
-                    raw_json = raw_json[:pos] + raw_json[pos + 1:]
+                    raw_json = raw_json[:pos] + raw_json[pos + 1 :]
                 elif edit_choice == "char_replace" and len(raw_json) > 3:
                     pos = rng.randint(0, len(raw_json) - 1)
-                    raw_json = raw_json[:pos] + rng.choice(["_", "X", "0", "-", "\0"]) + raw_json[pos + 1:]
+                    raw_json = raw_json[:pos] + rng.choice(["_", "X", "0", "-", "\0"]) + raw_json[pos + 1 :]
                 elif edit_choice == "dup_key":
                     raw_json = raw_json.replace('"t":', '"t": "int", "t":', 1)
                 elif edit_choice == "trailing_comma":
-                    raw_json = raw_json.replace('}', ', }', 1)
+                    raw_json = raw_json.replace("}", ", }", 1)
                 elif edit_choice == "extra_key":
                     raw_json = raw_json[:-1] + ', "extra": 1}'
                 elif edit_choice == "truncate":
@@ -1570,23 +1863,27 @@ def generate_fuzz_dataset(num_cases: int, seed: int) -> Dict[str, Any]:
             exp_py_type = None
             re_enc_json = None
 
-        codec_envelope_json_cases.append({
-            "id": f"fuzz_codec_json_{idx}",
-            "raw_json": raw_json,
-            "expected_ok": exp_ok,
-            "expected_python_type": exp_py_type,
-            "expected_re_encoded_json": re_enc_json,
-        })
+        codec_envelope_json_cases.append(
+            {
+                "id": f"fuzz_codec_json_{idx}",
+                "raw_json": raw_json,
+                "expected_ok": exp_ok,
+                "expected_python_type": exp_py_type,
+                "expected_re_encoded_json": re_enc_json,
+            }
+        )
 
         # 2. Verdict frame case (valid + mutated)
         p_nonce = f"{rng.getrandbits(128):032x}"
         p_key = f"{rng.getrandbits(128):032x}"
         exp_hash = f"{rng.getrandbits(128):032x}" if rng.random() < 0.7 else None
-        exp_ids = rng.choice([
-            ["test_one"],
-            ["test_basic", "test_pai_canonical_examples"],
-            [],
-        ])
+        exp_ids = rng.choice(
+            [
+                ["test_one"],
+                ["test_basic", "test_pai_canonical_examples"],
+                [],
+            ]
+        )
         disc = rng.choice([0, 1, 2, 3])
         exec_c = disc if rng.random() < 0.8 else max(0, disc - 1)
         fail_c = rng.choice([0, 0, 1])
@@ -1605,7 +1902,13 @@ def generate_fuzz_dataset(num_cases: int, seed: int) -> Dict[str, Any]:
             "errors": err_c,
             "executed_test_ids": exp_ids if rng.random() < 0.8 else ["test_other"],
             "failures": (
-                [{"test_id": "test_one", "type": rng.choice(["AssertionError", "ValueError"]), "message": "සිංහල assert 1 == 2"}]
+                [
+                    {
+                        "test_id": "test_one",
+                        "type": rng.choice(["AssertionError", "ValueError"]),
+                        "message": "සිංහල assert 1 == 2",
+                    }
+                ]
                 if fail_c > 0
                 else []
             ),
@@ -1628,9 +1931,7 @@ def generate_fuzz_dataset(num_cases: int, seed: int) -> Dict[str, Any]:
         elif v_mut < 0.30:
             # Reversed markers
             stdout_frame = (
-                "\n---PAI_VERDICT_END---\n"
-                + json.dumps(base_payload, sort_keys=True)
-                + "\n---PAI_VERDICT_START---\n"
+                "\n---PAI_VERDICT_END---\n" + json.dumps(base_payload, sort_keys=True) + "\n---PAI_VERDICT_START---\n"
             )
         elif v_mut < 0.38:
             # Multiple frames
@@ -1640,14 +1941,16 @@ def generate_fuzz_dataset(num_cases: int, seed: int) -> Dict[str, Any]:
             stdout_frame = "user debug output සිංහල\n---PAI_VERDICT_START_PARTIAL\n"
         elif v_mut < 0.54:
             # Non-ASCII or non-string MAC or bad count type
-            bad_variant = rng.choice([
-                json.dumps({**base_payload, "mac": "සිංහල"}, sort_keys=True),
-                json.dumps({**base_payload, "mac": 12345}, sort_keys=True),
-                json.dumps({**base_payload, "discovered": True, "mac": "aa" * 32}, sort_keys=True),
-                json.dumps({**base_payload, "discovered": -1, "mac": "aa" * 32}, sort_keys=True),
-                '{"discovered": 1.5, "status": "PASS", "mac": "abcd"}',
-                "{malformed json",
-            ])
+            bad_variant = rng.choice(
+                [
+                    json.dumps({**base_payload, "mac": "සිංහල"}, sort_keys=True),
+                    json.dumps({**base_payload, "mac": 12345}, sort_keys=True),
+                    json.dumps({**base_payload, "discovered": True, "mac": "aa" * 32}, sort_keys=True),
+                    json.dumps({**base_payload, "discovered": -1, "mac": "aa" * 32}, sort_keys=True),
+                    '{"discovered": 1.5, "status": "PASS", "mac": "abcd"}',
+                    "{malformed json",
+                ]
+            )
             stdout_frame = f"\n---PAI_VERDICT_START---\n{bad_variant}\n---PAI_VERDICT_END---\n"
         elif v_mut < 0.65:
             # Prefix and suffix logs around valid frame
@@ -1662,35 +1965,52 @@ def generate_fuzz_dataset(num_cases: int, seed: int) -> Dict[str, Any]:
             exit_code=exit_c,
             res_status=res_st,
         )
-        verdict_frame_fuzz_cases.append({
-            "id": f"fuzz_vf_{idx}",
-            "stdout": stdout_frame,
-            "parent_nonce": p_nonce,
-            "parent_hmac_key": p_key,
-            "expected_test_ids": exp_ids,
-            "expected_test_hash": exp_hash,
-            "exit_code": exit_c,
-            "res_status": res_st,
-            "expected": expected_verdict,
-        })
+        verdict_frame_fuzz_cases.append(
+            {
+                "id": f"fuzz_vf_{idx}",
+                "stdout": stdout_frame,
+                "parent_nonce": p_nonce,
+                "parent_hmac_key": p_key,
+                "expected_test_ids": exp_ids,
+                "expected_test_hash": exp_hash,
+                "exit_code": exit_c,
+                "res_status": res_st,
+                "expected": expected_verdict,
+            }
+        )
 
         # 3. Canonical example extraction case (valid + hostile/edge ASTs)
-        ep_choice = rng.choice([
-            "solve", "calc_total", "score", "සිංහල", "", "_private", "open",
-            "\uff4fpen", "\uff45val", "solve\u00b2", "\u00aa", "\u2177", "a\u00b7b",
-        ])
-        header_choice = rng.choice([
-            "Write `solve(x)`.\n",
-            "Implement `def calc_total(items, tax):`\n",
-            "Write function `score`.\n",
-            "def සිංහල(n):\n",
-            "Write `සිංහල(x)`.\n",
-            "Write function `සිංහල`.\n",
-            "Task description in සිංහල.\n",
-            "def \uff4fpen(x):\n",
-            "def \uff45val(x):\n",
-            "def solve\u00b2(x):\n",
-        ])
+        ep_choice = rng.choice(
+            [
+                "solve",
+                "calc_total",
+                "score",
+                "සිංහල",
+                "",
+                "_private",
+                "open",
+                "\uff4fpen",
+                "\uff45val",
+                "solve\u00b2",
+                "\u00aa",
+                "\u2177",
+                "a\u00b7b",
+            ]
+        )
+        header_choice = rng.choice(
+            [
+                "Write `solve(x)`.\n",
+                "Implement `def calc_total(items, tax):`\n",
+                "Write function `score`.\n",
+                "def සිංහල(n):\n",
+                "Write `සිංහල(x)`.\n",
+                "Write function `සිංහල`.\n",
+                "Task description in සිංහල.\n",
+                "def \uff4fpen(x):\n",
+                "def \uff45val(x):\n",
+                "def solve\u00b2(x):\n",
+            ]
+        )
         marker_choice = rng.choice(["Example:\n", "Examples:\n"])
         sample_ex_lines = [
             "  solve([1, 2, 3]) -> 6",
@@ -1764,12 +2084,14 @@ def generate_fuzz_dataset(num_cases: int, seed: int) -> Dict[str, Any]:
         prompt_str = f"{header_choice}{marker_choice}{chosen_lines}"
         ep_arg = ep_choice if ep_choice else None
         expected_stmts = extract_example_assertions(prompt_str, entry_point=ep_arg)
-        example_extraction_fuzz_cases.append({
-            "id": f"fuzz_ex_{idx}",
-            "entry_point": ep_choice,
-            "prompt": prompt_str,
-            "expected_statements": expected_stmts,
-        })
+        example_extraction_fuzz_cases.append(
+            {
+                "id": f"fuzz_ex_{idx}",
+                "entry_point": ep_choice,
+                "prompt": prompt_str,
+                "expected_statements": expected_stmts,
+            }
+        )
 
     return {
         "tier_cases": tier_cases,
@@ -1811,6 +2133,7 @@ def run_differential_test(num_cases: int, seed: int) -> int:
     cargo_bin = os.path.expanduser(r"~/.cargo/bin")
     env["PATH"] = f"{winlibs};{cargo_bin};" + env.get("PATH", "")
     import shutil
+
     cargo_exe = shutil.which("cargo", path=env["PATH"]) or os.path.join(cargo_bin, "cargo.exe")
     cmd = [cargo_exe, "run", "--quiet", "--", "--differential", fuzz_file]
 

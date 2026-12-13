@@ -16,9 +16,8 @@ import logging
 import os
 import shutil
 import subprocess
-import sys
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 logger = logging.getLogger("build_launcher")
 
@@ -196,6 +195,7 @@ def build_launcher(
     if icon_path and Path(icon_path).is_file():
         ico_resolved = Path(icon_path).resolve()
         import tempfile
+
         temp_dir_ctx = tempfile.TemporaryDirectory(prefix="pai_launcher_rc_")
         tmp_rc_dir = Path(temp_dir_ctx.name)
         rc_file = tmp_rc_dir / "launcher.rc"

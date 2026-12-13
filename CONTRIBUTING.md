@@ -48,6 +48,17 @@ All pull requests are expected to satisfy the repository architectural invariant
 
 ## 3. Running Verification Suites Before Submitting a PR
 
+### Local Pre-Commit & Python Lint/Format (from Repository Root)
+```powershell
+pip install pre-commit ruff==0.17.6
+pre-commit install
+pre-commit run --all-files
+
+ruff check --select E9,F601,F821,F823 .
+ruff check --force-exclude <changed_files.py>
+ruff format --check --force-exclude <changed_files.py>
+```
+
 ### Python Research & Policy Suites
 ```powershell
 cd research

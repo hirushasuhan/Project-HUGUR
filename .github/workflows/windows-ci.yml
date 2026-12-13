@@ -7,6 +7,51 @@ on:
     branches: [ master, main, build-stage ]
 
 jobs:
+  python-lint:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'  # Pinned CI Python runtime (Finding DZ)
+
+      - name: Install pinned Ruff
+        run: |
+          python -m pip install --upgrade pip
+          pip install ruff==0.17.6
+
+      - name: Repo-Wide Critical Python Bug Check (E9, F601, F821, F823)
+        run: |
+          ruff check --select E9,F601,F821,F823 .
+
+      - name: Diff-Based Strict Python Lint & Format Check
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            BASE_REF="${{ github.event.pull_request.base.sha }}"
+            mapfile -d '' CHANGED_PY < <(git diff -z --name-only --diff-filter=ACMR "${BASE_REF}...HEAD" -- '*.py')
+          elif [ -n "${{ github.event.before }}" ] && [ "${{ github.event.before }}" != "0000000000000000000000000000000000000000" ]; then
+            mapfile -d '' CHANGED_PY < <(git diff -z --name-only --diff-filter=ACMR "${{ github.event.before }}..HEAD" -- '*.py')
+          else
+            CHANGED_PY=()
+          fi
+
+          if [ "${#CHANGED_PY[@]}" -eq 0 ]; then
+            echo "No changed Python files in diff; skipping diff-based Ruff lint/format check."
+            exit 0
+          fi
+
+          printf 'Checking %d changed Python file(s):\n' "${#CHANGED_PY[@]}"
+          printf '  %s\n' "${CHANGED_PY[@]}"
+          ruff check --force-exclude "${CHANGED_PY[@]}"
+          ruff format --check --force-exclude "${CHANGED_PY[@]}"
+
   python-research:
     runs-on: windows-latest
     steps:

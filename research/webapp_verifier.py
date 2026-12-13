@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import asdict, dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Tuple
 from urllib.parse import urlparse
 
 if __package__ == "research":
@@ -30,7 +30,7 @@ _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 class WebVerificationReport:
     ok: bool
     url: str
-    engine: str                     # "playwright" | "loopback_http_fallback" | "blocked"
+    engine: str  # "playwright" | "loopback_http_fallback" | "blocked"
     status_code: int = 0
     title: str = ""
     console_errors: List[str] = field(default_factory=list)

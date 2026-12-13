@@ -33,18 +33,18 @@ import re
 import secrets
 import stat
 import sys
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple, Union
 
 # -----------------------------------------------------------------------------
 # Ingestion Limits & Defaults
 # -----------------------------------------------------------------------------
-DEFAULT_MAX_FILE_SIZE: int = 1_048_576      # 1 MB per file
-DEFAULT_MAX_TOTAL_BYTES: int = 10_485_760   # 10 MB per run
-DEFAULT_MAX_FILE_COUNT: int = 500           # 500 files per run
-DEFAULT_MAX_DEPTH: int = 10                 # 10 subfolder levels
-DEFAULT_MAX_LINE_LENGTH: int = 4096         # 4096 chars per line
-DEFAULT_MAX_REJECTIONS_PER_REASON: int = 20 # Bounded rejections per reason code
-DEFAULT_MAX_TOTAL_REJECTIONS: int = 500     # Bounded total rejections list size
+DEFAULT_MAX_FILE_SIZE: int = 1_048_576  # 1 MB per file
+DEFAULT_MAX_TOTAL_BYTES: int = 10_485_760  # 10 MB per run
+DEFAULT_MAX_FILE_COUNT: int = 500  # 500 files per run
+DEFAULT_MAX_DEPTH: int = 10  # 10 subfolder levels
+DEFAULT_MAX_LINE_LENGTH: int = 4096  # 4096 chars per line
+DEFAULT_MAX_REJECTIONS_PER_REASON: int = 20  # Bounded rejections per reason code
+DEFAULT_MAX_TOTAL_REJECTIONS: int = 500  # Bounded total rejections list size
 
 DEFAULT_SECRET_DENY_PATTERNS: Tuple[str, ...] = (
     ".env",
@@ -334,7 +334,10 @@ def is_secret_file(
 _SECRET_CONTENT_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
     ("pem_private_key", re.compile(r"-----BEGIN (?:RSA |DSA |EC |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY-----")),
     ("aws_access_key", re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b", re.ASCII)),
-    ("github_token", re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36}\b|\bgithub_pat_[A-Za-z0-9_]{22,}\b", re.ASCII)),
+    (
+        "github_token",
+        re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36}\b|\bgithub_pat_[A-Za-z0-9_]{22,}\b", re.ASCII),
+    ),
     ("api_secret_key", re.compile(r"\bsk-(?:proj-|ant-api03-)?[A-Za-z0-9_-]{20,}\b", re.ASCII)),
     ("slack_token", re.compile(r"\bxox[baprs]-[0-9A-Za-z-]{10,}\b", re.ASCII)),
     ("google_api_key", re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b", re.ASCII)),
@@ -400,41 +403,43 @@ _DB_URL_PASSWORD_RE = re.compile(
     re.IGNORECASE | re.ASCII,
 )
 
-_BENIGN_CREDENTIAL_VALUES = frozenset({
-    "none",
-    "null",
-    "true",
-    "false",
-    "changeme",
-    "password",
-    "secret",
-    "apikey",
-    "api_key",
-    "your_api_key",
-    "your-api-key",
-    "your_password",
-    "your-password",
-    "your_secret",
-    "your_token",
-    "example",
-    "dummy",
-    "placeholder",
-    "redacted",
-    "todo",
-    "fixme",
-    "test",
-    "testing",
-    "mock",
-    "sample",
-    "default",
-    "empty",
-    "unknown",
-    "unverified",
-    "postgres",
-    "admin",
-    "guest",
-    "root",
-})
+_BENIGN_CREDENTIAL_VALUES = frozenset(
+    {
+        "none",
+        "null",
+        "true",
+        "false",
+        "changeme",
+        "password",
+        "secret",
+        "apikey",
+        "api_key",
+        "your_api_key",
+        "your-api-key",
+        "your_password",
+        "your-password",
+        "your_secret",
+        "your_token",
+        "example",
+        "dummy",
+        "placeholder",
+        "redacted",
+        "todo",
+        "fixme",
+        "test",
+        "testing",
+        "mock",
+        "sample",
+        "default",
+        "empty",
+        "unknown",
+        "unverified",
+        "postgres",
+        "admin",
+        "guest",
+        "root",
+    }
+)
 
 _BENIGN_CREDENTIAL_PREFIXES = (
     "os.environ",
@@ -608,11 +613,51 @@ def wrap_untrusted_envelope(
 
 
 _QUESTION_STOP_WORDS: Set[str] = {
-    "what", "are", "the", "main", "and", "in", "of", "to", "for", "how",
-    "is", "with", "from", "that", "this", "does", "why", "which", "when",
-    "where", "who", "by", "on", "at", "an", "as", "be", "or", "it", "can",
-    "explain", "describe", "tell", "me", "about", "defined", "used",
-    "ekak", "eke", "eka", "gana", "monawada", "kohomada", "kiyanna", "thiyena",
+    "what",
+    "are",
+    "the",
+    "main",
+    "and",
+    "in",
+    "of",
+    "to",
+    "for",
+    "how",
+    "is",
+    "with",
+    "from",
+    "that",
+    "this",
+    "does",
+    "why",
+    "which",
+    "when",
+    "where",
+    "who",
+    "by",
+    "on",
+    "at",
+    "an",
+    "as",
+    "be",
+    "or",
+    "it",
+    "can",
+    "explain",
+    "describe",
+    "tell",
+    "me",
+    "about",
+    "defined",
+    "used",
+    "ekak",
+    "eke",
+    "eka",
+    "gana",
+    "monawada",
+    "kohomada",
+    "kiyanna",
+    "thiyena",
 }
 
 
@@ -671,9 +716,7 @@ def _question_overlap_sort_key(
 
     fname_compound_hits = sum(1 for c in compounds if c in base_name or c in norm_path)
     fname_word_hits = sum(1 for w in words if w in base_name or w in norm_path)
-    content_hits = sum(1 for c in compounds if c in text_lower) + sum(
-        1 for w in words if w in text_lower
-    )
+    content_hits = sum(1 for c in compounds if c in text_lower) + sum(1 for w in words if w in text_lower)
 
     return (
         -fname_compound_hits,
@@ -809,9 +852,28 @@ def _lossy_utf8(s: str) -> str:
 
 
 RESERVED_DEVICE_NAMES: Set[str] = {
-    "CON", "PRN", "AUX", "NUL",
-    "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
-    "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    "CON",
+    "PRN",
+    "AUX",
+    "NUL",
+    "COM1",
+    "COM2",
+    "COM3",
+    "COM4",
+    "COM5",
+    "COM6",
+    "COM7",
+    "COM8",
+    "COM9",
+    "LPT1",
+    "LPT2",
+    "LPT3",
+    "LPT4",
+    "LPT5",
+    "LPT6",
+    "LPT7",
+    "LPT8",
+    "LPT9",
 }
 
 
@@ -882,7 +944,12 @@ def ingest_file(
     # 0. Fast-path filename validity check (reject lone surrogates, unencodable UTF-8, or NTFS ADS colons)
     # Must run before os.path.realpath/os.path.abspath because on POSIX (Linux), os.path.realpath
     # encodes filenames using strict UTF-8 and crashes with UnicodeEncodeError on lone surrogates.
-    if _is_invalid_filename(basename) or _is_invalid_filename(file_path) or has_ads_colon(basename) or has_ads_colon(file_path):
+    if (
+        _is_invalid_filename(basename)
+        or _is_invalid_filename(file_path)
+        or has_ads_colon(basename)
+        or has_ads_colon(file_path)
+    ):
         rel_display = file_path
         if root_path is not None and os.path.isabs(file_path):
             try:
@@ -941,9 +1008,7 @@ def ingest_file(
         else:
             cwd_candidate = os.path.abspath(file_path)
             try:
-                is_under_root = (
-                    os.path.commonpath([canonical_root, cwd_candidate]) == canonical_root
-                )
+                is_under_root = os.path.commonpath([canonical_root, cwd_candidate]) == canonical_root
             except ValueError:
                 is_under_root = False
             if is_under_root and os.path.lexists(cwd_candidate):
@@ -1031,7 +1096,11 @@ def ingest_file(
         )
 
     # 5. Secrets hygiene check
-    if is_secret_file(file_path, deny_patterns) or is_secret_file(abs_target, deny_patterns) or is_secret_file(real_target, deny_patterns):
+    if (
+        is_secret_file(file_path, deny_patterns)
+        or is_secret_file(abs_target, deny_patterns)
+        or is_secret_file(real_target, deny_patterns)
+    ):
         return None, IngestionRejection(
             path=rel_path,
             reason_code="SECRET_FILE",
@@ -1200,10 +1269,7 @@ def ingest_folder(
         nonlocal rejections_capped
         code = rej.reason_code
         rejection_counts[code] = rejection_counts.get(code, 0) + 1
-        if (
-            rejection_counts[code] <= max_rejections_per_reason
-            and len(rejections) < max_total_rejections
-        ):
+        if rejection_counts[code] <= max_rejections_per_reason and len(rejections) < max_total_rejections:
             rejections.append(rej)
         else:
             rejections_capped = True

@@ -16,44 +16,33 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import MagicMock, call, patch
+from typing import Optional
+from unittest.mock import MagicMock, patch
 
 RESEARCH_DIR = Path(__file__).resolve().parent.parent
 if str(RESEARCH_DIR) not in sys.path:
     sys.path.insert(0, str(RESEARCH_DIR))
 
-import shell
-from shell import (
+import shell  # noqa: E402
+from shell import (  # noqa: E402
     DEVELOPER_CREDIT,
     MAX_HISTORY_BYTES,
-    MAX_HISTORY_ITEMS,
-    PAI_ASCII_FALLBACK_LOGO,
-    PAI_UNICODE_BLOCK_LOGO,
-    SHELL_BANNER,
     SHELL_HELP,
     ThinkingSpinner,
     add_to_session_history,
     can_encode_blocks,
     check_and_apply_resize,
-    cleanup_pinned_layout,
     clear_session_history,
-    execute_subcommand,
     format_session_history,
     get_install_root_version,
     get_pinned_header_lines,
-    get_pinned_shell_notice_lines,
     get_session_history,
     get_shell_banner,
     get_shell_info_line,
-    get_shell_logo_lines,
-    get_shell_separator_line,
-    get_terminal_dimensions,
-    is_interactive_terminal,
     parse_shell_line,
     run_interactive_shell,
     setup_pinned_layout,
     should_pin_header,
-    tokenize_windows_line,
 )
 
 
@@ -77,6 +66,7 @@ class VirtualTerminalScreen:
     Simulates screen character matrix, cursor positioning (CUP), line & display erasing (ED, EL),
     DECSTBM scroll margins with VT100 cursor-home reset, and line-feed region scrolling.
     """
+
     def __init__(self, rows: int = 24, cols: int = 80):
         self.rows = rows
         self.cols = cols
@@ -217,6 +207,7 @@ class VirtualTerminalScreen:
 
 class VirtualTerminalStream(DummyStream):
     """Bridge stream connecting stdout writes directly to VirtualTerminalScreen."""
+
     def __init__(self, screen: VirtualTerminalScreen, encoding="utf-8", is_tty=True):
         super().__init__(encoding=encoding, is_tty=is_tty)
         self.screen = screen
@@ -225,6 +216,7 @@ class VirtualTerminalStream(DummyStream):
         super().write(s)
         self.screen.write(s)
         return len(s)
+
     def encoding(self) -> str:
         return self._encoding
 
@@ -235,6 +227,7 @@ class VirtualTerminalStream(DummyStream):
 class TestInteractiveShellADR014(unittest.TestCase):
     def setUp(self) -> None:
         import shell
+
         shell._active_model_override = None
         shell._session_active_project = None
         os.environ.pop("PAI_ACTIVE_MODEL", None)
@@ -242,6 +235,7 @@ class TestInteractiveShellADR014(unittest.TestCase):
 
     def tearDown(self) -> None:
         import shell
+
         shell._active_model_override = None
         shell._session_active_project = None
         os.environ.pop("PAI_ACTIVE_MODEL", None)
@@ -386,6 +380,7 @@ class TestInteractiveShellADR014(unittest.TestCase):
         self.assertEqual(argv, ["chat", "--", prompt])
 
         from pai import build_parser
+
         parser = build_parser()
         args = parser.parse_args(argv)
         self.assertEqual(args.subcommand, "chat")
@@ -431,6 +426,7 @@ class TestInteractiveShellADR014(unittest.TestCase):
         """
         # Case A: KeyboardInterrupt at prompt then /exit
         prompt_inputs = iter([KeyboardInterrupt(), "/exit"])
+
         def mock_input(_):
             val = next(prompt_inputs)
             if isinstance(val, BaseException):
@@ -503,7 +499,7 @@ class TestInteractiveShellADR014(unittest.TestCase):
         self.assertEqual(argv6, ["docs", r"C:\Users\O'Brien\notes.txt"])
 
         # 7. Finding EC: /code prompt containing single quotes inside double quotes
-        line7 = '/code "def get_greeting(): return \'hello world\'"'
+        line7 = "/code \"def get_greeting(): return 'hello world'\""
         act7, argv7 = parse_shell_line(line7)
         self.assertEqual(act7, "canonical")
         self.assertEqual(argv7, ["code", "def get_greeting(): return 'hello world'"])
@@ -565,7 +561,10 @@ class TestInteractiveShellADR014(unittest.TestCase):
         self.assertIn(" _   _  _   _   ____  _   _  ____", ascii_banner)
         self.assertIn("Model:", banner)
         self.assertIn("Endpoint: http://127.0.0.1:11434", banner)
-        self.assertIn("Note: HUGUR AI gives the model your computer's date and time. It has no web access and its knowledge ends at a training cut-off.", banner)
+        self.assertIn(
+            "Note: HUGUR AI gives the model your computer's date and time. It has no web access and its knowledge ends at a training cut-off.",
+            banner,
+        )
         self.assertIn("Stateless", banner)
 
     def test_terminal_colors_detection_and_no_escape_bytes_when_piped(self) -> None:
@@ -576,7 +575,7 @@ class TestInteractiveShellADR014(unittest.TestCase):
           - TERM='dumb' disables colors.
           - Colors enabled when simulated TTY is active: styled prompt and yellow notice.
         """
-        from shell import should_enable_color, colorize, BRIGHT_CYAN, RED, YELLOW
+        from shell import BRIGHT_CYAN, YELLOW, colorize, should_enable_color
 
         # Case A: Not a TTY -> no colors, no escape bytes
         mock_non_tty = MagicMock()
@@ -634,6 +633,7 @@ class TestInteractiveShellADR014(unittest.TestCase):
 
         # Case B: Probe fails closed -> raises SystemExit(5), verification line is NOT printed
         outputs_fail: list[str] = []
+
         def fail_closed():
             raise SystemExit(5)
 
@@ -655,12 +655,12 @@ class TestInteractiveShellADR014(unittest.TestCase):
         without invoking the reasoning model or Ollama daemon.
         """
         import datetime
+
         fake_time = datetime.datetime(2026, 10, 28, 23, 45, 12, tzinfo=datetime.timezone.utc)
         outputs: list[str] = []
         inputs = iter(["/time", "/exit"])
 
-        with patch("datetime.datetime") as mock_dt, \
-             patch("pai.main") as mock_pai_main:
+        with patch("datetime.datetime") as mock_dt, patch("pai.main") as mock_pai_main:
             mock_dt.now.return_value.astimezone.return_value = fake_time
             mock_dt.side_effect = lambda *args, **kw: datetime.datetime(*args, **kw)
 
@@ -690,6 +690,7 @@ class TestInteractiveShellADR014(unittest.TestCase):
         """
         import argparse
         import datetime
+
         from pai import cmd_chat
 
         fake_now = datetime.datetime(2026, 10, 28, 14, 30, 0, tzinfo=datetime.timezone.utc)
@@ -709,8 +710,7 @@ class TestInteractiveShellADR014(unittest.TestCase):
             seed=42,
         )
 
-        with patch("datetime.datetime") as mock_dt, \
-             patch("pai.call_model_generate", side_effect=mock_call_generate):
+        with patch("datetime.datetime") as mock_dt, patch("pai.call_model_generate", side_effect=mock_call_generate):
             mock_dt.now.return_value.astimezone.return_value = fake_now
             mock_dt.side_effect = lambda *args, **kw: datetime.datetime(*args, **kw)
 
@@ -739,7 +739,8 @@ class TestInteractiveShellADR014(unittest.TestCase):
         'HUGUR is offline. This answer comes from the model's training data and may be outdated. It was not checked against the internet.'
         """
         import argparse
-        from pai import cmd_chat, is_time_sensitive_prompt, TIME_SENSITIVE_NOTICE
+
+        from pai import TIME_SENSITIVE_NOTICE, cmd_chat, is_time_sensitive_prompt
 
         # Finding EV & FA: Positive controls across domains and languages
         self.assertTrue(is_time_sensitive_prompt("what is the price of bitcoin"))
@@ -823,6 +824,7 @@ class TestInteractiveShellADR014(unittest.TestCase):
         """
         import argparse
         import json
+
         from pai import cmd_chat, is_plain_datetime_query
 
         # Recognizer positive controls (English, Singlish, Sinhala) - must be True
@@ -871,9 +873,11 @@ class TestInteractiveShellADR014(unittest.TestCase):
                 temperature=0.0,
                 seed=42,
             )
-            with patch("shell.get_current_system_clock_context", return_value=fake_clock), \
-                 patch("pai.call_model_generate") as mock_gen, \
-                 patch("sys.stdout", new_callable=io.StringIO) as mock_out:
+            with (
+                patch("shell.get_current_system_clock_context", return_value=fake_clock),
+                patch("pai.call_model_generate") as mock_gen,
+                patch("sys.stdout", new_callable=io.StringIO) as mock_out,
+            ):
                 rc = cmd_chat(args)
                 self.assertEqual(rc, 0)
                 mock_gen.assert_not_called()
@@ -891,9 +895,11 @@ class TestInteractiveShellADR014(unittest.TestCase):
                 temperature=0.0,
                 seed=42,
             )
-            with patch("shell.get_current_system_clock_context", return_value=fake_clock), \
-                 patch("pai.call_model_generate", return_value="Model answer for query") as mock_gen, \
-                 patch("sys.stdout", new_callable=io.StringIO) as mock_out:
+            with (
+                patch("shell.get_current_system_clock_context", return_value=fake_clock),
+                patch("pai.call_model_generate", return_value="Model answer for query") as mock_gen,
+                patch("sys.stdout", new_callable=io.StringIO) as mock_out,
+            ):
                 rc = cmd_chat(args)
                 self.assertEqual(rc, 0)
                 mock_gen.assert_called_once()
@@ -910,9 +916,11 @@ class TestInteractiveShellADR014(unittest.TestCase):
             temperature=0.0,
             seed=42,
         )
-        with patch("shell.get_current_system_clock_context", return_value=fake_clock), \
-             patch("pai.call_model_generate") as mock_gen, \
-             patch("sys.stdout", new_callable=io.StringIO) as mock_out:
+        with (
+            patch("shell.get_current_system_clock_context", return_value=fake_clock),
+            patch("pai.call_model_generate") as mock_gen,
+            patch("sys.stdout", new_callable=io.StringIO) as mock_out,
+        ):
             rc = cmd_chat(args_json)
             self.assertEqual(rc, 0)
             mock_gen.assert_not_called()
@@ -936,6 +944,7 @@ class TestInteractiveShellADR014(unittest.TestCase):
             with patch("sys.stdout", new_callable=io.StringIO) as mock_out:
                 with patch("pai.enforce_sandbox_boundary"):
                     from pai import cmd_chat
+
                     cmd_chat(MagicMock(prompt="", json=False))
                     self.assertIn("Sandbox execution boundary verified fail-closed.", mock_out.getvalue())
 
@@ -944,6 +953,7 @@ class TestInteractiveShellADR014(unittest.TestCase):
             with patch("sys.stdout", new_callable=io.StringIO) as mock_out:
                 with patch("pai.enforce_sandbox_boundary"):
                     from pai import cmd_chat
+
                     cmd_chat(MagicMock(prompt="", json=False))
                     self.assertNotIn("Sandbox execution boundary verified fail-closed.", mock_out.getvalue())
 
@@ -961,10 +971,12 @@ class TestInteractiveShellADR014(unittest.TestCase):
         """
         mock_stream = DummyStream(encoding="utf-8", is_tty=True)
 
-        with patch("shell.is_interactive_terminal", return_value=True), \
-             patch("shell.enable_windows_vt", return_value=True), \
-             patch("shell.get_terminal_dimensions", return_value=(80, 24)), \
-             patch.dict(os.environ, {"PAI_PINNED_HEADER": "1"}, clear=False):
+        with (
+            patch("shell.is_interactive_terminal", return_value=True),
+            patch("shell.enable_windows_vt", return_value=True),
+            patch("shell.get_terminal_dimensions", return_value=(80, 24)),
+            patch.dict(os.environ, {"PAI_PINNED_HEADER": "1"}, clear=False),
+        ):
             os.environ.pop("PAI_NO_PINNED_HEADER", None)
             os.environ.pop("TERM", None)
 
@@ -1027,13 +1039,17 @@ class TestInteractiveShellADR014(unittest.TestCase):
             self.assertFalse(should_pin_header(mock_tty))
 
         # Case D: Height < 20
-        with patch("shell.is_interactive_terminal", return_value=True), \
-             patch("shell.get_terminal_dimensions", return_value=(80, 19)):
+        with (
+            patch("shell.is_interactive_terminal", return_value=True),
+            patch("shell.get_terminal_dimensions", return_value=(80, 19)),
+        ):
             self.assertFalse(should_pin_header(mock_tty))
 
         # Case E: Width < 60
-        with patch("shell.is_interactive_terminal", return_value=True), \
-             patch("shell.get_terminal_dimensions", return_value=(59, 25)):
+        with (
+            patch("shell.is_interactive_terminal", return_value=True),
+            patch("shell.get_terminal_dimensions", return_value=(59, 25)),
+        ):
             self.assertFalse(should_pin_header(mock_tty))
 
         # Execution assertion: Under non-pinned mode, standard banner is used and zero DECSTBM escapes are emitted
@@ -1169,10 +1185,12 @@ class TestInteractiveShellADR014(unittest.TestCase):
                 write_open_calls.append((file, mode))
             return original_open(file, mode, *args, **kwargs)
 
-        with patch("builtins.open", side_effect=spy_open), \
-             patch("pathlib.Path.write_text") as mock_write_text, \
-             patch("pathlib.Path.write_bytes") as mock_write_bytes, \
-             patch("pai.enforce_sandbox_boundary"):
+        with (
+            patch("builtins.open", side_effect=spy_open),
+            patch("pathlib.Path.write_text") as mock_write_text,
+            patch("pathlib.Path.write_bytes") as mock_write_bytes,
+            patch("pai.enforce_sandbox_boundary"),
+        ):
             code = run_interactive_shell(
                 input_fn=lambda _: next(inputs),
                 output_fn=outputs.append,
@@ -1224,8 +1242,7 @@ class TestInteractiveShellADR014(unittest.TestCase):
         # Case A: Pinned VT mode
         pinned_stream = DummyStream(encoding="utf-8", is_tty=True)
 
-        with patch("shell.should_pin_header", return_value=True), \
-             patch("pai.enforce_sandbox_boundary"):
+        with patch("shell.should_pin_header", return_value=True), patch("pai.enforce_sandbox_boundary"):
             inputs = iter(["/clear", "/exit"])
             outputs: list[str] = []
             code = run_interactive_shell(
@@ -1241,8 +1258,7 @@ class TestInteractiveShellADR014(unittest.TestCase):
         # Case B: Non-pinned mode
         unpinned_stream = DummyStream(encoding="utf-8", is_tty=False)
 
-        with patch("shell.should_pin_header", return_value=False), \
-             patch("pai.enforce_sandbox_boundary"):
+        with patch("shell.should_pin_header", return_value=False), patch("pai.enforce_sandbox_boundary"):
             inputs = iter(["/clear", "/exit"])
             outputs = []
             code = run_interactive_shell(
@@ -1302,9 +1318,11 @@ class TestInteractiveShellADR014(unittest.TestCase):
         def bomb(_):
             raise RuntimeError("Model crashed")
 
-        with patch("shell.execute_subcommand", side_effect=bomb), \
-             patch("shell.should_pin_header", return_value=False), \
-             patch("pai.enforce_sandbox_boundary"):
+        with (
+            patch("shell.execute_subcommand", side_effect=bomb),
+            patch("shell.should_pin_header", return_value=False),
+            patch("pai.enforce_sandbox_boundary"),
+        ):
             inputs = iter(["/chat boom", "/exit"])
             outputs: list[str] = []
             code = run_interactive_shell(
@@ -1419,10 +1437,12 @@ class TestInteractiveShellADR014(unittest.TestCase):
             stream.write(prompt + cmd + "\r\n")
             return cmd
 
-        with patch("shell.should_pin_header", return_value=True), \
-             patch("shell.get_terminal_dimensions", return_value=(80, 24)), \
-             patch("shell.get_resident_model_name", return_value="no model loaded yet"), \
-             patch("pai.enforce_sandbox_boundary"):
+        with (
+            patch("shell.should_pin_header", return_value=True),
+            patch("shell.get_terminal_dimensions", return_value=(80, 24)),
+            patch("shell.get_resident_model_name", return_value="no model loaded yet"),
+            patch("pai.enforce_sandbox_boundary"),
+        ):
             code = run_interactive_shell(
                 input_fn=turn_input,
                 output_fn=lambda msg: stream.write(msg + "\r\n"),
@@ -1464,8 +1484,10 @@ class TestInteractiveShellADR014(unittest.TestCase):
         screen = VirtualTerminalScreen(rows=24, cols=80)
         stream = VirtualTerminalStream(screen, encoding="utf-8", is_tty=True)
 
-        with patch("shell.should_enable_color", return_value=False), \
-             patch("shell.get_terminal_dimensions", return_value=(80, 24)):
+        with (
+            patch("shell.should_enable_color", return_value=False),
+            patch("shell.get_terminal_dimensions", return_value=(80, 24)),
+        ):
             setup_pinned_layout(stream)
 
         # Initial state: 24x80
@@ -1476,8 +1498,10 @@ class TestInteractiveShellADR014(unittest.TestCase):
 
         # Event A: Resize smaller to 20 rows, 70 cols
         screen.resize(20, 70)
-        with patch("shell.should_enable_color", return_value=False), \
-             patch("shell.get_terminal_dimensions", return_value=(70, 20)):
+        with (
+            patch("shell.should_enable_color", return_value=False),
+            patch("shell.get_terminal_dimensions", return_value=(70, 20)),
+        ):
             new_dims = check_and_apply_resize((80, 24), stream=stream)
             self.assertEqual(new_dims, (70, 20))
 
@@ -1496,8 +1520,10 @@ class TestInteractiveShellADR014(unittest.TestCase):
 
         # Event B: Resize larger to 35 rows, 100 cols
         screen.resize(35, 100)
-        with patch("shell.should_enable_color", return_value=False), \
-             patch("shell.get_terminal_dimensions", return_value=(100, 35)):
+        with (
+            patch("shell.should_enable_color", return_value=False),
+            patch("shell.get_terminal_dimensions", return_value=(100, 35)),
+        ):
             new_dims2 = check_and_apply_resize((70, 20), stream=stream)
             self.assertEqual(new_dims2, (100, 35))
 
@@ -1529,9 +1555,11 @@ class TestInteractiveShellADR014(unittest.TestCase):
         stream = VirtualTerminalStream(screen, encoding="utf-8", is_tty=True)
 
         inputs = iter(["/time", "/clear", "/exit"])
-        with patch("shell.should_pin_header", return_value=True), \
-             patch("shell.get_terminal_dimensions", return_value=(80, 24)), \
-             patch("pai.enforce_sandbox_boundary"):
+        with (
+            patch("shell.should_pin_header", return_value=True),
+            patch("shell.get_terminal_dimensions", return_value=(80, 24)),
+            patch("pai.enforce_sandbox_boundary"),
+        ):
             code = run_interactive_shell(
                 input_fn=lambda prompt: next(inputs),
                 output_fn=lambda msg: stream.write(msg + "\r\n"),
@@ -1560,10 +1588,12 @@ class TestInteractiveShellADR014(unittest.TestCase):
         outputs: list[str] = []
         inputs = iter(["/exit"])
 
-        with patch("shell.should_pin_header", return_value=True), \
-             patch("shell.setup_pinned_layout"), \
-             patch("shell.get_resident_model_name", return_value="no model loaded yet"), \
-             patch("pai.enforce_sandbox_boundary"):
+        with (
+            patch("shell.should_pin_header", return_value=True),
+            patch("shell.setup_pinned_layout"),
+            patch("shell.get_resident_model_name", return_value="no model loaded yet"),
+            patch("pai.enforce_sandbox_boundary"),
+        ):
             code = run_interactive_shell(
                 input_fn=lambda _: next(inputs),
                 output_fn=outputs.append,
@@ -1594,9 +1624,11 @@ class TestInteractiveShellADR014(unittest.TestCase):
         inputs = iter(["/clear", "/exit"])
         outputs: list[str] = []
 
-        with patch.dict(os.environ, {"NO_COLOR": "1"}), \
-             patch("shell.should_pin_header", return_value=False), \
-             patch("pai.enforce_sandbox_boundary"):
+        with (
+            patch.dict(os.environ, {"NO_COLOR": "1"}),
+            patch("shell.should_pin_header", return_value=False),
+            patch("pai.enforce_sandbox_boundary"),
+        ):
             code = run_interactive_shell(
                 input_fn=lambda _: next(inputs),
                 output_fn=outputs.append,
@@ -1633,10 +1665,7 @@ class TestInteractiveShellADR014(unittest.TestCase):
         self.assertEqual(history_after[0][1], "cmd2")
 
         # Total UTF-8 encoded bytes must stay <= MAX_HISTORY_BYTES
-        total_encoded = sum(
-            len(c.encode("utf-8")) + len(o.encode("utf-8"))
-            for _, c, o in history_after
-        )
+        total_encoded = sum(len(c.encode("utf-8")) + len(o.encode("utf-8")) for _, c, o in history_after)
         self.assertLessEqual(total_encoded, MAX_HISTORY_BYTES)
 
     # -------------------------------------------------------------------------
@@ -1741,7 +1770,7 @@ class TestInteractiveShellADR014(unittest.TestCase):
 
     def test_shell_save_command_extracted_code_and_text(self) -> None:
         """Asserts /save extracts fenced code and writes files with directory creation."""
-        from shell import save_session_output_to_file, clear_session_history, add_to_session_history
+        from shell import add_to_session_history, clear_session_history, save_session_output_to_file
 
         clear_session_history()
         # Case A: Empty history
@@ -1754,7 +1783,7 @@ class TestInteractiveShellADR014(unittest.TestCase):
             target_p = Path(td) / "subdir" / "output.py"
             add_to_session_history(
                 "write a python func",
-                "Here is the function:\n```python\ndef greet():\n    return 'hello'\n```\nHope this helps!"
+                "Here is the function:\n```python\ndef greet():\n    return 'hello'\n```\nHope this helps!",
             )
             ok, msg = save_session_output_to_file(str(target_p))
             self.assertTrue(ok)
@@ -1769,11 +1798,11 @@ class TestInteractiveShellADR014(unittest.TestCase):
         self.assertEqual(action, "cmd")
         self.assertEqual(argv, ['echo "test_output"'])
 
-        action, argv = parse_shell_line('/run dir')
+        action, argv = parse_shell_line("/run dir")
         self.assertEqual(action, "cmd")
-        self.assertEqual(argv, ['dir'])
+        self.assertEqual(argv, ["dir"])
 
-        action, argv = parse_shell_line('/cmd')
+        action, argv = parse_shell_line("/cmd")
         self.assertEqual(action, "error")
 
     def test_shell_wifi_command_and_format(self) -> None:
@@ -1797,11 +1826,13 @@ class TestInteractiveShellADR014(unittest.TestCase):
     def test_shell_code_auto_out_default(self) -> None:
         """Asserts /code in interactive shell supplies --out pai_output when omitted."""
         executed_cmds: list[list[str]] = []
-        inputs = iter(['/code "generate factorial"', '/exit'])
+        inputs = iter(['/code "generate factorial"', "/exit"])
         outputs: list[str] = []
 
-        with patch("shell.execute_subcommand", side_effect=lambda a: executed_cmds.append(a) or 0), \
-             patch("pai.enforce_sandbox_boundary"):
+        with (
+            patch("shell.execute_subcommand", side_effect=lambda a: executed_cmds.append(a) or 0),
+            patch("pai.enforce_sandbox_boundary"),
+        ):
             code = run_interactive_shell(
                 input_fn=lambda _: next(inputs),
                 output_fn=outputs.append,
@@ -1815,7 +1846,7 @@ class TestInteractiveShellADR014(unittest.TestCase):
 
     def test_shell_smart_folder_save(self) -> None:
         """Asserts /save to directory targets automatically chooses smart filename."""
-        from shell import save_session_output_to_file, clear_session_history, add_to_session_history
+        from shell import add_to_session_history, clear_session_history, save_session_output_to_file
 
         clear_session_history()
         with tempfile.TemporaryDirectory() as td:
@@ -1823,7 +1854,7 @@ class TestInteractiveShellADR014(unittest.TestCase):
             # HTML content auto-saves as game.html or index.html
             add_to_session_history(
                 "create 3d web game",
-                "Here is your game:\n```html\n<!DOCTYPE html><html><body><canvas></canvas></body></html>\n```"
+                "Here is your game:\n```html\n<!DOCTYPE html><html><body><canvas></canvas></body></html>\n```",
             )
             ok, msg = save_session_output_to_file(str(temp_dir))
             self.assertTrue(ok)
@@ -1831,10 +1862,7 @@ class TestInteractiveShellADR014(unittest.TestCase):
             self.assertIn("game.html", msg)
 
             # Python content auto-saves as app.py
-            add_to_session_history(
-                "create python script",
-                "Here is python:\n```python\ndef solve(): pass\n```"
-            )
+            add_to_session_history("create python script", "Here is python:\n```python\ndef solve(): pass\n```")
             ok2, msg2 = save_session_output_to_file(str(temp_dir))
             self.assertTrue(ok2)
             self.assertTrue((temp_dir / "app.py").is_file())
@@ -1845,11 +1873,11 @@ class TestInteractiveShellADR014(unittest.TestCase):
             target_sub.mkdir(parents=True, exist_ok=True)
             add_to_session_history(
                 "create 3d drone game",
-                "Here is the game:\n```html\n<!DOCTYPE html><html><body><h1>Drone Simulator</h1><script src=\"three.min.js\"></script></body></html>\n```"
+                'Here is the game:\n```html\n<!DOCTYPE html><html><body><h1>Drone Simulator</h1><script src="three.min.js"></script></body></html>\n```',
             )
             add_to_session_history(
                 "create folder in downloads name it as dron simulator",
-                "[Successfully initialized new project in Downloads\\dron simulator]"
+                "[Successfully initialized new project in Downloads\\dron simulator]",
             )
             ok_bw, msg_bw = save_session_output_to_file(str(target_sub))
             self.assertTrue(ok_bw)
@@ -1859,6 +1887,7 @@ class TestInteractiveShellADR014(unittest.TestCase):
 
         # Natural language save intent parsing
         from shell import parse_shell_line
+
         act_s1, args_s1 = parse_shell_line("save that game in dron simulator folder in downloads")
         self.assertEqual(act_s1, "save")
         self.assertIn("dron simulator", args_s1[0].lower())
@@ -1877,7 +1906,7 @@ class TestInteractiveShellADR014(unittest.TestCase):
 
     def test_shell_terminal_title_and_compact_prompt(self) -> None:
         """Asserts set_terminal_title emits OSC 0 and compact prompt header contains HUGUR and model."""
-        from shell import set_terminal_title, get_compact_prompt_header
+        from shell import get_compact_prompt_header, set_terminal_title
 
         stream = DummyStream()
         set_terminal_title("Test Title", stream=stream)
@@ -1891,6 +1920,7 @@ class TestInteractiveShellADR014(unittest.TestCase):
     def test_shell_multiturn_chat_memory(self) -> None:
         """Asserts multi-turn chat in shell tracks turns and injects PAI_CHAT_HISTORY env var."""
         from shell import _session_chat_turns
+
         _session_chat_turns.clear()
 
         executed_cmds: list[list[str]] = []
@@ -1903,8 +1933,7 @@ class TestInteractiveShellADR014(unittest.TestCase):
             captured_history_envs.append(os.environ.get("PAI_CHAT_HISTORY"))
             return 0
 
-        with patch("shell.execute_subcommand", side_effect=mock_exec), \
-             patch("pai.enforce_sandbox_boundary"):
+        with patch("shell.execute_subcommand", side_effect=mock_exec), patch("pai.enforce_sandbox_boundary"):
             code = run_interactive_shell(
                 input_fn=lambda _: next(inputs),
                 output_fn=outputs.append,
@@ -1923,7 +1952,7 @@ class TestInteractiveShellADR014(unittest.TestCase):
 
     def test_shell_resolve_target_file_and_edit_file(self) -> None:
         """Asserts resolve_target_file and edit_target_file correctly update file and create backup."""
-        from shell import resolve_target_file, edit_target_file
+        from shell import edit_target_file, resolve_target_file
 
         with tempfile.TemporaryDirectory() as td:
             temp_dir = Path(td)
@@ -1965,7 +1994,8 @@ class TestInteractiveShellADR014(unittest.TestCase):
 
     def test_shell_edit_parsing_and_repl_execution(self) -> None:
         """Asserts /edit, edit, and natural language file editing parse and execute in REPL."""
-        from shell import parse_shell_line, _session_chat_turns
+        from shell import _session_chat_turns, parse_shell_line
+
         _session_chat_turns.clear()
 
         # Parsing checks
@@ -2003,8 +2033,7 @@ class TestInteractiveShellADR014(unittest.TestCase):
                 print("```python\nprint('goodbye')\n```")
                 return 0
 
-            with patch("shell.execute_subcommand", side_effect=mock_exec), \
-                 patch("pai.enforce_sandbox_boundary"):
+            with patch("shell.execute_subcommand", side_effect=mock_exec), patch("pai.enforce_sandbox_boundary"):
                 code = run_interactive_shell(
                     input_fn=lambda _: next(inputs),
                     output_fn=outputs.append,
@@ -2021,11 +2050,11 @@ class TestInteractiveShellADR014(unittest.TestCase):
     def test_shell_model_switching(self) -> None:
         """Asserts model listing, resolving, switching, and REPL argv injection."""
         from shell import (
+            format_models_list,
             get_available_models,
+            parse_shell_line,
             resolve_model_name,
             switch_active_model,
-            format_models_list,
-            parse_shell_line,
         )
 
         avail = get_available_models()
@@ -2075,8 +2104,7 @@ class TestInteractiveShellADR014(unittest.TestCase):
             executed_argvs.append(list(argv))
             return 0
 
-        with patch("shell.execute_subcommand", side_effect=mock_exec), \
-             patch("pai.enforce_sandbox_boundary"):
+        with patch("shell.execute_subcommand", side_effect=mock_exec), patch("pai.enforce_sandbox_boundary"):
             code = run_interactive_shell(
                 input_fn=lambda _: next(inputs),
                 output_fn=outputs.append,
@@ -2092,6 +2120,7 @@ class TestInteractiveShellADR014(unittest.TestCase):
             self.assertLess(matching_cmd.index("--model"), matching_cmd.index("--"))
 
         from pai import build_parser
+
         parser = build_parser()
         for cmd in executed_argvs:
             parsed = parser.parse_args(cmd)
@@ -2130,7 +2159,9 @@ class TestInteractiveShellADR014(unittest.TestCase):
 
             # Realistic 3D military drone shooting game scaffold
             drone_dir = base / "game_test_1"
-            ok_dr, msg_dr, files_dr = create_project_scaffold(str(drone_dir), "create realistic military dron shooting game")
+            ok_dr, msg_dr, files_dr = create_project_scaffold(
+                str(drone_dir), "create realistic military dron shooting game"
+            )
             self.assertTrue(ok_dr)
             self.assertIn("index.html", files_dr)
             self.assertIn("style.css", files_dr)
@@ -2173,19 +2204,25 @@ class TestInteractiveShellADR014(unittest.TestCase):
         self.assertIn("my game", args_dl3[0].lower())
 
         # Compound prompt with folder name and project prompt
-        act_cp, args_cp = parse_shell_line("create folder in downloads name it as my game and create drone shooting game using three js")
+        act_cp, args_cp = parse_shell_line(
+            "create folder in downloads name it as my game and create drone shooting game using three js"
+        )
         self.assertEqual(act_cp, "project")
         self.assertTrue(args_cp[0].lower().endswith("my game"))
         self.assertNotIn("and create", args_cp[0].lower())
 
         # Typo tolerance: 'name it ad game test 1' with trailing 'and save it on that folder'
-        act_ad, args_ad = parse_shell_line("create folder in downloads name it ad game test 1 and create realistic military dron shooting game and save it on that folder")
+        act_ad, args_ad = parse_shell_line(
+            "create folder in downloads name it ad game test 1 and create realistic military dron shooting game and save it on that folder"
+        )
         self.assertEqual(act_ad, "project")
         self.assertTrue(args_ad[0].lower().endswith("game test 1"))
         self.assertNotIn("save", args_ad[0].lower())
 
         # Creation prompt with trailing 'and save it on that folder' must route to chat, not save
-        act_cr, args_cr = parse_shell_line("create create realistic military dron shooting game and save it on that folder")
+        act_cr, args_cr = parse_shell_line(
+            "create create realistic military dron shooting game and save it on that folder"
+        )
         self.assertEqual(act_cr, "chat")
         self.assertIn("create realistic military", args_cr[-1].lower())
 
@@ -2196,12 +2233,16 @@ class TestInteractiveShellADR014(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             temp_dir = Path(td)
             buggy_file = temp_dir / "calc.py"
-            buggy_file.write_text("def add(a, b):\n    return a - b  # BUG: subtracts instead of adds\n", encoding="utf-8")
+            buggy_file.write_text(
+                "def add(a, b):\n    return a - b  # BUG: subtracts instead of adds\n", encoding="utf-8"
+            )
 
             def mock_debugger(argv):
                 prompt = argv[-1]
                 self.assertIn("calc.py", prompt)
-                print("Found bug: subtraction operator used instead of addition.\n```python\ndef add(a, b):\n    return a + b\n```")
+                print(
+                    "Found bug: subtraction operator used instead of addition.\n```python\ndef add(a, b):\n    return a + b\n```"
+                )
                 return 0
 
             ok, report, fixed = analyze_and_fix_bugs(
@@ -2269,15 +2310,15 @@ class TestInteractiveShellADR014(unittest.TestCase):
     def test_shell_skills_system(self) -> None:
         """Asserts starter skills seeding, listing, getting, saving, deleting, and matching."""
         from shell import (
-            ensure_starter_skills,
-            list_skills,
-            get_skill,
-            save_skill,
             delete_skill,
+            ensure_starter_skills,
             find_matching_skills,
-            format_skills_list,
             format_skill_detail,
+            format_skills_list,
+            get_skill,
+            list_skills,
             parse_shell_line,
+            save_skill,
         )
 
         with tempfile.TemporaryDirectory() as td:
@@ -2370,19 +2411,23 @@ class TestInteractiveShellADR014(unittest.TestCase):
                     print("Model response: Completed task successfully.")
                     return 0
 
-                inputs = iter([
-                    "/skills",
-                    "/learn canvas-art Use HTML5 canvas 2D rendering context",
-                    "/skill canvas-art",
-                    "make a 3d game using threejs",
-                    "/open test.html",
-                    "/exit",
-                ])
+                inputs = iter(
+                    [
+                        "/skills",
+                        "/learn canvas-art Use HTML5 canvas 2D rendering context",
+                        "/skill canvas-art",
+                        "make a 3d game using threejs",
+                        "/open test.html",
+                        "/exit",
+                    ]
+                )
                 outputs: list[str] = []
 
-                with patch("shell.execute_subcommand", side_effect=mock_exec), \
-                     patch("webbrowser.open", return_value=True), \
-                     patch("pai.enforce_sandbox_boundary"):
+                with (
+                    patch("shell.execute_subcommand", side_effect=mock_exec),
+                    patch("webbrowser.open", return_value=True),
+                    patch("pai.enforce_sandbox_boundary"),
+                ):
                     code = run_interactive_shell(
                         input_fn=lambda _: next(inputs),
                         output_fn=outputs.append,
@@ -2400,17 +2445,17 @@ class TestInteractiveShellADR014(unittest.TestCase):
 
     def test_active_project_tracking_and_natural_file_modification(self) -> None:
         """Asserts active project tracking, status formatting, and natural file editing on project files."""
-        from shell import (
-            get_active_project_dir,
-            set_active_project_dir,
-            format_project_status,
-            resolve_target_file,
-            parse_shell_line,
-            run_interactive_shell,
-            _session_chat_turns,
-        )
         import tempfile
         from pathlib import Path
+
+        from shell import (
+            format_project_status,
+            get_active_project_dir,
+            parse_shell_line,
+            resolve_target_file,
+            run_interactive_shell,
+            set_active_project_dir,
+        )
 
         with tempfile.TemporaryDirectory() as td:
             proj_dir = Path(td) / "drone_game"
@@ -2459,16 +2504,20 @@ class TestInteractiveShellADR014(unittest.TestCase):
                 print("```javascript\nlet speed = 25;\nfunction update() { speed += 5; }\n```")
                 return 0
 
-            inputs = iter([
-                "/project",
-                "game eke speed eka wedi karanna",
-                "/open",
-                "/exit",
-            ])
+            inputs = iter(
+                [
+                    "/project",
+                    "game eke speed eka wedi karanna",
+                    "/open",
+                    "/exit",
+                ]
+            )
             outputs: list[str] = []
-            with patch("shell.execute_subcommand", side_effect=mock_exec_sub), \
-                 patch("webbrowser.open", return_value=True), \
-                 patch("pai.enforce_sandbox_boundary"):
+            with (
+                patch("shell.execute_subcommand", side_effect=mock_exec_sub),
+                patch("webbrowser.open", return_value=True),
+                patch("pai.enforce_sandbox_boundary"),
+            ):
                 code = run_interactive_shell(
                     input_fn=lambda _: next(inputs),
                     output_fn=outputs.append,
@@ -2490,18 +2539,16 @@ class TestInteractiveShellADR014(unittest.TestCase):
 
     def test_mcp_graphql_multiagent_and_cctv_drone_modification(self) -> None:
         """Asserts natural language CCTV drone modification, MCP hub, GraphQL engine, and multi-agent collaboration."""
-        from shell import (
-            get_active_project_dir,
-            set_active_project_dir,
-            parse_shell_line,
-            run_interactive_shell,
-            _session_chat_turns,
-        )
-        from mcp_client import MCPRegistry
-        from graphql_agent import GraphQLClient
-        from capabilities import create_agent_capability_broker, Risk
         import tempfile
         from pathlib import Path
+
+        from capabilities import Risk, create_agent_capability_broker
+        from graphql_agent import GraphQLClient
+        from shell import (
+            parse_shell_line,
+            run_interactive_shell,
+            set_active_project_dir,
+        )
 
         with tempfile.TemporaryDirectory() as td:
             proj_dir = Path(td) / "game_test_2"
@@ -2571,15 +2618,19 @@ console.log('CCTV Drone Weapons Active');
 ```""")
                 return 0
 
-            inputs = iter([
-                user_instruction,
-                "/mcp",
-                "/exit",
-            ])
+            inputs = iter(
+                [
+                    user_instruction,
+                    "/mcp",
+                    "/exit",
+                ]
+            )
             outputs: list[str] = []
-            with patch("shell.execute_subcommand", side_effect=mock_exec_cctv), \
-                 patch("webbrowser.open", return_value=True), \
-                 patch("pai.enforce_sandbox_boundary"):
+            with (
+                patch("shell.execute_subcommand", side_effect=mock_exec_cctv),
+                patch("webbrowser.open", return_value=True),
+                patch("pai.enforce_sandbox_boundary"),
+            ):
                 code = run_interactive_shell(
                     input_fn=lambda _: next(inputs),
                     output_fn=outputs.append,
@@ -2607,6 +2658,7 @@ console.log('CCTV Drone Weapons Active');
     def test_multimodel_team_fipa_acl_and_auto_failover(self) -> None:
         """Verifies multi-model autonomous team roster, FIPA-ACL messaging, and model failover."""
         from shell import parse_shell_line, set_active_project_dir
+
         try:
             from research.multi_agent import MultiAgentTeam, TeamRoleModelRegistry
         except ModuleNotFoundError:
@@ -2692,11 +2744,13 @@ console.log('Playable Verified');
 
             def mock_stub_exec(argv):
                 # Senior dev returns a tiny stub (>30 bytes and <800 bytes)
-                print("### File: script.js\n```javascript\n// tiny stub with minimal code\nconst a = 1;\nconsole.log(a);\n```")
+                print(
+                    "### File: script.js\n```javascript\n// tiny stub with minimal code\nconst a = 1;\nconsole.log(a);\n```"
+                )
                 return 0
 
             team_guard = MultiAgentTeam(executor=mock_stub_exec)
-            res_guard = team_guard.run_collaborative_workflow("fix bugs", active_project_dir=guard_dir)
+            team_guard.run_collaborative_workflow("fix bugs", active_project_dir=guard_dir)
             # Ensure large_script was preserved
             self.assertEqual(large_script.stat().st_size, orig_size)
             self.assertTrue((guard_dir / "script.js.candidate").is_file())
@@ -2708,7 +2762,9 @@ console.log('Playable Verified');
         self.assertIn("pm=llama3.2:3b", args_cfg[1])
 
         # Test natural language model change intent
-        act_nl_help, _ = parse_shell_line("apita team eke role walata dala inna model wenas karanna puluwan wenna hadanna")
+        act_nl_help, _ = parse_shell_line(
+            "apita team eke role walata dala inna model wenas karanna puluwan wenna hadanna"
+        )
         self.assertEqual(act_nl_help, "team_config")
 
         act_nl_set, args_nl_set = parse_shell_line("team eke pm model eka llama3.2:3b karanna")
@@ -2768,8 +2824,12 @@ console.log('Playable Verified');
 
             team_offline = MultiAgentTeam(executor=mock_offline_exec, output_fn=offline_logs.append)
             res_offline = team_offline.run_collaborative_workflow("make realistic", active_project_dir=off_dir)
-            self.assertEqual(len(exec_calls), 1, "Team must abort after single offline detection instead of retrying 4x3x4 times")
-            self.assertEqual(exec_calls[0][1], "1", "MultiAgentTeam must set PAI_DISABLE_CHAT_FAILOVER=1 during child chat")
+            self.assertEqual(
+                len(exec_calls), 1, "Team must abort after single offline detection instead of retrying 4x3x4 times"
+            )
+            self.assertEqual(
+                exec_calls[0][1], "1", "MultiAgentTeam must set PAI_DISABLE_CHAT_FAILOVER=1 during child chat"
+            )
             self.assertNotIn("PAI_DISABLE_CHAT_FAILOVER", os.environ)
             joined_offline = "\n".join(offline_logs)
             self.assertIn("Team Aborted", joined_offline)
@@ -2780,6 +2840,7 @@ console.log('Playable Verified');
 
         # 7. Regression: Interactive TTY preflight starts/prompts Ollama before redirect_stdout
         from unittest.mock import MagicMock
+
         try:
             from research.service_manager import OllamaServiceManager
         except ModuleNotFoundError:
@@ -2791,9 +2852,11 @@ console.log('Playable Verified');
             "Local AI service (Ollama) is not running on 127.0.0.1:11434.",
         )
         preflight_logs = []
-        with patch.object(OllamaServiceManager, "get_instance", return_value=fake_sm), \
-             patch("sys.stdin.isatty", return_value=True), \
-             patch("sys.stdout.isatty", return_value=True):
+        with (
+            patch.object(OllamaServiceManager, "get_instance", return_value=fake_sm),
+            patch("sys.stdin.isatty", return_value=True),
+            patch("sys.stdout.isatty", return_value=True),
+        ):
             team_tty = MultiAgentTeam(executor=None, output_fn=preflight_logs.append)
             res_tty = team_tty.run_collaborative_workflow("fix game")
             fake_sm.ensure_service_running.assert_called_once()
@@ -2801,8 +2864,13 @@ console.log('Playable Verified');
 
         # 8. Regression: refresh_available_models keeps custom roles while updating live tags
         with tempfile.TemporaryDirectory() as td_ref:
-            with patch.object(TeamRoleModelRegistry, "get_config_path", return_value=Path(td_ref) / "team.json"), \
-                 patch(f"{TeamRoleModelRegistry.__module__}.discover_available_models", side_effect=[[], ["gemma4:e2b", "qwen2.5-coder:7b", "qwen3.5:4b"]]):
+            with (
+                patch.object(TeamRoleModelRegistry, "get_config_path", return_value=Path(td_ref) / "team.json"),
+                patch(
+                    f"{TeamRoleModelRegistry.__module__}.discover_available_models",
+                    side_effect=[[], ["gemma4:e2b", "qwen2.5-coder:7b", "qwen3.5:4b"]],
+                ),
+            ):
                 reg_ref = TeamRoleModelRegistry()
                 self.assertEqual(reg_ref.available_models, [])
                 reg_ref.set_role_model("pm", "gemma4:e2b", persist=False)
@@ -2813,13 +2881,28 @@ console.log('Playable Verified');
         # 9. Regression: pai.cmd_chat skips fallback loop when service offline or PAI_DISABLE_CHAT_FAILOVER=1
         import contextlib
         from argparse import Namespace
+
         try:
             from research import pai as pai_mod
         except ModuleNotFoundError:
             import pai as pai_mod
-        chat_args = Namespace(model="llama3.2:3b", gemma4_opt_in=False, prompt="hello", json=False, model_timeout=5.0, temperature=0.0, seed=42)
-        with patch.object(pai_mod, "enforce_sandbox_boundary"), \
-             patch.object(pai_mod, "call_model_generate", side_effect=RuntimeError("Local AI service (Ollama) is not running on 127.0.0.1:11434.")) as mock_gen:
+        chat_args = Namespace(
+            model="llama3.2:3b",
+            gemma4_opt_in=False,
+            prompt="hello",
+            json=False,
+            model_timeout=5.0,
+            temperature=0.0,
+            seed=42,
+        )
+        with (
+            patch.object(pai_mod, "enforce_sandbox_boundary"),
+            patch.object(
+                pai_mod,
+                "call_model_generate",
+                side_effect=RuntimeError("Local AI service (Ollama) is not running on 127.0.0.1:11434."),
+            ) as mock_gen,
+        ):
             out_buf = io.StringIO()
             err_buf = io.StringIO()
             with contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
@@ -2828,9 +2911,11 @@ console.log('Playable Verified');
             self.assertEqual(mock_gen.call_count, 1)
             self.assertNotIn("Auto-switching to fallback model", err_buf.getvalue())
 
-        with patch.dict(os.environ, {"PAI_DISABLE_CHAT_FAILOVER": "1"}), \
-             patch.object(pai_mod, "enforce_sandbox_boundary"), \
-             patch.object(pai_mod, "call_model_generate", side_effect=RuntimeError("timed out")) as mock_gen_to:
+        with (
+            patch.dict(os.environ, {"PAI_DISABLE_CHAT_FAILOVER": "1"}),
+            patch.object(pai_mod, "enforce_sandbox_boundary"),
+            patch.object(pai_mod, "call_model_generate", side_effect=RuntimeError("timed out")) as mock_gen_to,
+        ):
             out_buf2 = io.StringIO()
             err_buf2 = io.StringIO()
             with contextlib.redirect_stdout(out_buf2), contextlib.redirect_stderr(err_buf2):
@@ -2839,23 +2924,28 @@ console.log('Playable Verified');
             self.assertEqual(mock_gen_to.call_count, 1)
             self.assertNotIn("Auto-switching to fallback model", err_buf2.getvalue())
 
-
     def test_project_edit_fix_accuracy_and_safeguards(self) -> None:
         """Asserts active-project /fix resolution, sibling context, stub guard, and syntax self-repair."""
         from shell import (
+            analyze_and_fix_bugs,
+            edit_target_file,
             parse_shell_line,
             set_active_project_dir,
-            edit_target_file,
-            analyze_and_fix_bugs,
         )
 
         with tempfile.TemporaryDirectory() as td:
             proj = Path(td) / "demo_game"
             proj.mkdir()
-            (proj / "index.html").write_text("<html><body><canvas id='c'></canvas><script src='script.js'></script></body></html>", encoding="utf-8")
+            (proj / "index.html").write_text(
+                "<html><body><canvas id='c'></canvas><script src='script.js'></script></body></html>", encoding="utf-8"
+            )
             (proj / "style.css").write_text("body { background: #111; color: #fff; }", encoding="utf-8")
             # Substantial Python file (> 30 lines and > 800 chars) to test truncation guard + syntax self-repair
-            orig_py_lines = ["def step(x: int) -> int:", "    total = 0"] + [f"    total += {i}" for i in range(32)] + ["    return total + x"]
+            orig_py_lines = (
+                ["def step(x: int) -> int:", "    total = 0"]
+                + [f"    total += {i}" for i in range(32)]
+                + ["    return total + x"]
+            )
             orig_py = "\n".join(orig_py_lines) + "\n"
             py_file = proj / "main.py"
             py_file.write_text(orig_py, encoding="utf-8")
@@ -2889,7 +2979,9 @@ console.log('Playable Verified');
                     return 0
 
                 out_s = io.StringIO()
-                ok_stub, msg_stub, _ = edit_target_file(str(py_file), "add turbo mode", stream=out_s, executor=stub_executor)
+                ok_stub, msg_stub, _ = edit_target_file(
+                    str(py_file), "add turbo mode", stream=out_s, executor=stub_executor
+                )
                 self.assertFalse(ok_stub)
                 self.assertEqual(py_file.read_text(encoding="utf-8"), orig_py)
                 self.assertTrue((proj / "main.py.candidate").is_file())
@@ -2902,11 +2994,17 @@ console.log('Playable Verified');
                     if len(seen_prompts) == 1:
                         print("Fixing bug...\n```python\ndef step(x: int) -> int:\n    return (x + 1\n```")
                     else:
-                        fixed_lines = ["def step(x: int) -> int:", "    total = 1"] + [f"    total += {i}" for i in range(32)] + ["    return total + x"]
+                        fixed_lines = (
+                            ["def step(x: int) -> int:", "    total = 1"]
+                            + [f"    total += {i}" for i in range(32)]
+                            + ["    return total + x"]
+                        )
                         print("```python\n" + "\n".join(fixed_lines) + "\n```")
                     return 0
 
-                ok_fix, msg_fix, fixed_list = analyze_and_fix_bugs(str(py_file), "fix off-by-one", stream=io.StringIO(), executor=repair_executor)
+                ok_fix, msg_fix, fixed_list = analyze_and_fix_bugs(
+                    str(py_file), "fix off-by-one", stream=io.StringIO(), executor=repair_executor
+                )
                 self.assertTrue(ok_fix, msg_fix)
                 self.assertIn(str(py_file.resolve()), [str(Path(p).resolve()) for p in fixed_list])
                 self.assertEqual(len(seen_prompts), 2)
@@ -2918,7 +3016,9 @@ console.log('Playable Verified');
                     print("Error: Local AI service (Ollama) is not running on 127.0.0.1:11434.", file=sys.stderr)
                     return 2
 
-                ok_off, msg_off, _ = analyze_and_fix_bugs(str(proj), "fix", stream=io.StringIO(), executor=offline_executor)
+                ok_off, msg_off, _ = analyze_and_fix_bugs(
+                    str(proj), "fix", stream=io.StringIO(), executor=offline_executor
+                )
                 self.assertFalse(ok_off)
                 self.assertIn("not running", msg_off.lower())
             finally:
@@ -2951,7 +3051,9 @@ console.log('Playable Verified');
         self.assertEqual(act_html, "browser_open")
 
         # 2. Compose URLs
-        gmail_url = auto_mod.build_compose_url(to="john@example.com", subject="Meeting Update", body="Hi John,\nLet's meet tomorrow.")
+        gmail_url = auto_mod.build_compose_url(
+            to="john@example.com", subject="Meeting Update", body="Hi John,\nLet's meet tomorrow."
+        )
         self.assertIn("https://mail.google.com/mail/?view=cm&fs=1", gmail_url)
         self.assertIn("john%40example.com", gmail_url)
         self.assertIn("Meeting%20Update", gmail_url)
@@ -2963,11 +3065,15 @@ console.log('Playable Verified');
         opened_urls = []
 
         def ai_email_exec(cmd):
-            print("SUBJECT: Meeting Rescheduled\nBODY:\nHi John,\n\nCould we move our meeting to tomorrow afternoon?\n\nBest regards,")
+            print(
+                "SUBJECT: Meeting Rescheduled\nBODY:\nHi John,\n\nCould we move our meeting to tomorrow afternoon?\n\nBest regards,"
+            )
             return 0
 
-        with patch.object(auto_mod.webbrowser, "open", side_effect=lambda url, new=2: opened_urls.append(url) or True), \
-             patch.object(auto_mod, "copy_to_clipboard", return_value=True):
+        with (
+            patch.object(auto_mod.webbrowser, "open", side_effect=lambda url, new=2: opened_urls.append(url) or True),
+            patch.object(auto_mod, "copy_to_clipboard", return_value=True),
+        ):
             ok_mail, msg_mail = auto_mod.execute_automation_task(
                 "john@example.com ta meeting postponed kiyala mail ekak danna",
                 stream=io.StringIO(),
@@ -3006,13 +3112,17 @@ console.log('Playable Verified');
 
             # 5. YouTube search automation
             opened_urls.clear()
-            ok_yt, _ = auto_mod.execute_automation_task("youtube eke python asyncio search karanna", stream=io.StringIO())
+            ok_yt, _ = auto_mod.execute_automation_task(
+                "youtube eke python asyncio search karanna", stream=io.StringIO()
+            )
             self.assertTrue(ok_yt)
             self.assertIn("youtube.com/results?search_query=python+asyncio", opened_urls[0])
 
         # 6. Notepad + Calculator safe allowlist & arbitrary command refusal
-        with patch.object(auto_mod, "copy_to_clipboard", return_value=True) as mock_clip, \
-             patch.object(auto_mod.subprocess, "Popen") as mock_popen:
+        with (
+            patch.object(auto_mod, "copy_to_clipboard", return_value=True) as mock_clip,
+            patch.object(auto_mod.subprocess, "Popen") as mock_popen,
+        ):
             ok_np, msg_np = auto_mod.execute_automation_task(
                 "notepad open karala Hello Hirusha type karanna",
                 stream=io.StringIO(),
@@ -3065,11 +3175,13 @@ console.log('Playable Verified');
         self.assertEqual(parsed_num["phone"], "0712345678")
         self.assertEqual(parsed_num["message"], "On my way")
 
-        with patch.object(auto_mod, "copy_to_clipboard", return_value=True) as mock_wa_clip, \
-             patch.object(auto_mod.webbrowser, "open", return_value=True), \
-             patch.object(auto_mod.os, "startfile", create=True), \
-             patch.object(auto_mod.subprocess, "run"), \
-             patch.object(auto_mod.subprocess, "Popen"):
+        with (
+            patch.object(auto_mod, "copy_to_clipboard", return_value=True) as mock_wa_clip,
+            patch.object(auto_mod.webbrowser, "open", return_value=True),
+            patch.object(auto_mod.os, "startfile", create=True),
+            patch.object(auto_mod.subprocess, "run"),
+            patch.object(auto_mod.subprocess, "Popen"),
+        ):
             ok_wa, msg_wa = auto_mod.execute_automation_task(
                 "whatsapp eke Kasun ta Hello kiyala yawanna",
                 stream=io.StringIO(),
@@ -3169,11 +3281,15 @@ console.log('Playable Verified');
                         "// Game Logic\nfunction init() { console.log('started'); requestAnimationFrame(init); }\ninit();\n",
                         encoding="utf-8",
                     )
-                    (target_p / "style.css").write_text("body { background: #000; color: #fff; margin: 0; }", encoding="utf-8")
+                    (target_p / "style.css").write_text(
+                        "body { background: #000; color: #fff; margin: 0; }", encoding="utf-8"
+                    )
                     (target_p / "index.html").write_text(
                         "<!DOCTYPE html><html><head><title>3D Game</title><link rel='stylesheet' href='style.css'></head>"
                         "<body><canvas id='c'></canvas><script src='script.js'></script>"
-                        + "<!-- " + "padding" * 150 + " --></body></html>",
+                        + "<!-- "
+                        + "padding" * 150
+                        + " --></body></html>",
                         encoding="utf-8",
                     )
                     mock_res.stdout = "Fixed broken.py, generated complete index.html, script.js, and style.css"
@@ -3184,10 +3300,11 @@ console.log('Playable Verified');
             fake_ide = base / "fake_ide.exe"
             fake_ide.write_text("dummy", encoding="utf-8")
 
-            with patch.object(agy_drv, "find_antigravity_binaries", return_value=(str(fake_bin), str(fake_ide))), \
-                 patch.object(agy_drv, "launch_antigravity_ide", return_value=(True, "Launched Antigravity IDE")), \
-                 patch("subprocess.run", side_effect=fake_subprocess_run):
-
+            with (
+                patch.object(agy_drv, "find_antigravity_binaries", return_value=(str(fake_bin), str(fake_ide))),
+                patch.object(agy_drv, "launch_antigravity_ide", return_value=(True, "Launched Antigravity IDE")),
+                patch("subprocess.run", side_effect=fake_subprocess_run),
+            ):
                 out_stream = io.StringIO()
                 ok, msg = agy_drv.run_antigravity_continuous_task(
                     "Three.js 3D space flight simulator",
@@ -3239,25 +3356,31 @@ console.log('Playable Verified');
 
             # 3. Weather mock
             mock_geo = (6.9271, 79.8612, "Colombo", "Sri Lanka")
-            fake_weather_json = json.dumps({
-                "current_weather": {
-                    "temperature": 29.8,
-                    "windspeed": 12.5,
-                    "weathercode": 2,
-                    "time": "2026-11-13T06:00",
+            fake_weather_json = json.dumps(
+                {
+                    "current_weather": {
+                        "temperature": 29.8,
+                        "windspeed": 12.5,
+                        "weathercode": 2,
+                        "time": "2026-11-13T06:00",
+                    }
                 }
-            }).encode("utf-8")
+            ).encode("utf-8")
 
             class FakeWeatherResp:
                 def read(self):
                     return fake_weather_json
+
                 def __enter__(self):
                     return self
+
                 def __exit__(self, *args):
                     pass
 
-            with patch.object(net_svc, "geocode_location", return_value=mock_geo), \
-                 patch("urllib.request.urlopen", return_value=FakeWeatherResp()):
+            with (
+                patch.object(net_svc, "geocode_location", return_value=mock_geo),
+                patch("urllib.request.urlopen", return_value=FakeWeatherResp()),
+            ):
                 ok_w, msg_w, data_w = net_svc.fetch_live_weather("Colombo")
                 self.assertTrue(ok_w)
                 self.assertIn("Colombo", msg_w)
@@ -3265,17 +3388,21 @@ console.log('Playable Verified');
                 self.assertEqual(data_w["temperature_c"], 29.8)
 
             # 4. Web search mock
-            fake_wiki_json = json.dumps({
-                "title": "FastAPI",
-                "extract": "FastAPI is a modern web framework for Python.",
-                "content_urls": {"desktop": {"page": "https://en.wikipedia.org/wiki/FastAPI"}},
-            }).encode("utf-8")
+            fake_wiki_json = json.dumps(
+                {
+                    "title": "FastAPI",
+                    "extract": "FastAPI is a modern web framework for Python.",
+                    "content_urls": {"desktop": {"page": "https://en.wikipedia.org/wiki/FastAPI"}},
+                }
+            ).encode("utf-8")
 
             class FakeWikiResp:
                 def read(self):
                     return fake_wiki_json
+
                 def __enter__(self):
                     return self
+
                 def __exit__(self, *args):
                     pass
 
@@ -3319,23 +3446,28 @@ console.log('Playable Verified');
         self.assertIn("gemini-2.0-flash", models_txt)
 
         # 5. Cloud AI query completion mock
-        fake_cloud_reply = json.dumps({
-            "choices": [{
-                "message": {"content": "Hello! I am Google Gemini running via PAI."},
-                "finish_reason": "stop"
-            }]
-        }).encode("utf-8")
+        fake_cloud_reply = json.dumps(
+            {
+                "choices": [
+                    {"message": {"content": "Hello! I am Google Gemini running via PAI."}, "finish_reason": "stop"}
+                ]
+            }
+        ).encode("utf-8")
 
         class FakeCloudResp:
             def read(self):
                 return fake_cloud_reply
+
             def __enter__(self):
                 return self
+
             def __exit__(self, *args):
                 pass
 
-        with patch.object(cloud_ai, "get_provider_key", return_value="fake_gemini_key"), \
-             patch("urllib.request.urlopen", return_value=FakeCloudResp()):
+        with (
+            patch.object(cloud_ai, "get_provider_key", return_value="fake_gemini_key"),
+            patch("urllib.request.urlopen", return_value=FakeCloudResp()),
+        ):
             ok_q, ans = cloud_ai.query_cloud_ai("Hello", model="gemini-2.0-flash", provider="gemini")
             self.assertTrue(ok_q)
             self.assertIn("Google Gemini", ans)
@@ -3364,12 +3496,14 @@ console.log('Playable Verified');
         self.assertNotIn("Would you like to know more?", claims)
 
         # 3. Entailment verification mock
-        mock_evidence = [{
-            "title": "Sri Lanka",
-            "url": "https://en.wikipedia.org/wiki/Sri_Lanka",
-            "snippet": "Sri Lanka is an island country in South Asia located in the Indian Ocean.",
-            "source": "Wikipedia",
-        }]
+        mock_evidence = [
+            {
+                "title": "Sri Lanka",
+                "url": "https://en.wikipedia.org/wiki/Sri_Lanka",
+                "snippet": "Sri Lanka is an island country in South Asia located in the Indian Ocean.",
+                "source": "Wikipedia",
+            }
+        ]
         verdict, conf, cites, notes = fact_checker.evaluate_entailment(
             "Sri Lanka is an island country in South Asia.",
             mock_evidence,
@@ -3389,17 +3523,19 @@ console.log('Playable Verified');
         self.assertGreaterEqual(conf_bad, 0.7)
 
         # 5. Report formatting
-        report = fact_checker.format_factcheck_report([
-            fact_checker.FactualClaim(
-                statement="Sri Lanka is an island in South Asia.",
-                entities=["Sri Lanka", "South Asia"],
-                keywords=["sri", "lanka", "island"],
-                verdict="VERIFIED",
-                confidence=0.95,
-                citations=mock_evidence,
-                notes="Corroborated by independent reference data.",
-            )
-        ])
+        report = fact_checker.format_factcheck_report(
+            [
+                fact_checker.FactualClaim(
+                    statement="Sri Lanka is an island in South Asia.",
+                    entities=["Sri Lanka", "South Asia"],
+                    keywords=["sri", "lanka", "island"],
+                    verdict="VERIFIED",
+                    confidence=0.95,
+                    citations=mock_evidence,
+                    notes="Corroborated by independent reference data.",
+                )
+            ]
+        )
         self.assertIn("FACT-CHECK & WEB GROUNDING ENGINE", report)
         self.assertIn("VERIFIED", report)
         self.assertIn("Grounding Fidelity: 100%", report)
