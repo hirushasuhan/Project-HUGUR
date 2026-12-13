@@ -335,21 +335,12 @@ def _verify_archive_digest(
 
 
 def _extract_zip_to_staging(zip_path: Path, staging_dir: Path) -> int:
-    """Extract every member of a verified zip archive into staging_dir (fail-closed)."""
-    extracted_count = 0
-    staging_root = staging_dir.resolve()
+    """Extract every member of a verified zip archive into staging_dir with streaming byte caps (fail-closed)."""
     with zipfile.ZipFile(zip_path, "r") as zf:
-        _validate_zip_safety(zf)
-        for member in zf.namelist():
-            if member.endswith("/"):
-                continue
-            target_file = (staging_dir / member).resolve()
-            if not target_file.is_relative_to(staging_root):
-                raise ValueError(f"Archive entry escapes staging directory: {member}")
-            target_file.parent.mkdir(parents=True, exist_ok=True)
-            with zf.open(member) as src, open(target_file, "wb") as dst:
-                shutil.copyfileobj(src, dst)
-            extracted_count += 1
+        _extract_zip_bounded(zf, staging_dir, max_bytes=_MAX_UNCOMPRESSED_ZIP_BYTES)
+        extracted_count = sum(
+            1 for info in zf.infolist() if not (info.is_dir() or info.filename.endswith("/"))
+        )
     if extracted_count == 0:
         raise ValueError("Update archive contained no extractable files")
     return extracted_count
@@ -444,6 +435,87 @@ def _activate_release_slot(
                 shutil.rmtree(parent_dir, ignore_errors=True)
         except Exception:
             pass
+def _write_with_lock_retry(
+    src_stream,
+    dst_path: Path,
+    *,
+    max_bytes: Optional[int] = None,
+    already_extracted: int = 0,
+    chunk_size: int = 65536,
+) -> int:
+    """Writes an extracted archive entry in bounded chunks with backoff if Windows file handles are releasing."""
+    cap = _MAX_UNCOMPRESSED_ZIP_BYTES if max_bytes is None else max_bytes
+    if already_extracted > cap:
+        raise ValueError(
+            f"Update archive decompressed stream exceeds {cap} byte cap"
+        )
+    last_err: Optional[Exception] = None
+    for delay in (0.3, 0.7, 1.2):
+        member_bytes = 0
+        try:
+            with open(dst_path, "wb") as dst:
+                try:
+                    while True:
+                        chunk = src_stream.read(chunk_size)
+                        if not chunk:
+                            break
+                        member_bytes += len(chunk)
+                        if already_extracted + member_bytes > cap:
+                            raise ValueError(
+                                f"Update archive decompressed stream exceeds {cap} byte cap"
+                            )
+                        dst.write(chunk)
+                except (ValueError, zipfile.BadZipFile):
+                    dst.close()
+                    try:
+                        dst_path.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                    raise
+            return member_bytes
+        except PermissionError as exc:
+            last_err = exc
+            src_stream.seek(0)
+            time.sleep(delay)
+    if last_err:
+        raise last_err
+    return 0
+
+
+def _extract_zip_bounded(
+    zf: zipfile.ZipFile,
+    dest_dir: Path,
+    *,
+    max_bytes: Optional[int] = None,
+    chunk_size: int = 65536,
+) -> int:
+    """Extracts a ZIP archive into dest_dir using per-member path checks and a cumulative streaming byte cap."""
+    cap = _MAX_UNCOMPRESSED_ZIP_BYTES if max_bytes is None else max_bytes
+    _validate_zip_safety(zf)
+    dest_resolved = dest_dir.resolve()
+    dest_resolved.mkdir(parents=True, exist_ok=True)
+    total_extracted = 0
+    for info in zf.infolist():
+        member = info.filename
+        raw_target = dest_resolved / member
+        if raw_target.is_symlink():
+            raise ValueError(f"Symlink target blocked during update extraction: {member}")
+        target_file = raw_target.resolve()
+        if not target_file.is_relative_to(dest_resolved):
+            raise ValueError(f"Extraction escape blocked in update archive: {member}")
+        if info.is_dir() or member.endswith("/"):
+            target_file.mkdir(parents=True, exist_ok=True)
+            continue
+        target_file.parent.mkdir(parents=True, exist_ok=True)
+        with zf.open(info, "r") as src:
+            total_extracted += _write_with_lock_retry(
+                src,
+                target_file,
+                max_bytes=cap,
+                already_extracted=total_extracted,
+                chunk_size=chunk_size,
+            )
+    return total_extracted
 
 
 def check_and_apply_pending() -> bool:
@@ -561,8 +633,7 @@ def check_and_apply_pending() -> bool:
             else:
                 with tempfile.TemporaryDirectory() as verify_tmp:
                     with zipfile.ZipFile(staged_path, "r") as zf:
-                        _validate_zip_safety(zf)
-                        zf.extractall(verify_tmp)
+                        _extract_zip_bounded(zf, Path(verify_tmp), max_bytes=_MAX_UNCOMPRESSED_ZIP_BYTES)
                     if signature_path and os.path.isfile(str(signature_path)) and not (Path(verify_tmp) / "manifest.sig").is_file():
                         shutil.copy2(signature_path, Path(verify_tmp) / "manifest.sig")
                     if manifest_path and os.path.isfile(str(manifest_path)) and not (Path(verify_tmp) / "manifest.json").is_file():
