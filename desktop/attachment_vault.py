@@ -26,8 +26,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 MAX_ATTACHMENT_FILE_BYTES = 50 * 1024 * 1024  # 50 MiB per file
 MAX_SESSION_VAULT_BYTES = 250 * 1024 * 1024   # 250 MiB per session
-MAX_ARCHIVE_ENTRY_DECOMP_BYTES = 16 * 1024 * 1024  # 16 MiB per XML entry
-MAX_ARCHIVE_TOTAL_DECOMP_BYTES = 64 * 1024 * 1024  # 64 MiB total uncompressed per archive
+MAX_ARCHIVE_ENTRY_DECOMP_BYTES = 10 * 1024 * 1024  # 10 MiB cumulative XML decompression cap (FINDING-12)
+MAX_ARCHIVE_TOTAL_DECOMP_BYTES = 10 * 1024 * 1024  # 10 MiB total uncompressed per archive
 MAX_PDF_STREAM_DECOMP_BYTES = 16 * 1024 * 1024
 
 IMAGE_EXTENSIONS = frozenset({"png", "jpg", "jpeg", "webp", "gif", "bmp"})
@@ -174,74 +174,98 @@ def _sheet_sort_key(path_name: str) -> Tuple[int, str]:
     return (int(m.group(1)) if m else 999999, path_name)
 
 
-def _resolve_xlsx_sheet_names(z: zipfile.ZipFile) -> Dict[str, str]:
+def _read_zip_member_bounded(
+    z: zipfile.ZipFile,
+    member_name: str,
+    max_bytes: int,
+    chunk_size: int = 65536,
+) -> bytes:
+    """Read a ZIP member via bounded chunked streaming so spoofed file_size headers cannot bypass caps."""
+    if max_bytes < 0:
+        raise ValueError(f"Uncompressed ZIP budget exhausted before reading '{member_name}'")
+    info = z.getinfo(member_name)
+    if info.file_size > max_bytes:
+        raise ValueError(f"Uncompressed ZIP entry '{member_name}' exceeds {max_bytes} byte cap")
+
+    chunks: List[bytes] = []
+    total = 0
+    with z.open(member_name, "r") as src:
+        while True:
+            chunk = src.read(chunk_size)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise ValueError(
+                    f"Decompressed ZIP entry '{member_name}' exceeds {max_bytes} byte cap"
+                )
+            chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _resolve_xlsx_sheet_names(z: zipfile.ZipFile, max_meta_bytes: int = 2 * 1024 * 1024) -> Dict[str, str]:
     """Map archive worksheet paths (e.g. 'xl/worksheets/sheet9.xml') to human-readable sheet names."""
     mapping: Dict[str, str] = {}
     try:
         rels: Dict[str, str] = {}
         if "xl/_rels/workbook.xml.rels" in z.namelist():
-            rel_info = z.getinfo("xl/_rels/workbook.xml.rels")
-            if rel_info.file_size <= 2 * 1024 * 1024:
-                rtree = ET.fromstring(z.read("xl/_rels/workbook.xml.rels"))
-                for rel in rtree.iter():
-                    if rel.tag.endswith("Relationship"):
-                        rid = rel.attrib.get("Id", "")
-                        target = rel.attrib.get("Target", "").lstrip("/")
-                        if rid and target:
-                            full_target = target if target.startswith("xl/") else f"xl/{target}"
-                            rels[rid] = full_target
+            rel_bytes = _read_zip_member_bounded(z, "xl/_rels/workbook.xml.rels", max_meta_bytes)
+            rtree = ET.fromstring(rel_bytes)
+            for rel in rtree.iter():
+                if rel.tag.endswith("Relationship"):
+                    rid = rel.attrib.get("Id", "")
+                    target = rel.attrib.get("Target", "").lstrip("/")
+                    if rid and target:
+                        full_target = target if target.startswith("xl/") else f"xl/{target}"
+                        rels[rid] = full_target
         if "xl/workbook.xml" in z.namelist():
-            wb_info = z.getinfo("xl/workbook.xml")
-            if wb_info.file_size <= 2 * 1024 * 1024:
-                wtree = ET.fromstring(z.read("xl/workbook.xml"))
-                for sh in wtree.iter():
-                    if sh.tag.endswith("sheet"):
-                        name = sh.attrib.get("name", "").strip()
-                        rid = ""
-                        for k, v in sh.attrib.items():
-                            if k.endswith("}id") or k == "r:id" or k == "id":
-                                rid = v
-                                break
-                        if name and rid and rid in rels:
-                            mapping[rels[rid]] = name
+            wb_bytes = _read_zip_member_bounded(z, "xl/workbook.xml", max_meta_bytes)
+            wtree = ET.fromstring(wb_bytes)
+            for sh in wtree.iter():
+                if sh.tag.endswith("sheet"):
+                    name = sh.attrib.get("name", "").strip()
+                    rid = ""
+                    for k, v in sh.attrib.items():
+                        if k.endswith("}id") or k == "r:id" or k == "id":
+                            rid = v
+                            break
+                    if name and rid and rid in rels:
+                        mapping[rels[rid]] = name
     except Exception:
         pass
     return mapping
 
 
-def _parse_xlsx_structured(raw_bytes: bytes) -> Tuple[str, List[Dict[str, Any]], int]:
-    """Parse ALL sheets of an .xlsx workbook into structured sections without a 3-sheet cap."""
+def _parse_xlsx_structured(
+    raw_bytes: bytes,
+    max_decomp_bytes: int = MAX_ARCHIVE_TOTAL_DECOMP_BYTES,
+) -> Tuple[str, List[Dict[str, Any]], int]:
+    """Parse ALL sheets of an .xlsx workbook into structured sections with streaming byte caps."""
     sections: List[Dict[str, Any]] = []
     full_parts: List[str] = []
-    total_decomp = 0
+    remaining_budget = max_decomp_bytes
 
     with zipfile.ZipFile(io.BytesIO(raw_bytes)) as z:
         shared_strings: List[str] = []
         if "xl/sharedStrings.xml" in z.namelist():
-            info = z.getinfo("xl/sharedStrings.xml")
-            if info.file_size > MAX_ARCHIVE_ENTRY_DECOMP_BYTES:
-                raise ValueError("Uncompressed xlsx sharedStrings exceeds safety cap")
-            total_decomp += info.file_size
-            stree = ET.fromstring(z.read("xl/sharedStrings.xml"))
+            ss_bytes = _read_zip_member_bounded(z, "xl/sharedStrings.xml", remaining_budget)
+            remaining_budget -= len(ss_bytes)
+            stree = ET.fromstring(ss_bytes)
             for si in stree.iter():
                 if si.tag.endswith("si"):
                     item_text = "".join(t.text for t in si.iter() if t.tag.endswith("t") and t.text)
                     shared_strings.append(item_text.strip())
 
-        sheet_name_map = _resolve_xlsx_sheet_names(z)
+        sheet_name_map = _resolve_xlsx_sheet_names(z, max_meta_bytes=min(remaining_budget, 2 * 1024 * 1024))
         sheets = sorted(
             [n for n in z.namelist() if n.startswith("xl/worksheets/sheet") and n.endswith(".xml")],
             key=_sheet_sort_key,
         )
 
         for idx, sheet_path in enumerate(sheets, start=1):
-            info = z.getinfo(sheet_path)
-            if info.file_size > MAX_ARCHIVE_ENTRY_DECOMP_BYTES:
-                continue
-            if total_decomp + info.file_size > MAX_ARCHIVE_TOTAL_DECOMP_BYTES:
-                break
-            total_decomp += info.file_size
-            stree = ET.fromstring(z.read(sheet_path))
+            sheet_bytes = _read_zip_member_bounded(z, sheet_path, remaining_budget)
+            remaining_budget -= len(sheet_bytes)
+            stree = ET.fromstring(sheet_bytes)
             sheet_rows: List[str] = []
             for row in stree.iter():
                 if row.tag.endswith("row"):
@@ -358,14 +382,11 @@ def _parse_pdf_structured(raw_bytes: bytes) -> Tuple[str, List[Dict[str, Any]], 
 
 
 def _parse_docx_structured(raw_bytes: bytes, max_decomp_bytes: int = MAX_ARCHIVE_ENTRY_DECOMP_BYTES) -> Tuple[str, List[Dict[str, Any]]]:
-    """Parse .docx XML paragraphs with zip-bomb decompression cap."""
+    """Parse .docx XML paragraphs with streaming zip-bomb decompression cap."""
     with zipfile.ZipFile(io.BytesIO(raw_bytes)) as z:
         if "word/document.xml" not in z.namelist():
             return "", []
-        info = z.getinfo("word/document.xml")
-        if info.file_size > max_decomp_bytes:
-            raise ValueError(f"Uncompressed docx XML exceeds {max_decomp_bytes} byte cap")
-        xml_content = z.read("word/document.xml")
+        xml_content = _read_zip_member_bounded(z, "word/document.xml", max_decomp_bytes)
         tree = ET.fromstring(xml_content)
         paragraphs: List[str] = []
         for elem in tree.iter():
@@ -409,7 +430,7 @@ def parse_document_full(
                 sections = [{"title": safe_name, "text": text.strip()}]
     elif ext == "xlsx":
         try:
-            text, sections, sheet_count = _parse_xlsx_structured(raw_bytes)
+            text, sections, sheet_count = _parse_xlsx_structured(raw_bytes, max_decomp_bytes=max_decomp_bytes)
         except Exception:
             runs = re.findall(rb"[\x20-\x7E\r\n]{4,}", raw_bytes)
             text = "\n".join(r.decode("latin-1", errors="ignore") for r in runs if not r.startswith(rb"PK"))
