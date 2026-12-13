@@ -413,5 +413,464 @@ class TestOpenUIBridgeAuthAndSSEStreaming(unittest.TestCase):
         self.assertEqual(opened, ["https://example.com/sigiriya"])
 
 
+class TestStreamingThrottlingAndMemoization(unittest.TestCase):
+    """Verify adaptive stream throttling, hybrid slot memoization, OpenUI caching, and scroll reflow ordering."""
+
+    def test_hybrid_memoization_openui_caching_scroll_reflow_and_scheduler(self):
+        import shutil
+        import subprocess
+
+        node_bin = shutil.which("node")
+        if not node_bin:
+            self.skipTest("node runtime not available in PATH")
+
+        script = r"""
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+
+const repoRoot = process.argv[1];
+const appSource = fs.readFileSync(path.join(repoRoot, "desktop", "ui", "app.js"), "utf8");
+const hostSource = fs.readFileSync(path.join(repoRoot, "desktop", "ui", "openui_host.js"), "utf8");
+
+function extractFunction(src, name) {
+  const re = new RegExp(`(?:async\\s+)?function\\s+${name}\\s*\\(`);
+  const m = re.exec(src);
+  if (!m) throw new Error("Missing function: " + name);
+  const start = m.index;
+  const openParen = src.indexOf("(", start);
+  let pDepth = 0;
+  let closeParen = openParen;
+  for (let i = openParen; i < src.length; i++) {
+    if (src[i] === "(") pDepth++;
+    else if (src[i] === ")") {
+      pDepth--;
+      if (pDepth === 0) {
+        closeParen = i;
+        break;
+      }
+    }
+  }
+  const braceIdx = src.indexOf("{", closeParen);
+  let depth = 0;
+  for (let i = braceIdx; i < src.length; i++) {
+    if (src[i] === "{") depth++;
+    else if (src[i] === "}") {
+      depth--;
+      if (depth === 0) return src.slice(start, i + 1);
+    }
+  }
+  throw new Error("Unterminated function: " + name);
+}
+
+// Minimal DOM mock with mutation tracking
+let domMutated = false;
+class MockElement {
+  constructor(tag = "div") {
+    this.tagName = tag.toUpperCase();
+    this.children = [];
+    this.attrs = new Map();
+    this.classList = {
+      _set: new Set(),
+      add(c) { this._set.add(c); },
+      contains(c) { return this._set.has(c); },
+      remove(c) { this._set.delete(c); },
+    };
+    this._innerHTML = "";
+    this._textContent = "";
+    this.innerHTMLWriteCount = 0;
+    this.className = "";
+  }
+  get childNodes() { return this.children; }
+  get firstChild() { return this.children[0] || null; }
+  get lastElementChild() { return this.children[this.children.length - 1] || null; }
+  get innerHTML() { return this._innerHTML; }
+  set innerHTML(v) {
+    domMutated = true;
+    this._innerHTML = String(v);
+    this.innerHTMLWriteCount++;
+    if (v === "") this.children = [];
+    else if (!this.children.length) this.children = [new MockElement("span")];
+  }
+  get textContent() { return this._textContent; }
+  set textContent(v) {
+    domMutated = true;
+    this._textContent = String(v);
+  }
+  setAttribute(k, v) { this.attrs.set(k, String(v)); }
+  getAttribute(k) { return this.attrs.has(k) ? this.attrs.get(k) : null; }
+  appendChild(el) {
+    domMutated = true;
+    this.children.push(el);
+    return el;
+  }
+  insertBefore(el, ref) {
+    domMutated = true;
+    const idx = this.children.indexOf(ref);
+    if (idx === -1) this.children.push(el);
+    else this.children.splice(idx, 0, el);
+    return el;
+  }
+  replaceChild(next, prev) {
+    domMutated = true;
+    const idx = this.children.indexOf(prev);
+    if (idx >= 0) this.children[idx] = next;
+    return prev;
+  }
+  removeChild(el) {
+    domMutated = true;
+    const idx = this.children.indexOf(el);
+    if (idx >= 0) this.children.splice(idx, 1);
+    return el;
+  }
+  querySelector(sel) {
+    if (sel === ".msg-body") return this._msgBody || null;
+    if (sel === ".loading-status-line") return this._statusLine || null;
+    if (sel === ".status-note-text") return this._noteEl || null;
+    if (sel === ".stream-think-preview") return this.children.find((c) => c.className.includes("stream-think-preview")) || null;
+    if (sel === ".stream-think-preview pre") {
+      const tb = this.querySelector(".stream-think-preview");
+      return tb ? tb._pre : null;
+    }
+    if (sel === "pre") {
+      if (!this._pre) this._pre = new MockElement("pre");
+      return this._pre;
+    }
+    if (sel === ".stream-live-content") return this.children.find((c) => c.className.includes("stream-live-content")) || null;
+    return null;
+  }
+  querySelectorAll(sel) {
+    if (sel === ".hugur-openui-slot") {
+      return this.children.filter((c) => c.className.includes("hugur-openui-slot") || c.classList.contains("hugur-openui-slot"));
+    }
+    return [];
+  }
+}
+
+// 1. Load openui_host.js with mock React/Renderer
+const renderedCalls = [];
+const reactRoots = new Map();
+const bodyEl = new MockElement("body");
+const allOpenUISlots = [];
+
+const sandbox = {
+  window: null,
+  document: {
+    body: bodyEl,
+    createElement(tag) { return new MockElement(tag); },
+    getElementById(id) { return sandbox._elementsById.get(id) || null; },
+    querySelectorAll(sel) {
+      if (sel === ".hugur-openui-slot") return allOpenUISlots;
+      return [];
+    },
+  },
+  _elementsById: new Map(),
+  URL,
+  TextDecoder,
+  console,
+  performance: { now: () => sandbox._nowMs },
+  _nowMs: 1000,
+  setTimeout(fn, ms) {
+    const id = ++sandbox._nextTimerId;
+    sandbox._timers.set(id, { fn, runAt: sandbox._nowMs + ms });
+    return id;
+  },
+  clearTimeout(id) {
+    sandbox._timers.delete(id);
+  },
+  requestAnimationFrame(fn) {
+    const id = ++sandbox._nextRafId;
+    sandbox._rafs.set(id, fn);
+    return id;
+  },
+  cancelAnimationFrame(id) {
+    sandbox._rafs.delete(id);
+  },
+  _nextTimerId: 0,
+  _nextRafId: 0,
+  _timers: new Map(),
+  _rafs: new Map(),
+  activeSessionId: "s1",
+  activeChatJobs: new Map(),
+  currentChatAbortController: null,
+  API_BASE: "http://127.0.0.1:8765",
+  chatInput: null,
+  chatForm: null,
+  isSessionGenerating: () => false,
+  showPaiConfirm: async () => true,
+  finalizeCompletedChatJobCalls: [],
+  finalizeCompletedChatJob(taskId, jobInfo, result) {
+    sandbox.finalizeCompletedChatJobCalls.push({ taskId, result });
+  },
+  stoppedCalls: 0,
+  renderGenerationStopped() { sandbox.stoppedCalls++; },
+  errorCalls: [],
+  updateAssistantError(id, err) { sandbox.errorCalls.push(err); },
+  saveTurnToSessionById() {},
+  renderChatHistorySidebar() {},
+  setSendButtonState() {},
+  pollChatJobUntilComplete: async () => {},
+  formatMarkdownCalls: [],
+  formatMarkdown(text) {
+    sandbox.formatMarkdownCalls.push(text);
+    return `<p>${text}</p>`;
+  },
+};
+sandbox.window = sandbox;
+sandbox.__HugurOpenUI = {
+  React: {
+    createElement(type, props, ...children) {
+      return { type, props, children };
+    },
+  },
+  Renderer: "Renderer",
+  ThemeProvider: "ThemeProvider",
+  hugurFullLibrary: { name: "test-lib" },
+  sanitizeHref: (u) => u,
+  createRoot(el) {
+    allOpenUISlots.push(el);
+    const root = {
+      renderCount: 0,
+      lastTree: null,
+      render(tree) {
+        this.renderCount++;
+        this.lastTree = tree;
+        const rendererEl = tree.children[0].children[0];
+        renderedCalls.push({
+          el,
+          mode: tree.props.mode,
+          props: rendererEl.props,
+        });
+      },
+      unmount() {
+        const idx = allOpenUISlots.indexOf(el);
+        if (idx >= 0) allOpenUISlots.splice(idx, 1);
+      },
+    };
+    reactRoots.set(el, root);
+    return root;
+  },
+};
+
+vm.createContext(sandbox);
+vm.runInContext(hostSource, sandbox);
+vm.runInContext(extractFunction(appSource, "renderHybridContentIntoContainer"), sandbox);
+vm.runInContext(extractFunction(appSource, "getAdaptiveStreamRenderIntervalMs"), sandbox);
+vm.runInContext(extractFunction(appSource, "renderStreamingJobPreview"), sandbox);
+vm.runInContext(extractFunction(appSource, "streamChatJobUntilComplete"), sandbox);
+
+// --- Test A: Hybrid slot memoization & OpenUI root/proxy caching ---
+const container = new MockElement("div");
+const tick1 = "Intro paragraph.\n\n```openui-lang\nroot = Card([Text(\"v1\")])\n```\n\nTail A";
+const tick2 = "Intro paragraph.\n\n```openui-lang\nroot = Card([Text(\"v1\")])\n```\n\nTail A + B";
+const tick3 = "Intro paragraph.\n\n```openui-lang\nroot = Card([Text(\"v1\")])\n```\n\nTail A + B + C";
+
+sandbox.renderHybridContentIntoContainer(container, tick1, { isStreaming: true });
+assert.equal(container.children.length, 3);
+const mdSlot0 = container.children[0];
+const uiSlot1 = container.children[1];
+const mdSlot2 = container.children[2];
+const uiRoot1 = reactRoots.get(uiSlot1);
+
+assert.equal(mdSlot0.innerHTMLWriteCount, 1);
+assert.equal(uiRoot1.renderCount, 1);
+assert.equal(mdSlot2.innerHTMLWriteCount, 1);
+const initialFormatCalls = sandbox.formatMarkdownCalls.length;
+assert.equal(initialFormatCalls, 2); // seg 0 and seg 2
+
+// Subsequent streaming ticks: seg 0 and seg 1 are completed & unchanged
+sandbox.renderHybridContentIntoContainer(container, tick2, { isStreaming: true });
+sandbox.renderHybridContentIntoContainer(container, tick3, { isStreaming: true });
+
+// Zero additional formatMarkdown/innerHTML writes on completed seg 0
+assert.equal(mdSlot0.innerHTMLWriteCount, 1);
+// Zero additional reactRoot.render calls on completed OpenUI seg 1
+assert.equal(uiRoot1.renderCount, 1);
+// Only trailing seg 2 reparsed twice
+assert.equal(mdSlot2.innerHTMLWriteCount, 3);
+assert.equal(sandbox.formatMarkdownCalls.length, initialFormatCalls + 2);
+
+// Theme switch triggers exactly one re-render, and preserves cached handleAction & toolProvider identity
+const firstRenderProps = renderedCalls[0].props;
+bodyEl.classList.add("light-theme");
+sandbox.HugurOpenUIHost.refreshAllThemes();
+assert.equal(uiRoot1.renderCount, 2);
+const secondRenderProps = renderedCalls[1].props;
+assert.equal(renderedCalls[1].mode, "light");
+assert.strictEqual(secondRenderProps.onAction, firstRenderProps.onAction);
+assert.strictEqual(secondRenderProps.toolProvider, firstRenderProps.toolProvider);
+// Duplicate refreshAllThemes with same theme is a no-op
+sandbox.HugurOpenUIHost.refreshAllThemes();
+assert.equal(uiRoot1.renderCount, 2);
+
+// --- Test B: Scroll reflow ordering in renderStreamingJobPreview ---
+let postMutationLayoutReads = 0;
+let scrollTopWrites = [];
+const scrollState = { scrollHeight: 1000, scrollTop: 650, clientHeight: 200 }; // distFromBottom = 150 (< 220)
+sandbox.messagesList = {
+  get scrollHeight() {
+    if (domMutated) postMutationLayoutReads++;
+    return scrollState.scrollHeight;
+  },
+  get scrollTop() {
+    if (domMutated) postMutationLayoutReads++;
+    return scrollState.scrollTop;
+  },
+  set scrollTop(v) {
+    scrollTopWrites.push(v);
+    scrollState.scrollTop = v;
+  },
+  get clientHeight() {
+    if (domMutated) postMutationLayoutReads++;
+    return scrollState.clientHeight;
+  },
+};
+
+const botMsg = new MockElement("div");
+const msgBody = new MockElement("div");
+botMsg._msgBody = msgBody;
+sandbox._elementsById.set("bot-1", botMsg);
+
+domMutated = false;
+sandbox.renderStreamingJobPreview({
+  targetSessionId: "s1",
+  botMsgId: "bot-1",
+  streamThink: "thinking...",
+  streamText: "Hello world",
+  lastPhase: "Generating",
+});
+assert.equal(domMutated, true);
+assert.equal(postMutationLayoutReads, 0, "Expected zero layout reads after DOM writes");
+assert.equal(scrollTopWrites.length, 1);
+
+// User scrolled up (distFromBottom = 500 >= 220) -> must NOT auto-scroll or read after write
+scrollState.scrollHeight = 1500;
+scrollState.scrollTop = 800;
+scrollState.clientHeight = 200;
+scrollTopWrites = [];
+domMutated = false;
+sandbox.renderStreamingJobPreview({
+  targetSessionId: "s1",
+  botMsgId: "bot-1",
+  streamThink: "thinking...",
+  streamText: "Hello world updated",
+  lastPhase: "Generating",
+});
+assert.equal(postMutationLayoutReads, 0);
+assert.equal(scrollTopWrites.length, 0, "Must respect manual upward scrolling");
+
+// --- Test C: Adaptive intervals & SSE scheduler flush/cancel ---
+assert.equal(sandbox.getAdaptiveStreamRenderIntervalMs(0), 50);
+assert.equal(sandbox.getAdaptiveStreamRenderIntervalMs(2047), 50);
+assert.equal(sandbox.getAdaptiveStreamRenderIntervalMs(2048), 75);
+assert.equal(sandbox.getAdaptiveStreamRenderIntervalMs(4095), 75);
+assert.equal(sandbox.getAdaptiveStreamRenderIntervalMs(4096), 100);
+assert.equal(sandbox.getAdaptiveStreamRenderIntervalMs(16000), 100);
+
+function makeSseFetch(chunks) {
+  let idx = 0;
+  return async () => ({
+    ok: true,
+    body: {
+      getReader() {
+        return {
+          async read() {
+            if (idx >= chunks.length) return { done: true, value: undefined };
+            const str = chunks[idx++];
+            return { done: false, value: Buffer.from(str, "utf8") };
+          },
+        };
+      },
+    },
+  });
+}
+
+(async () => {
+  // Case 1: token -> pending throttle timer -> done cancels timer & finalizes immediately
+  sandbox._timers.clear();
+  sandbox._rafs.clear();
+  sandbox.finalizeCompletedChatJobCalls = [];
+  sandbox._nowMs = 2000;
+  const jobDone = { targetSessionId: "s1", botMsgId: "bot-1", promptToSend: "hi", streamText: "", streamThink: "" };
+  sandbox.activeChatJobs.set("t-done", jobDone);
+  sandbox.fetch = makeSseFetch([
+    'event: token\ndata: {"delta":"first"}\n\n',
+    'event: token\ndata: {"delta":" second"}\n\n',
+    'event: done\ndata: {"result":{"response":"first second"}}\n\n',
+  ]);
+  await sandbox.streamChatJobUntilComplete("t-done");
+  assert.equal(sandbox._timers.size, 0, "done must cancel pending timers");
+  assert.equal(sandbox._rafs.size, 0, "done must cancel pending rAF");
+  assert.equal(sandbox.finalizeCompletedChatJobCalls.length, 1);
+  assert.equal(sandbox.finalizeCompletedChatJobCalls[0].result.response, "first second");
+
+  // Case 2: reset cancels pending timer and clears liveBox immediately
+  sandbox._timers.clear();
+  sandbox._rafs.clear();
+  sandbox._nowMs = 3000;
+  const jobReset = { targetSessionId: "s1", botMsgId: "bot-1", promptToSend: "hi", streamText: "", streamThink: "" };
+  sandbox.activeChatJobs.set("t-reset", jobReset);
+  sandbox.fetch = makeSseFetch([
+    'event: token\ndata: {"delta":"stale"}\n\n',
+    'event: reset\ndata: {}\n\n',
+    'event: done\ndata: {"result":{"response":"fresh"}}\n\n',
+  ]);
+  await sandbox.streamChatJobUntilComplete("t-reset");
+  assert.equal(jobReset.streamText, "");
+  assert.equal(sandbox._timers.size, 0);
+  assert.equal(sandbox._rafs.size, 0);
+
+  // Case 3: aborted cancels pending timer and renders stopped immediately
+  sandbox._timers.clear();
+  sandbox._rafs.clear();
+  sandbox.stoppedCalls = 0;
+  const jobAbort = { targetSessionId: "s1", botMsgId: "bot-1", promptToSend: "hi", streamText: "", streamThink: "" };
+  sandbox.activeChatJobs.set("t-abort", jobAbort);
+  sandbox.fetch = makeSseFetch([
+    'event: token\ndata: {"delta":"partial"}\n\n',
+    'event: aborted\ndata: {}\n\n',
+  ]);
+  await sandbox.streamChatJobUntilComplete("t-abort");
+  assert.equal(sandbox._timers.size, 0, "aborted must cancel pending timers");
+  assert.equal(sandbox._rafs.size, 0, "aborted must cancel pending rAF");
+  assert.equal(sandbox.stoppedCalls, 1);
+
+  // Case 4: error cancels pending timer and reports error immediately
+  sandbox._timers.clear();
+  sandbox._rafs.clear();
+  sandbox.errorCalls = [];
+  const jobErr = { targetSessionId: "s1", botMsgId: "bot-1", promptToSend: "hi", streamText: "", streamThink: "" };
+  sandbox.activeChatJobs.set("t-err", jobErr);
+  sandbox.fetch = makeSseFetch([
+    'event: token\ndata: {"delta":"partial"}\n\n',
+    'event: error\ndata: {"error":"boom"}\n\n',
+  ]);
+  await sandbox.streamChatJobUntilComplete("t-err");
+  assert.equal(sandbox._timers.size, 0, "error must cancel pending timers");
+  assert.equal(sandbox._rafs.size, 0, "error must cancel pending rAF");
+  assert.deepEqual(sandbox.errorCalls, ["boom"]);
+
+  console.log("ALL_FRONTEND_STREAMING_CHECKS_PASSED");
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+"""
+        proc = subprocess.run(
+            [node_bin, "-e", script, str(REPO_ROOT)],
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=False,
+        )
+        self.assertEqual(
+            proc.returncode,
+            0,
+            f"Node streaming verification failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}",
+        )
+        self.assertIn("ALL_FRONTEND_STREAMING_CHECKS_PASSED", proc.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()

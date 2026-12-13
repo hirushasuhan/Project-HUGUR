@@ -143,7 +143,7 @@
     return `${baseMsg}\n\nSubmitted values:\n${lines.join("\n")}`;
   }
 
-  function _buildToolProvider(onConfirmMutation) {
+  function _buildToolProvider(getOnConfirmMutation) {
     const callTool = async (toolName, args, confirm) => {
       const apiBase =
         typeof global.__HUGUR_API_BASE__ === "string" && global.__HUGUR_API_BASE__
@@ -160,6 +160,8 @@
       });
       const data = await resp.json();
       if (resp.status === 403 && data && data.hitl_required) {
+        const onConfirmMutation =
+          typeof getOnConfirmMutation === "function" ? getOnConfirmMutation() : null;
         if (typeof onConfirmMutation === "function") {
           const ok = await onConfirmMutation(toolName, args, data);
           if (ok) {
@@ -188,26 +190,20 @@
     );
   }
 
-  function _createOpenUIElement(opts) {
-    const OUI = global.__HugurOpenUI;
-    if (!OUI) return null;
-    const { React, Renderer, ThemeProvider, hugurFullLibrary } = OUI;
-    const {
-      response,
-      isStreaming,
-      initialState,
-      onStateUpdate,
-      onContinueChat,
-      onError,
-      onConfirmMutation,
-    } = opts;
-
-    const handleAction = (ev) => {
+  function _createActionHandler(getOpts) {
+    return (ev) => {
+      const OUI = global.__HugurOpenUI;
+      const opts = (typeof getOpts === "function" ? getOpts() : null) || {};
       if (!ev || typeof ev !== "object") return;
       const t = String(ev.type || "").toLowerCase();
       if (t === "open_url") {
         const rawUrl = ev.params?.url || ev.url || "";
-        const safe = typeof global.sanitizeUrl === "function" ? global.sanitizeUrl(rawUrl) : OUI.sanitizeHref(rawUrl);
+        const safe =
+          typeof global.sanitizeUrl === "function"
+            ? global.sanitizeUrl(rawUrl)
+            : OUI && typeof OUI.sanitizeHref === "function"
+              ? OUI.sanitizeHref(rawUrl)
+              : "#";
         if (safe && safe !== "#") {
           try {
             if (typeof global.hugurOpenExternalUrl === "function" && /^https?:\/\//i.test(safe)) {
@@ -229,24 +225,57 @@
         t === "custom"
       ) {
         const msg = _formatFormSubmissionMessage(ev);
-        if (msg && typeof onContinueChat === "function") {
-          onContinueChat(msg, ev);
+        if (msg && typeof opts.onContinueChat === "function") {
+          opts.onContinueChat(msg, ev);
         }
       }
     };
+  }
 
-    const toolProvider = _buildToolProvider(onConfirmMutation);
+  function _createOpenUIElement(opts, cached) {
+    const OUI = global.__HugurOpenUI;
+    if (!OUI) return null;
+    const { React, Renderer, ThemeProvider, hugurFullLibrary } = OUI;
+    const safeOpts = opts || {};
+    const {
+      response,
+      isStreaming,
+      initialState,
+      onStateUpdate,
+      onContinueChat,
+      onError,
+      onConfirmMutation,
+    } = safeOpts;
+
+    const handleAction =
+      (cached && cached.handleAction) ||
+      _createActionHandler(() => ({ onContinueChat }));
+    const toolProvider =
+      (cached && cached.toolProvider) ||
+      _buildToolProvider(() => onConfirmMutation);
+    const cleanedResponse =
+      cached && typeof cached.response === "string"
+        ? cached.response
+        : stripScriptsMarker(response);
+    const streamingFlag =
+      cached && typeof cached.isStreaming === "boolean"
+        ? cached.isStreaming
+        : !!isStreaming;
+    const themeMode =
+      cached && typeof cached.themeMode === "string"
+        ? cached.themeMode
+        : _currentThemeMode();
 
     return React.createElement(
       ThemeProvider,
-      { mode: _currentThemeMode() },
+      { mode: themeMode },
       React.createElement(
         "div",
         { className: "hugur-openui-root" },
         React.createElement(Renderer, {
-          response: stripScriptsMarker(response),
+          response: cleanedResponse,
           library: hugurFullLibrary,
-          isStreaming: !!isStreaming,
+          isStreaming: streamingFlag,
           initialState: initialState || undefined,
           onStateUpdate: onStateUpdate || undefined,
           onAction: handleAction,
@@ -267,29 +296,62 @@
 
     mountOrUpdate(containerEl, opts) {
       if (!containerEl) return false;
+      const safeOpts = opts || {};
       const OUI = global.__HugurOpenUI;
       if (!this.isAvailable()) {
         // Fallback when bundle failed to load: render preformatted openui-lang source cleanly
         containerEl.innerHTML = `<pre class="hugur-openui-source-pre"></pre>`;
         const pre = containerEl.querySelector("pre");
-        if (pre) pre.textContent = stripScriptsMarker(opts.response || "");
+        if (pre) pre.textContent = stripScriptsMarker(safeOpts.response || "");
         return false;
       }
+
+      const nextResponse = stripScriptsMarker(safeOpts.response || "");
+      const nextIsStreaming = !!safeOpts.isStreaming;
+      const nextThemeMode = _currentThemeMode();
 
       let record = _mountedRoots.get(containerEl);
       if (!record) {
         containerEl.classList.add("hugur-openui-slot");
         const reactRoot = OUI.createRoot(containerEl);
-        record = { reactRoot, lastOpts: opts };
+        record = {
+          reactRoot,
+          lastOpts: safeOpts,
+          lastResponse: undefined,
+          lastIsStreaming: undefined,
+          lastThemeMode: undefined,
+          handleAction: null,
+          toolProvider: null,
+        };
+        record.handleAction = _createActionHandler(() => record.lastOpts);
+        record.toolProvider = _buildToolProvider(
+          () => record.lastOpts && record.lastOpts.onConfirmMutation
+        );
         _mountedRoots.set(containerEl, record);
       } else {
-        record.lastOpts = opts;
+        record.lastOpts = safeOpts;
+        if (
+          record.lastResponse === nextResponse &&
+          record.lastIsStreaming === nextIsStreaming &&
+          record.lastThemeMode === nextThemeMode
+        ) {
+          return true;
+        }
       }
       containerEl._hugurOpenUIOwner = true;
 
-      const el = _createOpenUIElement(opts);
+      const el = _createOpenUIElement(safeOpts, {
+        response: nextResponse,
+        isStreaming: nextIsStreaming,
+        themeMode: nextThemeMode,
+        handleAction: record.handleAction,
+        toolProvider: record.toolProvider,
+      });
       if (el) {
         record.reactRoot.render(el);
+        record.lastResponse = nextResponse;
+        record.lastIsStreaming = nextIsStreaming;
+        record.lastThemeMode = nextThemeMode;
       }
       return true;
     },
@@ -311,11 +373,26 @@
     },
 
     refreshAllThemes() {
+      const nextThemeMode = _currentThemeMode();
       document.querySelectorAll(".hugur-openui-slot").forEach((slot) => {
         const record = _mountedRoots.get(slot);
         if (record && record.reactRoot && record.lastOpts) {
-          const el = _createOpenUIElement(record.lastOpts);
-          if (el) record.reactRoot.render(el);
+          if (record.lastThemeMode === nextThemeMode) return;
+          const nextResponse = stripScriptsMarker(record.lastOpts.response || "");
+          const nextIsStreaming = !!record.lastOpts.isStreaming;
+          const el = _createOpenUIElement(record.lastOpts, {
+            response: nextResponse,
+            isStreaming: nextIsStreaming,
+            themeMode: nextThemeMode,
+            handleAction: record.handleAction,
+            toolProvider: record.toolProvider,
+          });
+          if (el) {
+            record.reactRoot.render(el);
+            record.lastResponse = nextResponse;
+            record.lastIsStreaming = nextIsStreaming;
+            record.lastThemeMode = nextThemeMode;
+          }
         }
       });
     },
