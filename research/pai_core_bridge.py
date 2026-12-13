@@ -224,7 +224,7 @@ _CORE_BIN_CACHE: Optional[str] = None
 _CORE_BIN_HASH_CACHE: Optional[Tuple[str, float, str]] = None
 _PINNED_BIN_VERIFIED_CACHE: Optional[Tuple[str, float, str]] = None
 _CORE_BIN_NOT_FOUND: bool = False
-_DISCREPANCY_LOG_PATH_CACHE: Optional[Tuple[Optional[str], Optional[str], Path]] = None
+_DISCREPANCY_LOG_PATH_CACHE: Optional[Tuple[Optional[str], Optional[str], str, Path]] = None
 
 
 def reset_core_binary_cache() -> None:
@@ -315,13 +315,16 @@ def _get_discrepancy_log_path() -> Path:
     pai_dir_env = os.environ.get("PAI_DIR")
     if pai_dir_env:
         return Path(pai_dir_env) / "shadow_discrepancies.jsonl"
+    home_dir = Path.home()
+    home_str = str(home_dir)
     if (
         _DISCREPANCY_LOG_PATH_CACHE is not None
         and _DISCREPANCY_LOG_PATH_CACHE[0] == override
         and _DISCREPANCY_LOG_PATH_CACHE[1] == pai_dir_env
+        and _DISCREPANCY_LOG_PATH_CACHE[2] == home_str
     ):
-        return _DISCREPANCY_LOG_PATH_CACHE[2]
-    pai_dir = Path.home() / ".pai"
+        return _DISCREPANCY_LOG_PATH_CACHE[3]
+    pai_dir = home_dir / ".pai"
     try:
         pai_dir.mkdir(parents=True, exist_ok=True)
         probe = pai_dir / ".probe_write"
@@ -335,7 +338,7 @@ def _get_discrepancy_log_path() -> Path:
         temp_pai = Path(tempfile.gettempdir()) / "pai"
         temp_pai.mkdir(parents=True, exist_ok=True)
         resolved = temp_pai / "shadow_discrepancies.jsonl"
-    _DISCREPANCY_LOG_PATH_CACHE = (override, pai_dir_env, resolved)
+    _DISCREPANCY_LOG_PATH_CACHE = (override, pai_dir_env, home_str, resolved)
     return resolved
 
 

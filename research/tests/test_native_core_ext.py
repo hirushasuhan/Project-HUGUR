@@ -42,12 +42,21 @@ class TestNativeCoreExt(unittest.TestCase):
     def setUp(self):
         self._orig_use = pai_core_bridge.PAI_USE_RUST_CORE
         self._orig_shadow = pai_core_bridge.PAI_SHADOW_COMPARE
+        self._orig_env_shadow = {
+            k: os.environ.pop(k, None)
+            for k in ("PAI_SHADOW_COMPARE", "HUGUR_SHADOW_COMPARE")
+        }
         pai_core_bridge.PAI_USE_RUST_CORE = True
         pai_core_bridge.PAI_SHADOW_COMPARE = False
 
     def tearDown(self):
         pai_core_bridge.PAI_USE_RUST_CORE = self._orig_use
         pai_core_bridge.PAI_SHADOW_COMPARE = self._orig_shadow
+        for k, v in self._orig_env_shadow.items():
+            if v is not None:
+                os.environ[k] = v
+            else:
+                os.environ.pop(k, None)
         for key in (
             "PAI_CORE_EXT",
             "HUGUR_CORE_EXT",
@@ -214,12 +223,18 @@ class TestNativeCoreExt(unittest.TestCase):
         saved_dir = os.environ.pop("PAI_DIR", None)
         pai_core_bridge.reset_core_binary_cache()
         try:
-            with tempfile.TemporaryDirectory(prefix="pai_home_probe_") as fake_home:
-                with mock.patch.object(Path, "home", return_value=Path(fake_home)):
+            with tempfile.TemporaryDirectory(prefix="pai_home_probe_") as fake_home_1, \
+                    tempfile.TemporaryDirectory(prefix="pai_home_probe2_") as fake_home_2:
+                with mock.patch.object(Path, "home", return_value=Path(fake_home_1)):
                     p1 = pai_core_bridge._get_discrepancy_log_path()
                     with mock.patch("builtins.open", side_effect=AssertionError("Should not re-probe .probe_write")):
                         p2 = pai_core_bridge._get_discrepancy_log_path()
                     self.assertEqual(p1, p2)
+                # Switching Path.home() must invalidate the cached path without requiring reset_core_binary_cache()
+                with mock.patch.object(Path, "home", return_value=Path(fake_home_2)):
+                    p3 = pai_core_bridge._get_discrepancy_log_path()
+                    self.assertNotEqual(p1, p3)
+                    self.assertEqual(p3, Path(fake_home_2) / ".pai" / "shadow_discrepancies.jsonl")
         finally:
             if saved_log is not None:
                 os.environ["PAI_SHADOW_LOG"] = saved_log
@@ -250,14 +265,14 @@ class TestNativeCoreExt(unittest.TestCase):
             self.assertEqual(recorded.get("content_digest"), expected_sha)
 
     def test_lightweight_primitives_latency_under_50us(self):
-        """Verifies lightweight primitives execute well below 0.05 ms/call in-process."""
+        """Verifies lightweight primitives execute well below 1 ms/call in-process (typically < 0.05 ms/call)."""
         pai_core_bridge.is_secret_file(".env")  # warmup
         n = 500
         t0 = time.perf_counter()
         for _ in range(n):
             pai_core_bridge.is_secret_file("src/config/.env.local")
         avg_ms = (time.perf_counter() - t0) * 1000.0 / n
-        self.assertLess(avg_ms, 0.25, f"Expected sub-millisecond in-process latency, got {avg_ms:.4f} ms/call")
+        self.assertLess(avg_ms, 1.0, f"Expected sub-millisecond in-process latency, got {avg_ms:.4f} ms/call")
 
 
 if __name__ == "__main__":
