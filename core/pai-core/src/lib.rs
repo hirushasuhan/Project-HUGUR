@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 pub mod bridge;
+pub mod cli;
 pub mod conformance;
 pub mod ed25519;
 pub mod ingest;

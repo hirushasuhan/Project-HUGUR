@@ -20,7 +20,7 @@ import check_unsafe_isolation as cui  # noqa: E402
 class TestCheckUnsafeIsolation(unittest.TestCase):
     def _make_clean_core(self, root: Path) -> Path:
         core = root / "core"
-        (core / "pai-core" / "src").mkdir(parents=True)
+        (core / "pai-core" / "src" / "bin").mkdir(parents=True)
         (core / "win32-telemetry" / "src").mkdir(parents=True)
         (core / "pai-core" / "Cargo.toml").write_text(
             '[package]\nname = "pai-core"\n\n[lints.rust]\nunsafe_code = "forbid"\n',
@@ -30,7 +30,11 @@ class TestCheckUnsafeIsolation(unittest.TestCase):
             "#![forbid(unsafe_code)]\npub fn ok() -> u32 { 1 }\n",
             encoding="utf-8",
         )
-        (core / "pai-core" / "src" / "main.rs").write_text(
+        (core / "pai-core" / "src" / "bin" / "hugur-core.rs").write_text(
+            "#![forbid(unsafe_code)]\nfn main() {}\n",
+            encoding="utf-8",
+        )
+        (core / "pai-core" / "src" / "bin" / "pai-core.rs").write_text(
             "#![forbid(unsafe_code)]\nfn main() {}\n",
             encoding="utf-8",
         )

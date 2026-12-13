@@ -3,7 +3,8 @@
 
 Enforces that:
 1. `core/pai-core/Cargo.toml` configures `[lints.rust]` with `unsafe_code = "forbid"`.
-2. `core/pai-core/src/lib.rs`, `core/pai-core/src/main.rs`, and `core/pai-core/build.rs`
+2. `core/pai-core/src/lib.rs`, `core/pai-core/src/bin/hugur-core.rs`,
+   `core/pai-core/src/bin/pai-core.rs`, and `core/pai-core/build.rs`
    each declare `#![forbid(unsafe_code)]`.
 3. Zero `.rs` files anywhere under `core/pai-core/` (recursively, including `src/`,
    submodules, `build.rs`, `tests/`, `benches/`) contain `unsafe` blocks, functions,
@@ -75,7 +76,12 @@ def audit_core_unsafe_isolation(core_dir: Path) -> Tuple[bool, List[str]]:
             )
 
     # 2. Check required #![forbid(unsafe_code)] crate/script attributes
-    for rel_required in ("src/lib.rs", "src/main.rs", "build.rs"):
+    for rel_required in (
+        "src/lib.rs",
+        "src/bin/hugur-core.rs",
+        "src/bin/pai-core.rs",
+        "build.rs",
+    ):
         fpath = pai_core_dir / rel_required
         if not fpath.is_file():
             violations.append(f"Missing required Rust entry file: {fpath.relative_to(core_dir)}")
