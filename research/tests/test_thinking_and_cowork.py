@@ -1,12 +1,15 @@
 """Unit tests for PAI Thinking Engine, Auto-Memory, Stylometry, and Cowork Engine."""
 
+import json
 import os
 import shutil
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 # Add research directory to Python path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -209,6 +212,61 @@ class TestCoworkEngine(unittest.TestCase):
         completed = self.orchestrator.get_task(task.task_id)
         self.assertEqual(completed.status, "COMPLETED")
         self.assertEqual(len(completed.deliverables), 1)
+
+    def test_concurrent_task_updates_and_save_task(self):
+        orch = CoworkOrchestrator(workspace_path=self.temp_dir)
+        orch.storage_dir = Path(self.temp_dir) / "cowork_tasks"
+        orch.storage_dir.mkdir(parents=True, exist_ok=True)
+
+        task = orch.start_task(
+            title="Concurrent Persistence Test",
+            goal="Verify thread-safe atomic task writes.",
+            workspace_dir=self.temp_dir,
+            checklist_items=["Step 1", "Step 2"],
+        )
+
+        n_workers = 8
+        iterations = 10
+        barrier = threading.Barrier(n_workers)
+        errors = []
+
+        def _worker(idx: int) -> None:
+            try:
+                barrier.wait()
+                for step in range(iterations):
+                    orch.update_task_progress(
+                        task.task_id,
+                        message=f"Worker {idx} progress {step}",
+                        sender=f"Worker-{idx}",
+                    )
+                    orch.save_checkpoint(
+                        task.task_id,
+                        step_index=step + 1,
+                        notes=f"worker={idx} step={step}",
+                    )
+                    orch._save_task(task)
+            except Exception as exc:
+                errors.append(exc)
+
+        threads = [threading.Thread(target=_worker, args=(i,)) for i in range(n_workers)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+
+        self.assertEqual(errors, [])
+        task_file = orch.storage_dir / f"task_{task.task_id}.json"
+        self.assertTrue(task_file.is_file())
+        saved = json.loads(task_file.read_text(encoding="utf-8"))
+        # 1 initial dispatch message + (8 workers * 10 progress messages)
+        self.assertEqual(len(saved["transcript"]), 1 + n_workers * iterations)
+        self.assertEqual(list(orch.storage_dir.glob("*.tmp")), [])
+
+        # Negative control: os.replace failure must clean up temporary file
+        with mock.patch("cowork.os.replace", side_effect=OSError("simulated replace failure")):
+            with self.assertRaises(OSError):
+                orch._save_task(task)
+        self.assertEqual(list(orch.storage_dir.glob("*.tmp")), [])
 
     def test_connected_folder_management(self):
         mount_dir = Path(self.temp_dir) / "my_project"
