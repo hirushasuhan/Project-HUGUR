@@ -8991,10 +8991,10 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         target_norm = os.path.normcase(os.path.normpath(target)) if target else ""
         data = load_projects_data()
         data["projects"] = [
-            p
-            for p in data.get("projects", [])
-            if p.get("name", "").strip().lower() != target.lower()
-            and os.path.normcase(os.path.normpath(p.get("path", ""))) != target_norm
+            proj
+            for proj in data.get("projects", [])
+            if proj.get("name", "").strip().lower() != target.lower()
+            and os.path.normcase(os.path.normpath(proj.get("path", ""))) != target_norm
         ]
         if data.get("active_project", "") and (
             data.get("active_project", "").strip().lower() == target.lower()
