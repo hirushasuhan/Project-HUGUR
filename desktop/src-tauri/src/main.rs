@@ -29,6 +29,36 @@ struct AppState {
     main_revealed: AtomicBool,
 }
 
+const EVENT_WINDOW_HIDDEN: &str = "hugur://window-hidden";
+const EVENT_WINDOW_SHOWN: &str = "hugur://window-shown";
+
+fn is_valid_tauri_event_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'/' | b':' | b'_'))
+}
+
+fn emit_window_hidden<E: Emitter<tauri::Wry>>(target: &E, source: &str) {
+    let _ = target.emit(
+        EVENT_WINDOW_HIDDEN,
+        serde_json::json!({
+            "visible": false,
+            "source": source,
+        }),
+    );
+}
+
+fn emit_window_shown<E: Emitter<tauri::Wry>>(target: &E, source: &str) {
+    let _ = target.emit(
+        EVENT_WINDOW_SHOWN,
+        serde_json::json!({
+            "visible": true,
+            "source": source,
+        }),
+    );
+}
+
 fn generate_token_with_rng<F, E>(fill_bytes: F) -> Result<String, String>
 where
     F: FnOnce(&mut [u8]) -> Result<(), E>,
@@ -155,6 +185,7 @@ fn app_window_unminimize(window: tauri::Window) {
     let _ = window.show();
     let _ = window.unminimize();
     let _ = window.set_focus();
+    emit_window_shown(&window, "app_window_unminimize");
 }
 
 #[tauri::command]
@@ -173,6 +204,7 @@ fn app_window_close(window: tauri::Window, state: tauri::State<AppState>) {
     let to_tray = state.close_to_tray.lock().map(|l| *l).unwrap_or(true);
     if to_tray {
         let _ = window.hide();
+        emit_window_hidden(&window, "app_window_close");
     } else {
         if let Ok(mut lock) = state.bridge_child.lock() {
             if let Some(mut child) = lock.take() {
@@ -200,6 +232,7 @@ fn reveal_main_and_close_splash(app: &tauri::AppHandle) {
         let _ = main_win.show();
         let _ = main_win.unminimize();
         let _ = main_win.set_focus();
+        emit_window_shown(&main_win, "reveal_main_and_close_splash");
     }
     if let Some(splash_win) = app.get_webview_window("splash") {
         let _ = splash_win.close();
@@ -395,6 +428,7 @@ fn main() {
                 let _ = window.show();
                 let _ = window.unminimize();
                 let _ = window.set_focus();
+                emit_window_shown(&window, "single_instance");
             }
         }))
         .manage(AppState {
@@ -451,6 +485,7 @@ fn main() {
                                 let _ = window.show();
                                 let _ = window.unminimize();
                                 let _ = window.set_focus();
+                                emit_window_shown(&window, "tray_menu_show");
                             }
                         }
                         "quit" => {
@@ -477,6 +512,7 @@ fn main() {
                             let _ = window.show();
                             let _ = window.unminimize();
                             let _ = window.set_focus();
+                            emit_window_shown(&window, "tray_left_click");
                         }
                     }
                 });
@@ -484,7 +520,16 @@ fn main() {
             let tray_icon = app
                 .default_window_icon()
                 .cloned()
-                .or_else(|| tauri::image::Image::from_app_icon_resource(32).ok())
+                .or_else(|| {
+                    #[cfg(windows)]
+                    {
+                        tauri::image::Image::from_app_icon_resource(32).ok()
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        None
+                    }
+                })
                 .unwrap_or_else(|| {
                     let mut rgba = Vec::with_capacity(16 * 16 * 4);
                     for _ in 0..(16 * 16) {
@@ -516,6 +561,7 @@ fn main() {
                             if to_tray {
                                 api.prevent_close();
                                 let _ = window.hide();
+                                emit_window_hidden(window, "close_requested");
                             } else {
                                 let lock_res = state.bridge_child.lock();
                                 if let Ok(mut lock) = lock_res {
@@ -602,6 +648,24 @@ mod tests {
         assert_eq!(
             tok,
             "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+        );
+    }
+
+    #[test]
+    fn test_window_lifecycle_event_names_are_valid() {
+        assert_eq!(EVENT_WINDOW_HIDDEN, "hugur://window-hidden");
+        assert_eq!(EVENT_WINDOW_SHOWN, "hugur://window-shown");
+        assert!(
+            is_valid_tauri_event_name(EVENT_WINDOW_HIDDEN),
+            "window-hidden event name must be valid for Tauri Emitter"
+        );
+        assert!(
+            is_valid_tauri_event_name(EVENT_WINDOW_SHOWN),
+            "window-shown event name must be valid for Tauri Emitter"
+        );
+        assert!(
+            !is_valid_tauri_event_name("invalid event name"),
+            "spaces must be rejected by Tauri event name validation"
         );
     }
 }

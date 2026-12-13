@@ -424,8 +424,551 @@ document.addEventListener("DOMContentLoaded", async () => {
     }
   }
 
-  setInterval(checkServerHealth, 5000);
+  setupWindowLifecycleCoordinator();
 });
+
+// ============================================================================
+// Tauri Window Lifecycle Coordinator & Multiplexed SSE Status Stream
+// ============================================================================
+let _tauriWindowHidden = false;
+let _sseConnected = false;
+let _sseMode = "disconnected"; // "foreground" | "background" | "disconnected"
+let _sseController = null;
+let _sseConnectSeq = 0;
+let _sseReconnectTimer = null;
+let _sseBackoffMs = 1000;
+let _lastStatusSnapshotAt = 0;
+let _lifecycleInitialized = false;
+const _visibilityListeners = new Set();
+const _trackedSoloCoworkTasks = new Map();
+let _activeOfficeSubscription = null;
+let _isSoftwareUpdateActive = false;
+
+function isAppWindowHidden() {
+  return Boolean(_tauriWindowHidden || document.hidden);
+}
+
+function hasPendingBackgroundTasks() {
+  const hasSoloCowork = _trackedSoloCoworkTasks.size > 0;
+  const hasChatJobs = typeof activeChatJobs !== "undefined" && activeChatJobs && activeChatJobs.size > 0;
+  return hasSoloCowork || hasChatJobs;
+}
+
+function registerVisibilityListener(fn) {
+  if (typeof fn === "function") {
+    _visibilityListeners.add(fn);
+  }
+  return () => _visibilityListeners.delete(fn);
+}
+
+function createVisibilityDomTimer(fn, intervalMs) {
+  let timerId = null;
+  let active = true;
+
+  const scheduleNext = () => {
+    if (!active || isAppWindowHidden()) return;
+    if (timerId !== null) clearTimeout(timerId);
+    timerId = setTimeout(() => {
+      timerId = null;
+      if (!active || isAppWindowHidden()) return;
+      try {
+        fn();
+      } catch (_) {}
+      scheduleNext();
+    }, intervalMs);
+  };
+
+  const unsubscribe = registerVisibilityListener((hidden) => {
+    if (!active) return;
+    if (hidden) {
+      if (timerId !== null) {
+        clearTimeout(timerId);
+        timerId = null;
+      }
+    } else {
+      try {
+        fn();
+      } catch (_) {}
+      scheduleNext();
+    }
+  });
+
+  if (!isAppWindowHidden()) {
+    scheduleNext();
+  }
+
+  return {
+    stop() {
+      active = false;
+      if (timerId !== null) {
+        clearTimeout(timerId);
+        timerId = null;
+      }
+      unsubscribe();
+    },
+  };
+}
+
+function createSingleFlightPoller(fn, intervalMs, opts = {}) {
+  const allowWhileHidden = Boolean(opts.allowWhileHidden);
+  let timerId = null;
+  let running = false;
+  let inFlight = false;
+  let generation = 0;
+
+  const scheduleNext = (gen) => {
+    if (!running || gen !== generation) return;
+    if (!allowWhileHidden && isAppWindowHidden()) return;
+    if (timerId !== null) clearTimeout(timerId);
+    timerId = setTimeout(() => {
+      timerId = null;
+      runTick(gen);
+    }, intervalMs);
+  };
+
+  const runTick = async (gen) => {
+    if (!running || gen !== generation) return;
+    if (!allowWhileHidden && isAppWindowHidden()) return;
+    if (inFlight) return;
+    inFlight = true;
+    try {
+      await fn();
+    } catch (_) {
+    } finally {
+      inFlight = false;
+      if (running && gen === generation) {
+        scheduleNext(gen);
+      }
+    }
+  };
+
+  return {
+    start(immediate = false) {
+      if (running) return;
+      if (!allowWhileHidden && isAppWindowHidden()) return;
+      running = true;
+      generation += 1;
+      const gen = generation;
+      if (immediate) {
+        runTick(gen);
+      } else {
+        scheduleNext(gen);
+      }
+    },
+    stop() {
+      running = false;
+      generation += 1;
+      if (timerId !== null) {
+        clearTimeout(timerId);
+        timerId = null;
+      }
+    },
+    isRunning() {
+      return running;
+    },
+    isInFlight() {
+      return inFlight;
+    },
+  };
+}
+
+const _healthFallbackPoller = createSingleFlightPoller(() => checkServerHealth(), 5000);
+const _memoryFallbackPoller = createSingleFlightPoller(() => refreshMemoryOptimizerPill(false), 20000);
+const _officeFallbackPoller = createSingleFlightPoller(async () => {
+  if (!_activeOfficeSubscription) {
+    _officeFallbackPoller.stop();
+    return;
+  }
+  const { runId, taskId } = _activeOfficeSubscription;
+  const snap = await fetchOfficeStatusOnce(runId, taskId, true);
+  if (snap) {
+    applyOfficeStatusSnapshot(snap);
+  }
+}, 850);
+const _updateFallbackPoller = createSingleFlightPoller(async () => {
+  if (!_isSoftwareUpdateActive) {
+    _updateFallbackPoller.stop();
+    return;
+  }
+  await pollSoftwareUpdateProgress();
+}, 1000);
+const _coworkFallbackPoller = createSingleFlightPoller(async () => {
+  if (_trackedSoloCoworkTasks.size === 0) {
+    _coworkFallbackPoller.stop();
+    return;
+  }
+  try {
+    const tr = await fetch(`${API_BASE}/api/cowork/tasks`);
+    if (!tr.ok) return;
+    const td = await tr.json();
+    if (td && td.success && Array.isArray(td.tasks)) {
+      for (const task of td.tasks) {
+        if (task && _trackedSoloCoworkTasks.has(task.task_id)) {
+          applyCoworkTaskEvent({
+            task_id: task.task_id,
+            status: task.status,
+            title: task.title,
+            task,
+          });
+        }
+      }
+    }
+  } catch (_) {}
+}, 2000, { allowWhileHidden: true });
+
+function stopForegroundFallbackPollers() {
+  _healthFallbackPoller.stop();
+  _memoryFallbackPoller.stop();
+  _officeFallbackPoller.stop();
+  _updateFallbackPoller.stop();
+}
+
+function stopAllFallbackPollers() {
+  stopForegroundFallbackPollers();
+  _coworkFallbackPoller.stop();
+}
+
+function syncFallbackPollers() {
+  if (_sseConnected) {
+    stopAllFallbackPollers();
+    return;
+  }
+  if (isAppWindowHidden()) {
+    stopForegroundFallbackPollers();
+    if (_trackedSoloCoworkTasks.size > 0) {
+      _coworkFallbackPoller.start(false);
+    } else {
+      _coworkFallbackPoller.stop();
+    }
+    return;
+  }
+  // Visible and SSE unavailable -> run single-flight fallback pollers
+  _healthFallbackPoller.start(false);
+  _memoryFallbackPoller.start(false);
+  if (_activeOfficeSubscription) {
+    _officeFallbackPoller.start(false);
+  } else {
+    _officeFallbackPoller.stop();
+  }
+  if (_isSoftwareUpdateActive) {
+    _updateFallbackPoller.start(false);
+  } else {
+    _updateFallbackPoller.stop();
+  }
+  if (_trackedSoloCoworkTasks.size > 0) {
+    _coworkFallbackPoller.start(false);
+  } else {
+    _coworkFallbackPoller.stop();
+  }
+}
+
+function handleMultiplexedSseEvent(evName, rawData) {
+  if (!rawData) return;
+  let payload = null;
+  try {
+    payload = JSON.parse(rawData);
+  } catch (_) {
+    return;
+  }
+  if (!payload || typeof payload !== "object") return;
+
+  if (evName === "snapshot") {
+    _lastStatusSnapshotAt = Date.now();
+    if (payload.health) applyHealthStatusPayload(payload.health);
+    if (payload.memory) applyMemoryStatusPayload(payload.memory);
+    if (payload.office) applyOfficeStatusSnapshot(payload.office);
+    if (payload.update && payload.update.download_state) {
+      const ds = payload.update.download_state;
+      if (_isSoftwareUpdateActive || (ds.status && ds.status !== "idle")) {
+        applySoftwareUpdateState(ds);
+      }
+    }
+    if (payload.cowork && Array.isArray(payload.cowork.tasks)) {
+      for (const t of payload.cowork.tasks) {
+        if (t && _trackedSoloCoworkTasks.has(t.task_id)) {
+          applyCoworkTaskEvent({ task_id: t.task_id, status: t.status, title: t.title, task: t });
+        }
+      }
+    }
+    return;
+  }
+
+  if (evName === "health") {
+    applyHealthStatusPayload(payload);
+  } else if (evName === "memory") {
+    applyMemoryStatusPayload(payload);
+  } else if (evName === "office") {
+    applyOfficeStatusSnapshot(payload);
+  } else if (evName === "update") {
+    const ds = payload.download_state || payload;
+    if (ds && typeof ds === "object") {
+      applySoftwareUpdateState(ds);
+    }
+  } else if (evName === "cowork") {
+    applyCoworkTaskEvent(payload);
+  } else if (evName === "chat_job") {
+    applyChatJobLifecycleEvent(payload);
+  }
+}
+
+function scheduleStatusStreamReconnect(targetMode) {
+  if (_sseReconnectTimer !== null) {
+    clearTimeout(_sseReconnectTimer);
+    _sseReconnectTimer = null;
+  }
+  if (targetMode === "disconnected") return;
+  if (isAppWindowHidden() && !hasPendingBackgroundTasks()) return;
+
+  const delay = _sseBackoffMs;
+  _sseBackoffMs = Math.min(15000, Math.round(_sseBackoffMs * 2));
+  _sseReconnectTimer = setTimeout(() => {
+    _sseReconnectTimer = null;
+    const desired = isAppWindowHidden()
+      ? (hasPendingBackgroundTasks() ? "background" : "disconnected")
+      : "foreground";
+    if (desired !== "disconnected") {
+      connectStatusStream(desired, { forceReconnect: true });
+    }
+  }, delay);
+}
+
+async function connectStatusStream(targetMode = "foreground", opts = {}) {
+  const forceReconnect = Boolean(opts.forceReconnect);
+
+  if (_sseReconnectTimer !== null) {
+    clearTimeout(_sseReconnectTimer);
+    _sseReconnectTimer = null;
+  }
+
+  if (targetMode === "disconnected") {
+    _sseConnectSeq += 1;
+    if (_sseController) {
+      try { _sseController.abort(); } catch (_) {}
+      _sseController = null;
+    }
+    _sseConnected = false;
+    _sseMode = "disconnected";
+    stopForegroundFallbackPollers();
+    if (_trackedSoloCoworkTasks.size === 0) {
+      _coworkFallbackPoller.stop();
+    }
+    return;
+  }
+
+  // Single-flight deduplication: avoid redundant connections in the same mode
+  if (!forceReconnect && _sseController && _sseMode === targetMode) {
+    return;
+  }
+
+  const seq = ++_sseConnectSeq;
+  if (_sseController) {
+    try { _sseController.abort(); } catch (_) {}
+    _sseController = null;
+  }
+
+  const controller = new AbortController();
+  _sseController = controller;
+  _sseMode = targetMode;
+
+  try {
+    const res = await fetch(`${API_BASE}/api/events/stream?mode=${encodeURIComponent(targetMode)}`, {
+      signal: controller.signal,
+      headers: { Accept: "text/event-stream" },
+    });
+
+    if (seq !== _sseConnectSeq) return;
+
+    if (!res.ok || !res.body) {
+      _sseConnected = false;
+      _sseController = null;
+      syncFallbackPollers();
+      scheduleStatusStreamReconnect(targetMode);
+      return;
+    }
+
+    _sseConnected = true;
+    _sseBackoffMs = 1000;
+    stopAllFallbackPollers();
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let sseBuf = "";
+
+    while (seq === _sseConnectSeq) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      sseBuf += decoder.decode(value, { stream: true });
+      const blocks = sseBuf.split(/\r?\n\r?\n/);
+      sseBuf = blocks.pop() || "";
+      for (const blk of blocks) {
+        if (!blk.trim() || blk.startsWith(":")) continue;
+        let evName = "message";
+        const dataLines = [];
+        for (const ln of blk.split(/\r?\n/)) {
+          if (ln.startsWith("event:")) evName = ln.slice(6).trim();
+          else if (ln.startsWith("data:")) dataLines.push(ln.slice(5).trim());
+        }
+        if (dataLines.length) {
+          handleMultiplexedSseEvent(evName, dataLines.join("\n"));
+        }
+      }
+    }
+
+    if (seq === _sseConnectSeq && !controller.signal.aborted) {
+      _sseConnected = false;
+      _sseController = null;
+      syncFallbackPollers();
+      scheduleStatusStreamReconnect(targetMode);
+    }
+  } catch (err) {
+    if (err && err.name === "AbortError") {
+      return;
+    }
+    if (seq === _sseConnectSeq) {
+      _sseConnected = false;
+      _sseController = null;
+      syncFallbackPollers();
+      scheduleStatusStreamReconnect(targetMode);
+    }
+  }
+}
+
+function onAppWindowHidden(source = "unknown") {
+  if (source === "tauri") {
+    _tauriWindowHidden = true;
+  }
+  for (const fn of _visibilityListeners) {
+    try { fn(true, source); } catch (_) {}
+  }
+  stopForegroundFallbackPollers();
+
+  if (hasPendingBackgroundTasks()) {
+    connectStatusStream("background");
+  } else {
+    connectStatusStream("disconnected");
+  }
+}
+
+function onAppWindowShown(source = "unknown") {
+  if (source === "tauri") {
+    _tauriWindowHidden = false;
+  }
+  if (isAppWindowHidden()) return;
+
+  for (const fn of _visibilityListeners) {
+    try { fn(false, source); } catch (_) {}
+  }
+  _sseBackoffMs = 1000;
+  connectStatusStream("foreground", { forceReconnect: true });
+}
+
+function setupWindowLifecycleCoordinator() {
+  if (_lifecycleInitialized) return;
+  _lifecycleInitialized = true;
+
+  // Tauri native window hide/show events (authoritative in tray mode)
+  try {
+    const listenFn = window.__TAURI__?.event?.listen;
+    if (typeof listenFn === "function") {
+      const pHide = listenFn("hugur://window-hidden", () => onAppWindowHidden("tauri"));
+      if (pHide && typeof pHide.catch === "function") pHide.catch(() => {});
+      const pShow = listenFn("hugur://window-shown", () => onAppWindowShown("tauri"));
+      if (pShow && typeof pShow.catch === "function") pShow.catch(() => {});
+    }
+  } catch (_) {}
+
+  // Browser-mode / fallback visibilitychange coordination
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      onAppWindowHidden("visibilitychange");
+    } else {
+      onAppWindowShown("visibilitychange");
+    }
+  });
+
+  // Read-only lifecycle telemetry & synthetic test dispatch (no secrets exposed)
+  window.__HUGUR_LIFECYCLE__ = Object.freeze({
+    getState() {
+      return {
+        hidden: isAppWindowHidden(),
+        tauriHidden: _tauriWindowHidden,
+        sseConnected: _sseConnected,
+        sseMode: _sseMode,
+        lastSnapshotAt: _lastStatusSnapshotAt,
+        fallbackHealthActive: _healthFallbackPoller.isRunning(),
+        fallbackMemoryActive: _memoryFallbackPoller.isRunning(),
+        fallbackOfficeActive: _officeFallbackPoller.isRunning(),
+        fallbackUpdateActive: _updateFallbackPoller.isRunning(),
+        fallbackCoworkActive: _coworkFallbackPoller.isRunning(),
+        trackedSoloCoworkCount: _trackedSoloCoworkTasks.size,
+      };
+    },
+    emitHidden(source = "tauri") {
+      onAppWindowHidden(source);
+    },
+    emitShown(source = "tauri") {
+      onAppWindowShown(source);
+    },
+  });
+
+  if (isAppWindowHidden()) {
+    onAppWindowHidden("startup");
+  } else {
+    connectStatusStream("foreground");
+  }
+}
+
+async function applyChatJobLifecycleEvent(payload) {
+  if (!payload || !payload.task_id) return;
+  const taskId = payload.task_id;
+  const status = String(payload.status || "").toLowerCase();
+  const jobInfo = typeof activeChatJobs !== "undefined" ? activeChatJobs.get(taskId) : null;
+
+  if (status === "completed" && jobInfo) {
+    try {
+      const res = await fetch(`${API_BASE}/api/chat/status?task_id=${encodeURIComponent(taskId)}`);
+      if (res.ok) {
+        const data = await res.json();
+        if (data && data.success && data.task && activeChatJobs.has(taskId)) {
+          finalizeCompletedChatJob(taskId, jobInfo, data.task.result || {});
+        }
+      }
+    } catch (_) {}
+  }
+
+  if (isAppWindowHidden() && !hasPendingBackgroundTasks()) {
+    connectStatusStream("disconnected");
+  }
+}
+
+function applyCoworkTaskEvent(payload) {
+  if (!payload) return;
+  const taskId = payload.task_id || payload.task?.task_id;
+  if (!taskId) return;
+  const status = String(payload.status || payload.task?.status || "").toUpperCase();
+  const tracked = _trackedSoloCoworkTasks.get(taskId);
+  if (!tracked) return;
+
+  if (status === "COMPLETED" || status === "FAILED" || status === "CANCELLED") {
+    _trackedSoloCoworkTasks.delete(taskId);
+    if (_trackedSoloCoworkTasks.size === 0) {
+      _coworkFallbackPoller.stop();
+    }
+    if (typeof loadCoworkData === "function") {
+      loadCoworkData();
+    }
+    if (status === "COMPLETED") {
+      showToast(`Task #${taskId} completed!`, "success", "Cowork Complete");
+      showSystemNotification(
+        "HUGUR Cowork: Task Completed",
+        `Task #${taskId}: "${tracked.title || payload.title || taskId}" finished successfully.`
+      );
+    }
+    if (isAppWindowHidden() && !hasPendingBackgroundTasks()) {
+      connectStatusStream("disconnected");
+    }
+  }
+}
 
 // Tauri Window Management & Titlebar Control
 function invokeTauri(cmd, args = {}) {
@@ -3682,9 +4225,12 @@ function finalizeCompletedChatJob(taskId, jobInfo, result) {
 
   renderChatHistorySidebar();
 
-  if (document.hidden || activeSessionId !== jobInfo.targetSessionId) {
+  if (isAppWindowHidden() || activeSessionId !== jobInfo.targetSessionId) {
     const shortQ = jobInfo.promptToSend.length > 40 ? jobInfo.promptToSend.substring(0, 40) + "..." : jobInfo.promptToSend;
     showSystemNotification("HUGUR Studio: Answer Ready", `Completed response for: "${shortQ}"`);
+  }
+  if (isAppWindowHidden() && !hasPendingBackgroundTasks()) {
+    connectStatusStream("disconnected");
   }
 }
 
@@ -3821,32 +4367,58 @@ function pollChatJobUntilComplete(taskId) {
       return;
     }
 
-    const interval = setInterval(async () => {
+    let stopped = false;
+    let timerId = null;
+
+    const finish = () => {
+      stopped = true;
+      if (timerId !== null) {
+        clearTimeout(timerId);
+        timerId = null;
+      }
+      resolve();
+    };
+
+    const scheduleNext = () => {
+      if (stopped) return;
+      timerId = setTimeout(tick, 1200);
+    };
+
+    const tick = async () => {
+      if (stopped) return;
+      if (!activeChatJobs.has(taskId)) {
+        finish();
+        return;
+      }
       try {
         const res = await fetch(`${API_BASE}/api/chat/status?task_id=${encodeURIComponent(taskId)}`);
-        if (!res.ok) return;
+        if (!res.ok) {
+          scheduleNext();
+          return;
+        }
 
         const data = await res.json();
-        if (!data.success || !data.task) return;
+        if (!data.success || !data.task) {
+          scheduleNext();
+          return;
+        }
 
         const task = data.task;
         const status = task.status;
 
         if (!isGeneratingResponse && currentChatAbortController?.signal?.aborted) {
-          clearInterval(interval);
           activeChatJobs.delete(taskId);
           renderGenerationStopped(jobInfo.botMsgId, jobInfo.promptToSend);
-          resolve();
+          finish();
           return;
         }
 
         if (status === "aborted") {
-          clearInterval(interval);
           activeChatJobs.delete(taskId);
           renderGenerationStopped(jobInfo.botMsgId, jobInfo.promptToSend);
           renderChatHistorySidebar();
           setSendButtonState("idle");
-          resolve();
+          finish();
           return;
         }
 
@@ -3858,13 +4430,14 @@ function pollChatJobUntilComplete(taskId) {
           if (task.partial_thinking && task.partial_thinking.length > (jobInfo.streamThink || "").length) {
             jobInfo.streamThink = task.partial_thinking;
           }
-          renderStreamingJobPreview(jobInfo);
+          if (!isAppWindowHidden()) {
+            renderStreamingJobPreview(jobInfo);
+          }
+          scheduleNext();
         } else if (status === "completed") {
-          clearInterval(interval);
           finalizeCompletedChatJob(taskId, jobInfo, task.result || {});
-          resolve();
+          finish();
         } else if (status === "error") {
-          clearInterval(interval);
           activeChatJobs.delete(taskId);
 
           const errText = task.error || "Execution error in background engine";
@@ -3888,12 +4461,17 @@ function pollChatJobUntilComplete(taskId) {
           }
 
           renderChatHistorySidebar();
-          resolve();
+          finish();
+        } else {
+          scheduleNext();
         }
       } catch (e) {
         console.warn("Poll status tick error:", e);
+        scheduleNext();
       }
-    }, 1200);
+    };
+
+    scheduleNext();
   });
 }
 
@@ -6000,10 +6578,8 @@ function setupTeam() {
           body: JSON.stringify({ run_id: targetRunId }),
         });
         const data = await res.json().catch(() => ({}));
-        if (_officePollTimer) {
-          clearInterval(_officePollTimer);
-          _officePollTimer = null;
-        }
+        _activeOfficeSubscription = null;
+        _officeFallbackPoller.stop();
         _activeOfficeRunId = "";
         if (btnRunTeam) btnRunTeam.disabled = false;
         if (data && data.roles) {
@@ -6740,33 +7316,38 @@ async function fetchOfficeStatusOnce(runId = "", taskId = "", fromPoll = false) 
   return null;
 }
 
-function ensureOfficePolling(runId = "", taskId = "", onComplete = null) {
-  if (_officePollTimer) {
-    clearInterval(_officePollTimer);
-    _officePollTimer = null;
+function applyOfficeStatusSnapshot(snap) {
+  if (!snap || typeof snap !== "object") return;
+  renderVirtualOfficeStage(snap);
+  if (snap.office_control) {
+    _lastOfficeControlSnapshot = { ...(snap.office_control || {}), budget: snap.budget || (snap.office_control || {}).budget };
+    renderOfficeControlPanes({ ...snap.office_control, tickets: snap.tickets });
   }
-  _officePollTimer = setInterval(async () => {
-    const snap = await fetchOfficeStatusOnce(runId, taskId, true);
-    if (!snap) return;
-    if (Array.isArray(snap.messages) && snap.messages.length > 0 && teamActivityFeed) {
-      renderTeamMessages(snap.messages);
-    }
-    if (snap.plan || snap.explorer_findings || snap.specialist_assets || snap.qa_verdict || (snap.code_updates && Object.keys(snap.code_updates).length > 0)) {
-      currentDeliverables = {
-        plan: snap.plan || currentDeliverables.plan || "",
-        specialist: snap.specialist_assets || currentDeliverables.specialist || "",
-        code: (snap.code_updates && Object.keys(snap.code_updates).length > 0) ? snap.code_updates : (currentDeliverables.code || {}),
-        qa: snap.qa_verdict || currentDeliverables.qa || "",
-        explorer_findings: snap.explorer_findings || currentDeliverables.explorer_findings || "",
-        citations: snap.citations || currentDeliverables.citations || [],
-        critical_files: snap.critical_files || currentDeliverables.critical_files || [],
-        debug_report: snap.debug_report || currentDeliverables.debug_report || {},
-      };
-    }
-    const st = String(snap.status || "").toUpperCase();
-    if (st === "COMPLETED" || st === "FAILED" || st === "CANCELLED") {
-      clearInterval(_officePollTimer);
-      _officePollTimer = null;
+  if (Array.isArray(snap.messages) && snap.messages.length > 0 && teamActivityFeed) {
+    renderTeamMessages(snap.messages);
+  }
+  if (snap.plan || snap.explorer_findings || snap.specialist_assets || snap.qa_verdict || (snap.code_updates && Object.keys(snap.code_updates).length > 0)) {
+    currentDeliverables = {
+      plan: snap.plan || currentDeliverables.plan || "",
+      specialist: snap.specialist_assets || currentDeliverables.specialist || "",
+      code: (snap.code_updates && Object.keys(snap.code_updates).length > 0) ? snap.code_updates : (currentDeliverables.code || {}),
+      qa: snap.qa_verdict || currentDeliverables.qa || "",
+      explorer_findings: snap.explorer_findings || currentDeliverables.explorer_findings || "",
+      citations: snap.citations || currentDeliverables.citations || [],
+      critical_files: snap.critical_files || currentDeliverables.critical_files || [],
+      debug_report: snap.debug_report || currentDeliverables.debug_report || {},
+    };
+  }
+  const st = String(snap.status || "").toUpperCase();
+  if (st === "RUNNING" && snap.run_id && !_activeOfficeSubscription) {
+    _activeOfficeRunId = snap.run_id;
+    ensureOfficePolling(snap.run_id, "");
+  } else if (st === "COMPLETED" || st === "FAILED" || st === "CANCELLED") {
+    const sub = _activeOfficeSubscription;
+    const expectedRunId = sub ? (sub.runId || (sub.taskId ? `cowork_${sub.taskId}` : "")) : "";
+    if (!expectedRunId || !snap.run_id || snap.run_id === expectedRunId) {
+      _activeOfficeSubscription = null;
+      _officeFallbackPoller.stop();
       _activeOfficeRunId = "";
       if (btnRunTeam) btnRunTeam.disabled = false;
       if (st === "COMPLETED") {
@@ -6774,9 +7355,20 @@ function ensureOfficePolling(runId = "", taskId = "", onComplete = null) {
         if (activeProjectPath && typeof loadProjectFiles === "function") loadProjectFiles(activeProjectPath);
       }
       if (typeof loadCoworkData === "function") loadCoworkData();
-      if (typeof onComplete === "function") onComplete(snap);
+      if (sub && typeof sub.onComplete === "function") {
+        sub.onComplete(snap);
+      }
     }
-  }, 850);
+  }
+}
+
+function ensureOfficePolling(runId = "", taskId = "", onComplete = null) {
+  _activeOfficeSubscription = { runId, taskId, onComplete };
+  if (!_sseConnected && !isAppWindowHidden()) {
+    _officeFallbackPoller.start(false);
+  } else {
+    _officeFallbackPoller.stop();
+  }
 }
 
 async function startAsyncOfficeAction(endpoint, payload, opts = {}) {
@@ -11805,7 +12397,7 @@ function setupHumanizerTool() {
         : "Humanizing text locally..."
     );
     const startMs = Date.now();
-    const tickInterval = setInterval(() => {
+    const tickTimer = createVisibilityDomTimer(() => {
       const sec = Math.max(1, Math.floor((Date.now() - startMs) / 1000));
       if (btnHumanize) btnHumanize.textContent = `Humanizing... ${sec}s`;
       if (statusEl) {
@@ -11887,7 +12479,7 @@ function setupHumanizerTool() {
       if (noteBar) noteBar.textContent = `Error: ${msg}`;
       showToast(`Humanization failed: ${msg}`, "error");
     } finally {
-      clearInterval(tickInterval);
+      tickTimer.stop();
       clearTimeout(timeoutId);
       outputEl.setAttribute("placeholder", origOutputPlaceholder);
       setHumanizerBusy(false);
@@ -12234,12 +12826,20 @@ function initLiveEnvironmentTelemetry() {
   }
 
   updateClock();
-  setInterval(updateClock, 1000);
+  createVisibilityDomTimer(updateClock, 1000);
+
+  const WEATHER_REFRESH_MS = 10 * 60 * 1000;
+  let lastWeatherFetchAt = 0;
+  let weatherInFlight = false;
+  let weatherTimerId = null;
 
   async function fetchLiveWeatherTelemetry() {
+    if (weatherInFlight || isAppWindowHidden()) return;
+    weatherInFlight = true;
     try {
       const res = await fetch(`${API_BASE}/api/weather?city=Colombo`);
       const data = await res.json();
+      lastWeatherFetchAt = Date.now();
       if (data.success && data.data) {
         const w = data.data;
         if (tempEl) tempEl.textContent = `${Math.round(w.temperature_c)}°C`;
@@ -12262,11 +12862,42 @@ function initLiveEnvironmentTelemetry() {
       }
     } catch (e) {
       if (condEl) condEl.textContent = "Offline";
+    } finally {
+      weatherInFlight = false;
+      scheduleNextWeather();
     }
   }
 
-  fetchLiveWeatherTelemetry();
-  setInterval(fetchLiveWeatherTelemetry, 10 * 60 * 1000);
+  function scheduleNextWeather() {
+    if (weatherTimerId !== null) {
+      clearTimeout(weatherTimerId);
+      weatherTimerId = null;
+    }
+    if (isAppWindowHidden()) return;
+    const elapsed = lastWeatherFetchAt ? (Date.now() - lastWeatherFetchAt) : 0;
+    const delay = lastWeatherFetchAt ? Math.max(1000, WEATHER_REFRESH_MS - elapsed) : WEATHER_REFRESH_MS;
+    weatherTimerId = setTimeout(() => {
+      weatherTimerId = null;
+      fetchLiveWeatherTelemetry();
+    }, delay);
+  }
+
+  registerVisibilityListener((hidden) => {
+    if (hidden) {
+      if (weatherTimerId !== null) {
+        clearTimeout(weatherTimerId);
+        weatherTimerId = null;
+      }
+    } else if (!lastWeatherFetchAt || (Date.now() - lastWeatherFetchAt) >= WEATHER_REFRESH_MS) {
+      fetchLiveWeatherTelemetry();
+    } else {
+      scheduleNextWeather();
+    }
+  });
+
+  if (!isAppWindowHidden()) {
+    fetchLiveWeatherTelemetry();
+  }
 }
 
 let preflightPollTimer = null;
@@ -12286,8 +12917,8 @@ function fetchSystemPreflight() {
 }
 
 function stopPreflightPolling() {
-  if (preflightPollTimer) {
-    clearInterval(preflightPollTimer);
+  if (preflightPollTimer !== null) {
+    clearTimeout(preflightPollTimer);
     preflightPollTimer = null;
   }
 }
@@ -12301,31 +12932,48 @@ function dismissPreflightModal() {
 }
 
 function startPreflightPolling() {
-  if (preflightPollTimer || preflightDismissed) return;
-  preflightPollTimer = setInterval(async () => {
-    if (preflightDismissed || !preflightModal || preflightModal.classList.contains("hidden")) {
+  if (preflightPollTimer !== null || preflightDismissed || isAppWindowHidden()) return;
+
+  const tickPreflight = async () => {
+    preflightPollTimer = null;
+    if (preflightDismissed || isAppWindowHidden() || !preflightModal || preflightModal.classList.contains("hidden")) {
       stopPreflightPolling();
       return;
     }
     if (preflightPollInFlight) return;
     preflightPollInFlight = true;
+    let shouldContinue = true;
     try {
       const data = await fetchSystemPreflight();
       if (preflightDismissed || !preflightModal || preflightModal.classList.contains("hidden")) {
-        stopPreflightPolling();
+        shouldContinue = false;
         return;
       }
       if (data && data.success) {
         showPreflightModal(data);
         if (data.ollama && data.ollama.running) {
-          stopPreflightPolling();
+          shouldContinue = false;
         }
       }
-    } catch (_) {} finally {
+    } catch (_) {
+    } finally {
       preflightPollInFlight = false;
+      if (shouldContinue && !preflightDismissed && !isAppWindowHidden() && preflightModal && !preflightModal.classList.contains("hidden")) {
+        preflightPollTimer = setTimeout(tickPreflight, 1500);
+      }
     }
-  }, 1500);
+  };
+
+  preflightPollTimer = setTimeout(tickPreflight, 1500);
 }
+
+registerVisibilityListener((hidden) => {
+  if (hidden) {
+    stopPreflightPolling();
+  } else if (!preflightDismissed && preflightModal && !preflightModal.classList.contains("hidden")) {
+    startPreflightPolling();
+  }
+});
 
 // 10. Startup Preflight Check
 async function checkStartupPreflight(deferModal = false) {
@@ -12641,30 +13289,35 @@ function applyStoredSettings() {
 }
 
 // Server Health Heartbeat
+function applyHealthStatusPayload(data) {
+  if (!data || typeof data !== "object") return;
+  if (data.status === "ready" || data.status === "ok") {
+    if (serverStatusDot) serverStatusDot.className = "status-dot online";
+    if (serverStatusText) serverStatusText.textContent = "Engine Ready";
+  } else {
+    if (serverStatusDot) serverStatusDot.className = "status-dot offline";
+    if (serverStatusText) serverStatusText.textContent = "Degraded";
+  }
+  if (data.version) {
+    updateActiveVersionDisplay(data.version);
+  }
+  if (data.internet_enabled !== undefined) {
+    const isOnline = Boolean(data.internet_enabled);
+    if (toggleInternet && toggleInternet.checked !== isOnline) {
+      toggleInternet.checked = isOnline;
+      updateInternetUIState(isOnline, data.active_model);
+    }
+  }
+}
+
 async function checkServerHealth() {
   try {
     const res = await fetch(`${API_BASE}/api/status`);
     const data = await res.json();
-    if (data.status === "ready" || data.status === "ok") {
-      serverStatusDot.className = "status-dot online";
-      serverStatusText.textContent = "Engine Ready";
-    } else {
-      serverStatusDot.className = "status-dot offline";
-      serverStatusText.textContent = "Degraded";
-    }
-    if (data.version) {
-      updateActiveVersionDisplay(data.version);
-    }
-    if (data.internet_enabled !== undefined) {
-      const isOnline = Boolean(data.internet_enabled);
-      if (toggleInternet && toggleInternet.checked !== isOnline) {
-        toggleInternet.checked = isOnline;
-        updateInternetUIState(isOnline, data.active_model);
-      }
-    }
+    applyHealthStatusPayload(data);
   } catch (err) {
-    serverStatusDot.className = "status-dot offline";
-    serverStatusText.textContent = "Offline";
+    if (serverStatusDot) serverStatusDot.className = "status-dot offline";
+    if (serverStatusText) serverStatusText.textContent = "Offline";
   }
 }
 
@@ -12763,7 +13416,7 @@ function setupUpdateSystem() {
     startSoftwareUpdateDownload();
   });
   btnModalDownload?.addEventListener("click", () => {
-    if (updatePollingTimer) {
+    if (_isSoftwareUpdateActive) {
       minimizeSoftwareUpdateModal();
     } else {
       startSoftwareUpdateDownload();
@@ -13015,7 +13668,7 @@ function openSoftwareUpdateModal() {
   if (btnModalDownload) {
     btnModalDownload.classList.remove("hidden");
     btnModalDownload.disabled = false;
-    if (updatePollingTimer) {
+    if (_isSoftwareUpdateActive) {
       btnModalDownload.title = "Click to minimize to background and continue working";
       btnModalDownload.innerHTML = `
         <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -13081,7 +13734,7 @@ function minimizeSoftwareUpdateModal() {
   if (headerPill) headerPill.classList.remove("hidden");
   showToast("HUGUR update is downloading in the background. You can continue working.", "info", "Background Update", 4000);
 
-  if (!updatePollingTimer) {
+  if (!_isSoftwareUpdateActive) {
     startSoftwareUpdateDownload({ minimize: true });
   }
 }
@@ -13154,10 +13807,8 @@ function updatePauseUI(isPaused) {
 
 async function cancelSoftwareUpdateDownload() {
   try {
-    if (updatePollingTimer) {
-      clearInterval(updatePollingTimer);
-      updatePollingTimer = null;
-    }
+    _isSoftwareUpdateActive = false;
+    _updateFallbackPoller.stop();
     await fetch(`${API_BASE}/api/update/cancel`, { method: "POST" });
     isSoftwareUpdatePaused = false;
     updatePauseUI(false);
@@ -13271,9 +13922,13 @@ async function startSoftwareUpdateDownload(options = {}) {
     showToast("Downloading update payload. You can minimize to background and continue working.", "info", "Download Started", 4500);
   }
 
-  // Immediately kick off live polling
-  if (updatePollingTimer) clearInterval(updatePollingTimer);
-  updatePollingTimer = setInterval(pollSoftwareUpdateProgress, 350);
+  // Track active update download via SSE push (single-flight fallback only if SSE is unavailable)
+  _isSoftwareUpdateActive = true;
+  if (!_sseConnected && !isAppWindowHidden()) {
+    _updateFallbackPoller.start(false);
+  } else {
+    _updateFallbackPoller.stop();
+  }
 
   try {
     const payload = currentCachedUpdate || { is_simulated: true, target_version: "1.4.0-beta.1" };
@@ -13297,140 +13952,151 @@ async function startSoftwareUpdateDownload(options = {}) {
   }
 }
 
+function applySoftwareUpdateState(state) {
+  if (!state || typeof state !== "object") return;
+
+  // Elements
+  const progressBar = document.getElementById("update-progress-bar");
+  const modalProgressBar = document.getElementById("modal-progress-bar");
+  const metricsLabel = document.getElementById("update-progress-metrics");
+  const modalMetrics = document.getElementById("modal-progress-metrics");
+  const progressLabel = document.getElementById("update-progress-label");
+  const modalProgressLabel = document.getElementById("modal-progress-label");
+
+  // Floating widget elements
+  const floatingWidget = document.getElementById("floating-update-widget");
+  const floatingBar = document.getElementById("floating-update-bar-fill");
+  const floatingPct = document.getElementById("floating-update-pct");
+  const floatingBytes = document.getElementById("floating-update-bytes");
+  const floatingTitle = document.getElementById("floating-update-title");
+  const floatingRestartBtn = document.getElementById("btn-floating-update-restart");
+  const floatingPulse = document.getElementById("floating-update-pulse");
+
+  // Header pill
+  const headerPill = document.getElementById("header-update-pill");
+  const headerText = document.getElementById("header-update-text");
+
+  const pct = state.percentage || 0;
+  const mbDownloaded = (state.bytes_downloaded / (1024 * 1024)).toFixed(1);
+  const mbTotal = (state.total_bytes / (1024 * 1024)).toFixed(1);
+  const dispTotal = (mbTotal && mbTotal !== "0.0") ? mbTotal : "2.3";
+  const speed = state.speed_mbps ? `${state.speed_mbps} MB/s` : "Normal";
+  const targetVer = state.target_version || (currentCachedUpdate?.latest_version) || "1.4.0-beta.1";
+
+  if (progressBar) progressBar.style.width = `${pct}%`;
+  if (modalProgressBar) modalProgressBar.style.width = `${pct}%`;
+  if (floatingBar) floatingBar.style.width = `${Math.max(pct, 2)}%`;
+
+  const metricsText = `${mbDownloaded} MB / ${dispTotal} MB (${pct}%) • ${speed}`;
+  if (metricsLabel) metricsLabel.textContent = metricsText;
+  if (modalMetrics) modalMetrics.textContent = `${pct}% (${mbDownloaded} MB / ${dispTotal} MB)`;
+  if (floatingPct) floatingPct.textContent = `${pct}%`;
+  if (floatingBytes) floatingBytes.textContent = `${mbDownloaded} / ${dispTotal} MB • ${speed}`;
+
+  if (state.status === "paused") {
+    _isSoftwareUpdateActive = true;
+    isSoftwareUpdatePaused = true;
+    updatePauseUI(true);
+    if (floatingTitle) floatingTitle.textContent = `⏸ Paused: HUGUR v${targetVer}`;
+    if (headerText) headerText.textContent = `⏸ HUGUR Update: ${pct}%`;
+    return;
+  } else if (state.status === "downloading") {
+    _isSoftwareUpdateActive = true;
+    isSoftwareUpdatePaused = false;
+    updatePauseUI(false);
+    if (floatingTitle) floatingTitle.textContent = `Downloading HUGUR v${targetVer}...`;
+    if (headerText) headerText.textContent = `HUGUR Update: ${pct}%`;
+    if (headerPill) headerPill.classList.remove("hidden");
+    if (floatingWidget && !floatingWidget.dataset.dismissed) floatingWidget.classList.remove("hidden");
+  }
+
+  if (state.status === "verifying") {
+    _isSoftwareUpdateActive = true;
+    if (progressLabel) progressLabel.textContent = "Verifying cryptographic signatures (ADR-005)...";
+    if (modalProgressLabel) modalProgressLabel.textContent = "Verifying ADR-005 signatures...";
+    if (floatingTitle) floatingTitle.textContent = `Verifying HUGUR v${targetVer}...`;
+    if (headerText) headerText.textContent = "Verifying...";
+  }
+
+  if (state.status === "ready") {
+    _isSoftwareUpdateActive = false;
+    _updateFallbackPoller.stop();
+    isSoftwareUpdatePaused = false;
+
+    // Update UI to Ready state
+    const downloadingPanel = document.getElementById("update-downloading-panel");
+    const readyBanner = document.getElementById("update-ready-banner");
+    const callout = document.getElementById("update-available-callout");
+    const modalProgressBox = document.getElementById("modal-download-progress-box");
+    const btnModalDownload = document.getElementById("btn-modal-download");
+    const btnModalRestart = document.getElementById("btn-modal-restart");
+
+    if (downloadingPanel) downloadingPanel.classList.add("hidden");
+    if (callout) callout.classList.add("hidden");
+    if (readyBanner) readyBanner.classList.remove("hidden");
+    if (modalProgressBox) modalProgressBox.classList.add("hidden");
+    if (btnModalDownload) btnModalDownload.classList.add("hidden");
+    if (btnModalRestart) btnModalRestart.classList.remove("hidden");
+
+    // Floating widget -> Ready
+    if (floatingWidget) {
+      floatingWidget.classList.remove("hidden");
+      delete floatingWidget.dataset.dismissed;
+    }
+    if (floatingTitle) floatingTitle.textContent = `HUGUR v${targetVer} Ready to Install`;
+    if (floatingBar) {
+      floatingBar.style.width = "100%";
+      floatingBar.style.background = "#10b981";
+    }
+    if (floatingPct) {
+      floatingPct.textContent = "100%";
+      floatingPct.style.color = "#10b981";
+    }
+    if (floatingBytes) floatingBytes.textContent = "Verified ADR-005 • Restart to finish";
+    if (floatingRestartBtn) floatingRestartBtn.classList.remove("hidden");
+    if (floatingPulse) {
+      floatingPulse.style.background = "#10b981";
+      floatingPulse.style.animation = "none";
+    }
+
+    // Header pill -> Ready
+    if (headerPill) {
+      headerPill.classList.remove("hidden");
+      headerPill.style.background = "rgba(16, 185, 129, 0.2)";
+      headerPill.style.borderColor = "#10b981";
+    }
+    if (headerText) headerText.textContent = `HUGUR v${targetVer} Ready (Restart)`;
+
+    showToast(`HUGUR Studio update v${targetVer} is verified and ready! Restart to apply.`, "success", "Update Ready", 8000);
+  } else if (state.status === "error") {
+    _isSoftwareUpdateActive = false;
+    _updateFallbackPoller.stop();
+    isSoftwareUpdatePaused = false;
+    showToast(`Update download failed: ${state.error_message}`, "error", "Download Failed");
+    const btnDownloadUpdate = document.getElementById("btn-download-update");
+    const btnModalDownload = document.getElementById("btn-modal-download");
+    if (btnDownloadUpdate) {
+      btnDownloadUpdate.disabled = false;
+      btnDownloadUpdate.innerHTML = `<span>Download & Install Update</span>`;
+    }
+    if (btnModalDownload) {
+      btnModalDownload.disabled = false;
+      btnModalDownload.innerHTML = `<span>Download & Install Now</span>`;
+    }
+    if (floatingWidget) floatingWidget.classList.add("hidden");
+    if (headerPill) headerPill.classList.add("hidden");
+  } else if (state.status === "idle") {
+    _isSoftwareUpdateActive = false;
+    _updateFallbackPoller.stop();
+  }
+}
+
 async function pollSoftwareUpdateProgress() {
   try {
     const res = await fetch(`${API_BASE}/api/update/status`);
     const data = await res.json();
-    const state = data.download_state;
-    if (!state) return;
-
-    // Elements
-    const progressBar = document.getElementById("update-progress-bar");
-    const modalProgressBar = document.getElementById("modal-progress-bar");
-    const metricsLabel = document.getElementById("update-progress-metrics");
-    const modalMetrics = document.getElementById("modal-progress-metrics");
-    const progressLabel = document.getElementById("update-progress-label");
-    const modalProgressLabel = document.getElementById("modal-progress-label");
-
-    // Floating widget elements
-    const floatingWidget = document.getElementById("floating-update-widget");
-    const floatingBar = document.getElementById("floating-update-bar-fill");
-    const floatingPct = document.getElementById("floating-update-pct");
-    const floatingBytes = document.getElementById("floating-update-bytes");
-    const floatingTitle = document.getElementById("floating-update-title");
-    const floatingRestartBtn = document.getElementById("btn-floating-update-restart");
-    const floatingPulse = document.getElementById("floating-update-pulse");
-
-    // Header pill
-    const headerPill = document.getElementById("header-update-pill");
-    const headerText = document.getElementById("header-update-text");
-
-    const pct = state.percentage || 0;
-    const mbDownloaded = (state.bytes_downloaded / (1024 * 1024)).toFixed(1);
-    const mbTotal = (state.total_bytes / (1024 * 1024)).toFixed(1);
-    const dispTotal = (mbTotal && mbTotal !== "0.0") ? mbTotal : "2.3";
-    const speed = state.speed_mbps ? `${state.speed_mbps} MB/s` : "Normal";
-    const targetVer = state.target_version || (currentCachedUpdate?.latest_version) || "1.4.0-beta.1";
-
-    if (progressBar) progressBar.style.width = `${pct}%`;
-    if (modalProgressBar) modalProgressBar.style.width = `${pct}%`;
-    if (floatingBar) floatingBar.style.width = `${Math.max(pct, 2)}%`;
-
-    const metricsText = `${mbDownloaded} MB / ${dispTotal} MB (${pct}%) • ${speed}`;
-    if (metricsLabel) metricsLabel.textContent = metricsText;
-    if (modalMetrics) modalMetrics.textContent = `${pct}% (${mbDownloaded} MB / ${dispTotal} MB)`;
-    if (floatingPct) floatingPct.textContent = `${pct}%`;
-    if (floatingBytes) floatingBytes.textContent = `${mbDownloaded} / ${dispTotal} MB • ${speed}`;
-
-    if (state.status === "paused") {
-      isSoftwareUpdatePaused = true;
-      updatePauseUI(true);
-      if (floatingTitle) floatingTitle.textContent = `⏸ Paused: HUGUR v${targetVer}`;
-      if (headerText) headerText.textContent = `⏸ HUGUR Update: ${pct}%`;
-      return;
-    } else if (state.status === "downloading") {
-      isSoftwareUpdatePaused = false;
-      updatePauseUI(false);
-      if (floatingTitle) floatingTitle.textContent = `Downloading HUGUR v${targetVer}...`;
-      if (headerText) headerText.textContent = `HUGUR Update: ${pct}%`;
-      if (headerPill) headerPill.classList.remove("hidden");
-      if (floatingWidget && !floatingWidget.dataset.dismissed) floatingWidget.classList.remove("hidden");
-    }
-
-    if (state.status === "verifying") {
-      if (progressLabel) progressLabel.textContent = "Verifying cryptographic signatures (ADR-005)...";
-      if (modalProgressLabel) modalProgressLabel.textContent = "Verifying ADR-005 signatures...";
-      if (floatingTitle) floatingTitle.textContent = `Verifying HUGUR v${targetVer}...`;
-      if (headerText) headerText.textContent = "Verifying...";
-    }
-
-    if (state.status === "ready") {
-      clearInterval(updatePollingTimer);
-      updatePollingTimer = null;
-      isSoftwareUpdatePaused = false;
-
-      // Update UI to Ready state
-      const downloadingPanel = document.getElementById("update-downloading-panel");
-      const readyBanner = document.getElementById("update-ready-banner");
-      const callout = document.getElementById("update-available-callout");
-      const modalProgressBox = document.getElementById("modal-download-progress-box");
-      const btnModalDownload = document.getElementById("btn-modal-download");
-      const btnModalRestart = document.getElementById("btn-modal-restart");
-
-      if (downloadingPanel) downloadingPanel.classList.add("hidden");
-      if (callout) callout.classList.add("hidden");
-      if (readyBanner) readyBanner.classList.remove("hidden");
-      if (modalProgressBox) modalProgressBox.classList.add("hidden");
-      if (btnModalDownload) btnModalDownload.classList.add("hidden");
-      if (btnModalRestart) btnModalRestart.classList.remove("hidden");
-
-      // Floating widget -> Ready
-      if (floatingWidget) {
-        floatingWidget.classList.remove("hidden");
-        delete floatingWidget.dataset.dismissed;
-      }
-      if (floatingTitle) floatingTitle.textContent = `HUGUR v${targetVer} Ready to Install`;
-      if (floatingBar) {
-        floatingBar.style.width = "100%";
-        floatingBar.style.background = "#10b981";
-      }
-      if (floatingPct) {
-        floatingPct.textContent = "100%";
-        floatingPct.style.color = "#10b981";
-      }
-      if (floatingBytes) floatingBytes.textContent = "Verified ADR-005 • Restart to finish";
-      if (floatingRestartBtn) floatingRestartBtn.classList.remove("hidden");
-      if (floatingPulse) {
-        floatingPulse.style.background = "#10b981";
-        floatingPulse.style.animation = "none";
-      }
-
-      // Header pill -> Ready
-      if (headerPill) {
-        headerPill.classList.remove("hidden");
-        headerPill.style.background = "rgba(16, 185, 129, 0.2)";
-        headerPill.style.borderColor = "#10b981";
-      }
-      if (headerText) headerText.textContent = `HUGUR v${targetVer} Ready (Restart)`;
-
-      showToast(`HUGUR Studio update v${targetVer} is verified and ready! Restart to apply.`, "success", "Update Ready", 8000);
-    } else if (state.status === "error") {
-      clearInterval(updatePollingTimer);
-      updatePollingTimer = null;
-      isSoftwareUpdatePaused = false;
-      showToast(`Update download failed: ${state.error_message}`, "error", "Download Failed");
-      const btnDownloadUpdate = document.getElementById("btn-download-update");
-      const btnModalDownload = document.getElementById("btn-modal-download");
-      if (btnDownloadUpdate) {
-        btnDownloadUpdate.disabled = false;
-        btnDownloadUpdate.innerHTML = `<span>Download & Install Update</span>`;
-      }
-      if (btnModalDownload) {
-        btnModalDownload.disabled = false;
-        btnModalDownload.innerHTML = `<span>Download & Install Now</span>`;
-      }
-      if (floatingWidget) floatingWidget.classList.add("hidden");
-      if (headerPill) headerPill.classList.add("hidden");
+    if (data && data.download_state) {
+      applySoftwareUpdateState(data.download_state);
     }
   } catch (err) {
     console.warn("Polling update status error:", err);
@@ -14486,31 +15152,18 @@ function setupDesktopContextMenu() {
             cowork_task_id: taskId,
           });
         } else {
-          // Direct Solo mode: Trigger autonomous background loop and watch live on Virtual Office
+          // Direct Solo mode: Trigger autonomous background loop and watch live via SSE push
           window.switchCoworkSubnav?.("sessions");
-          fetch("http://127.0.0.1:8765/api/cowork/tasks/run_auto", {
+          _trackedSoloCoworkTasks.set(taskId, { title });
+          fetch(`${API_BASE}/api/cowork/tasks/run_auto`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ task_id: taskId, mode: "solo" })
           }).then(() => {
             ensureOfficePolling("", taskId);
-            const pollTask = setInterval(async () => {
-              try {
-                const tr = await fetch("http://127.0.0.1:8765/api/cowork/tasks");
-                const td = await tr.json();
-                if (td.success && td.tasks) {
-                  const curr = td.tasks.find(t => t.task_id === taskId);
-                  if (curr && (curr.status === "COMPLETED" || curr.status === "FAILED")) {
-                    clearInterval(pollTask);
-                    loadCoworkData();
-                    if (curr.status === "COMPLETED") {
-                      showToast(`Task #${taskId} completed!`, "success", "Cowork Complete");
-                      showSystemNotification("HUGUR Cowork: Task Completed", `Task #${taskId}: "${title}" finished successfully.`);
-                    }
-                  }
-                }
-              } catch (_) {}
-            }, 2000);
+            if (!_sseConnected) {
+              _coworkFallbackPoller.start(false);
+            }
           }).catch(() => {});
         }
       } else {
@@ -14909,20 +15562,24 @@ async function loadCoworkData() {
 // =========================================================================
 let _memOptTimer = null;
 
-async function refreshMemoryOptimizerPill(includeApps = false) {
+function applyMemoryStatusPayload(data) {
+  if (!data || !data.success) return null;
   const pill = document.getElementById("header-memory-pill");
   const pillText = document.getElementById("header-memory-text");
+  const availGb = (Number(data.avail_ram_mb || 0) / 1024).toFixed(1);
+  const vramGb = data.vram_mb ? `${(Number(data.vram_mb) / 1024).toFixed(1)}G` : "CPU";
+  if (pillText) pillText.textContent = `RAM ${availGb}G · ${vramGb}`;
+  if (pill) {
+    pill.classList.toggle("mem-low", Number(data.avail_ram_mb || 0) < 1500);
+  }
+  return data;
+}
+
+async function refreshMemoryOptimizerPill(includeApps = false) {
   try {
     const res = await fetch(`${API_BASE}/api/system/memory_status${includeApps ? "?apps=1" : ""}`);
     const data = await res.json();
-    if (!data || !data.success) return null;
-    const availGb = (Number(data.avail_ram_mb || 0) / 1024).toFixed(1);
-    const vramGb = data.vram_mb ? `${(Number(data.vram_mb) / 1024).toFixed(1)}G` : "CPU";
-    if (pillText) pillText.textContent = `RAM ${availGb}G · ${vramGb}`;
-    if (pill) {
-      pill.classList.toggle("mem-low", Number(data.avail_ram_mb || 0) < 1500);
-    }
-    return data;
+    return applyMemoryStatusPayload(data);
   } catch (_) {
     return null;
   }
@@ -15061,9 +15718,6 @@ function setupMemoryOptimizer() {
   }
 
   refreshMemoryOptimizerPill(false);
-  if (!_memOptTimer) {
-    _memOptTimer = setInterval(() => refreshMemoryOptimizerPill(false), 20000);
-  }
 }
 
 // ============================================================================
@@ -15337,21 +15991,31 @@ async function updateDeveloperServerConfig(updates) {
   }
 }
 
+const _devServerLogsPoller = createSingleFlightPoller(async () => {
+  if (currentTab !== "developer" || isAppWindowHidden()) {
+    _devServerLogsPoller.stop();
+    return;
+  }
+  await fetchDeveloperServerLogs();
+}, 1000);
+
+registerVisibilityListener((hidden) => {
+  if (hidden) {
+    _devServerLogsPoller.stop();
+  } else if (currentTab === "developer") {
+    fetchDeveloperServerStatus();
+    _devServerLogsPoller.start(true);
+  }
+});
+
 function onEnterDeveloperTab() {
   fetchDeveloperServerStatus();
   fetchDeveloperServerLogs();
-  if (_devServerState.pollTimer) clearInterval(_devServerState.pollTimer);
-  _devServerState.pollTimer = setInterval(() => {
-    if (currentTab !== "developer") return;
-    fetchDeveloperServerLogs();
-  }, 1000);
+  _devServerLogsPoller.start(false);
 }
 
 function onLeaveDeveloperTab() {
-  if (_devServerState.pollTimer) {
-    clearInterval(_devServerState.pollTimer);
-    _devServerState.pollTimer = null;
-  }
+  _devServerLogsPoller.stop();
 }
 
 function setupDeveloperLocalServer() {
