@@ -290,7 +290,8 @@ jobs:
         run: |
           $wv2Paths = @(
             "HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}",
-            "HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+            "HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}",
+            "HKCU:\SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
           )
           $wv2Version = ""
           foreach ($p in $wv2Paths) {
@@ -368,6 +369,7 @@ jobs:
           taskkill /F /T /IM hugur-desktop.exe 2>$null
           taskkill /F /T /IM tauri-driver.exe 2>$null
           taskkill /F /T /IM msedgedriver.exe 2>$null
+          taskkill /F /T /IM msedgewebview2.exe 2>$null
           Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*bridge_server.py*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
           exit 0
 

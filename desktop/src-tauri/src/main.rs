@@ -139,7 +139,14 @@ fn app_window_exit(state: tauri::State<AppState>) {
     std::process::exit(0);
 }
 
+fn e2e_diag(msg: &str) {
+    if std::env::var("HUGUR_E2E_DIAG").as_deref() == Ok("1") {
+        eprintln!("[HUGUR-E2E] {}", msg);
+    }
+}
+
 fn reveal_main_and_close_splash(app: &tauri::AppHandle) {
+    e2e_diag("reveal_main_and_close_splash invoked");
     let state = app.state::<AppState>();
     state.main_revealed.store(true, Ordering::SeqCst);
     if let Some(main_win) = app.get_webview_window("main") {
@@ -277,8 +284,16 @@ fn spawn_bridge_daemon() -> (Option<Child>, u16, String) {
     let py_bin = resolve_python_path();
     let script = match resolve_bridge_script() {
         Some(s) => s,
-        None => return (None, 8765, token),
+        None => {
+            e2e_diag("resolve_bridge_script returned None");
+            return (None, 8765, token);
+        }
     };
+    e2e_diag(&format!(
+        "spawning bridge_server: py={} script={}",
+        py_bin.display(),
+        script.display()
+    ));
 
     let mut cmd = Command::new(&py_bin);
     cmd.arg(&script);
@@ -337,8 +352,17 @@ fn spawn_bridge_daemon() -> (Option<Child>, u16, String) {
             }
         });
 
-        if let Ok(p) = rx.recv_timeout(Duration::from_secs(10)) {
-            actual_port = p;
+        match rx.recv_timeout(Duration::from_secs(10)) {
+            Ok(p) => {
+                actual_port = p;
+                e2e_diag(&format!("bridge_server ready on port {}", actual_port));
+            }
+            Err(err) => {
+                e2e_diag(&format!(
+                    "bridge_server PAI_BRIDGE_READY wait ended ({}); falling back to port {}",
+                    err, actual_port
+                ));
+            }
         }
     }
 
@@ -346,7 +370,13 @@ fn spawn_bridge_daemon() -> (Option<Child>, u16, String) {
 }
 
 fn main() {
+    e2e_diag("main() starting");
     let (bridge_proc, port, token) = spawn_bridge_daemon();
+    e2e_diag(&format!(
+        "building tauri app (bridge_spawned={}, port={})",
+        bridge_proc.is_some(),
+        port
+    ));
 
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -385,6 +415,11 @@ fn main() {
             app_window_exit
         ])
         .setup(|app| {
+            e2e_diag(&format!(
+                "setup() entered (has_main={}, has_splash={})",
+                app.get_webview_window("main").is_some(),
+                app.get_webview_window("splash").is_some()
+            ));
             if let Some(window) = app.get_webview_window("main") {
                 win32::apply_native_titlebar_theme(&window, true);
             }
@@ -465,6 +500,7 @@ fn main() {
                 eprintln!("[Tauri] Warning: Failed to build system tray icon: {err}");
             }
 
+            e2e_diag("setup() completed");
             Ok(())
         })
         .on_window_event(|window, event| {

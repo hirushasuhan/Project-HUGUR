@@ -164,7 +164,7 @@ def cleanup_desktop_processes() -> None:
     """Ensure no orphaned hugur-desktop or bridge_server.py processes linger after E2E."""
     if sys.platform != "win32":
         return
-    for image in ("hugur-desktop.exe", "tauri-driver.exe", "msedgedriver.exe"):
+    for image in ("hugur-desktop.exe", "tauri-driver.exe", "msedgedriver.exe", "msedgewebview2.exe"):
         try:
             subprocess.run(
                 ["taskkill", "/F", "/T", "/IM", image],
@@ -381,6 +381,37 @@ def _read_log_file(path: Path) -> str:
         return ""
 
 
+def _snapshot_windows_processes() -> str:
+    if sys.platform != "win32":
+        return ""
+    found: List[str] = []
+    for image in ("hugur-desktop.exe", "msedgewebview2.exe", "msedgedriver.exe", "python.exe"):
+        try:
+            proc = subprocess.run(
+                ["tasklist", "/FI", f"IMAGENAME eq {image}", "/NH"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            lines = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip() and "INFO:" not in ln]
+            if lines:
+                found.append(f"{image}({len(lines)})")
+        except Exception:
+            continue
+    return ", ".join(found) if found else "none"
+
+
+def _emit_gha_error(summary: str) -> None:
+    if os.environ.get("GITHUB_ACTIONS", "").lower() != "true":
+        return
+    cleaned = " | ".join(line.strip() for line in summary.splitlines() if line.strip())
+    cleaned = cleaned.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+    if len(cleaned) > 1800:
+        cleaned = cleaned[:1797] + "..."
+    print(f"::error title=WebView2 E2E Failure::{cleaned}", flush=True)
+
+
 def _verify_active_session(client: WebDriverClient, timeout: float) -> None:
     print("[E2E] Waiting for splash-to-main reveal (app_window_ready)...", flush=True)
     wait_for_main_window_reveal(client, timeout=timeout)
@@ -419,6 +450,7 @@ def _run_e2e_via_tauri_driver(
 
     env = os.environ.copy()
     env["HUGUR_PYTHON_BIN"] = sys.executable
+    env["HUGUR_E2E_DIAG"] = "1"
 
     print(f"[E2E] Starting {driver_cmd}...", flush=True)
     driver_log = tempfile.NamedTemporaryFile(mode="w+b", prefix="tauri-driver-", suffix=".log", delete=False)
@@ -495,7 +527,11 @@ def _run_e2e_direct_webview2_attach(
 
     app_env = os.environ.copy()
     app_env["HUGUR_PYTHON_BIN"] = sys.executable
-    app_env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = f"--remote-debugging-port={cdp_port}"
+    app_env["HUGUR_E2E_DIAG"] = "1"
+    app_env["LOCALAPPDATA"] = str(user_data_dir)
+    app_env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = (
+        f"--remote-debugging-port={cdp_port} --remote-allow-origins=* --disable-gpu"
+    )
     app_env["WEBVIEW2_USER_DATA_FOLDER"] = str(user_data_dir)
 
     print(
@@ -530,11 +566,12 @@ def _run_e2e_direct_webview2_attach(
         client.create_attached_edge_session(f"127.0.0.1:{cdp_port}")
         _verify_active_session(client, timeout=timeout)
         return 0
-    except Exception:
+    except Exception as exc:
         app_log.flush()
         edge_log.flush()
         app_text = _read_log_file(app_log_path)
         edge_text = _read_log_file(edge_log_path)
+        procs_snap = _snapshot_windows_processes()
         if app_text:
             print(
                 f"[E2E] --- hugur-desktop output ---\n{app_text}\n[E2E] --- end hugur-desktop output ---",
@@ -547,7 +584,12 @@ def _run_e2e_direct_webview2_attach(
                 file=sys.stderr,
                 flush=True,
             )
-        raise
+        diag_parts = [f"fallback_err={exc}", f"procs=[{procs_snap}]"]
+        if app_text:
+            diag_parts.append(f"app_log={app_text[-600:]}")
+        if edge_text:
+            diag_parts.append(f"edge_log={edge_text[-400:]}")
+        raise RuntimeError(" ; ".join(diag_parts)) from exc
     finally:
         client.delete_session()
         for proc in (edge_proc, app_proc):
@@ -588,7 +630,11 @@ def run_e2e(binary_path: Path, driver_bin: str, driver_port: int, timeout: float
             file=sys.stderr,
             flush=True,
         )
-        return _run_e2e_direct_webview2_attach(binary_path, edge_driver, timeout)
+        try:
+            return _run_e2e_direct_webview2_attach(binary_path, edge_driver, timeout)
+        except Exception as fallback_err:
+            _emit_gha_error(f"primary={primary_err} || {fallback_err}")
+            raise
 
 
 def main(argv: Optional[List[str]] = None) -> int:
