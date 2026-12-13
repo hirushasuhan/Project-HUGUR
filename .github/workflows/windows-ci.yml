@@ -406,10 +406,28 @@ jobs:
 
       - name: Run Launcher & Portable ZIP Test Suite
         run: |
-          python -m unittest tools/test_launcher_and_zip.py -v
+          python -c "
+          import sys, unittest
+          suite = unittest.defaultTestLoader.discover('tools', pattern='test_launcher_and_zip.py')
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          for test, tb in result.failures + result.errors:
+              summary = ' | '.join(line.strip() for line in tb.strip().splitlines()[-4:])
+              print(f'::error title={test}::{summary[:800]}')
+          if not result.wasSuccessful():
+              sys.exit(1)
+          "
 
       - name: Run Inno Setup Installer P5 Test Suite
         run: |
-          python -m unittest tools/test_installer_p5.py -v
+          python -c "
+          import sys, unittest
+          suite = unittest.defaultTestLoader.discover('tools', pattern='test_installer_p5.py')
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          for test, tb in result.failures + result.errors:
+              summary = ' | '.join(line.strip() for line in tb.strip().splitlines()[-4:])
+              print(f'::error title={test}::{summary[:800]}')
+          if not result.wasSuccessful():
+              sys.exit(1)
+          "
 
 

@@ -380,6 +380,43 @@ def _normalize_pe_timestamps(binary_path: Path, timestamp: int = 0) -> None:
                         struct.pack_into("<I", data, entry_off + 4, ts_val)
                         modified = True
 
+        # 4. Load Config Directory TimeDateStamp (DataDirectory[10])
+        if num_dd > 10 and dd_offset + 88 <= opt_offset + opt_size:
+            lc_rva, lc_size = struct.unpack_from("<II", data, dd_offset + 80)
+            lc_off = rva_to_off(lc_rva) if (lc_rva and lc_size >= 8) else None
+            if lc_off is not None and lc_off + 8 <= len(data):
+                if struct.unpack_from("<I", data, lc_off + 4)[0] != ts_val:
+                    struct.pack_into("<I", data, lc_off + 4, ts_val)
+                    modified = True
+
+        # 5. Bound Import Directory TimeDateStamp (DataDirectory[11])
+        if num_dd > 11 and dd_offset + 96 <= opt_offset + opt_size:
+            bi_rva, bi_size = struct.unpack_from("<II", data, dd_offset + 88)
+            bi_off = rva_to_off(bi_rva) if (bi_rva and bi_size >= 8) else None
+            if bi_off is not None:
+                pos = bi_off
+                while pos + 8 <= len(data) and (pos - bi_off) < bi_size:
+                    if data[pos : pos + 8] == b"\x00" * 8:
+                        break
+                    if struct.unpack_from("<I", data, pos)[0] != ts_val:
+                        struct.pack_into("<I", data, pos, ts_val)
+                        modified = True
+                    pos += 8
+
+        # 6. Delay Import Directory TimeDateStamp (DataDirectory[13])
+        if num_dd > 13 and dd_offset + 112 <= opt_offset + opt_size:
+            di_rva, di_size = struct.unpack_from("<II", data, dd_offset + 104)
+            di_off = rva_to_off(di_rva) if (di_rva and di_size >= 32) else None
+            if di_off is not None:
+                pos = di_off
+                while pos + 32 <= len(data) and (pos - di_off) < di_size:
+                    if data[pos : pos + 32] == b"\x00" * 32:
+                        break
+                    if struct.unpack_from("<I", data, pos + 28)[0] != ts_val:
+                        struct.pack_into("<I", data, pos + 28, ts_val)
+                        modified = True
+                    pos += 32
+
     if modified:
         if struct.unpack_from("<I", data, checksum_offset)[0] != 0:
             new_csum = _recompute_pe_checksum(data, checksum_offset)
@@ -501,10 +538,13 @@ def build_launcher(
             compile_flags = [f for f in flags if not f.startswith("-Wl,") and f != "-s"]
             link_flags = [f for f in flags if f.startswith("-Wl,") or f in ("-s", "-municode")]
             inc_flags = ["-I."]
+            tmp_resolved = tmp_build_dir.resolve()
             repro_flags = [
                 "-frandom-seed=pai-launcher",
                 f"-ffile-prefix-map={tmp_build_dir}=/pai_build",
                 f"-ffile-prefix-map={tmp_build_dir.as_posix()}=/pai_build",
+                f"-ffile-prefix-map={tmp_resolved}=/pai_build",
+                f"-ffile-prefix-map={tmp_resolved.as_posix()}=/pai_build",
             ]
             obj_names: List[str] = []
             for idx, src_name in enumerate(rel_srcs):
