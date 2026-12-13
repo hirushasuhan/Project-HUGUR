@@ -363,6 +363,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   setupTeam();
   setupSkills();
   setupModels();
+  setupHardwareReadinessControls();
   setupFineTuneLab();
   setupCloudKeys();
   setupAntigravity();
@@ -7857,6 +7858,256 @@ async function loadModelStoragePath() {
   }
 }
 
+// =========================================================================
+// Shared Hardware Readiness & Model Fit Matrix Cache
+// =========================================================================
+const hwFitCache = {
+  profile: "auto_balanced",
+  deepHardware: null,
+  fitMatrix: [],
+  fitByModel: new Map(),
+  memoryStatus: null,
+  lastFetchedAt: 0,
+  inFlight: null,
+};
+
+function formatFitModeInfo(fitMode) {
+  const raw = String(fitMode || "").toUpperCase();
+  if (raw === "GPU_FULL") {
+    return { label: "GPU Full", cssClass: "fit-gpu-full" };
+  }
+  if (raw === "LOW_HEADROOM_WARN") {
+    return { label: "Low Headroom", cssClass: "fit-low-headroom" };
+  }
+  if (raw === "HYBRID_GPU_RAM_OFFLOAD" || raw === "CPU_RAM_ONLY") {
+    return { label: "Hybrid Split", cssClass: "fit-hybrid" };
+  }
+  return { label: "Checking Fit", cssClass: "fit-hybrid" };
+}
+
+function formatCtxTokens(ctxSize) {
+  const n = Number(ctxSize || 0);
+  if (!Number.isFinite(n) || n <= 0) return "? ctx";
+  if (n >= 1024 && n % 1024 === 0) return `${Math.round(n / 1024)}k ctx`;
+  if (n >= 1000) return `${(n / 1000).toFixed(1).replace(/\.0$/, "")}k ctx`;
+  return `${n} ctx`;
+}
+
+function formatHwProfileLabel(profile) {
+  const p = String(profile || "auto_balanced").toLowerCase();
+  const labels = {
+    auto_balanced: "Auto Balanced",
+    max_context: "Max Context",
+    max_speed: "Max Speed",
+    qlora_training_guard: "QLoRA Guard",
+  };
+  return labels[p] || "Auto Balanced";
+}
+
+function formatComputeTierLabel(tier) {
+  const t = String(tier || "BALANCED").toUpperCase();
+  if (t === "COMPRESSED") return "Compressed Tier";
+  if (t === "PERFORMANCE" || t === "HIGH") return "Performance Tier";
+  if (t === "BALANCED") return "Balanced Tier";
+  return `${t.charAt(0) + t.slice(1).toLowerCase()} Tier`;
+}
+
+function normalizeFitModelKey(name) {
+  return String(name || "").trim().toLowerCase();
+}
+
+function lookupModelFit(modelName) {
+  const key = normalizeFitModelKey(modelName);
+  if (!key) return null;
+  if (hwFitCache.fitByModel.has(key)) return hwFitCache.fitByModel.get(key);
+  const stripped = key.endsWith(":latest") ? key.slice(0, -7) : `${key}:latest`;
+  if (hwFitCache.fitByModel.has(stripped)) return hwFitCache.fitByModel.get(stripped);
+  return null;
+}
+
+function formatLiveMemorySummary() {
+  const mem = hwFitCache.memoryStatus;
+  if (mem && mem.avail_ram_mb != null) {
+    const availGb = (Number(mem.avail_ram_mb || 0) / 1024).toFixed(1);
+    const vramPart = mem.vram_mb ? `VRAM ${(Number(mem.vram_mb) / 1024).toFixed(1)}G` : "CPU";
+    return `RAM ${availGb}G · ${vramPart}`;
+  }
+  const deep = hwFitCache.deepHardware;
+  if (deep) {
+    const ramMb = deep.memory && deep.memory.ram_available_mb != null ? deep.memory.ram_available_mb : null;
+    const gpus = (deep.gpu && deep.gpu.gpus) || [];
+    const g0 = gpus[0] || {};
+    const ramPart = ramMb != null ? `RAM ${(Number(ramMb) / 1024).toFixed(1)}G` : "RAM --";
+    const vramPart = g0.vram_free_mb != null ? `VRAM ${(Number(g0.vram_free_mb) / 1024).toFixed(1)}G` : "CPU";
+    return `${ramPart} · ${vramPart}`;
+  }
+  const pillText = document.getElementById("header-memory-text");
+  return (pillText && pillText.textContent) || "RAM --";
+}
+
+function renderHardwareReadinessSummary() {
+  const deep = hwFitCache.deepHardware || {};
+  const tier = (deep.budget && deep.budget.compute_tier) || "BALANCED";
+  const tierLabel = `${formatComputeTierLabel(tier)}${deep.wddm_spillover_risk ? " · WDDM Spill" : ""}`;
+
+  const profSel = document.getElementById("setting-hw-profile");
+  if (profSel && hwFitCache.profile && profSel.value !== hwFitCache.profile) {
+    profSel.value = hwFitCache.profile;
+  }
+
+  const tierBadge = document.getElementById("hw-compute-tier-badge");
+  if (tierBadge) {
+    tierBadge.textContent = tierLabel;
+    tierBadge.className = "badge hw-tier-pill " + (tier === "COMPRESSED" ? "badge-unverified" : "badge-subtle");
+  }
+
+  const advEl = document.getElementById("hw-inline-advisory");
+  if (advEl) {
+    const advs = Array.isArray(deep.advisories) ? deep.advisories : [];
+    if (advs.length > 0) {
+      advEl.textContent = advs.join(" | ");
+      advEl.classList.remove("hidden");
+      advEl.classList.add("warn");
+    } else {
+      advEl.textContent = "";
+      advEl.classList.add("hidden");
+      advEl.classList.remove("warn");
+    }
+  }
+
+  // Update concise read-only Settings summary
+  const settingsProfEl = document.getElementById("settings-hw-profile-summary");
+  if (settingsProfEl) {
+    settingsProfEl.textContent = formatHwProfileLabel(hwFitCache.profile);
+  }
+  const settingsTierEl = document.getElementById("settings-hw-tier-summary");
+  if (settingsTierEl) {
+    settingsTierEl.textContent = tierLabel;
+  }
+  const settingsModelsEl = document.getElementById("settings-hw-models-summary");
+  if (settingsModelsEl) {
+    const count = hwFitCache.fitMatrix.length;
+    settingsModelsEl.textContent = count > 0
+      ? `${count} local model${count === 1 ? "" : "s"} sized in Model Manager.`
+      : "Per-model VRAM fit & KV sizing available in Model Manager.";
+  }
+}
+
+async function refreshHardwareFitCache({ profileOverride = null, force = false } = {}) {
+  const now = Date.now();
+  if (!force && !profileOverride && hwFitCache.inFlight) {
+    return hwFitCache.inFlight;
+  }
+  if (!force && !profileOverride && hwFitCache.lastFetchedAt > 0 && (now - hwFitCache.lastFetchedAt) < 8000) {
+    return hwFitCache;
+  }
+
+  const profSel = document.getElementById("setting-hw-profile");
+  const requestedProf = profileOverride || hwFitCache.profile || (profSel && profSel.value) || "auto_balanced";
+
+  const task = (async () => {
+    try {
+      const deepRes = await fetch(`${API_BASE}/api/hardware/deep_status`);
+      const deepData = await deepRes.json();
+      const effectiveProf = profileOverride || (deepData && deepData.profile) || requestedProf || "auto_balanced";
+      const fitRes = await fetch(`${API_BASE}/api/hardware/model_fit_matrix?profile=${encodeURIComponent(effectiveProf)}`);
+      const fitData = await fitRes.json();
+
+      hwFitCache.profile = effectiveProf;
+      if (deepData && deepData.deep_hardware) {
+        hwFitCache.deepHardware = deepData.deep_hardware;
+      }
+      const rows = (fitData && Array.isArray(fitData.matrix)) ? fitData.matrix : [];
+      hwFitCache.fitMatrix = rows;
+      hwFitCache.fitByModel = new Map();
+      rows.forEach((row) => {
+        const key = normalizeFitModelKey(row.model || row.model_id || row.name);
+        if (key) hwFitCache.fitByModel.set(key, row);
+      });
+      hwFitCache.lastFetchedAt = Date.now();
+
+      renderHardwareReadinessSummary();
+      if (Array.isArray(availableModels) && availableModels.length > 0) {
+        renderInstalledModels(availableModels);
+        populateModelSelectors(availableModels);
+      } else {
+        populateModelSelectors(availableModels || []);
+      }
+    } catch (_) {
+      // Non-blocking fallback: preserve any existing cached state
+    } finally {
+      hwFitCache.inFlight = null;
+    }
+    return hwFitCache;
+  })();
+
+  hwFitCache.inFlight = task;
+  return task;
+}
+
+function setupHardwareReadinessControls() {
+  const profSel = document.getElementById("setting-hw-profile");
+  if (profSel && !profSel._boundHwProf) {
+    profSel._boundHwProf = true;
+    profSel.addEventListener("change", async () => {
+      const nextProf = profSel.value;
+      try {
+        const r = await fetch(`${API_BASE}/api/hardware/tune_profile`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ profile: nextProf }),
+        });
+        const j = await r.json();
+        if (!r.ok || !j.success) throw new Error(j.error || "Profile update failed");
+        hwFitCache.profile = nextProf;
+        await refreshHardwareFitCache({ profileOverride: nextProf, force: true });
+        showToast(`KV & Context Profile set to ${formatHwProfileLabel(nextProf)}`, "success");
+      } catch (err) {
+        showToast(`Could not save profile: ${err.message}`, "error");
+      }
+    });
+  }
+
+  const btnSettingsOpenModels = document.getElementById("btn-settings-open-models");
+  if (btnSettingsOpenModels && !btnSettingsOpenModels._boundOpenModels) {
+    btnSettingsOpenModels._boundOpenModels = true;
+    btnSettingsOpenModels.addEventListener("click", () => {
+      switchTab("models");
+    });
+  }
+
+  const btnOpenHw = document.getElementById("btn-open-hw-inspector");
+  if (btnOpenHw && !btnOpenHw._boundHw) {
+    btnOpenHw._boundHw = true;
+    btnOpenHw.addEventListener("click", async () => {
+      window.PAI_BRIDGE_TOKEN = PAI_BRIDGE_TOKEN;
+      window.__HUGUR_BRIDGE_TOKEN__ = PAI_BRIDGE_TOKEN;
+      window.__HUGUR_API_BASE__ = API_BASE;
+      if (window.HugurMcpAppHost && typeof window.HugurMcpAppHost.openPane === "function") {
+        try {
+          const profSelEl = document.getElementById("setting-hw-profile");
+          const activeProf = (profSelEl && profSelEl.value) || hwFitCache.profile || "auto_balanced";
+          const [deepRes, fitRes] = await Promise.all([
+            fetch(`${API_BASE}/api/hardware/deep_status`),
+            fetch(`${API_BASE}/api/hardware/model_fit_matrix?profile=${encodeURIComponent(activeProf)}`),
+          ]);
+          const deepData = await deepRes.json();
+          const fitData = await fitRes.json();
+          const payload = {
+            ...(deepData.deep_hardware || hwFitCache.deepHardware || {}),
+            profile: deepData.profile || activeProf,
+            sidecar_slots: (deepData.sidecar_telemetry && deepData.sidecar_telemetry.slots) || [],
+            fit_matrix: fitData.matrix || [],
+          };
+          await window.HugurMcpAppHost.openPane("ui://hugur/hardware-resource-inspector", payload);
+        } catch (err) {
+          showToast(`Hardware Inspector error: ${err.message}`, "error");
+        }
+      }
+    });
+  }
+}
+
 async function loadInstalledModels() {
   try {
     const res = await fetch(`${API_BASE}/api/system/preflight`);
@@ -7873,6 +8124,7 @@ async function loadInstalledModels() {
           freeDisplay.textContent = `${data.models.storage.free_gb} GB Free (${data.models.storage.drive})`;
         }
       }
+      refreshHardwareFitCache({ force: true });
     }
   } catch (err) {
     console.error("Models fetch error:", err);
@@ -7887,18 +8139,42 @@ function renderInstalledModels(models) {
   }
 
   models.forEach((m) => {
+    const fit = lookupModelFit(m.name);
+    const fitInfo = fit ? formatFitModeInfo(fit.fit_mode) : null;
+    const isLowHeadroom = Boolean(fit && String(fit.fit_mode || "").toUpperCase() === "LOW_HEADROOM_WARN");
+
+    let metaText = `${m.size_gb} GB`;
+    if (fit) {
+      const ctxStr = formatCtxTokens(fit.recommended_ctx_size);
+      const kvGb = Number(fit.kv_cache_gb ?? 0).toFixed(1);
+      const kvDtype = fit.kv_dtype || "q8_0";
+      const totalLayers = fit.arch && fit.arch.num_layers != null ? fit.arch.num_layers : null;
+      const actualLayers = fit.offload_layers_actual != null
+        ? fit.offload_layers_actual
+        : (fit.fit_mode === "GPU_FULL" && totalLayers != null ? totalLayers : fit.n_gpu_layers);
+      const layersStr = isLowHeadroom
+        ? "Reclaim recommended"
+        : (totalLayers != null ? `${actualLayers}/${totalLayers} GPU layers` : `${actualLayers ?? "?"} GPU layers`);
+      metaText = `${m.size_gb} GB · ${ctxStr} · KV ${kvGb} GB (${kvDtype}) · ${layersStr}`;
+    }
+
     const card = document.createElement("div");
     card.className = `model-card ${m.is_active ? "active" : ""}`;
     card.innerHTML = `
       <div class="model-card-header">
         <span class="model-name font-mono-target">${escapeHtml(m.name)}</span>
-        ${m.is_active ? `<span class="active-badge">Active</span>` : ""}
+        <div class="model-card-badges">
+          ${m.is_active ? `<span class="active-badge">Active</span>` : ""}
+          ${fitInfo ? `<span class="model-fit-badge ${fitInfo.cssClass}" title="${escapeHtml(fit.advisory || fitInfo.label)}">${escapeHtml(fitInfo.label)}</span>` : ""}
+        </div>
       </div>
-      <div class="model-meta">
-        <span>Size: ${m.size_gb} GB</span>
+      <div class="model-meta model-fit-details">
+        <span>${escapeHtml(metaText)}</span>
       </div>
       <div class="model-actions">
-        ${!m.is_active ? `<button class="btn btn-secondary btn-sm btn-activate-model" data-name="${escapeHtml(m.name)}">Activate</button>` : ""}
+        ${!m.is_active ? (isLowHeadroom
+          ? `<button class="btn btn-secondary btn-sm btn-optimize-activate-model" data-name="${escapeHtml(m.name)}" title="Free idle RAM/VRAM via Memory Optimizer before activating this model">Optimize &amp; Activate</button>`
+          : `<button class="btn btn-primary btn-sm btn-activate-model" data-name="${escapeHtml(m.name)}">Activate</button>`) : ""}
         <button class="btn btn-sm btn-delete-model" data-name="${escapeHtml(m.name)}" title="Uninstall and remove model to free disk space">
           <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
           Uninstall
@@ -7910,6 +8186,21 @@ function renderInstalledModels(models) {
     if (actBtn) {
       actBtn.addEventListener("click", async () => {
         await switchModel(m.name);
+      });
+    }
+
+    const optActBtn = card.querySelector(".btn-optimize-activate-model");
+    if (optActBtn) {
+      optActBtn.addEventListener("click", async () => {
+        optActBtn.disabled = true;
+        optActBtn.textContent = "Optimizing...";
+        try {
+          await executeMemoryOptimization({ stopAllEngines: true });
+          await switchModel(m.name);
+        } finally {
+          optActBtn.disabled = false;
+          optActBtn.textContent = "Optimize & Activate";
+        }
       });
     }
 
@@ -8303,6 +8594,11 @@ function openCustomModelMenu() {
   menu.removeAttribute("hidden");
   trigger.classList.add("is-open");
   trigger.setAttribute("aria-expanded", "true");
+
+  // Non-blocking background refresh if cached fit data is missing or stale
+  if (!hwFitCache.lastFetchedAt || (Date.now() - hwFitCache.lastFetchedAt) > 15000) {
+    refreshHardwareFitCache({ force: false });
+  }
 }
 
 function closeCustomModelMenu() {
@@ -8633,21 +8929,39 @@ function populateModelSelectors(models) {
       const opt = document.createElement("option");
       opt.value = m.name;
       const badge = getModelCategoryBadge(m.name);
-      opt.textContent = `${m.name} (${badge.label} Tier)`;
+      const fit = lookupModelFit(m.name);
+      const fitInfo = fit ? formatFitModeInfo(fit.fit_mode) : null;
+      const ctxStr = fit ? formatCtxTokens(fit.recommended_ctx_size) : "";
+      const kvStr = fit ? `KV ${Number(fit.kv_cache_gb ?? 0).toFixed(1)} GB` : "";
+      opt.textContent = fitInfo
+        ? `${m.name} · ${fitInfo.label} (${ctxStr}, ${kvStr})`
+        : `${m.name} (${badge.label} Tier)`;
       const isAct = ((m.name === currentVal || m.is_active) && !hasSelected);
       if (isAct) {
         opt.selected = true;
         activeModel = m.name;
         hasSelected = true;
-        activeDisplayLabel = `${m.name} (Local)`;
+        activeDisplayLabel = fitInfo ? `${m.name} · ${fitInfo.label}` : `${m.name} (Local)`;
       }
       grpLocal.appendChild(opt);
 
+      const fitMetaHtml = fitInfo
+        ? `<div class="cmd-opt-fit-meta">
+             <span class="cmd-fit-badge ${fitInfo.cssClass}">${escapeHtml(fitInfo.label)}</span>
+             <span>${escapeHtml(ctxStr)}</span>
+             <span>·</span>
+             <span>${escapeHtml(kvStr)}</span>
+           </div>`
+        : "";
+
       localHtml += `
-        <div class="cmd-option ${isAct ? 'is-active' : ''}" data-value="${escapeHtml(m.name)}">
-          <div class="cmd-opt-main">
-            <span class="cmd-opt-name">${escapeHtml(m.name)}</span>
-            <span class="cmd-tier-pill ${badge.cssClass}">${badge.label}</span>
+        <div class="cmd-option cmd-opt-local ${isAct ? 'is-active' : ''}" data-value="${escapeHtml(m.name)}" ${fit && fit.advisory ? `title="${escapeHtml(fit.advisory)}"` : ''}>
+          <div class="cmd-opt-stack">
+            <div class="cmd-opt-main">
+              <span class="cmd-opt-name">${escapeHtml(m.name)}</span>
+              <span class="cmd-tier-pill ${badge.cssClass}">${badge.label}</span>
+            </div>
+            ${fitMetaHtml}
           </div>
           ${isAct ? '<svg class="cmd-check-icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg>' : ''}
         </div>
@@ -8666,7 +8980,36 @@ function populateModelSelectors(models) {
     if (localHtml) {
       fullMenuHtml += `<div class="cmd-divider"></div>${localHtml}`;
     }
+    fullMenuHtml += `
+      <div class="cmd-hw-footer" id="cmd-hw-footer">
+        <div class="cmd-hw-footer-status">
+          <span>KV: ${escapeHtml(formatHwProfileLabel(hwFitCache.profile))}</span>
+          <span>${escapeHtml(formatLiveMemorySummary())}</span>
+        </div>
+        <div class="cmd-hw-footer-actions">
+          <button type="button" class="cmd-hw-footer-btn" id="cmd-footer-optimize-btn">Optimize Memory</button>
+          <button type="button" class="cmd-hw-footer-btn" id="cmd-footer-models-btn">Model Manager</button>
+        </div>
+      </div>
+    `;
     menuEl.innerHTML = fullMenuHtml;
+
+    const footerOptBtn = menuEl.querySelector("#cmd-footer-optimize-btn");
+    if (footerOptBtn) {
+      footerOptBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        closeCustomModelMenu();
+        openMemoryOptimizerModal();
+      });
+    }
+    const footerModelsBtn = menuEl.querySelector("#cmd-footer-models-btn");
+    if (footerModelsBtn) {
+      footerModelsBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        closeCustomModelMenu();
+        switchTab("models");
+      });
+    }
 
     // Provider flyout interaction: click-to-pin & hover grace period
     menuEl.querySelectorAll(".cmd-provider-item").forEach((provItem) => {
@@ -11031,151 +11374,13 @@ async function loadDoctorTelemetry() {
       }
     }
 
-    const btnOpenHw = document.getElementById("btn-open-hw-inspector");
-    if (btnOpenHw && !btnOpenHw._boundHw) {
-      btnOpenHw._boundHw = true;
-      btnOpenHw.addEventListener("click", async () => {
-        window.PAI_BRIDGE_TOKEN = PAI_BRIDGE_TOKEN;
-        window.__HUGUR_BRIDGE_TOKEN__ = PAI_BRIDGE_TOKEN;
-        window.__HUGUR_API_BASE__ = API_BASE;
-        if (window.HugurMcpAppHost && typeof window.HugurMcpAppHost.openPane === "function") {
-          try {
-            const profSelEl = document.getElementById("setting-hw-profile");
-            const activeProf = (profSelEl && profSelEl.value) || "auto_balanced";
-            const [deepRes, fitRes] = await Promise.all([
-              fetch(`${API_BASE}/api/hardware/deep_status`),
-              fetch(`${API_BASE}/api/hardware/model_fit_matrix?profile=${encodeURIComponent(activeProf)}`),
-            ]);
-            const deepData = await deepRes.json();
-            const fitData = await fitRes.json();
-            const payload = {
-              ...(deepData.deep_hardware || deep || {}),
-              profile: deepData.profile || activeProf,
-              sidecar_slots: (deepData.sidecar_telemetry && deepData.sidecar_telemetry.slots) || [],
-              fit_matrix: fitData.matrix || [],
-            };
-            await window.HugurMcpAppHost.openPane("ui://hugur/hardware-resource-inspector", payload);
-          } catch (err) {
-            showToast(`Hardware Inspector error: ${err.message}`, "error");
-          }
-        }
-      });
+    // Refresh shared hardware cache & update Settings concise read-only summary
+    setupHardwareReadinessControls();
+    if (deep && Object.keys(deep).length > 0) {
+      hwFitCache.deepHardware = deep;
+      renderHardwareReadinessSummary();
     }
-
-    // Inline Hardware & Context Resource Manager Controls
-    const renderInlineFitMatrix = (matrixRows, deepSnap) => {
-      const tierBadge = document.getElementById("hw-compute-tier-badge");
-      const tier = (deepSnap.budget && deepSnap.budget.compute_tier) || "BALANCED";
-      if (tierBadge) {
-        tierBadge.textContent = `TIER: ${tier}${deepSnap.wddm_spillover_risk ? " | WDDM SPILL" : ""}`;
-        tierBadge.className = "badge " + (tier === "COMPRESSED" ? "badge-unverified" : "badge-info");
-      }
-      const advEl = document.getElementById("hw-inline-advisory");
-      if (advEl) {
-        const advs = Array.isArray(deepSnap.advisories) ? deepSnap.advisories : [];
-        if (advs.length > 0) {
-          advEl.textContent = advs.join(" | ");
-          advEl.classList.remove("hidden");
-          advEl.classList.add("warn");
-        } else {
-          advEl.classList.add("hidden");
-        }
-      }
-      const listEl = document.getElementById("hw-fit-matrix-list");
-      if (!listEl) return;
-      listEl.replaceChildren();
-      const rows = Array.isArray(matrixRows) ? matrixRows : [];
-      if (rows.length === 0) {
-        const emptyMsg = document.createElement("div");
-        emptyMsg.className = "hw-fit-meta";
-        emptyMsg.textContent = "No local GGUF/Ollama models found for KV-cache sizing.";
-        listEl.appendChild(emptyMsg);
-        return;
-      }
-      rows.slice(0, 6).forEach((m) => {
-        const row = document.createElement("div");
-        row.className = "hw-fit-row";
-        const top = document.createElement("div");
-        top.className = "hw-fit-row-top";
-        const titleEl = document.createElement("strong");
-        titleEl.textContent = m.model_id || m.name || "model";
-        const badgeEl = document.createElement("span");
-        badgeEl.className = "badge " + (m.fit_mode === "GPU_FULL" ? "badge-verified" : m.fit_mode === "LOW_HEADROOM_WARN" ? "badge-contradicted" : "badge-unverified");
-        badgeEl.textContent = m.fit_mode || "UNKNOWN";
-        top.appendChild(titleEl);
-        top.appendChild(badgeEl);
-        const metaEl = document.createElement("div");
-        metaEl.className = "hw-fit-meta";
-        metaEl.textContent = `ctx=${m.recommended_ctx_size ?? "?"} · kv=${m.kv_dtype || "q8_0"} (${m.kv_cache_gb ?? "?"} GB) · layers=${m.n_gpu_layers ?? "?"} · cache_ram=${m.cache_ram_mb ?? 0} MB`;
-        row.appendChild(top);
-        row.appendChild(metaEl);
-        listEl.appendChild(row);
-      });
-    };
-
-    const inlineProfSel = document.getElementById("setting-hw-profile");
-    const refreshInlineMatrix = async (profOverride) => {
-      try {
-        const prof = profOverride || (inlineProfSel && inlineProfSel.value) || "auto_balanced";
-        const [dRes, mRes] = await Promise.all([
-          fetch(`${API_BASE}/api/hardware/deep_status`),
-          fetch(`${API_BASE}/api/hardware/model_fit_matrix?profile=${encodeURIComponent(prof)}`),
-        ]);
-        const dJson = await dRes.json();
-        const mJson = await mRes.json();
-        if (inlineProfSel && !profOverride && dJson.profile) {
-          inlineProfSel.value = dJson.profile;
-        }
-        renderInlineFitMatrix(mJson.matrix || [], dJson.deep_hardware || deep || {});
-      } catch (_) {}
-    };
-
-    if (inlineProfSel && !inlineProfSel._boundHwProf) {
-      inlineProfSel._boundHwProf = true;
-      inlineProfSel.addEventListener("change", async () => {
-        const nextProf = inlineProfSel.value;
-        try {
-          const r = await fetch(`${API_BASE}/api/hardware/tune_profile`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ profile: nextProf }),
-          });
-          const j = await r.json();
-          if (!r.ok || !j.success) throw new Error(j.error || "Profile update failed");
-          await refreshInlineMatrix(nextProf);
-          showToast(`KV & Context Profile set to ${nextProf}`, "success");
-        } catch (err) {
-          showToast(`Could not save profile: ${err.message}`, "error");
-        }
-      });
-    }
-
-    const btnReclaimInline = document.getElementById("btn-reclaim-hw-mem");
-    if (btnReclaimInline && !btnReclaimInline._boundReclaim) {
-      btnReclaimInline._boundReclaim = true;
-      btnReclaimInline.addEventListener("click", async () => {
-        btnReclaimInline.disabled = true;
-        btnReclaimInline.textContent = "Reclaiming...";
-        try {
-          const r = await fetch(`${API_BASE}/api/mcp_apps/call`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ name: "reclaim_idle_memory", arguments: {}, confirm: true }),
-          });
-          const j = await r.json();
-          if (!r.ok || !j.success) throw new Error(j.error || "Reclaim failed");
-          showToast("Reclaimed idle local VRAM/RAM cleanly.", "success");
-          await loadDoctorTelemetry();
-        } catch (err) {
-          showToast(`Reclaim failed: ${err.message}`, "error");
-        } finally {
-          btnReclaimInline.disabled = false;
-          btnReclaimInline.textContent = "Reclaim Idle VRAM / RAM";
-        }
-      });
-    }
-
-    refreshInlineMatrix();
+    refreshHardwareFitCache({ force: true });
 
     const elStorage = document.getElementById("doc-storage");
     if (elStorage) {
@@ -13894,11 +14099,16 @@ async function refreshMemoryOptimizerPill(includeApps = false) {
     const res = await fetch(`${API_BASE}/api/system/memory_status${includeApps ? "?apps=1" : ""}`);
     const data = await res.json();
     if (!data || !data.success) return null;
+    hwFitCache.memoryStatus = data;
     const availGb = (Number(data.avail_ram_mb || 0) / 1024).toFixed(1);
-    const vramGb = data.vram_mb ? `${(Number(data.vram_mb) / 1024).toFixed(1)}G` : "CPU";
-    if (pillText) pillText.textContent = `RAM ${availGb}G · ${vramGb}`;
+    const vramPart = data.vram_mb ? `VRAM ${(Number(data.vram_mb) / 1024).toFixed(1)}G` : "CPU";
+    if (pillText) pillText.textContent = `RAM ${availGb}G · ${vramPart}`;
     if (pill) {
       pill.classList.toggle("mem-low", Number(data.avail_ram_mb || 0) < 1500);
+    }
+    const footerStatus = document.querySelector("#cmd-hw-footer .cmd-hw-footer-status span:last-child");
+    if (footerStatus) {
+      footerStatus.textContent = formatLiveMemorySummary();
     }
     return data;
   } catch (_) {
@@ -13995,15 +14205,41 @@ function closeMemoryOptimizerModal() {
   modal.style.display = "none";
 }
 
+async function executeMemoryOptimization({ stopAllEngines = true } = {}) {
+  const res = await fetch(`${API_BASE}/api/system/optimize_memory`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ stop_all_engines: stopAllEngines }),
+  });
+  const data = await res.json();
+  if (!res.ok || !data || !data.success) {
+    throw new Error((data && data.error) || "Memory optimization failed");
+  }
+  hwFitCache.memoryStatus = data;
+  renderMemoryOptimizerModalState(data);
+  await refreshMemoryOptimizerPill(false);
+  await refreshHardwareFitCache({ force: true });
+  showToast(
+    data.freed_mb > 0
+      ? `Freed ${data.freed_mb} MB RAM (${(Number(data.avail_ram_mb || 0) / 1024).toFixed(2)} GB available).`
+      : `Engines cleared & working sets trimmed (${(Number(data.avail_ram_mb || 0) / 1024).toFixed(2)} GB available).`,
+    "success",
+    "Memory Optimized"
+  );
+  return data;
+}
+
 function setupMemoryOptimizer() {
   const pill = document.getElementById("header-memory-pill");
   const btnModelsOpt = document.getElementById("btn-models-optimize-ram");
+  const btnSettingsOpt = document.getElementById("btn-settings-optimize-mem");
   const btnClose = document.getElementById("btn-close-mem-opt");
   const btnCancel = document.getElementById("btn-cancel-mem-opt");
   const btnRun = document.getElementById("btn-run-mem-opt");
 
   if (pill) pill.addEventListener("click", openMemoryOptimizerModal);
   if (btnModelsOpt) btnModelsOpt.addEventListener("click", openMemoryOptimizerModal);
+  if (btnSettingsOpt) btnSettingsOpt.addEventListener("click", openMemoryOptimizerModal);
   if (btnClose) btnClose.addEventListener("click", closeMemoryOptimizerModal);
   if (btnCancel) btnCancel.addEventListener("click", closeMemoryOptimizerModal);
 
@@ -14012,23 +14248,7 @@ function setupMemoryOptimizer() {
       btnRun.disabled = true;
       btnRun.textContent = "Optimizing RAM & VRAM...";
       try {
-        const res = await fetch(`${API_BASE}/api/system/optimize_memory`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ stop_all_engines: true }),
-        });
-        const data = await res.json();
-        if (data && data.success) {
-          renderMemoryOptimizerModalState(data);
-          await refreshMemoryOptimizerPill(false);
-          showToast(
-            data.freed_mb > 0
-              ? `Freed ${data.freed_mb} MB RAM (${(Number(data.avail_ram_mb || 0) / 1024).toFixed(2)} GB available).`
-              : `Engines cleared & working sets trimmed (${(Number(data.avail_ram_mb || 0) / 1024).toFixed(2)} GB available).`,
-            "success",
-            "Memory Optimized"
-          );
-        }
+        await executeMemoryOptimization({ stopAllEngines: true });
       } catch (err) {
         showToast(`Memory optimization error: ${err.message}`, "error");
       } finally {

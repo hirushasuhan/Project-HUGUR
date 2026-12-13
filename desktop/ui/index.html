@@ -786,22 +786,37 @@
             <p>Download, browse, and manage open-weight models powered by your local Ollama engine.</p>
           </div>
 
-          <!-- Model Storage Location & Custom Destination -->
-          <div class="model-storage-banner mb-4">
-            <div class="model-storage-info">
-              <span class="model-storage-label">Model Storage Directory (Weights Installation Destination)</span>
-              <span class="model-storage-path font-mono-target" id="model-storage-path-display">Loading path...</span>
+          <!-- Hardware Readiness & Storage Bar -->
+          <div class="model-storage-banner hw-readiness-bar mb-4" id="models-hardware-readiness-bar">
+            <div class="hw-readiness-header">
+              <span class="model-storage-label">HARDWARE READINESS &amp; STORAGE</span>
             </div>
-            <div class="model-storage-actions">
-              <span class="storage-free-badge" id="storage-free-display">-- GB Free</span>
-              <button type="button" class="btn btn-secondary btn-sm flex-center-gap" id="btn-models-optimize-ram" title="Unload idle engines & optimize RAM/VRAM before running 27B/FLUX">
-                <span>Optimize RAM / VRAM</span>
-              </button>
-              <button type="button" class="btn btn-secondary btn-sm flex-center-gap" id="btn-change-model-path" title="Select custom folder or drive to save models">
-                <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>
-                <span>Change Storage Folder</span>
-              </button>
+            <div class="hw-readiness-row">
+              <div class="hw-readiness-storage">
+                <span class="model-storage-path font-mono-target" id="model-storage-path-display">Loading path...</span>
+                <span class="storage-free-badge" id="storage-free-display">-- GB Free</span>
+              </div>
+              <div class="hw-readiness-controls">
+                <div class="hw-profile-control">
+                  <span class="hw-profile-label">KV &amp; Context Profile:</span>
+                  <select id="setting-hw-profile" class="select-field hw-profile-select" aria-label="KV and Context Profile">
+                    <option value="auto_balanced">Auto Balanced (Default)</option>
+                    <option value="max_context">Max Context Window (q4_0 KV)</option>
+                    <option value="max_speed">Max Decode Speed (GPU Priority)</option>
+                    <option value="qlora_training_guard">QLoRA Training Guard (Strict Headroom)</option>
+                  </select>
+                </div>
+                <span class="badge badge-subtle hw-tier-pill" id="hw-compute-tier-badge">Balanced Tier</span>
+                <button type="button" class="btn btn-secondary btn-sm flex-center-gap" id="btn-models-optimize-ram" title="Unload idle engines &amp; optimize RAM/VRAM before running 27B/FLUX">
+                  <span>Optimize RAM / VRAM</span>
+                </button>
+                <button type="button" class="btn btn-secondary btn-sm flex-center-gap" id="btn-change-model-path" title="Select custom folder or drive to save models">
+                  <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>
+                  <span>Change Storage Folder</span>
+                </button>
+              </div>
             </div>
+            <div id="hw-inline-advisory" class="hw-advisory-banner hidden"></div>
           </div>
 
           <!-- Active Background Model Download Strip Banner -->
@@ -831,6 +846,20 @@
                 <svg class="btn-icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 3 21 3 21 9"></polyline><polyline points="9 21 3 21 3 15"></polyline><line x1="21" y1="3" x2="14" y2="10"></line><line x1="3" y1="21" x2="10" y2="14"></line></svg>
                 <span>View Popup &nearr;</span>
               </button>
+            </div>
+          </div>
+
+          <!-- Installed Local Models List -->
+          <div class="glass-card mb-4">
+            <div class="flex-between mb-3">
+              <h3 class="card-title flex-center-gap">
+                <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="2" width="20" height="8" rx="2" ry="2"></rect><rect x="2" y="14" width="20" height="8" rx="2" ry="2"></rect><line x1="6" y1="6" x2="6.01" y2="6"></line><line x1="6" y1="18" x2="6.01" y2="18"></line></svg>
+                <span>Installed Local Models</span>
+              </h3>
+              <button id="btn-refresh-models" class="btn btn-secondary btn-sm">Refresh</button>
+            </div>
+            <div id="installed-models-list" class="model-cards-grid">
+              <div class="loading-spinner">Loading models...</div>
             </div>
           </div>
 
@@ -895,20 +924,6 @@
                   <span>Pause / Cancel</span>
                 </button>
               </div>
-            </div>
-          </div>
-
-          <!-- Installed Models List -->
-          <div class="glass-card">
-            <div class="flex-between mb-3">
-              <h3 class="card-title flex-center-gap">
-                <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="2" width="20" height="8" rx="2" ry="2"></rect><rect x="2" y="14" width="20" height="8" rx="2" ry="2"></rect><line x1="6" y1="6" x2="6.01" y2="6"></line><line x1="6" y1="18" x2="6.01" y2="18"></line></svg>
-                <span>Installed Local Models</span>
-              </h3>
-              <button id="btn-refresh-models" class="btn btn-secondary btn-sm">Refresh</button>
-            </div>
-            <div id="installed-models-list" class="model-cards-grid">
-              <div class="loading-spinner">Loading models...</div>
             </div>
           </div>
 
@@ -1713,25 +1728,24 @@
               </div>
             </div>
 
-            <!-- Inline Hardware & Context Resource Manager -->
-            <div class="hw-inline-controls" id="hw-resource-inline-panel">
+            <!-- Concise Read-Only Hardware Readiness Summary (KV controls & per-model fit live in Model Manager) -->
+            <div class="hw-inline-controls settings-hw-summary" id="settings-hw-summary-bar">
               <div class="hw-inline-toolbar">
                 <div class="flex-center-gap" style="flex-wrap: wrap;">
-                  <span class="telemetry-label" style="margin-right: 4px;">KV &amp; Context Profile:</span>
-                  <select id="setting-hw-profile" class="select-field" style="min-width: 190px; padding: 5px 10px; font-size: 12px;">
-                    <option value="auto_balanced">Auto Balanced (Default)</option>
-                    <option value="max_context">Max Context Window (q8_0 KV)</option>
-                    <option value="max_speed">Max Decode Speed (GPU Priority)</option>
-                    <option value="qlora_training_guard">QLoRA Training Guard (Strict Headroom)</option>
-                  </select>
-                  <span class="badge badge-subtle" id="hw-compute-tier-badge">TIER: --</span>
+                  <span class="telemetry-label">Active KV Profile:</span>
+                  <span class="telemetry-val font-mono-target" id="settings-hw-profile-summary">Auto Balanced</span>
+                  <span class="badge badge-subtle" id="settings-hw-tier-summary">Balanced Tier</span>
+                  <span class="hw-fit-meta" id="settings-hw-models-summary">Per-model VRAM fit &amp; KV sizing available in Model Manager.</span>
                 </div>
-                <div class="flex-center-gap">
-                  <button type="button" class="btn btn-secondary btn-sm" id="btn-reclaim-hw-mem" title="Evict idle local models &amp; trim working set">Reclaim Idle VRAM / RAM</button>
+                <div class="flex-center-gap" style="flex-wrap: wrap;">
+                  <button type="button" class="btn btn-secondary btn-sm" id="btn-settings-open-models" title="Open Model Manager to adjust KV profile and review per-model VRAM fit">
+                    <span>Manage KV &amp; Model Fit</span>
+                  </button>
+                  <button type="button" class="btn btn-secondary btn-sm" id="btn-settings-optimize-mem" title="Open unified Pre-Inference RAM &amp; VRAM Optimizer">
+                    <span>Optimize RAM / VRAM</span>
+                  </button>
                 </div>
               </div>
-              <div id="hw-inline-advisory" class="hw-advisory-banner hidden"></div>
-              <div id="hw-fit-matrix-list" class="hw-fit-grid"></div>
             </div>
           </div>
         </section>
