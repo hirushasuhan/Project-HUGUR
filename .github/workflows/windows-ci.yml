@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [ master, main, build-stage ]
 
+permissions:
+  contents: read
+
 jobs:
   python-research:
     runs-on: windows-latest

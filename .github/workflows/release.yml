@@ -28,12 +28,18 @@ on:
         default: ''
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  build-and-release:
-    name: Build & Publish Release
+  build:
+    name: Build Release Artifacts
     runs-on: windows-latest
+    outputs:
+      VERSION: ${{ steps.vars.outputs.VERSION }}
+      CHANNEL: ${{ steps.vars.outputs.CHANNEL }}
+      IS_PRERELEASE: ${{ steps.vars.outputs.IS_PRERELEASE }}
+      TITLE: ${{ steps.vars.outputs.TITLE }}
+      TAG: ${{ steps.vars.outputs.TAG }}
     env:
       PYTHONIOENCODING: utf-8
 
@@ -69,6 +75,9 @@ jobs:
               title = f'HUGUR AI v{ver}'
               notes = f'Automated release of HUGUR AI (formerly PAI) v{ver}.'
           is_pre = 'true' if (chan == 'beta' or bool(re.search(r'(beta|rc|preview|alpha)', ver, re.I))) else 'false'
+          os.makedirs('dist', exist_ok=True)
+          with open(os.path.join('dist', 'release-notes.md'), 'w', encoding='utf-8') as nf:
+              nf.write(notes + '\n')
           gh_out = os.environ.get('GITHUB_OUTPUT')
           if gh_out:
               with open(gh_out, 'a', encoding='utf-8') as f:
@@ -76,7 +85,6 @@ jobs:
                   f.write(f'CHANNEL={chan}\n')
                   f.write(f'IS_PRERELEASE={is_pre}\n')
                   f.write(f'TITLE={title}\n')
-                  f.write(f'NOTES={notes}\n')
                   f.write(f'TAG=v{ver}\n')
           print(f'Configured Release: Version={ver}, Channel={chan}, IsPrerelease={is_pre}, Tag=v{ver}')
           "
@@ -111,17 +119,58 @@ jobs:
         run: |
           python tools/package_release.py --version "${{ steps.vars.outputs.VERSION }}" --channel "${{ steps.vars.outputs.CHANNEL }}" --output-dir dist
 
+      - name: Upload Release Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-artifacts
+          path: |
+            dist/pai-payload-${{ steps.vars.outputs.VERSION }}-win-x64.zip
+            dist/pai-desktop-${{ steps.vars.outputs.VERSION }}-win-x64.zip
+            dist/manifest.json
+            dist/SHA256SUMS.txt
+            dist/release-notes.md
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download Release Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: release-artifacts
+          path: dist
+
+      - name: Verify Downloaded Release Artifacts
+        shell: bash
+        env:
+          VERSION: ${{ needs.build.outputs.VERSION }}
+        run: |
+          for f in \
+            "dist/pai-payload-${VERSION}-win-x64.zip" \
+            "dist/pai-desktop-${VERSION}-win-x64.zip" \
+            "dist/manifest.json" \
+            "dist/SHA256SUMS.txt" \
+            "dist/release-notes.md"; do
+            test -s "$f" || { echo "FATAL: Missing or empty release artifact: $f"; exit 1; }
+          done
+          ls -lh dist/
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.vars.outputs.TAG }}
-          name: ${{ steps.vars.outputs.TITLE }}
-          body: ${{ steps.vars.outputs.NOTES }}
+          tag_name: ${{ needs.build.outputs.TAG }}
+          name: ${{ needs.build.outputs.TITLE }}
+          body_path: dist/release-notes.md
           draft: false
-          prerelease: ${{ steps.vars.outputs.IS_PRERELEASE == 'true' }}
+          prerelease: ${{ needs.build.outputs.IS_PRERELEASE == 'true' }}
           files: |
-            dist/pai-payload-${{ steps.vars.outputs.VERSION }}-win-x64.zip
-            dist/pai-desktop-${{ steps.vars.outputs.VERSION }}-win-x64.zip
+            dist/pai-payload-${{ needs.build.outputs.VERSION }}-win-x64.zip
+            dist/pai-desktop-${{ needs.build.outputs.VERSION }}-win-x64.zip
             dist/manifest.json
             dist/SHA256SUMS.txt
         env:
