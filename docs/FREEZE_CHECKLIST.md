@@ -30,7 +30,7 @@ All preconditions must be verified and formally accepted before tagging the free
     3. Commit `research/catalog.json` to git. [Completed in commit `e618920`]
     4. Regenerate evidence logs on the new clean tree via `python tools/save_unit_test_evidence.py`.
     5. Record new research tree ID and update pins:
-       - **New Pinned Research Tree ID:** `18c9a6b8740d1140af808467a9579de11163b97c` (updated after repo-wide Ruff lint and formatting remediation)
+       - **New Pinned Research Tree ID:** `6d591a24cf96a372c57903a2d9e27e724959a690` (updated after repo-wide Ruff lint and formatting remediation)
        - Baseline `v1.0.0-rc1` research tree ID: `506e520b33a0af8c3f0276114483ce26b9bd3787`
     *(The private key path is never written to any file, log, or commit message).*
 - [x] **Precondition 6 (Branding Touch-up & Icons Rebuilt - Accepted in Commit `d13db15`):**
@@ -68,10 +68,10 @@ git push origin v1.1.0-rc4
 ### Step 2.3: Verify Tagged Trees Invariant
 Verify that the tag holds the exact pinned tree IDs:
 ```powershell
-# 1. Verify Core Tree invariant (must match 0931d7fd0e72f11b176e947fabd892b57db48709)
+# 1. Verify Core Tree invariant (must match 58cf28f0c8c7210d96b49e3e79f97ae969eeaf42)
 git rev-parse v1.1.0-rc4:core
 
-# 2. Verify Research Tree invariant (must match 18c9a6b8740d1140af808467a9579de11163b97c)
+# 2. Verify Research Tree invariant (must match 6d591a24cf96a372c57903a2d9e27e724959a690)
 git rev-parse v1.1.0-rc4:research
 
 # 3. Verify evaluated binary SHA-256 with mandatory flag (must match 6f13d49463c757f2f3e43506f9743c37f602196544ce8fa85d5c5ce9332e3efe)
@@ -119,8 +119,8 @@ User runs the installer check in a clean Windows Sandbox/VM per Precondition 8. 
    - Window Start Time (UTC)
    - Installer SHA-256 hash (`dist/PAI-Setup-1.1.0-rc2-x64.exe`)
    - Three Evaluated Pins:
-     - `core/` tree ID: `0931d7fd0e72f11b176e947fabd892b57db48709`
-     - `research/` tree ID: `18c9a6b8740d1140af808467a9579de11163b97c`
+     - `core/` tree ID: `58cf28f0c8c7210d96b49e3e79f97ae969eeaf42`
+     - `research/` tree ID: `6d591a24cf96a372c57903a2d9e27e724959a690`
      - `pai-core.exe` SHA-256: `6f13d49463c757f2f3e43506f9743c37f602196544ce8fa85d5c5ce9332e3efe`
 
 ---
