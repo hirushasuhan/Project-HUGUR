@@ -71,7 +71,8 @@ python -m unittest discover -s tests -p "test_claims.py" -v     # Security claim
 python conformance.py --fuzz 10000 --seed 42                    # Cross-language differential fuzz verification
 ```
 
-### Rust Core (`core/`)
+### Rust Core (`core/` — Windows & Linux CI parity)
+Run the same `core/` commands locally on either Windows or Linux to match both the `rust-core` (Windows) and `linux-portability` (Linux) CI gates in `.github/workflows/windows-ci.yml`:
 ```powershell
 cd core
 cargo fmt --all --check

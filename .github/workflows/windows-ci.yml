@@ -273,6 +273,23 @@ jobs:
 
       - name: Set up Rust toolchain for Linux Differential Gate
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Rust Clippy on Linux
+        working-directory: core
+        run: |
+          cargo clippy --all-targets -- -D warnings -A clippy::needless_bool
+
+      - name: Rust Test Suite on Linux
+        working-directory: core
+        run: |
+          cargo test
+
+      - name: Conformance Vectors CLI Runner on Linux
+        working-directory: core
+        run: |
+          cargo run -- --conformance ../research/conformance
 
       - name: Build Release Rust Core Binary on Linux
         working-directory: core
