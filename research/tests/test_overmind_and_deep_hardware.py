@@ -498,30 +498,51 @@ class TestLinuxPlatformGuardsAndFallbacks(unittest.TestCase):
             real_lib = trusted_root / "libnvidia-ml.so.550.54.14"
             real_lib.write_bytes(b"\x7fELF_FAKE_NVML")
             soname_link = trusted_root / "libnvidia-ml.so.1"
-            soname_link.symlink_to(real_lib)
-
             # Symlink escaping to /tmp must be rejected even when root-owned
             evil_tmp = Path(tempfile.gettempdir()) / f"hugur_evil_nvml_{os.getpid()}.so"
             evil_tmp.write_bytes(b"\x7fELF_EVIL")
             escape_link = trusted_root / "libnvidia-ml-escape.so.1"
-            escape_link.symlink_to(evil_tmp)
+            try:
+                soname_link.symlink_to(real_lib)
+                escape_link.symlink_to(evil_tmp)
+                symlinks_created = True
+            except OSError:
+                symlinks_created = False
             try:
                 fake_root_stat = mock.MagicMock(st_mode=stat_mod.S_IFREG | 0o644, st_uid=0)
                 fake_user_stat = mock.MagicMock(st_mode=stat_mod.S_IFREG | 0o644, st_uid=1000)
 
+                orig_resolve = Path.resolve
+
+                def _mock_resolve(self, strict=False):
+                    if self == soname_link:
+                        return orig_resolve(real_lib, strict=strict)
+                    if self == escape_link:
+                        return orig_resolve(evil_tmp, strict=strict)
+                    return orig_resolve(self, strict=strict)
+
+                resolve_cm = (
+                    mock.patch.object(Path, "resolve", autospec=True, side_effect=_mock_resolve)
+                    if not symlinks_created
+                    else mock.MagicMock(__enter__=lambda s: None, __exit__=lambda s, *a: False)
+                )
+
                 # Valid SONAME symlink inside allowlisted root + root-owned -> accepted
-                with mock.patch.object(hardware_deep_probe, "_LINUX_TRUSTED_SYSTEM_ROOTS", (trusted_root,)), \
+                with resolve_cm, \
+                     mock.patch.object(hardware_deep_probe, "_LINUX_TRUSTED_SYSTEM_ROOTS", (trusted_root,)), \
                      mock.patch.object(Path, "stat", return_value=fake_root_stat):
                     resolved = hardware_deep_probe._resolve_trusted_linux_path(soname_link)
                     self.assertEqual(resolved, real_lib.resolve())
 
                 # Non-root-owned file inside allowlisted root -> rejected
-                with mock.patch.object(hardware_deep_probe, "_LINUX_TRUSTED_SYSTEM_ROOTS", (trusted_root,)), \
+                with resolve_cm, \
+                     mock.patch.object(hardware_deep_probe, "_LINUX_TRUSTED_SYSTEM_ROOTS", (trusted_root,)), \
                      mock.patch.object(Path, "stat", return_value=fake_user_stat):
                     self.assertIsNone(hardware_deep_probe._resolve_trusted_linux_path(soname_link))
 
                 # Symlink resolving to /tmp -> rejected
-                with mock.patch.object(hardware_deep_probe, "_LINUX_TRUSTED_SYSTEM_ROOTS", (trusted_root,)), \
+                with resolve_cm, \
+                     mock.patch.object(hardware_deep_probe, "_LINUX_TRUSTED_SYSTEM_ROOTS", (trusted_root,)), \
                      mock.patch.object(Path, "stat", return_value=fake_root_stat):
                     self.assertIsNone(hardware_deep_probe._resolve_trusted_linux_path(escape_link))
             finally:
@@ -584,11 +605,28 @@ class TestLinuxPlatformGuardsAndFallbacks(unittest.TestCase):
     def test_memory_optimizer_get_host_ram_stats_on_linux(self):
         from research import memory_optimizer
 
+        fake_commit = {
+            "available": True,
+            "source": "linux-procfs",
+            "total_phys_mb": 16384.0,
+            "avail_phys_mb": 8192.0,
+            "memory_load_pct": 50.0,
+            "page_avail_mb": 4096.0,
+        }
         with mock.patch.object(memory_optimizer.sys, "platform", "linux"), \
-             mock.patch.object(memory_optimizer.memory_probe, "get_windows_ram_stats", return_value=None):
+             mock.patch.object(memory_optimizer.memory_probe, "get_windows_ram_stats", return_value=None), \
+             mock.patch.object(hardware_deep_probe, "read_memory_commit_info", return_value=fake_commit):
             stats = memory_optimizer.get_host_ram_stats()
-            self.assertGreater(stats["total_ram_mb"], 0.0)
-            self.assertGreater(stats["avail_ram_mb"], 0.0)
+            self.assertEqual(stats["total_ram_mb"], 16384.0)
+            self.assertEqual(stats["avail_ram_mb"], 8192.0)
+            self.assertEqual(stats["memory_load_pct"], 50.0)
+            self.assertEqual(stats["page_avail_mb"], 4096.0)
+
+        if sys.platform.startswith("linux") and Path("/proc/meminfo").is_file():
+            with mock.patch.object(memory_optimizer.memory_probe, "get_windows_ram_stats", return_value=None):
+                live_stats = memory_optimizer.get_host_ram_stats()
+                self.assertGreater(live_stats["total_ram_mb"], 0.0)
+                self.assertGreater(live_stats["avail_ram_mb"], 0.0)
 
     def test_ensure_ollama_server_restarts_on_linux_when_models_path_changes(self):
         from desktop import bridge_server
