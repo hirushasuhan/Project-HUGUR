@@ -418,6 +418,7 @@ def check_and_apply_pending() -> bool:
             for fname in [
                 "index.html",
                 "splash.html",
+                "splash.js",
                 "style.css",
                 "app.js",
                 "manifest.json",
