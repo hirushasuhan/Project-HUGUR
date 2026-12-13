@@ -320,6 +320,10 @@ def _import_research_module(module_name: str) -> Any:
 
 
 _cloud_ai_mod = _import_research_module("cloud_ai")
+_service_manager_mod = _import_research_module("service_manager")
+OLLAMA_LOOPBACK_ENDPOINT = _service_manager_mod.OLLAMA_LOOPBACK_ENDPOINT
+fetch_ollama_tags = _service_manager_mod.fetch_ollama_tags
+probe_ollama_endpoint = _service_manager_mod.probe_ollama_endpoint
 CLOUD_PROVIDERS = _cloud_ai_mod.CLOUD_PROVIDERS
 VIRTUAL_MODELS = _cloud_ai_mod.VIRTUAL_MODELS
 add_configured_model = _cloud_ai_mod.add_configured_model
@@ -489,6 +493,7 @@ TicketBoard = _office_control_plane_mod.TicketBoard
 _conversation_dag_mod = _import_research_module("conversation_dag")
 ConversationDAG = _conversation_dag_mod.ConversationDAG
 extract_distilled_conclusion = _conversation_dag_mod.extract_distilled_conclusion
+_DAG_UNSET = getattr(_conversation_dag_mod, "_UNSET", object())
 
 _topic_router_mod = _import_research_module("topic_router")
 SemanticTopicRouter = _topic_router_mod.SemanticTopicRouter
@@ -1090,10 +1095,108 @@ class ChatJobManager:
                 out.append(d)
             return out
 
-    def save_turn_to_session_disk(self, session_id: str, user_record: Dict[str, Any], assistant_record: Dict[str, Any]) -> None:
+    @staticmethod
+    def _validate_session_id(session_id: str) -> str:
+        raw = str(session_id or "").strip()
+        if not raw or ".." in raw or "/" in raw or "\\" in raw or "\x00" in raw:
+            raise ValueError("Invalid session_id.")
+        clean_sid = re.sub(r"[^a-zA-Z0-9_\-]", "_", raw)
+        if not clean_sid:
+            raise ValueError("Invalid session_id.")
+        return clean_sid
+
+    def load_or_migrate_session_dag(self, session_id: str, persist_if_migrated: bool = False) -> ConversationDAG:
+        """Loads `{session_id}_dag.json` or lazily migrates legacy flat `{session_id}.json`."""
+        clean_sid = self._validate_session_id(session_id)
+        base = self.sessions_dir.resolve()
+        dag_path = (base / f"{clean_sid}_dag.json").resolve()
+        if not dag_path.is_relative_to(base):
+            raise ValueError("Unsafe DAG session path rejected.")
+        if dag_path.is_file():
+            return ConversationDAG.load(self.sessions_dir, clean_sid)
+
+        flat_path = (base / f"{clean_sid}.json").resolve()
+        if flat_path.is_relative_to(base) and flat_path.is_file():
+            try:
+                data = json.loads(flat_path.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    msgs = data.get("messages") or []
+                    title = str(data.get("title") or "")
+                    dag = ConversationDAG.from_legacy_messages(clean_sid, msgs, title=title)
+                    if persist_if_migrated and dag.turns:
+                        dag.save(self.sessions_dir)
+                    return dag
+            except Exception:
+                _log.debug('ChatJobManager.load_or_migrate_session_dag suppressed exception', exc_info=True)
+        return ConversationDAG(session_id=clean_sid)
+
+    def sync_flat_session_from_dag(self, session_id: str, dag: ConversationDAG) -> None:
+        """Mirrors the DAG's active path to `{session_id}.json` for legacy session list consumers."""
+        try:
+            self.sessions_dir.mkdir(parents=True, exist_ok=True)
+            clean_sid = self._validate_session_id(session_id)
+            base = self.sessions_dir.resolve()
+            sess_file = (base / f"{clean_sid}.json").resolve()
+            if not sess_file.is_relative_to(base):
+                return
+            now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ")
+            data: Dict[str, Any] = {
+                "id": session_id,
+                "title": "Conversation",
+                "createdAt": now_iso,
+                "updatedAt": now_iso,
+                "messages": [],
+            }
+            if sess_file.is_file():
+                try:
+                    existing = json.loads(sess_file.read_text(encoding="utf-8"))
+                    if isinstance(existing, dict):
+                        data.update(existing)
+                except Exception:
+                    _log.debug('ChatJobManager.sync_flat_session_from_dag suppressed exception', exc_info=True)
+            active_path = dag.get_active_path()
+            data["messages"] = [
+                {
+                    "role": node.role,
+                    "text": node.content,
+                    "turn_id": node.turn_id,
+                    "parent_turn_id": node.parent_turn_id,
+                    "topic_id": node.topic_id,
+                    "edited": bool(node.edited),
+                }
+                for node in active_path
+            ]
+            data["updatedAt"] = now_iso
+            if data.get("title") in ("Conversation", "New Conversation") and active_path:
+                first_user = next((n.content for n in active_path if n.role == "user" and n.content), "")
+                if first_user:
+                    clean_t = re.sub(r"^[\/\#\*\-\s]+", "", first_user).strip()
+                    data["title"] = (clean_t[:28] + "...") if len(clean_t) > 28 else (clean_t or "Conversation")
+            sess_file.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+        except Exception as e:
+            append_log(f"[SessionDisk] Error syncing flat session {session_id}: {e}")
+
+    def save_turn_to_session_disk(
+        self,
+        session_id: str,
+        user_record: Dict[str, Any],
+        assistant_record: Dict[str, Any],
+        *,
+        parent_turn_id: Any = _DAG_UNSET,
+        topic_id: str = "",
+        regenerate: bool = False,
+    ) -> Dict[str, Any]:
+        dag_meta: Dict[str, Any] = {}
         try:
             self.sessions_dir.mkdir(parents=True, exist_ok=True)
             clean_sid = re.sub(r"[^a-zA-Z0-9_\-]", "_", session_id)
+            # Load or lazily migrate DAG BEFORE mutating the flat session JSON so first-turn writes are not duplicated
+            preloaded_dag: Optional[ConversationDAG] = None
+            try:
+                preloaded_dag = self.load_or_migrate_session_dag(session_id)
+            except Exception:
+                preloaded_dag = None
+
             sess_file = self.sessions_dir / f"{clean_sid}.json"
             data = {"id": session_id, "title": "Conversation", "createdAt": time.strftime("%Y-%m-%dT%H:%M:%SZ"), "updatedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ"), "messages": []}
             if sess_file.is_file():
@@ -1104,8 +1207,9 @@ class ChatJobManager:
             
             data.setdefault("messages", [])
             msgs = data["messages"]
-            if not msgs or msgs[-1].get("text") != user_record.get("text") or msgs[-1].get("role") != "user":
-                msgs.append(user_record)
+            if not regenerate:
+                if not msgs or msgs[-1].get("text") != user_record.get("text") or msgs[-1].get("role") != "user":
+                    msgs.append(user_record)
             msgs.append(assistant_record)
             data["updatedAt"] = time.strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -1120,28 +1224,65 @@ class ChatJobManager:
 
             # Sync topic-scoped ConversationDAG (fail-closed on secrets per T48)
             try:
-                dag = ConversationDAG.load(self.sessions_dir, session_id)
+                dag = preloaded_dag if preloaded_dag is not None else ConversationDAG.load(self.sessions_dir, session_id)
                 u_txt = str(user_record.get("text") or user_record.get("content") or "").strip()
                 a_txt = str(assistant_record.get("text") or assistant_record.get("content") or "").strip()
-                tid = str(assistant_record.get("topic_id") or "").strip()
+                tid = str(topic_id or assistant_record.get("topic_id") or "").strip()
                 if u_txt and a_txt:
                     if not tid or tid not in dag.branches:
-                        dec, dag = SemanticTopicRouter().route(u_txt, dag=dag, has_project=bool(assistant_record.get("workspace_attached")))
-                        tid = dec.target_topic_id
-                    dag.append_turn(
-                        tid,
-                        "user",
-                        u_txt,
-                        uses_workspace=bool(assistant_record.get("workspace_attached")),
-                    )
-                    dag.append_turn(
-                        tid,
-                        "assistant",
-                        a_txt,
-                        distilled_conclusion=extract_distilled_conclusion(a_txt),
-                        uses_workspace=bool(assistant_record.get("workspace_attached")),
-                    )
+                        if parent_turn_id is not _DAG_UNSET and parent_turn_id and str(parent_turn_id) in dag.turns:
+                            tid = dag.turns[str(parent_turn_id)].topic_id
+                        elif dag.active_topic_id and dag.active_topic_id in dag.branches and (regenerate or parent_turn_id is not _DAG_UNSET):
+                            tid = dag.active_topic_id
+                        else:
+                            dec, dag = SemanticTopicRouter().route(u_txt, dag=dag, has_project=bool(assistant_record.get("workspace_attached")))
+                            dag.session_id = clean_sid
+                            tid = dec.target_topic_id
+
+                    if tid in dag.branches:
+                        dag.switch_active_branch(tid)
+
+                    if regenerate and parent_turn_id is not _DAG_UNSET and parent_turn_id and str(parent_turn_id) in dag.turns:
+                        u_turn = dag.turns[str(parent_turn_id)]
+                        a_turn = dag.append_turn(
+                            tid,
+                            "assistant",
+                            a_txt,
+                            distilled_conclusion=extract_distilled_conclusion(a_txt),
+                            uses_workspace=bool(assistant_record.get("workspace_attached")),
+                            parent_turn_id=u_turn.turn_id,
+                        )
+                    else:
+                        u_turn = dag.append_turn(
+                            tid,
+                            "user",
+                            u_txt,
+                            uses_workspace=bool(assistant_record.get("workspace_attached")),
+                            parent_turn_id=parent_turn_id,
+                        )
+                        a_turn = dag.append_turn(
+                            tid,
+                            "assistant",
+                            a_txt,
+                            distilled_conclusion=extract_distilled_conclusion(a_txt),
+                            uses_workspace=bool(assistant_record.get("workspace_attached")),
+                            parent_turn_id=u_turn.turn_id,
+                        )
                     dag.save(self.sessions_dir)
+                    self.sync_flat_session_from_dag(session_id, dag)
+
+                    tree_snap = dag.serialize_tree_response()
+                    u_sibs = dag.get_siblings(u_turn.turn_id, topic_id=tid)
+                    a_sibs = dag.get_siblings(a_turn.turn_id, topic_id=tid)
+                    dag_meta = {
+                        "topic_id": tid,
+                        "user_turn_id": u_turn.turn_id,
+                        "assistant_turn_id": a_turn.turn_id,
+                        "user_sibling_count": len(u_sibs),
+                        "assistant_sibling_count": len(a_sibs),
+                        "branches": tree_snap.get("branches", []),
+                        "active_path": tree_snap.get("active_path", []),
+                    }
                     try:
                         ids = agent_trace_otel.TraceCollector.new_ids()
                         _trace_collector.record_span(
@@ -1167,6 +1308,7 @@ class ChatJobManager:
                 _log.debug('ChatJobManager.save_turn_to_session_disk (line 912) suppressed exception', exc_info=True)
         except Exception as e:
             append_log(f"[SessionDisk] Error auto-saving session {session_id}: {e}")
+        return dag_meta
 
     def load_session_history(self, session_id: str, max_messages: int = 20) -> List[Dict[str, str]]:
         """Hydrates prior conversation turns from disk when client history is empty/partial."""
@@ -1666,20 +1808,21 @@ def ensure_ollama_server(timeout: float = 8.0, custom_models_path: Optional[str]
     resolved_models = str(Path(models_dir).resolve())
 
     # Check if Ollama is currently online
-    is_online = False
-    try:
-        req = urllib.request.Request("http://127.0.0.1:11434/api/version", headers={"User-Agent": "HUGUR-Desktop/1.5"})
-        with urllib.request.urlopen(req, timeout=1.0) as r:
-            if r.status == 200:
-                is_online = True
-    except Exception:
-        try:
-            req = urllib.request.Request("http://127.0.0.1:11434/api/tags", headers={"User-Agent": "HUGUR-Desktop/1.5"})
-            with urllib.request.urlopen(req, timeout=1.0) as r:
-                if r.status == 200:
-                    is_online = True
-        except Exception:
-            _log.debug("Ollama /api/tags probe failed", exc_info=True)
+    is_online = probe_ollama_endpoint(
+        OLLAMA_LOOPBACK_ENDPOINT,
+        path="/api/version",
+        timeout=1.0,
+        headers={"User-Agent": "HUGUR-Desktop/1.5"},
+    )
+    if not is_online:
+        is_online = probe_ollama_endpoint(
+            OLLAMA_LOOPBACK_ENDPOINT,
+            path="/api/tags",
+            timeout=1.0,
+            headers={"User-Agent": "HUGUR-Desktop/1.5"},
+        )
+        if not is_online:
+            _log.debug("Ollama /api/tags probe failed")
 
     # If custom_models_path is provided and different from the currently running daemon path, restart it
     if is_online:
@@ -1869,21 +2012,23 @@ def get_all_installed_local_models() -> Tuple[List[Dict[str, Any]], bool]:
 
     # 1. Probe Ollama live endpoint
     try:
-        req = urllib.request.Request("http://127.0.0.1:11434/api/tags", headers={"User-Agent": "HUGUR-Desktop/1.5"})
-        with urllib.request.urlopen(req, timeout=1.5) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-            for m in data.get("models", []):
-                name = m.get("name", "")
-                if not name:
-                    continue
-                size_gb = round(m.get("size", 0) / (1024 ** 3), 2)
-                models_dict[name.lower()] = {
-                    "name": name,
-                    "size_gb": size_gb,
-                    "modified_at": m.get("modified_at", ""),
-                    "is_active": name == get_current_model(),
-                }
-            ollama_online = True
+        data = fetch_ollama_tags(
+            OLLAMA_LOOPBACK_ENDPOINT,
+            timeout=1.5,
+            headers={"User-Agent": "HUGUR-Desktop/1.5"},
+        )
+        for m in data.get("models", []):
+            name = m.get("name", "")
+            if not name:
+                continue
+            size_gb = round(m.get("size", 0) / (1024 ** 3), 2)
+            models_dict[name.lower()] = {
+                "name": name,
+                "size_gb": size_gb,
+                "modified_at": m.get("modified_at", ""),
+                "is_active": name == get_current_model(),
+            }
+        ollama_online = True
     except Exception:
         _log.debug('get_all_installed_local_models (line 1633) suppressed exception', exc_info=True)
 
@@ -4530,7 +4675,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         elif not origin:
             # Same-origin request — no ACAO header needed
             pass
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-PAI-Token, X-HUGUR-Token")
         self.send_header("Vary", "Origin")
 
@@ -4557,12 +4702,22 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
 
     def _send_error_response(self, code: int, message: str) -> None:
         try:
+            # Drain small unread request bodies before closing so Windows Winsock
+            # does not emit TCP RST (WSAECONNRESET) while the client reads the 4xx response.
+            try:
+                content_len = int(self.headers.get("Content-Length", 0) or 0)
+            except (TypeError, ValueError):
+                content_len = 0
+            if 0 < content_len <= 65536 and not getattr(self, "_body_drained", False):
+                self._body_drained = True
+                self.rfile.read(content_len)
             raw = json.dumps({"error": message}).encode("utf-8")
             self.send_response(code)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
             self.wfile.write(raw)
+            self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
             pass
 
@@ -4582,6 +4737,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._send_cors_headers()
             self.end_headers()
             self.wfile.write(raw)
+            self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
             pass
 
@@ -4593,6 +4749,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 self._send_error_response(413, "Payload Too Large")
                 return {}
             if length > 0:
+                self._body_drained = True
                 raw = self.rfile.read(length).decode("utf-8")
                 return json.loads(raw)
         except Exception:
@@ -5098,13 +5255,178 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         elif path == "/api/sessions":
             sess_list = []
             for f in sorted(_chat_job_manager.sessions_dir.glob("*.json"), key=os.path.getmtime, reverse=True):
+                if f.name.endswith("_dag.json"):
+                    continue
                 try:
                     sess_list.append(json.loads(f.read_text(encoding="utf-8")))
                 except Exception:
                     _log.debug('PAIBridgeHandler.do_GET (line 4845) suppressed exception', exc_info=True)
             self._send_json({"success": True, "sessions": sess_list})
+        elif path.startswith("/api/sessions/") and path.endswith("/dag"):
+            self._handle_session_dag_get(path)
         else:
             self._send_json({"error": f"Unknown endpoint: {path}"}, status=404)
+
+    def do_PATCH(self) -> None:
+        if not self._validate_request():
+            return
+        parsed_url = urllib.parse.urlparse(self.path)
+        path = parsed_url.path
+        # FINDING-01: Require token on all API routes
+        if path.startswith("/api/"):
+            if not self._validate_api_token():
+                return
+        body = self._read_json_body()
+        if path.startswith("/api/sessions/") and "/turns/" in path:
+            self._handle_session_turn_patch(path, body)
+        else:
+            self._send_json({"error": f"Unknown endpoint: {path}"}, status=404)
+
+    def do_DELETE(self) -> None:
+        if not self._validate_request():
+            return
+        parsed_url = urllib.parse.urlparse(self.path)
+        path = parsed_url.path
+        # FINDING-01: Require token on all API routes
+        if path.startswith("/api/"):
+            if not self._validate_api_token():
+                return
+        if path.startswith("/api/sessions/") and "/turns/" in path:
+            self._handle_session_turn_delete(path)
+        else:
+            self._send_json({"error": f"Unknown endpoint: {path}"}, status=404)
+
+    @staticmethod
+    def _parse_session_dag_path(path: str) -> Tuple[Optional[str], Optional[str], Optional[str]]:
+        """Parses `/api/sessions/<id>/<action>[/<turn_id>]` safely with path-traversal rejection."""
+        raw_parts = [urllib.parse.unquote(p) for p in path.strip("/").split("/")]
+        if len(raw_parts) < 4 or raw_parts[0] != "api" or raw_parts[1] != "sessions":
+            return None, None, None
+        session_id = raw_parts[2]
+        if not session_id or ".." in session_id or "/" in session_id or "\\" in session_id or "\x00" in session_id:
+            return None, None, None
+        if len(raw_parts) == 4 and raw_parts[3] == "dag":
+            return session_id, "dag", None
+        if len(raw_parts) == 5 and raw_parts[3] == "branches" and raw_parts[4] in ("switch", "fork"):
+            return session_id, f"branches/{raw_parts[4]}", None
+        if len(raw_parts) == 5 and raw_parts[3] == "turns":
+            turn_id = raw_parts[4]
+            if not turn_id or ".." in turn_id or "/" in turn_id or "\\" in turn_id or "\x00" in turn_id:
+                return None, None, None
+            return session_id, "turns", turn_id
+        return None, None, None
+
+    def _handle_session_dag_get(self, path: str) -> None:
+        session_id, action, _ = self._parse_session_dag_path(path)
+        if not session_id or action != "dag":
+            self._send_json({"success": False, "error": "Invalid session DAG path."}, status=400)
+            return
+        try:
+            dag = _chat_job_manager.load_or_migrate_session_dag(session_id, persist_if_migrated=False)
+            self._send_json(dag.serialize_tree_response())
+        except ValueError as exc:
+            self._send_json({"success": False, "error": str(exc)}, status=400)
+        except Exception as exc:
+            self._send_json({"success": False, "error": f"Failed to load session DAG: {exc}"}, status=500)
+
+    def _handle_session_branch_switch(self, path: str, body: Dict[str, Any]) -> None:
+        session_id, action, _ = self._parse_session_dag_path(path)
+        if not session_id or action != "branches/switch":
+            self._send_json({"success": False, "error": "Invalid branch switch path."}, status=400)
+            return
+        topic_id = str(body.get("topic_id") or "").strip()
+        turn_id = str(body.get("turn_id") or "").strip()
+        if not topic_id and not turn_id:
+            self._send_json({"success": False, "error": "Either topic_id or turn_id is required."}, status=400)
+            return
+        try:
+            dag = _chat_job_manager.load_or_migrate_session_dag(session_id, persist_if_migrated=False)
+            if turn_id:
+                dag.switch_to_turn(turn_id, topic_id=topic_id or None)
+            else:
+                target = dag.switch_active_branch(topic_id)
+                if target is None:
+                    self._send_json({"success": False, "error": f"Branch not found: {topic_id}"}, status=404)
+                    return
+            dag.save(_chat_job_manager.sessions_dir)
+            _chat_job_manager.sync_flat_session_from_dag(session_id, dag)
+            self._send_json(dag.serialize_tree_response())
+        except KeyError as exc:
+            self._send_json({"success": False, "error": str(exc)}, status=404)
+        except ValueError as exc:
+            self._send_json({"success": False, "error": str(exc)}, status=400)
+        except Exception as exc:
+            self._send_json({"success": False, "error": f"Failed to switch branch: {exc}"}, status=500)
+
+    def _handle_session_branch_fork(self, path: str, body: Dict[str, Any]) -> None:
+        session_id, action, _ = self._parse_session_dag_path(path)
+        if not session_id or action != "branches/fork":
+            self._send_json({"success": False, "error": "Invalid branch fork path."}, status=400)
+            return
+        turn_id = str(body.get("turn_id") or "").strip()
+        label = str(body.get("label") or "").strip()
+        if not turn_id:
+            self._send_json({"success": False, "error": "turn_id is required to fork a branch."}, status=400)
+            return
+        try:
+            dag = _chat_job_manager.load_or_migrate_session_dag(session_id, persist_if_migrated=False)
+            new_branch = dag.fork_from_turn(turn_id, label=label or None, activate=True)
+            dag.save(_chat_job_manager.sessions_dir)
+            _chat_job_manager.sync_flat_session_from_dag(session_id, dag)
+            resp = dag.serialize_tree_response()
+            resp["branch"] = new_branch.to_dict()
+            self._send_json(resp)
+        except KeyError as exc:
+            self._send_json({"success": False, "error": str(exc)}, status=404)
+        except ValueError as exc:
+            self._send_json({"success": False, "error": str(exc)}, status=400)
+        except Exception as exc:
+            self._send_json({"success": False, "error": f"Failed to fork branch: {exc}"}, status=500)
+
+    def _handle_session_turn_patch(self, path: str, body: Dict[str, Any]) -> None:
+        session_id, action, turn_id = self._parse_session_dag_path(path)
+        if not session_id or action != "turns" or not turn_id:
+            self._send_json({"success": False, "error": "Invalid turn edit path."}, status=400)
+            return
+        new_content = str(body.get("content") if body.get("content") is not None else body.get("text") or "")
+        if not new_content.strip():
+            self._send_json({"success": False, "error": "Updated turn content is required."}, status=400)
+            return
+        try:
+            dag = _chat_job_manager.load_or_migrate_session_dag(session_id, persist_if_migrated=False)
+            updated_turn = dag.edit_turn_in_place(turn_id, new_content)
+            dag.save(_chat_job_manager.sessions_dir)
+            _chat_job_manager.sync_flat_session_from_dag(session_id, dag)
+            resp = dag.serialize_tree_response()
+            resp["turn"] = updated_turn.to_dict()
+            self._send_json(resp)
+        except KeyError as exc:
+            self._send_json({"success": False, "error": str(exc)}, status=404)
+        except ValueError as exc:
+            self._send_json({"success": False, "error": str(exc)}, status=400)
+        except Exception as exc:
+            self._send_json({"success": False, "error": f"Failed to edit turn: {exc}"}, status=500)
+
+    def _handle_session_turn_delete(self, path: str) -> None:
+        session_id, action, turn_id = self._parse_session_dag_path(path)
+        if not session_id or action != "turns" or not turn_id:
+            self._send_json({"success": False, "error": "Invalid turn delete path."}, status=400)
+            return
+        try:
+            dag = _chat_job_manager.load_or_migrate_session_dag(session_id, persist_if_migrated=False)
+            reparented_to = dag.delete_turn(turn_id)
+            dag.save(_chat_job_manager.sessions_dir)
+            _chat_job_manager.sync_flat_session_from_dag(session_id, dag)
+            resp = dag.serialize_tree_response()
+            resp["deleted_turn_id"] = turn_id
+            resp["reparented_to"] = reparented_to
+            self._send_json(resp)
+        except KeyError as exc:
+            self._send_json({"success": False, "error": str(exc)}, status=404)
+        except ValueError as exc:
+            self._send_json({"success": False, "error": str(exc)}, status=400)
+        except Exception as exc:
+            self._send_json({"success": False, "error": f"Failed to delete turn: {exc}"}, status=500)
 
     def do_POST(self) -> None:
         if not self._validate_request():
@@ -6365,6 +6687,10 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._handle_tools_plagiarism(body)
         elif path == "/api/tools/extract_file":
             self._handle_tools_extract_file(body)
+        elif path.startswith("/api/sessions/") and path.endswith("/branches/switch"):
+            self._handle_session_branch_switch(path, body)
+        elif path.startswith("/api/sessions/") and path.endswith("/branches/fork"):
+            self._handle_session_branch_fork(path, body)
         else:
             self._send_json({"error": f"Unknown endpoint: {path}"}, status=404)
 
@@ -8905,19 +9231,64 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
 
         # Dual-layer Session Memory Hydration & Topic-Branch Isolation (Plan 03 / Phase 1)
         session_id_val = str(body.get("session_id") or "").strip()
-        if (not history or not isinstance(history, list)) and session_id_val:
-            history = _chat_job_manager.load_session_history(session_id_val, max_messages=20)
+        has_explicit_parent = "parent_turn_id" in body
+        explicit_parent_turn_id = body.get("parent_turn_id")
+        explicit_topic_id = str(body.get("topic_id") or "").strip()
+        is_regenerate_req = bool(body.get("regenerate", False))
 
         topic_isolation_enabled = os.environ.get("HUGUR_TOPIC_ISOLATION", "1").strip() != "0"
         active_graph_bridge = _get_workspace_graph_bridge(project_path) if project_path else None
         graph_symbols_hint = active_graph_bridge.all_symbol_names() if (active_graph_bridge and active_graph_bridge.nodes) else None
-        session_dag = (
-            ConversationDAG.load(_chat_job_manager.sessions_dir, session_id_val)
-            if (session_id_val and topic_isolation_enabled)
-            else None
-        )
+        session_dag = None
+        if session_id_val and (topic_isolation_enabled or has_explicit_parent or explicit_topic_id):
+            try:
+                session_dag = _chat_job_manager.load_or_migrate_session_dag(session_id_val)
+            except Exception:
+                session_dag = None
+
+        # Build model history from the selected DAG path when parent_turn_id or topic_id is provided
+        if session_dag is not None and (has_explicit_parent or explicit_topic_id):
+            if has_explicit_parent:
+                pid_str = str(explicit_parent_turn_id).strip() if explicit_parent_turn_id is not None else ""
+                if pid_str and pid_str in session_dag.turns:
+                    history = session_dag.get_history_for_parent(
+                        pid_str,
+                        include_parent=(not is_regenerate_req),
+                        max_turns=20,
+                    )
+                else:
+                    history = []
+            elif explicit_topic_id and explicit_topic_id in session_dag.branches:
+                history = session_dag.get_branch_history(explicit_topic_id, max_turns=20)
+        elif (not history or not isinstance(history, list)) and session_id_val:
+            if session_dag is not None and session_dag.branches:
+                history = session_dag.get_branch_history(max_turns=20)
+            else:
+                history = _chat_job_manager.load_session_history(session_id_val, max_messages=20)
+
         topic_routing: Optional[TopicRoutingDecision] = None
-        if topic_isolation_enabled:
+        if session_dag is not None and (has_explicit_parent or explicit_topic_id):
+            target_tid = explicit_topic_id if (explicit_topic_id and explicit_topic_id in session_dag.branches) else ""
+            if not target_tid and has_explicit_parent and explicit_parent_turn_id and str(explicit_parent_turn_id) in session_dag.turns:
+                target_tid = session_dag.turns[str(explicit_parent_turn_id)].topic_id
+            if not target_tid:
+                target_tid = session_dag.active_topic_id or ""
+            target_branch = session_dag.branches.get(target_tid) if target_tid else None
+            coref_explicit = resolve_conversational_coreference(history, mention_clean_query)
+            topic_routing = TopicRoutingDecision(
+                decision="same_topic",
+                target_topic_id=target_tid,
+                target_topic_label=target_branch.label if target_branch else "Main Conversation",
+                similarity_active=1.0,
+                similarity_best_dormant=0.0,
+                attach_workspace=bool(project_path and (target_branch.uses_workspace if target_branch else True)),
+                attach_project_skills=bool(project_path),
+                isolated_history=list(history or []),
+                aligned_search_query=coref_explicit.rewritten_query or mention_clean_query,
+                coref=coref_explicit,
+                reason="Explicit DAG parent_turn_id / topic_id branch continuation.",
+            )
+        elif topic_isolation_enabled:
             try:
                 topic_routing, session_dag = SemanticTopicRouter().route(
                     mention_clean_query,
@@ -10085,6 +10456,44 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
     def _handle_chat(self, body: Dict[str, Any]) -> None:
         """Execute chat completion synchronously."""
         res = self._execute_chat_pipeline_sync(body)
+        session_id = str(body.get("session_id") or "").strip()
+        if res.get("success") and session_id:
+            prompt = str(body.get("prompt") or "").strip()
+            _tr_meta = res.get("topic_routing") or {}
+            user_rec = {"role": "user", "text": prompt, "timestamp": time.strftime("%I:%M %p")}
+            assistant_rec = {
+                "role": "assistant",
+                "text": res.get("response", ""),
+                "thinking": res.get("thinking", ""),
+                "topic_id": str(body.get("topic_id") or _tr_meta.get("topic_id") or ""),
+                "workspace_attached": bool(_tr_meta.get("attach_workspace", False)),
+                "model": res.get("model", ""),
+                "timestamp": time.strftime("%I:%M %p"),
+            }
+            dag_parent = body.get("parent_turn_id") if "parent_turn_id" in body else _DAG_UNSET
+            dag_meta = _chat_job_manager.save_turn_to_session_disk(
+                session_id,
+                user_rec,
+                assistant_rec,
+                parent_turn_id=dag_parent,
+                topic_id=str(body.get("topic_id") or _tr_meta.get("topic_id") or ""),
+                regenerate=bool(body.get("regenerate", False)),
+            )
+            if dag_meta:
+                res["user_turn_id"] = dag_meta.get("user_turn_id")
+                res["assistant_turn_id"] = dag_meta.get("assistant_turn_id")
+                res["user_sibling_count"] = dag_meta.get("user_sibling_count", 1)
+                res["assistant_sibling_count"] = dag_meta.get("assistant_sibling_count", 1)
+                res["dag_active_path"] = dag_meta.get("active_path", [])
+                if isinstance(res.get("topic_routing"), dict):
+                    res["topic_routing"]["topic_id"] = dag_meta.get("topic_id") or res["topic_routing"].get("topic_id")
+                    res["topic_routing"]["branches"] = dag_meta.get("branches", [])
+                else:
+                    res["topic_routing"] = {
+                        "decision": "same_topic",
+                        "topic_id": dag_meta.get("topic_id", ""),
+                        "branches": dag_meta.get("branches", []),
+                    }
         status = 200 if res.get("success", True) else 400
         self._send_json(res, status=status)
 
@@ -10211,7 +10620,30 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         "openui_profile": res.get("openui_profile", "off"),
                         "timestamp": time.strftime("%I:%M %p")
                     }
-                    _chat_job_manager.save_turn_to_session_disk(session_id, user_rec, assistant_rec)
+                    dag_parent = body.get("parent_turn_id") if "parent_turn_id" in body else _DAG_UNSET
+                    dag_meta = _chat_job_manager.save_turn_to_session_disk(
+                        session_id,
+                        user_rec,
+                        assistant_rec,
+                        parent_turn_id=dag_parent,
+                        topic_id=str(body.get("topic_id") or _tr_meta.get("topic_id") or ""),
+                        regenerate=bool(body.get("regenerate", False)),
+                    )
+                    if dag_meta:
+                        res["user_turn_id"] = dag_meta.get("user_turn_id")
+                        res["assistant_turn_id"] = dag_meta.get("assistant_turn_id")
+                        res["user_sibling_count"] = dag_meta.get("user_sibling_count", 1)
+                        res["assistant_sibling_count"] = dag_meta.get("assistant_sibling_count", 1)
+                        res["dag_active_path"] = dag_meta.get("active_path", [])
+                        if isinstance(res.get("topic_routing"), dict):
+                            res["topic_routing"]["topic_id"] = dag_meta.get("topic_id") or res["topic_routing"].get("topic_id")
+                            res["topic_routing"]["branches"] = dag_meta.get("branches", [])
+                        else:
+                            res["topic_routing"] = {
+                                "decision": "same_topic",
+                                "topic_id": dag_meta.get("topic_id", ""),
+                                "branches": dag_meta.get("branches", []),
+                            }
                     _chat_job_manager.update_job(task_id, status="completed", phase="Done", result=res)
                     _chat_job_manager.emit_event(task_id, "done", {"result": res})
                 else:
@@ -10234,7 +10666,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         if not task_prompt:
             self._send_json({"error": "Task prompt required"}, status=400)
             return
-        if body.get("confirm") is False:
+        if body.get("confirm") is not True:
             self._send_json({"error": "Explicit user confirmation required (confirm: true)"}, status=403)
             return
 

@@ -277,6 +277,10 @@
                 <div class="chat-session-indicator">
                   <span id="current-chat-title" class="current-chat-title">New Conversation</span>
                 </div>
+                <button type="button" id="btn-toggle-branches-drawer" class="btn-toggle-branches" aria-pressed="false" title="Toggle ConversationDAG Branches Drawer">
+                  <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="6" y1="3" x2="6" y2="15"></line><circle cx="18" cy="6" r="3"></circle><circle cx="6" cy="18" r="3"></circle><path d="M18 9a9 9 0 0 1-9 9"></path></svg>
+                  <span>Branches (<span id="branches-count-badge">0</span>)</span>
+                </button>
                 <div class="chat-header-actions flex-center-gap">
                   <div class="virtual-models-bar" id="virtual-models-bar" title="Intelligent AI Strategy Presets">
                     <button type="button" class="btn-vmodel" data-model="auto" title="Auto: Best balanced model routing">
@@ -452,6 +456,21 @@
               </form>
             </div>
           </div>
+          <!-- Right-side ConversationDAG Branches Drawer -->
+          <aside class="branches-drawer collapsed" id="branches-drawer" aria-label="Conversation Branches">
+            <div class="branches-drawer-header">
+              <div class="branches-drawer-title-group">
+                <h2 class="branches-drawer-title">Branches</h2>
+                <p class="branches-drawer-subtitle" id="branches-drawer-subtitle">ConversationDAG · 0 branches</p>
+              </div>
+              <button type="button" class="btn-close-branches-drawer" id="btn-close-branches-drawer" title="Close branches drawer" aria-label="Close branches drawer">
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+              </button>
+            </div>
+            <div class="branches-drawer-list" id="branches-drawer-list">
+              <div class="branches-drawer-empty">No conversation branches yet. Send a message or fork any turn to create a branch.</div>
+            </div>
+          </aside>
         </div>
       </section>
 
