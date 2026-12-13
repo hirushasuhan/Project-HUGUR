@@ -28,7 +28,6 @@ import platform
 import re
 import secrets
 import shutil
-import select
 import socket
 import subprocess
 import sys
@@ -89,6 +88,9 @@ def append_log(msg: str) -> None:
         sys.stderr.flush()
     except Exception:
         pass
+
+
+import select
 
 
 def _import_research_module(module_name: str) -> Any:
