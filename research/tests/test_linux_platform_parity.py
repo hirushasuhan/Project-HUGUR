@@ -214,11 +214,6 @@ class TestLinuxOllamaLifecycleAndADR014(unittest.TestCase):
             Path(old_dir).mkdir()
             Path(new_dir).mkdir()
 
-            online_resp = mock.MagicMock()
-            online_resp.status = 200
-            online_ctx = mock.MagicMock()
-            online_ctx.__enter__.return_value = online_resp
-
             # Case 1: HUGUR-managed daemon -> stops process group, waits for port release, respawns with new OLLAMA_MODELS
             managed_mgr = mock.MagicMock()
             managed_mgr.child_pid = 99999
@@ -231,7 +226,7 @@ class TestLinuxOllamaLifecycleAndADR014(unittest.TestCase):
             try:
                 bridge_server._CURRENT_ACTIVE_OLLAMA_PATH = str(Path(old_dir).resolve())
                 with mock.patch.object(platform_ops.sys, "platform", "linux"):
-                    with mock.patch.object(bridge_server.urllib.request, "urlopen", return_value=online_ctx):
+                    with mock.patch.object(bridge_server, "probe_ollama_endpoint", return_value=True):
                         with mock.patch.object(service_manager.OllamaServiceManager, "get_instance", return_value=managed_mgr):
                             with mock.patch.object(platform_ops, "wait_for_port_release", return_value=True) as mock_wait:
                                 ok = bridge_server.ensure_ollama_server(custom_models_path=new_dir)
@@ -246,7 +241,7 @@ class TestLinuxOllamaLifecycleAndADR014(unittest.TestCase):
                 external_mgr.child_process = None
                 bridge_server._CURRENT_ACTIVE_OLLAMA_PATH = str(Path(old_dir).resolve())
                 with mock.patch.object(platform_ops.sys, "platform", "linux"):
-                    with mock.patch.object(bridge_server.urllib.request, "urlopen", return_value=online_ctx):
+                    with mock.patch.object(bridge_server, "probe_ollama_endpoint", return_value=True):
                         with mock.patch.object(service_manager.OllamaServiceManager, "get_instance", return_value=external_mgr):
                             ok_ext = bridge_server.ensure_ollama_server(custom_models_path=new_dir)
                 self.assertFalse(ok_ext)
