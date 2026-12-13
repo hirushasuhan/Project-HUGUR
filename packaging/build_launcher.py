@@ -42,7 +42,7 @@ class LauncherBuildError(Exception):
 
 
 HARDENING_FLAGS_GCC = [
-    "-std=c99",
+    "-std=gnu99",
     "-O2",
     "-s",
     "-Wall",
@@ -52,6 +52,8 @@ HARDENING_FLAGS_GCC = [
     "-Wl,--dynamicbase",
     "-Wl,--nxcompat",
     "-Wl,--high-entropy-va",
+]
+LINK_LIBS_GCC = [
     "-lbcrypt",
 ]
 HARDENING_FLAGS_MSVC = [
@@ -61,6 +63,9 @@ HARDENING_FLAGS_MSVC = [
     "/D_CRT_SECURE_NO_WARNINGS",
     "/DUNICODE",
     "/D_UNICODE",
+]
+LINK_FLAGS_MSVC = [
+    "/link",
     "/DYNAMICBASE",
     "/NXCOMPAT",
     "/HIGHENTROPYVA",
@@ -318,11 +323,20 @@ def build_launcher(
         all_srcs = [str(src)] + [str(p) for p in extra_srcs]
         if comp_type in ("gcc", "clang"):
             inc_flags = [f"-I{tmp_build_dir}", f"-I{LAUNCHER_DIR}"]
-            cmd = [comp_exec] + inc_flags + flags + all_srcs + extra_objs + ["-o", str(target)]
+            cmd = [comp_exec] + inc_flags + flags + all_srcs + extra_objs + ["-o", str(target)] + LINK_LIBS_GCC
         elif comp_type == "cl":
             inc_flags = [f"/I{tmp_build_dir}", f"/I{LAUNCHER_DIR}"]
             # Put MSVC intermediate .obj files inside tmp_build_dir to keep working tree clean
-            cmd = [comp_exec] + inc_flags + flags + [f"/Fo{tmp_build_dir}\\"] + all_srcs + extra_objs + [f"/Fe:{target}"]
+            cmd = (
+                [comp_exec]
+                + inc_flags
+                + flags
+                + [f"/Fo{tmp_build_dir}\\"]
+                + all_srcs
+                + extra_objs
+                + [f"/Fe:{target}"]
+                + LINK_FLAGS_MSVC
+            )
         else:
             raise LauncherBuildError(f"Unsupported compiler type: {comp_type}")
 

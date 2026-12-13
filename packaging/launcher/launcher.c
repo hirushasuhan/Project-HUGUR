@@ -173,6 +173,34 @@ static BOOL compute_file_sha256(const wchar_t *path, char hex_out_lower[SHA256_H
     return ok;
 }
 
+/* Helper: convert short ASCII string to wide string safely */
+static void ascii_to_wide(const char *src, wchar_t *dst, size_t dst_cap) {
+    if (dst_cap == 0) {
+        return;
+    }
+    size_t i = 0;
+    for (; src[i] != '\0' && i + 1 < dst_cap; i++) {
+        dst[i] = (wchar_t)(unsigned char)src[i];
+    }
+    dst[i] = L'\0';
+}
+
+/* Helper: ASCII case-insensitive prefix check on wide strings */
+static BOOL wcs_starts_with_ascii_ci(const wchar_t *s, const char *prefix) {
+    for (size_t i = 0; prefix[i] != '\0'; i++) {
+        wchar_t wc = s[i];
+        if (wc == L'\0' || wc > 0x7F) {
+            return FALSE;
+        }
+        int c1 = tolower((int)(unsigned char)wc);
+        int c2 = tolower((int)(unsigned char)prefix[i]);
+        if (c1 != c2) {
+            return FALSE;
+        }
+    }
+    return TRUE;
+}
+
 /* Helper: verify a file on disk matches its expected SHA-256 in the verified manifest */
 static BOOL verify_file_against_manifest(const char *manifest_json, size_t manifest_len,
                                          const char *rel_posix, const wchar_t *disk_path,
@@ -180,7 +208,9 @@ static BOOL verify_file_against_manifest(const char *manifest_json, size_t manif
                                          char expected_sha256_out[SHA256_HEX_LEN + 1]) {
     char expected_sha256[SHA256_HEX_LEN + 1];
     if (!pai_manifest_extract_file_sha256(manifest_json, manifest_len, rel_posix, expected_sha256)) {
-        fwprintf(stderr, L"[PAI Launcher Error] Failed to read or parse %hs SHA-256 in manifest.json.\n", rel_posix);
+        wchar_t rel_w[256];
+        ascii_to_wide(rel_posix, rel_w, sizeof(rel_w) / sizeof(rel_w[0]));
+        fwprintf(stderr, L"[PAI Launcher Error] Failed to read or parse %ls SHA-256 in manifest.json.\n", rel_w);
         fflush(stderr);
         return FALSE;
     }
@@ -198,8 +228,12 @@ static BOOL verify_file_against_manifest(const char *manifest_json, size_t manif
     }
 
     if (strcmp(expected_sha256, actual_sha256) != 0) {
+        wchar_t exp_w[SHA256_HEX_LEN + 1];
+        wchar_t act_w[SHA256_HEX_LEN + 1];
+        ascii_to_wide(expected_sha256, exp_w, SHA256_HEX_LEN + 1);
+        ascii_to_wide(actual_sha256, act_w, SHA256_HEX_LEN + 1);
         fwprintf(stderr, L"[PAI Launcher Error] %ls SHA-256 verification failed (tampered or corrupt file).\n", label);
-        fwprintf(stderr, L"  Expected: %hs\n  Actual:   %hs\n", expected_sha256, actual_sha256);
+        fwprintf(stderr, L"  Expected: %ls\n  Actual:   %ls\n", exp_w, act_w);
         fflush(stderr);
         return FALSE;
     }
@@ -257,13 +291,13 @@ int wmain(int argc, wchar_t *argv[]) {
     parent_dir[PAI_MAX_PATH - 1] = L'\0';
     strip_last_component(parent_dir);
 
-    _snwprintf(manifest_path, PAI_MAX_PATH, L"%ls\\manifest.json", parent_dir);
+    swprintf(manifest_path, PAI_MAX_PATH, L"%ls\\manifest.json", parent_dir);
     if (file_exists(manifest_path)) {
         wcsncpy(install_root, parent_dir, PAI_MAX_PATH - 1);
         install_root[PAI_MAX_PATH - 1] = L'\0';
     } else {
         /* Test if manifest.json is in launcher_dir directly */
-        _snwprintf(manifest_path, PAI_MAX_PATH, L"%ls\\manifest.json", launcher_dir);
+        swprintf(manifest_path, PAI_MAX_PATH, L"%ls\\manifest.json", launcher_dir);
         if (file_exists(manifest_path)) {
             wcsncpy(install_root, launcher_dir, PAI_MAX_PATH - 1);
             install_root[PAI_MAX_PATH - 1] = L'\0';
@@ -275,7 +309,7 @@ int wmain(int argc, wchar_t *argv[]) {
 
     /* 3. Load manifest.json and manifest.sig and verify Ed25519 signature in-process (fail-closed) */
     wchar_t sig_path[PAI_MAX_PATH];
-    _snwprintf(sig_path, PAI_MAX_PATH, L"%ls\\manifest.sig", install_root);
+    swprintf(sig_path, PAI_MAX_PATH, L"%ls\\manifest.sig", install_root);
 
     uint8_t *manifest_buf = NULL;
     size_t manifest_len = 0;
@@ -318,7 +352,7 @@ int wmain(int argc, wchar_t *argv[]) {
             exe_basename = p + 1;
         }
     }
-    BOOL is_hugur_cli = (_wcsnicmp(exe_basename, L"hugur", 5) == 0);
+    BOOL is_hugur_cli = wcs_starts_with_ascii_ci(exe_basename, "hugur");
 
     /* Fast-path: hugur/pai --version / -v (prints verified tag, e.g. pai v1.0.0-rc1, Finding BT & spec §13) */
     if (argc == 2 && (wcscmp(argv[1], L"--version") == 0 || wcscmp(argv[1], L"-v") == 0)) {
@@ -341,7 +375,7 @@ int wmain(int argc, wchar_t *argv[]) {
 
     /* 5. Verify bin\pai-core.exe SHA-256 against signed manifest */
     wchar_t core_bin_path[PAI_MAX_PATH];
-    _snwprintf(core_bin_path, PAI_MAX_PATH, L"%ls\\bin\\pai-core.exe", install_root);
+    swprintf(core_bin_path, PAI_MAX_PATH, L"%ls\\bin\\pai-core.exe", install_root);
 
     char expected_sha256[SHA256_HEX_LEN + 1];
     if (!verify_file_against_manifest(manifest_json, manifest_len,
@@ -355,15 +389,15 @@ int wmain(int argc, wchar_t *argv[]) {
     wchar_t script_path[PAI_MAX_PATH];
     const char *script_rel = "research/pai.py";
     if (is_hugur_cli) {
-        _snwprintf(script_path, PAI_MAX_PATH, L"%ls\\research\\hugur.py", install_root);
+        swprintf(script_path, PAI_MAX_PATH, L"%ls\\research\\hugur.py", install_root);
         if (file_exists(script_path)) {
             script_rel = "research/hugur.py";
         } else {
-            _snwprintf(script_path, PAI_MAX_PATH, L"%ls\\research\\pai.py", install_root);
+            swprintf(script_path, PAI_MAX_PATH, L"%ls\\research\\pai.py", install_root);
             script_rel = "research/pai.py";
         }
     } else {
-        _snwprintf(script_path, PAI_MAX_PATH, L"%ls\\research\\pai.py", install_root);
+        swprintf(script_path, PAI_MAX_PATH, L"%ls\\research\\pai.py", install_root);
         script_rel = "research/pai.py";
     }
 
@@ -377,7 +411,7 @@ int wmain(int argc, wchar_t *argv[]) {
     /* 7. Discover and verify Python runtime (Finding BN: embedded required in release; opt-in for system) */
     wchar_t python_exe[PAI_MAX_PATH];
     wchar_t embedded_python[PAI_MAX_PATH];
-    _snwprintf(embedded_python, PAI_MAX_PATH, L"%ls\\python\\python.exe", install_root);
+    swprintf(embedded_python, PAI_MAX_PATH, L"%ls\\python\\python.exe", install_root);
 
     BOOL use_system_opt_in = FALSE;
 
@@ -476,15 +510,15 @@ int wmain(int argc, wchar_t *argv[]) {
 
     if (use_system_opt_in) {
         if (*args_start) {
-            _snwprintf(full_cmdline, cmdline_len, L"\"%ls\" -E -s -B \"%ls\" %ls", python_exe, script_path, args_start);
+            swprintf(full_cmdline, cmdline_len, L"\"%ls\" -E -s -B \"%ls\" %ls", python_exe, script_path, args_start);
         } else {
-            _snwprintf(full_cmdline, cmdline_len, L"\"%ls\" -E -s -B \"%ls\"", python_exe, script_path);
+            swprintf(full_cmdline, cmdline_len, L"\"%ls\" -E -s -B \"%ls\"", python_exe, script_path);
         }
     } else {
         if (*args_start) {
-            _snwprintf(full_cmdline, cmdline_len, L"\"%ls\" -B \"%ls\" %ls", python_exe, script_path, args_start);
+            swprintf(full_cmdline, cmdline_len, L"\"%ls\" -B \"%ls\" %ls", python_exe, script_path, args_start);
         } else {
-            _snwprintf(full_cmdline, cmdline_len, L"\"%ls\" -B \"%ls\"", python_exe, script_path);
+            swprintf(full_cmdline, cmdline_len, L"\"%ls\" -B \"%ls\"", python_exe, script_path);
         }
     }
 

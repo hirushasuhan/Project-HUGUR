@@ -69,7 +69,6 @@ class TestInstallerP5(unittest.TestCase):
         cls.cached_python_zip = Path(tempfile.gettempdir()) / f"python-{PINNED_PYTHON_VERSION}-embed-amd64.zip"
 
         # Generate ephemeral Ed25519 test keypair and trust.json for signed launcher verification
-        import base64
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
         from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat, PublicFormat
 
@@ -77,20 +76,20 @@ class TestInstallerP5(unittest.TestCase):
         priv_key = Ed25519PrivateKey.generate()
         cls.test_sign_key_bytes = priv_key.private_bytes(Encoding.Raw, PrivateFormat.Raw, NoEncryption())
         pub_bytes = priv_key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+        prod_trust = json.loads((cls.repo_root / "research" / "trust.json").read_text(encoding="utf-8"))
         cls.test_key_id = "test-p5-ed25519-key"
         cls.test_trust_json = Path(cls.key_tmp_dir) / "trust.json"
         cls.test_trust_json.write_text(
             json.dumps(
                 {
-                    "format": 1,
                     "keys": [
                         {
-                            "key_id": cls.test_key_id,
-                            "algorithm": "ed25519",
-                            "public_key_b64": base64.b64encode(pub_bytes).decode("ascii"),
-                            "status": "active",
+                            "id": cls.test_key_id,
+                            "public_hex": pub_bytes.hex(),
+                            "revoked": False,
                         }
                     ],
+                    "constitution_sha256": prod_trust["constitution_sha256"],
                 },
                 indent=2,
             )

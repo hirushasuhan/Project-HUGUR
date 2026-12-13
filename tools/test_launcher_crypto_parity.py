@@ -160,7 +160,7 @@ int main(int argc, char **argv) {
                 return 1;
             }
         }
-        printf("OK:%zu:%s\n", PAI_TRUST_KEY_COUNT, PAI_TRUST_KEYS[0].id);
+        printf("OK:%lu:%s\n", (unsigned long)PAI_TRUST_KEY_COUNT, PAI_TRUST_KEYS[0].id);
         return 0;
     }
 

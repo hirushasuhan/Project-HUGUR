@@ -17,7 +17,7 @@ powershell -NoProfile -Command ^
     "$ErrorActionPreference = 'Stop';" ^
     "$dir = $env:HUGUR_INSTALL_DIR;" ^
     "if (-not $dir) { Write-Error 'HUGUR_INSTALL_DIR is empty.'; exit 1 }" ^
-    "$rawSub = if ($env:PAI_REG_SUBKEY) { $env:PAI_REG_SUBKEY.Trim().Trim('\"').Trim(\"'\") } else { 'Environment' };" ^
+    "$rawSub = if ($env:PAI_REG_SUBKEY) { $env:PAI_REG_SUBKEY.Trim().Trim([char]34).Trim([char]39) } else { 'Environment' };" ^
     "if ($rawSub -ieq 'Environment') { $subKey = 'Environment' }" ^
     "elseif ($rawSub.StartsWith('Test_', [System.StringComparison]::OrdinalIgnoreCase) -or $rawSub.StartsWith('PAI_TEST_', [System.StringComparison]::OrdinalIgnoreCase)) { $subKey = $rawSub }" ^
     "else { Write-Error ('Rejected non-test PAI_REG_SUBKEY: ' + $rawSub); exit 1 }" ^
