@@ -28,63 +28,99 @@ on:
         default: ''
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  build-and-release:
-    name: Build & Publish Release
+  build-and-verify:
+    name: Verify, Build & Package Release
     runs-on: windows-latest
     env:
       PYTHONIOENCODING: utf-8
+    outputs:
+      VERSION: ${{ steps.vars.outputs.VERSION }}
+      CHANNEL: ${{ steps.vars.outputs.CHANNEL }}
+      IS_PRERELEASE: ${{ steps.vars.outputs.IS_PRERELEASE }}
+      TITLE: ${{ steps.vars.outputs.TITLE }}
+      NOTES: ${{ steps.vars.outputs.NOTES }}
+      TAG: ${{ steps.vars.outputs.TAG }}
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.12'
 
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --require-hashes -r requirements-ci.txt
+
       - name: Set up Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: rustfmt, clippy
 
       - name: Determine Version & Channel
         id: vars
+        env:
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+          INPUT_CHANNEL: ${{ github.event.inputs.channel }}
+          INPUT_RELEASE_TITLE: ${{ github.event.inputs.release_title }}
+          INPUT_RELEASE_NOTES: ${{ github.event.inputs.release_notes }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
         run: |
-          python -c "
-          import os, re
-          event_name = '${{ github.event_name }}'
-          if event_name == 'workflow_dispatch':
-              ver = '${{ github.event.inputs.version }}'.strip().lstrip('vV')
-              chan = '${{ github.event.inputs.channel }}'.strip()
-              title = '${{ github.event.inputs.release_title }}'.strip() or f'HUGUR AI v{ver}'
-              notes = '''${{ github.event.inputs.release_notes }}'''.strip() or f'Automated release of HUGUR AI (formerly PAI) v{ver}.'
-          else:
-              tag = '${{ github.ref_name }}'.strip()
-              ver = tag.lstrip('vV')
-              chan = 'beta' if re.search(r'(beta|rc|preview|alpha)', ver, re.I) else 'stable'
-              title = f'HUGUR AI v{ver}'
-              notes = f'Automated release of HUGUR AI (formerly PAI) v{ver}.'
-          is_pre = 'true' if (chan == 'beta' or bool(re.search(r'(beta|rc|preview|alpha)', ver, re.I))) else 'false'
-          gh_out = os.environ.get('GITHUB_OUTPUT')
-          if gh_out:
-              with open(gh_out, 'a', encoding='utf-8') as f:
-                  f.write(f'VERSION={ver}\n')
-                  f.write(f'CHANNEL={chan}\n')
-                  f.write(f'IS_PRERELEASE={is_pre}\n')
-                  f.write(f'TITLE={title}\n')
-                  f.write(f'NOTES={notes}\n')
-                  f.write(f'TAG=v{ver}\n')
-          print(f'Configured Release: Version={ver}, Channel={chan}, IsPrerelease={is_pre}, Tag=v{ver}')
-          "
+          python tools/resolve_release_vars.py
+
+      - name: Verify Unsafe Isolation (win32.rs only per ADR-009)
+        run: |
+          python tools/check_unsafe_isolation.py
+          python -m unittest discover -s tools -p "test_check_unsafe_isolation.py" -v
+          python -m unittest discover -s tools -p "test_resolve_release_vars.py" -v
+
+      - name: Conformance Drift Check
+        run: |
+          python research/conformance.py
+          git diff --exit-code research/conformance
+
+      - name: Rust Format Check
+        working-directory: core
+        run: |
+          cargo fmt --all --check
+
+      - name: Rust Clippy
+        working-directory: core
+        run: |
+          cargo clippy --all-targets -- -D warnings -A clippy::needless_bool
+
+      - name: Rust Test Suite
+        working-directory: core
+        run: |
+          cargo test
+
+      - name: Conformance Vectors CLI Runner
+        working-directory: core
+        run: |
+          cargo run -- --conformance ../research/conformance
+
+      - name: Differential Fuzz Verification (10,000 cases)
+        working-directory: research
+        run: |
+          python conformance.py --fuzz 10000 --seed 42
 
       - name: Build Rust Policy Core Binary
         working-directory: core
         run: |
           cargo build --release
+
+      - name: Run Full Python Test Suite
+        working-directory: research
+        run: |
+          python -m unittest discover -s tests -v
 
       - name: Build Tauri 2.0 Desktop Application
         working-directory: desktop/src-tauri
@@ -108,20 +144,44 @@ jobs:
           }
 
       - name: Package Desktop Standalone & Payload
+        env:
+          RELEASE_VERSION: ${{ steps.vars.outputs.VERSION }}
+          RELEASE_CHANNEL: ${{ steps.vars.outputs.CHANNEL }}
         run: |
-          python tools/package_release.py --version "${{ steps.vars.outputs.VERSION }}" --channel "${{ steps.vars.outputs.CHANNEL }}" --output-dir dist
+          python tools/package_release.py --version "$env:RELEASE_VERSION" --channel "$env:RELEASE_CHANNEL" --output-dir dist
+
+      - name: Upload Release Artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-dist
+          path: dist/
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish Draft GitHub Release
+    needs: build-and-verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download Release Artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release-dist
+          path: dist
 
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
-          tag_name: ${{ steps.vars.outputs.TAG }}
-          name: ${{ steps.vars.outputs.TITLE }}
-          body: ${{ steps.vars.outputs.NOTES }}
-          draft: false
-          prerelease: ${{ steps.vars.outputs.IS_PRERELEASE == 'true' }}
+          tag_name: ${{ needs.build-and-verify.outputs.TAG }}
+          name: ${{ needs.build-and-verify.outputs.TITLE }}
+          body: ${{ needs.build-and-verify.outputs.NOTES }}
+          draft: true
+          prerelease: ${{ needs.build-and-verify.outputs.IS_PRERELEASE == 'true' }}
           files: |
-            dist/pai-payload-${{ steps.vars.outputs.VERSION }}-win-x64.zip
-            dist/pai-desktop-${{ steps.vars.outputs.VERSION }}-win-x64.zip
+            dist/pai-payload-${{ needs.build-and-verify.outputs.VERSION }}-win-x64.zip
+            dist/pai-desktop-${{ needs.build-and-verify.outputs.VERSION }}-win-x64.zip
             dist/manifest.json
             dist/SHA256SUMS.txt
         env:

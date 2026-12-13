@@ -1,5 +1,7 @@
 // Standalone build-time SHA-256 for binding compiled binary to repository conformance vector files
 // without adding external build-dependencies.
+#![forbid(unsafe_code)]
+
 use std::env;
 use std::fs;
 use std::path::Path;
