@@ -369,7 +369,6 @@ document.addEventListener("DOMContentLoaded", async () => {
   applyStoredSettings();
   setupSettings();
   setupNavigation();
-  setupCustomModelDropdown();
   setupChat();
   setupVirtualModelsBar();
   setupProjects();
@@ -564,15 +563,12 @@ function setupNavigation() {
       const data = await res.json();
       if (data.success) {
         activeModel = selected;
-        updateTriggerLabel(selected);
         updateChatPlaceholderForActiveModel();
         updateVirtualModelsBarActive(selected);
         document.querySelectorAll(".phub-model-pill").forEach((pill) => {
-          if (pill.getAttribute("data-model") === selected) {
-            pill.classList.add("active");
-          } else {
-            pill.classList.remove("active");
-          }
+          const isMatch = pill.getAttribute("data-model") === selected;
+          pill.classList.toggle("active", isMatch);
+          pill.setAttribute("aria-pressed", isMatch ? "true" : "false");
         });
         showToast(`Switched active model to ${selected}`, "success", "Model Changed");
       }
@@ -2603,21 +2599,22 @@ function renderChatHistorySidebar() {
 
   chatSessions.forEach(session => {
     const isRunning = isSessionGenerating(session.id);
+    const isActive = session.id === activeSessionId;
+    const sessionTitle = session.title || "New Conversation";
     const item = document.createElement("div");
-    item.className = `chat-history-item ${session.id === activeSessionId ? "active" : ""}`;
-    item.title = session.title || "Conversation";
+    item.className = `chat-history-item ${isActive ? "active" : ""}`;
 
     item.innerHTML = `
-      <div class="chat-history-item-content">
-        <svg class="chat-history-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+      <button type="button" class="chat-history-item-content" title="${escapeHtml(sessionTitle)}" aria-current="${isActive ? "true" : "false"}">
+        <svg class="chat-history-item-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
         </svg>
-        <span class="chat-history-item-title">${escapeHtml(session.title || "New Conversation")}</span>
-      </div>
+        <span class="chat-history-item-title">${escapeHtml(sessionTitle)}</span>
+      </button>
       <div class="chat-history-item-actions">
         ${isRunning ? `<span class="chat-generating-spinner" title="AI thinking & generating in background..."></span>` : ""}
-        <button type="button" class="btn-delete-session" title="Delete conversation">
-          <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2">
+        <button type="button" class="btn-delete-session" title="Delete conversation" aria-label="Delete conversation ${escapeHtml(sessionTitle)}">
+          <svg aria-hidden="true" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2">
             <polyline points="3 6 5 6 21 6"></polyline>
             <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
           </svg>
@@ -2625,7 +2622,8 @@ function renderChatHistorySidebar() {
       </div>
     `;
 
-    item.addEventListener("click", () => switchChatSession(session.id));
+    const btnSelect = item.querySelector(".chat-history-item-content");
+    btnSelect?.addEventListener("click", () => switchChatSession(session.id));
     const btnDel = item.querySelector(".btn-delete-session");
     btnDel?.addEventListener("click", (e) => deleteChatSession(session.id, e));
 
@@ -5011,7 +5009,7 @@ function updateAssistantTeamMessage(id, data, userPrompt = "") {
   if (data.saved_files && data.saved_files.length > 0) {
     filesHtml = `
       <div class="chat-team-files-list">
-        ${data.saved_files.map(f => `<span class="team-file-pill" data-action="open-team-file" data-project-path="${escapeHtml(activeProjectPath)}" data-file-path="${escapeHtml(f)}">${SVG_ICONS.file} ${escapeHtml(f)}</span>`).join("")}
+        ${data.saved_files.map(f => `<button type="button" class="team-file-pill" data-action="open-team-file" data-project-path="${escapeHtml(activeProjectPath)}" data-file-path="${escapeHtml(f)}" aria-current="${f === currentOpenFile ? "true" : "false"}">${SVG_ICONS.file} ${escapeHtml(f)}</button>`).join("")}
       </div>
     `;
   }
@@ -5123,7 +5121,9 @@ function updateAssistantMessageImage(id, dataUrl, prompt, model, filename) {
   body.innerHTML = `
     <div class="chat-image-card">
       <div class="image-preview-wrap">
-        <img src="${escapeHtml(dataUrl)}" alt="${escapeHtml(prompt)}" class="generated-chat-image" data-action="open-generated-image" data-image-url="${escapeHtml(dataUrl)}" />
+        <button type="button" class="generated-chat-image-btn" data-action="open-generated-image" data-image-url="${escapeHtml(dataUrl)}" aria-label="Open full preview of generated image: ${escapeHtml(prompt || "Generated image")}">
+          <img src="${escapeHtml(dataUrl)}" alt="${escapeHtml(prompt)}" class="generated-chat-image" />
+        </button>
       </div>
       <div class="image-actions">
         <div class="image-info">
@@ -5824,9 +5824,13 @@ function renderFileTree(files, basePath) {
   files.forEach((f) => {
     const relPath = typeof f === "string" ? f : (f.relative_path || f.name);
     const displayName = typeof f === "string" ? f : (f.relative_path || f.name);
-    const item = document.createElement("div");
-    item.className = `file-item ${relPath === currentOpenFile ? "active" : ""}`;
+    const isCurrent = relPath === currentOpenFile;
+    const item = document.createElement("button");
+    item.type = "button";
+    item.className = `file-item ${isCurrent ? "active" : ""}`;
     item.title = relPath;
+    item.dataset.relPath = relPath;
+    item.setAttribute("aria-current", isCurrent ? "true" : "false");
     item.innerHTML = `${SVG_ICONS.file} <span class="font-mono-target">${escapeHtml(displayName)}</span>`;
     item.addEventListener("click", () => openProjectFile(basePath, relPath, item));
     fragment.appendChild(item);
@@ -5839,8 +5843,15 @@ async function openProjectFile(basePath, filename, itemElem) {
   if (!basePath || !filename) return;
   const relFile = typeof filename === "string" ? filename : (filename.relative_path || filename.name);
 
-  document.querySelectorAll(".file-item").forEach(el => el.classList.remove("active"));
-  if (itemElem) itemElem.classList.add("active");
+  document.querySelectorAll(".file-item").forEach(el => {
+    el.classList.remove("active");
+    el.setAttribute("aria-current", "false");
+  });
+  const targetElem = itemElem || Array.from(document.querySelectorAll(".file-item")).find(el => el.dataset.relPath === relFile);
+  if (targetElem) {
+    targetElem.classList.add("active");
+    targetElem.setAttribute("aria-current", "true");
+  }
 
   currentOpenFile = relFile;
   currentOpenFilename.textContent = relFile;
@@ -8528,7 +8539,6 @@ function setupModels() {
   const btnPagePauseDownload = document.getElementById("btn-page-pause-download");
   const btnExpandDownloadModal = document.getElementById("btn-expand-download-modal");
   const headerDownloadingPill = document.getElementById("header-downloading-pill");
-  const floatingDownloadWidget = document.getElementById("floating-download-widget");
   const btnFloatingOpen = document.getElementById("btn-floating-open");
   const btnFloatingPause = document.getElementById("btn-floating-pause");
   const btnModelsStripPause = document.getElementById("btn-models-strip-pause");
@@ -8656,12 +8666,6 @@ function setupModels() {
     btnFloatingPause.addEventListener("click", (e) => {
       e.stopPropagation();
       pauseActiveDownload();
-    });
-  }
-
-  if (floatingDownloadWidget) {
-    floatingDownloadWidget.addEventListener("click", () => {
-      reopenDownloadingModal();
     });
   }
 
@@ -9218,76 +9222,6 @@ function resumeActiveDownload() {
   }
 }
 
-function setupCustomModelDropdown() {
-  const trigger = document.getElementById("custom-model-trigger");
-  const menu = document.getElementById("custom-model-menu");
-  if (!trigger || !menu) return;
-
-  trigger.addEventListener("click", (e) => {
-    e.stopPropagation();
-    const isClosed = menu.classList.contains("hidden") || menu.hasAttribute("hidden") || getComputedStyle(menu).display === "none";
-    if (isClosed) {
-      openCustomModelMenu();
-    } else {
-      closeCustomModelMenu();
-    }
-  });
-
-  document.addEventListener("click", (e) => {
-    if (!menu.contains(e.target) && !trigger.contains(e.target)) {
-      closeCustomModelMenu();
-    }
-  });
-
-  document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") {
-      closeCustomModelMenu();
-    }
-  });
-}
-
-function positionProviderSubmenu(provItem) {
-  const sub = provItem?.querySelector(".cmd-submenu");
-  if (!sub) return;
-  const rect = provItem.getBoundingClientRect();
-  const subW = Math.min(300, Math.max(220, window.innerWidth - 260));
-  const leftPos = Math.max(12, Math.min(rect.right - 2, window.innerWidth - subW - 12));
-  const maxSubH = Math.max(160, Math.min(340, window.innerHeight - 24));
-  sub.style.width = `${subW}px`;
-  sub.style.left = `${leftPos}px`;
-  sub.style.maxHeight = `${maxSubH}px`;
-  const estH = Math.min(maxSubH, Math.max(120, sub.scrollHeight || 220));
-  const topPos = Math.max(8, Math.min(rect.top - 4, window.innerHeight - estH - 12));
-  sub.style.top = `${topPos}px`;
-}
-
-function openCustomModelMenu() {
-  const trigger = document.getElementById("custom-model-trigger");
-  const menu = document.getElementById("custom-model-menu");
-  if (!menu || !trigger) return;
-  const trigRect = trigger.getBoundingClientRect();
-  const availH = Math.max(220, Math.floor(window.innerHeight - trigRect.bottom - 18));
-  menu.style.maxHeight = `${availH}px`;
-  menu.classList.remove("hidden");
-  menu.removeAttribute("hidden");
-  trigger.classList.add("is-open");
-  trigger.setAttribute("aria-expanded", "true");
-}
-
-function closeCustomModelMenu() {
-  const trigger = document.getElementById("custom-model-trigger");
-  const menu = document.getElementById("custom-model-menu");
-  if (!menu || !trigger) return;
-  menu.classList.add("hidden");
-  menu.setAttribute("hidden", "");
-  trigger.classList.remove("is-open");
-  trigger.setAttribute("aria-expanded", "false");
-  menu.querySelectorAll(".cmd-provider-item.is-open, .cmd-provider-item.is-hovered").forEach((item) => {
-    item.classList.remove("is-open");
-    item.classList.remove("is-hovered");
-  });
-}
-
 function getModelCategoryBadge(modelName) {
   const m = (modelName || "").toLowerCase();
 
@@ -9368,34 +9302,6 @@ function getModelCategoryBadge(modelName) {
   return { label: "General", cssClass: "general" };
 }
 
-function updateTriggerLabel(labelText) {
-  const lbl = document.getElementById("cmd-trigger-text");
-  if (lbl) {
-    lbl.textContent = labelText;
-    lbl.setAttribute("title", labelText);
-  }
-}
-
-function selectCustomModel(modelValue) {
-  if (!headerModelSelect) return;
-  const isOffline = (toggleInternet && !toggleInternet.checked);
-  if (isOffline) {
-    const cloudProviders = window.__cloudProviders || [];
-    const allCloudModels = [];
-    cloudProviders.forEach(p => (p.models || []).forEach(m => allCloudModels.push(m)));
-    (window.__configuredCloudModels || []).forEach(cm => allCloudModels.push(cm.model_name));
-    if (allCloudModels.includes(modelValue)) {
-      showToast("Cloud models are disabled while Offline Air-Gap Mode is active.", "warning", "Offline Mode");
-      return;
-    }
-  }
-  headerModelSelect.value = modelValue;
-  activeModel = modelValue;
-  headerModelSelect.dispatchEvent(new Event("change"));
-  closeCustomModelMenu();
-  populateModelSelectors(availableModels);
-}
-
 function populateModelSelectors(models) {
   const isOffline = (toggleInternet && !toggleInternet.checked);
   let currentVal = activeModel || (headerModelSelect ? headerModelSelect.value : "auto");
@@ -9414,10 +9320,6 @@ function populateModelSelectors(models) {
   if (!headerModelSelect) return;
   headerModelSelect.innerHTML = "";
   let hasSelected = false;
-  let activeDisplayLabel = "";
-
-  const menuEl = document.getElementById("custom-model-menu");
-  if (menuEl) menuEl.innerHTML = "";
 
   // 1. Intelligent Strategy Presets (Auto / Fast / Smart / Fusion)
   const grpStrategies = document.createElement("optgroup");
@@ -9429,7 +9331,6 @@ function populateModelSelectors(models) {
     { value: "fusion", label: "Fusion (Multi-Model Synthesis)" },
   ];
 
-  let stratHtml = `<div class="cmd-group"><div class="cmd-group-title">Strategy Presets</div>`;
   virtualModels.forEach((vm) => {
     const opt = document.createElement("option");
     opt.value = vm.value;
@@ -9439,26 +9340,13 @@ function populateModelSelectors(models) {
       opt.selected = true;
       activeModel = vm.value;
       hasSelected = true;
-      activeDisplayLabel = vm.label;
     }
     grpStrategies.appendChild(opt);
-
-    stratHtml += `
-      <div class="cmd-option ${isAct ? 'is-active' : ''}" data-value="${escapeHtml(vm.value)}">
-        <div class="cmd-opt-main">
-          <span class="cmd-opt-name">${escapeHtml(vm.label)}</span>
-        </div>
-        ${isAct ? '<svg class="cmd-check-icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg>' : ''}
-      </div>
-    `;
   });
-  stratHtml += `</div>`;
   headerModelSelect.appendChild(grpStrategies);
 
-  // 2. Active Cloud Models (Cascading Hover Submenus by Provider Company!)
+  // 2. Active Cloud Models grouped by provider
   const cloudProviders = window.__cloudProviders || [];
-  let cloudHtml = "";
-
   cloudProviders.forEach((prov) => {
     const isZeroKey = Boolean(prov.zero_key);
     const hasKeys = (prov.key_count && prov.key_count > 0) || isZeroKey || Boolean(prov.has_key);
@@ -9468,7 +9356,6 @@ function populateModelSelectors(models) {
       const provTitle = prov.name || prov.id.toUpperCase();
       grpProv.label = `${provTitle} (${isZeroKey && !prov.key_count ? 'Zero-Key Cloud' : 'Cloud'}${isOffline ? ' - Offline' : ''})`;
 
-      let subItemsHtml = "";
       modelsList.forEach((mName) => {
         const opt = document.createElement("option");
         opt.value = mName;
@@ -9484,50 +9371,10 @@ function populateModelSelectors(models) {
           opt.selected = true;
           activeModel = mName;
           hasSelected = true;
-          activeDisplayLabel = `${mName} (${provTitle})`;
         }
         grpProv.appendChild(opt);
-
-        subItemsHtml += `
-          <div class="cmd-option ${isOffline ? 'is-offline-disabled' : ''} ${isAct ? 'is-active' : ''}" data-value="${escapeHtml(mName)}" title="${escapeHtml(mName)}" ${isOffline ? 'style="opacity: 0.4; pointer-events: none;" title="Offline Mode: Cloud model disabled"' : ''}>
-            <div class="cmd-opt-main">
-              <span class="cmd-opt-name">${escapeHtml(mName)}</span>
-              <span class="cmd-tier-pill ${badge.cssClass}">${badge.label}${isOffline ? ' (Offline)' : ''}</span>
-            </div>
-            ${isAct ? '<svg class="cmd-check-icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg>' : ''}
-          </div>
-        `;
       });
       headerModelSelect.appendChild(grpProv);
-
-      const provHasActiveModel = modelsList.includes(currentVal);
-      const statusDotText = isOffline
-        ? "● Offline (Disabled)"
-        : isZeroKey && !(prov.key_count > 0)
-          ? "● Zero-Key Free"
-          : "● Connected";
-      cloudHtml += `
-        <div class="cmd-provider-item ${provHasActiveModel ? 'has-active-child' : ''}" data-provider-id="${escapeHtml(prov.id)}" ${isOffline ? 'style="opacity: 0.55;"' : ''}>
-          <div class="cmd-provider-row">
-            <div class="cmd-provider-left">
-              <span class="cmd-provider-bullet"></span>
-              <span class="cmd-provider-title">${escapeHtml(provTitle)}</span>
-              <span class="cmd-count-badge">${modelsList.length}</span>
-            </div>
-            <svg class="cmd-flyout-arrow" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="9 18 15 12 9 6"></polyline></svg>
-          </div>
-          <!-- Flyout Submenu on Hover or Click! -->
-          <div class="cmd-submenu">
-            <div class="cmd-submenu-header">
-              <span>${escapeHtml(provTitle)} Models</span>
-              <span class="cmd-active-key-dot" title="${isOffline ? 'Offline - Disconnected' : statusDotText}">${statusDotText}</span>
-            </div>
-            <div class="cmd-submenu-list">
-              ${subItemsHtml}
-            </div>
-          </div>
-        </div>
-      `;
     }
   });
 
@@ -9536,7 +9383,6 @@ function populateModelSelectors(models) {
   if (cloudList.length > 0) {
     const grpCloud = document.createElement("optgroup");
     grpCloud.label = `Custom Cloud Endpoints${isOffline ? ' (Offline)' : ''}`;
-    let customSubHtml = "";
     cloudList.forEach((cm) => {
       const opt = document.createElement("option");
       opt.value = cm.model_name;
@@ -9552,51 +9398,16 @@ function populateModelSelectors(models) {
         opt.selected = true;
         activeModel = cm.model_name;
         hasSelected = true;
-        activeDisplayLabel = `${cm.model_name} (Custom)`;
       }
       grpCloud.appendChild(opt);
-
-      customSubHtml += `
-        <div class="cmd-option ${isOffline ? 'is-offline-disabled' : ''} ${isAct ? 'is-active' : ''}" data-value="${escapeHtml(cm.model_name)}" ${isOffline ? 'style="opacity: 0.4; pointer-events: none;" title="Offline Mode: Custom endpoint disabled"' : ''}>
-          <div class="cmd-opt-main">
-            <span class="cmd-opt-name">${escapeHtml(cm.model_name)}</span>
-            <span class="cmd-tier-pill ${badge.cssClass}">${badge.label}${isOffline ? ' (Offline)' : ''}</span>
-          </div>
-          ${isAct ? '<svg class="cmd-check-icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg>' : ''}
-        </div>
-      `;
     });
     headerModelSelect.appendChild(grpCloud);
-
-    cloudHtml += `
-      <div class="cmd-provider-item" data-provider-id="custom" ${isOffline ? 'style="opacity: 0.55;"' : ''}>
-        <div class="cmd-provider-row">
-          <div class="cmd-provider-left">
-            <span class="cmd-provider-bullet custom"></span>
-            <span class="cmd-provider-title">Custom Endpoints</span>
-            <span class="cmd-count-badge">${cloudList.length}</span>
-          </div>
-          <svg class="cmd-flyout-arrow" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="9 18 15 12 9 6"></polyline></svg>
-        </div>
-        <div class="cmd-submenu">
-          <div class="cmd-submenu-header">
-            <span>Custom Cloud Endpoints</span>
-            <span class="cmd-active-key-dot" title="${isOffline ? 'Offline - Disconnected' : 'Connected'}">${isOffline ? '● Offline (Disabled)' : '● Connected'}</span>
-          </div>
-          <div class="cmd-submenu-list">
-            ${customSubHtml}
-          </div>
-        </div>
-      </div>
-    `;
   }
 
   // 4. Local Installed Models (Ollama)
-  let localHtml = "";
   if (models && models.length > 0) {
     const grpLocal = document.createElement("optgroup");
     grpLocal.label = "Local Installed Models (Ollama)";
-    localHtml += `<div class="cmd-group"><div class="cmd-group-title">Local Installed Models (Ollama)</div>`;
 
     models.forEach((m) => {
       const opt = document.createElement("option");
@@ -9608,115 +9419,18 @@ function populateModelSelectors(models) {
         opt.selected = true;
         activeModel = m.name;
         hasSelected = true;
-        activeDisplayLabel = `${m.name} (Local)`;
       }
       grpLocal.appendChild(opt);
-
-      localHtml += `
-        <div class="cmd-option ${isAct ? 'is-active' : ''}" data-value="${escapeHtml(m.name)}">
-          <div class="cmd-opt-main">
-            <span class="cmd-opt-name">${escapeHtml(m.name)}</span>
-            <span class="cmd-tier-pill ${badge.cssClass}">${badge.label}</span>
-          </div>
-          ${isAct ? '<svg class="cmd-check-icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg>' : ''}
-        </div>
-      `;
     });
-    localHtml += `</div>`;
     headerModelSelect.appendChild(grpLocal);
-  }
-
-  // Assemble full custom menu HTML
-  if (menuEl) {
-    let fullMenuHtml = stratHtml;
-    if (cloudHtml) {
-      fullMenuHtml += `<div class="cmd-divider"></div><div class="cmd-group"><div class="cmd-group-title">Cloud AI Providers (Hover / Click for Models)</div>${cloudHtml}</div>`;
-    }
-    if (localHtml) {
-      fullMenuHtml += `<div class="cmd-divider"></div>${localHtml}`;
-    }
-    menuEl.innerHTML = fullMenuHtml;
-
-    // Provider flyout interaction: click-to-pin & hover grace period
-    menuEl.querySelectorAll(".cmd-provider-item").forEach((provItem) => {
-      let leaveTimer = null;
-      provItem.addEventListener("mouseenter", () => {
-        if (leaveTimer) {
-          clearTimeout(leaveTimer);
-          leaveTimer = null;
-        }
-        provItem.classList.add("is-hovered");
-        positionProviderSubmenu(provItem);
-      });
-      provItem.addEventListener("mouseleave", () => {
-        leaveTimer = setTimeout(() => {
-          provItem.classList.remove("is-hovered");
-        }, 220); // 220ms grace buffer so diagonal mouse movement never loses flyout
-      });
-    });
-
-    if (!menuEl.dataset.scrollBound) {
-      menuEl.dataset.scrollBound = "1";
-      menuEl.addEventListener("scroll", () => {
-        const activeSub = menuEl.querySelector(".cmd-provider-item.is-hovered, .cmd-provider-item.is-open");
-        if (activeSub) positionProviderSubmenu(activeSub);
-      }, { passive: true });
-      window.addEventListener("resize", () => {
-        if (!menuEl.classList.contains("hidden") && !menuEl.hasAttribute("hidden")) {
-          const trig = document.getElementById("custom-model-trigger");
-          if (trig) {
-            const tr = trig.getBoundingClientRect();
-            menuEl.style.maxHeight = `${Math.max(220, Math.floor(window.innerHeight - tr.bottom - 18))}px`;
-          }
-          const activeSub = menuEl.querySelector(".cmd-provider-item.is-hovered, .cmd-provider-item.is-open");
-          if (activeSub) positionProviderSubmenu(activeSub);
-        }
-      });
-    }
-
-    // Click on provider row toggles/pins submenu open
-    menuEl.querySelectorAll(".cmd-provider-row").forEach((pRow) => {
-      pRow.addEventListener("click", (e) => {
-        e.stopPropagation();
-        const item = pRow.closest(".cmd-provider-item");
-        if (!item) return;
-        const isOpen = item.classList.contains("is-open");
-        menuEl.querySelectorAll(".cmd-provider-item.is-open").forEach((other) => {
-          if (other !== item) other.classList.remove("is-open");
-        });
-        if (isOpen) {
-          item.classList.remove("is-open");
-        } else {
-          item.classList.add("is-open");
-          positionProviderSubmenu(item);
-        }
-      });
-    });
-
-    // Attach click events on all .cmd-option items
-    menuEl.querySelectorAll(".cmd-option").forEach((optEl) => {
-      optEl.addEventListener("click", (e) => {
-        e.stopPropagation();
-        if (optEl.classList.contains("is-offline-disabled")) {
-          showToast("Cloud model is disabled in complete Offline Air-Gap mode. Enable Internet to use this model.", "warning", "Offline Mode");
-          return;
-        }
-        const val = optEl.getAttribute("data-value");
-        if (val) {
-          selectCustomModel(val);
-        }
-      });
-    });
   }
 
   // If nothing selected, choose first available model option
   if (!hasSelected && headerModelSelect.options.length > 0) {
     headerModelSelect.options[0].selected = true;
     activeModel = headerModelSelect.options[0].value;
-    activeDisplayLabel = headerModelSelect.options[0].textContent;
   }
 
-  updateTriggerLabel(activeDisplayLabel || currentVal || "Auto (Balanced Routing)");
   updateChatPlaceholderForActiveModel();
   updateVirtualModelsBarActive(activeModel);
 }
@@ -9732,15 +9446,12 @@ async function switchModel(modelName) {
     if (data.success) {
       activeModel = modelName;
       headerModelSelect.value = modelName;
-      updateTriggerLabel(modelName);
       updateChatPlaceholderForActiveModel();
       updateVirtualModelsBarActive(modelName);
       document.querySelectorAll(".phub-model-pill").forEach((pill) => {
-        if (pill.getAttribute("data-model") === modelName) {
-          pill.classList.add("active");
-        } else {
-          pill.classList.remove("active");
-        }
+        const isMatch = pill.getAttribute("data-model") === modelName;
+        pill.classList.toggle("active", isMatch);
+        pill.setAttribute("aria-pressed", isMatch ? "true" : "false");
       });
       showToast(`Model switched to ${modelName}`, "success");
       loadInstalledModels();
@@ -10729,7 +10440,7 @@ function renderCloudProvidersHub(providers, activeModel, healthData) {
 
     const modelsHtml = (pData.models || []).map((m) => {
       const isMActive = m === activeModel;
-      return `<span class="phub-model-pill ${isMActive ? 'active' : ''}" data-model="${escapeHtml(m)}" title="Click to activate ${escapeHtml(m)}">${escapeHtml(m)}</span>`;
+      return `<button type="button" class="phub-model-pill ${isMActive ? 'active' : ''}" data-model="${escapeHtml(m)}" aria-pressed="${isMActive ? 'true' : 'false'}" title="Click to activate ${escapeHtml(m)}">${escapeHtml(m)}</button>`;
     }).join("");
 
     const maskedKeys = pData.masked_keys || [];
@@ -12808,10 +12519,6 @@ function setupUpdateSystem() {
 
   // Floating widget & header pill actions
   btnFloatingUpdateDetails?.addEventListener("click", () => {
-    openSoftwareUpdateModal();
-  });
-  floatingWidget?.addEventListener("click", (e) => {
-    if (e.target.closest("button")) return;
     openSoftwareUpdateModal();
   });
   btnFloatingUpdateRestart?.addEventListener("click", () => {

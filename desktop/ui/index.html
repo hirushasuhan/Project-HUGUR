@@ -144,20 +144,13 @@
         <!-- Center: Unified Workspace Controls -->
         <div class="top-nav-center">
           <div class="nav-controls-group">
-            <!-- Model Selector (with Cascading Cloud Provider Flyout Submenus) -->
+            <!-- Model Selector -->
             <div class="nav-control-item" id="nav-model-picker-wrapper">
-              <svg class="box-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="2" width="20" height="8" rx="2" ry="2"></rect><rect x="2" y="14" width="20" height="8" rx="2" ry="2"></rect><line x1="6" y1="6" x2="6.01" y2="6"></line><line x1="6" y1="18" x2="6.01" y2="18"></line></svg>
-              <span class="nav-control-label">Model:</span>
-              <select id="header-model-select" class="nav-control-select hidden-accessible">
+              <svg class="box-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="2" width="20" height="8" rx="2" ry="2"></rect><rect x="2" y="14" width="20" height="8" rx="2" ry="2"></rect><line x1="6" y1="6" x2="6.01" y2="6"></line><line x1="6" y1="18" x2="6.01" y2="18"></line></svg>
+              <label for="header-model-select" class="nav-control-label">Model:</label>
+              <select id="header-model-select" class="nav-control-select" aria-label="Select AI Model or Strategy" title="Select AI Model or Strategy">
                 <option value="">Loading installed models...</option>
               </select>
-              <div class="custom-model-dropdown" id="custom-model-dropdown">
-                <button type="button" class="custom-model-trigger" id="custom-model-trigger" aria-haspopup="true" aria-expanded="false" title="Select AI Model or Strategy">
-                  <span class="cmd-trigger-text" id="cmd-trigger-text">Auto (Balanced Routing)</span>
-                  <svg class="cmd-chevron" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="6 9 12 15 18 9"></polyline></svg>
-                </button>
-                <div class="custom-model-menu hidden" id="custom-model-menu"></div>
-              </div>
             </div>
 
             <div class="nav-control-divider"></div>
@@ -2545,7 +2538,7 @@
   </div>
 
   <!-- Global Persistent Floating Download Widget -->
-  <div id="floating-download-widget" class="floating-download-widget hidden" title="Click to view live model download progress popup">
+  <div id="floating-download-widget" class="floating-download-widget hidden" role="region" aria-label="Model download progress">
     <div class="floating-download-card">
       <div class="floating-download-top flex-between">
         <div class="flex-center-gap">
@@ -2573,7 +2566,7 @@
   </div>
 
   <!-- Global Persistent Floating Software Update Widget (ADR-005 Background Downloader) -->
-  <div id="floating-update-widget" class="floating-download-widget floating-update-widget hidden" title="HUGUR Studio Software Update Progress">
+  <div id="floating-update-widget" class="floating-download-widget floating-update-widget hidden" role="region" aria-label="Software update progress">
     <div class="floating-download-card">
       <div class="floating-download-top flex-between">
         <div class="flex-center-gap">
@@ -2600,7 +2593,7 @@
           <button type="button" class="btn-floating-action btn-floating-restart hidden" id="btn-floating-update-restart" title="Restart to Install Update Now">
             <span>Restart ↻</span>
           </button>
-          <button type="button" class="btn-floating-action text-muted" id="btn-floating-update-close" title="Hide to background (progress continues)">
+          <button type="button" class="btn-floating-action text-muted" id="btn-floating-update-close" title="Hide to background (progress continues)" aria-label="Hide update progress widget">
             <span>&times;</span>
           </button>
         </div>
