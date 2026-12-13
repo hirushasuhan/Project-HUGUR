@@ -124,6 +124,33 @@ class TestFixedPortBindingAndFallback(unittest.TestCase):
                     srv.shutdown()
                     srv.server_close()
 
+    def test_windows_bridge_server_enforces_exclusive_bind(self):
+        """Negative control: on Windows, bridge server must not set SO_REUSEADDR and must set SO_EXCLUSIVEADDRUSE."""
+        recorded_opts: list[tuple[int, int, int]] = []
+        is_real_windows = os.name == "nt"
+        fake_excl = getattr(socket, "SO_EXCLUSIVEADDRUSE", -5)
+        real_setsockopt = socket.socket.setsockopt
+
+        def _spy_setsockopt(sock_self, level, optname, value):
+            recorded_opts.append((level, optname, value))
+            # On non-Windows hosts, fake SO_EXCLUSIVEADDRUSE (-5) is not a valid kernel option
+            if not is_real_windows and optname == fake_excl:
+                return None
+            return real_setsockopt(sock_self, level, optname, value)
+
+        with patch.object(bridge_server.os, "name", "nt"), patch.object(
+            bridge_server.socket, "SO_EXCLUSIVEADDRUSE", fake_excl, create=True
+        ), patch.object(socket.socket, "setsockopt", _spy_setsockopt):
+            srv, bound_port, used_fb = bind_bridge_server(preferred_port=0)
+            try:
+                self.assertFalse(srv.allow_reuse_address)
+                self.assertGreater(bound_port, 0)
+                self.assertFalse(used_fb)
+                self.assertIn((socket.SOL_SOCKET, fake_excl, 1), recorded_opts)
+                self.assertNotIn((socket.SOL_SOCKET, socket.SO_REUSEADDR, 1), recorded_opts)
+            finally:
+                srv.server_close()
+
 
 class TestLocalOpenAIBridgeRoutes(unittest.TestCase):
     """Requirements 2-4 & Security Guardrails (Threat T56)."""

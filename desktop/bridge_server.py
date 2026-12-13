@@ -557,25 +557,48 @@ def get_preferred_bridge_port() -> int:
     return DEFAULT_BRIDGE_PORT
 
 
+class _BridgeHTTPServer(ThreadingHTTPServer):
+    """Loopback HTTP server that enforces exclusive port ownership on Windows.
+
+    Python's ``http.server.HTTPServer`` sets ``allow_reuse_address = True``
+    (``SO_REUSEADDR = 1``). On POSIX this only allows rebinding ``TIME_WAIT``
+    sockets while still rejecting active listeners, whereas on Windows
+    (WinSock2) ``SO_REUSEADDR`` permits a second socket to bind the exact same
+    ``(127.0.0.1, port)`` simultaneously, defeating port-occupied fallback to
+    ephemeral port 0. On Windows we therefore disable ``allow_reuse_address``
+    and enable ``SO_EXCLUSIVEADDRUSE`` when available.
+    """
+
+    allow_reuse_address = os.name != "nt"
+
+    def server_bind(self) -> None:
+        if os.name == "nt":
+            self.allow_reuse_address = False
+            excl = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)
+            if excl is not None:
+                self.socket.setsockopt(socket.SOL_SOCKET, excl, 1)
+        super().server_bind()
+
+
 def bind_bridge_server(
     preferred_port: Optional[int] = None,
     handler_cls: Any = None,
 ) -> Tuple[ThreadingHTTPServer, int, bool]:
-    """Bind ThreadingHTTPServer strictly to 127.0.0.1 on preferred_port, falling back to port 0 only if occupied.
+    """Bind _BridgeHTTPServer strictly to 127.0.0.1 on preferred_port, falling back to port 0 only if occupied.
 
     Returns (server, actual_port, used_fallback).
     """
     h_cls = handler_cls or PAIBridgeHandler
     target_port = get_preferred_bridge_port() if preferred_port is None else int(preferred_port)
     if target_port == 0:
-        srv = ThreadingHTTPServer((HOST, 0), h_cls)
+        srv = _BridgeHTTPServer((HOST, 0), h_cls)
         return srv, srv.server_address[1], False
     try:
-        srv = ThreadingHTTPServer((HOST, target_port), h_cls)
+        srv = _BridgeHTTPServer((HOST, target_port), h_cls)
         return srv, srv.server_address[1], False
     except OSError as exc:
         append_log(f"[Bridge] Preferred port {target_port} unavailable ({exc}); falling back to ephemeral port 0.")
-        srv = ThreadingHTTPServer((HOST, 0), h_cls)
+        srv = _BridgeHTTPServer((HOST, 0), h_cls)
         return srv, srv.server_address[1], True
 
 
