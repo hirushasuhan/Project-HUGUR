@@ -10224,6 +10224,15 @@ function setupAntigravity() {
     if (!task) return;
 
     const useTeam = toggleAgTeamMode ? toggleAgTeamMode.checked : true;
+    const ok = await showPaiConfirm({
+      title: "Start Autonomous Antigravity Supervisor",
+      badge: "Antigravity",
+      message: `Start autonomous execution for "${task}"?`,
+      confirmText: "Start Supervisor",
+      cancelText: "Cancel",
+    });
+    if (!ok) return;
+
     appendLog(`[START] Running autonomous task supervisor: "${task}"`);
     if (useTeam) {
       appendLog(`[AI TEAM] Delegating execution steps to PM, Architect, Specialist & QA...`);
@@ -10237,6 +10246,7 @@ function setupAntigravity() {
           task,
           project_path: activeProjectPath,
           use_team: useTeam,
+          confirm: true,
         }),
       });
       const data = await res.json();
