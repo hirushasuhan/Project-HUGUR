@@ -7,11 +7,11 @@ description = "HUGUR AI (PAI) - Stateless Core Engine (Phase 2 VS2)"
 
 [[bin]]
 name = "hugur-core"
-path = "src/main.rs"
+path = "src/bin/hugur-core.rs"
 
 [[bin]]
 name = "pai-core"
-path = "src/main.rs"
+path = "src/bin/pai-core.rs"
 
 [[bin]]
 name = "pai-launcher"
