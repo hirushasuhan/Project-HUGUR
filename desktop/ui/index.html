@@ -779,33 +779,15 @@
           </div>
         </section>
 
-        <!-- 5. MODEL MANAGER VIEW -->
+        <!-- 5. MODEL MANAGER VIEW (Unified Multi-Registry Model Hub) -->
         <section id="view-models" class="tab-view">
-          <div class="panel-header">
+          <div class="panel-header hub-header">
             <h2>Local AI Model Manager</h2>
-            <p>Download, browse, and manage open-weight models powered by your local Ollama engine.</p>
+            <p>Download, browse, and manage open-weight models powered by your local Ollama &amp; llama.cpp engines.</p>
           </div>
 
-          <!-- Model Storage Location & Custom Destination -->
-          <div class="model-storage-banner mb-4">
-            <div class="model-storage-info">
-              <span class="model-storage-label">Model Storage Directory (Weights Installation Destination)</span>
-              <span class="model-storage-path font-mono-target" id="model-storage-path-display">Loading path...</span>
-            </div>
-            <div class="model-storage-actions">
-              <span class="storage-free-badge" id="storage-free-display">-- GB Free</span>
-              <button type="button" class="btn btn-secondary btn-sm flex-center-gap" id="btn-models-optimize-ram" title="Unload idle engines & optimize RAM/VRAM before running 27B/FLUX">
-                <span>Optimize RAM / VRAM</span>
-              </button>
-              <button type="button" class="btn btn-secondary btn-sm flex-center-gap" id="btn-change-model-path" title="Select custom folder or drive to save models">
-                <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>
-                <span>Change Storage Folder</span>
-              </button>
-            </div>
-          </div>
-
-          <!-- Active Background Model Download Strip Banner -->
-          <div id="models-active-download-strip" class="models-active-download-strip hidden mb-4">
+          <!-- Active Background Model Download Strip Banner (legacy Ollama pull compatibility) -->
+          <div id="models-active-download-strip" class="models-active-download-strip hidden mb-3">
             <div class="models-strip-left flex-center-gap">
               <span class="pulse-indicator"></span>
               <div class="models-strip-meta">
@@ -834,83 +816,177 @@
             </div>
           </div>
 
-          <!-- Recommended Models (1-Click Install) -->
-          <div class="glass-card mb-4">
-            <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; margin-bottom: 8px;">
-              <h3 class="card-title flex-center-gap" style="margin-bottom: 0;">
-                <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>
-                <span>Recommended Models for Coding, Reasoning & Vision (1-Click Install)</span>
-              </h3>
-              <button type="button" class="btn btn-secondary btn-sm flex-center-gap" id="btn-refresh-recommended" title="Check catalog and refresh recommended models">
-                <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
-                <span>Check for Updates</span>
+          <!-- Hub Tab Bar -->
+          <div class="hub-tab-bar" data-purpose="hub-tab-bar">
+            <div class="hub-tabs" role="tablist" aria-label="Model Hub Sections">
+              <button type="button" role="tab" aria-selected="true" class="hub-tab-btn active" data-hub-tab="discover" id="hub-tab-discover">
+                <span>Discover</span>
+              </button>
+              <button type="button" role="tab" aria-selected="false" class="hub-tab-btn" data-hub-tab="local" id="hub-tab-local">
+                <span>Local Libraries</span>
+                <span class="hub-tab-count font-mono" id="hub-local-count-badge">0</span>
+              </button>
+              <button type="button" role="tab" aria-selected="false" class="hub-tab-btn" data-hub-tab="queue" id="hub-tab-queue">
+                <span>Download Queue</span>
+                <span class="hub-tab-count font-mono" id="hub-queue-count-badge">0</span>
               </button>
             </div>
-            <p class="text-muted mb-3">High-performance open weights calibrated for coding, fast chat, deep multi-agent reasoning, and multimodal computer vision.</p>
-            <div class="recommended-models-grid" id="recommended-models-grid">
-              <div class="loading-spinner">Checking models...</div>
+            <div class="hub-tab-actions">
+              <button type="button" class="btn btn-secondary btn-sm hub-outline-btn" id="btn-hub-import-folder" title="Connect a local GGUF folder or LM Studio models directory">
+                <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M3 7v10a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-6l-2-2H5a2 2 0 0 0-2 2z"></path></svg>
+                <span>Import Folder</span>
+              </button>
+              <button type="button" class="btn btn-secondary btn-sm hub-outline-btn" id="btn-models-optimize-ram" title="Unload idle engines &amp; optimize RAM/VRAM">
+                <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M13 10V3L4 14h7v7l9-11h-7z"></path></svg>
+                <span>Optimize RAM / VRAM</span>
+              </button>
             </div>
           </div>
 
-          <!-- Pull Custom Model Card -->
-          <div class="glass-card mb-4">
-            <h3 class="card-title flex-center-gap">
-              <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
-              <span>Install Any Custom Model</span>
-            </h3>
-            <p class="text-muted mb-3">Pull any open-weight model from the Ollama library or HuggingFace (e.g. <code>deepseek-r1:1.5b</code>, <code>mistral:7b</code>, <code>phi3:mini</code>, <code>starcoder2</code>, <code>dolphin-llama3</code>) into your selected storage path.</p>
-            <div class="custom-pull-form-grid mb-3">
-              <div class="form-group mb-2">
-                <label class="form-label">Model Tag or Identifier</label>
-                <input type="text" id="pull-model-name" class="form-input font-mono-target" placeholder="e.g. deepseek-r1:1.5b, mistral:7b, qwen2.5:3b" required />
+          <!-- TAB 1: DISCOVER -->
+          <div class="hub-tab-panel active" id="hub-panel-discover" role="tabpanel">
+            <!-- Unified Search & Facet Bar -->
+            <div class="hub-facet-bar" data-purpose="search-facet-bar">
+              <div class="hub-search-wrap">
+                <svg class="hub-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><circle cx="11" cy="11" r="8"></circle><path d="M21 21l-4.35-4.35" stroke-linecap="round"></path></svg>
+                <input type="text" id="hub-search-input" class="hub-search-input" placeholder="Search Hugging Face &amp; Ollama models..." autocomplete="off" />
               </div>
-              <div class="form-group mb-2">
-                <label class="form-label">Target Download Directory</label>
-                <div class="input-with-button">
-                  <input type="text" id="pull-model-target-path" class="form-input font-mono-target" placeholder="Uses active model storage folder" />
-                  <button type="button" class="btn btn-secondary btn-sm" id="btn-browse-pull-path">Browse</button>
+
+              <div class="hub-segmented" role="group" aria-label="Registry Filter" id="hub-registry-filter">
+                <button type="button" class="hub-seg-btn active" data-registry="all">All</button>
+                <button type="button" class="hub-seg-btn" data-registry="huggingface">Hugging Face</button>
+                <button type="button" class="hub-seg-btn" data-registry="ollama">Ollama</button>
+              </div>
+
+              <div class="hub-select-wrap">
+                <select id="hub-capability-filter" class="hub-select" aria-label="Capability Filter">
+                  <option value="all">All Capabilities</option>
+                  <option value="coding">Coding</option>
+                  <option value="reasoning">Reasoning</option>
+                  <option value="vision">Vision</option>
+                  <option value="general">General Chat</option>
+                </select>
+              </div>
+
+              <label class="hub-switch-label" for="hub-fits-hardware-toggle">
+                <span>Fits My Hardware</span>
+                <button type="button" role="switch" aria-checked="false" id="hub-fits-hardware-toggle" class="hub-switch">
+                  <span class="hub-switch-knob"></span>
+                </button>
+              </label>
+            </div>
+
+            <div id="hub-offline-banner" class="hub-offline-banner hidden">
+              <span>Air-Gap / Offline Mode active — showing cached &amp; built-in catalog entries.</span>
+            </div>
+
+            <!-- 60 / 40 Master-Detail Layout -->
+            <div class="hub-master-detail">
+              <section aria-label="Model Search Results" class="hub-list-col" id="hub-model-list">
+                <div class="loading-spinner">Loading Model Hub catalog...</div>
+              </section>
+
+              <aside aria-label="Model Inspector" class="hub-inspector-col" id="hub-model-inspector">
+                <div class="hub-inspector-empty">
+                  Select a model from the list to inspect quantizations, hardware fit, and runtime options.
+                </div>
+              </aside>
+            </div>
+          </div>
+
+          <!-- TAB 2: LOCAL LIBRARIES -->
+          <div class="hub-tab-panel" id="hub-panel-local" role="tabpanel">
+            <!-- Watch Folders & LM Studio One-Click Import -->
+            <div class="hub-watch-bar">
+              <div class="hub-watch-header">
+                <div>
+                  <h3 class="hub-section-title">Watch Folders &amp; External GGUF Libraries</h3>
+                  <p class="text-muted text-xs">Index nested .gguf weights incrementally with hardware fit telemetry. Unlinking a folder only removes index records and never deletes disk files.</p>
+                </div>
+                <div class="hub-watch-actions">
+                  <button type="button" class="btn btn-secondary btn-sm" id="btn-hub-add-watch-folder">+ Add Watch Folder</button>
+                  <button type="button" class="btn btn-secondary btn-sm" id="btn-hub-reindex">Re-index</button>
+                  <button type="button" class="btn btn-secondary btn-sm" id="btn-refresh-models">Refresh All</button>
+                </div>
+              </div>
+
+              <div id="hub-detected-folders-bar" class="hub-detected-bar hidden"></div>
+              <div id="hub-watch-folders-list" class="hub-watch-chips"></div>
+
+              <!-- Compact Storage Destination Bar -->
+              <div class="hub-storage-row">
+                <div class="hub-storage-meta">
+                  <span class="text-xs text-muted">Managed Download Storage:</span>
+                  <span class="font-mono text-xs" id="model-storage-path-display">Loading path...</span>
+                </div>
+                <div class="hub-storage-controls">
+                  <span class="storage-free-badge" id="storage-free-display">-- GB Free</span>
+                  <button type="button" class="btn btn-secondary btn-xs" id="btn-change-model-path">Change Storage Folder</button>
                 </div>
               </div>
             </div>
-            <button id="btn-pull-model" class="btn btn-primary btn-sm flex-center-gap">
-              <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
-              <span>Start Download & Install</span>
-            </button>
-            
-            <div id="pull-progress-container" class="pull-progress hidden mt-3">
-              <div class="progress-bar-bg">
-                <div id="pull-progress-bar" class="progress-bar-fill" style="width: 0%"></div>
+
+            <!-- Indexed External GGUF Models -->
+            <div class="hub-local-section">
+              <div class="hub-local-section-header">
+                <h3 class="hub-section-title">Indexed GGUF Models (Watch Folders)</h3>
+                <span class="text-xs font-mono text-muted" id="hub-indexed-summary">0 indexed</span>
               </div>
-              <div class="progress-info flex-between mb-2">
-                <span id="pull-status-text">Downloading layers...</span>
-                <span id="pull-percent-text">0%</span>
+              <div id="hub-indexed-gguf-list" class="hub-local-grid"></div>
+            </div>
+
+            <!-- Installed Ollama & Managed Models -->
+            <div class="hub-local-section mt-4">
+              <div class="hub-local-section-header">
+                <h3 class="hub-section-title">Installed Ollama &amp; Managed Models</h3>
               </div>
-              <div class="progress-page-actions flex-between">
-                <button type="button" class="btn btn-secondary btn-xs flex-center-gap" id="btn-expand-download-modal" title="View detailed progress popup">
-                  <svg class="btn-icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 3 21 3 21 9"></polyline><polyline points="9 21 3 21 3 15"></polyline><line x1="21" y1="3" x2="14" y2="10"></line><line x1="3" y1="21" x2="10" y2="14"></line></svg>
-                  <span>View Details Popup</span>
-                </button>
-                <button type="button" class="btn btn-secondary btn-xs flex-center-gap text-danger" id="btn-page-pause-download" title="Pause or cancel active download">
-                  <svg class="btn-icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="4" width="4" height="16"></rect><rect x="14" y="4" width="4" height="16"></rect></svg>
-                  <span>Pause / Cancel</span>
-                </button>
+              <div id="installed-models-list" class="model-cards-grid">
+                <div class="loading-spinner">Loading models...</div>
               </div>
             </div>
           </div>
 
-          <!-- Installed Models List -->
-          <div class="glass-card">
-            <div class="flex-between mb-3">
-              <h3 class="card-title flex-center-gap">
-                <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="2" width="20" height="8" rx="2" ry="2"></rect><rect x="2" y="14" width="20" height="8" rx="2" ry="2"></rect><line x1="6" y1="6" x2="6.01" y2="6"></line><line x1="6" y1="18" x2="6.01" y2="18"></line></svg>
-                <span>Installed Local Models</span>
-              </h3>
-              <button id="btn-refresh-models" class="btn btn-secondary btn-sm">Refresh</button>
+          <!-- TAB 3: DOWNLOAD QUEUE -->
+          <div class="hub-tab-panel" id="hub-panel-queue" role="tabpanel">
+            <div class="hub-queue-header">
+              <div>
+                <h3 class="hub-section-title">Resumable Multi-File Download Queue</h3>
+                <p class="text-muted text-xs">Supports HTTP Range pause/resume, split GGUF shards, mmproj projectors, and SHA-256 verification.</p>
+              </div>
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-hub-refresh-queue">Refresh Queue</button>
             </div>
-            <div id="installed-models-list" class="model-cards-grid">
-              <div class="loading-spinner">Loading models...</div>
+
+            <div id="hub-queue-list" class="hub-queue-list">
+              <div class="hub-empty-state">No downloads in queue. Select a model in Discover to queue a download.</div>
+            </div>
+
+            <!-- Quick Custom Ollama Tag Pull (Backward Compatible) -->
+            <div class="glass-card mt-4 hub-quick-pull-card">
+              <h3 class="card-title text-sm mb-2">Direct Ollama Tag Pull</h3>
+              <div class="hub-quick-pull-row">
+                <input type="text" id="pull-model-name" class="form-input font-mono-target" placeholder="e.g. deepseek-r1:14b, qwen2.5-coder:7b, mistral:7b" />
+                <input type="text" id="pull-model-target-path" class="form-input font-mono-target" placeholder="Uses active model storage folder" />
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-browse-pull-path">Browse</button>
+                <button type="button" id="btn-pull-model" class="btn btn-primary btn-sm">Pull Tag</button>
+              </div>
+              <div id="pull-progress-container" class="pull-progress hidden mt-3">
+                <div class="progress-bar-bg">
+                  <div id="pull-progress-bar" class="progress-bar-fill" style="width: 0%"></div>
+                </div>
+                <div class="progress-info flex-between mb-2">
+                  <span id="pull-status-text">Downloading layers...</span>
+                  <span id="pull-percent-text">0%</span>
+                </div>
+                <div class="progress-page-actions flex-between">
+                  <button type="button" class="btn btn-secondary btn-xs" id="btn-expand-download-modal">View Details Popup</button>
+                  <button type="button" class="btn btn-secondary btn-xs text-danger" id="btn-page-pause-download">Pause / Cancel</button>
+                </div>
+              </div>
             </div>
           </div>
+
+          <!-- Hidden compatibility anchor for legacy recommended grid callers -->
+          <div id="recommended-models-grid" class="hidden" aria-hidden="true"></div>
 
           <!-- Fine-Tuning Lab (Unsloth 4-bit QLoRA + Secret-Scrubbed ShareGPT + GGUF/Colab Export) -->
           <div class="glass-card mt-4" id="finetune-lab-card">

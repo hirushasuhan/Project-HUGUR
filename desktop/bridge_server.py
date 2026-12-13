@@ -259,6 +259,7 @@ get_model_spec = _local_sidecars_mod.get_model_spec
 
 provision_runtime_and_model = _import_research_module("sidecar_installer").provision_runtime_and_model
 memory_optimizer = _import_research_module("memory_optimizer")
+_model_hub_mod = _import_research_module("model_hub")
 
 _office_control_plane_mod = _import_research_module("office_control_plane")
 BudgetPolicy = _office_control_plane_mod.BudgetPolicy
@@ -426,6 +427,12 @@ try:
 except Exception:
     _log.warning("Agency preset seeding failed at startup", exc_info=True)
 _sidecar_mgr = SidecarRuntimeManager()
+_gguf_indexer = _model_hub_mod.LocalGGUFIndexer()
+_hub_download_mgr = _model_hub_mod.HubDownloadManager(
+    storage_root_fn=lambda: Path(get_model_storage_path()),
+    internet_enabled_fn=is_internet_enabled,
+    indexer=_gguf_indexer,
+)
 _chat_abort_event = threading.Event()
 _TEAM_RUNS_LOCK = threading.Lock()
 _TEAM_RUNS: Dict[str, Dict[str, Any]] = {}
@@ -1633,7 +1640,7 @@ def get_all_installed_local_models() -> Tuple[List[Dict[str, Any]], bool]:
                 "category": im.get("category", "Image Synthesis (Local)"),
             }
 
-    # 4. Merge local Ternary Bonsai 2.5 GGUF models managed for llama.cpp sidecar
+    # 4. Merge local Ternary Bonsai 2.5 & indexed external GGUF models managed for llama.cpp sidecar
     for gm in active_sc.list_installed_gguf_models():
         gname = gm.get("name", "")
         if gname and gname.lower() not in models_dict:
@@ -1645,6 +1652,11 @@ def get_all_installed_local_models() -> Tuple[List[Dict[str, Any]], bool]:
                 "model_type": "text",
                 "runtime": gm.get("runtime", "llama.cpp"),
                 "category": gm.get("category", "Coding & Agentic Reasoning (Ternary 27B)"),
+                "path": gm.get("path", ""),
+                "quantization": gm.get("quantization", ""),
+                "mmproj_path": gm.get("mmproj_path", ""),
+                "watch_folder": gm.get("watch_folder", ""),
+                "external": bool(gm.get("external", False)),
             }
 
     model_list = sorted(list(models_dict.values()), key=lambda x: x["name"])
@@ -2944,10 +2956,19 @@ def _execute_local_ollama_query(
     on_token: Optional[Any] = None,
     abort_fn: Optional[Any] = None,
 ) -> Tuple[bool, str]:
-    """Execute inference against local Ollama server on 127.0.0.1:11434 or llama.cpp sidecar for Ternary Bonsai GGUF."""
+    """Execute inference against local Ollama server on 127.0.0.1:11434 or llama.cpp sidecar for GGUF models."""
     low_m = (model_name or "").strip().lower()
     active_sc = _get_active_sidecar_manager()
-    if low_m.startswith("ternary-bonsai") or low_m in {m["name"].lower() for m in active_sc.list_installed_gguf_models()}:
+    gguf_models = active_sc.list_installed_gguf_models()
+    matched_gguf = next((m for m in gguf_models if m["name"].lower() == low_m), None)
+    preferred_rt = _gguf_indexer.get_model_runtime(low_m, default="llama.cpp")
+    use_llama_cpp = (
+        low_m.startswith("ternary-bonsai")
+        or (matched_gguf is not None and preferred_rt != "ollama")
+    )
+    if use_llama_cpp:
+        m_path = Path(matched_gguf["path"]) if matched_gguf and matched_gguf.get("path") else None
+        mm_path = Path(matched_gguf["mmproj_path"]) if matched_gguf and matched_gguf.get("mmproj_path") else None
         return active_sc.query_llama_cpp(
             prompt=prompt,
             model_name=model_name,
@@ -2957,6 +2978,8 @@ def _execute_local_ollama_query(
             timeout=timeout,
             on_token=on_token,
             abort_fn=abort_fn,
+            model_path=m_path,
+            mmproj_path=mm_path,
         )
     # Pre-inference swapper: evict resident llama.cpp / unrelated Ollama models before booting new Ollama model
     try:
@@ -4692,6 +4715,52 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             target_p = query_params.get("path", [get_model_storage_path()])[0] or get_model_storage_path()
             readiness = assess_install_and_run_readiness(m_tag, target_path=target_p)
             self._send_json({"success": True, **readiness})
+        # 11c. Unified Model Hub APIs (Search, Detail, Watch Folders, Queue)
+        elif path == "/api/hub/search":
+            q = query_params.get("q", [""])[0].strip()
+            reg = query_params.get("registry", ["all"])[0].strip().lower()
+            cap = query_params.get("capability", ["all"])[0].strip().lower()
+            fits_raw = query_params.get("fits_hardware", ["0"])[0].strip().lower()
+            fits_hw = fits_raw in ("1", "true", "yes", "on")
+            try:
+                lim = int(query_params.get("limit", ["24"])[0])
+            except ValueError:
+                lim = 24
+            res = _model_hub_mod.search_models(
+                query=q,
+                registry=reg,
+                capability=cap,
+                fits_hardware=fits_hw,
+                limit=lim,
+                internet_enabled_fn=is_internet_enabled,
+            )
+            self._send_json(res)
+        elif path == "/api/hub/model_detail":
+            mid = query_params.get("id", [""])[0].strip() or query_params.get("model_id", [""])[0].strip()
+            reg = query_params.get("registry", ["huggingface"])[0].strip().lower()
+            res = _model_hub_mod.get_model_detail(
+                mid,
+                registry=reg,
+                internet_enabled_fn=is_internet_enabled,
+            )
+            self._send_json(res, status=200 if res.get("success") else 400)
+        elif path == "/api/hub/watch_folders":
+            self._send_json({
+                "success": True,
+                "watch_folders": _gguf_indexer.list_watch_folders(),
+                "detected_folders": _model_hub_mod.detect_known_external_folders(),
+                "models": _gguf_indexer.list_indexed_models(),
+            })
+        elif path == "/api/hub/queue":
+            stream_flag = query_params.get("stream", ["0"])[0].strip().lower() in ("1", "true", "yes")
+            accept_hdr = (self.headers.get("Accept") or "").lower()
+            if stream_flag or "text/event-stream" in accept_hdr:
+                self._handle_hub_queue_stream()
+            else:
+                self._send_json({
+                    "success": True,
+                    "jobs": _hub_download_mgr.list_jobs(),
+                })
         # 12. Preflight system health check
         elif path == "/api/system/preflight":
             self._handle_system_preflight()
@@ -4874,10 +4943,80 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         elif path == "/api/models/switch":
             m = body.get("model", "").strip()
             if m:
+                prev_m = get_current_model()
                 set_current_model(m)
+                try:
+                    if prev_m and prev_m.lower() != m.lower():
+                        active_sc = _get_active_sidecar_manager()
+                        gguf_names = {gm["name"].lower() for gm in active_sc.list_installed_gguf_models()}
+                        pref_rt = _gguf_indexer.get_model_runtime(m.lower(), default="llama.cpp")
+                        target_engine = "llama.cpp" if (m.lower().startswith("ternary-bonsai") or (m.lower() in gguf_names and pref_rt != "ollama")) else "ollama"
+                        memory_optimizer.prepare_memory_for_engine(target_engine, sidecar_mgr=active_sc, target_model=m)
+                except Exception:
+                    _log.debug('PAIBridgeHandler.do_POST /api/models/switch memory prep suppressed', exc_info=True)
                 self._send_json({"success": True, "active_model": m})
             else:
                 self._send_json({"success": False, "error": "Model name required"}, status=400)
+        # 3b. Unified Model Hub POST endpoints (Watch Folders, Reindex, Download Queue)
+        elif path == "/api/hub/watch_folders":
+            action = str(body.get("action") or "add").strip().lower()
+            if action == "add":
+                folder_p = str(body.get("path") or "").strip()
+                label = str(body.get("label") or "").strip()
+                res = _gguf_indexer.add_watch_folder(folder_p, label=label, scan_now=True)
+                self._send_json(res, status=200 if res.get("success") else 400)
+            elif action in ("remove", "unlink"):
+                folder_p = str(body.get("path") or "").strip()
+                res = _gguf_indexer.remove_watch_folder(folder_p)
+                self._send_json(res, status=200 if res.get("success") else 400)
+            elif action == "set_runtime":
+                m_name = str(body.get("model") or body.get("name") or "").strip()
+                rt = str(body.get("runtime") or "").strip().lower()
+                res = _gguf_indexer.set_model_runtime(m_name, rt)
+                self._send_json(res, status=200 if res.get("success") else 400)
+            else:
+                self._send_json({"success": False, "error": f"Unknown watch_folders action: {action}"}, status=400)
+        elif path == "/api/hub/reindex":
+            force = bool(body.get("force", False))
+            folders = body.get("folders") if isinstance(body.get("folders"), list) else None
+            res = _gguf_indexer.reindex(folders=folders, force=force)
+            self._send_json(res)
+        elif path == "/api/hub/queue":
+            action = str(body.get("action") or "enqueue").strip().lower()
+            if action == "enqueue":
+                model_id = str(body.get("model_id") or body.get("id") or "").strip()
+                files = body.get("files") if isinstance(body.get("files"), list) else []
+                registry = str(body.get("registry") or "huggingface").strip().lower()
+                quant = str(body.get("quantization") or "").strip()
+                runtime = str(body.get("runtime") or "llama.cpp").strip().lower()
+                target_dir = str(body.get("target_dir") or "").strip() or None
+                res = _hub_download_mgr.enqueue(
+                    model_id=model_id,
+                    files=files,
+                    registry=registry,
+                    quantization=quant,
+                    runtime=runtime,
+                    target_dir=target_dir,
+                )
+                self._send_json(res, status=200 if res.get("success") else 400)
+            elif action == "pause":
+                jid = str(body.get("job_id") or "").strip()
+                res = _hub_download_mgr.pause(jid)
+                self._send_json(res, status=200 if res.get("success") else 404)
+            elif action == "resume":
+                jid = str(body.get("job_id") or "").strip()
+                res = _hub_download_mgr.resume(jid)
+                self._send_json(res, status=200 if res.get("success") else 400)
+            elif action == "cancel":
+                jid = str(body.get("job_id") or "").strip()
+                res = _hub_download_mgr.cancel(jid)
+                self._send_json(res, status=200 if res.get("success") else 404)
+            elif action == "remove":
+                jid = str(body.get("job_id") or "").strip()
+                res = _hub_download_mgr.remove(jid)
+                self._send_json(res, status=200 if res.get("success") else 400)
+            else:
+                self._send_json({"success": False, "error": f"Unknown queue action: {action}"}, status=400)
         # 4. Save Cloud Model (Dynamic Form)
         elif path == "/api/cloud/save_model":
             m_name = body.get("model_name", "").strip()
@@ -7430,6 +7569,36 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             except Exception:
                 _log.debug('PAIBridgeHandler._handle_skill_toggle (line 7476) suppressed exception', exc_info=True)
         self._send_json({"success": True, "skill": s_id, "enabled": val})
+
+    def _handle_hub_queue_stream(self) -> None:
+        """Streams Model Hub download queue progress & SHA-256 verification events via SSE."""
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "close")
+        self._send_cors_headers()
+        self.end_headers()
+        self.close_connection = True
+
+        sub_q = _hub_download_mgr.subscribe()
+        try:
+            init_payload = {"type": "snapshot", "jobs": _hub_download_mgr.list_jobs(), "ts": time.time()}
+            self.wfile.write(f"data: {json.dumps(init_payload)}\n\n".encode("utf-8"))
+            self.wfile.flush()
+            deadline = time.time() + 120.0
+            while time.time() < deadline:
+                try:
+                    ev = sub_q.get(timeout=5.0)
+                    self.wfile.write(f"data: {json.dumps(ev)}\n\n".encode("utf-8"))
+                    self.wfile.flush()
+                except queue.Empty:
+                    # Heartbeat comment to keep stream alive and detect client disconnect
+                    self.wfile.write(b": keepalive\n\n")
+                    self.wfile.flush()
+        except Exception as exc:
+            log_bridge(f"[HubQueueSSE] Stream closed: {exc}")
+        finally:
+            _hub_download_mgr.unsubscribe(sub_q)
 
     def _handle_pull_model(self, body: Dict[str, Any]) -> None:
         """Stream model download progress back to frontend via SSE."""

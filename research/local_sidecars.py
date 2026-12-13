@@ -651,6 +651,8 @@ class SidecarRuntimeManager:
         self.storage_root = Path(str(storage_root)) if storage_root else None
         self.extra_roots: List[Path] = [Path(str(r)) for r in (extra_roots or []) if str(r or "").strip()]
         self._llama_proc: Optional[subprocess.Popen] = None
+        self._active_model_path: Optional[Path] = None
+        self._active_mmproj_path: Optional[Path] = None
         self._last_llama_used_ts: float = 0.0
         self._idle_reaper_started: bool = False
 
@@ -733,6 +735,8 @@ class SidecarRuntimeManager:
                 except Exception:
                     pass
         self._llama_proc = None
+        self._active_model_path = None
+        self._active_mmproj_path = None
 
     def _gguf_search_dirs(self) -> List[Path]:
         dirs = [get_gguf_models_dir(self.storage_root)]
@@ -780,7 +784,39 @@ class SidecarRuntimeManager:
                     "runtime": meta.get("runtime", "llama.cpp") if meta else "llama.cpp",
                     "model_type": "text",
                     "category": "Coding & Agentic Reasoning (Ternary 27B)",
+                    "mmproj_path": "",
+                    "external": False,
                 })
+        # Merge externally indexed GGUF models from ~/.pai/gguf_index.json
+        try:
+            try:
+                from research import model_hub
+            except ModuleNotFoundError:
+                import model_hub  # type: ignore[no-redef]
+            for im in model_hub.LocalGGUFIndexer().list_indexed_models():
+                iname = str(im.get("name") or "").strip()
+                ipath = str(im.get("path") or "").strip()
+                if not iname or not ipath or not Path(ipath).is_file():
+                    continue
+                if ingest._is_symlink_or_reparse(ipath):
+                    continue
+                if iname.lower() in seen:
+                    continue
+                seen.add(iname.lower())
+                out.append({
+                    "name": iname,
+                    "path": ipath,
+                    "size_gb": round(float(im.get("size_gb") or 0.0), 2),
+                    "runtime": str(im.get("preferred_runtime") or im.get("runtime") or "llama.cpp"),
+                    "model_type": "text",
+                    "category": f"Local GGUF ({im.get('quantization') or 'GGUF'})",
+                    "quantization": im.get("quantization") or "GGUF",
+                    "mmproj_path": str(im.get("mmproj_path") or ""),
+                    "watch_folder": str(im.get("watch_folder") or ""),
+                    "external": True,
+                })
+        except Exception:
+            pass
         return out
 
     def list_installed_local_image_models(self) -> List[Dict[str, Any]]:
@@ -814,16 +850,40 @@ class SidecarRuntimeManager:
                 })
         return out
 
-    def ensure_llama_server(self, model_path: Optional[Path] = None, timeout: float = 45.0) -> Tuple[bool, str]:
-        """Ensures local llama-server is running on loopback after Gate 3 admission check."""
+    def ensure_llama_server(
+        self,
+        model_path: Optional[Path] = None,
+        timeout: float = 45.0,
+        mmproj_path: Optional[Path] = None,
+    ) -> Tuple[bool, str]:
+        """Ensures local llama-server is running on loopback with explicit model & optional --mmproj projector."""
+        target_gguf = Path(model_path) if model_path is not None else None
+        target_mmproj = Path(mmproj_path) if mmproj_path else None
+
+        if target_gguf is None:
+            installed = self.list_installed_gguf_models()
+            if not installed:
+                return False, "No GGUF model installed."
+            target_gguf = Path(installed[0]["path"])
+            if target_mmproj is None and installed[0].get("mmproj_path"):
+                target_mmproj = Path(str(installed[0]["mmproj_path"]))
+
+        same_model = (
+            self._active_model_path is not None
+            and str(self._active_model_path) == str(target_gguf)
+            and str(self._active_mmproj_path or "") == str(target_mmproj or "")
+        )
         if self.is_llama_server_running(timeout=0.8):
-            return True, "llama.cpp sidecar already running on 127.0.0.1:11435."
+            if same_model or (self._active_model_path is None and model_path is None):
+                return True, "llama.cpp sidecar already running on 127.0.0.1:11435."
+            # Switching models or projectors: stop current llama-server cleanly first
+            self.stop_llama_server()
 
         parsed = urllib.parse.urlsplit(self.llama_endpoint)
         port = str(parsed.port or 11435)
 
-        # If a previously spawned server is still warming up, wait for it instead of double-spawning
-        if self._llama_proc is not None and self._llama_proc.poll() is None:
+        # If a previously spawned server for the same model is still warming up, wait instead of double-spawning
+        if same_model and self._llama_proc is not None and self._llama_proc.poll() is None:
             deadline = time.time() + max(5.0, timeout)
             while time.time() < deadline:
                 if self.is_llama_server_running(timeout=0.6):
@@ -831,13 +891,6 @@ class SidecarRuntimeManager:
                 if self._llama_proc.poll() is not None:
                     break
                 time.sleep(0.5)
-
-        target_gguf = model_path
-        if target_gguf is None:
-            installed = self.list_installed_gguf_models()
-            if not installed:
-                return False, "No GGUF model installed."
-            target_gguf = Path(installed[0]["path"])
 
         is_ternary = "ptq1" in target_gguf.name.lower()
         bin_path = find_llama_server_binary(ternary_fork=is_ternary)
@@ -849,6 +902,10 @@ class SidecarRuntimeManager:
 
         if not target_gguf.is_file() or ingest._is_symlink_or_reparse(str(target_gguf)):
             return False, "Invalid or symlinked GGUF model path rejected."
+
+        if target_mmproj is not None:
+            if not target_mmproj.is_file() or ingest._is_symlink_or_reparse(str(target_mmproj)):
+                return False, "Invalid or symlinked mmproj projector path rejected."
 
         size_gb = max(1.0, target_gguf.stat().st_size / (1024 ** 3))
         # Pre-inference memory reclaim: evict idle Ollama models & trim buffers before checking admission
@@ -881,6 +938,8 @@ class SidecarRuntimeManager:
             "--threads", str(phys_threads),
             "--reasoning-budget", "512",
         ]
+        if target_mmproj is not None:
+            cmd.extend(["--mmproj", str(target_mmproj)])
         if adm.get("cache_ram_mb"):
             cmd.extend(["--cache-ram", str(int(adm["cache_ram_mb"]))])
         if adm.get("fit_target_mb"):
@@ -894,6 +953,8 @@ class SidecarRuntimeManager:
                 stderr=subprocess.DEVNULL,
                 creationflags=flags,
             )
+            self._active_model_path = target_gguf
+            self._active_mmproj_path = target_mmproj
             self._last_llama_used_ts = time.time()
             self._start_idle_reaper()
         except Exception as exc:
@@ -905,6 +966,8 @@ class SidecarRuntimeManager:
                 self._last_llama_used_ts = time.time()
                 return True, f"Started llama-server on 127.0.0.1:{port} ({adm['fit_mode']}, ngl={adm['recommended_gpu_layers']}, ctx={adm['recommended_ctx_size']})."
             if self._llama_proc.poll() is not None:
+                self._active_model_path = None
+                self._active_mmproj_path = None
                 return False, "llama-server exited during startup (check model compatibility / RAM)."
             time.sleep(0.5)
         return False, "Timed out waiting for llama-server loopback readiness."
@@ -929,15 +992,34 @@ class SidecarRuntimeManager:
         on_token: Optional[Any] = None,
         on_reasoning: Optional[Any] = None,
         abort_fn: Optional[Any] = None,
+        model_path: Optional[Path] = None,
+        mmproj_path: Optional[Path] = None,
     ) -> Tuple[bool, str]:
         """Queries loopback llama.cpp via SSE streaming with per-token stall tolerance & 503/500 resilience."""
         endpoint = _validate_loopback_url(self.llama_endpoint) + "/v1/chat/completions"
-        if not self.is_llama_server_running(timeout=0.8):
+        resolved_model_path = Path(model_path) if model_path is not None else None
+        resolved_mmproj_path = Path(mmproj_path) if mmproj_path is not None else None
+        if resolved_model_path is None:
             installed = self.list_installed_gguf_models()
-            matched = next((m for m in installed if m["name"] == model_name.lower()), installed[0] if installed else None)
-            if not matched:
-                return False, f"Model '{model_name}' not installed in ~/.pai/models/gguf/."
-            ok_up, msg_up = self.ensure_llama_server(model_path=Path(matched["path"]), timeout=50.0)
+            matched = next((m for m in installed if m["name"].lower() == model_name.lower()), installed[0] if installed else None)
+            if matched:
+                resolved_model_path = Path(matched["path"])
+                if resolved_mmproj_path is None and matched.get("mmproj_path"):
+                    resolved_mmproj_path = Path(str(matched["mmproj_path"]))
+
+        needs_switch = (
+            resolved_model_path is not None
+            and self._active_model_path is not None
+            and str(self._active_model_path) != str(resolved_model_path)
+        )
+        if not self.is_llama_server_running(timeout=0.8) or needs_switch:
+            if resolved_model_path is None:
+                return False, f"Model '{model_name}' not installed in ~/.pai/models/gguf/ or indexed watch folders."
+            ok_up, msg_up = self.ensure_llama_server(
+                model_path=resolved_model_path,
+                mmproj_path=resolved_mmproj_path,
+                timeout=50.0,
+            )
             if not ok_up:
                 return False, msg_up
 

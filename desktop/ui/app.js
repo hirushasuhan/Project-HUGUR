@@ -838,7 +838,12 @@ function switchTab(tab) {
     }
   });
 
-  if (tab === "models") loadInstalledModels();
+  if (tab === "models") {
+    loadInstalledModels();
+    if (typeof loadHubSearch === "function") loadHubSearch();
+    if (typeof loadHubWatchFolders === "function") loadHubWatchFolders();
+    if (typeof loadHubQueue === "function") loadHubQueue();
+  }
   if (tab === "cloud") loadCloudModels();
   if (tab === "projects") {
     loadProjects();
@@ -7465,7 +7470,15 @@ function setupFineTuneLab() {
 
 // 6. Models Management & Recommended Models
 function setupModels() {
-  btnRefreshModels.addEventListener("click", loadInstalledModels);
+  if (btnRefreshModels) {
+    btnRefreshModels.addEventListener("click", () => {
+      loadInstalledModels();
+      if (typeof loadHubWatchFolders === "function") loadHubWatchFolders();
+    });
+  }
+  if (typeof initModelHub === "function") {
+    initModelHub();
+  }
 
   const btnRefreshRec = document.getElementById("btn-refresh-recommended");
   if (btnRefreshRec) {
@@ -7819,21 +7832,23 @@ function setupModels() {
     });
   }
 
-  btnPullModel.addEventListener("click", () => {
-    const name = pullModelNameInput.value.trim();
-    if (!name) {
-      showToast("Please enter a model name or tag (e.g. deepseek-r1:1.5b)", "warning");
-      return;
-    }
-    const targetPath = document.getElementById("pull-model-target-path")?.value.trim() || "";
-    openModelInstallModal({
-      tag: name,
-      name: name,
-      size: "Variable (Depends on model weights)",
-      desc: "Custom open-weight model pulled from Ollama library or HuggingFace.",
-      targetPath: targetPath,
-    }, true);
-  });
+  if (btnPullModel) {
+    btnPullModel.addEventListener("click", () => {
+      const name = pullModelNameInput ? pullModelNameInput.value.trim() : "";
+      if (!name) {
+        showToast("Please enter a model name or tag (e.g. deepseek-r1:1.5b)", "warning");
+        return;
+      }
+      const targetPath = document.getElementById("pull-model-target-path")?.value.trim() || "";
+      openModelInstallModal({
+        tag: name,
+        name: name,
+        size: "Variable (Depends on model weights)",
+        desc: "Custom open-weight model pulled from Ollama library or HuggingFace.",
+        targetPath: targetPath,
+      }, true);
+    });
+  }
 }
 
 async function loadModelStoragePath() {
@@ -7880,13 +7895,19 @@ async function loadInstalledModels() {
 }
 
 function renderInstalledModels(models) {
+  if (!installedModelsList) return;
   installedModelsList.innerHTML = "";
-  if (!models || models.length === 0) {
-    installedModelsList.innerHTML = `<div class="text-muted">No models detected. Download a recommended model below.</div>`;
+  const managedModels = (models || []).filter((m) => !m.external);
+  const badgeEl = document.getElementById("hub-local-count-badge");
+  if (badgeEl) {
+    badgeEl.textContent = String((models || []).length);
+  }
+  if (managedModels.length === 0) {
+    installedModelsList.innerHTML = `<div class="hub-empty-state">No Ollama or managed models installed yet. Browse Discover or pull a tag in Download Queue.</div>`;
     return;
   }
 
-  models.forEach((m) => {
+  managedModels.forEach((m) => {
     const card = document.createElement("div");
     card.className = `model-card ${m.is_active ? "active" : ""}`;
     card.innerHTML = `
@@ -14042,4 +14063,713 @@ function setupMemoryOptimizer() {
   if (!_memOptTimer) {
     _memOptTimer = setInterval(() => refreshMemoryOptimizerPill(false), 20000);
   }
+}
+
+// ============================================================================
+// Unified Multi-Registry Model Hub Controller
+// ============================================================================
+
+const _hubState = {
+  activeTab: "discover",
+  query: "",
+  registry: "all",
+  capability: "all",
+  fitsHardware: false,
+  models: [],
+  selectedModelId: null,
+  selectedRegistry: null,
+  selectedDetail: null,
+  selectedQuantIdx: 0,
+  includeMmproj: false,
+  targetRuntime: "llama.cpp",
+  watchFolders: [],
+  detectedFolders: [],
+  indexedModels: [],
+  queueJobs: [],
+  searchTimer: null,
+  queuePollTimer: null,
+};
+
+function _formatDownloads(n) {
+  const num = Number(n || 0);
+  if (num >= 1000000) return `${(num / 1000000).toFixed(1)}M`;
+  if (num >= 1000) return `${(num / 1000).toFixed(1)}k`;
+  return String(num);
+}
+
+function _formatBytesShort(bytes) {
+  const b = Number(bytes || 0);
+  if (b >= 1024 ** 3) return `${(b / (1024 ** 3)).toFixed(2)} GB`;
+  if (b >= 1024 ** 2) return `${(b / (1024 ** 2)).toFixed(1)} MB`;
+  if (b >= 1024) return `${(b / 1024).toFixed(0)} KB`;
+  return `${b} B`;
+}
+
+function switchHubTab(tabName) {
+  _hubState.activeTab = tabName;
+  document.querySelectorAll(".hub-tab-btn").forEach((btn) => {
+    const active = btn.dataset.hubTab === tabName;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-selected", String(active));
+  });
+  document.querySelectorAll(".hub-tab-panel").forEach((panel) => {
+    panel.classList.toggle("active", panel.id === `hub-panel-${tabName}`);
+  });
+  if (tabName === "local") {
+    loadHubWatchFolders();
+    loadInstalledModels();
+  } else if (tabName === "queue") {
+    loadHubQueue();
+  } else if (tabName === "discover" && _hubState.models.length === 0) {
+    loadHubSearch();
+  }
+}
+
+function initModelHub() {
+  document.querySelectorAll(".hub-tab-btn").forEach((btn) => {
+    btn.addEventListener("click", () => switchHubTab(btn.dataset.hubTab));
+  });
+
+  const searchInput = document.getElementById("hub-search-input");
+  if (searchInput) {
+    searchInput.addEventListener("input", () => {
+      _hubState.query = searchInput.value.trim();
+      if (_hubState.searchTimer) clearTimeout(_hubState.searchTimer);
+      _hubState.searchTimer = setTimeout(() => loadHubSearch(), 260);
+    });
+  }
+
+  document.querySelectorAll("#hub-registry-filter .hub-seg-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("#hub-registry-filter .hub-seg-btn").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      _hubState.registry = btn.dataset.registry || "all";
+      loadHubSearch();
+    });
+  });
+
+  const capSelect = document.getElementById("hub-capability-filter");
+  if (capSelect) {
+    capSelect.addEventListener("change", () => {
+      _hubState.capability = capSelect.value || "all";
+      loadHubSearch();
+    });
+  }
+
+  const hwToggle = document.getElementById("hub-fits-hardware-toggle");
+  if (hwToggle) {
+    hwToggle.addEventListener("click", () => {
+      _hubState.fitsHardware = !_hubState.fitsHardware;
+      hwToggle.setAttribute("aria-checked", String(_hubState.fitsHardware));
+      loadHubSearch();
+    });
+  }
+
+  const btnImport = document.getElementById("btn-hub-import-folder");
+  const btnAddWatch = document.getElementById("btn-hub-add-watch-folder");
+  [btnImport, btnAddWatch].forEach((btn) => {
+    if (btn) {
+      btn.addEventListener("click", () => promptAndAddWatchFolder());
+    }
+  });
+
+  const btnReindex = document.getElementById("btn-hub-reindex");
+  if (btnReindex) {
+    btnReindex.addEventListener("click", async () => {
+      btnReindex.disabled = true;
+      btnReindex.textContent = "Indexing...";
+      try {
+        const res = await fetch(`${API_BASE}/api/hub/reindex`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ force: false }),
+        });
+        const data = await res.json();
+        if (data.success) {
+          showToast(
+            `Indexed ${data.total_models} GGUF models (${data.parsed} parsed, ${data.skipped_unchanged} cached).`,
+            "success",
+            "GGUF Index Updated"
+          );
+          await loadHubWatchFolders();
+          await loadInstalledModels();
+        }
+      } catch (err) {
+        showToast(`Re-index failed: ${err.message}`, "error");
+      } finally {
+        btnReindex.disabled = false;
+        btnReindex.textContent = "Re-index";
+      }
+    });
+  }
+
+  const btnRefreshQueue = document.getElementById("btn-hub-refresh-queue");
+  if (btnRefreshQueue) {
+    btnRefreshQueue.addEventListener("click", () => loadHubQueue());
+  }
+
+  loadHubSearch();
+  loadHubWatchFolders();
+  loadHubQueue();
+}
+
+async function promptAndAddWatchFolder() {
+  let pickedPath = "";
+  try {
+    if (typeof openNativeFolderDialog === "function") {
+      const picked = await openNativeFolderDialog("Select GGUF Model Watch Folder", "");
+      if (picked && picked.path) pickedPath = picked.path;
+    }
+  } catch (e) {
+    // Fallback to prompt when running in browser preview
+  }
+  if (!pickedPath) {
+    const manual = await showPaiPrompt({
+      title: "Add GGUF Watch Folder",
+      badge: "Local Library",
+      message: "Enter the full path to a local folder containing GGUF model files (e.g. ~/.lmstudio/models):",
+      placeholder: "~/.lmstudio/models",
+      confirmText: "Add Folder",
+    });
+    if (!manual || !String(manual).trim()) return;
+    pickedPath = String(manual).trim();
+  }
+  await addHubWatchFolder(pickedPath, "");
+}
+
+async function addHubWatchFolder(folderPath, label = "") {
+  try {
+    const res = await fetch(`${API_BASE}/api/hub/watch_folders`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "add", path: folderPath, label }),
+    });
+    const data = await res.json();
+    if (data.success) {
+      const cnt = data.scan ? data.scan.total_models : 0;
+      showToast(`Connected watch folder (${cnt} GGUF models indexed).`, "success", "Folder Imported");
+      switchHubTab("local");
+      await loadHubWatchFolders();
+      await loadInstalledModels();
+    } else {
+      showToast(data.error || "Could not add watch folder.", "error");
+    }
+  } catch (err) {
+    showToast(`Failed to add watch folder: ${err.message}`, "error");
+  }
+}
+
+async function loadHubSearch() {
+  const listEl = document.getElementById("hub-model-list");
+  const offlineBanner = document.getElementById("hub-offline-banner");
+  if (!listEl) return;
+
+  const qs = new URLSearchParams({
+    q: _hubState.query,
+    registry: _hubState.registry,
+    capability: _hubState.capability,
+    fits_hardware: _hubState.fitsHardware ? "1" : "0",
+    limit: "30",
+  });
+
+  try {
+    const res = await fetch(`${API_BASE}/api/hub/search?${qs.toString()}`);
+    const data = await res.json();
+    if (!data.success) {
+      listEl.innerHTML = `<div class="hub-empty-state">${escapeHtml(data.error || "Search failed.")}</div>`;
+      return;
+    }
+    if (offlineBanner) {
+      offlineBanner.classList.toggle("hidden", !data.offline);
+    }
+    _hubState.models = data.models || [];
+    renderHubModelList(_hubState.models);
+    if (_hubState.models.length > 0) {
+      const stillPresent = _hubState.models.find((m) => m.id === _hubState.selectedModelId && m.registry === _hubState.selectedRegistry);
+      const target = stillPresent || _hubState.models[0];
+      selectHubModel(target);
+    } else {
+      const insp = document.getElementById("hub-model-inspector");
+      if (insp) {
+        insp.innerHTML = `<div class="hub-inspector-empty">No models matched your current search &amp; hardware filters.</div>`;
+      }
+    }
+  } catch (err) {
+    listEl.innerHTML = `<div class="hub-empty-state">Error loading Model Hub: ${escapeHtml(err.message)}</div>`;
+  }
+}
+
+function renderHubModelList(models) {
+  const listEl = document.getElementById("hub-model-list");
+  if (!listEl) return;
+  listEl.innerHTML = "";
+  if (!models || models.length === 0) {
+    listEl.innerHTML = `<div class="hub-empty-state">No matching models found. Try broadening your query or disabling "Fits My Hardware".</div>`;
+    return;
+  }
+
+  models.forEach((m) => {
+    const card = document.createElement("article");
+    const isSel = m.id === _hubState.selectedModelId && m.registry === _hubState.selectedRegistry;
+    card.className = `hub-model-card${isSel ? " selected" : ""}`;
+    card.dataset.modelId = m.id;
+
+    const fit = m.fit || { fit_badge: "CPU OFFLOAD", fit_level: "muted" };
+    const regLabel = m.registry === "huggingface" ? "Hugging Face" : "Ollama";
+    const countWord = m.registry === "ollama" ? "pulls" : "downloads";
+
+    card.innerHTML = `
+      <div class="hub-model-card-top">
+        <div style="min-width:0;">
+          <h4 class="hub-model-title">${escapeHtml(m.name || m.id)}</h4>
+          <div class="hub-model-meta">
+            <span class="hub-pill">${escapeHtml(regLabel)}</span>
+            <span class="hub-pill mono">${escapeHtml(m.params || "—")}</span>
+            <span class="text-muted font-mono">${escapeHtml(_formatDownloads(m.downloads))} ${countWord}</span>
+          </div>
+        </div>
+        <span class="hub-fit-badge ${escapeHtml(fit.fit_level || "muted")}">${escapeHtml(fit.fit_badge || "CPU OFFLOAD")}</span>
+      </div>
+    `;
+    card.addEventListener("click", () => selectHubModel(m));
+    listEl.appendChild(card);
+  });
+}
+
+async function selectHubModel(modelSummary) {
+  _hubState.selectedModelId = modelSummary.id;
+  _hubState.selectedRegistry = modelSummary.registry;
+  _hubState.selectedQuantIdx = 0;
+  _hubState.includeMmproj = false;
+  _hubState.targetRuntime = modelSummary.registry === "ollama" ? "ollama" : "llama.cpp";
+
+  document.querySelectorAll(".hub-model-card").forEach((c) => {
+    c.classList.toggle("selected", c.dataset.modelId === modelSummary.id);
+  });
+
+  const insp = document.getElementById("hub-model-inspector");
+  if (!insp) return;
+  insp.innerHTML = `<div class="hub-inspector-empty">Inspecting ${escapeHtml(modelSummary.name || modelSummary.id)}...</div>`;
+
+  try {
+    const qs = new URLSearchParams({ id: modelSummary.id, registry: modelSummary.registry });
+    const res = await fetch(`${API_BASE}/api/hub/model_detail?${qs.toString()}`);
+    const data = await res.json();
+    if (data.success && data.model) {
+      _hubState.selectedDetail = data.model;
+      renderHubInspector(data.model);
+    } else {
+      _hubState.selectedDetail = modelSummary;
+      renderHubInspector(modelSummary);
+    }
+  } catch (err) {
+    _hubState.selectedDetail = modelSummary;
+    renderHubInspector(modelSummary);
+  }
+}
+
+function renderHubInspector(detail) {
+  const insp = document.getElementById("hub-model-inspector");
+  if (!insp) return;
+
+  const quants = detail.quantizations || [];
+  const activeQuant = quants[_hubState.selectedQuantIdx] || quants[0] || null;
+  const fit = (activeQuant && activeQuant.fit) || detail.fit || {
+    fit_badge: "CPU OFFLOAD",
+    fit_level: "muted",
+    gpu_layers: 0,
+    total_layers: detail.num_layers || 32,
+    estimated_vram_gb: 0,
+  };
+  const mmprojs = detail.mmproj_files || [];
+  const ctxK = detail.native_ctx ? `${Math.round(Number(detail.native_ctx) / 1024)}K ctx` : "8K ctx";
+  const archLine = `${detail.arch || "llama"} · ${detail.num_layers || fit.total_layers || 32} layers · ${ctxK}`;
+  const fitSummary = `${fit.fit_badge || "CPU OFFLOAD"} · ${fit.gpu_layers || 0}/${fit.total_layers || 32} GPU layers · ${fit.estimated_vram_gb || 0} GB VRAM`;
+
+  let quantHtml = "";
+  if (quants.length > 0) {
+    quantHtml = quants.map((q, idx) => {
+      const checked = idx === _hubState.selectedQuantIdx;
+      const shardNote = q.shard_count && q.shard_count > 1 ? ` (${q.shard_count} shards)` : "";
+      const sizeStr = q.size_gb ? `${q.size_gb} GB` : (q.size_bytes ? _formatBytesShort(q.size_bytes) : "—");
+      return `
+        <label class="hub-quant-option${checked ? " active" : ""}">
+          <span class="hub-quant-left">
+            <input type="radio" name="hub-quant-radio" value="${idx}" ${checked ? "checked" : ""} />
+            <span>${escapeHtml(q.quant || "GGUF")}${escapeHtml(shardNote)}</span>
+          </span>
+          <span class="text-muted">${escapeHtml(sizeStr)}</span>
+        </label>
+      `;
+    }).join("");
+  } else {
+    quantHtml = `<div class="text-xs text-muted">No GGUF quantization files listed.</div>`;
+  }
+
+  const mmprojHtml = mmprojs.length > 0
+    ? `<label class="hub-mmproj-check">
+         <input type="checkbox" id="hub-mmproj-checkbox" ${_hubState.includeMmproj ? "checked" : ""} />
+         <span>Include mmproj vision projector (${escapeHtml(mmprojs[0].filename)}${mmprojs[0].size_gb ? ` · ${mmprojs[0].size_gb} GB` : ""})</span>
+       </label>`
+    : `<label class="hub-mmproj-check" style="opacity:0.55;">
+         <input type="checkbox" id="hub-mmproj-checkbox" disabled />
+         <span>Include mmproj vision projector (none in repo)</span>
+       </label>`;
+
+  const ctaLabel = detail.registry === "ollama" ? "Pull with Ollama" : "Queue Download";
+
+  insp.innerHTML = `
+    <div>
+      <h3 class="hub-inspector-title">${escapeHtml(detail.name || detail.id)}</h3>
+      <div class="hub-inspector-arch">${escapeHtml(archLine)}</div>
+    </div>
+
+    <div class="hub-fit-readout ${escapeHtml(fit.fit_level || "muted")}" id="hub-inspector-fit-box">
+      ${escapeHtml(fitSummary)}
+    </div>
+
+    <div>
+      <span class="hub-field-label">Quantization Variant</span>
+      <div class="hub-quant-list" role="radiogroup" aria-label="Quantization Variants">
+        ${quantHtml}
+      </div>
+    </div>
+
+    ${mmprojHtml}
+
+    <div>
+      <label class="hub-field-label" for="hub-runtime-select">Target Runtime</label>
+      <select id="hub-runtime-select" class="hub-select" style="width:100%;">
+        <option value="llama.cpp" ${_hubState.targetRuntime === "llama.cpp" ? "selected" : ""}>llama.cpp</option>
+        <option value="ollama" ${_hubState.targetRuntime === "ollama" ? "selected" : ""}>Ollama</option>
+      </select>
+    </div>
+
+    <div class="hub-inspector-footer">
+      <button type="button" id="btn-hub-queue-download" class="hub-primary-cta">${escapeHtml(ctaLabel)}</button>
+    </div>
+  `;
+
+  insp.querySelectorAll('input[name="hub-quant-radio"]').forEach((radio) => {
+    radio.addEventListener("change", () => {
+      _hubState.selectedQuantIdx = Number(radio.value) || 0;
+      renderHubInspector(detail);
+    });
+  });
+
+  const mmChk = document.getElementById("hub-mmproj-checkbox");
+  if (mmChk && !mmChk.disabled) {
+    mmChk.addEventListener("change", () => {
+      _hubState.includeMmproj = Boolean(mmChk.checked);
+    });
+  }
+
+  const rtSel = document.getElementById("hub-runtime-select");
+  if (rtSel) {
+    rtSel.addEventListener("change", () => {
+      _hubState.targetRuntime = rtSel.value || "llama.cpp";
+    });
+  }
+
+  const btnQueue = document.getElementById("btn-hub-queue-download");
+  if (btnQueue) {
+    btnQueue.addEventListener("click", () => handleHubQueueAction(detail));
+  }
+}
+
+async function handleHubQueueAction(detail) {
+  const quants = detail.quantizations || [];
+  const chosen = quants[_hubState.selectedQuantIdx] || quants[0] || null;
+
+  if (detail.registry === "ollama") {
+    const tag = (chosen && chosen.tag) || detail.id;
+    openModelInstallModal({
+      tag,
+      name: tag,
+      size: chosen && chosen.size_gb ? `${chosen.size_gb} GB` : `${detail.size_gb || 4.7} GB`,
+      desc: detail.desc || "Ollama library model",
+    }, true);
+    return;
+  }
+
+  if (!chosen || !Array.isArray(chosen.shards) || chosen.shards.length === 0) {
+    showToast("No downloadable GGUF shards found for this variant.", "warning");
+    return;
+  }
+
+  const files = chosen.shards.map((s) => ({
+    filename: s.filename,
+    url: s.url,
+    size_bytes: s.size_bytes || 0,
+    sha256: s.sha256 || "",
+    is_mmproj: false,
+  }));
+
+  if (_hubState.includeMmproj && Array.isArray(detail.mmproj_files) && detail.mmproj_files.length > 0) {
+    const mp = detail.mmproj_files[0];
+    files.push({
+      filename: mp.filename,
+      url: mp.url,
+      size_bytes: mp.size_bytes || 0,
+      sha256: mp.sha256 || "",
+      is_mmproj: true,
+    });
+  }
+
+  try {
+    const res = await fetch(`${API_BASE}/api/hub/queue`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "enqueue",
+        model_id: detail.id,
+        registry: detail.registry,
+        quantization: chosen.quant || "GGUF",
+        runtime: _hubState.targetRuntime,
+        files,
+      }),
+    });
+    const data = await res.json();
+    if (data.success) {
+      showToast(`Queued ${detail.id} (${chosen.quant || "GGUF"}) for download.`, "success", "Download Queued");
+      switchHubTab("queue");
+      await loadHubQueue();
+    } else {
+      showToast(data.error || "Could not queue download.", "error");
+    }
+  } catch (err) {
+    showToast(`Download queue error: ${err.message}`, "error");
+  }
+}
+
+async function loadHubWatchFolders() {
+  try {
+    const res = await fetch(`${API_BASE}/api/hub/watch_folders`);
+    const data = await res.json();
+    if (!data.success) return;
+    _hubState.watchFolders = data.watch_folders || [];
+    _hubState.detectedFolders = data.detected_folders || [];
+    _hubState.indexedModels = data.models || [];
+    renderHubWatchFolders();
+    renderHubIndexedModels();
+  } catch (err) {
+    console.error("Error loading watch folders:", err);
+  }
+}
+
+function renderHubWatchFolders() {
+  const chipsEl = document.getElementById("hub-watch-folders-list");
+  const detEl = document.getElementById("hub-detected-folders-bar");
+  if (chipsEl) {
+    chipsEl.innerHTML = "";
+    if (_hubState.watchFolders.length === 0) {
+      chipsEl.innerHTML = `<span class="text-xs text-muted">No watch folders connected yet. Click "+ Add Watch Folder" or import LM Studio models.</span>`;
+    } else {
+      _hubState.watchFolders.forEach((wf) => {
+        const chip = document.createElement("div");
+        chip.className = "hub-watch-chip";
+        chip.innerHTML = `
+          <span class="font-mono">${escapeHtml(wf.label || wf.path)}</span>
+          <span class="hub-pill mono">${wf.model_count || 0}</span>
+          <button type="button" class="btn btn-secondary btn-xs btn-unlink-wf" title="Unlink folder from index (never deletes disk files)">Unlink</button>
+        `;
+        chip.querySelector(".btn-unlink-wf").addEventListener("click", async () => {
+          const res = await fetch(`${API_BASE}/api/hub/watch_folders`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ action: "remove", path: wf.path }),
+          });
+          const data = await res.json();
+          if (data.success) {
+            showToast(`Unlinked watch folder (disk files untouched).`, "info", "Watch Folder Removed");
+            await loadHubWatchFolders();
+            await loadInstalledModels();
+          }
+        });
+        chipsEl.appendChild(chip);
+      });
+    }
+  }
+
+  if (detEl) {
+    const connectedSet = new Set(_hubState.watchFolders.map((w) => String(w.path || "").toLowerCase()));
+    const unconnected = _hubState.detectedFolders.filter((d) => !connectedSet.has(String(d.path || "").toLowerCase()));
+    if (unconnected.length === 0) {
+      detEl.classList.add("hidden");
+      detEl.innerHTML = "";
+    } else {
+      detEl.classList.remove("hidden");
+      detEl.innerHTML = "";
+      const first = unconnected[0];
+      const msg = document.createElement("span");
+      msg.textContent = `Detected existing ${first.label} library: ${first.path}`;
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn btn-primary btn-xs";
+      btn.textContent = `Import ${first.label} (1-Click)`;
+      btn.addEventListener("click", () => addHubWatchFolder(first.path, first.label));
+      detEl.appendChild(msg);
+      detEl.appendChild(btn);
+    }
+  }
+}
+
+function renderHubIndexedModels() {
+  const grid = document.getElementById("hub-indexed-gguf-list");
+  const summary = document.getElementById("hub-indexed-summary");
+  if (summary) summary.textContent = `${_hubState.indexedModels.length} indexed`;
+  if (!grid) return;
+  grid.innerHTML = "";
+
+  if (_hubState.indexedModels.length === 0) {
+    grid.innerHTML = `<div class="hub-empty-state">No external GGUF models indexed yet. Add a watch folder above to discover local .gguf files.</div>`;
+    return;
+  }
+
+  _hubState.indexedModels.forEach((m) => {
+    const fit = m.fit || { fit_badge: "CPU OFFLOAD", fit_level: "muted" };
+    const ctxK = m.native_ctx ? `${Math.round(Number(m.native_ctx) / 1024)}K ctx` : "8K ctx";
+    const card = document.createElement("div");
+    card.className = "hub-local-card";
+    card.innerHTML = `
+      <div class="hub-model-card-top">
+        <div style="min-width:0;">
+          <h4 class="hub-model-title">${escapeHtml(m.name)}</h4>
+          <div class="hub-model-meta">
+            <span class="hub-pill mono">${escapeHtml(m.quantization || "GGUF")}</span>
+            <span class="hub-pill mono">${escapeHtml(String(m.size_gb || 0))} GB</span>
+            <span class="hub-pill mono">${escapeHtml(ctxK)}</span>
+            ${m.mmproj_path ? `<span class="hub-pill mono">mmproj</span>` : ""}
+            ${m.shard_count > 1 ? `<span class="hub-pill mono">${m.shard_count} shards</span>` : ""}
+          </div>
+        </div>
+        <span class="hub-fit-badge ${escapeHtml(fit.fit_level || "muted")}">${escapeHtml(fit.fit_badge || "CPU OFFLOAD")}</span>
+      </div>
+      <div class="text-xs text-muted font-mono" style="word-break:break-all;">${escapeHtml(m.path || "")}</div>
+      <div class="hub-local-card-actions">
+        <select class="hub-select hub-local-runtime-sel" aria-label="Runtime for ${escapeHtml(m.name)}">
+          <option value="llama.cpp" ${(m.preferred_runtime || "llama.cpp") === "llama.cpp" ? "selected" : ""}>llama.cpp</option>
+          <option value="ollama" ${m.preferred_runtime === "ollama" ? "selected" : ""}>Ollama</option>
+        </select>
+        <button type="button" class="btn btn-primary btn-xs btn-use-indexed-model">Use in Chat</button>
+      </div>
+    `;
+
+    card.querySelector(".hub-local-runtime-sel").addEventListener("change", async (e) => {
+      const rt = e.target.value;
+      const res = await fetch(`${API_BASE}/api/hub/watch_folders`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "set_runtime", model: m.name, runtime: rt }),
+      });
+      const data = await res.json();
+      if (data.success) {
+        showToast(`Runtime for ${m.name} set to ${rt}.`, "success", "Runtime Updated");
+      }
+    });
+
+    card.querySelector(".btn-use-indexed-model").addEventListener("click", async () => {
+      await switchModel(m.name);
+      showToast(`Activated ${m.name} for Chat.`, "success", "Model Switched");
+    });
+
+    grid.appendChild(card);
+  });
+}
+
+async function loadHubQueue() {
+  try {
+    const res = await fetch(`${API_BASE}/api/hub/queue`);
+    const data = await res.json();
+    if (!data.success) return;
+    _hubState.queueJobs = data.jobs || [];
+    renderHubQueue(_hubState.queueJobs);
+
+    const activeCount = _hubState.queueJobs.filter((j) => ["queued", "downloading", "verifying"].includes(j.status)).length;
+    const badge = document.getElementById("hub-queue-count-badge");
+    if (badge) badge.textContent = String(activeCount || _hubState.queueJobs.length);
+
+    if (activeCount > 0 && !_hubState.queuePollTimer) {
+      _hubState.queuePollTimer = setInterval(() => loadHubQueue(), 1200);
+    } else if (activeCount === 0 && _hubState.queuePollTimer) {
+      clearInterval(_hubState.queuePollTimer);
+      _hubState.queuePollTimer = null;
+    }
+  } catch (err) {
+    console.error("Error loading hub queue:", err);
+  }
+}
+
+function renderHubQueue(jobs) {
+  const listEl = document.getElementById("hub-queue-list");
+  if (!listEl) return;
+  listEl.innerHTML = "";
+
+  if (!jobs || jobs.length === 0) {
+    listEl.innerHTML = `<div class="hub-empty-state">No downloads in queue. Select a model in Discover to queue a download.</div>`;
+    return;
+  }
+
+  jobs.forEach((job) => {
+    const card = document.createElement("div");
+    card.className = "hub-queue-card";
+    const pct = Math.min(100, Math.max(0, Number(job.progress_pct || 0)));
+    const statusBadgeClass = job.status === "completed" ? "good" : (job.status === "error" ? "bad" : (job.status === "paused" ? "warn" : "muted"));
+
+    const filesHtml = (job.files || []).map((f) => {
+      const shaTag = f.sha256_verified ? " · SHA-256 OK" : (f.status === "verifying" ? " · Verifying SHA-256..." : "");
+      return `<div>${escapeHtml(f.filename)} — ${escapeHtml(_formatBytesShort(f.downloaded_bytes))} / ${escapeHtml(_formatBytesShort(f.size_bytes))}${escapeHtml(shaTag)}</div>`;
+    }).join("");
+
+    const actionButtons = [];
+    if (job.status === "downloading" || job.status === "queued") {
+      actionButtons.push(`<button type="button" class="btn btn-secondary btn-xs btn-q-action" data-action="pause">Pause</button>`);
+    }
+    if (job.status === "paused" || job.status === "error") {
+      actionButtons.push(`<button type="button" class="btn btn-primary btn-xs btn-q-action" data-action="resume">Resume</button>`);
+    }
+    if (job.status !== "completed" && job.status !== "cancelled") {
+      actionButtons.push(`<button type="button" class="btn btn-secondary btn-xs text-danger btn-q-action" data-action="cancel">Cancel</button>`);
+    }
+    if (["completed", "cancelled", "error"].includes(job.status)) {
+      actionButtons.push(`<button type="button" class="btn btn-secondary btn-xs btn-q-action" data-action="remove">Dismiss</button>`);
+    }
+
+    card.innerHTML = `
+      <div class="hub-queue-top">
+        <div>
+          <strong class="font-mono" style="font-size:13px;">${escapeHtml(job.model_id)}</strong>
+          <span class="hub-pill mono" style="margin-left:6px;">${escapeHtml(job.quantization || "GGUF")}</span>
+          <span class="hub-fit-badge ${statusBadgeClass}" style="margin-left:6px;">${escapeHtml(job.status)}</span>
+        </div>
+        <div class="flex-center-gap">
+          <span class="font-mono text-xs">${pct.toFixed(1)}%</span>
+          ${actionButtons.join("")}
+        </div>
+      </div>
+      <div class="hub-queue-progress-track">
+        <div class="hub-queue-progress-fill" style="width:${pct}%"></div>
+      </div>
+      <div class="hub-queue-files">${filesHtml}</div>
+      ${job.error ? `<div class="text-xs text-danger">${escapeHtml(job.error)}</div>` : ""}
+    `;
+
+    card.querySelectorAll(".btn-q-action").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const action = btn.dataset.action;
+        await fetch(`${API_BASE}/api/hub/queue`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action, job_id: job.job_id }),
+        });
+        await loadHubQueue();
+        if (action === "resume" || job.status === "completed") {
+          loadHubWatchFolders();
+          loadInstalledModels();
+        }
+      });
+    });
+
+    listEl.appendChild(card);
+  });
 }
