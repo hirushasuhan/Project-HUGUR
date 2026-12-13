@@ -16,16 +16,16 @@ echo.
 powershell -NoProfile -Command ^
     "$ErrorActionPreference = 'Stop';" ^
     "$dir = $env:HUGUR_INSTALL_DIR;" ^
-    "if (-not $dir) { Write-Error 'HUGUR_INSTALL_DIR is empty.'; exit 1 }" ^
+    "if (-not $dir) { Write-Error 'HUGUR_INSTALL_DIR is empty.'; exit 1 };" ^
     "$rawSub = if ($env:PAI_REG_SUBKEY) { $env:PAI_REG_SUBKEY.Trim().Trim([char]34).Trim([char]39) } else { 'Environment' };" ^
     "if ($rawSub -ieq 'Environment') { $subKey = 'Environment' }" ^
     "elseif ($rawSub.StartsWith('Test_', [System.StringComparison]::OrdinalIgnoreCase) -or $rawSub.StartsWith('PAI_TEST_', [System.StringComparison]::OrdinalIgnoreCase)) { $subKey = $rawSub }" ^
-    "else { Write-Error ('Rejected non-test PAI_REG_SUBKEY: ' + $rawSub); exit 1 }" ^
+    "else { Write-Error ('Rejected non-test PAI_REG_SUBKEY: ' + $rawSub); exit 1 };" ^
     "$key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($subKey, $true);" ^
-    "if (-not $key) { Write-Error ('Cannot open HKCU:\\' + $subKey); exit 1 }" ^
+    "if (-not $key) { Write-Error ('Cannot open HKCU:\' + $subKey); exit 1 };" ^
     "$raw = $key.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames);" ^
     "$kind = try { $key.GetValueKind('Path') } catch { [Microsoft.Win32.RegistryValueKind]::ExpandString };" ^
-    "if (-not $kind -or $kind -eq [Microsoft.Win32.RegistryValueKind]::None) { $kind = [Microsoft.Win32.RegistryValueKind]::ExpandString }" ^
+    "if (-not $kind -or $kind -eq [Microsoft.Win32.RegistryValueKind]::None) { $kind = [Microsoft.Win32.RegistryValueKind]::ExpandString };" ^
     "$parts = if ($raw) { @($raw -split ';' | Where-Object { $_ }) } else { @() };" ^
     "$targetNorm = $dir.TrimEnd('\');" ^
     "$matched = $parts | Where-Object { $_.TrimEnd('\') -ieq $targetNorm -or [Environment]::ExpandEnvironmentVariables($_).TrimEnd('\') -ieq $targetNorm };" ^
@@ -35,7 +35,7 @@ powershell -NoProfile -Command ^
     "    Write-Host '[SUCCESS] HUGUR AI added to User PATH environment variable successfully!' -ForegroundColor Green;" ^
     "} else {" ^
     "    Write-Host '[INFO] HUGUR AI directory is already present in your User PATH.' -ForegroundColor Cyan;" ^
-    "}" ^
+    "};" ^
     "$key.Close();"
 
 if errorlevel 1 (

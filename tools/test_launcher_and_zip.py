@@ -178,12 +178,24 @@ class TestLauncherAndZipP2(unittest.TestCase):
     def _setup_test_install(self, with_embedded_python: bool = True) -> Path:
         """Helper to create a fully assembled release payload with pai.exe in bin/."""
         embed_dir = None
+        embed_zip = None
+        allow_unpinned = False
         if with_embedded_python:
-            # Create isolated mock embedded Python runtime
-            embed_dir = Path(self.tmp_dir) / "mock_embed_python"
-            embed_dir.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(sys.executable, embed_dir / "python.exe")
-            (embed_dir / "python314._pth").write_text(".\n..\\research\n", encoding="utf-8")
+            official_zip = Path(tempfile.gettempdir()) / f"python-{PINNED_PYTHON_VERSION}-embed-amd64.zip"
+            if official_zip.is_file():
+                embed_zip = official_zip
+            else:
+                # Fallback: isolated mock embedded Python runtime pointing to host stdlib
+                embed_dir = Path(self.tmp_dir) / "mock_embed_python"
+                embed_dir.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(sys.executable, embed_dir / "python.exe")
+                py_ver_tag = f"{sys.version_info.major}{sys.version_info.minor}"
+                base_prefix = Path(sys.base_prefix)
+                (embed_dir / f"python{py_ver_tag}._pth").write_text(
+                    f".\n{base_prefix / 'Lib'}\n{base_prefix / 'DLLs'}\n..\n..\\research\n",
+                    encoding="utf-8",
+                )
+                allow_unpinned = True
 
         build_payload(
             repo_root=self.repo_root,
@@ -193,7 +205,8 @@ class TestLauncherAndZipP2(unittest.TestCase):
             platform="win-x64",
             launcher_path=self.ref_launcher,
             embed_python_dir=embed_dir,
-            allow_unpinned_python=True,
+            embed_python_zip=embed_zip,
+            allow_unpinned_python=allow_unpinned,
             extra_files={
                 "install.bat": self.repo_root / "packaging" / "install.bat",
                 "uninstall.bat": self.repo_root / "packaging" / "uninstall.bat",

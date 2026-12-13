@@ -296,6 +296,10 @@ def build_launcher(
     tmp_build_dir = Path(temp_dir_ctx.name)
 
     try:
+        # Ensure bit-for-bit reproducible binary timestamps (reproducible build standard)
+        env = os.environ.copy()
+        env["SOURCE_DATE_EPOCH"] = "1767225600"  # 2026-01-01 00:00:00 UTC
+
         # Generate trust_keys.h from trust.json into isolated temporary include dir
         generate_trust_keys_header(trust_src, tmp_build_dir / "trust_keys.h")
 
@@ -308,14 +312,14 @@ def build_launcher(
                 windres = shutil.which("windres")
                 if windres:
                     out_res = tmp_build_dir / "launcher_res.o"
-                    p_rc = subprocess.run([windres, "-i", str(rc_file), "-o", str(out_res)], capture_output=True, text=True)
+                    p_rc = subprocess.run([windres, "-i", str(rc_file), "-o", str(out_res)], capture_output=True, text=True, env=env)
                     if p_rc.returncode == 0 and out_res.is_file():
                         res_obj = out_res
             elif comp_type == "cl":
                 rc = shutil.which("rc")
                 if rc:
                     out_res = tmp_build_dir / "launcher.res"
-                    p_rc = subprocess.run([rc, f"/fo{out_res}", str(rc_file)], capture_output=True, text=True)
+                    p_rc = subprocess.run([rc, f"/fo{out_res}", str(rc_file)], capture_output=True, text=True, env=env)
                     if p_rc.returncode == 0 and out_res.is_file():
                         res_obj = out_res
 
@@ -340,10 +344,6 @@ def build_launcher(
             )
         else:
             raise LauncherBuildError(f"Unsupported compiler type: {comp_type}")
-
-        # Ensure bit-for-bit reproducible binary timestamps (reproducible build standard)
-        env = os.environ.copy()
-        env["SOURCE_DATE_EPOCH"] = "1767225600"  # 2026-01-01 00:00:00 UTC
 
         proc = subprocess.run(cmd, capture_output=True, text=True, env=env)
         if proc.returncode != 0:

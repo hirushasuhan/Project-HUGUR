@@ -70,7 +70,7 @@ powershell -NoProfile -Command ^
     "if ($hadTarget) { Move-Item -LiteralPath $target -Destination $backup -Force };" ^
     "try {" ^
     "    <# Note: PAI_TEST_FAIL_SWAP_MOVE is strictly an internal test hook for rollback negative control tests. #>" ^
-    "    if ($env:PAI_TEST_FAIL_SWAP_MOVE -eq '1') { throw 'Simulated swap move failure for negative control' }" ^
+    "    if ($env:PAI_TEST_FAIL_SWAP_MOVE -eq '1') { throw 'Simulated swap move failure for negative control' };" ^
     "    Move-Item -LiteralPath $stage -Destination $target -Force;" ^
     "} catch {" ^
     "    $moveErr = $_.Exception.Message;" ^
@@ -81,7 +81,7 @@ powershell -NoProfile -Command ^
     "    };" ^
     "    Write-Error ('Failed to move staged directory into target: ' + $moveErr);" ^
     "    exit 1" ^
-    "}" ^
+    "};" ^
     "if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Recurse -Force };" ^
     "exit 0"
 
