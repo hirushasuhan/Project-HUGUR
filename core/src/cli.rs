@@ -11,9 +11,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process;
 
-use pai_core::conformance::{run_all_conformance, run_differential_validation};
-use pai_core::updater::{verify_release, TrustConfig};
-use pai_core::win32::get_system_snapshot;
+use crate::conformance::{run_all_conformance, run_differential_validation};
+use crate::updater::{verify_release, TrustConfig};
+use crate::win32::{get_system_snapshot, SystemSnapshot};
 
 const EMBEDDED_TRUST_JSON: &str = include_str!("../../research/trust.json");
 
@@ -38,7 +38,7 @@ fn print_help() {
     println!("    --version, -v            Print version information and exit");
 }
 
-fn print_telemetry_human(snap: &pai_core::win32::SystemSnapshot) {
+fn print_telemetry_human(snap: &SystemSnapshot) {
     println!(
         "HUGUR AI Hardware Telemetry Snapshot (Schema v{})",
         snap.schema_version
@@ -84,7 +84,7 @@ fn print_telemetry_human(snap: &pai_core::win32::SystemSnapshot) {
     }
 }
 
-fn main() {
+pub fn run_cli() {
     let args: Vec<String> = env::args().collect();
 
     if args.len() <= 1 {
@@ -219,7 +219,7 @@ fn main() {
     }
 
     if bridge_mode {
-        if let Err(e) = pai_core::bridge::run_bridge() {
+        if let Err(e) = crate::bridge::run_bridge() {
             eprintln!("Error running bridge: {}", e);
             process::exit(1);
         }
