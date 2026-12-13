@@ -191,7 +191,7 @@ class TestLocalGGUFIndexer(unittest.TestCase):
             m = models[0]
             self.assertEqual(m["quantization"], "Q4_K_M")
             self.assertEqual(m["shard_count"], 2)
-            self.assertEqual(m["mmproj_path"], str(mmproj))
+            self.assertEqual(Path(m["mmproj_path"]).resolve(), mmproj.resolve())
             self.assertEqual(m["native_ctx"], 32768)
             self.assertIn("fit", m)
             self.assertIn("fit_badge", m["fit"])

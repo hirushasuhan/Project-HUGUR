@@ -107,7 +107,18 @@ def _atomic_write_json(path: Path, payload: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-    os.replace(tmp, path)
+    for attempt in range(5):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if attempt == 4:
+                try:
+                    tmp.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                raise
+            time.sleep(0.02 * (attempt + 1))
 
 
 # ---------------------------------------------------------------------------
@@ -866,9 +877,9 @@ def search_models(
     online = bool(check_net())
     snap = hw_snapshot
     if snap is None:
-        try:
-            from research import hardware_deep_probe
-        except ModuleNotFoundError:
+        if __package__:
+            from . import hardware_deep_probe
+        else:
             import hardware_deep_probe  # type: ignore[no-redef]
         snap = hardware_deep_probe.get_deep_hardware_snapshot(cpu_sample_ms=5)
 
@@ -974,9 +985,9 @@ def get_model_detail(
 
     snap = hw_snapshot
     if snap is None:
-        try:
-            from research import hardware_deep_probe
-        except ModuleNotFoundError:
+        if __package__:
+            from . import hardware_deep_probe
+        else:
             import hardware_deep_probe  # type: ignore[no-redef]
         snap = hardware_deep_probe.get_deep_hardware_snapshot(cpu_sample_ms=5)
 
@@ -1231,17 +1242,18 @@ class LocalGGUFIndexer:
         except OSError:
             norm = raw
 
+        norm_targets = {os.path.normcase(raw), os.path.normcase(norm)}
         with self._lock:
             state = self._load_state()
             before_wf = len(state.get("watch_folders", []))
             state["watch_folders"] = [
                 w for w in state.get("watch_folders", [])
-                if str(w.get("path") or "") not in (raw, norm)
+                if os.path.normcase(str(w.get("path") or "")) not in norm_targets
             ]
             removed_models = 0
             new_models: Dict[str, Any] = {}
             for k, m in state.get("models", {}).items():
-                if str(m.get("watch_folder") or "") in (raw, norm):
+                if os.path.normcase(str(m.get("watch_folder") or "")) in norm_targets:
                     removed_models += 1
                 else:
                     new_models[k] = m

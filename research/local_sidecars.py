@@ -789,9 +789,9 @@ class SidecarRuntimeManager:
                 })
         # Merge externally indexed GGUF models from ~/.pai/gguf_index.json
         try:
-            try:
-                from research import model_hub
-            except ModuleNotFoundError:
+            if __package__:
+                from . import model_hub
+            else:
                 import model_hub  # type: ignore[no-redef]
             for im in model_hub.LocalGGUFIndexer().list_indexed_models():
                 iname = str(im.get("name") or "").strip()
