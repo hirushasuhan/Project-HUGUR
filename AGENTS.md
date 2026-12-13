@@ -83,11 +83,23 @@ cargo build --release
 
 ### Cross-Repo, Differential & Pin Audits (run from repo root)
 ```powershell
-python tools/check_secrets.py                        # Tracked-file secret leak scanner
-python tools/check_pins.py                           # Core/research tree & binary pin audit
-python tools/test_shadow_ba_gate.py                  # Shadow BA/BB gate tests
-python tools/windows_parity_run.py                   # Windows real-tree parity regression gate
+python tools/check_secrets.py                                # Tracked-file secret leak scanner
+python tools/check_release_version.py --version <version>    # Verify VERSION, desktop/ui/VERSION, Cargo.toml, tauri.conf.json alignment
+python tools/publish_release.py --version <version> --dry-run # Fail-closed pre-tag check (clean git tree + version alignment)
+python tools/check_pins.py                                   # Core/research tree & binary pin audit
+python tools/test_shadow_ba_gate.py                          # Shadow BA/BB gate tests
+python tools/windows_parity_run.py                           # Windows real-tree parity regression gate
 ```
+
+### Pre-Release Inline Verification & Draft Promotion (`.github/workflows/release.yml`)
+- Before building binaries or creating a release, `.github/workflows/release.yml` executes inline verification checks:
+  1. `python tools/check_secrets.py` (from repo root)
+  2. `python tools/check_release_version.py --version <version>` (verifying `VERSION`, `desktop/ui/VERSION`, `desktop/src-tauri/Cargo.toml`, and `desktop/src-tauri/tauri.conf.json`)
+  3. `cargo test` (from `core/`)
+  4. `python -m unittest discover -s tests -v` (from `research/`)
+  5. `python tools/package_release.py --version <version> --channel <stable|beta> --output-dir dist` (validates `desktop/ui/VERSION` and smoke-checks zip structure, required binaries, `manifest.json`, and `SHA256SUMS.txt` SHA-256 digests)
+- Automated releases are published with `draft: true` via `softprops/action-gh-release@v2`.
+- **Manual draft promotion**: After the workflow completes, open GitHub Releases, inspect the draft release notes and all four attached assets (`pai-payload-<version>-win-x64.zip`, `pai-desktop-<version>-win-x64.zip`, `manifest.json`, `SHA256SUMS.txt`), and click **Publish release** to promote the draft to live.
 
 ### Differential Rust-vs-Python Integration Suites (from `research/`)
 Run both `$env:PAI_USE_RUST_CORE="0"` and `$env:PAI_USE_RUST_CORE="1"` against:

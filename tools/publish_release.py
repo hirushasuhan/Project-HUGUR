@@ -27,6 +27,11 @@ import time
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+TOOLS_DIR = Path(__file__).resolve().parent
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
+
+from check_release_version import verify_release_versions
 
 SEMVER_REGEX = re.compile(
     r"^v?(?P<major>\d+)\.(?P<minor>\d+)\.(?P<patch>\d+)(?:-(?P<prerelease>[0-9A-Za-z.-]+))?$"
@@ -57,13 +62,32 @@ def validate_version(ver_str: str) -> tuple[str, str, bool]:
     return clean_ver, inferred_channel, is_prerelease
 
 
-def check_git_status() -> None:
-    res = run_cmd(["git", "status", "--porcelain"], check=False)
+def check_git_status(repo_root: Path = REPO_ROOT) -> None:
+    res = run_cmd(["git", "status", "--porcelain"], cwd=repo_root, check=False)
+    if res.returncode != 0:
+        err = res.stderr.strip() or "git status returned non-zero exit status"
+        sys.exit(f"ERROR: Could not verify git working tree cleanliness: {err}")
     if res.stdout.strip():
-        print("⚠️ Warning: You have uncommitted changes in your working tree:")
-        for line in res.stdout.strip().splitlines()[:5]:
-            print(f"   {line}")
-        print("   It is recommended to commit your changes before tagging a release.\n")
+        lines = res.stdout.strip().splitlines()
+        preview = "\n".join(f"   {line}" for line in lines[:10])
+        extra = f"\n   ... and {len(lines) - 10} more" if len(lines) > 10 else ""
+        sys.exit(
+            "ERROR: Refusing to prepare or tag a release with uncommitted git changes:\n"
+            f"{preview}{extra}\n"
+            "Commit or stash all changes before running tools/publish_release.py."
+        )
+
+
+def check_release_version_alignment(expected_version: str, repo_root: Path = REPO_ROOT) -> None:
+    mismatches = verify_release_versions(expected_version, repo_root=repo_root)
+    if mismatches:
+        details = "\n".join(f"   - {item}" for item in mismatches)
+        sys.exit(
+            f"ERROR: Release version mismatch for '{expected_version}':\n"
+            f"{details}\n"
+            "Update VERSION, desktop/ui/VERSION, desktop/src-tauri/Cargo.toml, and "
+            "desktop/src-tauri/tauri.conf.json to match before releasing."
+        )
 
 
 def main() -> None:
@@ -142,13 +166,18 @@ def main() -> None:
     print("=" * 68)
 
     check_git_status()
+    check_release_version_alignment(clean_ver)
 
     if args.dry_run:
-        print("🔍 [Dry-Run Active]: No git tags or remote pushes will be executed.")
+        print("[Dry-Run Active]: No git tags or remote pushes will be executed.")
         print(f"  Would create tag: {tag_name}")
         print(f"  Would push to:    git push origin {tag_name}")
-        print(f"  GitHub Release Workflow will mark prerelease={is_prerelease}")
-        print("\n✅ Dry run validation successful.")
+        print(
+            f"  GitHub Release Workflow will run inline checks and create a DRAFT release "
+            f"(draft=true, prerelease={is_prerelease})."
+        )
+        print("  After workflow completion, inspect the draft artifacts and manually click 'Publish release' on GitHub.")
+        print("\nOK: Dry-run validation succeeded (clean working tree and aligned release versions).")
         return
 
     # Check if tag already exists locally
@@ -170,25 +199,28 @@ def main() -> None:
         print(f"🌐 Pushing tag '{tag_name}' to GitHub (origin)...")
         push_res = run_cmd(["git", "push", "origin", tag_name], check=False)
         if push_res.returncode == 0:
-            print(f"🎉 Successfully pushed '{tag_name}' to GitHub!")
-            print("\n⚙️ GitHub Actions Workflow Triggered:")
-            print("  1. GitHub Actions runner (.github/workflows/release.yml) is now building:")
-            print("     - hugur-desktop.exe / pai-desktop.exe (Tauri 2.0 Rust Native)")
-            print("     - hugur-core.exe / pai-core.exe (Memory-Safe Stateless Reasoning Core)")
-            print("     - UI assets & bridge server bundle")
-            print("  2. Payload packaging (pai-desktop-win-x64.zip, manifest.json, SHA256SUMS.txt)")
-            print(f"  3. Automatic publishing to GitHub Releases (prerelease={is_prerelease})")
-            print(f"\n🔗 Monitor release progress at:")
-            print(f"   https://github.com/hirushasuhan/Project-HUGUR/actions")
-            print(f"   https://github.com/hirushasuhan/Project-HUGUR/releases/tag/{tag_name}")
+            print(f"Successfully pushed '{tag_name}' to GitHub.")
+            print("\nGitHub Actions Workflow Triggered (.github/workflows/release.yml):")
+            print("  1. Inline pre-build verification (secret scan, version alignment, cargo test, Python unittest)")
+            print("  2. Binary builds, artifact packaging, and zip/manifest/SHA-256 smoke checks")
+            print(f"  3. Draft GitHub Release creation (draft=true, prerelease={is_prerelease})")
+            print("\nNext step (manual draft promotion):")
+            print("  Review the draft release notes and all four attached assets on GitHub Releases,")
+            print("  then click 'Publish release' to promote the draft to a live public release.")
+            print("\nMonitor release progress at:")
+            print("   https://github.com/hirushasuhan/Project-HUGUR/actions")
+            print("   https://github.com/hirushasuhan/Project-HUGUR/releases")
         else:
-            print(f"❌ Error pushing tag: {push_res.stderr.strip()}")
+            print(f"ERROR pushing tag: {push_res.stderr.strip()}")
             print("You can manually push the tag using:")
             print(f"   git push origin {tag_name}")
     else:
-        print("\nℹ️ Tag created locally. To publish this release to GitHub, run:")
+        print("\nTag created locally. To trigger the draft release workflow on GitHub, run:")
         print(f"   git push origin {tag_name}")
-        print("\nOnce pushed, GitHub Actions will automatically compile binaries, package artifacts, and create the release!")
+        print(
+            "\nOnce pushed, GitHub Actions will run inline checks, build and smoke-test the archives, "
+            "and create a DRAFT GitHub Release for manual review and promotion."
+        )
 
 
 if __name__ == "__main__":

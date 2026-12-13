@@ -81,6 +81,31 @@ jobs:
           print(f'Configured Release: Version={ver}, Channel={chan}, IsPrerelease={is_pre}, Tag=v{ver}')
           "
 
+      - name: Secret Leak Scan
+        run: |
+          python tools/check_secrets.py
+
+      - name: Verify Release Version Alignment
+        run: |
+          python tools/check_release_version.py --version "${{ steps.vars.outputs.VERSION }}"
+
+      - name: Install Python Test Dependencies
+        working-directory: research
+        run: |
+          python -m pip install --upgrade pip
+          if (Test-Path requirements.txt) { pip install -r requirements.txt }
+          pip install cryptography
+
+      - name: Run Rust Core Tests
+        working-directory: core
+        run: |
+          cargo test
+
+      - name: Run Python Unit Tests
+        working-directory: research
+        run: |
+          python -m unittest discover -s tests -v
+
       - name: Build Rust Policy Core Binary
         working-directory: core
         run: |
@@ -111,13 +136,13 @@ jobs:
         run: |
           python tools/package_release.py --version "${{ steps.vars.outputs.VERSION }}" --channel "${{ steps.vars.outputs.CHANNEL }}" --output-dir dist
 
-      - name: Publish GitHub Release
+      - name: Publish Draft GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.vars.outputs.TAG }}
           name: ${{ steps.vars.outputs.TITLE }}
           body: ${{ steps.vars.outputs.NOTES }}
-          draft: false
+          draft: true
           prerelease: ${{ steps.vars.outputs.IS_PRERELEASE == 'true' }}
           files: |
             dist/pai-payload-${{ steps.vars.outputs.VERSION }}-win-x64.zip
