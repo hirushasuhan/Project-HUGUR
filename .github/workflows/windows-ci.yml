@@ -44,6 +44,22 @@ jobs:
         run: |
           python tools/test_shadow_ba_gate.py
 
+      - name: Run Cross-Platform Tooling & E2E Security Smoke Tests
+        run: |
+          python -m unittest -v tools/test_docs_supported_exts.py tools/test_make_catalog_input.py tools/test_sign_catalog.py tests/e2e_security/test_harness_smoke.py
+
+      - name: Run Pin-Locked Packaging & Release Audit Tests
+        continue-on-error: ${{ github.ref_name != 'build-stage' && github.base_ref != 'build-stage' }}
+        run: |
+          python -m unittest -v tools/test_check_pins.py tools/test_build_payload.py tools/test_check_n_plus_1.py
+
+      - name: Run Windows Launcher, Portable Zip & Installer Tests
+        continue-on-error: ${{ github.ref_name != 'build-stage' && github.base_ref != 'build-stage' }}
+        run: |
+          choco install innosetup -y
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m unittest -v tools/test_launcher_and_zip.py tools/test_installer_p5.py
+
       - name: Verify Telemetry
         working-directory: research
         run: |
@@ -287,6 +303,10 @@ jobs:
       - name: Run Shadow BA & BB Gate Tests on Linux
         run: |
           python tools/test_shadow_ba_gate.py
+
+      - name: Run Cross-Platform Tooling & E2E Security Smoke Tests on Linux
+        run: |
+          python -m unittest -v tools/test_docs_supported_exts.py tools/test_make_catalog_input.py tools/test_sign_catalog.py tests/e2e_security/test_harness_smoke.py
 
       - name: Test PAI CLI Doctor on Linux
         working-directory: research

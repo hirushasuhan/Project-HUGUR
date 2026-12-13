@@ -87,7 +87,14 @@ python tools/check_secrets.py                        # Tracked-file secret leak 
 python tools/check_pins.py                           # Core/research tree & binary pin audit
 python tools/test_shadow_ba_gate.py                  # Shadow BA/BB gate tests
 python tools/windows_parity_run.py                   # Windows real-tree parity regression gate
+python -m unittest -v tools/test_docs_supported_exts.py tools/test_make_catalog_input.py tools/test_sign_catalog.py tests/e2e_security/test_harness_smoke.py  # Cross-platform tooling & E2E security smoke tests
+python -m unittest -v tools/test_check_pins.py tools/test_build_payload.py tools/test_check_n_plus_1.py  # Pin-locked audit & payload tests (require matching release pins)
+python -m unittest -v tools/test_launcher_and_zip.py tools/test_installer_p5.py  # Windows packaging/installer tests (require Windows, core/target/release/pai-core.exe, and Inno Setup)
 ```
+Notes:
+- Run `tests/e2e_security/test_harness_smoke.py` from the repository root so `tests.e2e_security.harness` imports resolve.
+- `tools/test_check_pins.py`, `tools/test_build_payload.py`, and `tools/test_check_n_plus_1.py` require matching release tree and `pai-core.exe` pins (strictly enforced on `build-stage`).
+- `tools/test_launcher_and_zip.py` and `tools/test_installer_p5.py` require Windows with `core/target/release/pai-core.exe` built (`cargo build --release`) and Inno Setup (`ISCC.exe`) installed.
 
 ### Differential Rust-vs-Python Integration Suites (from `research/`)
 Run both `$env:PAI_USE_RUST_CORE="0"` and `$env:PAI_USE_RUST_CORE="1"` against:
