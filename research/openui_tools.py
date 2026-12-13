@@ -13,10 +13,12 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 try:
     from research import hardware_deep_probe, ingest, pc_diagnostics
+    from research.capabilities import PermissionDenied
 except ImportError:
     import hardware_deep_probe
     import ingest
     import pc_diagnostics
+    from capabilities import PermissionDenied
 
 
 READONLY_BUILTIN_TOOLS: Dict[str, Callable[[Dict[str, Any]], Any]] = {
@@ -50,6 +52,22 @@ def _scrub_payload(val: Any, depth: int = 0) -> Any:
     if isinstance(val, dict):
         return {str(k): _scrub_payload(v, depth + 1) for k, v in list(val.items())[:100]}
     return val
+
+
+def _normalize_mcp_result(res: Any) -> Any:
+    """Converts MCPToolResult (or dict-like object) into a plain dict before scrubbing."""
+    if isinstance(res, dict):
+        return res
+    if hasattr(res, "content") and hasattr(res, "sanitized_text"):
+        return {
+            "content": list(getattr(res, "content", []) or []),
+            "is_error": bool(getattr(res, "is_error", False)),
+            "text": str(getattr(res, "sanitized_text", "") or getattr(res, "raw_text", "")),
+            "sanitized_text": str(getattr(res, "sanitized_text", "")),
+            "tainted": bool(getattr(res, "tainted", True)),
+            "secret_redacted": bool(getattr(res, "secret_redacted", False)),
+        }
+    return res
 
 
 def execute_openui_tool(
@@ -95,9 +113,12 @@ def execute_openui_tool(
                     "mcp_tool": mcp_tool,
                     "reason": "Mutating or unverified MCP tool requires explicit user confirmation (confirm: true).",
                 }
-            res = mcp_hub.call_tool(srv_name, mcp_tool, args, confirm=bool(confirm))
-            return 200, {"success": True, "tool": name, "result": _scrub_payload(res)}
-        except PermissionError as exc:
+            confirm_cb = (lambda _req: True) if confirm else None
+            res = mcp_hub.execute_tool(srv_name, mcp_tool, args, confirm=confirm_cb)
+            scrubbed = _scrub_payload(_normalize_mcp_result(res))
+            is_err = bool(scrubbed.get("is_error")) if isinstance(scrubbed, dict) else False
+            return 200, {"success": not is_err, "tool": name, "result": scrubbed}
+        except (PermissionDenied, PermissionError) as exc:
             return 403, {
                 "success": False,
                 "hitl_required": True,
