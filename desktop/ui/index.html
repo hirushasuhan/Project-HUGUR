@@ -94,6 +94,10 @@
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"></path></svg>
           <span>Cloud & Images</span>
         </button>
+        <button class="nav-item" data-tab="developer" title="Developer">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"></polyline><line x1="12" y1="19" x2="20" y2="19"></line></svg>
+          <span>Developer</span>
+        </button>
         <button class="nav-item" data-tab="settings" title="Settings & System">
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>
           <span>Settings & System</span>
@@ -272,6 +276,10 @@
                 <div class="chat-session-indicator">
                   <span id="current-chat-title" class="current-chat-title">New Conversation</span>
                 </div>
+                <button type="button" id="btn-toggle-branches-drawer" class="btn-toggle-branches" aria-pressed="false" title="Toggle ConversationDAG Branches Drawer">
+                  <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="6" y1="3" x2="6" y2="15"></line><circle cx="18" cy="6" r="3"></circle><circle cx="6" cy="18" r="3"></circle><path d="M18 9a9 9 0 0 1-9 9"></path></svg>
+                  <span>Branches (<span id="branches-count-badge">0</span>)</span>
+                </button>
                 <div class="chat-header-actions flex-center-gap">
                   <div class="virtual-models-bar" id="virtual-models-bar" title="Intelligent AI Strategy Presets">
                     <button type="button" class="btn-vmodel" data-model="auto" title="Auto: Best balanced model routing">
@@ -465,6 +473,21 @@
               </form>
             </div>
           </div>
+          <!-- Right-side ConversationDAG Branches Drawer -->
+          <aside class="branches-drawer collapsed" id="branches-drawer" aria-label="Conversation Branches">
+            <div class="branches-drawer-header">
+              <div class="branches-drawer-title-group">
+                <h2 class="branches-drawer-title">Branches</h2>
+                <p class="branches-drawer-subtitle" id="branches-drawer-subtitle">ConversationDAG · 0 branches</p>
+              </div>
+              <button type="button" class="btn-close-branches-drawer" id="btn-close-branches-drawer" title="Close branches drawer" aria-label="Close branches drawer">
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+              </button>
+            </div>
+            <div class="branches-drawer-list" id="branches-drawer-list">
+              <div class="branches-drawer-empty">No conversation branches yet. Send a message or fork any turn to create a branch.</div>
+            </div>
+          </aside>
         </div>
       </section>
 
@@ -1753,6 +1776,147 @@
               </div>
               <div id="hw-inline-advisory" class="hw-advisory-banner hidden"></div>
               <div id="hw-fit-matrix-list" class="hw-fit-grid"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 9b. DEVELOPER · LOCAL OPENAI SERVER -->
+        <section id="view-developer" class="tab-view">
+          <div class="dev-shell">
+            <!-- Header Row -->
+            <div class="dev-header-row">
+              <div class="dev-header-title">
+                <h2>Developer &middot; Local OpenAI Server</h2>
+                <p class="dev-subtitle">Expose local HUGUR models over an isolated OpenAI-compatible loopback API.</p>
+              </div>
+              <div class="dev-header-controls">
+                <button type="button" id="dev-server-toggle-btn" class="dev-server-toggle-btn" aria-pressed="false" title="Start or stop the local OpenAI-compatible server">
+                  <span class="dev-switch-track" id="dev-server-toggle-track">
+                    <span class="dev-switch-thumb" id="dev-server-toggle-thumb"></span>
+                  </span>
+                  <span class="dev-server-toggle-label" id="dev-server-toggle-label">Server Stopped</span>
+                </button>
+                <div class="dev-endpoint-pill" id="dev-endpoint-pill">
+                  <span class="dev-endpoint-dot" id="dev-endpoint-dot"></span>
+                  <span id="dev-endpoint-url">http://127.0.0.1:1234/v1</span>
+                </div>
+                <button type="button" id="dev-copy-url-btn" class="dev-copy-url-btn">Copy URL</button>
+              </div>
+            </div>
+
+            <!-- Port Conflict Banner -->
+            <div id="dev-port-conflict-banner" class="dev-port-conflict-banner hidden" role="alert">
+              <div class="dev-port-conflict-text">
+                <strong id="dev-port-conflict-title">Port Conflict</strong>
+                <span id="dev-port-conflict-msg">Selected port is already in use on 127.0.0.1.</span>
+              </div>
+              <button type="button" id="dev-use-alt-port-btn" class="btn btn-primary btn-sm">Use Alternate Port</button>
+            </div>
+
+            <!-- Two-Column Workspace -->
+            <div class="dev-workspace-grid">
+              <!-- Left Column (Configuration + Quick Connect) -->
+              <div class="dev-left-col">
+                <div class="dev-card">
+                  <div class="dev-card-header">
+                    <h3>Server Configuration</h3>
+                    <span class="dev-host-badge">127.0.0.1</span>
+                  </div>
+
+                  <div class="dev-field-group">
+                    <label for="dev-port-input" class="dev-field-label">Port</label>
+                    <div class="dev-inline-row">
+                      <input type="number" id="dev-port-input" class="dev-mono-input" min="1024" max="65535" value="1234" />
+                      <button type="button" id="dev-port-apply-btn" class="dev-secondary-btn">Apply</button>
+                    </div>
+                  </div>
+
+                  <div class="dev-field-group">
+                    <div class="dev-switch-row">
+                      <span class="dev-field-label">Require Bearer API Key</span>
+                      <button type="button" id="dev-auth-toggle" class="dev-switch-btn" role="switch" aria-checked="false" aria-label="Require Bearer API Key">
+                        <span class="dev-switch-thumb"></span>
+                      </button>
+                    </div>
+                    <div class="dev-inline-row">
+                      <input type="text" id="dev-api-key-input" class="dev-mono-input" readonly value="sk-hugur-••••••••" aria-label="Masked Bearer API key" />
+                      <button type="button" id="dev-copy-key-btn" class="dev-secondary-btn">Copy</button>
+                      <button type="button" id="dev-rotate-key-btn" class="dev-secondary-btn">Rotate</button>
+                    </div>
+                  </div>
+
+                  <div class="dev-switch-row dev-switch-row-spaced">
+                    <div>
+                      <div class="dev-field-label">Enable CORS</div>
+                      <div class="dev-field-hint">Allow browser-based local clients</div>
+                    </div>
+                    <button type="button" id="dev-cors-toggle" class="dev-switch-btn" role="switch" aria-checked="false" aria-label="Enable CORS">
+                      <span class="dev-switch-thumb"></span>
+                    </button>
+                  </div>
+
+                  <label class="dev-checkbox-row" for="dev-autostart-checkbox">
+                    <input type="checkbox" id="dev-autostart-checkbox" />
+                    <span>Auto-start on launch</span>
+                  </label>
+                </div>
+
+                <!-- Quick Connect Card -->
+                <div class="dev-card">
+                  <div class="dev-card-header dev-card-header-compact">
+                    <h3>Quick Connect</h3>
+                    <div class="dev-seg-group" role="tablist" aria-label="Quick connect client snippets">
+                      <button type="button" class="dev-seg-btn active" data-dev-snippet="cursor" role="tab" aria-selected="true">Cursor</button>
+                      <button type="button" class="dev-seg-btn" data-dev-snippet="continue" role="tab" aria-selected="false">Continue</button>
+                      <button type="button" class="dev-seg-btn" data-dev-snippet="curl" role="tab" aria-selected="false">cURL</button>
+                    </div>
+                  </div>
+                  <pre class="dev-code-block" id="dev-quick-connect-code"></pre>
+                  <div class="dev-card-footer-right">
+                    <button type="button" id="dev-copy-snippet-btn" class="dev-secondary-btn">Copy Snippet</button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Right Column (Live Server Logs) -->
+              <div class="dev-right-col">
+                <div class="dev-card dev-logs-card">
+                  <div class="dev-logs-header">
+                    <div class="dev-logs-title-wrap">
+                      <h3>Live Server Logs</h3>
+                      <span class="dev-count-badge" id="dev-logs-count">0 events</span>
+                    </div>
+                    <div class="dev-logs-actions">
+                      <div class="dev-seg-group" role="group" aria-label="Filter server logs by status">
+                        <button type="button" class="dev-seg-btn active" data-dev-log-filter="all">All</button>
+                        <button type="button" class="dev-seg-btn" data-dev-log-filter="2xx">2xx</button>
+                        <button type="button" class="dev-seg-btn" data-dev-log-filter="err">4xx/5xx</button>
+                      </div>
+                      <button type="button" id="dev-logs-pause-btn" class="dev-secondary-btn">Pause</button>
+                      <button type="button" id="dev-logs-clear-btn" class="dev-secondary-btn">Clear</button>
+                    </div>
+                  </div>
+                  <div class="dev-logs-table-wrap">
+                    <table class="dev-logs-table">
+                      <thead>
+                        <tr>
+                          <th>Time</th>
+                          <th>Method</th>
+                          <th>Endpoint</th>
+                          <th>Model</th>
+                          <th>Status</th>
+                          <th class="dev-col-right">Latency</th>
+                        </tr>
+                      </thead>
+                      <tbody id="dev-logs-tbody">
+                        <tr>
+                          <td colspan="6" class="dev-logs-empty">No API requests recorded yet. Start the Local Server and send a request to /v1/models or /v1/chat/completions.</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
         </section>

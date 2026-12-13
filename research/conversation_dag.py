@@ -67,6 +67,10 @@ def extract_distilled_conclusion(text: str, max_chars: int = 360) -> str:
     return cleaned[: max(60, max_chars - 3)].rstrip() + "..."
 
 
+_UNSET = object()
+_ROOT_PARENT_KEY = "__root__"
+
+
 @dataclass
 class ChatTurnNode:
     turn_id: str
@@ -78,6 +82,8 @@ class ChatTurnNode:
     key_entities: List[str] = field(default_factory=list)
     touched_files: List[str] = field(default_factory=list)
     created_at: float = field(default_factory=time.time)
+    updated_at: Optional[float] = None
+    edited: bool = False
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -95,6 +101,9 @@ class TopicBranch:
     branch_summary: str = ""
     uses_workspace: bool = False
     last_active_at: float = field(default_factory=time.time)
+    root_turn_id: Optional[str] = None
+    active_leaf_turn_id: Optional[str] = None
+    selected_children: Dict[str, str] = field(default_factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -109,6 +118,33 @@ class ConversationDAG:
         self.active_topic_id: Optional[str] = None
         self.branches: Dict[str, TopicBranch] = {}
         self.turns: Dict[str, ChatTurnNode] = {}
+        self._last_timestamp: float = 0.0
+
+    def _next_timestamp(self) -> float:
+        """Returns a strictly monotonic wall-clock timestamp within this DAG.
+
+        Prevents timestamp ties on platforms with coarse `time.time()` resolution
+        (such as ~15.6 ms ticks on Windows), keeping sibling and branch ordering
+        deterministic without relying on random UUID tie-breaking.
+        """
+        now = time.time()
+        max_seen = self._last_timestamp
+        if self.turns:
+            max_seen = max(max_seen, max(t.created_at for t in self.turns.values()))
+        if self.branches:
+            max_seen = max(max_seen, max(b.last_active_at for b in self.branches.values()))
+        if now <= max_seen:
+            now = max_seen + 1e-6
+        self._last_timestamp = now
+        return now
+
+    def _turn_order_map(self) -> Dict[str, int]:
+        """Returns insertion-order indices for turns to break equal-timestamp ties deterministically."""
+        return {tid: idx for idx, tid in enumerate(self.turns.keys())}
+
+    @staticmethod
+    def _parent_key(parent_turn_id: Optional[str]) -> str:
+        return parent_turn_id if parent_turn_id else _ROOT_PARENT_KEY
 
     def get_active_branch(self) -> Optional[TopicBranch]:
         if self.active_topic_id and self.active_topic_id in self.branches:
@@ -130,6 +166,7 @@ class ConversationDAG:
         uses_workspace: bool = False,
         centroid_terms: Optional[Sequence[str]] = None,
         activate: bool = True,
+        root_turn_id: Optional[str] = None,
     ) -> TopicBranch:
         safe_label = _sanitize_text_for_dag(label or "General Topic", max_len=120) or "General Topic"
         if self.active_topic_id and self.active_topic_id in self.branches and activate:
@@ -143,7 +180,9 @@ class ConversationDAG:
             domain=domain or "general_knowledge",
             centroid_terms=list(dict.fromkeys([str(t) for t in (centroid_terms or ()) if t]))[:12],
             uses_workspace=bool(uses_workspace),
-            last_active_at=time.time(),
+            last_active_at=self._next_timestamp(),
+            root_turn_id=root_turn_id,
+            active_leaf_turn_id=root_turn_id,
         )
         self.branches[tid] = branch
         if activate:
@@ -157,9 +196,251 @@ class ConversationDAG:
             self.branches[self.active_topic_id].status = "dormant"
         target = self.branches[topic_id]
         target.status = "active"
-        target.last_active_at = time.time()
+        target.last_active_at = self._next_timestamp()
         self.active_topic_id = topic_id
+        self._sync_branch_path(target)
         return target
+
+    def get_path_to_turn(self, turn_id: Optional[str]) -> List[ChatTurnNode]:
+        """Returns the ancestor chain [root, ..., turn_id] with cycle protection."""
+        if not turn_id or turn_id not in self.turns:
+            return []
+        path: List[ChatTurnNode] = []
+        visited = set()
+        cur_id: Optional[str] = turn_id
+        while cur_id and cur_id in self.turns and cur_id not in visited:
+            visited.add(cur_id)
+            node = self.turns[cur_id]
+            path.append(node)
+            cur_id = node.parent_turn_id
+        path.reverse()
+        return path
+
+    def _sync_branch_path(self, branch: TopicBranch) -> List[ChatTurnNode]:
+        """Keeps branch.turn_ids aligned with the branch's active leaf path."""
+        if branch.active_leaf_turn_id and branch.active_leaf_turn_id in self.turns:
+            path = self.get_path_to_turn(branch.active_leaf_turn_id)
+            branch.turn_ids = [n.turn_id for n in path]
+            return path
+        # Legacy fallback: derive path from existing turn_ids
+        valid_nodes = [self.turns[tid] for tid in branch.turn_ids if tid in self.turns]
+        if valid_nodes:
+            branch.active_leaf_turn_id = valid_nodes[-1].turn_id
+            branch.turn_ids = [n.turn_id for n in valid_nodes]
+        else:
+            branch.active_leaf_turn_id = None
+            branch.turn_ids = []
+        return valid_nodes
+
+    def get_active_path(self, topic_id: Optional[str] = None) -> List[ChatTurnNode]:
+        tid = topic_id or self.active_topic_id
+        if not tid or tid not in self.branches:
+            return []
+        return self._sync_branch_path(self.branches[tid])
+
+    def _record_path_selections(self, branch: TopicBranch, path: Sequence[ChatTurnNode]) -> None:
+        for node in path:
+            branch.selected_children[self._parent_key(node.parent_turn_id)] = node.turn_id
+
+    def get_siblings(self, turn_id: str, topic_id: Optional[str] = None) -> List[ChatTurnNode]:
+        """Returns ordered sibling turns sharing the same parent_turn_id and role."""
+        node = self.turns.get(turn_id)
+        if node is None:
+            return []
+        parent_id = node.parent_turn_id
+        siblings: List[ChatTurnNode] = []
+        for candidate in self.turns.values():
+            if candidate.parent_turn_id != parent_id or candidate.role != node.role:
+                continue
+            # Root turns on separate automatic topic branches stay isolated per topic_id
+            if parent_id is None and candidate.topic_id != node.topic_id:
+                continue
+            siblings.append(candidate)
+        order_map = self._turn_order_map()
+        siblings.sort(key=lambda t: (t.created_at, order_map.get(t.turn_id, 0), t.turn_id))
+        return siblings
+
+    def _children_of(self, parent_turn_id: Optional[str], prefer_topic_id: Optional[str] = None) -> List[ChatTurnNode]:
+        order_map = self._turn_order_map()
+        children = [
+            t for t in self.turns.values()
+            if t.parent_turn_id == parent_turn_id
+            and (parent_turn_id is not None or not prefer_topic_id or t.topic_id == prefer_topic_id)
+        ]
+        children.sort(
+            key=lambda t: (
+                0 if (prefer_topic_id and t.topic_id == prefer_topic_id) else 1,
+                -t.created_at,
+                -order_map.get(t.turn_id, 0),
+                t.turn_id,
+            )
+        )
+        return children
+
+    def switch_to_turn(self, turn_id: str, topic_id: Optional[str] = None) -> List[ChatTurnNode]:
+        """Switches the active branch path to include `turn_id` and descends to its remembered/latest leaf."""
+        target = self.turns.get(turn_id)
+        if target is None:
+            raise KeyError(f"Turn not found: {turn_id}")
+
+        tid = topic_id or self.active_topic_id or target.topic_id
+        if tid not in self.branches:
+            if target.topic_id in self.branches:
+                tid = target.topic_id
+            else:
+                raise KeyError(f"Branch not found: {tid}")
+        branch = self.switch_active_branch(tid)
+        assert branch is not None
+
+        # Record selection for target and its ancestors
+        ancestors = self.get_path_to_turn(turn_id)
+        self._record_path_selections(branch, ancestors)
+
+        # Descend from target to leaf using branch.selected_children or latest child
+        cur = target
+        visited = {n.turn_id for n in ancestors}
+        while True:
+            preferred_child_id = branch.selected_children.get(cur.turn_id)
+            next_node: Optional[ChatTurnNode] = None
+            if preferred_child_id and preferred_child_id in self.turns:
+                cand = self.turns[preferred_child_id]
+                if cand.parent_turn_id == cur.turn_id and cand.turn_id not in visited:
+                    next_node = cand
+            if next_node is None:
+                children = self._children_of(cur.turn_id, prefer_topic_id=target.topic_id)
+                for cand in children:
+                    if cand.turn_id not in visited:
+                        next_node = cand
+                        break
+            if next_node is None:
+                break
+            visited.add(next_node.turn_id)
+            branch.selected_children[cur.turn_id] = next_node.turn_id
+            cur = next_node
+
+        branch.active_leaf_turn_id = cur.turn_id
+        branch.last_active_at = self._next_timestamp()
+        return self._sync_branch_path(branch)
+
+    def fork_from_turn(
+        self,
+        turn_id: str,
+        label: Optional[str] = None,
+        activate: bool = True,
+    ) -> TopicBranch:
+        """Creates a new named TopicBranch rooted at `turn_id`, preserving its ancestor path."""
+        turn = self.turns.get(turn_id)
+        if turn is None:
+            raise KeyError(f"Turn not found: {turn_id}")
+
+        src_branch = self.branches.get(turn.topic_id) or self.get_active_branch()
+        ancestors = self.get_path_to_turn(turn_id)
+        default_label = f"Fork: {turn.content[:42].strip()}" if turn.content.strip() else "Forked Branch"
+        branch_label = (label or "").strip() or default_label
+
+        new_branch = self.spawn_branch(
+            label=branch_label,
+            domain=src_branch.domain if src_branch else "general_knowledge",
+            parent_topic_id=src_branch.topic_id if src_branch else None,
+            uses_workspace=src_branch.uses_workspace if src_branch else False,
+            centroid_terms=src_branch.centroid_terms if src_branch else None,
+            activate=activate,
+            root_turn_id=turn_id,
+        )
+        new_branch.active_leaf_turn_id = turn_id
+        new_branch.turn_ids = [n.turn_id for n in ancestors]
+        self._record_path_selections(new_branch, ancestors)
+        new_branch.branch_summary = (
+            turn.distilled_conclusion
+            or extract_distilled_conclusion(turn.content, max_chars=180)
+            or turn.content[:180]
+        )
+        return new_branch
+
+    def edit_turn_in_place(self, turn_id: str, new_content: str) -> ChatTurnNode:
+        """Edits a turn's content in place after T48 secret scanning and defanging."""
+        turn = self.turns.get(turn_id)
+        if turn is None:
+            raise KeyError(f"Turn not found: {turn_id}")
+        safe_content = _sanitize_text_for_dag(new_content, max_len=16000)
+        if not safe_content:
+            raise ValueError("Turn content cannot be empty.")
+
+        turn.content = safe_content
+        turn.edited = True
+        turn.updated_at = self._next_timestamp()
+        turn.key_entities = _extract_topic_salience_terms(safe_content, max_terms=6)[:8]
+        if turn.role == "assistant":
+            turn.distilled_conclusion = extract_distilled_conclusion(safe_content)
+        else:
+            turn.distilled_conclusion = ""
+
+        # Refresh branch summary if this turn is the active leaf or latest assistant turn
+        branch = self.branches.get(turn.topic_id)
+        if branch is not None:
+            branch.last_active_at = turn.updated_at
+            if turn.role == "assistant" and (branch.active_leaf_turn_id == turn_id or not branch.branch_summary):
+                branch.branch_summary = turn.distilled_conclusion or safe_content[:180]
+            elif turn.role == "user" and not branch.branch_summary:
+                branch.branch_summary = safe_content[:220]
+        return turn
+
+    def delete_turn(self, turn_id: str) -> Optional[str]:
+        """Deletes a single turn and re-parents its direct children to the deleted turn's parent."""
+        turn = self.turns.get(turn_id)
+        if turn is None:
+            raise KeyError(f"Turn not found: {turn_id}")
+
+        parent_id = turn.parent_turn_id
+        parent_key = self._parent_key(parent_id)
+
+        # Re-parent all direct children to the deleted turn's parent
+        order_map = self._turn_order_map()
+        reparented_children: List[ChatTurnNode] = []
+        for candidate in self.turns.values():
+            if candidate.parent_turn_id == turn_id:
+                candidate.parent_turn_id = parent_id
+                reparented_children.append(candidate)
+        reparented_children.sort(key=lambda t: (t.created_at, order_map.get(t.turn_id, 0), t.turn_id))
+
+        # Remove the turn before syncing branch paths
+        del self.turns[turn_id]
+
+        for branch in self.branches.values():
+            selected_child_of_deleted = branch.selected_children.pop(turn_id, None)
+            if branch.selected_children.get(parent_key) == turn_id:
+                if selected_child_of_deleted and selected_child_of_deleted in self.turns:
+                    branch.selected_children[parent_key] = selected_child_of_deleted
+                elif reparented_children:
+                    branch.selected_children[parent_key] = reparented_children[-1].turn_id
+                else:
+                    # Fall back to another remaining sibling under parent_id if any
+                    remaining_siblings = [
+                        t for t in self.turns.values()
+                        if t.parent_turn_id == parent_id
+                        and (parent_id is not None or t.topic_id == branch.topic_id)
+                    ]
+                    if remaining_siblings:
+                        remaining_siblings.sort(key=lambda t: (t.created_at, order_map.get(t.turn_id, 0), t.turn_id))
+                        branch.selected_children[parent_key] = remaining_siblings[-1].turn_id
+                    else:
+                        branch.selected_children.pop(parent_key, None)
+
+            if branch.root_turn_id == turn_id:
+                branch.root_turn_id = parent_id
+            if branch.active_leaf_turn_id == turn_id:
+                if selected_child_of_deleted and selected_child_of_deleted in self.turns:
+                    branch.active_leaf_turn_id = selected_child_of_deleted
+                elif reparented_children:
+                    branch.active_leaf_turn_id = reparented_children[-1].turn_id
+                else:
+                    branch.active_leaf_turn_id = parent_id
+
+            if turn_id in branch.turn_ids:
+                branch.turn_ids = [tid for tid in branch.turn_ids if tid != turn_id]
+            self._sync_branch_path(branch)
+
+        return parent_id
 
     def append_turn(
         self,
@@ -170,6 +451,7 @@ class ConversationDAG:
         touched_files: Optional[Sequence[str]] = None,
         key_entities: Optional[Sequence[str]] = None,
         uses_workspace: Optional[bool] = None,
+        parent_turn_id: Any = _UNSET,
     ) -> ChatTurnNode:
         role_norm = "user" if str(role).lower() == "user" else "assistant"
         safe_content = _sanitize_text_for_dag(content, max_len=16000)
@@ -183,21 +465,28 @@ class ConversationDAG:
             branch = self.spawn_branch(label=safe_content[:60] or "Topic")
             topic_id = branch.topic_id
 
-        parent_id = branch.turn_ids[-1] if branch.turn_ids else None
+        if parent_turn_id is _UNSET:
+            resolved_parent_id = branch.active_leaf_turn_id or (branch.turn_ids[-1] if branch.turn_ids else None)
+        else:
+            raw_pid = str(parent_turn_id).strip() if parent_turn_id is not None else ""
+            resolved_parent_id = raw_pid if (raw_pid and raw_pid in self.turns) else None
+
         entities = list(key_entities) if key_entities else _extract_topic_salience_terms(safe_content, max_terms=6)
         turn = ChatTurnNode(
             turn_id=f"turn_{uuid.uuid4().hex[:10]}",
-            parent_turn_id=parent_id,
+            parent_turn_id=resolved_parent_id,
             topic_id=topic_id,
             role=role_norm,
             content=safe_content,
             distilled_conclusion=safe_conclusion,
             key_entities=entities[:8],
             touched_files=[str(f) for f in (touched_files or ())][:12],
-            created_at=time.time(),
+            created_at=self._next_timestamp(),
         )
         self.turns[turn.turn_id] = turn
-        branch.turn_ids.append(turn.turn_id)
+        branch.active_leaf_turn_id = turn.turn_id
+        path = self._sync_branch_path(branch)
+        self._record_path_selections(branch, path)
         branch.last_active_at = turn.created_at
         if uses_workspace is True:
             branch.uses_workspace = True
@@ -216,35 +505,125 @@ class ConversationDAG:
         return turn
 
     def get_branch_history(self, topic_id: Optional[str] = None, max_turns: int = 16) -> List[Dict[str, str]]:
-        tid = topic_id or self.active_topic_id
-        if not tid or tid not in self.branches:
+        path = self.get_active_path(topic_id=topic_id)
+        if not path:
             return []
-        branch = self.branches[tid]
         out: List[Dict[str, str]] = []
-        for turn_id in branch.turn_ids[-max(1, max_turns) :]:
-            node = self.turns.get(turn_id)
+        for node in path[-max(1, max_turns) :]:
             if node and node.content:
                 out.append({"role": node.role, "content": node.content})
         return out
 
+    def get_history_for_parent(
+        self,
+        parent_turn_id: Optional[str],
+        *,
+        include_parent: bool = True,
+        max_turns: int = 16,
+    ) -> List[Dict[str, str]]:
+        """Builds model history along the ancestor chain up to `parent_turn_id`."""
+        if not parent_turn_id or parent_turn_id not in self.turns:
+            return []
+        path = self.get_path_to_turn(parent_turn_id)
+        if not include_parent and path:
+            path = path[:-1]
+        return [
+            {"role": node.role, "content": node.content}
+            for node in path[-max(1, max_turns) :]
+            if node.content
+        ]
+
     def list_branch_cards(self) -> List[Dict[str, Any]]:
         cards: List[Dict[str, Any]] = []
         for tid, b in sorted(self.branches.items(), key=lambda kv: kv[1].last_active_at, reverse=True):
+            path = self._sync_branch_path(b)
             cards.append({
                 "topic_id": tid,
                 "label": b.label,
-                "status": b.status,
+                "status": "active" if tid == self.active_topic_id else b.status,
                 "domain": b.domain,
-                "turn_count": len(b.turn_ids),
+                "turn_count": len(path),
                 "uses_workspace": b.uses_workspace,
                 "centroid_terms": b.centroid_terms[:6],
                 "summary": b.branch_summary[:180],
+                "root_turn_id": b.root_turn_id,
+                "active_leaf_turn_id": b.active_leaf_turn_id,
+                "parent_topic_id": b.parent_topic_id,
             })
         return cards
 
+    def serialize_tree_response(self) -> Dict[str, Any]:
+        """Serializes the active path with sibling metadata and branch cards for the UI."""
+        active_path = self.get_active_path()
+        serialized_path: List[Dict[str, Any]] = []
+        for node in active_path:
+            siblings = self.get_siblings(node.turn_id, topic_id=self.active_topic_id)
+            sibling_ids = [s.turn_id for s in siblings]
+            try:
+                sibling_index = sibling_ids.index(node.turn_id)
+            except ValueError:
+                sibling_index = 0
+                sibling_ids = [node.turn_id]
+            item = node.to_dict()
+            item["sibling_index"] = sibling_index
+            item["sibling_count"] = len(sibling_ids)
+            item["sibling_ids"] = sibling_ids
+            serialized_path.append(item)
+        return {
+            "success": True,
+            "session_id": self.session_id,
+            "active_topic_id": self.active_topic_id,
+            "branches": self.list_branch_cards(),
+            "active_path": serialized_path,
+            "turns": {tid: t.to_dict() for tid, t in self.turns.items()},
+        }
+
+    @classmethod
+    def from_legacy_messages(
+        cls,
+        session_id: str,
+        messages: Sequence[Dict[str, Any]],
+        title: str = "",
+    ) -> "ConversationDAG":
+        """Lazily migrates a legacy flat session message list into a ConversationDAG."""
+        dag = cls(session_id=session_id)
+        if not messages:
+            return dag
+        first_user_text = ""
+        for item in messages:
+            if isinstance(item, dict):
+                role = str(item.get("role") or ("user" if item.get("is_user") else "assistant")).lower()
+                txt = str(item.get("content") or item.get("text") or "").strip()
+                if role == "user" and txt:
+                    first_user_text = txt
+                    break
+        raw_label = (title or "").strip()
+        if raw_label in ("", "Conversation", "New Conversation"):
+            raw_label = first_user_text[:60] or "Main Conversation"
+        try:
+            branch = dag.spawn_branch(label=raw_label)
+        except ValueError:
+            branch = dag.spawn_branch(label="Main Conversation")
+
+        for item in messages:
+            if not isinstance(item, dict):
+                continue
+            role = str(item.get("role") or ("user" if item.get("is_user") else "assistant")).lower()
+            if role not in ("user", "assistant"):
+                continue
+            txt = str(item.get("content") or item.get("text") or "").strip()
+            if not txt:
+                continue
+            try:
+                dag.append_turn(branch.topic_id, role, txt)
+            except ValueError:
+                # Skip secret-bearing legacy turns fail-closed (T48)
+                continue
+        return dag
+
     def to_dict(self) -> Dict[str, Any]:
         return {
-            "version": 1,
+            "version": 2,
             "session_id": self.session_id,
             "active_topic_id": self.active_topic_id,
             "branches": {tid: b.to_dict() for tid, b in self.branches.items()},
@@ -257,6 +636,9 @@ class ConversationDAG:
         dag.active_topic_id = payload.get("active_topic_id")
         for tid, raw_b in (payload.get("branches") or {}).items():
             if isinstance(raw_b, dict):
+                turn_ids = list(raw_b.get("turn_ids") or [])
+                active_leaf = raw_b.get("active_leaf_turn_id") or (turn_ids[-1] if turn_ids else None)
+                sel_children = raw_b.get("selected_children")
                 dag.branches[tid] = TopicBranch(
                     topic_id=str(raw_b.get("topic_id") or tid),
                     label=str(raw_b.get("label") or "Topic"),
@@ -264,10 +646,13 @@ class ConversationDAG:
                     parent_topic_id=raw_b.get("parent_topic_id"),
                     domain=str(raw_b.get("domain") or "general_knowledge"),
                     centroid_terms=list(raw_b.get("centroid_terms") or []),
-                    turn_ids=list(raw_b.get("turn_ids") or []),
+                    turn_ids=turn_ids,
                     branch_summary=str(raw_b.get("branch_summary") or ""),
                     uses_workspace=bool(raw_b.get("uses_workspace", False)),
                     last_active_at=float(raw_b.get("last_active_at") or 0.0),
+                    root_turn_id=raw_b.get("root_turn_id"),
+                    active_leaf_turn_id=active_leaf,
+                    selected_children=dict(sel_children) if isinstance(sel_children, dict) else {},
                 )
         for tid, raw_t in (payload.get("turns") or {}).items():
             if isinstance(raw_t, dict):
@@ -281,9 +666,13 @@ class ConversationDAG:
                     key_entities=list(raw_t.get("key_entities") or []),
                     touched_files=list(raw_t.get("touched_files") or []),
                     created_at=float(raw_t.get("created_at") or 0.0),
+                    updated_at=float(raw_t["updated_at"]) if raw_t.get("updated_at") is not None else None,
+                    edited=bool(raw_t.get("edited", False)),
                 )
         if dag.active_topic_id not in dag.branches and dag.branches:
             dag.active_topic_id = next(iter(dag.branches))
+        for b in dag.branches.values():
+            dag._sync_branch_path(b)
         return dag
 
     def save(self, sessions_dir: Path) -> Path:
@@ -301,7 +690,18 @@ class ConversationDAG:
         with _DAG_LOCK:
             tmp = target.with_name(f".{target.name}.{uuid.uuid4().hex[:8]}.tmp")
             tmp.write_text(raw_json, encoding="utf-8")
-            os.replace(tmp, target)
+            for attempt in range(4):
+                try:
+                    os.replace(tmp, target)
+                    break
+                except PermissionError:
+                    if attempt == 3:
+                        try:
+                            tmp.unlink(missing_ok=True)
+                        except OSError:
+                            pass
+                        raise
+                    time.sleep(0.02 * (attempt + 1))
         return target
 
     @classmethod
