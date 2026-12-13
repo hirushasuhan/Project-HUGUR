@@ -1408,6 +1408,103 @@
             <p>Configure typography, high-contrast monochrome color mode (Dark / Light), and inspect local hardware diagnostics.</p>
           </div>
 
+          <!-- Local OpenAI API Server (Shared Bridge) Card -->
+          <div class="glass-card mb-4 local-api-card" id="card-local-openai-api">
+            <div class="local-api-header">
+              <h3 class="card-title flex-center-gap">
+                <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="7" rx="2"></rect><rect x="2" y="14" width="20" height="7" rx="2"></rect><line x1="6" y1="6.5" x2="6.01" y2="6.5"></line><line x1="6" y1="17.5" x2="6.01" y2="17.5"></line></svg>
+                <span>Local OpenAI API Server (Shared Bridge)</span>
+              </h3>
+              <span class="local-api-status-pill" id="local-api-status-pill">
+                <span class="local-api-status-dot" id="local-api-status-dot"></span>
+                <span id="local-api-status-text">Disabled</span>
+              </span>
+            </div>
+
+            <!-- Top Row: Enable Toggle, Base URL, Port -->
+            <div class="local-api-top-grid">
+              <div class="local-api-toggle-box">
+                <span class="local-api-toggle-label">Enable OpenAI /v1/* Routes</span>
+                <button type="button" role="switch" aria-checked="false" aria-label="Enable OpenAI /v1/* Routes" class="local-api-switch" id="toggle-local-api-enabled">
+                  <span class="local-api-switch-thumb"></span>
+                </button>
+              </div>
+
+              <div class="local-api-field">
+                <label class="local-api-label" for="local-api-base-url">Base URL</label>
+                <div class="local-api-inline-group">
+                  <input type="text" id="local-api-base-url" class="input-text local-api-mono-input" value="http://127.0.0.1:8765/v1" readonly />
+                  <button type="button" class="btn btn-secondary local-api-btn" id="btn-copy-local-api-url">Copy URL</button>
+                </div>
+              </div>
+
+              <div class="local-api-field">
+                <label class="local-api-label" for="local-api-port">Port</label>
+                <input type="number" id="local-api-port" class="input-text local-api-mono-input" min="1024" max="65535" value="8765" />
+                <span class="local-api-hint" id="local-api-port-hint">Changing port requires app restart.</span>
+              </div>
+            </div>
+
+            <!-- Second Row: Bearer API Key & Cross-Origin Access (CORS) -->
+            <div class="local-api-second-grid">
+              <div class="local-api-field">
+                <label class="local-api-label local-api-label-strong" for="local-api-key">Bearer API Key</label>
+                <div class="local-api-inline-group">
+                  <input type="text" id="local-api-key" class="input-text local-api-mono-input" value="sk-hugur-••••••••" readonly />
+                  <button type="button" class="btn btn-secondary local-api-btn" id="btn-copy-local-api-key">Copy</button>
+                  <button type="button" class="btn btn-secondary local-api-btn" id="btn-rotate-local-api-key">Rotate</button>
+                </div>
+                <label class="local-api-checkbox-row">
+                  <input type="checkbox" id="chk-local-api-require-key" checked />
+                  <span>Require Key</span>
+                </label>
+              </div>
+
+              <div class="local-api-cors-box">
+                <div class="local-api-cors-copy">
+                  <div class="local-api-cors-title">Cross-Origin Access (CORS)</div>
+                  <p class="local-api-cors-desc">Allow browser origins on /v1/* routes only</p>
+                </div>
+                <button type="button" role="switch" aria-checked="false" aria-label="Cross-Origin Access (CORS)" class="local-api-switch" id="toggle-local-api-cors">
+                  <span class="local-api-switch-thumb"></span>
+                </button>
+              </div>
+            </div>
+
+            <!-- Collapsible API Request Logs Section -->
+            <div class="local-api-logs-section">
+              <div class="local-api-logs-header">
+                <button type="button" class="local-api-logs-toggle" id="btn-toggle-api-logs" aria-expanded="true" aria-controls="local-api-logs-panel">
+                  <span class="local-api-logs-chevron" id="local-api-logs-chevron">&#9662;</span>
+                  <span>API Request Logs</span>
+                </button>
+                <button type="button" class="btn btn-secondary local-api-btn-sm" id="btn-clear-api-logs">Clear Logs</button>
+              </div>
+
+              <div class="local-api-logs-panel" id="local-api-logs-panel">
+                <div class="local-api-logs-table-wrap">
+                  <table class="local-api-logs-table" id="local-api-logs-table">
+                    <thead>
+                      <tr>
+                        <th>Time</th>
+                        <th>Method</th>
+                        <th>Path</th>
+                        <th>Model</th>
+                        <th>Status</th>
+                        <th class="text-right">Latency</th>
+                      </tr>
+                    </thead>
+                    <tbody id="local-api-logs-tbody">
+                      <tr>
+                        <td colspan="6" class="local-api-logs-empty">No API requests logged.</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          </div>
+
           <!-- Appearance & Developer Font Settings Card -->
           <div class="glass-card mb-4">
             <h3 class="card-title flex-center-gap mb-3">

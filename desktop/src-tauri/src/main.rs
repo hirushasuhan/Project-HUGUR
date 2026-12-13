@@ -321,18 +321,55 @@ fn resolve_bridge_script() -> Option<PathBuf> {
     None
 }
 
+fn read_preferred_bridge_port() -> u16 {
+    if let Ok(env_port) = std::env::var("HUGUR_BRIDGE_PORT").or_else(|_| std::env::var("PAI_BRIDGE_PORT")) {
+        if let Ok(p) = env_port.trim().parse::<u16>() {
+            if p >= 1024 {
+                return p;
+            }
+        }
+    }
+    let cfg_dir = std::env::var("HUGUR_CONFIG_DIR")
+        .or_else(|_| std::env::var("PAI_CONFIG_DIR"))
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var("USERPROFILE")
+                .or_else(|_| std::env::var("HOME"))
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+                .map(|home| PathBuf::from(home).join(".pai"))
+        });
+
+    if let Some(dir) = cfg_dir {
+        let cfg_path = dir.join("local_api_server.json");
+        if let Ok(contents) = std::fs::read_to_string(&cfg_path) {
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&contents) {
+                if let Some(p) = val.get("port").and_then(|v| v.as_u64()) {
+                    if (1024..=65535).contains(&p) {
+                        return p as u16;
+                    }
+                }
+            }
+        }
+    }
+    8765
+}
+
 fn spawn_bridge_daemon() -> (Option<Child>, u16, String) {
     let token = generate_token();
+    let preferred_port = read_preferred_bridge_port();
     let py_bin = resolve_python_path();
     let script = match resolve_bridge_script() {
         Some(s) => s,
-        None => return (None, 8765, token),
+        None => return (None, preferred_port, token),
     };
 
     let mut cmd = Command::new(&py_bin);
     cmd.arg(&script);
     cmd.arg("--port");
-    cmd.arg("0");
+    cmd.arg(preferred_port.to_string());
     cmd.env("PAI_BRIDGE_TOKEN", &token);
 
     if let Some(script_dir) = script.parent() {
@@ -345,10 +382,10 @@ fn spawn_bridge_daemon() -> (Option<Child>, u16, String) {
 
     let mut child = match cmd.spawn() {
         Ok(c) => c,
-        Err(_) => return (None, 8765, token),
+        Err(_) => return (None, preferred_port, token),
     };
 
-    let mut actual_port = 8765u16;
+    let mut actual_port = preferred_port;
 
     if let Some(stdout) = child.stdout.take() {
         let mut reader = BufReader::new(stdout);

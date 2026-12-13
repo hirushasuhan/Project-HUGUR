@@ -862,7 +862,14 @@ function switchTab(tab) {
       setTimeout(() => toolSearchQuery?.focus(), 50);
     }
   }
-  if (tab === "settings") loadDoctorTelemetry();
+  if (tab === "settings") {
+    loadDoctorTelemetry();
+    loadLocalApiServerSettings();
+    loadLocalApiRequestLogs();
+    startLocalApiLogsPolling();
+  } else {
+    stopLocalApiLogsPolling();
+  }
 }
 
 // 2. Chat System with Native AI Team & Slash Commands Integration
@@ -11609,6 +11616,312 @@ function setupSettings() {
   document.getElementById("btn-refresh-diagnostics")?.addEventListener("click", () => {
     loadDoctorTelemetry();
     showToast("System diagnostics refreshed!", "info");
+  });
+
+  setupLocalApiServerControls();
+}
+
+// ---------------------------------------------------------------------------
+// Local OpenAI API Server (Shared Bridge) Settings & Live Request Logs
+// ---------------------------------------------------------------------------
+let _localApiCurrentKey = "";
+let _localApiLogsPollTimer = null;
+let _localApiLogsExpanded = true;
+
+function _formatApiLatency(ms) {
+  const num = Number(ms);
+  if (!Number.isFinite(num) || num < 0) return "0ms";
+  if (num >= 1000) return `${(num / 1000).toFixed(2)}s`;
+  return `${Math.round(num)}ms`;
+}
+
+function _formatApiStatusLabel(code) {
+  const map = {
+    200: "200 OK",
+    201: "201 Created",
+    204: "204 No Content",
+    400: "400 Bad Request",
+    401: "401 Unauthorized",
+    403: "403 Forbidden",
+    404: "404 Not Found",
+    413: "413 Payload Too Large",
+    429: "429 Too Many Requests",
+    500: "500 Internal Error",
+    502: "502 Bad Gateway",
+    503: "503 Unavailable",
+  };
+  return map[code] || String(code || "—");
+}
+
+function _renderLocalApiConfig(cfg) {
+  if (!cfg) return;
+  _localApiCurrentKey = cfg.api_key || "";
+
+  const toggleEnabled = document.getElementById("toggle-local-api-enabled");
+  const statusDot = document.getElementById("local-api-status-dot");
+  const statusText = document.getElementById("local-api-status-text");
+  const baseUrlInput = document.getElementById("local-api-base-url");
+  const portInput = document.getElementById("local-api-port");
+  const portHint = document.getElementById("local-api-port-hint");
+  const keyInput = document.getElementById("local-api-key");
+  const chkRequireKey = document.getElementById("chk-local-api-require-key");
+  const toggleCors = document.getElementById("toggle-local-api-cors");
+
+  const enabled = Boolean(cfg.enabled);
+  if (toggleEnabled) toggleEnabled.setAttribute("aria-checked", enabled ? "true" : "false");
+  if (statusDot) statusDot.classList.toggle("listening", enabled);
+  if (statusText) statusText.textContent = enabled ? "Listening" : "Disabled";
+  if (baseUrlInput && cfg.base_url) baseUrlInput.value = cfg.base_url;
+  if (portInput && cfg.port) portInput.value = String(cfg.port);
+  if (portHint) {
+    if (cfg.restart_required) {
+      portHint.textContent = `Saved port ${cfg.port} (active: ${cfg.active_port}). Restart HUGUR Studio to apply.`;
+      portHint.classList.add("restart-pending");
+    } else {
+      portHint.textContent = "Changing port requires app restart.";
+      portHint.classList.remove("restart-pending");
+    }
+  }
+  if (keyInput) keyInput.value = cfg.api_key_masked || "sk-hugur-••••••••";
+  if (chkRequireKey) chkRequireKey.checked = cfg.require_key !== false;
+  if (toggleCors) toggleCors.setAttribute("aria-checked", cfg.cors_enabled ? "true" : "false");
+}
+
+async function loadLocalApiServerSettings() {
+  try {
+    const res = await fetch(`${API_BASE}/api/settings/local-api`);
+    if (!res.ok) return;
+    const data = await res.json();
+    if (data && data.success) {
+      _renderLocalApiConfig(data);
+    }
+  } catch (err) {
+    console.debug("loadLocalApiServerSettings error:", err);
+  }
+}
+
+async function updateLocalApiServerSettings(patchObj, toastMsg) {
+  try {
+    const res = await fetch(`${API_BASE}/api/settings/local-api`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patchObj),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.success) {
+      showToast(data.error || "Failed to update Local OpenAI API settings.", "error");
+      return null;
+    }
+    _renderLocalApiConfig(data);
+    if (toastMsg) {
+      showToast(toastMsg, "info", "Local OpenAI API");
+    }
+    return data;
+  } catch (err) {
+    showToast(`Failed to save Local OpenAI API settings: ${err.message}`, "error");
+    return null;
+  }
+}
+
+async function loadLocalApiRequestLogs() {
+  const tbody = document.getElementById("local-api-logs-tbody");
+  if (!tbody) return;
+  try {
+    const res = await fetch(`${API_BASE}/api/settings/api-logs?limit=100`);
+    if (!res.ok) return;
+    const data = await res.json();
+    if (!data || !data.success || !Array.isArray(data.logs)) return;
+
+    tbody.textContent = "";
+    if (data.logs.length === 0) {
+      const tr = document.createElement("tr");
+      const td = document.createElement("td");
+      td.colSpan = 6;
+      td.className = "local-api-logs-empty";
+      td.textContent = "No API requests logged.";
+      tr.appendChild(td);
+      tbody.appendChild(tr);
+      return;
+    }
+
+    for (const entry of data.logs) {
+      const tr = document.createElement("tr");
+
+      const tdTime = document.createElement("td");
+      tdTime.className = "local-api-log-time";
+      tdTime.textContent = entry.time_display || entry.timestamp || "—";
+      tr.appendChild(tdTime);
+
+      const tdMethod = document.createElement("td");
+      tdMethod.className = "local-api-log-method";
+      tdMethod.textContent = entry.method || "GET";
+      tr.appendChild(tdMethod);
+
+      const tdPath = document.createElement("td");
+      tdPath.textContent = entry.path || "/v1";
+      tr.appendChild(tdPath);
+
+      const tdModel = document.createElement("td");
+      if (entry.model) {
+        tdModel.textContent = entry.model;
+      } else {
+        tdModel.className = "local-api-log-model-empty";
+        tdModel.textContent = "—";
+      }
+      tr.appendChild(tdModel);
+
+      const code = Number(entry.status || 0);
+      const tdStatus = document.createElement("td");
+      if (code >= 200 && code < 300) {
+        tdStatus.className = "local-api-log-status-ok";
+      } else if (code >= 400) {
+        tdStatus.className = "local-api-log-status-err";
+      } else {
+        tdStatus.className = "local-api-log-status-warn";
+      }
+      tdStatus.textContent = _formatApiStatusLabel(code);
+      tr.appendChild(tdStatus);
+
+      const tdLatency = document.createElement("td");
+      tdLatency.className = "local-api-log-latency";
+      tdLatency.textContent = _formatApiLatency(entry.latency_ms);
+      tr.appendChild(tdLatency);
+
+      tbody.appendChild(tr);
+    }
+  } catch (err) {
+    console.debug("loadLocalApiRequestLogs error:", err);
+  }
+}
+
+function startLocalApiLogsPolling() {
+  stopLocalApiLogsPolling();
+  _localApiLogsPollTimer = setInterval(() => {
+    const view = document.getElementById("view-settings");
+    if (view && view.classList.contains("active") && _localApiLogsExpanded) {
+      loadLocalApiRequestLogs();
+    }
+  }, 4000);
+}
+
+function stopLocalApiLogsPolling() {
+  if (_localApiLogsPollTimer) {
+    clearInterval(_localApiLogsPollTimer);
+    _localApiLogsPollTimer = null;
+  }
+}
+
+function _copyTextWithFeedback(btn, text, emptyMsg) {
+  if (!text) {
+    if (emptyMsg) showToast(emptyMsg, "warning");
+    return;
+  }
+  const orig = btn.textContent;
+  const finish = () => {
+    btn.textContent = "Copied";
+    setTimeout(() => { btn.textContent = orig; }, 1400);
+  };
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(finish).catch(() => {
+      finish();
+    });
+  } else {
+    finish();
+  }
+}
+
+function setupLocalApiServerControls() {
+  const card = document.getElementById("card-local-openai-api");
+  if (!card || card._localApiWired) return;
+  card._localApiWired = true;
+
+  const toggleEnabled = document.getElementById("toggle-local-api-enabled");
+  const btnCopyUrl = document.getElementById("btn-copy-local-api-url");
+  const portInput = document.getElementById("local-api-port");
+  const btnCopyKey = document.getElementById("btn-copy-local-api-key");
+  const btnRotateKey = document.getElementById("btn-rotate-local-api-key");
+  const chkRequireKey = document.getElementById("chk-local-api-require-key");
+  const toggleCors = document.getElementById("toggle-local-api-cors");
+  const btnToggleLogs = document.getElementById("btn-toggle-api-logs");
+  const btnClearLogs = document.getElementById("btn-clear-api-logs");
+
+  toggleEnabled?.addEventListener("click", async () => {
+    const nextVal = toggleEnabled.getAttribute("aria-checked") !== "true";
+    await updateLocalApiServerSettings(
+      { enabled: nextVal },
+      nextVal ? "OpenAI /v1/* routes enabled on shared bridge." : "OpenAI /v1/* routes disabled (returning HTTP 404)."
+    );
+  });
+
+  btnCopyUrl?.addEventListener("click", () => {
+    const urlVal = document.getElementById("local-api-base-url")?.value || "";
+    _copyTextWithFeedback(btnCopyUrl, urlVal);
+  });
+
+  portInput?.addEventListener("change", async () => {
+    const parsed = parseInt(portInput.value, 10);
+    if (!Number.isFinite(parsed) || parsed < 1024 || parsed > 65535) {
+      showToast("Bridge port must be between 1024 and 65535.", "warning", "Invalid Port");
+      loadLocalApiServerSettings();
+      return;
+    }
+    const updated = await updateLocalApiServerSettings({ port: parsed });
+    if (updated) {
+      if (updated.restart_required) {
+        showToast(`Preferred port saved as ${parsed}. Restart HUGUR Studio for the new port to take effect.`, "warning", "Restart Required");
+      } else {
+        showToast(`Preferred port confirmed as ${parsed}.`, "info", "Local OpenAI API");
+      }
+    }
+  });
+
+  btnCopyKey?.addEventListener("click", () => {
+    _copyTextWithFeedback(btnCopyKey, _localApiCurrentKey, "Bearer API key not loaded yet.");
+  });
+
+  btnRotateKey?.addEventListener("click", async () => {
+    await updateLocalApiServerSettings(
+      { rotate_key: true },
+      "Generated a new Bearer API key. Update connected clients with the new key."
+    );
+  });
+
+  chkRequireKey?.addEventListener("change", async () => {
+    const reqKey = Boolean(chkRequireKey.checked);
+    await updateLocalApiServerSettings(
+      { require_key: reqKey },
+      reqKey ? "Bearer API key authentication required on /v1/* routes." : "Bearer API key check disabled on /v1/* routes."
+    );
+  });
+
+  toggleCors?.addEventListener("click", async () => {
+    const nextVal = toggleCors.getAttribute("aria-checked") !== "true";
+    await updateLocalApiServerSettings(
+      { cors_enabled: nextVal },
+      nextVal ? "Cross-origin access enabled for /v1/* routes only." : "Cross-origin access restricted on /v1/* routes."
+    );
+  });
+
+  btnToggleLogs?.addEventListener("click", () => {
+    _localApiLogsExpanded = !_localApiLogsExpanded;
+    const panel = document.getElementById("local-api-logs-panel");
+    const chev = document.getElementById("local-api-logs-chevron");
+    btnToggleLogs.setAttribute("aria-expanded", _localApiLogsExpanded ? "true" : "false");
+    if (panel) panel.classList.toggle("collapsed", !_localApiLogsExpanded);
+    if (chev) chev.textContent = _localApiLogsExpanded ? "\u25BE" : "\u25B8";
+    if (_localApiLogsExpanded) loadLocalApiRequestLogs();
+  });
+
+  btnClearLogs?.addEventListener("click", async () => {
+    try {
+      const res = await fetch(`${API_BASE}/api/settings/api-logs/clear`, { method: "POST" });
+      if (res.ok) {
+        await loadLocalApiRequestLogs();
+        showToast("API request logs cleared.", "info");
+      }
+    } catch (err) {
+      showToast(`Failed to clear logs: ${err.message}`, "error");
+    }
   });
 }
 

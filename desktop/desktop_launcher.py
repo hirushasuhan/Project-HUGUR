@@ -105,22 +105,29 @@ def is_bridge_server_running(timeout: float = 0.8) -> bool:
 
 
 def start_bridge_server() -> Tuple[bool, Optional[ThreadingHTTPServer], int, str]:
-    """Start bridge server if not already active. Returns (ok, server_instance, port, token)."""
+    """Start bridge server on preferred port (default 8765), falling back to port 0 if occupied."""
     try:
         try:
-            from desktop.bridge_server import HOST, PAIBridgeHandler, PAI_BRIDGE_TOKEN
+            from desktop.bridge_server import (
+                PAI_BRIDGE_TOKEN,
+                bind_bridge_server,
+                get_preferred_bridge_port,
+            )
         except ImportError:
-            from bridge_server import HOST, PAIBridgeHandler, PAI_BRIDGE_TOKEN
+            from bridge_server import (
+                PAI_BRIDGE_TOKEN,
+                bind_bridge_server,
+                get_preferred_bridge_port,
+            )
 
-        # Bind ephemeral port on loopback
-        server = ThreadingHTTPServer((HOST, 0), PAIBridgeHandler)
-        bound_port = server.server_address[1]
+        preferred_port = get_preferred_bridge_port()
+        server, bound_port, _used_fallback = bind_bridge_server(preferred_port=preferred_port)
         t = threading.Thread(target=server.serve_forever, daemon=True)
         t.start()
         time.sleep(0.2)
         return True, server, bound_port, PAI_BRIDGE_TOKEN
     except Exception as exc:
-        print(f"[WARN] Failed to start ephemeral bridge: {exc}", file=sys.stderr)
+        print(f"[WARN] Failed to start bridge server: {exc}", file=sys.stderr)
 
     return False, None, 8765, ""
 

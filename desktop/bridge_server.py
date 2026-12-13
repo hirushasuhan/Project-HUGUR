@@ -38,6 +38,7 @@ import urllib.parse
 import urllib.request
 import uuid
 import webbrowser
+from collections import deque
 from dataclasses import asdict, is_dataclass
 from functools import partial
 from http.server import BaseHTTPRequestHandler, SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -378,7 +379,230 @@ def _build_desktop_model_callbacks(active_model: str):
     return _local_plan, None, "none", ""
 
 HOST = "127.0.0.1"
-PORT = int(os.environ.get("HUGUR_BRIDGE_PORT") or os.environ.get("PAI_BRIDGE_PORT", "8765"))
+DEFAULT_BRIDGE_PORT = 8765
+PORT = int(os.environ.get("HUGUR_BRIDGE_PORT") or os.environ.get("PAI_BRIDGE_PORT") or str(DEFAULT_BRIDGE_PORT))
+
+# --- Local OpenAI-Compatible Shared Bridge Config & Bounded Request Log ---
+_LOCAL_API_LOCK = threading.Lock()
+_V1_LOGS_LOCK = threading.Lock()
+_V1_LOG_MAX_ENTRIES = 500
+_v1_request_logs: deque = deque(maxlen=_V1_LOG_MAX_ENTRIES)
+_SECRET_QUERY_RE = re.compile(r"(?i)([?&](?:api_?key|key|token|auth|secret|bearer)=)[^&\s]+")
+_BEARER_TOKEN_RE = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._\-~+/=]+")
+_SK_TOKEN_RE = re.compile(r"\bsk-[A-Za-z0-9_\-]{8,}")
+
+try:
+    _cred_store_mod = _import_research_module("credential_store")
+    _protect_local_secret = getattr(_cred_store_mod, "protect_secret", None)
+    _unprotect_local_secret = getattr(_cred_store_mod, "unprotect_secret", None)
+    _write_local_secret_file = getattr(_cred_store_mod, "write_secret_file", None)
+except Exception:
+    _protect_local_secret = None
+    _unprotect_local_secret = None
+    _write_local_secret_file = None
+
+
+def _get_local_api_config_path() -> Path:
+    cfg_dir = (os.environ.get("HUGUR_CONFIG_DIR") or os.environ.get("PAI_CONFIG_DIR") or "").strip()
+    base = Path(cfg_dir) if cfg_dir else (Path.home() / ".pai")
+    return base / "local_api_server.json"
+
+
+def _generate_local_api_key() -> str:
+    return f"sk-hugur-{secrets.token_hex(16)}"
+
+
+def mask_local_api_key(api_key: str) -> str:
+    key = (api_key or "").strip()
+    if not key:
+        return ""
+    if len(key) <= 12:
+        return "sk-hugur-••••••••"
+    prefix = "sk-hugur-" if key.startswith("sk-hugur-") else key[:4]
+    return f"{prefix}••••••••{key[-4:]}"
+
+
+def _sanitize_port(val: Any, default: int = DEFAULT_BRIDGE_PORT) -> int:
+    try:
+        p = int(val)
+        if 1024 <= p <= 65535:
+            return p
+    except (TypeError, ValueError):
+        pass
+    return default
+
+
+def _persist_local_api_config(cfg: Dict[str, Any]) -> None:
+    cfg_path = _get_local_api_config_path()
+    cfg_path.parent.mkdir(parents=True, exist_ok=True)
+    disk_obj = {
+        "enabled": bool(cfg.get("enabled", False)),
+        "port": _sanitize_port(cfg.get("port", DEFAULT_BRIDGE_PORT)),
+        "require_key": bool(cfg.get("require_key", True)),
+        "cors_enabled": bool(cfg.get("cors_enabled", False)),
+        "api_key": cfg.get("api_key", ""),
+    }
+    if callable(_protect_local_secret) and disk_obj["api_key"]:
+        try:
+            disk_obj["api_key"] = _protect_local_secret(disk_obj["api_key"])
+        except Exception:
+            _log.debug("_persist_local_api_config protect_secret fallback", exc_info=True)
+    payload = json.dumps(disk_obj, indent=2)
+    if callable(_write_local_secret_file):
+        try:
+            _write_local_secret_file(cfg_path, payload)
+            return
+        except Exception:
+            _log.debug("_persist_local_api_config write_secret_file fallback", exc_info=True)
+    tmp_path = cfg_path.with_suffix(".tmp")
+    tmp_path.write_text(payload, encoding="utf-8")
+    try:
+        os.chmod(tmp_path, 0o600)
+    except OSError:
+        pass
+    os.replace(tmp_path, cfg_path)
+
+
+def get_local_api_config() -> Dict[str, Any]:
+    """Load persisted Local OpenAI API Server config, creating a random Bearer key on first access."""
+    with _LOCAL_API_LOCK:
+        cfg_path = _get_local_api_config_path()
+        data: Dict[str, Any] = {}
+        needs_save = False
+        if cfg_path.is_file():
+            try:
+                loaded = json.loads(cfg_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    data = loaded
+            except Exception:
+                _log.debug("get_local_api_config failed to read config", exc_info=True)
+        raw_key = str(data.get("api_key") or "").strip()
+        if raw_key and callable(_unprotect_local_secret):
+            try:
+                raw_key = _unprotect_local_secret(raw_key)
+            except Exception:
+                raw_key = ""
+        if not raw_key:
+            raw_key = _generate_local_api_key()
+            needs_save = True
+        cfg = {
+            "enabled": bool(data.get("enabled", False)),
+            "port": _sanitize_port(data.get("port", DEFAULT_BRIDGE_PORT)),
+            "require_key": bool(data.get("require_key", True)),
+            "cors_enabled": bool(data.get("cors_enabled", False)),
+            "api_key": raw_key,
+        }
+        if needs_save:
+            try:
+                _persist_local_api_config(cfg)
+            except Exception:
+                _log.debug("get_local_api_config initial persist failed", exc_info=True)
+        return cfg
+
+
+def save_local_api_config(updates: Dict[str, Any]) -> Dict[str, Any]:
+    """Update and persist Local OpenAI API Server settings."""
+    with _LOCAL_API_LOCK:
+        cfg_path = _get_local_api_config_path()
+        current: Dict[str, Any] = {}
+        if cfg_path.is_file():
+            try:
+                loaded = json.loads(cfg_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    current = loaded
+            except Exception:
+                pass
+        raw_key = str(current.get("api_key") or "").strip()
+        if raw_key and callable(_unprotect_local_secret):
+            try:
+                raw_key = _unprotect_local_secret(raw_key)
+            except Exception:
+                raw_key = ""
+        if not raw_key or bool(updates.get("rotate_key", False)):
+            raw_key = _generate_local_api_key()
+
+        port_val = current.get("port", DEFAULT_BRIDGE_PORT)
+        if "port" in updates and updates["port"] is not None:
+            raw_port = int(updates["port"])
+            if not (1024 <= raw_port <= 65535):
+                raise ValueError("Port must be an integer between 1024 and 65535.")
+            port_val = raw_port
+        else:
+            port_val = _sanitize_port(port_val)
+
+        cfg = {
+            "enabled": bool(updates["enabled"]) if "enabled" in updates else bool(current.get("enabled", False)),
+            "port": port_val,
+            "require_key": bool(updates["require_key"]) if "require_key" in updates else bool(current.get("require_key", True)),
+            "cors_enabled": bool(updates["cors_enabled"]) if "cors_enabled" in updates else bool(current.get("cors_enabled", False)),
+            "api_key": raw_key,
+        }
+        _persist_local_api_config(cfg)
+        return cfg
+
+
+def get_preferred_bridge_port() -> int:
+    """Return preferred loopback bridge port from config (default 8765)."""
+    env_port = os.environ.get("HUGUR_BRIDGE_PORT") or os.environ.get("PAI_BRIDGE_PORT")
+    if env_port:
+        return _sanitize_port(env_port, DEFAULT_BRIDGE_PORT)
+    cfg_path = _get_local_api_config_path()
+    if cfg_path.is_file():
+        try:
+            loaded = json.loads(cfg_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict) and "port" in loaded:
+                return _sanitize_port(loaded.get("port"), DEFAULT_BRIDGE_PORT)
+        except Exception:
+            pass
+    return DEFAULT_BRIDGE_PORT
+
+
+def bind_bridge_server(
+    preferred_port: Optional[int] = None,
+    handler_cls: Any = None,
+) -> Tuple[ThreadingHTTPServer, int, bool]:
+    """Bind ThreadingHTTPServer strictly to 127.0.0.1 on preferred_port, falling back to port 0 only if occupied.
+
+    Returns (server, actual_port, used_fallback).
+    """
+    h_cls = handler_cls or PAIBridgeHandler
+    target_port = get_preferred_bridge_port() if preferred_port is None else int(preferred_port)
+    if target_port == 0:
+        srv = ThreadingHTTPServer((HOST, 0), h_cls)
+        return srv, srv.server_address[1], False
+    try:
+        srv = ThreadingHTTPServer((HOST, target_port), h_cls)
+        return srv, srv.server_address[1], False
+    except OSError as exc:
+        append_log(f"[Bridge] Preferred port {target_port} unavailable ({exc}); falling back to ephemeral port 0.")
+        srv = ThreadingHTTPServer((HOST, 0), h_cls)
+        return srv, srv.server_address[1], True
+
+
+def _is_v1_path(path: str) -> bool:
+    return path == "/v1" or path.startswith("/v1/")
+
+
+def _redact_v1_log_text(text: str) -> str:
+    if not text:
+        return ""
+    cleaned = _SECRET_QUERY_RE.sub(r"\1[REDACTED]", text)
+    cleaned = _BEARER_TOKEN_RE.sub("Bearer [REDACTED]", cleaned)
+    cleaned = _SK_TOKEN_RE.sub("sk-[REDACTED]", cleaned)
+    return cleaned
+
+
+def get_v1_request_logs(limit: int = 100) -> List[Dict[str, Any]]:
+    safe_limit = max(1, min(int(limit), _V1_LOG_MAX_ENTRIES))
+    with _V1_LOGS_LOCK:
+        items = list(_v1_request_logs)
+    items.reverse()
+    return items[:safe_limit]
+
+
+def clear_v1_request_logs() -> None:
+    with _V1_LOGS_LOCK:
+        _v1_request_logs.clear()
 
 # --- FINDING-01: Per-launch bridge token for all /api/* routes ---
 PAI_BRIDGE_TOKEN: str = os.environ.get("HUGUR_BRIDGE_TOKEN") or os.environ.get("PAI_BRIDGE_TOKEN", "") or secrets.token_urlsafe(32)
@@ -4185,17 +4409,59 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
     """Threaded HTTP handler serving desktop frontend requests on 127.0.0.1."""
 
     def log_message(self, format: str, *args: Any) -> None:
-        """Suppress or safely route HTTP access logs."""
+        """Suppress or safely route HTTP access logs, capturing /v1/* metadata into bounded ring buffer."""
+        try:
+            raw_path = getattr(self, "path", "") or ""
+            parsed_path = urllib.parse.urlparse(raw_path).path
+            if _is_v1_path(parsed_path):
+                status_code = 0
+                if len(args) >= 2:
+                    try:
+                        status_code = int(str(args[1]).strip())
+                    except (TypeError, ValueError):
+                        status_code = 0
+                start_ts = getattr(self, "_req_start_ts", None)
+                latency_ms = round(max(0.0, (time.perf_counter() - start_ts) * 1000.0), 1) if start_ts is not None else 0.0
+                now_ts = time.time()
+                entry: Dict[str, Any] = {
+                    "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now_ts)),
+                    "time_display": time.strftime("%H:%M:%S", time.localtime(now_ts)),
+                    "method": str(getattr(self, "command", "") or "GET").upper(),
+                    "path": _redact_v1_log_text(parsed_path),
+                    "model": _redact_v1_log_text(str(getattr(self, "_v1_log_model", "") or "")),
+                    "status": status_code,
+                    "latency_ms": latency_ms,
+                }
+                self._v1_log_entry = entry
+                with _V1_LOGS_LOCK:
+                    _v1_request_logs.append(entry)
+        except Exception:
+            _log.debug('PAIBridgeHandler.log_message v1 ring buffer suppressed exception', exc_info=True)
+
         if sys.stderr is not None:
             try:
-                sys.stderr.write("%s - - [%s] %s\n" % (self.address_string(), self.log_date_time_string(), format % args))
+                safe_msg = _redact_v1_log_text(format % args)
+                sys.stderr.write("%s - - [%s] %s\n" % (self.address_string(), self.log_date_time_string(), safe_msg))
             except Exception:
                 _log.debug('PAIBridgeHandler.log_message (line 4267) suppressed exception', exc_info=True)
 
+    def _current_request_path(self) -> str:
+        return urllib.parse.urlparse(getattr(self, "path", "") or "").path
+
     def _send_cors_headers(self) -> None:
-        """FINDING-01: Echo validated Origin (never wildcard) with Vary: Origin."""
+        """FINDING-01: Route-scoped CORS headers. /v1/* uses user CORS toggle; /api/* strictly uses _ALLOWED_ORIGINS."""
         origin = self.headers.get("Origin", "")
         bound_port = self.server.server_address[1]
+        req_path = self._current_request_path()
+        if _is_v1_path(req_path):
+            cfg = get_local_api_config()
+            if origin and (cfg.get("cors_enabled") or _is_valid_origin(origin, bound_port)):
+                self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
+            self.send_header("Vary", "Origin")
+            return
+
         if origin and _is_valid_origin(origin, bound_port):
             self.send_header("Access-Control-Allow-Origin", origin)
         elif not origin:
@@ -4206,13 +4472,20 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         self.send_header("Vary", "Origin")
 
     def _validate_request(self) -> bool:
-        """FINDING-01: Validate Host, Origin, and X-HUGUR-Token/X-PAI-Token. Returns False and sends 403 on failure."""
+        """FINDING-01: Validate Host and route-scoped Origin. Returns False and sends 403 on failure."""
         bound_port = self.server.server_address[1]
         host_hdr = self.headers.get("Host", "")
         if not _is_valid_host(host_hdr, bound_port):
             self._send_error_response(403, "Forbidden: invalid Host header")
             return False
         origin = self.headers.get("Origin", "")
+        req_path = self._current_request_path()
+        if _is_v1_path(req_path):
+            cfg = get_local_api_config()
+            if origin and not cfg.get("cors_enabled") and not _is_valid_origin(origin, bound_port):
+                self._send_error_response(403, "Forbidden: invalid Origin")
+                return False
+            return True
         if origin and not _is_valid_origin(origin, bound_port):
             self._send_error_response(403, "Forbidden: invalid Origin")
             return False
@@ -4224,6 +4497,45 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         if not token or not hmac.compare_digest(token, PAI_BRIDGE_TOKEN):
             self._send_error_response(403, "Forbidden: missing or invalid X-PAI-Token / X-HUGUR-Token")
             return False
+        return True
+
+    def _send_v1_error(self, code: int, message: str, err_type: str = "invalid_request_error", err_code: Optional[str] = None) -> None:
+        """Send an OpenAI-formatted JSON error response with route-scoped /v1/* CORS headers."""
+        try:
+            payload = {
+                "error": {
+                    "message": message,
+                    "type": err_type,
+                    "param": None,
+                    "code": err_code,
+                }
+            }
+            raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            if code == 401:
+                self.send_header("WWW-Authenticate", "Bearer")
+            self._send_cors_headers()
+            self.end_headers()
+            self.wfile.write(raw)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+            pass
+
+    def _validate_v1_auth(self) -> bool:
+        """Validate Local OpenAI API enabled state and Bearer API key for /v1/* routes."""
+        cfg = get_local_api_config()
+        if not cfg.get("enabled", False):
+            self._send_v1_error(404, "Local OpenAI API is disabled in Settings.", err_type="invalid_request_error", err_code="not_found")
+            return False
+        if cfg.get("require_key", True):
+            auth_hdr = (self.headers.get("Authorization") or "").strip()
+            parts = auth_hdr.split(None, 1)
+            provided = parts[1].strip() if len(parts) == 2 and parts[0].lower() == "bearer" else ""
+            expected = str(cfg.get("api_key") or "")
+            if not provided or not expected or not hmac.compare_digest(provided, expected):
+                self._send_v1_error(401, "Invalid or missing Bearer API key.", err_type="authentication_error", err_code="invalid_api_key")
+                return False
         return True
 
     def _send_error_response(self, code: int, message: str) -> None:
@@ -4238,6 +4550,12 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             pass
 
     def do_OPTIONS(self) -> None:
+        self._req_start_ts = time.perf_counter()
+        self._v1_log_model = ""
+        req_path = self._current_request_path()
+        if _is_v1_path(req_path) and not get_local_api_config().get("enabled", False):
+            self._send_v1_error(404, "Local OpenAI API is disabled in Settings.", err_type="invalid_request_error", err_code="not_found")
+            return
         if not self._validate_request():
             return
         self.send_response(200)
@@ -4271,11 +4589,22 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         return {}
 
     def do_GET(self) -> None:
+        self._req_start_ts = time.perf_counter()
+        self._v1_log_model = ""
         if not self._validate_request():
             return
         parsed_url = urllib.parse.urlparse(self.path)
         path = parsed_url.path
         query_params = urllib.parse.parse_qs(parsed_url.query)
+        # Route-scoped OpenAI-compatible /v1/* GET endpoints
+        if _is_v1_path(path):
+            if not self._validate_v1_auth():
+                return
+            if path == "/v1/models":
+                self._handle_v1_models()
+                return
+            self._send_v1_error(404, f"Unknown OpenAI API endpoint: {path}", err_type="invalid_request_error", err_code="not_found")
+            return
         # FINDING-01: Require token on API routes
         if path.startswith("/api/") or path.startswith("/generated_images/"):
             if not self._validate_api_token():
@@ -4762,6 +5091,33 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._send_json(res)
         elif path == "/api/update/status":
             self._send_json(_update_manager.get_status())
+        elif path == "/api/settings/local-api":
+            cfg = get_local_api_config()
+            active_port = self.server.server_address[1]
+            self._send_json({
+                "success": True,
+                "enabled": cfg["enabled"],
+                "port": cfg["port"],
+                "active_port": active_port,
+                "restart_required": int(cfg["port"]) != int(active_port),
+                "base_url": f"http://{HOST}:{active_port}/v1",
+                "require_key": cfg["require_key"],
+                "cors_enabled": cfg["cors_enabled"],
+                "api_key": cfg["api_key"],
+                "api_key_masked": mask_local_api_key(cfg["api_key"]),
+            })
+        elif path == "/api/settings/api-logs":
+            try:
+                limit = int(query_params.get("limit", ["100"])[0] or "100")
+            except ValueError:
+                limit = 100
+            logs = get_v1_request_logs(limit=limit)
+            self._send_json({
+                "success": True,
+                "logs": logs,
+                "count": len(logs),
+                "max_entries": _V1_LOG_MAX_ENTRIES,
+            })
         elif path == "/api/sessions":
             sess_list = []
             for f in sorted(_chat_job_manager.sessions_dir.glob("*.json"), key=os.path.getmtime, reverse=True):
@@ -4774,10 +5130,22 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._send_json({"error": f"Unknown endpoint: {path}"}, status=404)
 
     def do_POST(self) -> None:
+        self._req_start_ts = time.perf_counter()
+        self._v1_log_model = ""
         if not self._validate_request():
             return
         parsed_url = urllib.parse.urlparse(self.path)
         path = parsed_url.path
+        # Route-scoped OpenAI-compatible /v1/* POST endpoints
+        if _is_v1_path(path):
+            if not self._validate_v1_auth():
+                return
+            body = self._read_json_body()
+            if path == "/v1/chat/completions":
+                self._handle_v1_chat_completions(body)
+                return
+            self._send_v1_error(404, f"Unknown OpenAI API endpoint: {path}", err_type="invalid_request_error", err_code="not_found")
+            return
         # FINDING-01: Require token on all API routes
         if path.startswith("/api/"):
             if not self._validate_api_token():
@@ -6021,6 +6389,27 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         elif path == "/api/update/cancel":
             res = _update_manager.cancel_download()
             self._send_json(res)
+        elif path == "/api/settings/local-api":
+            try:
+                cfg = save_local_api_config(body if isinstance(body, dict) else {})
+                active_port = self.server.server_address[1]
+                self._send_json({
+                    "success": True,
+                    "enabled": cfg["enabled"],
+                    "port": cfg["port"],
+                    "active_port": active_port,
+                    "restart_required": int(cfg["port"]) != int(active_port),
+                    "base_url": f"http://{HOST}:{active_port}/v1",
+                    "require_key": cfg["require_key"],
+                    "cors_enabled": cfg["cors_enabled"],
+                    "api_key": cfg["api_key"],
+                    "api_key_masked": mask_local_api_key(cfg["api_key"]),
+                })
+            except ValueError as exc:
+                self._send_json({"success": False, "error": str(exc)}, status=400)
+        elif path == "/api/settings/api-logs/clear":
+            clear_v1_request_logs()
+            self._send_json({"success": True, "cleared": True})
         # 17. Tools Hub: AI Detector & Meaning-Preserving Humanizer
         elif path == "/api/tools/detect":
             self._handle_tools_detect(body)
@@ -9846,28 +10235,368 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             "project_dir": str(p_dir) if p_dir else "None",
         })
 
+    # ------------------------------------------------------------------
+    # OpenAI-Compatible /v1/* Shared Bridge Handlers
+    # ------------------------------------------------------------------
+    def _collect_v1_local_models(self) -> List[Dict[str, Any]]:
+        """Return installed local chat/LLM models from Ollama and llama.cpp GGUF sidecar."""
+        models, _online = get_all_installed_local_models()
+        seen: Set[str] = set()
+        result: List[Dict[str, Any]] = []
+        now_ts = int(time.time())
+        for m in models:
+            name = str(m.get("name") or "").strip()
+            if not name or name.lower() in seen:
+                continue
+            if m.get("is_image_model"):
+                continue
+            seen.add(name.lower())
+            result.append({
+                "id": name,
+                "object": "model",
+                "created": now_ts,
+                "owned_by": "local",
+            })
+        try:
+            active_sc = _get_active_sidecar_manager()
+            for gm in active_sc.list_installed_gguf_models():
+                g_name = str(gm.get("name") or "").strip()
+                if g_name and g_name.lower() not in seen:
+                    seen.add(g_name.lower())
+                    result.append({
+                        "id": g_name,
+                        "object": "model",
+                        "created": now_ts,
+                        "owned_by": "llama.cpp",
+                    })
+        except Exception:
+            _log.debug("_collect_v1_local_models sidecar scan suppressed exception", exc_info=True)
+        return result
+
+    def _handle_v1_models(self) -> None:
+        data = self._collect_v1_local_models()
+        self._send_json({"object": "list", "data": data})
+
+    @staticmethod
+    def _format_openai_messages_to_prompt(messages: List[Dict[str, Any]]) -> str:
+        lines: List[str] = []
+        for msg in messages:
+            if not isinstance(msg, dict):
+                continue
+            role = str(msg.get("role") or "user").strip().lower()
+            content = msg.get("content", "")
+            if isinstance(content, list):
+                parts = []
+                for item in content:
+                    if isinstance(item, dict) and item.get("type") == "text":
+                        parts.append(str(item.get("text") or ""))
+                    elif isinstance(item, str):
+                        parts.append(item)
+                content_str = "\n".join(parts)
+            else:
+                content_str = str(content or "")
+            if role == "system":
+                lines.append(f"System: {content_str}")
+            elif role == "assistant":
+                lines.append(f"Assistant: {content_str}")
+            else:
+                lines.append(f"User: {content_str}")
+        lines.append("Assistant:")
+        return "\n".join(lines)
+
+    def _update_v1_log_latency(self) -> None:
+        entry = getattr(self, "_v1_log_entry", None)
+        start_ts = getattr(self, "_req_start_ts", None)
+        if isinstance(entry, dict) and start_ts is not None:
+            entry["latency_ms"] = round(max(0.0, (time.perf_counter() - start_ts) * 1000.0), 1)
+
+    def _write_sse_chunk(self, payload: Dict[str, Any]) -> None:
+        raw = f"data: {json.dumps(payload, ensure_ascii=False)}\n\n".encode("utf-8")
+        self.wfile.write(raw)
+        self.wfile.flush()
+
+    def _handle_v1_chat_completions(self, body: Dict[str, Any]) -> None:
+        if not isinstance(body, dict):
+            self._send_v1_error(400, "Request body must be a JSON object.")
+            return
+        messages = body.get("messages")
+        if not isinstance(messages, list) or not messages:
+            self._send_v1_error(400, "'messages' must be a non-empty list.")
+            return
+
+        req_model = str(body.get("model") or "").strip()
+        stream = bool(body.get("stream", False))
+        try:
+            temperature = float(body.get("temperature", 0.7))
+        except (TypeError, ValueError):
+            temperature = 0.7
+        max_tokens_raw = body.get("max_tokens")
+        max_tokens: Optional[int] = None
+        if max_tokens_raw is not None:
+            try:
+                max_tokens = max(1, min(int(max_tokens_raw), 16384))
+            except (TypeError, ValueError):
+                max_tokens = None
+
+        available = self._collect_v1_local_models()
+        avail_map = {m["id"].lower(): m["id"] for m in available}
+        if not req_model:
+            cur = get_current_model()
+            if cur and cur.lower() in avail_map:
+                req_model = avail_map[cur.lower()]
+            elif available:
+                req_model = available[0]["id"]
+            else:
+                self._send_v1_error(404, "No local models are currently installed.", err_type="invalid_request_error", err_code="model_not_found")
+                return
+        elif req_model.lower() in avail_map:
+            req_model = avail_map[req_model.lower()]
+
+        self._v1_log_model = req_model
+        completion_id = f"chatcmpl-{uuid.uuid4().hex[:24]}"
+        created_ts = int(time.time())
+
+        # Check if model belongs to llama.cpp GGUF sidecar
+        active_sc = _get_active_sidecar_manager()
+        try:
+            gguf_names = {str(m.get("name") or "").lower() for m in active_sc.list_installed_gguf_models()}
+        except Exception:
+            gguf_names = set()
+        use_llama_cpp = req_model.lower().startswith("ternary-bonsai") or (req_model.lower() in gguf_names)
+
+        if use_llama_cpp:
+            prompt = self._format_openai_messages_to_prompt(messages)
+            if stream:
+                self.close_connection = True
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                self.send_header("Cache-Control", "no-cache")
+                self.send_header("Connection", "close")
+                self._send_cors_headers()
+                self.end_headers()
+                try:
+                    self._write_sse_chunk({
+                        "id": completion_id,
+                        "object": "chat.completion.chunk",
+                        "created": created_ts,
+                        "model": req_model,
+                        "choices": [{"index": 0, "delta": {"role": "assistant", "content": ""}, "finish_reason": None}],
+                    })
+
+                    def _on_sidecar_tok(tok: str) -> None:
+                        if not tok:
+                            return
+                        self._write_sse_chunk({
+                            "id": completion_id,
+                            "object": "chat.completion.chunk",
+                            "created": created_ts,
+                            "model": req_model,
+                            "choices": [{"index": 0, "delta": {"content": tok}, "finish_reason": None}],
+                        })
+
+                    ok, res_text = active_sc.query_llama_cpp(
+                        prompt=prompt,
+                        model_name=req_model,
+                        temperature=temperature,
+                        max_tokens=max_tokens or 2048,
+                        on_token=_on_sidecar_tok,
+                    )
+                    if not ok and res_text:
+                        self._write_sse_chunk({
+                            "id": completion_id,
+                            "object": "chat.completion.chunk",
+                            "created": created_ts,
+                            "model": req_model,
+                            "choices": [{"index": 0, "delta": {"content": f"\n[Error: {res_text}]"}, "finish_reason": None}],
+                        })
+                    self._write_sse_chunk({
+                        "id": completion_id,
+                        "object": "chat.completion.chunk",
+                        "created": created_ts,
+                        "model": req_model,
+                        "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+                    })
+                    self.wfile.write(b"data: [DONE]\n\n")
+                    self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+                    pass
+                finally:
+                    self._update_v1_log_latency()
+                return
+
+            ok, res_text = active_sc.query_llama_cpp(
+                prompt=prompt,
+                model_name=req_model,
+                temperature=temperature,
+                max_tokens=max_tokens or 2048,
+            )
+            if not ok:
+                self._send_v1_error(502, res_text or f"llama.cpp sidecar failed for model '{req_model}'.", err_type="server_error")
+                return
+            prompt_tokens = max(1, len(prompt) // 4)
+            completion_tokens = max(1, len(res_text) // 4)
+            self._send_json({
+                "id": completion_id,
+                "object": "chat.completion",
+                "created": created_ts,
+                "model": req_model,
+                "choices": [{
+                    "index": 0,
+                    "message": {"role": "assistant", "content": res_text},
+                    "finish_reason": "stop",
+                }],
+                "usage": {
+                    "prompt_tokens": prompt_tokens,
+                    "completion_tokens": completion_tokens,
+                    "total_tokens": prompt_tokens + completion_tokens,
+                },
+            })
+            return
+
+        # Default backend: Ollama /api/chat on loopback 127.0.0.1:11434
+        ollama_messages: List[Dict[str, Any]] = []
+        for m in messages:
+            if not isinstance(m, dict):
+                continue
+            role = str(m.get("role") or "user")
+            content = m.get("content", "")
+            if isinstance(content, list):
+                content = "\n".join(
+                    str(item.get("text") or "") if isinstance(item, dict) else str(item)
+                    for item in content
+                )
+            ollama_messages.append({"role": role, "content": str(content or "")})
+
+        ollama_options: Dict[str, Any] = {"temperature": temperature}
+        if max_tokens is not None:
+            ollama_options["num_predict"] = max_tokens
+
+        ollama_payload = {
+            "model": req_model,
+            "messages": ollama_messages,
+            "stream": stream,
+            "options": ollama_options,
+        }
+        req = urllib.request.Request(
+            "http://127.0.0.1:11434/api/chat",
+            data=json.dumps(ollama_payload).encode("utf-8"),
+            headers={"Content-Type": "application/json", "User-Agent": "HUGUR-Bridge-v1/1.0"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=150.0) as resp:
+                if stream:
+                    self.close_connection = True
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                    self.send_header("Cache-Control", "no-cache")
+                    self.send_header("Connection", "close")
+                    self._send_cors_headers()
+                    self.end_headers()
+                    sent_role = False
+                    try:
+                        while True:
+                            raw_ln = resp.readline()
+                            if not raw_ln:
+                                break
+                            ln = raw_ln.decode("utf-8", errors="replace").strip()
+                            if not ln:
+                                continue
+                            try:
+                                obj = json.loads(ln)
+                            except Exception:
+                                continue
+                            msg_obj = obj.get("message") or {}
+                            tok = str(msg_obj.get("content") or "")
+                            done = bool(obj.get("done", False))
+                            if not sent_role:
+                                self._write_sse_chunk({
+                                    "id": completion_id,
+                                    "object": "chat.completion.chunk",
+                                    "created": created_ts,
+                                    "model": req_model,
+                                    "choices": [{"index": 0, "delta": {"role": "assistant", "content": tok}, "finish_reason": None}],
+                                })
+                                sent_role = True
+                            elif tok:
+                                self._write_sse_chunk({
+                                    "id": completion_id,
+                                    "object": "chat.completion.chunk",
+                                    "created": created_ts,
+                                    "model": req_model,
+                                    "choices": [{"index": 0, "delta": {"content": tok}, "finish_reason": None}],
+                                })
+                            if done:
+                                self._write_sse_chunk({
+                                    "id": completion_id,
+                                    "object": "chat.completion.chunk",
+                                    "created": created_ts,
+                                    "model": req_model,
+                                    "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+                                })
+                                break
+                        self.wfile.write(b"data: [DONE]\n\n")
+                        self.wfile.flush()
+                    except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+                        pass
+                    finally:
+                        self._update_v1_log_latency()
+                    return
+
+                data = json.loads(resp.read().decode("utf-8"))
+                content_out = str((data.get("message") or {}).get("content") or "")
+                prompt_tokens = int(data.get("prompt_eval_count") or 0)
+                completion_tokens = int(data.get("eval_count") or 0)
+                self._send_json({
+                    "id": completion_id,
+                    "object": "chat.completion",
+                    "created": created_ts,
+                    "model": req_model,
+                    "choices": [{
+                        "index": 0,
+                        "message": {"role": "assistant", "content": content_out},
+                        "finish_reason": "stop",
+                    }],
+                    "usage": {
+                        "prompt_tokens": prompt_tokens,
+                        "completion_tokens": completion_tokens,
+                        "total_tokens": prompt_tokens + completion_tokens,
+                    },
+                })
+        except urllib.error.HTTPError as exc:
+            err_body = ""
+            try:
+                err_body = exc.read().decode("utf-8", errors="replace")
+                err_body = json.loads(err_body).get("error", err_body)
+            except Exception:
+                err_body = str(exc)
+            code = 404 if exc.code == 404 else 502
+            self._send_v1_error(code, f"Ollama backend error ({req_model}): {err_body}", err_type="server_error")
+        except Exception as exc:
+            self._send_v1_error(502, f"Local model backend unavailable ({req_model}): {exc}", err_type="server_error")
+
 
 def run_bridge_server():
-    """Start the bridge HTTP server with optional --port override and readiness marker.
+    """Start the bridge HTTP server on saved preferred port (default 8765) with fallback to port 0.
 
-    FINDING-01: Supports ephemeral port (port=0), reads PAI_BRIDGE_TOKEN from env,
+    FINDING-01: Supports preferred fixed port with ephemeral fallback, reads PAI_BRIDGE_TOKEN from env,
     prints PAI_BRIDGE_READY JSON marker on stdout for Tauri/launcher discovery.
     """
     global PORT
     parser = argparse.ArgumentParser(description="HUGUR Desktop Bridge Server")
-    parser.add_argument("--port", type=int, default=PORT, help="Port to bind (0 for ephemeral)")
+    parser.add_argument("--port", type=int, default=None, help="Preferred port to bind (default: saved port or 8765; 0 for ephemeral)")
     args, _unknown = parser.parse_known_args()
-    PORT = args.port
+    preferred_port = args.port if args.port is not None else get_preferred_bridge_port()
 
     try:
-        server = ThreadingHTTPServer((HOST, PORT), PAIBridgeHandler)
+        server, actual_port, _used_fallback = bind_bridge_server(preferred_port=preferred_port)
+        PORT = actual_port
     except Exception as e:
         log_path = Path.home() / ".pai" / "bridge_error.log"
         log_path.parent.mkdir(parents=True, exist_ok=True)
         log_path.write_text(f"Server init error: {e}\n", encoding="utf-8")
         return
 
-    actual_port = server.server_address[1]
     # FINDING-01: Readiness marker for Tauri/desktop_launcher port discovery (no token in stdout)
     print(f'PAI_BRIDGE_READY {{"port": {actual_port}}}', flush=True)
     threading.Thread(target=ensure_hugur_cli_on_path, daemon=True).start()
