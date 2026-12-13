@@ -367,11 +367,22 @@ jobs:
       - name: Ensure Deterministic C Compiler on PATH
         shell: pwsh
         run: |
-          $cc = Get-Command gcc, clang, cl -ErrorAction SilentlyContinue | Select-Object -First 1
-          if (-not $cc) {
-            if (Test-Path "C:\msys64\mingw64\bin\gcc.exe") {
-              "C:\msys64\mingw64\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-              $env:PATH = "C:\msys64\mingw64\bin;$env:PATH"
+          $gcc = Get-Command gcc -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $gcc) {
+            $candidates = @(
+              "C:\mingw64\bin",
+              "C:\ProgramData\mingw64\mingw64\bin",
+              "C:\msys64\mingw64\bin",
+              "C:\msys64\ucrt64\bin",
+              "C:\msys64\clang64\bin"
+            )
+            foreach ($dir in $candidates) {
+              if (Test-Path (Join-Path $dir "gcc.exe")) {
+                $dir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+                $env:PATH = "$dir;$env:PATH"
+                Write-Host "Added MinGW-w64 GCC directory to PATH: $dir"
+                break
+              }
             }
           }
           python -c "from packaging.build_launcher import find_c_compiler, get_toolchain_info; print(find_c_compiler()); print(get_toolchain_info())"
