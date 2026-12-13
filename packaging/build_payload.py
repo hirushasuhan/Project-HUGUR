@@ -50,7 +50,7 @@ DEFAULT_PLATFORM = "win-x64" if sys.platform == "win32" else "linux-x64"
 # Evaluated tree invariants established in Release N (v1.0.0-rc1, commit 8ce81cb)
 EXPECTED_CORE_TREE = "0931d7fd0e72f11b176e947fabd892b57db48709"
 # Pre-freeze pinned research tree for v1.1.0-rc4 / v1.2.0
-EXPECTED_RESEARCH_TREE = "05287972ba3bc103d1a84b26c9539ebb1b1af6a5"
+EXPECTED_RESEARCH_TREE = "18c9a6b8740d1140af808467a9579de11163b97c"
 # Historical baseline research tree for v1.0.0-rc1 tag
 RC1_RESEARCH_TREE = "506e520b33a0af8c3f0276114483ce26b9bd3787"
 EXPECTED_BINARY_SHA256 = (
