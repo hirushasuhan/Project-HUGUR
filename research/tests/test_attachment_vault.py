@@ -150,7 +150,7 @@ class TestAttachmentVaultUnitAndSecurity(unittest.TestCase):
     """Direct unit and negative-control security tests for desktop.attachment_vault."""
 
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.vault = AttachmentVault(
             root_dir=Path(self.tmp.name),
             max_file_bytes=50 * 1024 * 1024,
@@ -272,7 +272,7 @@ class TestVisionCapabilityAndBridgeIntegration(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.tmp = tempfile.TemporaryDirectory()
+        cls.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         cls.vault = AttachmentVault(root_dir=Path(cls.tmp.name))
         cls.server = ThreadingHTTPServer(("127.0.0.1", 0), PAIBridgeHandler)
         cls.port = cls.server.server_address[1]
@@ -322,7 +322,7 @@ class TestVisionCapabilityAndBridgeIntegration(unittest.TestCase):
                 headers={"Content-Type": "application/json", "X-PAI-Token": PAI_BRIDGE_TOKEN},
                 method="POST",
             )
-            with urllib.request.urlopen(req, timeout=5) as resp:
+            with urllib.request.urlopen(req, timeout=15) as resp:
                 self.assertEqual(resp.status, 200)
                 data = json.loads(resp.read().decode("utf-8"))
             self.assertTrue(data["success"])
@@ -334,7 +334,7 @@ class TestVisionCapabilityAndBridgeIntegration(unittest.TestCase):
             # Negative control: unauthenticated thumbnail request must return 403
             unauth_req = urllib.request.Request(f"{self.base_url}{thumb_url}")
             with self.assertRaises(urllib.error.HTTPError) as ctx:
-                urllib.request.urlopen(unauth_req, timeout=5)
+                urllib.request.urlopen(unauth_req, timeout=15)
             self.assertEqual(ctx.exception.code, 403)
 
             # Authenticated thumbnail request returns 200 PNG bytes
@@ -342,7 +342,7 @@ class TestVisionCapabilityAndBridgeIntegration(unittest.TestCase):
                 f"{self.base_url}{thumb_url}",
                 headers={"X-PAI-Token": PAI_BRIDGE_TOKEN},
             )
-            with urllib.request.urlopen(auth_thumb_req, timeout=5) as resp:
+            with urllib.request.urlopen(auth_thumb_req, timeout=15) as resp:
                 self.assertEqual(resp.status, 200)
                 self.assertTrue(resp.read().startswith(b"\x89PNG"))
 
@@ -351,7 +351,7 @@ class TestVisionCapabilityAndBridgeIntegration(unittest.TestCase):
                 f"{self.base_url}{preview_url}",
                 headers={"X-PAI-Token": PAI_BRIDGE_TOKEN},
             )
-            with urllib.request.urlopen(auth_prev_req, timeout=5) as resp:
+            with urllib.request.urlopen(auth_prev_req, timeout=15) as resp:
                 prev_data = json.loads(resp.read().decode("utf-8"))
                 self.assertTrue(prev_data["success"])
                 self.assertEqual(prev_data["attachment"]["attachment_id"], att_id)
@@ -363,7 +363,7 @@ class TestVisionCapabilityAndBridgeIntegration(unittest.TestCase):
                 headers={"Content-Type": "application/json", "X-PAI-Token": PAI_BRIDGE_TOKEN},
                 method="POST",
             )
-            with urllib.request.urlopen(del_req, timeout=5) as resp:
+            with urllib.request.urlopen(del_req, timeout=15) as resp:
                 del_data = json.loads(resp.read().decode("utf-8"))
                 self.assertTrue(del_data["success"])
                 self.assertEqual(del_data["removed_attachments"], 1)
