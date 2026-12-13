@@ -507,6 +507,63 @@ class TestUIAndCSPSecurity(unittest.TestCase):
         self.assertIn("#pai-dialog-modal", style_css)
         self.assertIn("body.light-theme .slash-cmd-pill", style_css)
 
+    def test_overlay_z_index_tokens_and_toast_dom_order(self):
+        import re
+
+        ui_dir = REPO_ROOT / "desktop" / "ui"
+        index_html = (ui_dir / "index.html").read_text(encoding="utf-8")
+        style_css = (ui_dir / "style.css").read_text(encoding="utf-8")
+
+        token_re = re.compile(r"(--z-[a-z-]+)\s*:\s*(\d+)\s*;")
+        tokens = {name: int(val) for name, val in token_re.findall(style_css)}
+
+        expected_order = [
+            "--z-drawer",
+            "--z-floating",
+            "--z-floating-top",
+            "--z-popover",
+            "--z-submenu",
+            "--z-modal",
+            "--z-dialog",
+            "--z-toast",
+            "--z-titlebar",
+            "--z-context-menu",
+        ]
+        for token in expected_order:
+            self.assertIn(token, tokens, f"Missing overlay z-index token: {token}")
+
+        self.assertLess(tokens["--z-submenu"], tokens["--z-modal"])
+        self.assertLess(tokens["--z-modal"], tokens["--z-dialog"])
+        self.assertLess(tokens["--z-dialog"], tokens["--z-toast"])
+        for lower, higher in zip(expected_order, expected_order[1:]):
+            self.assertLess(
+                tokens[lower],
+                tokens[higher],
+                f"Expected {lower} ({tokens[lower]}) < {higher} ({tokens[higher]})",
+            )
+
+        self.assertIn("#pai-dialog-modal { z-index: var(--z-dialog); }", style_css)
+        self.assertIn("z-index: var(--z-toast);", style_css)
+        self.assertIn("z-index: var(--z-modal);", style_css)
+        self.assertIn("z-index: var(--z-submenu);", style_css)
+
+        toast_pos = index_html.find('id="toast-container"')
+        self.assertGreater(toast_pos, -1, "#toast-container not found in index.html")
+        modal_positions = [m.start() for m in re.finditer(r'class="[^"]*\bmodal-backdrop\b[^"]*"', index_html)]
+        self.assertGreaterEqual(len(modal_positions), 12, "Expected at least 12 .modal-backdrop elements")
+        for pos in modal_positions:
+            self.assertGreater(
+                toast_pos,
+                pos,
+                "#toast-container must appear after all .modal-backdrop nodes in index.html",
+            )
+
+        # Negative control: inverted DOM order fails the ordering check
+        bad_html = '<div id="toast-container"></div><div class="modal-backdrop"></div>'
+        bad_toast_pos = bad_html.find('id="toast-container"')
+        bad_modal_pos = bad_html.find('modal-backdrop')
+        self.assertLess(bad_toast_pos, bad_modal_pos)
+
 
 class TestOllamaLifecycleDelegation(unittest.TestCase):
     """FINDING-10: Ollama management delegated to ServiceManager."""
