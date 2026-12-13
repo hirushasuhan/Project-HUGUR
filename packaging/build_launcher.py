@@ -107,6 +107,21 @@ def verify_launcher_pe(binary_path: Path) -> None:
             )
 
 
+def detect_rustc_host_triple(rustc_exec: str) -> Optional[str]:
+    """Parses the `host: <triple>` line from `rustc -vV`."""
+    try:
+        proc = subprocess.run([rustc_exec, "-vV"], capture_output=True, text=True, timeout=10)
+        if proc.returncode == 0:
+            for line in proc.stdout.splitlines():
+                if line.startswith("host:"):
+                    triple = line.split(":", 1)[1].strip()
+                    if triple:
+                        return triple
+    except Exception:
+        pass
+    return None
+
+
 def build_launcher(
     out_path: Path,
     source_path: Optional[Path] = None,
@@ -117,7 +132,9 @@ def build_launcher(
 ) -> Path:
     """
     Compiles the Rust `pai-launcher` binary target via Cargo and copies it to `out_path`.
-    - On Windows MSVC, enables static CRT (`+crt-static`) so no external VC++ runtime DLLs are required.
+    - On Windows MSVC, enables static CRT (`+crt-static`) with an explicit `--target <host_triple>`
+      so Cargo applies `+crt-static` only to target crates (never to host proc-macros like serde_derive)
+      and the resulting `pai-launcher.exe` requires no external VC++ runtime DLLs.
     - `trust_json_path` is a compile-time-only override (`PAI_EMBED_TRUST_JSON`) for test harnesses.
     """
     _ = source_path  # Kept for API backwards compatibility
@@ -126,7 +143,7 @@ def build_launcher(
     if not CORE_MANIFEST.is_file():
         raise LauncherBuildError(f"Core Cargo.toml not found at {CORE_MANIFEST}")
 
-    cargo_exec, _ = find_cargo_toolchain()
+    cargo_exec, rustc_exec = find_cargo_toolchain()
     if compiler and compiler not in ("cargo", "rustc"):
         logger.debug("Ignoring legacy C compiler flag '%s'; using Cargo (%s)", compiler, cargo_exec)
 
@@ -152,9 +169,16 @@ def build_launcher(
     if existing_rf:
         rustflags_parts.append(existing_rf)
 
-    # Static CRT on Windows MSVC avoids vcruntime140.dll dependency (system DLLs only)
-    if sys.platform == "win32" and "+crt-static" not in existing_rf:
-        rustflags_parts.append("-C target-feature=+crt-static")
+    explicit_target: Optional[str] = None
+    # Static CRT on Windows MSVC avoids vcruntime140.dll dependency (system DLLs only).
+    # Passing `--target <host_triple>` ensures Cargo only applies RUSTFLAGS to target artifacts,
+    # preventing `+crt-static` from breaking host proc-macro compilation (e.g. serde_derive).
+    if sys.platform == "win32":
+        host_triple = detect_rustc_host_triple(rustc_exec)
+        if host_triple and host_triple.endswith("-msvc"):
+            explicit_target = host_triple
+            if "+crt-static" not in existing_rf:
+                rustflags_parts.append("-C target-feature=+crt-static")
 
     if rustflags_parts:
         env["RUSTFLAGS"] = " ".join(rustflags_parts)
@@ -168,6 +192,8 @@ def build_launcher(
         "--bin",
         "pai-launcher",
     ]
+    if explicit_target:
+        cmd.extend(["--target", explicit_target])
     if target_dir is not None:
         cmd.extend(["--target-dir", str(Path(target_dir).resolve())])
 
@@ -179,7 +205,10 @@ def build_launcher(
 
     effective_target_dir = Path(target_dir).resolve() if target_dir is not None else (REPO_ROOT / "core" / "target")
     built_name = "pai-launcher.exe" if sys.platform == "win32" else "pai-launcher"
-    built_bin = effective_target_dir / "release" / built_name
+    if explicit_target:
+        built_bin = effective_target_dir / explicit_target / "release" / built_name
+    else:
+        built_bin = effective_target_dir / "release" / built_name
     if not built_bin.is_file():
         raise LauncherBuildError(f"Expected compiled launcher not found at {built_bin}")
 

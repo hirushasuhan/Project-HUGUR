@@ -420,15 +420,17 @@ jobs:
               sys.exit(f'FATAL: test_rust_verifier_e2e failed (run={result.testsRun}, failures={len(result.failures)}, errors={len(result.errors)}, skipped={len(result.skipped)})')
           "
 
-      - name: Run Payload Builder Suite (Zero Skips)
+      - name: Run Payload Builder Suite (Zero Unauthorized Skips)
         run: |
           python -c "
           import sys, unittest
           sys.path.insert(0, 'tools')
+          ALLOWED_SKIPS = ('Symlinks not permitted by OS user privileges',)
           suite = unittest.TestLoader().loadTestsFromName('test_build_payload')
           result = unittest.TextTestRunner(verbosity=2).run(suite)
-          if not result.wasSuccessful() or result.testsRun == 0 or len(result.skipped) > 0:
-              sys.exit(f'FATAL: test_build_payload failed (run={result.testsRun}, failures={len(result.failures)}, errors={len(result.errors)}, skipped={len(result.skipped)})')
+          bad_skips = [(t, r) for t, r in result.skipped if not any(a in str(r) for a in ALLOWED_SKIPS)]
+          if not result.wasSuccessful() or result.testsRun == 0 or bad_skips:
+              sys.exit(f'FATAL: test_build_payload failed (run={result.testsRun}, failures={len(result.failures)}, errors={len(result.errors)}, bad_skips={bad_skips})')
           "
 
       - name: Run Launcher, Portable Zip & Batch Installer Suite (Zero Skips)

@@ -425,10 +425,10 @@ class TestLauncherAndZipP2(unittest.TestCase):
             self.assertIsNone(env_seen["PYTHONHOME"])
             self.assertIsNone(env_seen["PYTHONSTARTUP"])
 
-            expected_core_bin = str((inst / "bin" / "pai-core.exe").resolve())
-            self.assertEqual(env_seen["PAI_CORE_BIN"], expected_core_bin)
+            expected_core_bin = (inst / "bin" / "pai-core.exe").resolve()
+            self.assertEqual(Path(env_seen["PAI_CORE_BIN"]).resolve(), expected_core_bin)
             self.assertEqual(env_seen["PAI_CORE_SHA256"], self.signed_core_sha256)
-            self.assertEqual(env_seen["PAI_INSTALL_DIR"], str(inst.resolve()))
+            self.assertEqual(Path(env_seen["PAI_INSTALL_DIR"]).resolve(), inst.resolve())
         finally:
             (inst / "research" / "pai.py").write_bytes(orig_pai_py)
             probe_py.unlink(missing_ok=True)

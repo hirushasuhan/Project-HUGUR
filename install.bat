@@ -41,7 +41,8 @@ powershell -NoProfile -Command ^
     "$key.Close();" ^
     "$memberDef = '[DllImport(' + [char]34 + 'user32.dll' + [char]34 + ', SetLastError=true, CharSet=CharSet.Auto)] public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, UIntPtr wParam, string lParam, uint fuFlags, uint uTimeout, out UIntPtr lpdwResult);';" ^
     "Add-Type -Namespace Win32 -Name Native -MemberDefinition $memberDef -ErrorAction SilentlyContinue;" ^
-    "[Win32.Native]::SendMessageTimeout([IntPtr]0xffff, 0x001A, [UIntPtr]::Zero, 'Environment', 2, 5000, [ref][UIntPtr]::Zero) | Out-Null"
+    "$outRes = [UIntPtr]::Zero;" ^
+    "[Win32.Native]::SendMessageTimeout([IntPtr]0xffff, 0x001A, [UIntPtr]::Zero, 'Environment', 2, 5000, [ref]$outRes) | Out-Null"
 
 if errorlevel 1 (
     echo [ERROR] Failed to register HUGUR AI in User PATH.

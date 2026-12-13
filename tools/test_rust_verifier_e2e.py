@@ -46,9 +46,30 @@ def sha256_file(path: Path) -> str:
 
 
 def _populate_windows_mock_python(dest_py_dir: Path) -> None:
-    """Populate a self-contained mock embedded Python directory on Windows that works
-    on portable/hostedtoolcache Python installations without Windows Registry keys."""
+    """Populate a self-contained embedded Python directory on Windows.
+    Prefers the cached official embeddable Python zip when available, falling back
+    to a DLL-complete local copy with a version-matched ._pth file."""
+    import zipfile
+
     dest_py_dir.mkdir(parents=True, exist_ok=True)
+    pins_path = REPO_ROOT / "packaging" / "release_pins.json"
+    if pins_path.is_file():
+        try:
+            py_pins = json.loads(pins_path.read_text(encoding="utf-8")).get("python_embed", {})
+            ver = py_pins.get("version", "")
+            expected_sha = py_pins.get("sha256", "").lower()
+            cached_zip = Path(tempfile.gettempdir()) / f"python-{ver}-embed-amd64.zip"
+            if ver and cached_zip.is_file() and (not expected_sha or sha256_file(cached_zip) == expected_sha):
+                with zipfile.ZipFile(cached_zip, "r") as zf:
+                    zf.extractall(dest_py_dir)
+                for pth in dest_py_dir.glob("*._pth"):
+                    text = pth.read_text(encoding="utf-8")
+                    if "..\\research" not in text:
+                        pth.write_text(text.rstrip() + "\n..\\research\n", encoding="utf-8")
+                return
+        except Exception:
+            pass
+
     exe_path = Path(sys.executable).resolve()
     exe_dir = exe_path.parent
     base_prefix = Path(sys.base_prefix).resolve()
