@@ -9,15 +9,18 @@ Provides:
 
 from __future__ import annotations
 
+import concurrent.futures
 import datetime
 import html
 import json
 import os
 import re
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 try:
     from data_verifier import DataVerifier
@@ -486,91 +489,146 @@ def search_web(query: str, max_results: int = 5, timeout: float = 6.0) -> Tuple[
         elif "prime minister" in q.lower() and any(u in q.lower() for u in ("uk", "united kingdom", "u.k.", "britain")):
             search_queries.append("current Prime Minister of the United Kingdom")
 
+    def _format_search_results() -> Tuple[bool, str, List[Dict[str, str]]]:
+        trimmed = results[:max_results]
+        lines = [f" Web Search Results for '{q}':"]
+        for i, r in enumerate(trimmed, 1):
+            lines.append(f"[{i}] {r['title']} ({r['source']})")
+            lines.append(f"    {r['snippet'][:250]}{'...' if len(r['snippet']) > 250 else ''}")
+            lines.append(f"    Link: {r['url']}")
+        msg = "\n".join(lines)
+        return True, msg, trimmed
+
     # 1. Tier 1: Real Live Web Search (DuckDuckGo Lite)
     live_ddg = search_duckduckgo_lite(q, max_results=max_results, timeout=timeout)
     for r in live_ddg:
         add_result(r["title"], r["url"], r["snippet"], r["source"])
+    if max_results > 0 and len(results) >= max_results:
+        return _format_search_results()
 
     if len(results) < 3 and clean_q and clean_q.lower() != q.lower():
         ddg_clean = search_duckduckgo_lite(f"current {clean_q}", max_results=3, timeout=timeout)
         for r in ddg_clean:
             add_result(r["title"], r["url"], r["snippet"], r["source"])
+        if max_results > 0 and len(results) >= max_results:
+            return _format_search_results()
 
-    # 2. Tier 2: Wikipedia Summary & Search API
-    if len(results) < max_results:
+    # 2+. Concurrent bounded fallback providers merged in canonical tier order
+    fallback_budget = max(0.05, float(timeout))
+    deadline = time.monotonic() + fallback_budget
+    stop_event = threading.Event()
+    q_lower = q.lower()
+
+    def _remaining_timeout() -> float:
+        if stop_event.is_set():
+            return 0.0
+        rem = deadline - time.monotonic()
+        if rem <= 0:
+            return 0.0
+        return min(float(timeout), rem)
+
+    # Tier 2a: Wikipedia Summary API
+    def _fetch_wiki_summary() -> List[Tuple[str, str, str, str]]:
+        items: List[Tuple[str, str, str, str]] = []
         for sq in search_queries[:2]:
+            req_timeout = _remaining_timeout()
+            if req_timeout <= 0:
+                break
             try:
                 summary_url = f"https://en.wikipedia.org/api/rest_v1/page/summary/{urllib.parse.quote(sq.replace(' ', '_'))}"
                 req_sum = urllib.request.Request(summary_url, headers={"User-Agent": USER_AGENT})
-                with guarded_urlopen(req_sum, timeout=timeout, allow_private=False) as resp:
+                with guarded_urlopen(req_sum, timeout=req_timeout, allow_private=False) as resp:
                     data = _read_json_bounded(resp, max_bytes=512 * 1024)
                     if "title" in data and "extract" in data:
-                        add_result(
+                        items.append((
                             data["title"],
                             data.get("content_urls", {}).get("desktop", {}).get("page") or f"https://en.wikipedia.org/wiki/{urllib.parse.quote(data['title'].replace(' ', '_'))}",
                             data["extract"],
                             "Wikipedia",
-                        )
+                        ))
                         break
             except Exception:
                 pass
+        return items
 
-    # If Wikipedia summary didn't produce enough results, run Wikipedia query search
-    if len(results) < 3:
-        for sq in search_queries[:2]:
+    # Tier 2b: Wikipedia Query Search API (per query)
+    def _make_wiki_search_task(sq: str) -> Callable[[], List[Tuple[str, str, str, str]]]:
+        def _fetch_wiki_search() -> List[Tuple[str, str, str, str]]:
+            req_timeout = _remaining_timeout()
+            if req_timeout <= 0:
+                return []
+            items: List[Tuple[str, str, str, str]] = []
             try:
                 srch_url = f"https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch={urllib.parse.quote_plus(sq)}&utf8=&format=json"
                 req_srch = urllib.request.Request(srch_url, headers={"User-Agent": USER_AGENT})
-                with guarded_urlopen(req_srch, timeout=timeout, allow_private=False) as resp:
+                with guarded_urlopen(req_srch, timeout=req_timeout, allow_private=False) as resp:
                     srch_data = _read_json_bounded(resp, max_bytes=512 * 1024)
-                    items = srch_data.get("query", {}).get("search", [])
-                    for item in items[:3]:
+                    for item in srch_data.get("query", {}).get("search", [])[:3]:
                         t = item.get("title", "")
                         snip = item.get("snippet", "")
                         if t and snip:
-                            add_result(
+                            items.append((
                                 t,
                                 f"https://en.wikipedia.org/wiki/{urllib.parse.quote(t.replace(' ', '_'))}",
                                 snip,
                                 "Wikipedia",
-                            )
+                            ))
             except Exception:
                 pass
+            return items
+        return _fetch_wiki_search
 
-    # 3. Tier 3: Wikidata Knowledge Graph (Structured Entity Definitions & Relations)
-    for sq in search_queries[:2]:
+    # Tier 3: Wikidata Knowledge Graph (per query)
+    def _make_wikidata_task(sq: str) -> Callable[[], List[Tuple[str, str, str, str]]]:
+        def _fetch_wikidata() -> List[Tuple[str, str, str, str]]:
+            req_timeout = _remaining_timeout()
+            if req_timeout <= 0:
+                return []
+            items: List[Tuple[str, str, str, str]] = []
+            try:
+                w_items = search_wikidata_entities(sq, max_results=2, timeout=req_timeout)
+                for w in w_items:
+                    items.append((w["title"], w["url"], w["snippet"], w["source"]))
+            except Exception:
+                pass
+            return items
+        return _fetch_wikidata
+
+    # Tier 4: Tech News & Community Intelligence (Hacker News Algolia API)
+    def _fetch_hacker_news() -> List[Tuple[str, str, str, str]]:
+        req_timeout = _remaining_timeout()
+        if req_timeout <= 0:
+            return []
+        items: List[Tuple[str, str, str, str]] = []
         try:
-            w_items = search_wikidata_entities(sq, max_results=2, timeout=timeout)
-            for w in w_items:
-                add_result(w["title"], w["url"], w["snippet"], w["source"])
+            hn_url = f"https://hn.algolia.com/api/v1/search?query={urllib.parse.quote_plus(clean_q or q)}&tags=story&hitsPerPage=4"
+            req_hn = urllib.request.Request(hn_url, headers={"User-Agent": USER_AGENT})
+            with guarded_urlopen(req_hn, timeout=req_timeout, allow_private=False) as resp:
+                hn_data = _read_json_bounded(resp, max_bytes=512 * 1024)
+                for h in hn_data.get("hits", []):
+                    t = h.get("title")
+                    url_link = h.get("url") or f"https://news.ycombinator.com/item?id={h.get('objectID')}"
+                    pts = h.get("points") or 0
+                    author = h.get("author") or "Community"
+                    created = (h.get("created_at") or "")[:10]
+                    if t and (pts > 2 or "ai" in q_lower or "llm" in q_lower or "news" in q_lower):
+                        snip = f"{t} (Published: {created} | Author: {author} | Points: {pts})"
+                        items.append((t, url_link, snip, "Tech News & Releases"))
         except Exception:
             pass
+        return items
 
-    # 4. Tech News & Community Intelligence (Hacker News Algolia API)
-    try:
-        hn_url = f"https://hn.algolia.com/api/v1/search?query={urllib.parse.quote_plus(clean_q or q)}&tags=story&hitsPerPage=4"
-        req_hn = urllib.request.Request(hn_url, headers={"User-Agent": USER_AGENT})
-        with guarded_urlopen(req_hn, timeout=timeout, allow_private=False) as resp:
-            hn_data = _read_json_bounded(resp, max_bytes=512 * 1024)
-            for h in hn_data.get("hits", []):
-                t = h.get("title")
-                url_link = h.get("url") or f"https://news.ycombinator.com/item?id={h.get('objectID')}"
-                pts = h.get("points") or 0
-                author = h.get("author") or "Community"
-                created = (h.get("created_at") or "")[:10]
-                if t and (pts > 2 or "ai" in q.lower() or "llm" in q.lower() or "news" in q.lower()):
-                    snip = f"{t} (Published: {created} | Author: {author} | Points: {pts})"
-                    add_result(t, url_link, snip, "Tech News & Releases")
-    except Exception:
-        pass
-
-    # 3. Scientific Preprints & Breakthroughs (arXiv API)
-    if any(k in q.lower() for k in ("ai", "llm", "language model", "deep learning", "machine learning", "breakthrough", "neural", "vision", "quantum", "algorithm", "paper", "research", "gpt")):
+    # Tier 3b: Scientific Preprints & Breakthroughs (arXiv API)
+    def _fetch_arxiv() -> List[Tuple[str, str, str, str]]:
+        req_timeout = _remaining_timeout()
+        if req_timeout <= 0:
+            return []
+        items: List[Tuple[str, str, str, str]] = []
         try:
             arxiv_q = clean_q or q
             arxiv_url = f"https://export.arxiv.org/api/query?search_query=all:{urllib.parse.quote_plus(arxiv_q)}&start=0&max_results=3"
             req_ar = urllib.request.Request(arxiv_url, headers={"User-Agent": USER_AGENT})
-            with guarded_urlopen(req_ar, timeout=timeout, allow_private=False) as resp:
+            with guarded_urlopen(req_ar, timeout=req_timeout, allow_private=False) as resp:
                 raw_xml, truncated = read_bounded(resp, max_bytes=512 * 1024)
                 if not truncated:
                     xml_text = raw_xml.decode("utf-8", errors="ignore")
@@ -583,49 +641,122 @@ def search_web(query: str, max_results: int = 5, timeout: float = 6.0) -> Tuple[
                             title_str = t_m.group(1).strip()
                             sum_str = s_m.group(1).strip() if s_m else ""
                             link_str = id_m.group(1).strip() if id_m else "https://arxiv.org"
-                            add_result(title_str, link_str, sum_str, "arXiv AI Preprints")
+                            items.append((title_str, link_str, sum_str, "arXiv AI Preprints"))
         except Exception:
             pass
+        return items
 
-    # 5. OpenAlex Scholarly Graph (Peer-Reviewed Scientific Publications & Citations)
-    if any(k in q.lower() for k in ("ai", "llm", "paper", "research", "quantum", "study", "algorithm", "science", "medical", "discovery", "physics", "biology", "attention")):
+    # Tier 5: OpenAlex Scholarly Graph (Peer-Reviewed Scientific Publications & Citations)
+    def _fetch_openalex() -> List[Tuple[str, str, str, str]]:
+        req_timeout = _remaining_timeout()
+        if req_timeout <= 0:
+            return []
+        items: List[Tuple[str, str, str, str]] = []
         try:
-            alex_items = search_openalex_works(clean_q or q, max_results=2, timeout=timeout)
+            alex_items = search_openalex_works(clean_q or q, max_results=2, timeout=req_timeout)
             for a in alex_items:
-                add_result(a["title"], a["url"], a["snippet"], a["source"])
+                items.append((a["title"], a["url"], a["snippet"], a["source"]))
         except Exception:
             pass
+        return items
 
-    # 6. DuckDuckGo Instant Answer API
+    # Tier 6: DuckDuckGo Instant Answer API
+    def _fetch_ddg_instant() -> List[Tuple[str, str, str, str]]:
+        req_timeout = _remaining_timeout()
+        if req_timeout <= 0:
+            return []
+        items: List[Tuple[str, str, str, str]] = []
+        try:
+            ddg_encoded = urllib.parse.quote_plus(q)
+            ddg_url = f"https://api.duckduckgo.com/?q={ddg_encoded}&format=json&no_html=1&skip_disambig=1"
+            req_ddg = urllib.request.Request(ddg_url, headers={"User-Agent": USER_AGENT})
+            with guarded_urlopen(req_ddg, timeout=req_timeout, allow_private=False) as resp:
+                d_data = _read_json_bounded(resp, max_bytes=512 * 1024)
+                abstract = (d_data.get("AbstractText") or "").strip()
+                heading = (d_data.get("Heading") or q).strip()
+                abs_url = d_data.get("AbstractURL") or f"https://duckduckgo.com/?q={ddg_encoded}"
+                if abstract:
+                    items.append((heading, abs_url, abstract, "DuckDuckGo"))
+                for rel in d_data.get("RelatedTopics", [])[:2]:
+                    if isinstance(rel, dict) and "Text" in rel and "FirstURL" in rel:
+                        rel_title = rel.get("FirstURL", "").split("/")[-1].replace("_", " ")
+                        if rel_title:
+                            items.append((rel_title, rel.get("FirstURL", ""), rel.get("Text", ""), "DuckDuckGo"))
+        except Exception:
+            pass
+        return items
+
+    fallback_tasks: List[Callable[[], List[Tuple[str, str, str, str]]]] = [_fetch_wiki_summary]
+    if len(results) < 3:
+        for sq in search_queries[:2]:
+            fallback_tasks.append(_make_wiki_search_task(sq))
+    for sq in search_queries[:2]:
+        fallback_tasks.append(_make_wikidata_task(sq))
+    fallback_tasks.append(_fetch_hacker_news)
+    if any(k in q_lower for k in ("ai", "llm", "language model", "deep learning", "machine learning", "breakthrough", "neural", "vision", "quantum", "algorithm", "paper", "research", "gpt")):
+        fallback_tasks.append(_fetch_arxiv)
+    if any(k in q_lower for k in ("ai", "llm", "paper", "research", "quantum", "study", "algorithm", "science", "medical", "discovery", "physics", "biology", "attention")):
+        fallback_tasks.append(_fetch_openalex)
+    fallback_tasks.append(_fetch_ddg_instant)
+
+    executor = concurrent.futures.ThreadPoolExecutor(max_workers=min(4, len(fallback_tasks)))
+    futures: List[concurrent.futures.Future[List[Tuple[str, str, str, str]]]] = []
     try:
-        ddg_encoded = urllib.parse.quote_plus(q)
-        ddg_url = f"https://api.duckduckgo.com/?q={ddg_encoded}&format=json&no_html=1&skip_disambig=1"
-        req_ddg = urllib.request.Request(ddg_url, headers={"User-Agent": USER_AGENT})
-        with guarded_urlopen(req_ddg, timeout=timeout, allow_private=False) as resp:
-            d_data = _read_json_bounded(resp, max_bytes=512 * 1024)
-            abstract = (d_data.get("AbstractText") or "").strip()
-            heading = (d_data.get("Heading") or q).strip()
-            abs_url = d_data.get("AbstractURL") or f"https://duckduckgo.com/?q={ddg_encoded}"
-            if abstract:
-                add_result(heading, abs_url, abstract, "DuckDuckGo")
-            for rel in d_data.get("RelatedTopics", [])[:2]:
-                if isinstance(rel, dict) and "Text" in rel and "FirstURL" in rel:
-                    rel_title = rel.get("FirstURL", "").split("/")[-1].replace("_", " ")
-                    if rel_title:
-                        add_result(rel_title, rel.get("FirstURL", ""), rel.get("Text", ""), "DuckDuckGo")
-    except Exception:
-        pass
+        for task in fallback_tasks:
+            futures.append(executor.submit(task))
+
+        next_idx = 0
+        pending = set(futures)
+        while pending and next_idx < len(futures):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            done, pending = concurrent.futures.wait(
+                pending,
+                timeout=remaining,
+                return_when=concurrent.futures.FIRST_COMPLETED,
+            )
+            if not done:
+                break
+            while next_idx < len(futures) and futures[next_idx].done():
+                fut = futures[next_idx]
+                next_idx += 1
+                if not fut.cancelled():
+                    try:
+                        for title, url, snippet, source in fut.result():
+                            add_result(title, url, snippet, source)
+                            if max_results > 0 and len(results) >= max_results:
+                                break
+                    except Exception:
+                        pass
+                if max_results > 0 and len(results) >= max_results:
+                    break
+            if max_results > 0 and len(results) >= max_results:
+                break
+
+        if not (max_results > 0 and len(results) >= max_results):
+            for fut in futures[next_idx:]:
+                if fut.done() and not fut.cancelled():
+                    try:
+                        for title, url, snippet, source in fut.result():
+                            add_result(title, url, snippet, source)
+                            if max_results > 0 and len(results) >= max_results:
+                                break
+                    except Exception:
+                        pass
+                if max_results > 0 and len(results) >= max_results:
+                    break
+    finally:
+        stop_event.set()
+        for fut in futures:
+            if not fut.done():
+                fut.cancel()
+        executor.shutdown(wait=False, cancel_futures=True)
 
     if not results:
         return False, f"No verified web results found online for '{q}'. Please check your search terms.", []
 
-    lines = [f" Web Search Results for '{q}':"]
-    for i, r in enumerate(results[:max_results], 1):
-        lines.append(f"[{i}] {r['title']} ({r['source']})")
-        lines.append(f"    {r['snippet'][:250]}{'...' if len(r['snippet']) > 250 else ''}")
-        lines.append(f"    Link: {r['url']}")
-    msg = "\n".join(lines)
-    return True, msg, results[:max_results]
+    return _format_search_results()
 
 
 def fetch_live_currency_rate(query: str, timeout: float = 5.0) -> Tuple[bool, str, Dict[str, Any]]:

@@ -35,10 +35,9 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 def get_working_tree_research_id() -> str:
     """Calculates the exact git tree SHA of the working tree research/ directory."""
-    tmp_index = tempfile.mktemp(prefix="git_idx_")
-    env = os.environ.copy()
-    env["GIT_INDEX_FILE"] = tmp_index
-    try:
+    with tempfile.TemporaryDirectory(prefix="git_idx_") as tmp_dir:
+        env = os.environ.copy()
+        env["GIT_INDEX_FILE"] = os.path.join(tmp_dir, "index")
         subprocess.check_call(
             ["git", "add", "-A", "research"],
             cwd=REPO_ROOT,
@@ -50,9 +49,6 @@ def get_working_tree_research_id() -> str:
             cwd=REPO_ROOT,
             env=env,
         ).decode().strip()
-    finally:
-        if os.path.exists(tmp_index):
-            os.remove(tmp_index)
 
 
 def get_machine_header(suite_title: str, is_dirty: Optional[bool] = None) -> str:

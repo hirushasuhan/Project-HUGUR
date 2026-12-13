@@ -8,8 +8,9 @@ with ``core/src/url_policy.rs``.
 
 from __future__ import annotations
 
+import threading
 import urllib.request
-from typing import Any, Callable, Optional, Tuple
+from typing import Any, Callable, Dict, Optional, Tuple
 from urllib.parse import urlsplit
 
 try:
@@ -74,6 +75,32 @@ def read_bounded(resp: Any, max_bytes: int) -> Tuple[bytes, bool]:
     return bytes(raw[:max_bytes]), truncated
 
 
+_GUARDED_OPENERS: Dict[Tuple[bool, bool], urllib.request.OpenerDirector] = {}
+_GUARDED_OPENERS_LOCK = threading.Lock()
+
+
+def get_guarded_opener(
+    allow_private: bool = False,
+    allow_redirects: bool = True,
+) -> urllib.request.OpenerDirector:
+    """Return a cached OpenerDirector configured with GuardedRedirect or NoRedirect."""
+    redirects = bool(allow_redirects)
+    key = (redirects, bool(allow_private) if redirects else False)
+    opener = _GUARDED_OPENERS.get(key)
+    if opener is None:
+        with _GUARDED_OPENERS_LOCK:
+            opener = _GUARDED_OPENERS.get(key)
+            if opener is None:
+                handler: urllib.request.HTTPRedirectHandler = (
+                    GuardedRedirect(allow_private=key[1])
+                    if redirects
+                    else NoRedirect()
+                )
+                opener = urllib.request.build_opener(handler)
+                _GUARDED_OPENERS[key] = opener
+    return opener
+
+
 def guarded_urlopen(
     req_or_url: Any,
     timeout: float = 15.0,
@@ -87,13 +114,19 @@ def guarded_urlopen(
     validate_url(target_url, allow_private=allow_private)
     if getattr(urllib.request.urlopen, "__module__", None) != "urllib.request":
         return urllib.request.urlopen(req_or_url, timeout=timeout)
-    handler: urllib.request.HTTPRedirectHandler = (
-        GuardedRedirect(
-            allow_private=allow_private if redirect_allow_private is None else redirect_allow_private,
-            on_redirect=on_redirect,
-        )
-        if allow_redirects
-        else NoRedirect()
+    effective_redirect_allow_private = (
+        allow_private if redirect_allow_private is None else redirect_allow_private
     )
-    opener = urllib.request.build_opener(handler)
+    if on_redirect is None or not allow_redirects:
+        opener = get_guarded_opener(
+            allow_private=effective_redirect_allow_private,
+            allow_redirects=allow_redirects,
+        )
+    else:
+        opener = urllib.request.build_opener(
+            GuardedRedirect(
+                allow_private=effective_redirect_allow_private,
+                on_redirect=on_redirect,
+            )
+        )
     return opener.open(req_or_url, timeout=timeout)
