@@ -91,6 +91,7 @@ def update_pai_installation():
         for fname in [
             "index.html",
             "splash.html",
+            "splash.js",
             "style.css",
             "app.js",
             "manifest.json",
