@@ -142,7 +142,7 @@ pub fn run_cli() {
     }
 
     if bridge_stream_mode {
-        if let Err(e) = pai_core::bridge::run_bridge_stream() {
+        if let Err(e) = crate::bridge::run_bridge_stream() {
             eprintln!("Error running bridge stream: {}", e);
             process::exit(1);
         }
