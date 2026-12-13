@@ -184,11 +184,12 @@ class TestLogsAndDiagnosticsEndpoints(unittest.TestCase):
         fake_bearer = "".join(["eyJ", "hbGciOiJIUzI1NiJ9.", "fakePayload12345"])
         home_path = str(Path.home())
         fake_win_home = "".join(["C:\\", "Users\\", "TestAlice\\Documents\\secret.txt"])
+        fake_win_home_fwd = "".join(["C:/", "Users/", "TestBob/Documents/notes.txt"])
 
         append_log(f"[Bridge] Request failed with Bearer {fake_bearer}", level="ERROR")
         append_log(f"[Cloud] Provider error for key {fake_openai_key}", level="ERROR")
         append_log(f"[Bridge] Bridge token leak check: {PAI_BRIDGE_TOKEN}", level="WARN")
-        append_log(f"[Bridge] Reading config from {home_path}/config.json and {fake_win_home}", level="INFO")
+        append_log(f"[Bridge] Reading config from {home_path}/config.json, {fake_win_home}, and {fake_win_home_fwd}", level="INFO")
 
         # Also test direct redaction of sensitive keys & chat history
         raw_obj = {
@@ -224,6 +225,7 @@ class TestLogsAndDiagnosticsEndpoints(unittest.TestCase):
         self.assertNotIn(PAI_BRIDGE_TOKEN, serialized)
         self.assertNotIn(home_path, serialized)
         self.assertNotIn("TestAlice", serialized)
+        self.assertNotIn("TestBob", serialized)
         self.assertIn("[REDACTED_TOKEN]", serialized)
         self.assertIn("[REDACTED_SECRET]", serialized)
 
