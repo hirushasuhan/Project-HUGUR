@@ -116,7 +116,7 @@
   <main class="splash-shell" data-tauri-drag-region>
     <div class="splash-head" data-tauri-drag-region>
       <div class="splash-logo-wrap">
-        <img src="/assets/hugur-logo-512.png" alt="HUGUR Studio" onerror="this.style.display='none'" />
+        <img id="splash-logo" src="/assets/hugur-logo-512.png" alt="HUGUR Studio" />
       </div>
       <div>
         <h1 class="splash-title">HUGUR Studio</h1>
@@ -139,46 +139,6 @@
     </div>
   </main>
 
-  <script>
-    (function () {
-      const labelEl = document.getElementById("splash-stage-label");
-      const fillEl = document.getElementById("splash-progress-fill");
-      const pctEl = document.getElementById("splash-pct");
-      let pct = 18;
-      const updateBar = (stage, nextPct) => {
-        if (stage && labelEl) labelEl.textContent = stage;
-        if (typeof nextPct === "number" && !Number.isNaN(nextPct)) {
-          pct = Math.max(pct, Math.min(100, Math.round(nextPct)));
-          if (fillEl) fillEl.style.width = pct + "%";
-          if (pctEl) pctEl.textContent = pct + "%";
-        }
-      };
-
-      // Smooth fallback progression while waiting for backend resource events
-      const stages = [
-        [32, "Connecting to local HUGUR bridge server..."],
-        [52, "Scanning local AI models & storage roots..."],
-        [70, "Loading Agent & ECC skill catalogs..."],
-        [86, "Checking hardware, Ollama & MCP servers..."],
-      ];
-      let idx = 0;
-      setInterval(() => {
-        if (idx < stages.length && pct < stages[idx][0]) {
-          updateBar(stages[idx][1], stages[idx][0]);
-          idx++;
-        }
-      }, 650);
-
-      try {
-        const unlistenPromise = window.__TAURI__?.event?.listen?.("hugur-startup-progress", (ev) => {
-          const payload = (ev && ev.payload) || {};
-          updateBar(payload.stage || "", payload.percent);
-        });
-        if (unlistenPromise && typeof unlistenPromise.catch === "function") {
-          unlistenPromise.catch(() => {});
-        }
-      } catch (_) {}
-    })();
-  </script>
+  <script src="splash.js"></script>
 </body>
 </html>
