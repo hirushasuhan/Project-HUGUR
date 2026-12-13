@@ -4,42 +4,57 @@
  */
 
 let API_BASE = "http://127.0.0.1:8765";
-let PAI_BRIDGE_TOKEN = "";
 
-// Wrap window.fetch to inject X-PAI-Token and rewrite API_BASE if bound port changes
-const _originalFetch = window.fetch;
-window.fetch = async function(resource, init = {}) {
-  let url = resource;
-  if (typeof resource === "string") {
-    if (resource.startsWith("http://127.0.0.1:8765")) {
-      url = resource.replace("http://127.0.0.1:8765", API_BASE);
-    }
-  } else if (resource instanceof Request) {
-    let reqUrl = resource.url;
-    if (reqUrl.startsWith("http://127.0.0.1:8765")) {
-      reqUrl = reqUrl.replace("http://127.0.0.1:8765", API_BASE);
-      resource = new Request(reqUrl, resource);
-    }
-  }
-  init = init || {};
-  init.headers = init.headers || {};
-  if (PAI_BRIDGE_TOKEN) {
-    if (init.headers instanceof Headers) {
-      if (!init.headers.has("X-PAI-Token")) {
-        init.headers.set("X-PAI-Token", PAI_BRIDGE_TOKEN);
+// Keep loopback bridge token in private IIFE closure scope (never exposed on window)
+// and wrap window.fetch to inject X-PAI-Token and rewrite API_BASE if bound port changes.
+const _bridgeAuth = (() => {
+  let _token = "";
+  const _originalFetch = window.fetch;
+
+  window.fetch = async function(resource, init = {}) {
+    let url = resource;
+    if (typeof resource === "string") {
+      if (resource.startsWith("http://127.0.0.1:8765")) {
+        url = resource.replace("http://127.0.0.1:8765", API_BASE);
       }
-    } else if (Array.isArray(init.headers)) {
-      if (!init.headers.some(([k]) => k.toLowerCase() === "x-pai-token")) {
-        init.headers.push(["X-PAI-Token", PAI_BRIDGE_TOKEN]);
-      }
-    } else {
-      if (!init.headers["X-PAI-Token"] && !init.headers["x-pai-token"]) {
-        init.headers["X-PAI-Token"] = PAI_BRIDGE_TOKEN;
+    } else if (resource instanceof Request) {
+      let reqUrl = resource.url;
+      if (reqUrl.startsWith("http://127.0.0.1:8765")) {
+        reqUrl = reqUrl.replace("http://127.0.0.1:8765", API_BASE);
+        resource = new Request(reqUrl, resource);
       }
     }
-  }
-  return _originalFetch.call(this, url, init);
-};
+    init = init || {};
+    init.headers = init.headers || {};
+    if (_token) {
+      if (init.headers instanceof Headers) {
+        if (!init.headers.has("X-PAI-Token")) {
+          init.headers.set("X-PAI-Token", _token);
+        }
+      } else if (Array.isArray(init.headers)) {
+        if (!init.headers.some(([k]) => k.toLowerCase() === "x-pai-token")) {
+          init.headers.push(["X-PAI-Token", _token]);
+        }
+      } else {
+        if (!init.headers["X-PAI-Token"] && !init.headers["x-pai-token"]) {
+          init.headers["X-PAI-Token"] = _token;
+        }
+      }
+    }
+    return _originalFetch.call(this, url, init);
+  };
+
+  return Object.freeze({
+    setToken(nextToken) {
+      if (typeof nextToken === "string" && nextToken) {
+        _token = nextToken;
+      }
+    },
+    hasToken() {
+      return Boolean(_token);
+    },
+  });
+})();
 
 // Sanitizes external URLs before inserting into anchor href attributes (FINDING-09)
 function sanitizeUrl(rawUrl) {
@@ -66,7 +81,7 @@ async function hugurOpenExternalUrl(rawUrl) {
     return false;
   }
   const isTauri = Boolean(window.__TAURI__ || window.__TAURI_INTERNALS__);
-  if (isTauri && API_BASE && PAI_BRIDGE_TOKEN) {
+  if (isTauri && API_BASE && _bridgeAuth.hasToken()) {
     try {
       const resp = await fetch(`${API_BASE}/api/desktop/open_url`, {
         method: "POST",
@@ -122,7 +137,7 @@ async function initBridgeConfig() {
       const params = new URLSearchParams(hash.replace(/^#/, ""));
       const hashToken = params.get("token");
       const hashPort = params.get("port");
-      if (hashToken) PAI_BRIDGE_TOKEN = hashToken;
+      if (hashToken) _bridgeAuth.setToken(hashToken);
       if (hashPort) API_BASE = `http://127.0.0.1:${hashPort}`;
     }
   } catch (_) {}
@@ -132,12 +147,10 @@ async function initBridgeConfig() {
     const cfg = await invokeTauri("get_bridge_config");
     if (cfg && typeof cfg === "object") {
       if (cfg.port) API_BASE = `http://127.0.0.1:${cfg.port}`;
-      if (cfg.token) PAI_BRIDGE_TOKEN = cfg.token;
+      if (cfg.token) _bridgeAuth.setToken(cfg.token);
     }
   } catch (_) {}
 
-  window.PAI_BRIDGE_TOKEN = PAI_BRIDGE_TOKEN;
-  window.__HUGUR_BRIDGE_TOKEN__ = PAI_BRIDGE_TOKEN;
   window.__HUGUR_API_BASE__ = API_BASE;
 }
 
@@ -1546,17 +1559,17 @@ function renderChatAttachmentsTray() {
       <svg class="att-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>
       <span class="att-name">${escapeHtml(att.name)}</span>
       <span class="att-size">${att.size_str}</span>
-      <button type="button" class="att-remove" onclick="removeChatAttachment(${idx})" title="Remove attachment">&times;</button>
+      <button type="button" class="att-remove" data-action="remove-chat-attachment" data-att-idx="${idx}" title="Remove attachment">&times;</button>
     </div>
   `).join("");
 }
 
-window.removeChatAttachment = function(idx) {
+function removeChatAttachment(idx) {
   if (idx >= 0 && idx < currentChatAttachments.length) {
     currentChatAttachments.splice(idx, 1);
     renderChatAttachmentsTray();
   }
-};
+}
 
 async function parseAndAddAttachment(file) {
   if (!file) return;
@@ -3259,20 +3272,160 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
   }
 }
 
+const _streamContainerStates = new WeakMap();
+const _hybridSlotStates = new WeakMap();
+
+function resetStreamingContainerState(containerEl) {
+  if (!containerEl) return;
+  _streamContainerStates.delete(containerEl);
+  _hybridSlotStates.delete(containerEl);
+  if (containerEl.children && containerEl.children.length) {
+    for (let i = 0; i < containerEl.children.length; i++) {
+      const child = containerEl.children[i];
+      _streamContainerStates.delete(child);
+      _hybridSlotStates.delete(child);
+    }
+  }
+}
+
+function _advanceMarkdownStreamBoundary(text, state) {
+  const len = text.length;
+  let pos = state.scanPos;
+
+  while (pos < len) {
+    const nlIdx = text.indexOf("\n", pos);
+    if (nlIdx === -1) {
+      break;
+    }
+    const rawEnd = nlIdx > pos && text.charCodeAt(nlIdx - 1) === 13 ? nlIdx - 1 : nlIdx;
+    const line = text.slice(pos, rawEnd);
+    const lineEnd = nlIdx + 1;
+
+    if (state.inFence) {
+      const closeIdx = line.indexOf("```");
+      if (closeIdx !== -1) {
+        state.inFence = false;
+        const afterClose = line.slice(closeIdx + 3);
+        if (/```[a-zA-Z0-9_\-]*$/.test(afterClose)) {
+          state.inFence = true;
+        } else if (!afterClose.trim()) {
+          state.committedEnd = lineEnd;
+        }
+      }
+    } else if (/```[a-zA-Z0-9_\-]*$/.test(line)) {
+      state.inFence = true;
+    } else if (!line.trim()) {
+      state.committedEnd = lineEnd;
+    }
+
+    pos = lineEnd;
+  }
+
+  state.scanPos = pos;
+  state.lastText = text;
+  return state.committedEnd;
+}
+
+function _appendHtmlBefore(containerEl, html, beforeNode) {
+  if (!html) return;
+  const tmp = document.createElement("div");
+  tmp.innerHTML = html;
+  if (typeof document.createDocumentFragment === "function") {
+    const frag = document.createDocumentFragment();
+    while (tmp.firstChild) {
+      frag.appendChild(tmp.firstChild);
+    }
+    containerEl.insertBefore(frag, beforeNode);
+  } else {
+    while (tmp.firstChild) {
+      containerEl.insertBefore(tmp.firstChild, beforeNode);
+    }
+  }
+}
+
+function _renderIncrementalMarkdown(containerEl, raw) {
+  let state = _streamContainerStates.get(containerEl);
+  const needsReset =
+    !state ||
+    state.mode !== "markdown" ||
+    !state.tailEl ||
+    state.tailEl.parentNode !== containerEl ||
+    !raw.startsWith(state.lastText);
+
+  if (needsReset) {
+    containerEl.innerHTML = "";
+    const tailEl = document.createElement("div");
+    tailEl.className = "stream-md-tail";
+    containerEl.appendChild(tailEl);
+    state = {
+      mode: "markdown",
+      committedEnd: 0,
+      scanPos: 0,
+      inFence: false,
+      lastText: "",
+      lastTailText: "",
+      tailEl,
+    };
+    _streamContainerStates.set(containerEl, state);
+  }
+
+  if (raw === state.lastText) {
+    return;
+  }
+
+  const prevCommittedEnd = state.committedEnd;
+  const nextCommittedEnd = _advanceMarkdownStreamBoundary(raw, state);
+  if (nextCommittedEnd > prevCommittedEnd) {
+    const newlyCommitted = raw.slice(prevCommittedEnd, nextCommittedEnd);
+    if (newlyCommitted.trim()) {
+      _appendHtmlBefore(containerEl, formatMarkdown(newlyCommitted), state.tailEl);
+    }
+  }
+
+  const tailText = raw.slice(nextCommittedEnd);
+  if (tailText !== state.lastTailText) {
+    state.tailEl.innerHTML = tailText ? formatMarkdown(tailText) : "";
+    state.lastTailText = tailText;
+  }
+}
+
 function renderHybridContentIntoContainer(containerEl, text, opts = {}) {
   if (!containerEl) return false;
   const raw = String(text || "");
   const host = window.HugurOpenUIHost;
   const isStreaming = !!opts.isStreaming;
+  let containerState = _streamContainerStates.get(containerEl);
 
   if (!host || !host.hasOpenUISegments(raw)) {
+    if (containerState && containerState.mode === "hybrid") {
+      if (host) host.unmountContainer(containerEl);
+      resetStreamingContainerState(containerEl);
+    }
+    if (isStreaming) {
+      _renderIncrementalMarkdown(containerEl, raw);
+      return false;
+    }
     if (host) host.unmountContainer(containerEl);
+    resetStreamingContainerState(containerEl);
     containerEl.innerHTML = formatMarkdown(raw);
     return false;
   }
 
-  const segments = host.parseHybridSegments(raw, isStreaming);
+  if (!containerState || containerState.mode !== "hybrid") {
+    if (containerState) {
+      resetStreamingContainerState(containerEl);
+      containerEl.innerHTML = "";
+    }
+    containerState = {
+      mode: "hybrid",
+      parseState: { committedOffset: 0, committedPrefix: "", committedSegments: [] },
+    };
+    _streamContainerStates.set(containerEl, containerState);
+  }
+
+  const segments = host.parseHybridSegments(raw, isStreaming, containerState.parseState);
   if (!segments.length) {
+    resetStreamingContainerState(containerEl);
     containerEl.innerHTML = formatMarkdown(raw);
     return false;
   }
@@ -3282,6 +3435,7 @@ function renderHybridContentIntoContainer(containerEl, text, opts = {}) {
     const last = containerEl.lastElementChild;
     if (last) {
       host.unmountContainer(last);
+      resetStreamingContainerState(last);
       containerEl.removeChild(last);
     }
   }
@@ -3311,6 +3465,7 @@ function renderHybridContentIntoContainer(containerEl, text, opts = {}) {
     let slot = containerEl.children[idx];
     if (slot && slot.getAttribute("data-seg-type") !== seg.type) {
       host.unmountContainer(slot);
+      resetStreamingContainerState(slot);
       const replacement = document.createElement("div");
       containerEl.replaceChild(replacement, slot);
       slot = replacement;
@@ -3322,16 +3477,19 @@ function renderHybridContentIntoContainer(containerEl, text, opts = {}) {
     slot.setAttribute("data-seg-idx", String(idx));
     slot.setAttribute("data-seg-type", seg.type);
 
+    const prevSlot = _hybridSlotStates.get(slot);
+
     if (seg.type === "openui") {
       hasOpenUI = true;
       slot.className = "hugur-openui-slot";
+      const segStreaming = isStreaming && !seg.complete;
       const segInitial =
         opts.initialState && typeof opts.initialState === "object" && Object.prototype.hasOwnProperty.call(opts.initialState, String(idx))
           ? opts.initialState[String(idx)]
           : (idx === 0 ? opts.initialState : undefined);
       host.mountOrUpdate(slot, {
         response: seg.content,
-        isStreaming: isStreaming && !seg.complete,
+        isStreaming: segStreaming,
         initialState: segInitial || undefined,
         onStateUpdate: typeof opts.onStateUpdate === "function"
           ? (nextState) => opts.onStateUpdate(idx, nextState)
@@ -3339,11 +3497,41 @@ function renderHybridContentIntoContainer(containerEl, text, opts = {}) {
         onContinueChat,
         onConfirmMutation,
       });
+      _hybridSlotStates.set(slot, {
+        type: "openui",
+        content: seg.content,
+        isStreaming: segStreaming,
+      });
     } else {
       slot.className = "hugur-md-seg";
-      slot.innerHTML = formatMarkdown(seg.content);
+      const isTrailingStreamingMd = isStreaming && idx === segments.length - 1;
+      if (prevSlot && prevSlot.type === "markdown" && prevSlot.content === seg.content) {
+        if (prevSlot.isStreaming !== isTrailingStreamingMd) {
+          _hybridSlotStates.set(slot, {
+            type: "markdown",
+            content: seg.content,
+            isStreaming: isTrailingStreamingMd,
+          });
+        }
+        return;
+      }
+      if (isTrailingStreamingMd) {
+        _renderIncrementalMarkdown(slot, seg.content);
+      } else {
+        resetStreamingContainerState(slot);
+        slot.innerHTML = formatMarkdown(seg.content);
+      }
+      _hybridSlotStates.set(slot, {
+        type: "markdown",
+        content: seg.content,
+        isStreaming: isTrailingStreamingMd,
+      });
     }
   });
+
+  if (!isStreaming) {
+    containerState.parseState = { committedOffset: 0, committedPrefix: "", committedSegments: [] };
+  }
 
   return hasOpenUI;
 }
@@ -3354,6 +3542,11 @@ function renderStreamingJobPreview(jobInfo) {
   if (!botMsgEl) return;
   const body = botMsgEl.querySelector(".msg-body");
   if (!body) return;
+
+  // Read scroll proximity strictly before any DOM writes to avoid forced synchronous layout
+  const shouldAutoScroll =
+    !!(jobInfo.streamText && messagesList) &&
+    (messagesList.scrollHeight - messagesList.scrollTop - messagesList.clientHeight) < 220;
 
   let statusLine = body.querySelector(".loading-status-line");
   if (statusLine && jobInfo.lastPhase) {
@@ -3385,11 +3578,8 @@ function renderStreamingJobPreview(jobInfo) {
       }
     }
     renderHybridContentIntoContainer(liveBox, jobInfo.streamText, { isStreaming: true });
-    if (messagesList) {
-      const distFromBottom = messagesList.scrollHeight - messagesList.scrollTop - messagesList.clientHeight;
-      if (distFromBottom < 220) {
-        messagesList.scrollTop = messagesList.scrollHeight;
-      }
+    if (shouldAutoScroll && messagesList) {
+      messagesList.scrollTop = 1e9;
     }
   }
 }
@@ -3549,6 +3739,7 @@ async function streamChatJobUntilComplete(taskId) {
         const liveBox = botMsgEl?.querySelector(".stream-live-content");
         if (liveBox) {
           window.HugurOpenUIHost?.unmountContainer(liveBox);
+          resetStreamingContainerState(liveBox);
           liveBox.innerHTML = "";
         }
         scheduleRender();
@@ -4248,6 +4439,10 @@ function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "",
   if (window.HugurOpenUIHost && typeof window.HugurOpenUIHost.unmountContainer === "function") {
     window.HugurOpenUIHost.unmountContainer(body);
   }
+  const existingLiveBox = body.querySelector(".stream-live-content");
+  if (existingLiveBox) {
+    resetStreamingContainerState(existingLiveBox);
+  }
   body.classList.remove("loading-indicator");
 
   let html = "";
@@ -4817,7 +5012,7 @@ function updateAssistantTeamMessage(id, data, userPrompt = "") {
   if (data.saved_files && data.saved_files.length > 0) {
     filesHtml = `
       <div class="chat-team-files-list">
-        ${data.saved_files.map(f => `<span class="team-file-pill" onclick="switchTab('projects'); openProjectFile('${activeProjectPath}', '${escapeHtml(f)}');">${SVG_ICONS.file} ${escapeHtml(f)}</span>`).join("")}
+        ${data.saved_files.map(f => `<span class="team-file-pill" data-action="open-team-file" data-project-path="${escapeHtml(activeProjectPath)}" data-file-path="${escapeHtml(f)}">${SVG_ICONS.file} ${escapeHtml(f)}</span>`).join("")}
       </div>
     `;
   }
@@ -4929,7 +5124,7 @@ function updateAssistantMessageImage(id, dataUrl, prompt, model, filename) {
   body.innerHTML = `
     <div class="chat-image-card">
       <div class="image-preview-wrap">
-        <img src="${dataUrl}" alt="${escapeHtml(prompt)}" class="generated-chat-image" onclick="window.open('${dataUrl}', '_blank')" />
+        <img src="${escapeHtml(dataUrl)}" alt="${escapeHtml(prompt)}" class="generated-chat-image" data-action="open-generated-image" data-image-url="${escapeHtml(dataUrl)}" />
       </div>
       <div class="image-actions">
         <div class="image-info">
@@ -5618,7 +5813,7 @@ function renderFileTree(files, basePath) {
     fileTreeContainer.innerHTML = `
       <div class="file-tree-empty text-muted">
         <p class="mb-2">No code or text files found in project.</p>
-        <button type="button" class="btn btn-secondary btn-sm" onclick="btnNewFile.click()">Create First File</button>
+        <button type="button" class="btn btn-secondary btn-sm" data-action="create-first-file">Create First File</button>
       </div>
     `;
     return;
@@ -7950,7 +8145,9 @@ function renderSkillsList(skills) {
     const card = document.createElement("div");
     card.className = `skill-card ${skill.enabled ? "active" : ""}`;
 
-    const iconSvg = SVG_ICONS[skill.icon] || SVG_ICONS.zap || SVG_ICONS.shield;
+    const iconSvg = (typeof skill.icon === "string" && Object.prototype.hasOwnProperty.call(SVG_ICONS, skill.icon))
+      ? SVG_ICONS[skill.icon]
+      : (SVG_ICONS.zap || SVG_ICONS.shield);
     const isCore = ["internet", "factcheck", "ai_team", "project_workspace", "image_gen", "antigravity", "router"].includes(skill.id);
     const isCustom = !isCore;
     const deleteBtnHtml = isCustom ? `
@@ -7959,11 +8156,11 @@ function renderSkillsList(skills) {
       </button>
     ` : '';
 
-    const trustScore = typeof skill.trust_score === "number" ? skill.trust_score : 100;
+    const trustScore = Number.isFinite(skill.trust_score) ? skill.trust_score : 100;
     const trustBadge = skill.trust_badge || "CORE";
     const trustClass = trustBadge === "BLOCKED" ? "lockdown" : (trustBadge === "REVIEW" ? "vault" : "live");
     const isAutoLearned = !!(skill.auto_learned || String(skill.id || "").startsWith("learned_"));
-    const usageCount = typeof skill.usage_count === "number" ? skill.usage_count : 0;
+    const usageCount = Number.isFinite(skill.usage_count) ? skill.usage_count : 0;
     const slashCmd = skill.slash_command || (skill.slug ? `/${skill.slug}` : "");
     const scopePill = skill.scope === "project"
       ? `<span class="skill-scope-pill project">${escapeHtml(skill.workspace_source || ".hugur/skills")}</span>`
@@ -7989,7 +8186,7 @@ function renderSkillsList(skills) {
         </div>
         <div class="flex-center-gap">
           <label class="switch">
-            <input type="checkbox" class="skill-toggle-input" data-id="${skill.id}" ${skill.enabled ? "checked" : ""} />
+            <input type="checkbox" class="skill-toggle-input" data-id="${escapeHtml(skill.id)}" ${skill.enabled ? "checked" : ""} />
             <span class="slider"></span>
           </label>
           ${deleteBtnHtml}
@@ -8853,8 +9050,6 @@ function setupHardwareReadinessControls() {
   if (btnOpenHw && !btnOpenHw._boundHw) {
     btnOpenHw._boundHw = true;
     btnOpenHw.addEventListener("click", async () => {
-      window.PAI_BRIDGE_TOKEN = PAI_BRIDGE_TOKEN;
-      window.__HUGUR_BRIDGE_TOKEN__ = PAI_BRIDGE_TOKEN;
       window.__HUGUR_API_BASE__ = API_BASE;
       if (window.HugurMcpAppHost && typeof window.HugurMcpAppHost.openPane === "function") {
         try {
@@ -8883,8 +9078,7 @@ function setupHardwareReadinessControls() {
 
 async function loadInstalledModels() {
   try {
-    const res = await fetch(`${API_BASE}/api/system/preflight`);
-    const data = await res.json();
+    const data = await fetchSystemPreflight();
     if (data.models) {
       availableModels = data.models.installed || [];
       renderInstalledModels(availableModels);
@@ -12283,6 +12477,18 @@ function initLiveEnvironmentTelemetry() {
 let preflightPollTimer = null;
 let preflightDismissed = false;
 let preflightPollInFlight = false;
+let preflightRequestInFlight = null;
+
+function fetchSystemPreflight() {
+  if (!preflightRequestInFlight) {
+    preflightRequestInFlight = fetch(`${API_BASE}/api/system/preflight`)
+      .then((res) => res.json())
+      .finally(() => {
+        preflightRequestInFlight = null;
+      });
+  }
+  return preflightRequestInFlight;
+}
 
 function stopPreflightPolling() {
   if (preflightPollTimer) {
@@ -12309,8 +12515,7 @@ function startPreflightPolling() {
     if (preflightPollInFlight) return;
     preflightPollInFlight = true;
     try {
-      const res = await fetch(`${API_BASE}/api/system/preflight`);
-      const data = await res.json();
+      const data = await fetchSystemPreflight();
       if (preflightDismissed || !preflightModal || preflightModal.classList.contains("hidden")) {
         stopPreflightPolling();
         return;
@@ -12330,8 +12535,7 @@ function startPreflightPolling() {
 // 10. Startup Preflight Check
 async function checkStartupPreflight(deferModal = false) {
   try {
-    const res = await fetch(`${API_BASE}/api/system/preflight`);
-    const data = await res.json();
+    const data = await fetchSystemPreflight();
     if (data.success && data.models) {
       if (!deferModal && !preflightDismissed && (!data.ready || (data.ollama && !data.ollama.running))) {
         showPreflightModal(data);
@@ -13765,7 +13969,7 @@ function formatMarkdown(text) {
       <div class="code-block-wrapper">
         <div class="code-block-header">
           <span class="code-lang font-mono-target">${language}</span>
-          <button type="button" class="btn-copy-code" onclick="copyCodeBlock(this)" title="Copy code block">
+          <button type="button" class="btn-copy-code" data-action="copy-code-block" title="Copy code block">
             <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
             <span>Copy</span>
           </button>
@@ -13961,11 +14165,46 @@ function copyCodeBlock(btn) {
   copyToClipboard(text, btn);
 }
 
-// Delegated click handler for copy buttons under CSP
+// Delegated click handler for dynamic UI controls under strict script-src 'self' CSP
 document.addEventListener("click", (e) => {
-  const btn = e.target.closest(".btn-copy-code");
-  if (btn) {
-    copyCodeBlock(btn);
+  if (!e.target || typeof e.target.closest !== "function") return;
+
+  const copyBtn = e.target.closest(".btn-copy-code, [data-action='copy-code-block']");
+  if (copyBtn) {
+    copyCodeBlock(copyBtn);
+    return;
+  }
+
+  const removeAttBtn = e.target.closest("[data-action='remove-chat-attachment']");
+  if (removeAttBtn) {
+    const idx = Number(removeAttBtn.dataset.attIdx);
+    if (!Number.isNaN(idx)) {
+      removeChatAttachment(idx);
+    }
+    return;
+  }
+
+  const teamFilePill = e.target.closest("[data-action='open-team-file']");
+  if (teamFilePill) {
+    const projectPath = teamFilePill.dataset.projectPath || "";
+    const filePath = teamFilePill.dataset.filePath || "";
+    switchTab("projects");
+    openProjectFile(projectPath, filePath);
+    return;
+  }
+
+  const genImg = e.target.closest("[data-action='open-generated-image']");
+  if (genImg) {
+    const imgUrl = genImg.dataset.imageUrl || genImg.getAttribute("src") || "";
+    if (imgUrl) {
+      window.open(imgUrl, "_blank");
+    }
+    return;
+  }
+
+  const createFirstFileBtn = e.target.closest("[data-action='create-first-file']");
+  if (createFirstFileBtn) {
+    if (btnNewFile) btnNewFile.click();
   }
 });
 
