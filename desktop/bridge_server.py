@@ -38,13 +38,16 @@ import urllib.parse
 import urllib.request
 import uuid
 import webbrowser
+from collections import deque
 from dataclasses import asdict, is_dataclass
 from functools import partial
 from http.server import BaseHTTPRequestHandler, SimpleHTTPRequestHandler, ThreadingHTTPServer
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 _log = logging.getLogger(__name__)
+_log.setLevel(logging.DEBUG)
 
 def _safe_asdict(val: Any) -> Any:
     if val is None:
@@ -77,13 +80,222 @@ if sys.stderr is None:
     except Exception:
         pass
 
+_LOG_RING_MAX_ENTRIES = 2000
+_LOG_FILE_MAX_BYTES = 5 * 1024 * 1024  # 5 MB
+_LOG_FILE_BACKUP_COUNT = 3
+_LOG_SOURCE_RE = re.compile(r"^\s*\[([A-Za-z0-9_.:/\- ]{1,40})\]\s*(.*)$")
 
-def append_log(msg: str) -> None:
-    """Safe console and diagnostic logger."""
+
+def _default_bridge_log_path() -> Path:
+    cfg_dir = os.environ.get("PAI_CONFIG_DIR")
+    base = Path(cfg_dir) if cfg_dir else (Path.home() / ".pai")
+    return base / "logs" / "bridge.log"
+
+
+def _normalize_log_level(level: str) -> str:
+    lvl = str(level or "INFO").strip().upper()
+    if lvl in ("WARNING", "WARN"):
+        return "WARN"
+    if lvl in ("CRITICAL", "FATAL", "ERROR", "ERR"):
+        return "ERROR"
+    if lvl == "DEBUG":
+        return "DEBUG"
+    return "INFO"
+
+
+def _infer_log_source_and_level(msg: str, default_level: str = "INFO", default_source: str = "bridge") -> Tuple[str, str, str]:
+    text = str(msg or "")
+    source = default_source
+    body = text
+    m = _LOG_SOURCE_RE.match(text)
+    if m:
+        raw_tag = m.group(1).strip().lower()
+        body = m.group(2).strip() or text
+        if "sidecar" in raw_tag:
+            source = "sidecar"
+        elif "mcp" in raw_tag:
+            source = "mcp"
+        elif "updater" in raw_tag or "update" in raw_tag:
+            source = "updater"
+        elif "ollama" in raw_tag:
+            source = "ollama"
+        elif "cowork" in raw_tag or "team" in raw_tag:
+            source = "cowork"
+        elif "chat" in raw_tag:
+            source = "chat"
+        elif "cloud" in raw_tag or "hybrid" in raw_tag or "offline" in raw_tag:
+            source = "router"
+        elif "auto" in raw_tag:
+            source = "automation"
+        else:
+            source = re.sub(r"[^a-z0-9_-]+", "_", raw_tag.split(":")[0].strip()) or default_source
+
+    level = _normalize_log_level(default_level)
+    if default_level == "INFO":
+        low = text.lower()
+        if any(k in low for k in ("error", "exception", "failed", "fatal", "refused", "traceback")):
+            level = "ERROR"
+        elif any(k in low for k in ("warn", "warning", "throttl", "rate limit", "fallback", "falling back", "retrying")):
+            level = "WARN"
+    return level, source, body
+
+
+class _BridgeLogStore:
+    """Thread-safe 2,000-entry ring buffer + 5 MB rotating file logger."""
+
+    def __init__(self, log_path: Optional[Path] = None) -> None:
+        self._lock = threading.Lock()
+        self._buffer: deque[Dict[str, Any]] = deque(maxlen=_LOG_RING_MAX_ENTRIES)
+        self._seq: int = 0
+        self._log_path: Path = log_path or _default_bridge_log_path()
+        self._file_handler: Optional[RotatingFileHandler] = None
+        self._file_logger = logging.getLogger("hugur.bridge.file_sink")
+        self._file_logger.setLevel(logging.DEBUG)
+        self._file_logger.propagate = False
+        self.configure_file(self._log_path)
+
+    def configure_file(self, log_path: Path) -> None:
+        with self._lock:
+            self._log_path = Path(log_path)
+            if self._file_handler is not None:
+                try:
+                    self._file_logger.removeHandler(self._file_handler)
+                    self._file_handler.close()
+                except Exception:
+                    pass
+                self._file_handler = None
+            try:
+                self._log_path.parent.mkdir(parents=True, exist_ok=True)
+                handler = RotatingFileHandler(
+                    str(self._log_path),
+                    maxBytes=_LOG_FILE_MAX_BYTES,
+                    backupCount=_LOG_FILE_BACKUP_COUNT,
+                    encoding="utf-8",
+                )
+                handler.setLevel(logging.DEBUG)
+                handler.setFormatter(logging.Formatter("%(message)s"))
+                self._file_logger.addHandler(handler)
+                self._file_handler = handler
+            except Exception:
+                self._file_handler = None
+
+    def record(self, message: str, *, level: str = "INFO", source: str = "bridge") -> Dict[str, Any]:
+        now = time.time()
+        lt = time.localtime(now)
+        ms = int((now - int(now)) * 1000)
+        ts_iso = time.strftime("%Y-%m-%dT%H:%M:%S", lt) + f".{ms:03d}"
+        time_short = time.strftime("%H:%M:%S", lt) + f".{ms:03d}"
+        norm_level = _normalize_log_level(level)
+        clean_source = str(source or "bridge").strip()[:48] or "bridge"
+        clean_msg = str(message or "").rstrip("\r\n")
+
+        with self._lock:
+            self._seq += 1
+            entry: Dict[str, Any] = {
+                "seq": self._seq,
+                "ts": ts_iso,
+                "time": time_short,
+                "level": norm_level,
+                "source": clean_source,
+                "message": clean_msg,
+            }
+            self._buffer.append(entry)
+            if self._file_handler is not None:
+                try:
+                    self._file_logger.info(
+                        "[%s] [%s] [%s] %s",
+                        ts_iso,
+                        norm_level,
+                        clean_source,
+                        clean_msg,
+                    )
+                    self._file_handler.flush()
+                except Exception:
+                    pass
+            return dict(entry)
+
+    def query(
+        self,
+        *,
+        level: str = "",
+        source: str = "",
+        q: str = "",
+        since_seq: int = 0,
+        limit: int = 200,
+    ) -> Tuple[List[Dict[str, Any]], int, int]:
+        lvl_filter = _normalize_log_level(level) if level and level.strip().lower() not in ("all", "") else ""
+        src_filter = source.strip().lower() if source else ""
+        q_filter = q.strip().lower() if q else ""
+        lim = max(1, min(int(limit or 200), _LOG_RING_MAX_ENTRIES))
+        min_seq = max(0, int(since_seq or 0))
+
+        with self._lock:
+            snapshot = list(self._buffer)
+            latest_seq = self._seq
+            total_buffered = len(self._buffer)
+
+        matched: List[Dict[str, Any]] = []
+        for item in snapshot:
+            if item["seq"] <= min_seq:
+                continue
+            if lvl_filter and item["level"] != lvl_filter:
+                continue
+            if src_filter and src_filter not in item["source"].lower():
+                continue
+            if q_filter and q_filter not in item["message"].lower() and q_filter not in item["source"].lower():
+                continue
+            matched.append(dict(item))
+
+        if len(matched) > lim:
+            matched = matched[-lim:]
+        return matched, latest_seq, total_buffered
+
+    def clear(self) -> None:
+        with self._lock:
+            self._buffer.clear()
+
+
+class _BridgeRingBufferHandler(logging.Handler):
+    """Captures stdlib _log records into the bridge ring buffer & rotating file."""
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            msg = self.format(record) if self.formatter else record.getMessage()
+            if record.exc_info:
+                exc_txt = logging.Formatter().formatException(record.exc_info)
+                if exc_txt:
+                    msg = f"{msg} | {exc_txt.splitlines()[-1]}"
+            src = (record.name or "bridge").split(".")[-1]
+            if src in ("bridge_server", "__main__"):
+                src = "bridge"
+            _BRIDGE_LOG_STORE.record(msg, level=record.levelname, source=src)
+        except Exception:
+            pass
+
+
+_BRIDGE_LOG_STORE = _BridgeLogStore()
+_bridge_ring_handler = _BridgeRingBufferHandler()
+_bridge_ring_handler.setLevel(logging.DEBUG)
+_log.addHandler(_bridge_ring_handler)
+
+
+def append_log(msg: str, level: str = "INFO", source: str = "") -> None:
+    """Thread-safe ring buffer, rotating file, and console diagnostic logger."""
+    inferred_level, inferred_source, clean_body = _infer_log_source_and_level(
+        msg,
+        default_level=level,
+        default_source=source or "bridge",
+    )
+    _BRIDGE_LOG_STORE.record(
+        clean_body,
+        level=inferred_level,
+        source=source or inferred_source,
+    )
     try:
-        ts = time.strftime("%Y-%m-%d %H:%M:%S")
-        sys.stderr.write(f"[{ts}] {msg}\n")
-        sys.stderr.flush()
+        if sys.stderr is not None:
+            ts = time.strftime("%Y-%m-%d %H:%M:%S")
+            sys.stderr.write(f"[{ts}] {msg}\n")
+            sys.stderr.flush()
     except Exception:
         pass
 
@@ -385,6 +597,114 @@ PAI_BRIDGE_TOKEN: str = os.environ.get("HUGUR_BRIDGE_TOKEN") or os.environ.get("
 HUGUR_BRIDGE_TOKEN: str = PAI_BRIDGE_TOKEN
 _MAX_REQUEST_BODY = 16 * 1024 * 1024  # 16 MiB (FINDING-12)
 _MAX_DECOMPRESSED_ARCHIVE_BYTES = 10 * 1024 * 1024  # 10 MiB limit for zip/docx/xlsx (FINDING-12)
+
+_DIAG_BEARER_RE = re.compile(r"(?i)\b(Bearer\s+)[A-Za-z0-9._~+/=-]{6,}")
+_DIAG_AUTH_HEADER_RE = re.compile(r"(?i)\b(X-PAI-Token|X-HUGUR-Token|Authorization)\s*[:=]\s*[^\s,;\"']+")
+_DIAG_SECRET_PREFIX_RE = re.compile(
+    r"\b(?:sk-proj-[A-Za-z0-9_-]{10,}|sk-ant-[A-Za-z0-9_-]{10,}|sk-[A-Za-z0-9_-]{12,}|"
+    r"gsk_[A-Za-z0-9_-]{12,}|xai-[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z_-]{20,}|"
+    r"ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|"
+    r"hf_[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16})\b"
+)
+_DIAG_KV_SECRET_RE = re.compile(
+    r"(?i)\b(api[_-]?key|access[_-]?token|auth[_-]?token|bridge[_-]?token|secret[_-]?key|client[_-]?secret|password|passwd|private[_-]?key)\s*([:=])\s*['\"]?[^\s,;'\"}{\]]{4,}['\"]?"
+)
+_DIAG_GENERIC_HOME_RE = re.compile(
+    r"(?i)(?:[A-Za-z]:\\Users\\[^\\/\s\"']+|/Users/[^/\s\"']+|/home/[^/\s\"']+)"
+)
+_DIAG_SENSITIVE_KEYS = frozenset({
+    "api_key",
+    "api_keys",
+    "apikey",
+    "secret",
+    "secrets",
+    "token",
+    "auth_token",
+    "access_token",
+    "refresh_token",
+    "bridge_token",
+    "pai_bridge_token",
+    "hugur_bridge_token",
+    "password",
+    "passwd",
+    "authorization",
+    "private_key",
+    "chat_history",
+    "messages",
+    "conversations",
+    "input_redacted",
+    "output_redacted",
+})
+
+
+def _redact_bridge_tokens(text: str) -> str:
+    out = str(text or "")
+    candidates = {
+        PAI_BRIDGE_TOKEN,
+        HUGUR_BRIDGE_TOKEN,
+        os.environ.get("PAI_BRIDGE_TOKEN", ""),
+        os.environ.get("HUGUR_BRIDGE_TOKEN", ""),
+    }
+    for tok in candidates:
+        if tok and len(tok) >= 6 and tok in out:
+            out = out.replace(tok, "[REDACTED_TOKEN]")
+    return out
+
+
+def _redact_home_paths(text: str) -> str:
+    out = str(text or "")
+    try:
+        home_str = str(Path.home())
+        if home_str and len(home_str) > 1:
+            variants = {
+                home_str,
+                home_str.replace("\\", "/"),
+                home_str.replace("/", "\\"),
+            }
+            for v in sorted(variants, key=len, reverse=True):
+                if v and v in out:
+                    out = out.replace(v, "~")
+    except Exception:
+        pass
+    out = _DIAG_GENERIC_HOME_RE.sub("~", out)
+    return out
+
+
+def _redact_diagnostics_text(text: str) -> str:
+    out = _redact_bridge_tokens(str(text or ""))
+    out = _DIAG_BEARER_RE.sub(r"\1[REDACTED_TOKEN]", out)
+    out = _DIAG_AUTH_HEADER_RE.sub(r"\1: [REDACTED_TOKEN]", out)
+    out = _DIAG_SECRET_PREFIX_RE.sub("[REDACTED_SECRET]", out)
+    out = _DIAG_KV_SECRET_RE.sub(r"\1\2[REDACTED_SECRET]", out)
+    out = _redact_home_paths(out)
+    try:
+        if ingest.scan_secret_content(out) is not None:
+            return "[REDACTED_SECRET]"
+    except Exception:
+        pass
+    return out
+
+
+def _redact_diagnostics_obj(obj: Any, depth: int = 0) -> Any:
+    if depth > 12:
+        return "[MAX_DEPTH]"
+    if obj is None or isinstance(obj, (bool, int, float)):
+        return obj
+    if isinstance(obj, str):
+        return _redact_diagnostics_text(obj)
+    if isinstance(obj, list):
+        return [_redact_diagnostics_obj(item, depth + 1) for item in obj]
+    if isinstance(obj, tuple):
+        return [_redact_diagnostics_obj(item, depth + 1) for item in obj]
+    if isinstance(obj, dict):
+        out: Dict[str, Any] = {}
+        for k, v in obj.items():
+            key_str = str(k)
+            if key_str.strip().lower() in _DIAG_SENSITIVE_KEYS:
+                continue
+            out[_redact_diagnostics_text(key_str)] = _redact_diagnostics_obj(v, depth + 1)
+        return out
+    return _redact_diagnostics_text(str(obj))
 
 _ALLOWED_ORIGINS = frozenset({
     "http://tauri.localhost",
@@ -4670,6 +4990,10 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     self._send_json(finetune_studio.read_finetune_telemetry(cand))
         elif path == "/api/system/sidecars":
             self._send_json({"success": True, **_get_active_sidecar_manager().sidecar_status_summary()})
+        elif path == "/api/logs":
+            self._handle_logs(query_params)
+        elif path == "/api/diagnostics/export":
+            self._handle_diagnostics_export()
         elif path == "/api/system/memory_status":
             inc_apps = query_params.get("apps", ["0"])[0] == "1"
             st_mem = memory_optimizer.get_memory_optimizer_status(
@@ -6412,13 +6736,17 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             "virtual_models": VIRTUAL_MODELS,
         })
 
-    def _handle_doctor(self) -> None:
+    def _collect_doctor_payload(self) -> Dict[str, Any]:
         # Live Deep Hardware inspection (Physical RAM, Commit Charge, VRAM, CPU ISA)
         hw = detect_system_hardware()
         deep = hardware_deep_probe.get_deep_hardware_snapshot(cpu_sample_ms=15)
         mem = deep.get("memory") or {}
-        avail_gb = round(float(mem["avail_phys_mb"]) / 1024.0, 2) if mem.get("avail_phys_mb") is not None else hw.get("ram_avail_gb", hw["ram_total_gb"])
-        self._send_json({
+        avail_gb = (
+            round(float(mem["avail_phys_mb"]) / 1024.0, 2)
+            if mem.get("avail_phys_mb") is not None
+            else hw.get("ram_avail_gb", hw["ram_total_gb"])
+        )
+        return {
             "platform": hw["os"],
             "python_version": sys.version.split()[0],
             "ram": {
@@ -6433,7 +6761,97 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             "internet_enabled": is_internet_enabled(),
             "factcheck_enabled": is_factcheck_enabled(),
             "active_model": get_current_model(),
+        }
+
+    def _handle_doctor(self) -> None:
+        self._send_json(self._collect_doctor_payload())
+
+    def _handle_logs(self, query_params: Dict[str, List[str]]) -> None:
+        level_q = (query_params.get("level", [""])[0] or "").strip()
+        source_q = (query_params.get("source", [""])[0] or "").strip()
+        text_q = (query_params.get("q", [""])[0] or "").strip()
+        try:
+            since_seq = max(0, int(query_params.get("since_seq", ["0"])[0] or "0"))
+        except ValueError:
+            since_seq = 0
+        try:
+            limit = max(1, min(int(query_params.get("limit", ["200"])[0] or "200"), _LOG_RING_MAX_ENTRIES))
+        except ValueError:
+            limit = 200
+
+        logs, latest_seq, total_buffered = _BRIDGE_LOG_STORE.query(
+            level=level_q,
+            source=source_q,
+            q=text_q,
+            since_seq=since_seq,
+            limit=limit,
+        )
+        safe_logs = [
+            {
+                **entry,
+                "message": _redact_bridge_tokens(entry.get("message", "")),
+            }
+            for entry in logs
+        ]
+        self._send_json({
+            "success": True,
+            "logs": safe_logs,
+            "latest_seq": latest_seq,
+            "total_buffered": total_buffered,
+            "log_file": _redact_home_paths(str(_BRIDGE_LOG_STORE._log_path)),
         })
+
+    def _handle_diagnostics_export(self) -> None:
+        doctor_data = self._collect_doctor_payload()
+        try:
+            sidecars_data = _get_active_sidecar_manager().sidecar_status_summary()
+        except Exception as exc:
+            sidecars_data = {"error": str(exc)}
+        try:
+            raw_spans = _trace_collector.query_recent_spans(limit=60)
+        except Exception:
+            raw_spans = []
+        # Strip any user prompt/output/chat content from exported traces
+        sanitized_traces: List[Dict[str, Any]] = []
+        for sp in raw_spans:
+            if not isinstance(sp, dict):
+                continue
+            sanitized_traces.append({
+                "trace_id": sp.get("trace_id", ""),
+                "span_id": sp.get("span_id", ""),
+                "parent_span_id": sp.get("parent_span_id"),
+                "name": sp.get("name", ""),
+                "span_type": sp.get("span_type", ""),
+                "capability_id": sp.get("capability_id", ""),
+                "status": sp.get("status", ""),
+                "started_at": sp.get("started_at", 0.0),
+                "duration_s": sp.get("duration_s", 0.0),
+                "model_id": sp.get("model_id"),
+                "provider": sp.get("provider"),
+                "input_tokens": sp.get("input_tokens"),
+                "output_tokens": sp.get("output_tokens"),
+                "finish_reason": sp.get("finish_reason"),
+                "tool_name": sp.get("tool_name"),
+            })
+
+        recent_logs, latest_seq, total_buffered = _BRIDGE_LOG_STORE.query(limit=500)
+        export_payload = {
+            "schema_version": "1.0",
+            "exported_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "app_version": PAI_CURRENT_VERSION,
+            "doctor": doctor_data,
+            "sidecars": sidecars_data,
+            "traces": sanitized_traces,
+            "logs": recent_logs,
+            "log_meta": {
+                "exported_count": len(recent_logs),
+                "latest_seq": latest_seq,
+                "total_buffered": total_buffered,
+                "log_file": str(_BRIDGE_LOG_STORE._log_path),
+            },
+        }
+        redacted = _redact_diagnostics_obj(export_payload)
+        self._send_json(redacted)
 
     def _handle_projects_list(self) -> None:
         data = load_projects_data()
@@ -9868,6 +10286,7 @@ def run_bridge_server():
         return
 
     actual_port = server.server_address[1]
+    append_log(f"[Bridge] HUGUR Desktop Bridge Server active on http://{HOST}:{actual_port} (v{PAI_CURRENT_VERSION})")
     # FINDING-01: Readiness marker for Tauri/desktop_launcher port discovery (no token in stdout)
     print(f'PAI_BRIDGE_READY {{"port": {actual_port}}}', flush=True)
     threading.Thread(target=ensure_hugur_cli_on_path, daemon=True).start()
