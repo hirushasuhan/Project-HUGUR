@@ -48,6 +48,13 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: desktop/openui_bundle/package-lock.json
+
       - name: Set up Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
@@ -81,6 +88,12 @@ jobs:
           print(f'Configured Release: Version={ver}, Channel={chan}, IsPrerelease={is_pre}, Tag=v{ver}')
           "
 
+      - name: Build OpenUI Bundle & Spec
+        working-directory: desktop/openui_bundle
+        run: |
+          npm ci
+          npm run build
+
       - name: Build Rust Policy Core Binary
         working-directory: core
         run: |
@@ -96,20 +109,34 @@ jobs:
           $fw = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319"
           $csc = "$fw\csc.exe"
           $wpf = "$fw\WPF"
-          if (Test-Path $csc) {
-            if (Test-Path "desktop\bin\pai_folder_picker.cs") {
-              & $csc /nologo /target:winexe /out:desktop\bin\pai_folder_picker.exe /r:System.Windows.Forms.dll,System.Drawing.dll desktop\bin\pai_folder_picker.cs
-              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            }
-            if (Test-Path "desktop\bin\pai_ui_agent.cs") {
-              & $csc /nologo /target:exe /lib:$wpf /out:desktop\bin\pai_ui_agent.exe /r:UIAutomationClient.dll,UIAutomationTypes.dll,WindowsBase.dll,System.Drawing.dll,System.Windows.Forms.dll desktop\bin\pai_ui_agent.cs
-              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            }
+          if (-not (Test-Path $csc)) {
+            Write-Error "Required C# compiler not found at $csc"
+            exit 1
           }
+          if (-not (Test-Path "desktop\bin\pai_folder_picker.cs")) {
+            Write-Error "Required Win32 helper source missing: desktop\bin\pai_folder_picker.cs"
+            exit 1
+          }
+          if (-not (Test-Path "desktop\bin\pai_ui_agent.cs")) {
+            Write-Error "Required Win32 helper source missing: desktop\bin\pai_ui_agent.cs"
+            exit 1
+          }
+          & $csc /nologo /target:winexe /out:desktop\bin\pai_folder_picker.exe /r:System.Windows.Forms.dll,System.Drawing.dll desktop\bin\pai_folder_picker.cs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $csc /nologo /target:exe /lib:$wpf /out:desktop\bin\pai_ui_agent.exe /r:UIAutomationClient.dll,UIAutomationTypes.dll,WindowsBase.dll,System.Drawing.dll,System.Windows.Forms.dll desktop\bin\pai_ui_agent.cs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify C Compiler on PATH (Native CLI Launcher)
+        run: |
+          python -c "from packaging.build_launcher import find_c_compiler; name, exe, _ = find_c_compiler(); print(f'Verified C compiler on PATH: {name} ({exe})')"
 
       - name: Package Desktop Standalone & Payload
         run: |
           python tools/package_release.py --version "${{ steps.vars.outputs.VERSION }}" --channel "${{ steps.vars.outputs.CHANNEL }}" --output-dir dist
+
+      - name: Verify Release Archives & Checksums
+        run: |
+          python tools/verify_release_archive.py --version "${{ steps.vars.outputs.VERSION }}" --dist-dir dist
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2

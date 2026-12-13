@@ -22,6 +22,58 @@ from typing import Any, Dict, Optional, Tuple
 
 _MAX_UNCOMPRESSED_ZIP_BYTES = 250 * 1024 * 1024  # 250 MiB zip-bomb cap
 
+_FALLBACK_RESEARCH_DATA_FILES: Tuple[str, ...] = (
+    "trust.json",
+    "model_profiles.json",
+    "catalog.json",
+    "openui_spec.json",
+    "agency_agents_catalog.json",
+    "ecc_skills_catalog.json",
+    "ecc_commands_catalog.json",
+)
+
+
+def _load_research_data_files(pai_dir: Path) -> Tuple[str, ...]:
+    """Loads required research JSON filenames from packaging/release_artifacts.json with standalone fallback."""
+    candidates = [
+        pai_dir / "packaging" / "release_artifacts.json",
+        Path(__file__).resolve().parent.parent / "packaging" / "release_artifacts.json",
+    ]
+    for manifest_path in candidates:
+        if not manifest_path.is_file():
+            continue
+        try:
+            data = json.loads(manifest_path.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                continue
+            raw_list = data.get("research_data_files")
+            if not isinstance(raw_list, list) or not raw_list:
+                req = data.get("required_paths", {})
+                if isinstance(req, dict) and isinstance(req.get("research_data"), list):
+                    raw_list = [
+                        str(p).split("/", 1)[1]
+                        for p in req["research_data"]
+                        if isinstance(p, str) and p.startswith("research/")
+                    ]
+            if not isinstance(raw_list, list) or not raw_list:
+                continue
+            validated = []
+            for item in raw_list:
+                if (
+                    isinstance(item, str)
+                    and item.endswith(".json")
+                    and "/" not in item
+                    and "\\" not in item
+                    and ".." not in item
+                    and item not in validated
+                ):
+                    validated.append(item)
+            if validated:
+                return tuple(validated)
+        except Exception:
+            continue
+    return _FALLBACK_RESEARCH_DATA_FILES
+
 
 def _log_update(msg: str) -> None:
     """Prints and appends update diagnostics to ~/.pai/updates/apply.log."""
@@ -377,15 +429,7 @@ def check_and_apply_pending() -> bool:
             if (pai_dir / "research").is_dir() and (pai_dir / "agent_core.py").is_file():
                 for py_f in (pai_dir / "research").glob("*.py"):
                     _copy_if_different(py_f, pai_dir / py_f.name)
-                for data_name in (
-                    "model_profiles.json",
-                    "catalog.json",
-                    "trust.json",
-                    "openui_spec.json",
-                    "agency_agents_catalog.json",
-                    "ecc_skills_catalog.json",
-                    "ecc_commands_catalog.json",
-                ):
+                for data_name in _load_research_data_files(pai_dir):
                     src_data = pai_dir / "research" / data_name
                     if src_data.is_file():
                         _copy_if_different(src_data, pai_dir / data_name)

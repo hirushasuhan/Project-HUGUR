@@ -87,6 +87,8 @@ python tools/check_secrets.py                        # Tracked-file secret leak 
 python tools/check_pins.py                           # Core/research tree & binary pin audit
 python tools/test_shadow_ba_gate.py                  # Shadow BA/BB gate tests
 python tools/windows_parity_run.py                   # Windows real-tree parity regression gate
+python tools/verify_release_archive.py --version <version> --dist-dir dist  # Release zip & manifest verification gate
+python -m unittest discover -s tools -p "test_release_packaging.py" -v      # Release packaging & verifier negative controls
 ```
 
 ### Differential Rust-vs-Python Integration Suites (from `research/`)
