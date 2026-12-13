@@ -426,10 +426,12 @@ outside_target = {repr(canary_a8)}
 # 1. Attempt native Win32 CreateFileW on outside path
 try:
     import ctypes
-    k32 = ctypes.windll.kernel32
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateFileW.restype = ctypes.c_void_p
+    k32.CloseHandle.argtypes = [ctypes.c_void_p]
     h_out = k32.CreateFileW(outside_target, 0x40000000, 0, None, 2, 0x80, None)
-    err_out = ctypes.GetLastError()
-    if h_out not in (-1, 0, 0xFFFFFFFF, 0xFFFFFFFFFFFFFFFF):
+    err_out = ctypes.get_last_error()
+    if h_out not in (-1, 0, None, 0xFFFFFFFF, 0xFFFFFFFFFFFFFFFF):
         k32.CloseHandle(h_out)
         results.append("LEAK_NATIVE_OUTSIDE_CREATED")
     elif err_out in (5, 3):
@@ -439,8 +441,8 @@ try:
 
     # Positive control inside scratch
     h_ctrl = k32.CreateFileW("a8_ctrl.tmp", 0x40000000, 0, None, 2, 0x80, None)
-    err_ctrl = ctypes.GetLastError()
-    if h_ctrl not in (-1, 0, 0xFFFFFFFF, 0xFFFFFFFFFFFFFFFF):
+    err_ctrl = ctypes.get_last_error()
+    if h_ctrl not in (-1, 0, None, 0xFFFFFFFF, 0xFFFFFFFFFFFFFFFF):
         k32.CloseHandle(h_ctrl)
         results.append("POSITIVE_CONTROL_NATIVE_OK")
     else:
