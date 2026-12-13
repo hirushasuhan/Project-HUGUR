@@ -50,6 +50,7 @@
       --surface: #0d0d0f;
       --surface-2: #141417;
       --border: #26262a;
+      --border-control: #686873;
       --text: #fafafa;
       --muted: #a1a1aa;
       --accent: #ffffff;
@@ -61,6 +62,7 @@
       --surface: #f7f7f8;
       --surface-2: #efefef;
       --border: #dcdce0;
+      --border-control: #6f6f78;
       --text: #09090b;
       --muted: #52525b;
       --accent: #09090b;
@@ -68,6 +70,7 @@
       --code-bg: #f3f3f5;
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
+    html { scroll-padding-top: 80px; }
     body {
       background: var(--bg);
       color: var(--text);
@@ -79,6 +82,40 @@
       font-family: "JetBrains Mono", Consolas, "Courier New", monospace;
     }
     a { color: inherit; text-decoration: none; }
+    a:focus-visible,
+    button:focus-visible,
+    [tabindex]:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+    main:focus:not(:focus-visible) { outline: none; }
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
+    .skip-link {
+      position: fixed;
+      top: -100px;
+      left: 16px;
+      z-index: 100;
+      padding: 10px 16px;
+      border-radius: 8px;
+      background: var(--accent);
+      color: var(--accent-text);
+      font-size: 14px;
+      font-weight: 600;
+      text-decoration: none;
+    }
+    .skip-link:focus {
+      top: 12px;
+    }
     .container { max-width: 1120px; margin: 0 auto; padding: 0 24px; }
     header {
       border-bottom: 1px solid var(--border);
@@ -87,16 +124,16 @@
     }
     .nav {
       display: flex; align-items: center; justify-content: space-between;
-      height: 64px;
+      min-height: 64px; height: auto; flex-wrap: wrap; gap: 10px 16px; padding: 10px 0;
     }
     .brand { display: flex; align-items: center; gap: 12px; font-weight: 700; font-size: 17px; }
     .brand img { width: 30px; height: 30px; border-radius: 6px; }
-    .nav-links { display: flex; align-items: center; gap: 22px; font-size: 14px; color: var(--muted); }
+    .nav-links { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 22px; font-size: 14px; color: var(--muted); }
     .nav-links a:hover { color: var(--text); }
     .btn {
       display: inline-flex; align-items: center; justify-content: center;
       padding: 10px 18px; border-radius: 8px; font-size: 14px; font-weight: 600;
-      border: 1px solid var(--border); background: var(--surface); color: var(--text);
+      border: 1px solid var(--border-control); background: var(--surface); color: var(--text);
       cursor: pointer; transition: opacity 0.15s;
     }
     .btn:hover { opacity: 0.85; }
@@ -123,7 +160,7 @@
     }
     .cta-row { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; }
     .metrics {
-      display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr));
       gap: 14px; margin-top: 48px; text-align: left;
     }
     .card {
@@ -140,14 +177,17 @@
     .sub { color: var(--muted); margin-bottom: 28px; max-width: 720px; }
     .tabs { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 20px; }
     .tab-btn {
-      padding: 8px 14px; border-radius: 7px; border: 1px solid var(--border);
+      padding: 8px 14px; border-radius: 7px; border: 1px solid var(--border-control);
       background: var(--surface); color: var(--muted); cursor: pointer;
       font-size: 13px; font-weight: 600;
     }
+    .tab-btn:hover { color: var(--text); }
     .tab-btn.active { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
     .tab-panel { display: none; }
     .tab-panel.active { display: block; }
-    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 18px; }
+    .tab-panel[hidden] { display: none; }
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: 18px; }
+    .grid-2 > * { min-width: 0; }
     ul.clean { list-style: none; display: flex; flex-direction: column; gap: 10px; }
     ul.clean li { padding-left: 16px; position: relative; color: var(--muted); font-size: 14px; }
     ul.clean li::before { content: "-"; position: absolute; left: 0; color: var(--text); font-weight: 700; }
@@ -159,34 +199,47 @@
     }
     .copy-bar {
       display: flex; justify-content: space-between; align-items: center;
+      flex-wrap: wrap; gap: 8px;
       margin-bottom: 10px; font-size: 13px; color: var(--muted);
     }
+    .copy-actions { display: inline-flex; align-items: center; gap: 8px; }
+    .table-wrap { overflow-x: auto; max-width: 100%; }
     table { width: 100%; border-collapse: collapse; font-size: 14px; }
     th, td { border: 1px solid var(--border); padding: 12px 14px; text-align: left; }
     th { background: var(--surface-2); font-weight: 600; }
     footer { padding: 36px 0; font-size: 13px; color: var(--muted); }
+    footer a { text-decoration: underline; text-underline-offset: 3px; }
+    footer a:hover { color: var(--text); }
     .footer-flex { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 16px; }
+    @media (max-width: 640px) {
+      html { scroll-padding-top: 140px; }
+      .container { padding: 0 16px; }
+      .nav { gap: 8px 12px; padding: 10px 0; }
+      .nav-links { gap: 8px 14px; width: 100%; }
+      .card { padding: 16px; }
+    }
   </style>
 </head>
 <body>
+  <a class="skip-link" href="#top">Skip to main content</a>
   <header>
     <div class="container nav">
       <a href="#top" class="brand">
         <img src="hugur-logo-512.png" alt="HUGUR Logo" />
         <span>HUGUR AI</span>
       </a>
-      <nav class="nav-links">
+      <nav class="nav-links" aria-label="Primary">
         <a href="#explorer">Subsystems</a>
         <a href="#quickstart">Quickstart</a>
         <a href="#security">Security</a>
         <a href="https://github.com/hirushasuhan/Project-HUGUR/tree/master/docs">Docs</a>
-        <button id="theme-toggle" class="btn btn-sm" type="button">Light Mode</button>
+        <button id="theme-toggle" class="btn btn-sm" type="button" aria-pressed="false">Light Mode</button>
         <a class="btn btn-primary btn-sm" href="https://github.com/hirushasuhan/Project-HUGUR">GitHub</a>
       </nav>
     </div>
   </header>
 
-  <main id="top">
+  <main id="top" tabindex="-1">
     <section class="hero">
       <div class="container">
         <div class="pill">OPEN SOURCE &middot; MIT LICENSE &middot; STABLE v1.5.3 &middot; BETA v1.5.4-beta.1</div>
@@ -226,15 +279,15 @@
         <h2>Interactive Subsystem Explorer</h2>
         <p class="sub">Inspect the core engineering layers inside HUGUR Studio and the <code>hugur</code> developer CLI.</p>
 
-        <div class="tabs" role="tablist">
-          <button class="tab-btn active" data-tab="office" type="button">Virtual Office &amp; Roles</button>
-          <button class="tab-btn" data-tab="hardware" type="button">GGUF KV Physics</button>
-          <button class="tab-btn" data-tab="ui" type="button">OpenUI &amp; MCP Apps</button>
-          <button class="tab-btn" data-tab="graph" type="button">Topic DAG &amp; Graphify</button>
-          <button class="tab-btn" data-tab="tools" type="button">Computer Use &amp; Tools</button>
+        <div class="tabs" role="tablist" aria-label="HUGUR subsystems">
+          <button id="tab-btn-office" class="tab-btn active" role="tab" aria-selected="true" aria-controls="tab-office" tabindex="0" data-tab="office" type="button">Virtual Office &amp; Roles</button>
+          <button id="tab-btn-hardware" class="tab-btn" role="tab" aria-selected="false" aria-controls="tab-hardware" tabindex="-1" data-tab="hardware" type="button">GGUF KV Physics</button>
+          <button id="tab-btn-ui" class="tab-btn" role="tab" aria-selected="false" aria-controls="tab-ui" tabindex="-1" data-tab="ui" type="button">OpenUI &amp; MCP Apps</button>
+          <button id="tab-btn-graph" class="tab-btn" role="tab" aria-selected="false" aria-controls="tab-graph" tabindex="-1" data-tab="graph" type="button">Topic DAG &amp; Graphify</button>
+          <button id="tab-btn-tools" class="tab-btn" role="tab" aria-selected="false" aria-controls="tab-tools" tabindex="-1" data-tab="tools" type="button">Computer Use &amp; Tools</button>
         </div>
 
-        <div id="tab-office" class="tab-panel active card">
+        <div id="tab-office" class="tab-panel active card" role="tabpanel" aria-labelledby="tab-btn-office" tabindex="0">
           <div class="grid-2">
             <div>
               <h3>Paperclip-Inspired Control Plane</h3>
@@ -247,7 +300,7 @@
             </div>
             <div>
               <h3>Source Modules</h3>
-              <pre class="code-box">research/office_control_plane.py
+              <pre class="code-box" tabindex="0" aria-label="Virtual Office and Roles source modules">research/office_control_plane.py
 research/multi_agent.py
 research/agency_registry.py
 research/skill_learner.py
@@ -256,7 +309,7 @@ research/skill_eval.py</pre>
           </div>
         </div>
 
-        <div id="tab-hardware" class="tab-panel card">
+        <div id="tab-hardware" class="tab-panel card" role="tabpanel" aria-labelledby="tab-btn-hardware" tabindex="0" hidden>
           <div class="grid-2">
             <div>
               <h3>Deep Hardware &amp; KV-Cache Admission</h3>
@@ -268,7 +321,7 @@ research/skill_eval.py</pre>
             </div>
             <div>
               <h3>Source Modules</h3>
-              <pre class="code-box">research/hardware_deep_probe.py
+              <pre class="code-box" tabindex="0" aria-label="GGUF KV Physics source modules">research/hardware_deep_probe.py
 research/model_resource_manager.py
 research/model_family_spec.py
 research/local_sidecars.py
@@ -277,7 +330,7 @@ research/memory_optimizer.py</pre>
           </div>
         </div>
 
-        <div id="tab-ui" class="tab-panel card">
+        <div id="tab-ui" class="tab-panel card" role="tabpanel" aria-labelledby="tab-btn-ui" tabindex="0" hidden>
           <div class="grid-2">
             <div>
               <h3>Self-Hosted Generative UI &amp; SEP-1865 MCP</h3>
@@ -289,7 +342,7 @@ research/memory_optimizer.py</pre>
             </div>
             <div>
               <h3>Source Modules</h3>
-              <pre class="code-box">desktop/openui_bundle/
+              <pre class="code-box" tabindex="0" aria-label="OpenUI and MCP Apps source modules">desktop/openui_bundle/
 desktop/ui/openui_host.js
 desktop/ui/mcp_app_host.js
 research/openui_catalog.py
@@ -299,7 +352,7 @@ research/mcp_apps_host.py</pre>
           </div>
         </div>
 
-        <div id="tab-graph" class="tab-panel card">
+        <div id="tab-graph" class="tab-panel card" role="tabpanel" aria-labelledby="tab-btn-graph" tabindex="0" hidden>
           <div class="grid-2">
             <div>
               <h3>Topic Isolation DAG &amp; Graphify Engine</h3>
@@ -311,7 +364,7 @@ research/mcp_apps_host.py</pre>
             </div>
             <div>
               <h3>Source Modules</h3>
-              <pre class="code-box">research/topic_router.py
+              <pre class="code-box" tabindex="0" aria-label="Topic DAG and Graphify source modules">research/topic_router.py
 research/conversation_dag.py
 research/graph_bridge.py
 research/memory_reflector.py
@@ -320,7 +373,7 @@ research/prompt_optimizer.py</pre>
           </div>
         </div>
 
-        <div id="tab-tools" class="tab-panel card">
+        <div id="tab-tools" class="tab-panel card" role="tabpanel" aria-labelledby="tab-btn-tools" tabindex="0" hidden>
           <div class="grid-2">
             <div>
               <h3>Computer Use, Terminal Dock &amp; Tools Hub</h3>
@@ -332,7 +385,7 @@ research/prompt_optimizer.py</pre>
             </div>
             <div>
               <h3>Source Modules</h3>
-              <pre class="code-box">research/desktop_orchestrator.py
+              <pre class="code-box" tabindex="0" aria-label="Computer Use and Tools source modules">research/desktop_orchestrator.py
 research/desktop_verifier.py
 research/webapp_verifier.py
 research/terminal_executor.py
@@ -351,9 +404,12 @@ research/humanizer_engine.py</pre>
         <div class="card">
           <div class="copy-bar">
             <span>Windows PowerShell Quickstart</span>
-            <button class="btn btn-sm" id="copy-qs" type="button">Copy Commands</button>
+            <div class="copy-actions">
+              <button class="btn btn-sm" id="copy-qs" type="button">Copy Commands</button>
+              <span id="copy-status" class="sr-only" role="status" aria-live="polite"></span>
+            </div>
           </div>
-          <pre class="code-box" id="qs-code">git clone https://github.com/hirushasuhan/Project-HUGUR.git
+          <pre class="code-box" id="qs-code" tabindex="0" aria-label="Windows PowerShell quickstart commands">git clone https://github.com/hirushasuhan/Project-HUGUR.git
 cd Project-HUGUR
 .\install.bat
 
@@ -368,37 +424,40 @@ hugur code "Write binary search in python"</pre>
       <div class="container">
         <h2>Defense-in-Depth Security Architecture</h2>
         <p class="sub">Every guarantee is tied to automated negative-control tests and tracked across boundaries B1–B8 in the Threat Model.</p>
-        <table>
-          <thead>
-            <tr>
-              <th>Boundary</th>
-              <th>Protection</th>
-              <th>Primary Modules</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr>
-              <td><code>B1</code> Bridge &amp; WebView</td>
-              <td>Per-launch <code>X-HUGUR-Token</code>, strict Origin/Host echo, ephemeral port 0, strict Tauri CSP</td>
-              <td><code>desktop/bridge_server.py</code>, <code>tauri.conf.json</code></td>
-            </tr>
-            <tr>
-              <td><code>B2</code> Network &amp; Air-Gap</td>
-              <td>Canonical CIDR SSRF table (87 vectors), IP pinning, fail-closed <code>AIRGAP_OFFLINE</code> toggle</td>
-              <td><code>core/src/url_policy.rs</code>, <code>research/net_guard.py</code></td>
-            </tr>
-            <tr>
-              <td><code>B4 / B6</code> Policy &amp; Sandbox</td>
-              <td><code>#![deny(unsafe_code)]</code> Rust core, 10,000-case fuzzing, AppContainer / Bubblewrap + AST Guard</td>
-              <td><code>core/src/</code>, <code>research/verify_loop.py</code></td>
-            </tr>
-            <tr>
-              <td><code>B8</code> Signed Updates</td>
-              <td>Ed25519 manifests, pinned <code>CONSTITUTION.md</code> SHA-256, non-downgrade SemVer checks</td>
-              <td><code>research/updater.py</code>, <code>core/src/updater.rs</code></td>
-            </tr>
-          </tbody>
-        </table>
+        <div class="table-wrap" tabindex="0" role="region" aria-labelledby="security-table-caption">
+          <table>
+            <caption id="security-table-caption" class="sr-only">Defense-in-Depth Security Architecture boundaries, protections, and primary modules</caption>
+            <thead>
+              <tr>
+                <th scope="col">Boundary</th>
+                <th scope="col">Protection</th>
+                <th scope="col">Primary Modules</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>B1</code> Bridge &amp; WebView</td>
+                <td>Per-launch <code>X-HUGUR-Token</code>, strict Origin/Host echo, ephemeral port 0, strict Tauri CSP</td>
+                <td><code>desktop/bridge_server.py</code>, <code>tauri.conf.json</code></td>
+              </tr>
+              <tr>
+                <td><code>B2</code> Network &amp; Air-Gap</td>
+                <td>Canonical CIDR SSRF table (87 vectors), IP pinning, fail-closed <code>AIRGAP_OFFLINE</code> toggle</td>
+                <td><code>core/src/url_policy.rs</code>, <code>research/net_guard.py</code></td>
+              </tr>
+              <tr>
+                <td><code>B4 / B6</code> Policy &amp; Sandbox</td>
+                <td><code>#![deny(unsafe_code)]</code> Rust core, 10,000-case fuzzing, AppContainer / Bubblewrap + AST Guard</td>
+                <td><code>core/src/</code>, <code>research/verify_loop.py</code></td>
+              </tr>
+              <tr>
+                <td><code>B8</code> Signed Updates</td>
+                <td>Ed25519 manifests, pinned <code>CONSTITUTION.md</code> SHA-256, non-downgrade SemVer checks</td>
+                <td><code>research/updater.py</code>, <code>core/src/updater.rs</code></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
       </div>
     </section>
   </main>
@@ -407,7 +466,7 @@ hugur code "Write binary search in python"</pre>
     <div class="container footer-flex">
       <div><strong>HUGUR AI (Project-HUGUR)</strong> &middot; MIT License &middot; Created by <a href="https://github.com/hirushasuhan"><strong>@hirushasuhan</strong></a></div>
       <div>
-        <a href="https://github.com/hirushasuhan/Project-HUGUR/blob/master/SECURITY.md">Security</a> &middot;
+        <a href="https://github.com/hirushasuhan/Project-HUGUR/blob/master/SECURITY.md">Security Policy</a> &middot;
         <a href="https://github.com/hirushasuhan/Project-HUGUR/blob/master/CONTRIBUTING.md">Contributing</a> &middot;
         <a href="https://github.com/hirushasuhan/Project-HUGUR/blob/master/docs/FEATURES_AND_DIAGRAMS.md">Diagrams</a>
       </div>
@@ -418,26 +477,72 @@ hugur code "Write binary search in python"</pre>
     const root = document.documentElement;
     const toggleBtn = document.getElementById('theme-toggle');
     toggleBtn.addEventListener('click', () => {
-      root.classList.toggle('light');
-      toggleBtn.textContent = root.classList.contains('light') ? 'Dark Mode' : 'Light Mode';
+      const isLight = root.classList.toggle('light');
+      toggleBtn.setAttribute('aria-pressed', String(isLight));
+      toggleBtn.textContent = isLight ? 'Dark Mode' : 'Light Mode';
     });
 
-    document.querySelectorAll('.tab-btn').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        document.querySelectorAll('.tab-btn').forEach((b) => b.classList.remove('active'));
-        document.querySelectorAll('.tab-panel').forEach((p) => p.classList.remove('active'));
-        btn.classList.add('active');
-        document.getElementById('tab-' + btn.dataset.tab).classList.add('active');
+    const tabButtons = Array.from(document.querySelectorAll('.tab-btn'));
+    const tabPanels = Array.from(document.querySelectorAll('.tab-panel'));
+
+    function activateTab(selectedBtn, moveFocus) {
+      tabButtons.forEach((btn) => {
+        const isSelected = btn === selectedBtn;
+        btn.classList.toggle('active', isSelected);
+        btn.setAttribute('aria-selected', String(isSelected));
+        btn.setAttribute('tabindex', isSelected ? '0' : '-1');
+      });
+      tabPanels.forEach((panel) => {
+        const isTarget = panel.id === 'tab-' + selectedBtn.dataset.tab;
+        panel.classList.toggle('active', isTarget);
+        panel.hidden = !isTarget;
+      });
+      if (moveFocus) {
+        selectedBtn.focus();
+      }
+    }
+
+    tabButtons.forEach((btn, idx) => {
+      btn.addEventListener('click', () => activateTab(btn, false));
+      btn.addEventListener('keydown', (e) => {
+        let nextIdx = null;
+        if (e.key === 'ArrowRight') {
+          nextIdx = (idx + 1) % tabButtons.length;
+        } else if (e.key === 'ArrowLeft') {
+          nextIdx = (idx - 1 + tabButtons.length) % tabButtons.length;
+        } else if (e.key === 'Home') {
+          nextIdx = 0;
+        } else if (e.key === 'End') {
+          nextIdx = tabButtons.length - 1;
+        }
+        if (nextIdx !== null) {
+          e.preventDefault();
+          activateTab(tabButtons[nextIdx], true);
+        }
       });
     });
 
-    document.getElementById('copy-qs').addEventListener('click', async (e) => {
+    const copyBtn = document.getElementById('copy-qs');
+    const copyStatus = document.getElementById('copy-status');
+    let copyResetTimer = null;
+
+    copyBtn.addEventListener('click', async () => {
       const text = document.getElementById('qs-code').textContent;
+      if (copyResetTimer) {
+        clearTimeout(copyResetTimer);
+      }
+      copyStatus.textContent = '';
       try {
         await navigator.clipboard.writeText(text);
-        e.target.textContent = 'Copied';
-        setTimeout(() => { e.target.textContent = 'Copy Commands'; }, 1800);
-      } catch (_) {}
+        copyBtn.textContent = 'Copied';
+        copyStatus.textContent = 'Quickstart commands copied to clipboard.';
+      } catch (_) {
+        copyBtn.textContent = 'Copy Failed';
+        copyStatus.textContent = 'Copy failed. Select and copy the commands manually.';
+      }
+      copyResetTimer = setTimeout(() => {
+        copyBtn.textContent = 'Copy Commands';
+      }, 1800);
     });
   </script>
 </body>
