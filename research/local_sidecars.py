@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 import os
 import re
 import shutil
@@ -422,6 +423,7 @@ def check_runtime_admission(
                 "recommended_ctx_size": int(solved["recommended_ctx_size"]),
                 "kv_dtype": solved["kv_dtype"],
                 "kv_cache_gb": solved["kv_cache_gb"],
+                "kv_on_gpu": bool(solved["kv_on_gpu"]),
                 "cache_ram_mb": solved["cache_ram_mb"],
                 "fit_target_mb": solved["fit_target_mb"],
                 "n_threads": solved["n_threads"],
@@ -461,6 +463,7 @@ def check_runtime_admission(
         "fit_mode": hw_fit.fit_mode,
         "recommended_gpu_layers": hw_fit.recommended_gpu_layers,
         "recommended_ctx_size": safe_ctx,
+        "kv_on_gpu": bool(hw_fit.recommended_gpu_layers > 0 and (hw_fit.vram_mb or 0) > 0),
         "avail_ram_mb": round(avail_ram, 1),
         "vram_mb": hw_fit.vram_mb,
         "reason": reason,
@@ -535,25 +538,49 @@ def find_sd_cpp_binary() -> Optional[Path]:
 
 def _detect_nvidia_vram_mb() -> Optional[int]:
     """Queries nvidia-smi cleanly with short timeout (never shell=True)."""
-    if sys.platform != "win32":
+    smi: Optional[Path] = None
+    creationflags = 0
+    if sys.platform == "win32":
+        smi_candidates = [
+            Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "nvidia-smi.exe",
+            Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "NVIDIA Corporation" / "NVSMI" / "nvidia-smi.exe",
+        ]
+        smi = next((p for p in smi_candidates if p.is_file()), None)
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    elif sys.platform.startswith("linux"):
+        for cand in hardware_deep_probe._LINUX_NVIDIA_SMI_CANDIDATES:
+            resolved = hardware_deep_probe._resolve_trusted_linux_path(cand)
+            if resolved is not None:
+                smi = resolved
+                break
+        creationflags = 0
+    else:
         return None
-    smi_candidates = [
-        Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "nvidia-smi.exe",
-        Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "NVIDIA Corporation" / "NVSMI" / "nvidia-smi.exe",
-    ]
-    smi = next((p for p in smi_candidates if p.is_file()), None)
+
     if smi is None:
         return None
     try:
         proc = subprocess.run(
             [str(smi), "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
+            shell=False,
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             timeout=2.0,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            creationflags=creationflags,
         )
         if proc.returncode == 0 and proc.stdout.strip():
-            vals = [int(x.strip()) for x in proc.stdout.strip().splitlines() if x.strip().isdigit()]
+            vals: List[int] = []
+            for raw_line in proc.stdout.strip().splitlines():
+                token = raw_line.strip()
+                if not token:
+                    continue
+                try:
+                    parsed = float(token)
+                except ValueError:
+                    continue
+                if math.isfinite(parsed) and parsed > 0:
+                    vals.append(int(parsed))
             if vals:
                 return max(vals)
     except Exception:
@@ -886,6 +913,8 @@ class SidecarRuntimeManager:
             "--threads", str(phys_threads),
             "--reasoning-budget", "512",
         ]
+        if adm.get("kv_on_gpu") is False:
+            cmd.append("--no-kv-offload")
         if adm.get("cache_ram_mb"):
             cmd.extend(["--cache-ram", str(int(adm["cache_ram_mb"]))])
         if adm.get("fit_target_mb"):

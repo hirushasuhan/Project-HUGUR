@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import sys
+import tempfile
 import threading
 import time
 import unittest
@@ -24,7 +25,7 @@ import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 try:
     import _bootstrap  # noqa: F401
@@ -40,7 +41,32 @@ if str(RESEARCH_DIR) not in sys.path:
 
 import desktop.bridge_server as bridge_server
 from desktop.bridge_server import PAIBridgeHandler, PAI_BRIDGE_TOKEN
-from research import cloud_ai, fact_checker, internet_service, openui_catalog, openui_tools, thinking_engine
+from research import cloud_ai, fact_checker, internet_service, mcp_client, mcp_hub, openui_catalog, openui_tools, thinking_engine
+
+
+class _InProcessMCPTransport(mcp_client.MCPTransport):
+    """Minimal in-process MCPTransport for testing real MCPHubManager + MCPClient contracts."""
+
+    def __init__(self, tools, outputs=None):
+        self._tools = list(tools)
+        self._outputs = dict(outputs or {})
+        self.calls = []
+
+    def send_request(self, method, params=None):
+        if method == "initialize":
+            return {"protocolVersion": "2025-03-26", "capabilities": {"tools": {}}}
+        if method == "tools/list":
+            return {"tools": list(self._tools)}
+        if method == "tools/call":
+            p = dict(params or {})
+            t_name = str(p.get("name") or "")
+            self.calls.append((t_name, dict(p.get("arguments") or {})))
+            text = self._outputs.get(t_name, f"executed:{t_name}")
+            return {"content": [{"type": "text", "text": text}], "isError": False}
+        return {}
+
+    def close(self):
+        return None
 
 
 class TestOpenUICatalogAndSafeguards(unittest.TestCase):
@@ -120,17 +146,113 @@ class TestOpenUIToolsAndSecretScrubbing(unittest.TestCase):
         self.assertIn("REDACTED", dumped)
 
     def test_mutating_mcp_and_unknown_tools_fail_closed(self):
-        mock_hub = MagicMock()
-        mock_hub.is_tool_readonly.return_value = False
-        status, body = openui_tools.execute_openui_tool(
-            "mcp:github:create_issue",
-            {"title": "test"},
-            confirm=False,
-            mcp_hub=mock_hub,
-        )
-        self.assertEqual(status, 403)
-        self.assertTrue(body.get("hitl_required"))
-        mock_hub.call_tool.assert_not_called()
+        fake_secret = "".join(["sk", "-", "live", "-", "AbCdEfGhIjKlMnOpQrStUvWxYz123456"])
+        with tempfile.TemporaryDirectory() as td:
+            vault = mcp_hub.MCPVaultManager(vault_path=Path(td) / "vault.json")
+            hub = mcp_hub.MCPHubManager(config_path=Path(td) / "mcp.json", vault=vault)
+            transport = _InProcessMCPTransport(
+                tools=[
+                    {
+                        "name": "get_issue",
+                        "description": "Read an issue",
+                        "annotations": {"readOnlyHint": True},
+                        "inputSchema": {"type": "object"},
+                    },
+                    {
+                        "name": "create_issue",
+                        "description": "Create an issue",
+                        "annotations": {"destructiveHint": False},
+                        "inputSchema": {"type": "object"},
+                    },
+                    {
+                        "name": "delete_issue",
+                        "description": "Delete an issue",
+                        "annotations": {"destructiveHint": True},
+                        "inputSchema": {"type": "object"},
+                    },
+                ],
+                outputs={
+                    "get_issue": f"Issue #42 token={fake_secret}",
+                    "create_issue": "Created issue #43",
+                    "delete_issue": "Deleted issue #43",
+                },
+            )
+            client = mcp_client.MCPClient(
+                "github",
+                transport,
+                policy=mcp_client.MCPServerPolicy(read_only=False, excluded_tools=("blocked_tool",)),
+            )
+            client.list_tools()
+            hub.register_client_for_session(client)
+
+            try:
+                # 1. Read-only MCP tool executes directly without confirmation and scrubs secrets
+                self.assertTrue(hub.is_tool_readonly("github", "get_issue"))
+                self.assertFalse(hub.is_tool_readonly("github", "create_issue"))
+                self.assertFalse(hub.is_tool_readonly("github", "delete_issue"))
+                self.assertFalse(hub.is_tool_readonly("github", "unknown_tool"))
+
+                st_ro, body_ro = openui_tools.execute_openui_tool(
+                    "mcp:github:get_issue",
+                    {"id": 42},
+                    confirm=False,
+                    mcp_hub=hub,
+                )
+                self.assertEqual(st_ro, 200)
+                self.assertTrue(body_ro.get("success"))
+                self.assertIsInstance(body_ro.get("result"), dict)
+                dumped_ro = json.dumps(body_ro)
+                self.assertNotIn(fake_secret, dumped_ro)
+                self.assertIn("REDACTED", dumped_ro)
+                self.assertEqual(len(transport.calls), 1)
+
+                # 2. Mutating & destructive MCP tools fail closed with 403 + hitl_required when unconfirmed
+                for mut_tool in ("mcp:github:create_issue", "mcp:github:delete_issue"):
+                    status, body = openui_tools.execute_openui_tool(
+                        mut_tool,
+                        {"title": "test"},
+                        confirm=False,
+                        mcp_hub=hub,
+                    )
+                    self.assertEqual(status, 403, mut_tool)
+                    self.assertTrue(body.get("hitl_required"), mut_tool)
+                self.assertEqual(len(transport.calls), 1)
+
+                # 3. Confirmed mutating & destructive MCP tools execute cleanly via MCPHubManager.execute_tool
+                st_ok, body_ok = openui_tools.execute_openui_tool(
+                    "mcp:github:delete_issue",
+                    {"id": 43},
+                    confirm=True,
+                    mcp_hub=hub,
+                )
+                self.assertEqual(st_ok, 200)
+                self.assertTrue(body_ok.get("success"))
+                self.assertIn("Deleted issue #43", body_ok["result"].get("sanitized_text", ""))
+                self.assertEqual(len(transport.calls), 2)
+
+                # 4. Policy-denied tool (PermissionDenied) maps to HTTP 403 with hitl_required=True
+                ro_client = mcp_client.MCPClient(
+                    "github-ro",
+                    transport,
+                    policy=mcp_client.MCPServerPolicy(read_only=True),
+                )
+                ro_client.list_tools()
+                hub.register_client_for_session(ro_client)
+                try:
+                    self.assertFalse(hub.is_tool_readonly("github-ro", "delete_issue"))
+                    st_denied, body_denied = openui_tools.execute_openui_tool(
+                        "mcp:github-ro:delete_issue",
+                        {"id": 43},
+                        confirm=True,
+                        mcp_hub=hub,
+                    )
+                    self.assertEqual(st_denied, 403)
+                    self.assertTrue(body_denied.get("hitl_required"))
+                    self.assertEqual(len(transport.calls), 2)
+                finally:
+                    hub.disconnect_server("github-ro")
+            finally:
+                hub.disconnect_server("github")
 
         # Unknown tool rejected even if confirm=True
         st2, b2 = openui_tools.execute_openui_tool("arbitrary_exec_tool", {"cmd": "whoami"}, confirm=True)

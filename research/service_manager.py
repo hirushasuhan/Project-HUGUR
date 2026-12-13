@@ -18,6 +18,7 @@ Invariants Enforced:
 from __future__ import annotations
 
 import atexit
+import ipaddress
 import json
 import logging
 import os
@@ -39,6 +40,7 @@ except ImportError:
 logger = logging.getLogger("pai.service_manager")
 
 OLLAMA_LOOPBACK_ENDPOINT = "http://127.0.0.1:11434"
+OLLAMA_MAX_RESPONSE_BYTES = 1024 * 1024  # 1 MiB response read cap
 DEFAULT_CONSENT_MODE = "ask"
 ALLOWED_CONSENT_MODES = ("ask", "always", "never")
 
@@ -114,6 +116,177 @@ def set_ollama_consent_mode(mode: str, config_dir: Optional[str | Path] = None) 
     save_user_config(cfg, cfg_path)
 
 
+def validate_ollama_loopback_endpoint(endpoint: str) -> str:
+    """Enforces that an Ollama endpoint strictly targets local loopback over HTTP(S)."""
+    parsed = urllib.parse.urlsplit(endpoint)
+    if parsed.scheme not in ("http", "https"):
+        raise ValueError(f"Ollama service endpoint must use http or https, got {endpoint!r}")
+    host = (parsed.hostname or "").lower()
+    is_loopback = host in ("127.0.0.1", "localhost", "::1", "[::1]")
+    if not is_loopback and host:
+        try:
+            is_loopback = ipaddress.ip_address(host.strip("[]")).is_loopback
+        except ValueError:
+            is_loopback = False
+    if not is_loopback:
+        raise ValueError(f"Ollama service endpoint must be local loopback, got {endpoint!r}")
+    return endpoint.rstrip("/")
+
+
+def _read_bounded_response(resp: Any, max_bytes: int = OLLAMA_MAX_RESPONSE_BYTES) -> bytes:
+    """Reads at most max_bytes from an HTTP response, raising ValueError if exceeded."""
+    try:
+        raw = resp.read(max_bytes + 1)
+    except TypeError:
+        raw = resp.read()
+    if len(raw) > max_bytes:
+        raise ValueError(f"Ollama response exceeded {max_bytes} byte limit")
+    return raw
+
+
+def ollama_loopback_request(
+    endpoint: str,
+    path: str,
+    *,
+    method: str = "GET",
+    payload: Optional[Dict[str, Any]] = None,
+    timeout: float = 1.5,
+    headers: Optional[Dict[str, str]] = None,
+    max_bytes: int = OLLAMA_MAX_RESPONSE_BYTES,
+) -> Dict[str, Any]:
+    """
+    Sends a loopback-only JSON HTTP request to Ollama, bypassing system proxies
+    via ProxyHandler({}) (Finding CH) and capping response reads at max_bytes (1 MiB default).
+    """
+    base = validate_ollama_loopback_endpoint(endpoint)
+    url = f"{base}/{path.lstrip('/')}"
+    req_headers: Dict[str, str] = {"User-Agent": "PAI-ServiceManager/1.0"}
+    if headers:
+        req_headers.update(headers)
+
+    data: Optional[bytes] = None
+    if payload is not None:
+        data = json.dumps(payload).encode("utf-8")
+        req_headers.setdefault("Content-Type", "application/json")
+
+    req = urllib.request.Request(url, data=data, headers=req_headers, method=method)
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open(req, timeout=timeout) as resp:
+        status = getattr(resp, "status", None)
+        if isinstance(status, int) and status != 200:
+            raise urllib.error.HTTPError(url, status, f"Unexpected HTTP status {status}", {}, None)
+        raw = _read_bounded_response(resp, max_bytes=max_bytes)
+
+    if not raw:
+        return {}
+    parsed = json.loads(raw.decode("utf-8", errors="replace"))
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def probe_ollama_endpoint(
+    endpoint: str = OLLAMA_LOOPBACK_ENDPOINT,
+    *,
+    path: str = "/api/tags",
+    timeout: float = 1.0,
+    headers: Optional[Dict[str, str]] = None,
+    max_bytes: int = OLLAMA_MAX_RESPONSE_BYTES,
+) -> bool:
+    """
+    Probes a loopback Ollama endpoint directly (bypassing system proxies).
+    Returns True if reachable and HTTP 200, False otherwise.
+    """
+    base = validate_ollama_loopback_endpoint(endpoint)
+    url = f"{base}/{path.lstrip('/')}"
+    req_headers: Dict[str, str] = {"User-Agent": "PAI-ServiceManager/1.0"}
+    if headers:
+        req_headers.update(headers)
+    try:
+        req = urllib.request.Request(url, headers=req_headers)
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(req, timeout=timeout) as resp:
+            return getattr(resp, "status", None) == 200
+    except Exception:
+        return False
+
+
+def fetch_ollama_version(
+    endpoint: str = OLLAMA_LOOPBACK_ENDPOINT,
+    *,
+    timeout: float = 1.0,
+    headers: Optional[Dict[str, str]] = None,
+    max_bytes: int = OLLAMA_MAX_RESPONSE_BYTES,
+) -> Dict[str, Any]:
+    """Queries loopback Ollama GET /api/version with proxy bypass and bounded read."""
+    return ollama_loopback_request(
+        endpoint,
+        "/api/version",
+        method="GET",
+        timeout=timeout,
+        headers=headers,
+        max_bytes=max_bytes,
+    )
+
+
+def fetch_ollama_tags(
+    endpoint: str = OLLAMA_LOOPBACK_ENDPOINT,
+    *,
+    timeout: float = 1.5,
+    headers: Optional[Dict[str, str]] = None,
+    max_bytes: int = OLLAMA_MAX_RESPONSE_BYTES,
+) -> Dict[str, Any]:
+    """Queries loopback Ollama GET /api/tags with proxy bypass and bounded read."""
+    return ollama_loopback_request(
+        endpoint,
+        "/api/tags",
+        method="GET",
+        timeout=timeout,
+        headers=headers,
+        max_bytes=max_bytes,
+    )
+
+
+def fetch_ollama_ps(
+    endpoint: str = OLLAMA_LOOPBACK_ENDPOINT,
+    *,
+    timeout: float = 1.0,
+    headers: Optional[Dict[str, str]] = None,
+    max_bytes: int = OLLAMA_MAX_RESPONSE_BYTES,
+) -> Dict[str, Any]:
+    """Queries loopback Ollama GET /api/ps with proxy bypass and bounded read."""
+    return ollama_loopback_request(
+        endpoint,
+        "/api/ps",
+        method="GET",
+        timeout=timeout,
+        headers=headers,
+        max_bytes=max_bytes,
+    )
+
+
+def evict_ollama_model(
+    model_name: str,
+    endpoint: str = OLLAMA_LOOPBACK_ENDPOINT,
+    *,
+    timeout: float = 5.0,
+    headers: Optional[Dict[str, str]] = None,
+    max_bytes: int = OLLAMA_MAX_RESPONSE_BYTES,
+) -> bool:
+    """
+    Evicts a resident model from Ollama memory via POST /api/generate with keep_alive=0,
+    bypassing system proxies and capping response reads at max_bytes.
+    """
+    ollama_loopback_request(
+        endpoint,
+        "/api/generate",
+        method="POST",
+        payload={"model": model_name, "keep_alive": 0, "prompt": "", "stream": False},
+        timeout=timeout,
+        headers=headers,
+        max_bytes=max_bytes,
+    )
+    return True
+
+
 class OllamaServiceManager:
     """
     Manages local Ollama background service lifecycle per ADR-014.
@@ -146,25 +319,14 @@ class OllamaServiceManager:
     @staticmethod
     def _validate_loopback_endpoint(endpoint: str) -> str:
         """Enforces that the service endpoint strictly binds to local loopback (ADR-014)."""
-        parsed = urllib.parse.urlsplit(endpoint)
-        host = (parsed.hostname or "").lower()
-        if host not in ("127.0.0.1", "localhost", "::1", "[::1]"):
-            raise ValueError(f"Ollama service endpoint must be local loopback, got {endpoint!r}")
-        return endpoint.rstrip("/")
+        return validate_ollama_loopback_endpoint(endpoint)
 
     def is_running(self, timeout: float = 1.0) -> bool:
         """
         Probes local Ollama daemon over loopback via /api/tags or /api/version.
         Returns True if reachable and HTTP 200, False otherwise.
         """
-        url = f"{self.endpoint}/api/tags"
-        try:
-            req = urllib.request.Request(url, headers={"User-Agent": "PAI-ServiceManager/1.0"})
-            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-            with opener.open(req, timeout=timeout) as resp:
-                return resp.status == 200
-        except Exception:
-            return False
+        return probe_ollama_endpoint(self.endpoint, path="/api/tags", timeout=timeout)
 
     def get_target_executable(self) -> Optional[Path]:
         """
