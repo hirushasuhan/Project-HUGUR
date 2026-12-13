@@ -373,6 +373,38 @@ class TestAntigravityRunSymbol(unittest.TestCase):
         self.assertEqual(sent[0][0], 200)
         self.assertTrue(sent[0][1].get("success"))
 
+    def test_handle_antigravity_run_requires_explicit_boolean_confirm(self):
+        """Negative control: omitted, falsy, or non-boolean confirm must return 403 fail-closed."""
+        invalid_payloads = [
+            {"task": "Build a demo app", "use_team": False},
+            {"task": "Build a demo app", "use_team": False, "confirm": False},
+            {"task": "Build a demo app", "use_team": False, "confirm": None},
+            {"task": "Build a demo app", "use_team": False, "confirm": ""},
+            {"task": "Build a demo app", "use_team": False, "confirm": "true"},
+            {"task": "Build a demo app", "use_team": False, "confirm": "false"},
+            {"task": "Build a demo app", "use_team": False, "confirm": 1},
+            {"task": "Build a demo app", "use_team": False, "confirm": 0},
+        ]
+        for payload in invalid_payloads:
+            with self.subTest(payload=payload):
+                handler = PAIBridgeHandler.__new__(PAIBridgeHandler)
+                handler.wfile = io.BytesIO()
+                handler.headers = {}
+                sent = []
+                handler._send_json = lambda data, status=200: sent.append((status, data))
+
+                with patch("desktop.bridge_server.ensure_ollama_server") as mock_ollama, \
+                     patch.object(bridge_server._agent_executor, "submit") as mock_submit, \
+                     patch("research.antigravity_driver.run_antigravity_continuous_task") as mock_task:
+                    handler._handle_antigravity_run(payload)
+
+                self.assertEqual(len(sent), 1)
+                self.assertEqual(sent[0][0], 403)
+                self.assertIn("confirm: true", sent[0][1].get("error", ""))
+                mock_ollama.assert_not_called()
+                mock_submit.assert_not_called()
+                mock_task.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()
