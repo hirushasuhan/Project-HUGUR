@@ -60,6 +60,8 @@ FULL_SUITE_ALLOWED_SKIPS: Dict[str, Tuple[str, ...]] = {
         "needs a non-root POSIX user",
         "mklink /J not permitted in current environment",
         "mklink /J failed",
+        "POSIX live process teardown test",
+        "POSIX parent-PID watchdog test",
     ),
     "linux": (
         "Win32 sandbox tests run only on Windows",

@@ -76,6 +76,24 @@ class TestCIGateRunnerValidation(unittest.TestCase):
         self.assertTrue(ok, msg)
         self.assertIn("SUCCESS", msg)
 
+    def test_win32_allowed_posix_lifecycle_skips_pass(self):
+        res = _make_result(
+            tests_run=950,
+            skipped=[
+                ("test_apply_and_restart_stops_recorded_pids_and_relaunches_on_posix", "POSIX live process teardown test"),
+                ("test_posix_parent_watchdog_exits_bridge_within_two_seconds_on_sigkill", "POSIX parent-PID watchdog test"),
+            ],
+        )
+        ok, msg = ci_gate_runner.validate_test_result(
+            res,
+            gate_label="Full test suite (win32)",
+            min_tests=900,
+            allowed_skips=ci_gate_runner.FULL_SUITE_ALLOWED_SKIPS["win32"],
+            allow_any_skips=True,
+        )
+        self.assertTrue(ok, msg)
+        self.assertIn("SUCCESS", msg)
+
     def test_sub_floor_test_count_fails(self):
         res = _make_result(tests_run=44)
         ok, msg = ci_gate_runner.validate_test_result(
