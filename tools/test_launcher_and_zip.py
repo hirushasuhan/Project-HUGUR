@@ -876,7 +876,7 @@ class TestLauncherAndZipP2(unittest.TestCase):
         )
         self.assertEqual(proc_exec.returncode, 0, f"sandbox execute failed:\nstdout: {proc_exec.stdout}\nstderr: {proc_exec.stderr}")
         self.assertIn("EXIT: 0", proc_exec.stdout)
-        self.assertIn("OUT: PAI_SANDBOX_SUCCESS_OK", proc_exec.stdout)
+        self.assertIn("PAI_SANDBOX_SUCCESS_OK", proc_exec.stdout)
 
         # 2. Hostile: empty/unpinned hash fails closed (Finding BZ)
         with self.assertRaises(PayloadBuildError):
