@@ -76,6 +76,25 @@ class TestCIGateRunnerValidation(unittest.TestCase):
         self.assertTrue(ok, msg)
         self.assertIn("SUCCESS", msg)
 
+    def test_win32_allows_linux_integration_platform_skips(self):
+        res = _make_result(
+            tests_run=1096,
+            skipped=[
+                ("test_t53_rejects_symlink_escaping_trusted_roots", "POSIX symlink test runs on Linux/POSIX"),
+                ("test_posix_process_group_teardown", "POSIX process-group teardown test requires POSIX"),
+                ("test_detect_system_hardware_uses_root_drive_on_linux", "Linux root drive check"),
+            ],
+        )
+        ok, msg = ci_gate_runner.validate_test_result(
+            res,
+            gate_label="Full test suite (win32)",
+            min_tests=ci_gate_runner.DEFAULT_MIN_TESTS["full-suite"]["win32"],
+            allowed_skips=ci_gate_runner.FULL_SUITE_ALLOWED_SKIPS["win32"],
+            allow_any_skips=True,
+        )
+        self.assertTrue(ok, msg)
+        self.assertIn("SUCCESS", msg)
+
     def test_sub_floor_test_count_fails(self):
         res = _make_result(tests_run=44)
         ok, msg = ci_gate_runner.validate_test_result(
