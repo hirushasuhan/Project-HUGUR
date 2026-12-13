@@ -36,9 +36,9 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-try:
-    from research import ingest, internet_service, model_resource_manager, net_guard
-except ModuleNotFoundError:
+if __package__:
+    from . import ingest, internet_service, model_resource_manager, net_guard
+else:
     import ingest  # type: ignore[no-redef]
     import internet_service  # type: ignore[no-redef]
     import model_resource_manager  # type: ignore[no-redef]
