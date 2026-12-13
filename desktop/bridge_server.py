@@ -1074,9 +1074,41 @@ _GRAPH_BRIDGE_LOCK = threading.RLock()
 _mcp_apps_host = McpAppsHostManager()
 _trace_collector = agent_trace_otel.TraceCollector()
 
+_WORKBENCH_HW_CACHE_TTL_S = 5.0
+_WORKBENCH_HW_CACHE_LOCK = threading.Lock()
+_WORKBENCH_HW_CACHE_SNAP: Optional[Dict[str, Any]] = None
+_WORKBENCH_HW_CACHE_TS: float = 0.0
+_ALLOWED_HW_RESOURCE_PROFILES = ("auto_balanced", "max_context", "max_speed", "qlora_training_guard")
+
+
+def _invalidate_workbench_hw_cache() -> None:
+    """Clears the 5-second cached deep hardware snapshot so subsequent reads reflect live memory."""
+    global _WORKBENCH_HW_CACHE_SNAP, _WORKBENCH_HW_CACHE_TS
+    with _WORKBENCH_HW_CACHE_LOCK:
+        _WORKBENCH_HW_CACHE_SNAP = None
+        _WORKBENCH_HW_CACHE_TS = 0.0
+
+
+def _get_cached_deep_hardware_snapshot(force_refresh: bool = False) -> Tuple[Dict[str, Any], bool]:
+    """Returns (deep_hardware_snapshot, from_cache) with a 5-second server-side TTL."""
+    global _WORKBENCH_HW_CACHE_SNAP, _WORKBENCH_HW_CACHE_TS
+    now = time.monotonic()
+    with _WORKBENCH_HW_CACHE_LOCK:
+        if (
+            not force_refresh
+            and _WORKBENCH_HW_CACHE_SNAP is not None
+            and (now - _WORKBENCH_HW_CACHE_TS) < _WORKBENCH_HW_CACHE_TTL_S
+        ):
+            return _WORKBENCH_HW_CACHE_SNAP, True
+    snap = hardware_deep_probe.get_deep_hardware_snapshot(cpu_sample_ms=15)
+    with _WORKBENCH_HW_CACHE_LOCK:
+        _WORKBENCH_HW_CACHE_SNAP = snap
+        _WORKBENCH_HW_CACHE_TS = time.monotonic()
+    return snap, False
+
 
 def _mcp_tool_refresh_hw(_args: Dict[str, Any]) -> Dict[str, Any]:
-    snap = hardware_deep_probe.get_deep_hardware_snapshot(cpu_sample_ms=15)
+    snap, _ = _get_cached_deep_hardware_snapshot(force_refresh=True)
     mgr = _get_active_sidecar_manager()
     sidecar_tel = mgr.get_llama_runtime_telemetry(timeout=0.5)
     local_models, _ = get_all_installed_local_models()
@@ -1085,7 +1117,9 @@ def _mcp_tool_refresh_hw(_args: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _mcp_tool_reclaim_mem(_args: Dict[str, Any]) -> Dict[str, Any]:
-    return memory_optimizer.prepare_memory_for_engine("manual", sidecar_mgr=_get_active_sidecar_manager())
+    res = memory_optimizer.prepare_memory_for_engine("manual", sidecar_mgr=_get_active_sidecar_manager())
+    _invalidate_workbench_hw_cache()
+    return res
 
 
 _mcp_apps_host.register_tool("refresh_hardware_deep_status", destructive=False, handler=_mcp_tool_refresh_hw)
@@ -4997,6 +5031,45 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             local_models, _ = get_all_installed_local_models()
             matrix = model_resource_manager.build_model_fit_matrix(local_models, hw_snapshot=snap, profile=prof)
             self._send_json({"success": True, "profile": prof, "matrix": matrix})
+        elif path == "/api/hardware/model_workbench":
+            req_prof = (query_params.get("profile", [""])[0] or "").strip().lower()
+            if req_prof and req_prof not in _ALLOWED_HW_RESOURCE_PROFILES:
+                self._send_json(
+                    {"success": False, "error": f"Invalid profile; must be one of {_ALLOWED_HW_RESOURCE_PROFILES}"},
+                    status=400,
+                )
+            else:
+                prof_val = req_prof
+                if not prof_val:
+                    prof_val = "auto_balanced"
+                    try:
+                        saved_p = str(load_user_config(get_user_config_path()).get("hw_resource_profile", "auto_balanced") or "auto_balanced").strip().lower()
+                        if saved_p in _ALLOWED_HW_RESOURCE_PROFILES:
+                            prof_val = saved_p
+                    except Exception:
+                        _log.debug("PAIBridgeHandler.do_GET /api/hardware/model_workbench config fallback", exc_info=True)
+                force_refresh = query_params.get("refresh", ["0"])[0] == "1"
+                include_apps = query_params.get("apps", ["1"])[0] != "0"
+                snap, from_cache = _get_cached_deep_hardware_snapshot(force_refresh=force_refresh)
+                mgr = _get_active_sidecar_manager()
+                sidecar_tel = mgr.get_llama_runtime_telemetry(timeout=0.5)
+                local_models, _ = get_all_installed_local_models()
+                fit_matrix = model_resource_manager.build_model_fit_matrix(local_models, hw_snapshot=snap, profile=prof_val)
+                mem_status = memory_optimizer.get_memory_optimizer_status(
+                    sidecar_mgr=mgr,
+                    include_top_apps=include_apps,
+                )
+                self._send_json({
+                    "success": True,
+                    "deep_hardware": snap,
+                    "sidecar_telemetry": sidecar_tel,
+                    "profile": prof_val,
+                    "fit_matrix": fit_matrix,
+                    "memory_status": mem_status,
+                    "active_model": get_current_model(),
+                    "cached": from_cache,
+                    "cache_ttl_s": _WORKBENCH_HW_CACHE_TTL_S,
+                })
         elif path == "/api/traces/recent":
             cap_q = query_params.get("capability_id", [""])[0]
             conv_q = query_params.get("conversation_id", [""])[0]
@@ -6377,6 +6450,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 sidecar_mgr=_get_active_sidecar_manager(),
                 stop_all_sidecars=stop_all,
             )
+            _invalidate_workbench_hw_cache()
             res_opt["top_external_apps"] = memory_optimizer.get_top_external_memory_consumers(limit=5)
             self._send_json({"success": True, **res_opt})
         # 19. Cowork Tasks Create

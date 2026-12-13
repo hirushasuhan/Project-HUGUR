@@ -394,7 +394,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     loadInstalledModels(),
     loadCloudModels(),
     loadModelStoragePath(),
-    refreshMemoryOptimizerPill(false),
+    fetchModelWorkbench({ refresh: false }),
   ]);
   await Promise.race([loadTasks, new Promise((r) => setTimeout(r, 7000))]);
 
@@ -555,31 +555,8 @@ function setupNavigation() {
 
   headerModelSelect.addEventListener("change", async (e) => {
     const selected = e.target.value;
-    try {
-      const res = await fetch(`${API_BASE}/api/models/switch`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ model: selected }),
-      });
-      const data = await res.json();
-      if (data.success) {
-        activeModel = selected;
-        updateTriggerLabel(selected);
-        updateChatPlaceholderForActiveModel();
-        updateVirtualModelsBarActive(selected);
-        document.querySelectorAll(".phub-model-pill").forEach((pill) => {
-          if (pill.getAttribute("data-model") === selected) {
-            pill.classList.add("active");
-          } else {
-            pill.classList.remove("active");
-          }
-        });
-        showToast(`Switched active model to ${selected}`, "success", "Model Changed");
-      }
-    } catch (err) {
-      console.error("Failed to switch model:", err);
-      showToast(`Failed to switch model: ${err.message}`, "error");
-    }
+    if (!selected) return;
+    await switchModel(selected);
   });
 
   headerProjectSelect.addEventListener("change", async (e) => {
@@ -9225,12 +9202,8 @@ function setupCustomModelDropdown() {
 
   trigger.addEventListener("click", (e) => {
     e.stopPropagation();
-    const isClosed = menu.classList.contains("hidden") || menu.hasAttribute("hidden") || getComputedStyle(menu).display === "none";
-    if (isClosed) {
-      openCustomModelMenu();
-    } else {
-      closeCustomModelMenu();
-    }
+    closeCustomModelMenu();
+    toggleModelHardwareDrawer("models");
   });
 
   document.addEventListener("click", (e) => {
@@ -9242,6 +9215,9 @@ function setupCustomModelDropdown() {
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
       closeCustomModelMenu();
+      if (_workbenchState.open) {
+        closeModelHardwareDrawer();
+      }
     }
   });
 }
@@ -9721,8 +9697,43 @@ function populateModelSelectors(models) {
   updateVirtualModelsBarActive(activeModel);
 }
 
-async function switchModel(modelName) {
+function _isLocalModelForPreflight(modelName) {
+  const name = String(modelName || "").trim();
+  if (!name) return false;
+  if (["auto", "auto:fast", "auto:smart", "fusion"].includes(name.toLowerCase())) return false;
+  const cloudProviders = window.__cloudProviders || [];
+  for (const p of cloudProviders) {
+    if (Array.isArray(p.models) && p.models.includes(name)) return false;
+  }
+  const customCloud = window.__configuredCloudModels || [];
+  if (customCloud.some((cm) => cm && cm.model_name === name)) return false;
+  return true;
+}
+
+async function switchModel(modelName, options = {}) {
+  const skipPreflight = Boolean(options && options.skipPreflight);
   try {
+    if (!skipPreflight && _isLocalModelForPreflight(modelName)) {
+      try {
+        const pfRes = await fetch(`${API_BASE}/api/models/preflight_fit?model=${encodeURIComponent(modelName)}`);
+        const fit = await pfRes.json();
+        if (fit && fit.success && (fit.fit_mode === "LOW_HEADROOM_WARN" || fit.run_ready === false)) {
+          _workbenchState.pendingPreflight = { model: modelName, fit };
+          if (headerModelSelect && activeModel) {
+            headerModelSelect.value = activeModel;
+          }
+          await openModelHardwareDrawer("models");
+          renderWorkbenchPreflightBanner();
+          if (_workbenchState.data) {
+            renderWorkbenchModelsTab(_workbenchState.data);
+          }
+          return false;
+        }
+      } catch (pfErr) {
+        console.warn("Preflight fit check skipped due to error:", pfErr);
+      }
+    }
+
     const res = await fetch(`${API_BASE}/api/models/switch`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -9730,9 +9741,11 @@ async function switchModel(modelName) {
     });
     const data = await res.json();
     if (data.success) {
+      _workbenchState.pendingPreflight = null;
+      renderWorkbenchPreflightBanner();
       activeModel = modelName;
-      headerModelSelect.value = modelName;
-      updateTriggerLabel(modelName);
+      if (headerModelSelect) headerModelSelect.value = modelName;
+      updateTriggerLabel(_formatTriggerLabelWithFit(modelName));
       updateChatPlaceholderForActiveModel();
       updateVirtualModelsBarActive(modelName);
       document.querySelectorAll(".phub-model-pill").forEach((pill) => {
@@ -9744,9 +9757,13 @@ async function switchModel(modelName) {
       });
       showToast(`Model switched to ${modelName}`, "success");
       loadInstalledModels();
+      fetchModelWorkbench({ refresh: false });
+      return true;
     }
+    return false;
   } catch (err) {
     showToast(`Failed to switch model: ${err.message}`, "error");
+    return false;
   }
 }
 
@@ -12013,146 +12030,18 @@ async function loadDoctorTelemetry() {
     const btnOpenHw = document.getElementById("btn-open-hw-inspector");
     if (btnOpenHw && !btnOpenHw._boundHw) {
       btnOpenHw._boundHw = true;
-      btnOpenHw.addEventListener("click", async () => {
-        window.__HUGUR_API_BASE__ = API_BASE;
-        if (window.HugurMcpAppHost && typeof window.HugurMcpAppHost.openPane === "function") {
-          try {
-            const profSelEl = document.getElementById("setting-hw-profile");
-            const activeProf = (profSelEl && profSelEl.value) || "auto_balanced";
-            const [deepRes, fitRes] = await Promise.all([
-              fetch(`${API_BASE}/api/hardware/deep_status`),
-              fetch(`${API_BASE}/api/hardware/model_fit_matrix?profile=${encodeURIComponent(activeProf)}`),
-            ]);
-            const deepData = await deepRes.json();
-            const fitData = await fitRes.json();
-            const payload = {
-              ...(deepData.deep_hardware || deep || {}),
-              profile: deepData.profile || activeProf,
-              sidecar_slots: (deepData.sidecar_telemetry && deepData.sidecar_telemetry.slots) || [],
-              fit_matrix: fitData.matrix || [],
-            };
-            await window.HugurMcpAppHost.openPane("ui://hugur/hardware-resource-inspector", payload);
-          } catch (err) {
-            showToast(`Hardware Inspector error: ${err.message}`, "error");
-          }
-        }
+      btnOpenHw.addEventListener("click", () => {
+        openModelHardwareDrawer("diagnostics");
       });
     }
 
-    // Inline Hardware & Context Resource Manager Controls
-    const renderInlineFitMatrix = (matrixRows, deepSnap) => {
-      const tierBadge = document.getElementById("hw-compute-tier-badge");
-      const tier = (deepSnap.budget && deepSnap.budget.compute_tier) || "BALANCED";
-      if (tierBadge) {
-        tierBadge.textContent = `TIER: ${tier}${deepSnap.wddm_spillover_risk ? " | WDDM SPILL" : ""}`;
-        tierBadge.className = "badge " + (tier === "COMPRESSED" ? "badge-unverified" : "badge-info");
-      }
-      const advEl = document.getElementById("hw-inline-advisory");
-      if (advEl) {
-        const advs = Array.isArray(deepSnap.advisories) ? deepSnap.advisories : [];
-        if (advs.length > 0) {
-          advEl.textContent = advs.join(" | ");
-          advEl.classList.remove("hidden");
-          advEl.classList.add("warn");
-        } else {
-          advEl.classList.add("hidden");
-        }
-      }
-      const listEl = document.getElementById("hw-fit-matrix-list");
-      if (!listEl) return;
-      listEl.replaceChildren();
-      const rows = Array.isArray(matrixRows) ? matrixRows : [];
-      if (rows.length === 0) {
-        const emptyMsg = document.createElement("div");
-        emptyMsg.className = "hw-fit-meta";
-        emptyMsg.textContent = "No local GGUF/Ollama models found for KV-cache sizing.";
-        listEl.appendChild(emptyMsg);
-        return;
-      }
-      rows.slice(0, 6).forEach((m) => {
-        const row = document.createElement("div");
-        row.className = "hw-fit-row";
-        const top = document.createElement("div");
-        top.className = "hw-fit-row-top";
-        const titleEl = document.createElement("strong");
-        titleEl.textContent = m.model_id || m.name || "model";
-        const badgeEl = document.createElement("span");
-        badgeEl.className = "badge " + (m.fit_mode === "GPU_FULL" ? "badge-verified" : m.fit_mode === "LOW_HEADROOM_WARN" ? "badge-contradicted" : "badge-unverified");
-        badgeEl.textContent = m.fit_mode || "UNKNOWN";
-        top.appendChild(titleEl);
-        top.appendChild(badgeEl);
-        const metaEl = document.createElement("div");
-        metaEl.className = "hw-fit-meta";
-        metaEl.textContent = `ctx=${m.recommended_ctx_size ?? "?"} · kv=${m.kv_dtype || "q8_0"} (${m.kv_cache_gb ?? "?"} GB) · layers=${m.n_gpu_layers ?? "?"} · cache_ram=${m.cache_ram_mb ?? 0} MB`;
-        row.appendChild(top);
-        row.appendChild(metaEl);
-        listEl.appendChild(row);
-      });
-    };
-
-    const inlineProfSel = document.getElementById("setting-hw-profile");
-    const refreshInlineMatrix = async (profOverride) => {
-      try {
-        const prof = profOverride || (inlineProfSel && inlineProfSel.value) || "auto_balanced";
-        const [dRes, mRes] = await Promise.all([
-          fetch(`${API_BASE}/api/hardware/deep_status`),
-          fetch(`${API_BASE}/api/hardware/model_fit_matrix?profile=${encodeURIComponent(prof)}`),
-        ]);
-        const dJson = await dRes.json();
-        const mJson = await mRes.json();
-        if (inlineProfSel && !profOverride && dJson.profile) {
-          inlineProfSel.value = dJson.profile;
-        }
-        renderInlineFitMatrix(mJson.matrix || [], dJson.deep_hardware || deep || {});
-      } catch (_) {}
-    };
-
-    if (inlineProfSel && !inlineProfSel._boundHwProf) {
-      inlineProfSel._boundHwProf = true;
-      inlineProfSel.addEventListener("change", async () => {
-        const nextProf = inlineProfSel.value;
-        try {
-          const r = await fetch(`${API_BASE}/api/hardware/tune_profile`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ profile: nextProf }),
-          });
-          const j = await r.json();
-          if (!r.ok || !j.success) throw new Error(j.error || "Profile update failed");
-          await refreshInlineMatrix(nextProf);
-          showToast(`KV & Context Profile set to ${nextProf}`, "success");
-        } catch (err) {
-          showToast(`Could not save profile: ${err.message}`, "error");
-        }
+    const btnSettingsWb = document.getElementById("btn-settings-open-workbench");
+    if (btnSettingsWb && !btnSettingsWb._boundWb) {
+      btnSettingsWb._boundWb = true;
+      btnSettingsWb.addEventListener("click", () => {
+        openModelHardwareDrawer("models");
       });
     }
-
-    const btnReclaimInline = document.getElementById("btn-reclaim-hw-mem");
-    if (btnReclaimInline && !btnReclaimInline._boundReclaim) {
-      btnReclaimInline._boundReclaim = true;
-      btnReclaimInline.addEventListener("click", async () => {
-        btnReclaimInline.disabled = true;
-        btnReclaimInline.textContent = "Reclaiming...";
-        try {
-          const r = await fetch(`${API_BASE}/api/mcp_apps/call`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ name: "reclaim_idle_memory", arguments: {}, confirm: true }),
-          });
-          const j = await r.json();
-          if (!r.ok || !j.success) throw new Error(j.error || "Reclaim failed");
-          showToast("Reclaimed idle local VRAM/RAM cleanly.", "success");
-          await loadDoctorTelemetry();
-        } catch (err) {
-          showToast(`Reclaim failed: ${err.message}`, "error");
-        } finally {
-          btnReclaimInline.disabled = false;
-          btnReclaimInline.textContent = "Reclaim Idle VRAM / RAM";
-        }
-      });
-    }
-
-    refreshInlineMatrix();
 
     const elStorage = document.getElementById("doc-storage");
     if (elStorage) {
@@ -14905,164 +14794,653 @@ async function loadCoworkData() {
 }
 
 // =========================================================================
-// Pre-Inference RAM & VRAM Memory Optimizer UI
+// Unified Model & Hardware Workbench Slide-Over Drawer
 // =========================================================================
 let _memOptTimer = null;
+const _workbenchState = {
+  open: false,
+  activeTab: "models",
+  loading: false,
+  data: null,
+  pendingPreflight: null,
+};
 
-async function refreshMemoryOptimizerPill(includeApps = false) {
+function _formatFitModeBadge(fitMode) {
+  switch (String(fitMode || "").toUpperCase()) {
+    case "GPU_FULL":
+      return { label: "GPU Full", warn: false };
+    case "HYBRID_GPU_RAM_OFFLOAD":
+      return { label: "Hybrid Split", warn: false };
+    case "CPU_RAM_ONLY":
+      return { label: "CPU Only", warn: false };
+    case "LOW_HEADROOM_WARN":
+      return { label: "Low Headroom", warn: true };
+    default:
+      return { label: fitMode || "Ready", warn: false };
+  }
+}
+
+function _formatCtxShort(ctx) {
+  const n = Number(ctx || 0);
+  if (!n) return "-- ctx";
+  if (n >= 1024) return `${Math.round(n / 1024)}k ctx`;
+  return `${n} ctx`;
+}
+
+function _formatTriggerLabelWithFit(modelName) {
+  const name = String(modelName || "").trim();
+  const matrix = (_workbenchState.data && Array.isArray(_workbenchState.data.fit_matrix))
+    ? _workbenchState.data.fit_matrix
+    : [];
+  const row = matrix.find((m) => (m.model || m.model_id || m.name) === name);
+  if (row && row.fit_mode) {
+    const badge = _formatFitModeBadge(row.fit_mode);
+    return `${name} · ${badge.label}`;
+  }
+  return name;
+}
+
+function _updateHeaderMemoryPillFromWorkbench(data) {
   const pill = document.getElementById("header-memory-pill");
   const pillText = document.getElementById("header-memory-text");
-  try {
-    const res = await fetch(`${API_BASE}/api/system/memory_status${includeApps ? "?apps=1" : ""}`);
-    const data = await res.json();
-    if (!data || !data.success) return null;
-    const availGb = (Number(data.avail_ram_mb || 0) / 1024).toFixed(1);
-    const vramGb = data.vram_mb ? `${(Number(data.vram_mb) / 1024).toFixed(1)}G` : "CPU";
-    if (pillText) pillText.textContent = `RAM ${availGb}G · ${vramGb}`;
-    if (pill) {
-      pill.classList.toggle("mem-low", Number(data.avail_ram_mb || 0) < 1500);
-    }
-    return data;
-  } catch (_) {
-    return null;
-  }
-}
-
-function renderMemoryOptimizerModalState(data) {
-  const metricsEl = document.getElementById("mem-opt-metrics");
-  const advEl = document.getElementById("mem-opt-advisory");
-  const appsWrap = document.getElementById("mem-opt-apps-wrap");
-  const appsList = document.getElementById("mem-opt-apps-list");
   if (!data) return;
 
-  const availMb = Number(data.avail_ram_mb || 0);
-  const totalGb = (Number(data.total_ram_mb || 0) / 1024).toFixed(1);
-  const availGb = (availMb / 1024).toFixed(2);
-  const vramTxt = data.vram_mb ? `${data.vram_mb} MB` : "Not detected (CPU/Vulkan)";
-  const enginesTxt = (data.active_engines && data.active_engines.length)
-    ? data.active_engines.join(", ")
-    : "Idle (no heavy local engine resident)";
+  const deep = data.deep_hardware || {};
+  const gpus = (deep.gpu && Array.isArray(deep.gpu.gpus)) ? deep.gpu.gpus : [];
+  const g0 = gpus[0] || {};
+  const mem = data.memory_status || {};
+  const availRamMb = Number(mem.avail_ram_mb || (deep.memory && deep.memory.ram_available_mb) || 0);
 
+  if (g0.vram_total_mb && g0.vram_free_mb != null) {
+    const freeG = (Number(g0.vram_free_mb) / 1024).toFixed(1);
+    const totalG = (Number(g0.vram_total_mb) / 1024).toFixed(1);
+    if (pillText) pillText.textContent = `VRAM ${freeG}/${totalG}G`;
+    if (pill) {
+      pill.classList.toggle("mem-low", Number(g0.vram_free_mb) < 1024 || availRamMb < 1500);
+    }
+  } else {
+    const availGb = (availRamMb / 1024).toFixed(1);
+    const vramGb = mem.vram_mb ? `${(Number(mem.vram_mb) / 1024).toFixed(1)}G` : "CPU";
+    if (pillText) pillText.textContent = `RAM ${availGb}G · ${vramGb}`;
+    if (pill) {
+      pill.classList.toggle("mem-low", availRamMb < 1500);
+    }
+  }
+}
+
+async function fetchModelWorkbench(options = {}) {
+  const refresh = Boolean(options && options.refresh);
+  const profile = options && options.profile ? String(options.profile) : "";
+  const qs = new URLSearchParams();
+  if (refresh) qs.set("refresh", "1");
+  if (profile) qs.set("profile", profile);
+  qs.set("apps", "1");
+  try {
+    _workbenchState.loading = true;
+    const res = await fetch(`${API_BASE}/api/hardware/model_workbench?${qs.toString()}`);
+    const data = await res.json();
+    if (!data || !data.success) return null;
+    _workbenchState.data = data;
+    _updateHeaderMemoryPillFromWorkbench(data);
+    if (activeModel && _isLocalModelForPreflight(activeModel)) {
+      updateTriggerLabel(_formatTriggerLabelWithFit(activeModel));
+    }
+    if (_workbenchState.open) {
+      renderWorkbenchModelsTab(data);
+      renderWorkbenchDiagnosticsTab(data);
+    }
+    return data;
+  } catch (err) {
+    console.warn("Model workbench fetch failed:", err);
+    return null;
+  } finally {
+    _workbenchState.loading = false;
+  }
+}
+
+function renderWorkbenchPreflightBanner() {
+  const banner = document.getElementById("workbench-preflight-banner");
+  const msgEl = document.getElementById("workbench-preflight-msg");
+  if (!banner || !msgEl) return;
+  const pending = _workbenchState.pendingPreflight;
+  if (!pending || !pending.model) {
+    banner.classList.add("hidden");
+    return;
+  }
+
+  banner.classList.remove("hidden");
+  msgEl.replaceChildren();
+  const strong = document.createElement("strong");
+  strong.textContent = pending.model;
+  msgEl.appendChild(strong);
+
+  const fit = pending.fit || {};
+  const matrix = (_workbenchState.data && Array.isArray(_workbenchState.data.fit_matrix))
+    ? _workbenchState.data.fit_matrix
+    : [];
+  const row = matrix.find((m) => (m.model || m.model_id || m.name) === pending.model);
+  let detailText = "";
+  if (row && row.vram_free_mb != null && (row.gpu_weights_gb != null || row.kv_cache_gb != null)) {
+    const needGb = Number(row.gpu_weights_gb || 0) + Number(row.kv_cache_gb || 0);
+    const freeGb = Number(row.vram_free_mb || 0) / 1024;
+    const excessGb = Math.max(0.1, needGb - freeGb).toFixed(1);
+    detailText = ` exceeds free VRAM by ${excessGb} GB. Free resident engine memory before activating.`;
+  } else if (fit.size_gb && fit.vram_mb) {
+    const excessGb = Math.max(0.1, Number(fit.size_gb) - Number(fit.vram_mb) / 1024).toFixed(1);
+    detailText = ` exceeds free VRAM by ${excessGb} GB. Free resident engine memory before activating.`;
+  } else {
+    detailText = ` has low VRAM/RAM headroom (${fit.advisory || "free resident engine memory before activating"}).`;
+  }
+  msgEl.appendChild(document.createTextNode(detailText));
+}
+
+function renderWorkbenchModelsTab(data) {
+  if (!data) return;
+  const deep = data.deep_hardware || {};
+  const memDeep = deep.memory || {};
+  const memSt = data.memory_status || {};
+  const gpus = (deep.gpu && Array.isArray(deep.gpu.gpus)) ? deep.gpu.gpus : [];
+  const g0 = gpus[0] || {};
+
+  // 1. Live Headroom: GPU VRAM
+  const vramLabel = document.getElementById("wb-vram-label");
+  const vramPctEl = document.getElementById("wb-vram-pct");
+  const vramFill = document.getElementById("wb-vram-fill");
+  if (g0.vram_total_mb && g0.vram_free_mb != null) {
+    const totalGb = Number(g0.vram_total_mb) / 1024;
+    const freeGb = Number(g0.vram_free_mb) / 1024;
+    const usedMb = g0.vram_used_mb != null ? Number(g0.vram_used_mb) : Math.max(0, Number(g0.vram_total_mb) - Number(g0.vram_free_mb));
+    const pct = Math.min(100, Math.max(0, (usedMb * 100) / Number(g0.vram_total_mb)));
+    if (vramLabel) vramLabel.textContent = `GPU VRAM · ${freeGb.toFixed(1)} GB free / ${totalGb.toFixed(1)} GB`;
+    if (vramPctEl) vramPctEl.textContent = `${pct.toFixed(1)}%`;
+    if (vramFill) {
+      vramFill.style.width = `${pct.toFixed(1)}%`;
+      vramFill.className = "workbench-meter-fill vram" + (pct >= 90 ? " danger" : pct >= 78 ? " warn" : "");
+    }
+  } else {
+    const vramMb = Number(memSt.vram_mb || 0);
+    if (vramLabel) vramLabel.textContent = vramMb > 0 ? `GPU VRAM · ${(vramMb / 1024).toFixed(1)} GB detected` : "GPU VRAM · Shared / CPU Offload";
+    if (vramPctEl) vramPctEl.textContent = vramMb > 0 ? "Ready" : "CPU";
+    if (vramFill) {
+      vramFill.style.width = "0%";
+      vramFill.className = "workbench-meter-fill vram";
+    }
+  }
+
+  // 2. Live Headroom: System RAM
+  const ramLabel = document.getElementById("wb-ram-label");
+  const ramPctEl = document.getElementById("wb-ram-pct");
+  const ramFill = document.getElementById("wb-ram-fill");
+  const ramTotalMb = Number(memDeep.ram_total_mb || memSt.total_ram_mb || 0);
+  const ramAvailMb = Number(memDeep.ram_available_mb || memSt.avail_ram_mb || 0);
+  if (ramTotalMb > 0) {
+    const usedPct = Math.min(100, Math.max(0, ((ramTotalMb - ramAvailMb) * 100) / ramTotalMb));
+    if (ramLabel) ramLabel.textContent = `System RAM · ${(ramAvailMb / 1024).toFixed(1)} GB free / ${(ramTotalMb / 1024).toFixed(1)} GB`;
+    if (ramPctEl) ramPctEl.textContent = `${usedPct.toFixed(1)}%`;
+    if (ramFill) {
+      ramFill.style.width = `${usedPct.toFixed(1)}%`;
+      ramFill.className = "workbench-meter-fill ram" + (usedPct >= 90 ? " danger" : usedPct >= 80 ? " warn" : "");
+    }
+  }
+
+  // 3. KV Profile segmented control
+  const activeProf = String(data.profile || "auto_balanced");
+  document.querySelectorAll("#wb-kv-profile-segmented .workbench-seg-btn").forEach((btn) => {
+    const isSel = btn.getAttribute("data-wb-profile") === activeProf;
+    btn.classList.toggle("active", isSel);
+    btn.setAttribute("aria-pressed", isSel ? "true" : "false");
+  });
+
+  // 4. Preflight Banner
+  renderWorkbenchPreflightBanner();
+
+  // 5. Local Models List
+  const listEl = document.getElementById("workbench-local-models-list");
+  if (listEl) {
+    listEl.replaceChildren();
+    const matrix = Array.isArray(data.fit_matrix) ? data.fit_matrix : [];
+    const currentModelName = activeModel || data.active_model || "";
+    const pendingModelName = _workbenchState.pendingPreflight ? _workbenchState.pendingPreflight.model : "";
+
+    if (matrix.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "workbench-empty-state";
+      empty.textContent = "No local Ollama or GGUF models detected. Install one in Model Manager.";
+      listEl.appendChild(empty);
+    } else {
+      matrix.forEach((m) => {
+        const mName = String(m.model || m.model_id || m.name || "unknown");
+        const isActive = mName === currentModelName;
+        const badgeInfo = _formatFitModeBadge(m.fit_mode);
+        const isWarn = badgeInfo.warn || mName === pendingModelName;
+
+        const card = document.createElement("div");
+        card.className = "workbench-model-card" + (isActive ? " is-active" : "") + (isWarn ? " is-warn" : "");
+
+        const top = document.createElement("div");
+        top.className = "workbench-model-card-top";
+
+        const nameEl = document.createElement("span");
+        nameEl.className = "workbench-model-name";
+        nameEl.textContent = mName;
+        nameEl.title = mName;
+        top.appendChild(nameEl);
+
+        const badges = document.createElement("div");
+        badges.className = "workbench-model-badges";
+        if (isActive) {
+          const actPill = document.createElement("span");
+          actPill.className = "workbench-badge active";
+          actPill.textContent = "Active";
+          badges.appendChild(actPill);
+        }
+        const fitPill = document.createElement("span");
+        fitPill.className = "workbench-badge" + (badgeInfo.warn ? " warn" : "");
+        fitPill.textContent = badgeInfo.label;
+        badges.appendChild(fitPill);
+        top.appendChild(badges);
+        card.appendChild(top);
+
+        const bottom = document.createElement("div");
+        bottom.className = "workbench-model-card-bottom";
+
+        const totalLayers = (m.arch && m.arch.num_layers) ? Number(m.arch.num_layers) : null;
+        const offLayers = m.offload_layers_actual != null ? Number(m.offload_layers_actual) : null;
+        const parts = [_formatCtxShort(m.recommended_ctx_size)];
+        if (m.kv_cache_gb != null) parts.push(`KV ${Number(m.kv_cache_gb).toFixed(1)} GB`);
+        if (offLayers != null && totalLayers && m.fit_mode !== "LOW_HEADROOM_WARN") {
+          parts.push(`${offLayers}/${totalLayers} layers`);
+        }
+        const metaEl = document.createElement("span");
+        metaEl.className = "workbench-model-meta";
+        metaEl.textContent = parts.join(" · ");
+        bottom.appendChild(metaEl);
+
+        if (!isActive) {
+          const actBtn = document.createElement("button");
+          actBtn.type = "button";
+          actBtn.className = "workbench-activate-btn";
+          actBtn.textContent = "Activate";
+          actBtn.addEventListener("click", async () => {
+            actBtn.disabled = true;
+            actBtn.textContent = "Checking...";
+            try {
+              await switchModel(mName);
+            } finally {
+              actBtn.disabled = false;
+              actBtn.textContent = "Activate";
+            }
+          });
+          bottom.appendChild(actBtn);
+        }
+
+        card.appendChild(bottom);
+        listEl.appendChild(card);
+      });
+    }
+  }
+
+  // 6. Routing Strategies & Cloud Quick Switcher
+  const stratList = document.getElementById("workbench-strategies-list");
+  if (stratList) {
+    stratList.replaceChildren();
+    const presets = [
+      { value: "auto", label: "Auto" },
+      { value: "auto:fast", label: "Fast" },
+      { value: "auto:smart", label: "Smart" },
+      { value: "fusion", label: "Fusion" },
+    ];
+    presets.forEach((p) => {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "workbench-strategy-chip" + (activeModel === p.value ? " is-active" : "");
+      chip.textContent = p.label;
+      chip.addEventListener("click", () => switchModel(p.value, { skipPreflight: true }));
+      stratList.appendChild(chip);
+    });
+    const isOffline = toggleInternet && !toggleInternet.checked;
+    const customCloud = window.__configuredCloudModels || [];
+    customCloud.forEach((cm) => {
+      if (!cm || !cm.model_name) return;
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "workbench-strategy-chip" + (activeModel === cm.model_name ? " is-active" : "");
+      chip.textContent = cm.model_name;
+      chip.disabled = Boolean(isOffline);
+      chip.addEventListener("click", () => switchModel(cm.model_name, { skipPreflight: true }));
+      stratList.appendChild(chip);
+    });
+  }
+}
+
+function renderWorkbenchDiagnosticsTab(data) {
+  if (!data) return;
+  const deep = data.deep_hardware || {};
+  const cpu = deep.cpu || {};
+  const mem = deep.memory || {};
+  const gpus = (deep.gpu && Array.isArray(deep.gpu.gpus)) ? deep.gpu.gpus : [];
+  const g0 = gpus[0] || {};
+  const memSt = data.memory_status || {};
+  const sidecarTel = data.sidecar_telemetry || {};
+
+  const _mkRow = (k, v) => {
+    const row = document.createElement("div");
+    row.className = "workbench-diag-row";
+    const kEl = document.createElement("span");
+    kEl.className = "workbench-diag-key";
+    kEl.textContent = k;
+    const vEl = document.createElement("span");
+    vEl.className = "workbench-diag-val";
+    vEl.textContent = String(v ?? "--");
+    vEl.title = String(v ?? "");
+    row.appendChild(kEl);
+    row.appendChild(vEl);
+    return row;
+  };
+
+  const tierBadge = document.getElementById("wb-diag-tier-badge");
+  const tier = (deep.budget && deep.budget.compute_tier) || "BALANCED";
+  if (tierBadge) {
+    tierBadge.textContent = `TIER: ${tier}${deep.wddm_spillover_risk ? " · WDDM SPILL" : ""}`;
+    tierBadge.className = "workbench-badge" + (deep.wddm_spillover_risk || tier === "COMPRESSED" ? " warn" : "");
+  }
+
+  const metricsEl = document.getElementById("wb-diag-metrics");
   if (metricsEl) {
-    metricsEl.innerHTML = `
-      <div class="preflight-item">
-        <div class="preflight-item-info">
-          <span class="preflight-item-title">System RAM Available</span>
-          <span class="preflight-item-detail">${escapeHtml(availGb)} GB free / ${escapeHtml(totalGb)} GB total</span>
-        </div>
-        <span class="preflight-badge ${availMb >= 2048 ? "healthy" : (availMb >= 1024 ? "warning" : "error")}">
-          ${availMb >= 2048 ? "Healthy" : (availMb >= 1024 ? "Tight" : "Critical")}
-        </span>
-      </div>
-      <div class="preflight-item">
-        <div class="preflight-item-info">
-          <span class="preflight-item-title">GPU Dedicated VRAM</span>
-          <span class="preflight-item-detail">${escapeHtml(vramTxt)}</span>
-        </div>
-        <span class="preflight-badge healthy">Ready</span>
-      </div>
-      <div class="preflight-item">
-        <div class="preflight-item-info">
-          <span class="preflight-item-title">Resident AI Engines</span>
-          <span class="preflight-item-detail">${escapeHtml(enginesTxt)}</span>
-        </div>
-        <span class="preflight-badge ${data.active_engines && data.active_engines.length ? "warning" : "healthy"}">
-          ${data.active_engines && data.active_engines.length ? "Active" : "Free"}
-        </span>
-      </div>
-    `;
+    metricsEl.replaceChildren();
+    const isaOn = Object.keys(cpu.isa || {}).filter((k) => cpu.isa[k]).join(", ") || "baseline";
+    metricsEl.appendChild(_mkRow("CPU Topology", `${cpu.physical_cores || "?"}C / ${cpu.logical_cores || "?"}T (${isaOn.toUpperCase()})`));
+    if (mem.commit_total_mb != null && mem.commit_limit_mb != null) {
+      metricsEl.appendChild(_mkRow("OS Commit Charge", `${Math.round(mem.commit_total_mb)} / ${Math.round(mem.commit_limit_mb)} MB (${mem.commit_pct ?? "?"}%)`));
+    }
+    const gpuStr = g0.name
+      ? `${g0.name}${g0.temp_c != null ? ` (${g0.temp_c}°C)` : ""}`
+      : "Integrated / CPU";
+    metricsEl.appendChild(_mkRow("GPU Adapter", gpuStr));
+    metricsEl.appendChild(_mkRow("WDDM Spillover Risk", deep.wddm_spillover_risk ? "HIGH (Shared RAM Risk)" : "Nominal"));
   }
 
+  const advEl = document.getElementById("wb-diag-advisories");
   if (advEl) {
-    if (data.freed_mb && Number(data.freed_mb) > 0) {
-      advEl.textContent = `Reclaimed ${data.freed_mb} MB system memory. ${(data.actions || []).join(" · ")}`;
-      advEl.className = availMb >= 1500 ? "storage-hint-ok mb-3" : "storage-hint-warn mb-3";
-    } else if (data.advisory) {
-      advEl.textContent = data.advisory;
-      advEl.className = "storage-hint-warn mb-3";
+    advEl.replaceChildren();
+    const advs = Array.isArray(deep.advisories) ? deep.advisories : [];
+    if (advs.length === 0) {
+      const ok = document.createElement("div");
+      ok.className = "workbench-diag-advisory-item";
+      ok.textContent = "Hardware headroom nominal. KV cache auto-tuning active.";
+      advEl.appendChild(ok);
     } else {
-      advEl.textContent = availMb >= 1800
-        ? "Memory headroom is ready for Ternary Bonsai 2.5 (27B) or FLUX.1-schnell (low-VRAM streaming)."
-        : "Low uncompressed RAM detected. Click 'Optimize & Free Memory Now' before launching 27B or FLUX.";
-      advEl.className = availMb >= 1800 ? "storage-hint-ok mb-3" : "storage-hint-warn mb-3";
+      advs.forEach((txt) => {
+        const item = document.createElement("div");
+        item.className = "workbench-diag-advisory-item warn";
+        item.textContent = String(txt);
+        advEl.appendChild(item);
+      });
     }
   }
 
-  const topApps = Array.isArray(data.top_external_apps) ? data.top_external_apps : [];
-  if (appsWrap && appsList) {
-    if (topApps.length > 0) {
-      appsWrap.classList.remove("hidden");
-      appsList.innerHTML = topApps
-        .map((a) => `${escapeHtml(String(a.name || "app"))}: ${Number(a.ram_mb || 0).toFixed(0)} MB`)
-        .join(" &nbsp;|&nbsp; ");
+  const appsEl = document.getElementById("wb-diag-apps-list");
+  if (appsEl) {
+    appsEl.replaceChildren();
+    const apps = Array.isArray(memSt.top_external_apps) ? memSt.top_external_apps : [];
+    if (apps.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "workbench-empty-state";
+      empty.textContent = "No heavy external memory consumers reported.";
+      appsEl.appendChild(empty);
     } else {
-      appsWrap.classList.add("hidden");
+      apps.slice(0, 6).forEach((a) => {
+        appsEl.appendChild(_mkRow(String(a.name || "app"), `${Number(a.ram_mb || 0).toFixed(0)} MB`));
+      });
+    }
+  }
+
+  const slotsEl = document.getElementById("wb-diag-slots-list");
+  if (slotsEl) {
+    slotsEl.replaceChildren();
+    const engines = Array.isArray(memSt.active_engines) ? memSt.active_engines : [];
+    slotsEl.appendChild(_mkRow("Resident Engines", engines.length ? engines.join(", ") : "Idle (none resident)"));
+    const slots = Array.isArray(sidecarTel.slots) ? sidecarTel.slots : [];
+    if (slots.length === 0) {
+      slotsEl.appendChild(_mkRow("llama.cpp Slots", "No active sidecar slots"));
+    } else {
+      slots.slice(0, 6).forEach((s, idx) => {
+        const stateLbl = s.is_processing ? "Processing" : (s.state || "Idle");
+        const nCtx = s.n_ctx ? `${s.n_ctx} ctx` : "";
+        slotsEl.appendChild(_mkRow(`Slot #${s.id ?? idx}`, `${stateLbl}${nCtx ? ` · ${nCtx}` : ""}`));
+      });
+    }
+  }
+
+  const diagProfSel = document.getElementById("wb-diag-profile-select");
+  if (diagProfSel && data.profile) {
+    diagProfSel.value = data.profile;
+  }
+}
+
+function switchWorkbenchTab(tab) {
+  const next = tab === "diagnostics" ? "diagnostics" : "models";
+  _workbenchState.activeTab = next;
+  const tabModels = document.getElementById("workbench-tab-models");
+  const tabDiag = document.getElementById("workbench-tab-diagnostics");
+  const paneModels = document.getElementById("workbench-pane-models");
+  const paneDiag = document.getElementById("workbench-pane-diagnostics");
+
+  if (tabModels) {
+    tabModels.classList.toggle("active", next === "models");
+    tabModels.setAttribute("aria-selected", next === "models" ? "true" : "false");
+  }
+  if (tabDiag) {
+    tabDiag.classList.toggle("active", next === "diagnostics");
+    tabDiag.setAttribute("aria-selected", next === "diagnostics" ? "true" : "false");
+  }
+  if (paneModels) paneModels.classList.toggle("hidden", next !== "models");
+  if (paneDiag) paneDiag.classList.toggle("hidden", next !== "diagnostics");
+
+  if (_workbenchState.data) {
+    if (next === "models") renderWorkbenchModelsTab(_workbenchState.data);
+    else renderWorkbenchDiagnosticsTab(_workbenchState.data);
+  }
+}
+
+async function openModelHardwareDrawer(tab = "models") {
+  const drawer = document.getElementById("model-hardware-drawer");
+  const pill = document.getElementById("header-memory-pill");
+  if (!drawer) return;
+  _workbenchState.open = true;
+  drawer.classList.remove("hidden");
+  drawer.setAttribute("aria-hidden", "false");
+  if (pill) {
+    pill.classList.add("is-open");
+    pill.setAttribute("aria-pressed", "true");
+  }
+  switchWorkbenchTab(tab);
+  await fetchModelWorkbench({ refresh: false });
+}
+
+function closeModelHardwareDrawer() {
+  const drawer = document.getElementById("model-hardware-drawer");
+  const pill = document.getElementById("header-memory-pill");
+  if (!drawer) return;
+  _workbenchState.open = false;
+  drawer.classList.add("hidden");
+  drawer.setAttribute("aria-hidden", "true");
+  if (pill) {
+    pill.classList.remove("is-open");
+    pill.setAttribute("aria-pressed", "false");
+  }
+}
+
+function toggleModelHardwareDrawer(tab = "models") {
+  if (_workbenchState.open && _workbenchState.activeTab === tab) {
+    closeModelHardwareDrawer();
+  } else {
+    openModelHardwareDrawer(tab);
+  }
+}
+
+async function _runWorkbenchOptimizeMemory(triggerBtn, idleLabel) {
+  if (triggerBtn) {
+    triggerBtn.disabled = true;
+    triggerBtn.textContent = "Optimizing...";
+  }
+  try {
+    const res = await fetch(`${API_BASE}/api/system/optimize_memory`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ stop_all_engines: true }),
+    });
+    const data = await res.json();
+    if (data && data.success) {
+      await fetchModelWorkbench({ refresh: true });
+      showToast(
+        data.freed_mb > 0
+          ? `Freed ${data.freed_mb} MB RAM (${(Number(data.avail_ram_mb || 0) / 1024).toFixed(2)} GB available).`
+          : `Engines cleared & working sets trimmed (${(Number(data.avail_ram_mb || 0) / 1024).toFixed(2)} GB available).`,
+        "success",
+        "Memory Optimized"
+      );
+      return true;
+    }
+    return false;
+  } catch (err) {
+    showToast(`Memory optimization error: ${err.message}`, "error");
+    return false;
+  } finally {
+    if (triggerBtn) {
+      triggerBtn.disabled = false;
+      triggerBtn.textContent = idleLabel;
     }
   }
 }
 
-async function openMemoryOptimizerModal() {
-  const modal = document.getElementById("memory-optimizer-modal");
-  if (!modal) return;
-  modal.classList.remove("hidden");
-  modal.style.display = "flex";
-  const data = await refreshMemoryOptimizerPill(true);
-  if (data) renderMemoryOptimizerModalState(data);
-}
-
-function closeMemoryOptimizerModal() {
-  const modal = document.getElementById("memory-optimizer-modal");
-  if (!modal) return;
-  modal.classList.add("hidden");
-  modal.style.display = "none";
+async function _updateWorkbenchKvProfile(nextProf) {
+  try {
+    const res = await fetch(`${API_BASE}/api/hardware/tune_profile`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ profile: nextProf }),
+    });
+    const j = await res.json();
+    if (!res.ok || !j.success) throw new Error(j.error || "Profile update failed");
+    await fetchModelWorkbench({ profile: nextProf, refresh: false });
+    showToast(`KV & Context Profile set to ${nextProf}`, "success");
+  } catch (err) {
+    showToast(`Could not save profile: ${err.message}`, "error");
+  }
 }
 
 function setupMemoryOptimizer() {
   const pill = document.getElementById("header-memory-pill");
-  const btnModelsOpt = document.getElementById("btn-models-optimize-ram");
-  const btnClose = document.getElementById("btn-close-mem-opt");
-  const btnCancel = document.getElementById("btn-cancel-mem-opt");
-  const btnRun = document.getElementById("btn-run-mem-opt");
+  const btnClose = document.getElementById("btn-close-workbench-drawer");
+  const tabModels = document.getElementById("workbench-tab-models");
+  const tabDiag = document.getElementById("workbench-tab-diagnostics");
+  const btnOptimize = document.getElementById("btn-workbench-optimize-mem");
+  const btnFreeActivate = document.getElementById("btn-workbench-free-and-activate");
+  const btnProceedAnyway = document.getElementById("btn-workbench-proceed-anyway");
+  const btnDismissPreflight = document.getElementById("btn-workbench-dismiss-preflight");
+  const btnDiagRefresh = document.getElementById("btn-wb-diag-refresh");
+  const btnDiagReclaim = document.getElementById("btn-wb-diag-reclaim");
+  const diagProfSel = document.getElementById("wb-diag-profile-select");
+  const btnDiagOpenMcp = document.getElementById("btn-wb-diag-open-mcp");
 
-  if (pill) pill.addEventListener("click", openMemoryOptimizerModal);
-  if (btnModelsOpt) btnModelsOpt.addEventListener("click", openMemoryOptimizerModal);
-  if (btnClose) btnClose.addEventListener("click", closeMemoryOptimizerModal);
-  if (btnCancel) btnCancel.addEventListener("click", closeMemoryOptimizerModal);
+  if (pill) pill.addEventListener("click", () => toggleModelHardwareDrawer("models"));
+  if (btnClose) btnClose.addEventListener("click", closeModelHardwareDrawer);
+  if (tabModels) tabModels.addEventListener("click", () => switchWorkbenchTab("models"));
+  if (tabDiag) tabDiag.addEventListener("click", () => switchWorkbenchTab("diagnostics"));
 
-  if (btnRun) {
-    btnRun.addEventListener("click", async () => {
-      btnRun.disabled = true;
-      btnRun.textContent = "Optimizing RAM & VRAM...";
+  document.querySelectorAll("#wb-kv-profile-segmented .workbench-seg-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const prof = btn.getAttribute("data-wb-profile");
+      if (prof) _updateWorkbenchKvProfile(prof);
+    });
+  });
+
+  if (diagProfSel) {
+    diagProfSel.addEventListener("change", () => {
+      _updateWorkbenchKvProfile(diagProfSel.value);
+    });
+  }
+
+  if (btnOptimize) {
+    btnOptimize.addEventListener("click", () => _runWorkbenchOptimizeMemory(btnOptimize, "Optimize & Free Memory"));
+  }
+  if (btnDiagReclaim) {
+    btnDiagReclaim.addEventListener("click", () => _runWorkbenchOptimizeMemory(btnDiagReclaim, "Reclaim Idle VRAM / RAM"));
+  }
+  if (btnDiagRefresh) {
+    btnDiagRefresh.addEventListener("click", async () => {
+      btnDiagRefresh.disabled = true;
+      btnDiagRefresh.textContent = "Probing...";
       try {
-        const res = await fetch(`${API_BASE}/api/system/optimize_memory`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ stop_all_engines: true }),
-        });
-        const data = await res.json();
-        if (data && data.success) {
-          renderMemoryOptimizerModalState(data);
-          await refreshMemoryOptimizerPill(false);
-          showToast(
-            data.freed_mb > 0
-              ? `Freed ${data.freed_mb} MB RAM (${(Number(data.avail_ram_mb || 0) / 1024).toFixed(2)} GB available).`
-              : `Engines cleared & working sets trimmed (${(Number(data.avail_ram_mb || 0) / 1024).toFixed(2)} GB available).`,
-            "success",
-            "Memory Optimized"
-          );
-        }
-      } catch (err) {
-        showToast(`Memory optimization error: ${err.message}`, "error");
+        await fetchModelWorkbench({ refresh: true });
       } finally {
-        btnRun.disabled = false;
-        btnRun.textContent = "Optimize & Free Memory Now";
+        btnDiagRefresh.disabled = false;
+        btnDiagRefresh.textContent = "Refresh Live Probes";
+      }
+    });
+  }
+  if (btnDiagOpenMcp) {
+    btnDiagOpenMcp.addEventListener("click", async () => {
+      window.__HUGUR_API_BASE__ = API_BASE;
+      if (window.HugurMcpAppHost && typeof window.HugurMcpAppHost.openPane === "function") {
+        try {
+          const wb = _workbenchState.data || (await fetchModelWorkbench({ refresh: false })) || {};
+          const payload = {
+            ...(wb.deep_hardware || {}),
+            profile: wb.profile || "auto_balanced",
+            sidecar_slots: (wb.sidecar_telemetry && wb.sidecar_telemetry.slots) || [],
+            fit_matrix: wb.fit_matrix || [],
+          };
+          await window.HugurMcpAppHost.openPane("ui://hugur/hardware-resource-inspector", payload);
+        } catch (err) {
+          showToast(`Hardware Inspector error: ${err.message}`, "error");
+        }
       }
     });
   }
 
-  refreshMemoryOptimizerPill(false);
+  if (btnFreeActivate) {
+    btnFreeActivate.addEventListener("click", async () => {
+      const pending = _workbenchState.pendingPreflight;
+      if (!pending || !pending.model) return;
+      const targetModel = pending.model;
+      btnFreeActivate.disabled = true;
+      btnFreeActivate.textContent = "Freeing Memory & Activating...";
+      try {
+        await _runWorkbenchOptimizeMemory(null, "");
+        _workbenchState.pendingPreflight = null;
+        renderWorkbenchPreflightBanner();
+        await switchModel(targetModel, { skipPreflight: true });
+      } finally {
+        btnFreeActivate.disabled = false;
+        btnFreeActivate.textContent = "Free Memory & Activate";
+      }
+    });
+  }
+
+  if (btnProceedAnyway) {
+    btnProceedAnyway.addEventListener("click", async () => {
+      const pending = _workbenchState.pendingPreflight;
+      if (!pending || !pending.model) return;
+      const targetModel = pending.model;
+      _workbenchState.pendingPreflight = null;
+      renderWorkbenchPreflightBanner();
+      await switchModel(targetModel, { skipPreflight: true });
+    });
+  }
+
+  if (btnDismissPreflight) {
+    btnDismissPreflight.addEventListener("click", () => {
+      _workbenchState.pendingPreflight = null;
+      renderWorkbenchPreflightBanner();
+      if (_workbenchState.data) renderWorkbenchModelsTab(_workbenchState.data);
+    });
+  }
+
+  fetchModelWorkbench({ refresh: false });
   if (!_memOptTimer) {
-    _memOptTimer = setInterval(() => refreshMemoryOptimizerPill(false), 20000);
+    _memOptTimer = setInterval(() => fetchModelWorkbench({ refresh: false }), 20000);
   }
 }
 

@@ -844,6 +844,96 @@ class TestLiveHttpBridgeEndpoints(unittest.TestCase):
                 ds_vals = [v.value for n, v in assigns if n == "DATASET_PATH" and isinstance(v, ast.Constant)]
                 self.assertEqual(ds_vals, [quoted_input])
 
+    def test_model_workbench_endpoint_auth_cache_and_ui_retirement(self):
+        import desktop.bridge_server as bs
+
+        # 1. Negative control: unauthenticated request rejected (403)
+        code_noauth, _ = self._req("/api/hardware/model_workbench", auth=False)
+        self.assertEqual(code_noauth, 403)
+
+        # 2. Negative control: invalid profile rejected (400)
+        code_bad_prof, res_bad = self._req("/api/hardware/model_workbench?profile=evil_mode")
+        self.assertEqual(code_bad_prof, 400)
+        self.assertFalse(res_bad["success"])
+
+        # 3. 5-second server-side hardware snapshot cache & invalidation
+        bs._invalidate_workbench_hw_cache()
+        fake_snap = {
+            "schema_version": 2,
+            "cpu": {"physical_cores": 8, "logical_cores": 16, "isa": {"avx2": True}},
+            "memory": {"ram_total_mb": 32768.0, "ram_available_mb": 11673.6, "commit_total_mb": 20000.0, "commit_limit_mb": 40000.0, "commit_pct": 50.0},
+            "gpu": {"available": True, "source": "mock", "gpus": [{"name": "NVIDIA RTX 4060", "vram_total_mb": 8192.0, "vram_free_mb": 6348.8, "vram_used_mb": 1843.2, "temp_c": 44}]},
+            "budget": {"compute_tier": "BALANCED"},
+            "wddm_spillover_risk": False,
+            "advisories": [],
+        }
+        fake_models = [
+            {"name": "qwen2.5-coder:7b", "size_gb": 4.7},
+            {"name": "gemma3:27b", "size_gb": 18.0},
+        ]
+        with mock.patch.object(bs.hardware_deep_probe, "get_deep_hardware_snapshot", return_value=fake_snap) as mock_probe, \
+             mock.patch.object(bs, "get_all_installed_local_models", return_value=(fake_models, "mock")), \
+             mock.patch.object(bs.memory_optimizer, "prepare_memory_for_engine", return_value={"freed_mb": 512, "avail_ram_mb": 12185.6, "actions": ["trimmed"]}), \
+             mock.patch.object(bs.memory_optimizer, "get_top_external_memory_consumers", return_value=[{"name": "chrome", "ram_mb": 1200.0}]):
+            c1, r1 = self._req("/api/hardware/model_workbench")
+            self.assertEqual(c1, 200)
+            self.assertTrue(r1["success"])
+            self.assertFalse(r1["cached"])
+            self.assertEqual(r1["cache_ttl_s"], 5.0)
+            self.assertIn("deep_hardware", r1)
+            self.assertIn("sidecar_telemetry", r1)
+            self.assertIn("profile", r1)
+            self.assertIn("memory_status", r1)
+            self.assertIn("active_model", r1)
+            self.assertEqual(len(r1["fit_matrix"]), 2)
+            self.assertEqual(mock_probe.call_count, 1)
+
+            # Second rapid call hits 5-second cache
+            c2, r2 = self._req("/api/hardware/model_workbench?profile=max_context")
+            self.assertEqual(c2, 200)
+            self.assertTrue(r2["cached"])
+            self.assertEqual(r2["profile"], "max_context")
+            self.assertEqual(mock_probe.call_count, 1)
+
+            # Explicit refresh=1 bypasses cache
+            c3, r3 = self._req("/api/hardware/model_workbench?refresh=1")
+            self.assertEqual(c3, 200)
+            self.assertFalse(r3["cached"])
+            self.assertEqual(mock_probe.call_count, 2)
+
+            # POST /api/system/optimize_memory invalidates cache
+            c_opt, r_opt = self._req("/api/system/optimize_memory", method="POST", payload={"stop_all_engines": True})
+            self.assertEqual(c_opt, 200)
+            self.assertTrue(r_opt["success"])
+
+            c4, r4 = self._req("/api/hardware/model_workbench")
+            self.assertEqual(c4, 200)
+            self.assertFalse(r4["cached"])
+            self.assertEqual(mock_probe.call_count, 3)
+
+        # 4. UI contract: unified slide-over drawer present, fragmented controls retired
+        ui_html = (_ROOT_DIR / "desktop" / "ui" / "index.html").read_text(encoding="utf-8")
+        ui_js = (_ROOT_DIR / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
+        for required_id in (
+            'id="model-hardware-drawer"',
+            'id="workbench-tab-models"',
+            'id="workbench-tab-diagnostics"',
+            'id="workbench-preflight-banner"',
+            'id="btn-workbench-free-and-activate"',
+            'id="btn-workbench-proceed-anyway"',
+            'id="btn-settings-open-workbench"',
+        ):
+            self.assertIn(required_id, ui_html)
+        for retired_id in (
+            'id="memory-optimizer-modal"',
+            'id="btn-models-optimize-ram"',
+            'id="btn-reclaim-hw-mem"',
+            'id="hw-resource-inline-panel"',
+        ):
+            self.assertNotIn(retired_id, ui_html)
+        self.assertIn("/api/hardware/model_workbench", ui_js)
+        self.assertIn("/api/models/preflight_fit", ui_js)
+
 
 if __name__ == "__main__":
     unittest.main()
