@@ -21,9 +21,13 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 if __package__ == "research":
-    from research import hardware_deep_probe, hardware_telemetry, ingest, model_family_spec, model_resource_manager
+    from research import (
+        hardware_telemetry,
+        ingest,
+        model_family_spec,
+        model_resource_manager,
+    )
 else:
-    import hardware_deep_probe
     import hardware_telemetry
     import ingest
     import model_family_spec

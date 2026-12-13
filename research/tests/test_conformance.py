@@ -18,7 +18,13 @@ from ingest import (
     wrap_untrusted_envelope,
 )
 from net_guard import UrlRejected, validate_url
-from value_codec import CodecError, decode_envelope_json, decode_value, encode_value, get_codec_policy
+from value_codec import (
+    CodecError,
+    decode_envelope_json,
+    decode_value,
+    encode_value,
+    get_codec_policy,
+)
 from verify_loop import extract_example_assertions, verify_verdict_frame
 
 DIR = conformance.OUT_DIR

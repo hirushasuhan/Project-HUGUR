@@ -17,12 +17,12 @@ The tier policy constants below are the single source of truth. The docs
 
 from __future__ import annotations
 
+import ctypes
+import logging
 import os
 import sys
 import time
-import ctypes
-import logging
-from dataclasses import dataclass, field, asdict
+from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
 _log = logging.getLogger(__name__)
@@ -247,7 +247,8 @@ class HardwareTelemetry:
                 idle, kern, user = wintypes.FILETIME(), wintypes.FILETIME(), wintypes.FILETIME()
                 if not kernel32.GetSystemTimes(ctypes.byref(idle), ctypes.byref(kern), ctypes.byref(user)):
                     return None
-                to_int = lambda ft: (ft.dwHighDateTime << 32) | ft.dwLowDateTime
+                def to_int(ft):
+                    return (ft.dwHighDateTime << 32) | ft.dwLowDateTime
                 i, k, u = to_int(idle), to_int(kern), to_int(user)
                 return i, k + u  # kernel time already includes idle time
             if self.is_linux:
@@ -319,7 +320,8 @@ class HardwareTelemetry:
 
 def format_snapshot(snap: Dict[str, Any]) -> str:
     b: HardwareBudget = snap["budget"]
-    na = lambda v, unit="": "n/a" if v is None else f"{v}{unit}"
+    def na(v, unit=""):
+        return "n/a" if v is None else f"{v}{unit}"
     batt = snap["battery"]
     batt_s = "none (desktop / unreadable)" if batt is None else f"{na(batt['percent'], '%')} ({'AC' if batt['on_ac'] else 'battery'})"
     return "\n".join([

@@ -41,9 +41,9 @@ _DIR = os.path.dirname(os.path.abspath(__file__))
 if _DIR not in sys.path:
     sys.path.insert(0, _DIR)
 
-import pai
-from eval_sets.hidden_tests.test_coding_tasks import HIDDEN_TESTS
-from sandbox import get_sandbox, is_sandbox_supported
+import pai  # noqa: E402
+from eval_sets.hidden_tests.test_coding_tasks import HIDDEN_TESTS  # noqa: E402
+from sandbox import get_sandbox  # noqa: E402
 
 
 class EvalSetIntegrityError(Exception):
@@ -284,7 +284,9 @@ def run_hidden_tests(
         import_stmt = "from test_coding_tasks import HIDDEN_TESTS"
     else:
         try:
-            from eval_sets.hidden_tests.test_coding_tasks_holdout import HIDDEN_TESTS_HOLDOUT
+            from eval_sets.hidden_tests.test_coding_tasks_holdout import (
+                HIDDEN_TESTS_HOLDOUT,
+            )
             tests_for_task = HIDDEN_TESTS_HOLDOUT.get(task_id, [])
         except Exception:
             tests_for_task = []
@@ -1169,8 +1171,6 @@ def _compute_group_metrics(records: List[EvalRecord], arm: str, model: str) -> D
     mean_rep3 = sum(s["pass_at_1_repair3_rate"] for s in per_repeat_stats) / len(per_repeat_stats) if per_repeat_stats else 0.0
     mean_fa = sum(s["false_accept_rate"] for s in per_repeat_stats) / len(per_repeat_stats) if per_repeat_stats else 0.0
     mean_fr = sum(s["false_reject_rate"] for s in per_repeat_stats) / len(per_repeat_stats) if per_repeat_stats else 0.0
-    mean_infra = sum(s["infra_failures_rate"] for s in per_repeat_stats) / len(per_repeat_stats) if per_repeat_stats else 0.0
-    mean_pre_sol = sum(s["pre_solution_rejections_rate"] for s in per_repeat_stats) / len(per_repeat_stats) if per_repeat_stats else 0.0
 
     return {
         "arm": arm,
@@ -1329,7 +1329,7 @@ def run_eval_suite(
     Verifies frozen dataset hashes at startup.
     Supports gated production pipeline or gate-off baseline arm.
     """
-    root = find_project_root()
+    find_project_root()
     # 1. Startup hash verification
     verify_eval_set_hashes()
 

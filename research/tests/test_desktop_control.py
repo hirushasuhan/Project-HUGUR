@@ -6,7 +6,6 @@ import contextlib
 import io
 import json
 import sys
-import threading
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -15,9 +14,10 @@ RESEARCH_DIR = Path(__file__).resolve().parent.parent
 if str(RESEARCH_DIR) not in sys.path:
     sys.path.insert(0, str(RESEARCH_DIR))
 
-import automation as auto_mod
-import desktop_control as dc_mod
-import desktop_orchestrator as orch_mod
+import automation as auto_mod  # noqa: E402
+import desktop_control as dc_mod  # noqa: E402
+import desktop_orchestrator as orch_mod  # noqa: E402
+
 PermissionDenied = dc_mod.PermissionDenied
 
 

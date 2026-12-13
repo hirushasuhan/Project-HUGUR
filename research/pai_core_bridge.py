@@ -28,6 +28,8 @@ try:
 except ImportError:
     from subprocess_win32 import no_window_kwargs
 
+import time
+
 from ingest import (
     DEFAULT_JUNK_DIR_PATTERNS,
     DEFAULT_MAX_DEPTH,
@@ -43,34 +45,55 @@ from ingest import (
     IngestionReport,
     _has_lone_surrogates,
     _is_invalid_filename,
-    assemble_untrusted_context,
+)
+from ingest import (
     defang_envelope_markers as py_defang_envelope_markers,
-    format_untrusted_context,
-    generate_envelope_nonce,
+)
+from ingest import (
     get_ingest_limits as py_get_ingest_limits,
+)
+from ingest import (
     ingest_file as py_ingest_file,
+)
+from ingest import (
     ingest_folder as py_ingest_folder,
+)
+from ingest import (
     is_junk_dir as py_is_junk_dir,
+)
+from ingest import (
     is_secret_file as py_is_secret_file,
+)
+from ingest import (
     sanitize_header as py_sanitize_header,
+)
+from ingest import (
     sanitize_terminal_output as py_sanitize_terminal_output,
+)
+from ingest import (
     sanitize_text_content as py_sanitize_text_content,
+)
+from ingest import (
     scan_secret_content as py_scan_secret_content,
+)
+from ingest import (
     wrap_untrusted_envelope as py_wrap_untrusted_envelope,
 )
 from value_codec import (
     CodecError,
+)
+from value_codec import (
     decode_envelope_json as py_decode_envelope_json,
+)
+from value_codec import (
     decode_value as py_decode_value,
 )
 from verify_loop import (
     extract_example_assertions as py_extract_example_assertions,
+)
+from verify_loop import (
     verify_verdict_frame as py_verify_verdict_frame,
 )
-
-import time
-from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
 
 try:
     from research.subprocess_win32 import no_window_kwargs

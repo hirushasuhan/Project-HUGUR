@@ -21,7 +21,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT / "tools") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "tools"))
 
-from check_pins import check_pin_consistency, main as check_pins_main
+from check_pins import check_pin_consistency  # noqa: E402
+from check_pins import main as check_pins_main  # noqa: E402
 
 
 class TestCheckPins(unittest.TestCase):

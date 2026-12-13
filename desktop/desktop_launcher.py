@@ -14,7 +14,6 @@ import sys
 import threading
 import time
 import urllib.request
-import webbrowser
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from typing import Optional, Tuple
@@ -108,9 +107,9 @@ def start_bridge_server() -> Tuple[bool, Optional[ThreadingHTTPServer], int, str
     """Start bridge server if not already active. Returns (ok, server_instance, port, token)."""
     try:
         try:
-            from desktop.bridge_server import HOST, PAIBridgeHandler, PAI_BRIDGE_TOKEN
+            from desktop.bridge_server import HOST, PAI_BRIDGE_TOKEN, PAIBridgeHandler
         except ImportError:
-            from bridge_server import HOST, PAIBridgeHandler, PAI_BRIDGE_TOKEN
+            from bridge_server import HOST, PAI_BRIDGE_TOKEN, PAIBridgeHandler
 
         # Bind ephemeral port on loopback
         server = ThreadingHTTPServer((HOST, 0), PAIBridgeHandler)

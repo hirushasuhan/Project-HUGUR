@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import sys
 import tempfile
 import unittest
@@ -15,6 +14,7 @@ import context_engine
 import conversation_dag
 import thinking_engine
 import topic_router
+
 from desktop.bridge_server import ChatJobManager, PAIBridgeHandler
 
 

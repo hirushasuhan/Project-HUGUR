@@ -48,11 +48,11 @@ def validate_version(ver_str: str) -> tuple[str, str, bool]:
     match = SEMVER_REGEX.match(ver_str.strip())
     if not match:
         sys.exit(f"❌ Error: Invalid semantic version format '{ver_str}'. Expected format: X.Y.Z or X.Y.Z-beta.N")
-    
+
     clean_ver = ver_str.strip().lstrip("vV")
     prerelease = match.group("prerelease")
     is_prerelease = bool(prerelease)
-    
+
     inferred_channel = "beta" if is_prerelease else "stable"
     return clean_ver, inferred_channel, is_prerelease
 
@@ -178,8 +178,8 @@ def main() -> None:
             print("     - UI assets & bridge server bundle")
             print("  2. Payload packaging (pai-desktop-win-x64.zip, manifest.json, SHA256SUMS.txt)")
             print(f"  3. Automatic publishing to GitHub Releases (prerelease={is_prerelease})")
-            print(f"\n🔗 Monitor release progress at:")
-            print(f"   https://github.com/hirushasuhan/Project-HUGUR/actions")
+            print("\n🔗 Monitor release progress at:")
+            print("   https://github.com/hirushasuhan/Project-HUGUR/actions")
             print(f"   https://github.com/hirushasuhan/Project-HUGUR/releases/tag/{tag_name}")
         else:
             print(f"❌ Error pushing tag: {push_res.stderr.strip()}")

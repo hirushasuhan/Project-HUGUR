@@ -32,19 +32,15 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from config import (
-    get_default_config_dir,
     get_machine_profile_path,
-    get_user_config_path,
     load_machine_profile,
-    load_user_config,
     save_machine_profile,
-    validate_machine_profile,
 )
 from hardware_telemetry import HardwareTelemetry
 from router import ModelRouter
@@ -346,12 +342,12 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     try:
         from pai_core_bridge import (
             CoreBridgeUnavailableError,
-            get_ingest_limits,
             find_core_binary,
-            get_core_binary_hash,
-            is_rust_core_enabled,
-            is_python_fallback_forced,
             get_bridge_mode,
+            get_core_binary_hash,
+            get_ingest_limits,
+            is_python_fallback_forced,
+            is_rust_core_enabled,
         )
         try:
             bin_path = find_core_binary()
@@ -510,13 +506,12 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     # Core bridge shadow discrepancy diagnostic
     try:
         from pai_core_bridge import (
-            PAI_USE_RUST_CORE,
+            get_shadow_discrepancies,
+            get_shadow_stats,
+            get_shadow_telemetry_summary,
             is_python_fallback_forced,
             is_rust_core_enabled,
             is_shadow_compare_enabled,
-            get_shadow_stats,
-            get_shadow_telemetry_summary,
-            get_shadow_discrepancies,
         )
         bridge_mode = get_bridge_mode()
         if not core_bridge_ok:
@@ -602,7 +597,10 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     all_passed = all(ch["passed"] for ch in checks_table)
 
     try:
-        from pai_core_bridge import get_shadow_telemetry_summary, get_shadow_discrepancies
+        from pai_core_bridge import (
+            get_shadow_discrepancies,
+            get_shadow_telemetry_summary,
+        )
         shadow_summary = get_shadow_telemetry_summary()
         shadow_discrepancies_list = get_shadow_discrepancies()
     except Exception:
@@ -1125,16 +1123,24 @@ def call_model_generate(
     # 1. Check for 3rd-Party Cloud AI model selection
     try:
         try:
-            from research.cloud_ai import is_cloud_model, query_cloud_ai, get_active_cloud_provider
+            from research.cloud_ai import (
+                get_active_cloud_provider,
+                is_cloud_model,
+                query_cloud_ai,
+            )
         except ModuleNotFoundError:
-            from cloud_ai import is_cloud_model, query_cloud_ai, get_active_cloud_provider
+            from cloud_ai import (
+                get_active_cloud_provider,
+                is_cloud_model,
+                query_cloud_ai,
+            )
 
         if is_cloud_model(model_name):
             ok_cloud, reply_cloud = query_cloud_ai(prompt, model=model_name, timeout=timeout)
             if ok_cloud:
                 return _truncate_repetitive_loops(reply_cloud)
             raise RuntimeError(f"Cloud AI generation failed: {reply_cloud}")
-    except Exception as c_err:
+    except Exception:
         if "is_cloud_model" in locals() and is_cloud_model(model_name):
             raise
 
@@ -1211,7 +1217,10 @@ def call_model_generate(
             # Failover to 3rd-Party Cloud AI if configured
             try:
                 try:
-                    from research.cloud_ai import get_active_cloud_provider, query_cloud_ai
+                    from research.cloud_ai import (
+                        get_active_cloud_provider,
+                        query_cloud_ai,
+                    )
                 except ModuleNotFoundError:
                     from cloud_ai import get_active_cloud_provider, query_cloud_ai
                 cloud_prov = get_active_cloud_provider()
@@ -1442,11 +1451,9 @@ def cmd_code(args) -> int:
     from verify_loop import (
         FrozenTestSuite,
         TestExecutionResult,
-        TestMutationError,
         TestSyntaxError,
         VacuousTestError,
         VerifyLoop,
-        extract_example_assertions,
         sanitize_untrusted_diagnostics,
         stage_artifacts,
         stage_unverified_artifact,
@@ -1898,7 +1905,6 @@ def cmd_analyze(args) -> int:
 
     from pai_core_bridge import (
         assemble_untrusted_context,
-        format_untrusted_context,
         generate_envelope_nonce,
         ingest_folder,
         sanitize_terminal_output,
@@ -2337,6 +2343,7 @@ def cmd_docs(args) -> int:
     import csv
     import io
     import random
+
     from pai_core_bridge import (
         generate_envelope_nonce,
         ingest_file,
@@ -2629,7 +2636,7 @@ def cmd_docs(args) -> int:
 
     # 6. Prompt assembly with cryptographic nonce envelope
     nonce = generate_envelope_nonce()
-    clean_target_path = sanitize_header(target_file)
+    sanitize_header(target_file)
     clean_base_name = sanitize_header(os.path.basename(target_file))
     wrapped_doc = wrap_untrusted_envelope(
         doc_content_text,
@@ -2845,10 +2852,9 @@ def cmd_forecast(args) -> int:
         print("Sandbox execution boundary verified fail-closed.")
 
     from forecast_engine import (
-        run_forecast_pipeline,
         InsufficientDataError,
         MalformedDataError,
-        ForecastError,
+        run_forecast_pipeline,
     )
     from ingest import (
         generate_envelope_nonce,
@@ -3341,29 +3347,27 @@ def cmd_chat(args) -> int:
             pass
 
     try:
+        from auto_memory import AutoMemoryManager, detect_memory_intent
+        from stylometry import StylometryAnalyzer
         from thinking_engine import (
             assess_temporal_stability,
             detect_puzzle_or_constraints,
             enforce_commonmark_compliance,
+            evaluate_clarification_vs_assumption,
             format_cognitive_system_prompt,
             parse_thinking_response,
-            evaluate_clarification_vs_assumption,
-            quarantine_untrusted_input,
         )
-        from auto_memory import AutoMemoryManager, detect_memory_intent
-        from stylometry import StylometryAnalyzer
     except ImportError:
+        from research.auto_memory import AutoMemoryManager, detect_memory_intent
+        from research.stylometry import StylometryAnalyzer
         from research.thinking_engine import (
             assess_temporal_stability,
             detect_puzzle_or_constraints,
             enforce_commonmark_compliance,
+            evaluate_clarification_vs_assumption,
             format_cognitive_system_prompt,
             parse_thinking_response,
-            evaluate_clarification_vs_assumption,
-            quarantine_untrusted_input,
         )
-        from research.auto_memory import AutoMemoryManager, detect_memory_intent
-        from research.stylometry import StylometryAnalyzer
 
     # Check auto-memory intent (Anthropic Cowork auto-memory pattern)
     mem_mgr = AutoMemoryManager()
@@ -3546,11 +3550,11 @@ def cmd_chat(args) -> int:
         print(json.dumps(payload, indent=2))
     else:
         if think_trace and os.environ.get("PAI_SHOW_THINKING") == "1":
-            from shell import colorize, should_enable_color, CYAN
+            from shell import CYAN, colorize, should_enable_color
             print(colorize(f"--- [Thinking Trace] ---\n{think_trace}\n------------------------\n", CYAN, should_enable_color()))
         print(sanitize_terminal_output(formatted_reply.strip()))
         if time_sensitive:
-            from shell import colorize, should_enable_color, YELLOW
+            from shell import YELLOW, colorize, should_enable_color
             colored_notice = colorize(f"\nNotice: {TIME_SENSITIVE_NOTICE}", YELLOW, should_enable_color())
             print(colored_notice)
     return 0
@@ -3769,7 +3773,7 @@ def cmd_council(args: argparse.Namespace) -> int:
     models_list = [m.strip() for m in models_arg.split(",") if m.strip()] if models_arg else None
 
     if not getattr(args, "json", False) and os.environ.get("PAI_SHELL_ACTIVE") != "1":
-        print(f"🏛️ Convening HUGUR Model Council...")
+        print("🏛️ Convening HUGUR Model Council...")
 
     runner = ModelCouncilRunner()
     result = runner.run(prompt=prompt, models=models_list)
@@ -3792,23 +3796,23 @@ def cmd_cloud(args) -> int:
     """Manages 3rd-party Cloud AI providers, keys, and quota status."""
     try:
         from cloud_ai import (
+            add_provider_key,
             format_cloud_status,
             list_available_cloud_models,
-            add_provider_key,
+            load_cloud_config,
             remove_provider_key,
             set_active_cloud_model,
             test_provider_connection,
-            load_cloud_config,
         )
     except ImportError:
         from research.cloud_ai import (
+            add_provider_key,
             format_cloud_status,
             list_available_cloud_models,
-            add_provider_key,
+            load_cloud_config,
             remove_provider_key,
             set_active_cloud_model,
             test_provider_connection,
-            load_cloud_config,
         )
 
     action = getattr(args, "cloud_action", "status")

@@ -41,13 +41,13 @@ from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from hardware_telemetry import HardwareBudget, HardwareTelemetry
 from config import (
     get_machine_profile_path,
     get_user_config_path,
     load_machine_profile,
     load_user_config,
 )
+from hardware_telemetry import HardwareBudget, HardwareTelemetry
 
 DEFAULT_SINGLISH_THRESHOLD = 1.2
 

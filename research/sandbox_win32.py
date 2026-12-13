@@ -16,7 +16,6 @@ Infrastructure and OS-boundary errors are always propagated to callers.
 from __future__ import annotations
 
 import ctypes
-from ctypes import wintypes
 import logging
 import os
 import shutil
@@ -25,8 +24,9 @@ import sys
 import tempfile
 import time
 import uuid
+from ctypes import wintypes
 from dataclasses import dataclass
-from typing import Any, Dict, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 _log = logging.getLogger(__name__)
 

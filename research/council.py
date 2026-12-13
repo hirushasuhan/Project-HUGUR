@@ -18,10 +18,9 @@ from __future__ import annotations
 import json
 import os
 import re
-import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -70,7 +69,8 @@ class ModelCouncilRunner:
             except ModuleNotFoundError:
                 from cloud_ai import is_cloud_model
         except Exception:
-            is_cloud_model = lambda m: False
+            def is_cloud_model(m):
+                return False
 
         if active_model:
             if is_cloud_model(active_model):
@@ -131,7 +131,8 @@ class ModelCouncilRunner:
                 from pai import call_model_generate
             except ImportError:
                 from research.pai import call_model_generate
-            gen_callable = lambda m, p: call_model_generate(model_name=m, prompt=p, timeout=120.0)
+            def gen_callable(m, p):
+                return call_model_generate(model_name=m, prompt=p, timeout=120.0)
         else:
             gen_callable = generator_fn
 
@@ -434,7 +435,7 @@ class ModelCouncilRunner:
     ) -> str:
         """Formats the result into the Perplexity Model Council production format."""
         lines = [
-            f"# HUGUR Model Council: Deliberation Report",
+            "# HUGUR Model Council: Deliberation Report",
             f"**Query:** *{prompt}*",
             f"**Council Lineup:** {', '.join(models)}",
             "",

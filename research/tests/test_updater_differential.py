@@ -21,8 +21,8 @@ import pai_core_bridge
 from updater import (
     MANIFEST,
     SIGNATURE,
-    UpdateRejected,
     Updater,
+    UpdateRejected,
     build_manifest,
 )
 
@@ -91,8 +91,10 @@ class TestEd25519Differential(unittest.TestCase):
     def test_differential_against_cryptography(self):
         """Cross-checks known-answer vectors independently against OpenSSL via cryptography package."""
         try:
-            from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
             from cryptography.exceptions import InvalidSignature
+            from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+                Ed25519PublicKey,
+            )
         except ImportError:
             raise unittest.SkipTest("cryptography package not installed")
 

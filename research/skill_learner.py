@@ -934,7 +934,7 @@ class SkillDistiller:
                 if isinstance(item, dict) and item.get("task")
             ]
             t_deliv = [str(d) for d in (task_summary.get("deliverables") or []) if str(d).strip()]
-            t_logs = [str(l.get("message") or l) if isinstance(l, dict) else str(l) for l in (task_summary.get("logs") or [])[-8:]]
+            t_logs = [str(entry.get("message") or entry) if isinstance(entry, dict) else str(entry) for entry in (task_summary.get("logs") or [])[-8:]]
             primary_goal = primary_goal or f"{t_title}: {t_goal}".strip(": ")
             segments.append(
                 "\n".join(

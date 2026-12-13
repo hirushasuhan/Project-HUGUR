@@ -18,8 +18,7 @@ import re
 import threading
 import time
 from collections import OrderedDict
-from typing import Any, Dict, List, Optional, Sequence, Tuple
-
+from typing import Any, Dict, List, Optional, Tuple
 
 _ANOMALY_RE = re.compile(
     r"\b(fatal|error|err|exception|traceback|failed|failure|critical|panic|denied|blocked|"

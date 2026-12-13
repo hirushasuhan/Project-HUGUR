@@ -10,11 +10,11 @@ Validates:
 7. Graceful degradation: Equal RAM budget adoption comparisons (fit-aware selection, no unmeasured quality claim)
 """
 
-from datetime import datetime, timedelta, timezone
 import json
 import os
 import sys
 import unittest
+from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -320,6 +320,7 @@ class TestModelRouter(unittest.TestCase):
     def test_machine_profile_calibration_priority(self):
         """ADR-010: Router prioritizes empirical machine profile calibration over card priors."""
         import tempfile
+
         from config import save_machine_profile
 
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -359,6 +360,7 @@ class TestModelRouter(unittest.TestCase):
     def test_machine_profile_uncalibrated_conservative_multiplier(self):
         """ADR-010: Uncalibrated models apply 1.5x multiplier + 512MB headroom."""
         import tempfile
+
         from config import save_machine_profile
 
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -415,6 +417,7 @@ class TestModelRouter(unittest.TestCase):
     def test_user_config_allow_list_and_preference(self):
         """User configuration allow_models filter and preferred_models priority."""
         import tempfile
+
         from config import save_user_config
 
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -480,6 +483,7 @@ class TestModelRouter(unittest.TestCase):
         and record 'CALIBRATION_IMPLAUSIBLE'.
         """
         import tempfile
+
         from config import save_machine_profile
 
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -538,6 +542,7 @@ class TestModelRouter(unittest.TestCase):
         is rejected/ignored, router runs in uncalibrated mode.
         """
         import tempfile
+
         from config import save_machine_profile
 
         with tempfile.TemporaryDirectory() as tmpdir:

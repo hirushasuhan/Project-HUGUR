@@ -23,7 +23,6 @@ import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
-from unittest.mock import MagicMock, patch
 
 RESEARCH_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = RESEARCH_DIR.parent
@@ -32,14 +31,21 @@ if str(REPO_ROOT) not in sys.path:
 if str(RESEARCH_DIR) not in sys.path:
     sys.path.insert(0, str(RESEARCH_DIR))
 
-from research.cloud_ai import (
+from desktop.bridge_server import (  # noqa: E402
+    PAI_BRIDGE_TOKEN,
+    PAIBridgeHandler,
+    _update_manager,
+    get_current_model,
+    set_current_model,
+)
+from research.cloud_ai import (  # noqa: E402
     generate_image_cloud,
     query_cloud_ai,
     run_model_fusion,
     test_provider_connection,
 )
-from research.fact_checker import verify_text_claims
-from research.internet_service import (
+from research.fact_checker import verify_text_claims  # noqa: E402
+from research.internet_service import (  # noqa: E402
     fetch_live_weather,
     fetch_url_text,
     geocode_location,
@@ -47,14 +53,6 @@ from research.internet_service import (
     is_internet_enabled,
     search_web,
     set_internet_enabled,
-)
-import desktop.bridge_server as bridge_server
-from desktop.bridge_server import (
-    PAIBridgeHandler,
-    PAI_BRIDGE_TOKEN,
-    _update_manager,
-    get_current_model,
-    set_current_model,
 )
 
 

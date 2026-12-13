@@ -11,8 +11,6 @@ Orchestrates Google Antigravity IDE and headless `agy` CLI agent execution:
 
 from __future__ import annotations
 
-import io
-import json
 import os
 import re
 import shutil
@@ -24,7 +22,6 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 try:
     from research import ingest
-    from research.subprocess_win32 import no_window_kwargs
     from research.capabilities import (
         Grant,
         PermissionDenied,
@@ -33,9 +30,9 @@ try:
         ToolBroker,
         ToolRequest,
     )
+    from research.subprocess_win32 import no_window_kwargs
 except ModuleNotFoundError:
     import ingest
-    from subprocess_win32 import no_window_kwargs
     from capabilities import (
         Grant,
         PermissionDenied,
@@ -44,6 +41,7 @@ except ModuleNotFoundError:
         ToolBroker,
         ToolRequest,
     )
+    from subprocess_win32 import no_window_kwargs
 
 
 def make_antigravity_broker(
@@ -497,7 +495,7 @@ def run_antigravity_continuous_task(
         if missing_refs:
             _emit(stream, f"  ⚠️ Missing referenced file(s): {', '.join(missing_refs)}. Prompting agent to create them...")
             current_prompt = (
-                f"The following files are referenced in your project but are missing from disk:\n"
+                "The following files are referenced in your project but are missing from disk:\n"
                 + "\n".join(f"- {ref}" for ref in missing_refs)
                 + f"\nPlease create and fully implement these files now for '{raw}'."
             )

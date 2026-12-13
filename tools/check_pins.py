@@ -27,12 +27,12 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from packaging.build_payload import (
+from packaging.build_payload import (  # noqa: E402
     EXPECTED_BINARY_SHA256,
     EXPECTED_CORE_TREE,
     EXPECTED_RESEARCH_TREE,
 )
-from tools.check_n_plus_1 import (
+from tools.check_n_plus_1 import (  # noqa: E402
     PINNED_BINARY_SHA256,
     PINNED_CORE_TREE,
     PINNED_RESEARCH_TREE,

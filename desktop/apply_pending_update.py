@@ -19,7 +19,6 @@ import zipfile
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
-
 _MAX_UNCOMPRESSED_ZIP_BYTES = 250 * 1024 * 1024  # 250 MiB zip-bomb cap
 
 
@@ -278,9 +277,9 @@ def check_and_apply_pending() -> bool:
             return False
         try:
             try:
-                from research.updater import Updater, UpdateRejected
+                from research.updater import Updater
             except ImportError:
-                from updater import Updater, UpdateRejected
+                from updater import Updater
             updater = Updater(str(trust_root), str(pai_dir), product="pai-desktop")
             if is_dir:
                 updater.verify_release(staged_path, check_rollback=True)

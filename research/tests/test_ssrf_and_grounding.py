@@ -6,7 +6,6 @@ import http.server
 import inspect
 import json
 import os
-import re
 import shutil
 import socketserver
 import tempfile

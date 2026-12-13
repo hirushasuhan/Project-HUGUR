@@ -19,7 +19,6 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 if __package__:
     from . import ingest
-    from .subprocess_win32 import no_window_kwargs
     from .capabilities import (
         Grant,
         PermissionDenied,
@@ -28,9 +27,9 @@ if __package__:
         ToolBroker,
         ToolRequest,
     )
+    from .subprocess_win32 import no_window_kwargs
 else:
     import ingest
-    from subprocess_win32 import no_window_kwargs
     from capabilities import (
         Grant,
         PermissionDenied,
@@ -39,6 +38,7 @@ else:
         ToolBroker,
         ToolRequest,
     )
+    from subprocess_win32 import no_window_kwargs
 
 
 _DEFAULT_TIMEOUT_SEC = 12.0

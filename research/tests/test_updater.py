@@ -7,7 +7,14 @@ import unittest
 
 import _bootstrap  # noqa: F401
 import ed25519_ref
-from updater import (MANIFEST, SIGNATURE, UpdateRejected, Updater, build_manifest, trust_root_is_protected)
+from updater import (
+    MANIFEST,
+    SIGNATURE,
+    Updater,
+    UpdateRejected,
+    build_manifest,
+    trust_root_is_protected,
+)
 
 SEED = bytes(range(32))                  # TEST-ONLY key
 OTHER_SEED = bytes(range(1, 33))
@@ -36,9 +43,12 @@ class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmp, True)
-        self.trust = os.path.join(self.tmp, "trust"); os.makedirs(self.trust)
-        self.install = os.path.join(self.tmp, "install"); os.makedirs(self.install)
-        self.src = os.path.join(self.tmp, "src"); os.makedirs(self.src)
+        self.trust = os.path.join(self.tmp, "trust")
+        os.makedirs(self.trust)
+        self.install = os.path.join(self.tmp, "install")
+        os.makedirs(self.install)
+        self.src = os.path.join(self.tmp, "src")
+        os.makedirs(self.src)
         self.write_trust()
 
     def write_trust(self, revoked=False, const=CONST_SHA):
@@ -228,7 +238,8 @@ class TrustRoot(unittest.TestCase):
         try:
             self.assertTrue(trust_root_is_protected(d))
         finally:
-            os.chmod(d, 0o755); os.rmdir(d)
+            os.chmod(d, 0o755)
+            os.rmdir(d)
 
 
 class Crypto(unittest.TestCase):
@@ -247,7 +258,9 @@ class Crypto(unittest.TestCase):
 
     def test_cross_check_with_cryptography_package(self):
         try:
-            from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+            from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+                Ed25519PrivateKey,
+            )
         except ImportError:
             self.skipTest("cryptography not installed")
         for msg in (b"", b"hello", os.urandom(1000)):

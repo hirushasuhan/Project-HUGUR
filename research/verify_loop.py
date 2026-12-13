@@ -28,7 +28,6 @@ from __future__ import annotations
 import ast
 import hashlib
 import hmac
-import inspect
 import json
 import math
 import os
@@ -37,7 +36,6 @@ import secrets
 import shutil
 import stat
 import sys
-import tempfile
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
@@ -47,19 +45,14 @@ _CURR_DIR = os.path.dirname(os.path.abspath(__file__))
 if _CURR_DIR not in sys.path:
     sys.path.insert(0, _CURR_DIR)
 
-from value_codec import (
+from sandbox import get_sandbox, is_sandbox_supported  # noqa: E402
+from value_codec import (  # noqa: E402
     MAX_COLLECTION_LENGTH,
     MAX_INT64,
     MAX_ITEM_COUNT,
     MAX_RECURSION_DEPTH,
     MIN_INT64,
-    CodecError,
-    EqualityHijackError,
-    decode_value,
-    encode_value,
 )
-
-from sandbox import get_sandbox, is_sandbox_supported
 
 MAX_VERDICT_STREAM_BYTES = 1_048_576
 MAX_VERDICT_FRAME_BYTES = 262_144
@@ -1765,7 +1758,6 @@ else:
                 # Driver did not produce authenticated verdict! (e.g. timeout or fatal crash)
                 discovered = 0
                 executed = 0
-                passed_c = 0
                 failed_c = 0
                 errors_c = 1
                 failures_l = [{
@@ -1879,7 +1871,6 @@ else:
             session_nonce = verdict_data.get("session_nonce")
             discovered = verdict_data.get("discovered", 0)
             executed = verdict_data.get("executed", 0)
-            passed_c = verdict_data.get("passed", 0)
             failed_c = verdict_data.get("failed", 0)
             errors_c = verdict_data.get("errors", 0)
             failures_l = verdict_data.get("failures", [])

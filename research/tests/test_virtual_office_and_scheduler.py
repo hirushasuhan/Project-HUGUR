@@ -275,6 +275,7 @@ class TestVirtualOfficeAndScheduler(unittest.TestCase):
     def test_dev_server_port_detection_and_preview_loopback_policy(self):
         import threading
         from http.server import BaseHTTPRequestHandler, HTTPServer
+
         from research import terminal_executor
 
         class _MockPage(BaseHTTPRequestHandler):
@@ -321,6 +322,7 @@ class TestVirtualOfficeAndScheduler(unittest.TestCase):
         import io
         import webbrowser
         from unittest.mock import patch
+
         from desktop import bridge_server
         from research import automation
 
@@ -374,12 +376,12 @@ class TestVirtualOfficeAndScheduler(unittest.TestCase):
             self.assertFalse(ok_bad)
 
     def test_static_preview_entry_discovery_security_and_negative_controls(self):
-        import io
         import json
         import urllib.error
         import urllib.request
         import webbrowser
         from unittest.mock import patch
+
         from desktop import bridge_server
 
         with tempfile.TemporaryDirectory() as td:
@@ -412,9 +414,9 @@ class TestVirtualOfficeAndScheduler(unittest.TestCase):
             ctx.exception.close()
 
             # 3. /api/desktop/open_preview rejects external SSRF URL & uses Win32 loopback startfile fallback cleanly
-            from http.server import ThreadingHTTPServer
             import http.client
             import threading
+            from http.server import ThreadingHTTPServer
 
             srv = ThreadingHTTPServer(("127.0.0.1", 0), bridge_server.PAIBridgeHandler)
             port = srv.server_address[1]

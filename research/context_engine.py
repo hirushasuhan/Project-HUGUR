@@ -21,7 +21,13 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 if __package__ == "research":
-    from research import crash_reasoning_mcp, ingest, mcp_hub, model_resource_manager, prompt_optimizer
+    from research import (
+        crash_reasoning_mcp,
+        ingest,
+        mcp_hub,
+        model_resource_manager,
+        prompt_optimizer,
+    )
     from research.capabilities import PermissionDenied, ToolRequest
     from research.thinking_engine import ContextBudget
 else:

@@ -36,7 +36,6 @@ from __future__ import annotations
 import argparse
 import collections
 import datetime
-import hashlib
 import http.client
 import json
 import logging
@@ -1041,7 +1040,7 @@ class PullProgressTracker:
     def total_completed(self) -> int:
         if not self.layers:
             return 0
-        return sum(l["completed"] for l in self.layers.values())
+        return sum(layer["completed"] for layer in self.layers.values())
 
     @property
     def total_expected(self) -> int:
@@ -1049,7 +1048,7 @@ class PullProgressTracker:
         # use catalog known_total_bytes strictly as an initial estimate before layers arrive.
         layer_sum = 0
         if self.layers:
-            layer_sum = sum(l.get("total", 0) for l in self.layers.values() if l.get("total", 0) > 0)
+            layer_sum = sum(layer.get("total", 0) for layer in self.layers.values() if layer.get("total", 0) > 0)
 
         if self.known_total_bytes and self.known_total_bytes > 0:
             return max(self.known_total_bytes, layer_sum)

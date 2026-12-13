@@ -77,7 +77,7 @@ def package_release(version: str, channel: str, output_dir: Path) -> None:
     desktop_bin = find_binary(desktop_candidates, "hugur-desktop.exe / pai-desktop.exe")
     if not desktop_bin:
         raise FileNotFoundError(
-            f"Could not find hugur-desktop.exe or pai-desktop.exe in any expected path:\n"
+            "Could not find hugur-desktop.exe or pai-desktop.exe in any expected path:\n"
             + "\n".join(str(p) for p in desktop_candidates)
         )
     shutil.copy2(desktop_bin, staging_dir / "hugur-desktop.exe")
@@ -145,7 +145,6 @@ def package_release(version: str, channel: str, output_dir: Path) -> None:
         shutil.copy2(hugur_core_bin, bin_dir / "hugur-core.exe")
 
     try:
-        packaging_dir = REPO_ROOT / "packaging"
         if str(REPO_ROOT) not in sys.path:
             sys.path.insert(0, str(REPO_ROOT))
         from packaging.build_launcher import build_launcher

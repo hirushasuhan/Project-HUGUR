@@ -3,13 +3,13 @@
 import sys
 import unittest
 from pathlib import Path
-from unittest.mock import patch, MagicMock
+from unittest.mock import MagicMock, patch
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from desktop.bridge_server import (
+from desktop.bridge_server import (  # noqa: E402
     ensure_ollama_server,
     get_system_preflight,
 )

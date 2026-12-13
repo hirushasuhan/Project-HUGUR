@@ -21,10 +21,9 @@ import sys
 import time
 import urllib.parse
 import urllib.request
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path, PureWindowsPath
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 try:
     from research import ast_guard, ingest, net_guard
@@ -50,22 +49,49 @@ except ModuleNotFoundError:
     )
 
 try:
-    from research.thought_graph import SubconsciousBlackboard, ThoughtGraph
+    from research.agency_registry import (
+        build_agent_persona_context,
+        resolve_agent_mentions,
+    )
     from research.crash_reasoning_mcp import CRASHTracker
+    from research.office_control_plane import (
+        BudgetPolicy,
+        OfficeControlPlane,
+        ParaMemoryStore,
+        TicketBoard,
+    )
     from research.reasoning_engine import RadialExplorer
-    from research.thinking_engine import extract_structured_verdict, format_role_cognitive_prompt
-    from research.skill_learner import SkillDistiller, classify_nexus_runbook, format_nexus_handoff
-    from research.agency_registry import build_agent_persona_context, resolve_agent_mentions
-    from research.office_control_plane import BudgetPolicy, OfficeControlPlane, ParaMemoryStore, TicketBoard
+    from research.skill_learner import (
+        SkillDistiller,
+        classify_nexus_runbook,
+        format_nexus_handoff,
+    )
+    from research.thinking_engine import (
+        extract_structured_verdict,
+        format_role_cognitive_prompt,
+    )
+    from research.thought_graph import SubconsciousBlackboard, ThoughtGraph
 except ModuleNotFoundError:
     try:
-        from thought_graph import SubconsciousBlackboard, ThoughtGraph
-        from crash_reasoning_mcp import CRASHTracker
-        from reasoning_engine import RadialExplorer
-        from thinking_engine import extract_structured_verdict, format_role_cognitive_prompt
-        from skill_learner import SkillDistiller, classify_nexus_runbook, format_nexus_handoff
         from agency_registry import build_agent_persona_context, resolve_agent_mentions
-        from office_control_plane import BudgetPolicy, OfficeControlPlane, ParaMemoryStore, TicketBoard
+        from crash_reasoning_mcp import CRASHTracker
+        from office_control_plane import (
+            BudgetPolicy,
+            OfficeControlPlane,
+            ParaMemoryStore,
+            TicketBoard,
+        )
+        from reasoning_engine import RadialExplorer
+        from skill_learner import (
+            SkillDistiller,
+            classify_nexus_runbook,
+            format_nexus_handoff,
+        )
+        from thinking_engine import (
+            extract_structured_verdict,
+            format_role_cognitive_prompt,
+        )
+        from thought_graph import SubconsciousBlackboard, ThoughtGraph
     except ImportError:  # pragma: no cover
         SubconsciousBlackboard = None  # type: ignore
         ThoughtGraph = None  # type: ignore
@@ -111,9 +137,17 @@ def _has_usable_cloud_models() -> bool:
     """Return True if keyed, custom-configured, or zero-key cloud models are usable."""
     try:
         try:
-            from research.cloud_ai import CLOUD_PROVIDERS, has_usable_cloud_keys, load_cloud_config
+            from research.cloud_ai import (
+                CLOUD_PROVIDERS,
+                has_usable_cloud_keys,
+                load_cloud_config,
+            )
         except ModuleNotFoundError:
-            from cloud_ai import CLOUD_PROVIDERS, has_usable_cloud_keys, load_cloud_config
+            from cloud_ai import (
+                CLOUD_PROVIDERS,
+                has_usable_cloud_keys,
+                load_cloud_config,
+            )
         if has_usable_cloud_keys():
             return True
         cfg = load_cloud_config() or {}
@@ -407,7 +441,10 @@ def discover_available_models(base_url: str = "http://127.0.0.1:11434") -> List[
     discovered: List[str] = []
     try:
         try:
-            from research.local_sidecars import SidecarRuntimeManager, find_llama_server_binary
+            from research.local_sidecars import (
+                SidecarRuntimeManager,
+                find_llama_server_binary,
+            )
         except ModuleNotFoundError:
             from local_sidecars import SidecarRuntimeManager, find_llama_server_binary
         sc = SidecarRuntimeManager()
@@ -438,7 +475,7 @@ def discover_available_models(base_url: str = "http://127.0.0.1:11434") -> List[
 
 class TeamRoleModelRegistry:
     """Manages role-to-model mapping, user customization, and prioritized failovers."""
-    
+
     ROLE_PREFERENCES: Dict[str, List[str]] = {
         "project_manager": ["llama3.2:3b", "qwen3.5:4b", "llama3.2:1b"],
         "explorer": ["qwen2.5-coder:1.5b", "llama3.2:1b", "qwen3.5:4b"],
@@ -1429,9 +1466,9 @@ class MultiAgentTeam:
         )
 
         try:
-            from research.shell import CaptureStream, execute_subcommand
+            from research.shell import execute_subcommand
         except ModuleNotFoundError:
-            from shell import CaptureStream, execute_subcommand
+            from shell import execute_subcommand
 
         exec_fn = self.executor or execute_subcommand
         prev_disable_failover = os.environ.get("PAI_DISABLE_CHAT_FAILOVER")
@@ -1469,7 +1506,9 @@ class MultiAgentTeam:
                 ):
                     try:
                         try:
-                            from research.memory_optimizer import evict_ollama_loaded_models
+                            from research.memory_optimizer import (
+                                evict_ollama_loaded_models,
+                            )
                         except ModuleNotFoundError:
                             from memory_optimizer import evict_ollama_loaded_models
                         evicted = evict_ollama_loaded_models(except_model=attempt_model, timeout=2.0)
@@ -2062,7 +2101,7 @@ class MultiAgentTeam:
                 "project_manager",
                 status="WORKING",
                 progress_pct=30,
-                current_task=f"Triaging defect & routing to engineering floor",
+                current_task="Triaging defect & routing to engineering floor",
                 overall_pct=8,
             )
             self._add_role_thought("project_manager", f"Received defect report: '{bug_description[:90]}'. Dispatching team triage.")
@@ -2526,7 +2565,6 @@ class MultiAgentTeam:
             "project_manager",
             f"Runbook '{selected_runbook.get('title', 'Sprint')}' initialized. {self._execution_policy['reason']}",
         )
-        graphql_tainted = False
         effective_tainted = self.tainted or _contains_untrusted_marker(task_prompt)
 
         graph = ThoughtGraph(goal=task_prompt) if (deep_think and ThoughtGraph is not None) else None
@@ -2697,7 +2735,7 @@ class MultiAgentTeam:
             client = GraphQLClient(endpoint=ep)
             sparse_sdl = client.get_sparse_schema_summary()
             if sparse_sdl and not sparse_sdl.startswith("# Schema introspection failed:"):
-                graphql_tainted = True
+                _ = True
                 effective_tainted = True
                 results["graphql_context"] = ingest.wrap_untrusted_envelope(
                     sparse_sdl,

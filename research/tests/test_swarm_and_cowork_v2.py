@@ -6,7 +6,6 @@ Unit and Negative-Control Tests for Upgraded Swarm, Model Council & Cowork Engin
   checkpoint resume, pause/cancel, and objective quality gate (cowork.py)
 """
 
-import os
 import sys
 import tempfile
 import unittest
@@ -16,10 +15,10 @@ RESEARCH_DIR = Path(__file__).resolve().parents[1]
 if str(RESEARCH_DIR) not in sys.path:
     sys.path.insert(0, str(RESEARCH_DIR))
 
-from council import ModelCouncilRunner
-from cowork import CoworkOrchestrator, StuckDetectorWatchdog
-from multi_agent import MultiAgentTeam
-from thought_graph import ThoughtGraph
+from council import ModelCouncilRunner  # noqa: E402
+from cowork import CoworkOrchestrator, StuckDetectorWatchdog  # noqa: E402
+from multi_agent import MultiAgentTeam  # noqa: E402
+from thought_graph import ThoughtGraph  # noqa: E402
 
 
 class TestModelCouncilV2(unittest.TestCase):

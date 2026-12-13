@@ -17,7 +17,6 @@ Tests:
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import shutil
@@ -32,15 +31,13 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from packaging.build_payload import (
-    DEFAULT_PLATFORM,
+from packaging.build_payload import (  # noqa: E402
     DEFAULT_TAG,
     EXPECTED_BINARY_SHA256,
     EXPECTED_CORE_TREE,
     EXPECTED_RESEARCH_TREE,
-    RC1_RESEARCH_TREE,
     PINNED_PYTHON_VERSION,
-    PINNED_PYTHON_ZIP_SHA256,
+    RC1_RESEARCH_TREE,
     SUPPORTED_PLATFORMS,
     BinaryFormatMismatchError,
     BinaryHashMismatchError,
@@ -64,14 +61,14 @@ from packaging.build_payload import (
 
 # Import research modules read-only for ADR-005 updater compatibility verification
 sys.path.insert(0, str(REPO_ROOT / "research"))
-import datetime
-from unittest.mock import patch
-from cryptography.hazmat.primitives.asymmetric import ed25519
-import ed25519_ref
-import pai_core_bridge
-import pai_setup
-import updater
+import datetime  # noqa: E402
+from unittest.mock import patch  # noqa: E402
 
+import ed25519_ref  # noqa: E402
+import pai_core_bridge  # noqa: E402
+import pai_setup  # noqa: E402
+import updater  # noqa: E402
+from cryptography.hazmat.primitives.asymmetric import ed25519  # noqa: E402
 
 # ==============================================================================
 # Finding FZ Note: Catalog Bundling & Test Isolation Rules

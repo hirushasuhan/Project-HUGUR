@@ -16,7 +16,7 @@ import re
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 try:
     from hardware_telemetry import HardwareTelemetry
@@ -27,7 +27,10 @@ try:
     from thinking_engine import extract_structured_verdict, format_role_cognitive_prompt
     from thought_graph import ThoughtGraph, ThoughtNode, sanitize_thought_text
 except ImportError:  # pragma: no cover
-    from research.thinking_engine import extract_structured_verdict, format_role_cognitive_prompt
+    from research.thinking_engine import (
+        extract_structured_verdict,
+        format_role_cognitive_prompt,
+    )
     from research.thought_graph import ThoughtGraph, ThoughtNode, sanitize_thought_text
 
 

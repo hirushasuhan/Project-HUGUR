@@ -19,7 +19,6 @@ Hard rules enforced:
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import logging
 import os
@@ -29,25 +28,21 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from packaging.build_launcher import build_launcher, get_toolchain_info
-from packaging.build_payload import (
+from packaging.build_launcher import build_launcher, get_toolchain_info  # noqa: E402
+from packaging.build_payload import (  # noqa: E402
     DEFAULT_PLATFORM,
     DEFAULT_TAG,
     EXPECTED_BINARY_SHA256,
     EXPECTED_CORE_TREE,
-    EXPECTED_RESEARCH_TREE,
     PINNED_PYTHON_VERSION,
-    PINNED_PYTHON_ZIP_SHA256,
-    PayloadBuildError,
     build_payload,
     sha256_file,
-    verify_binary_format,
 )
 
 logger = logging.getLogger("build_installer")

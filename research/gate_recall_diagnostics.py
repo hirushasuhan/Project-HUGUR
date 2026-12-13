@@ -13,13 +13,13 @@ import argparse
 import json
 import os
 import sys
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List
 
 _DIR = os.path.dirname(os.path.abspath(__file__))
 if _DIR not in sys.path:
     sys.path.insert(0, _DIR)
 
-from verify_loop import FrozenTestSuite, VerifyLoop
+from verify_loop import FrozenTestSuite, VerifyLoop  # noqa: E402
 
 
 def load_jsonl(path: str) -> List[Dict[str, Any]]:

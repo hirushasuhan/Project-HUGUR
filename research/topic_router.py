@@ -12,7 +12,6 @@ Also guards `get_project_codebase_context()` and project-scoped skills via
 
 from __future__ import annotations
 
-import math
 import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
@@ -20,20 +19,20 @@ from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 if __package__ == "research":
     from research.conversation_dag import ConversationDAG, TopicBranch
     from research.thinking_engine import (
-        CoreferenceResolution,
-        _COREF_FILLER,
         _CONTINUATION_PHRASE_RE,
+        _COREF_FILLER,
         _STRONG_PRONOUN_RE,
+        CoreferenceResolution,
         _extract_topic_salience_terms,
         resolve_conversational_coreference,
     )
 else:
     from conversation_dag import ConversationDAG, TopicBranch
     from thinking_engine import (
-        CoreferenceResolution,
-        _COREF_FILLER,
         _CONTINUATION_PHRASE_RE,
+        _COREF_FILLER,
         _STRONG_PRONOUN_RE,
+        CoreferenceResolution,
         _extract_topic_salience_terms,
         resolve_conversational_coreference,
     )

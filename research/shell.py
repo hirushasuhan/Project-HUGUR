@@ -34,7 +34,6 @@ import datetime
 import io
 import json
 import os
-from pathlib import Path
 import re
 import shutil
 import subprocess
@@ -42,8 +41,9 @@ import sys
 import tempfile
 import threading
 import time
-from typing import Any, Callable, Deque, Dict, List, Optional, Tuple
 import webbrowser
+from pathlib import Path
+from typing import Any, Callable, Deque, Dict, List, Optional, Tuple, Union
 
 CANONICAL_SLASH_COMMANDS = {
     "analyze",
@@ -3778,7 +3778,9 @@ def parse_shell_line(line: str) -> Tuple[str, List[str]]:
     # Check for natural-language computer/browser automation intent (email compose, web search, apps, clipboard)
     try:
         try:
-            from research.automation import parse_automation_intent as _parse_auto_intent
+            from research.automation import (
+                parse_automation_intent as _parse_auto_intent,
+            )
         except ModuleNotFoundError:
             from automation import parse_automation_intent as _parse_auto_intent
         if _parse_auto_intent(stripped) is not None:
@@ -4107,9 +4109,15 @@ def run_interactive_shell(
                 arg = argv[0] if argv else "status"
                 try:
                     try:
-                        from research.internet_service import is_internet_enabled, set_internet_enabled
+                        from research.internet_service import (
+                            is_internet_enabled,
+                            set_internet_enabled,
+                        )
                     except ModuleNotFoundError:
-                        from internet_service import is_internet_enabled, set_internet_enabled
+                        from internet_service import (
+                            is_internet_enabled,
+                            set_internet_enabled,
+                        )
                     if arg in ("on", "1", "enable", "enabled", "yes"):
                         set_internet_enabled(True)
                         msg = "🌐 Internet access ENABLED. Live weather, web searches, and cloud APIs are active."
@@ -4136,17 +4144,17 @@ def run_interactive_shell(
                 try:
                     try:
                         from research.fact_checker import (
+                            format_factcheck_report,
                             is_factcheck_enabled,
                             set_factcheck_enabled,
                             verify_text_claims,
-                            format_factcheck_report,
                         )
                     except ModuleNotFoundError:
                         from fact_checker import (
+                            format_factcheck_report,
                             is_factcheck_enabled,
                             set_factcheck_enabled,
                             verify_text_claims,
-                            format_factcheck_report,
                         )
                     if sub_cmd in ("on", "1", "enable", "enabled", "yes"):
                         set_factcheck_enabled(True)
@@ -4206,16 +4214,16 @@ def run_interactive_shell(
                     try:
                         from research.cloud_ai import (
                             format_cloud_status,
-                            set_provider_key,
                             set_active_cloud_model,
                             set_custom_endpoint,
+                            set_provider_key,
                         )
                     except ModuleNotFoundError:
                         from cloud_ai import (
                             format_cloud_status,
-                            set_provider_key,
                             set_active_cloud_model,
                             set_custom_endpoint,
+                            set_provider_key,
                         )
 
                     if sub_cmd == "status" or not sub_cmd:
@@ -4609,19 +4617,21 @@ def run_interactive_shell(
                     if cmd_out and cmd_out.strip():
                         try:
                             try:
-                                from research.internet_service import is_internet_enabled
                                 from research.fact_checker import (
+                                    format_factcheck_report,
                                     is_factcheck_enabled,
                                     verify_text_claims,
-                                    format_factcheck_report,
+                                )
+                                from research.internet_service import (
+                                    is_internet_enabled,
                                 )
                             except ModuleNotFoundError:
-                                from internet_service import is_internet_enabled
                                 from fact_checker import (
+                                    format_factcheck_report,
                                     is_factcheck_enabled,
                                     verify_text_claims,
-                                    format_factcheck_report,
                                 )
+                                from internet_service import is_internet_enabled
                             if is_internet_enabled() and is_factcheck_enabled():
                                 fc_claims = verify_text_claims(cmd_out)
                                 if fc_claims:

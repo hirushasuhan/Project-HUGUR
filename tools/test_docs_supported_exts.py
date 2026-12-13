@@ -6,13 +6,13 @@ Condition 1: Ensures no drift between `tools/run_shadow_workload.py` valid exten
 and `cmd_docs` in `research/pai.py` without modifying research/ or core/.
 """
 
+import sys
 import unittest
 from pathlib import Path
-import sys
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "tools"))
-import run_shadow_workload as rsw
+import run_shadow_workload as rsw  # noqa: E402
 
 
 class TestDocsSupportedExtensions(unittest.TestCase):

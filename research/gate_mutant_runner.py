@@ -18,9 +18,9 @@ _DIR = os.path.dirname(os.path.abspath(__file__))
 if _DIR not in sys.path:
     sys.path.insert(0, _DIR)
 
-from eval_sets.mutants import MUTANTS
-from eval_sets.mutants_holdout import MUTANTS_HOLDOUT
-from verify_loop import FrozenTestSuite, VerifyLoop
+from eval_sets.mutants import MUTANTS  # noqa: E402
+from eval_sets.mutants_holdout import MUTANTS_HOLDOUT  # noqa: E402
+from verify_loop import FrozenTestSuite, VerifyLoop  # noqa: E402
 
 
 def load_diag_jsonl(path: str) -> Dict[str, Dict[str, Any]]:
@@ -441,13 +441,13 @@ def format_mutant_report(summary: Dict[str, Any]) -> str:
     dp = summary["discriminating_power"]
     un = summary["uninformative_tests"]
     lines.append("#### Discriminating Power Breakdown:")
-    lines.append(f"1. **Discriminating Tests (Suites Passing Known-Good Solution)**:")
+    lines.append("1. **Discriminating Tests (Suites Passing Known-Good Solution)**:")
     lines.append(f"   - **Valid Task Suites**: {dp['valid_suites_task_count']}")
     lines.append(f"   - **Mutants Tested**: **{dp['mutants_tested']}**")
     lines.append(f"   - **Accepted Mutants (False Accepts, Must be 0)**: **{dp['accepted_mutants']}**")
     lines.append(f"   - **Rejected Mutants**: **{dp['rejected_mutants']}**")
     lines.append(f"   - **Kill Rate on Valid Suites**: **{dp['kill_rate'] * 100:.1f}%**")
-    lines.append(f"2. **Uninformative / Broken Suites (Suites Failing Known-Good or Pre-Rejected)**:")
+    lines.append("2. **Uninformative / Broken Suites (Suites Failing Known-Good or Pre-Rejected)**:")
     lines.append(f"   - **Broken / Pre-rejected Tasks**: {un['invalid_or_broken_task_count']}")
     lines.append(f"   - **Mutants Tested**: {un['mutants_tested']}")
     lines.append(f"   - **Accepted Mutants**: **{un['accepted_mutants']}**")

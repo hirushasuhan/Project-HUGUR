@@ -10,20 +10,20 @@ Fails closed if the platform boundary cannot be created or verified.
 
 import os
 import sys
-from typing import Any, Optional, Tuple
+from typing import Optional, Tuple
 
 _DIR = os.path.dirname(os.path.abspath(__file__))
 if _DIR not in sys.path:
     sys.path.insert(0, _DIR)
 
 if sys.platform == "win32":
+    from sandbox_win32 import SandboxResult
     from sandbox_win32 import Win32Sandbox as PlatformSandbox
     from sandbox_win32 import probe_win32_boundary as _probe_boundary
-    from sandbox_win32 import SandboxResult
 elif sys.platform.startswith("linux"):
     from sandbox_linux import LinuxSandbox as PlatformSandbox
-    from sandbox_linux import probe_linux_boundary as _probe_boundary
     from sandbox_linux import SandboxResult
+    from sandbox_linux import probe_linux_boundary as _probe_boundary
 else:
     PlatformSandbox = None
     _probe_boundary = None

@@ -23,7 +23,7 @@ _PARENT = os.path.dirname(_DIR)
 if _PARENT not in sys.path:
     sys.path.insert(0, _PARENT)
 
-from forecast_engine import (
+from forecast_engine import (  # noqa: E402
     InsufficientDataError,
     MalformedDataError,
     run_forecast_pipeline,

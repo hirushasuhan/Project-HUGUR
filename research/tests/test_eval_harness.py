@@ -26,12 +26,10 @@ import http.server
 import inspect
 import json
 import os
-import re
 import shutil
 import tempfile
 import threading
 import unittest
-from typing import Any, Dict
 
 import _bootstrap  # noqa: F401
 import eval_harness
@@ -152,6 +150,7 @@ class TestEvalHarness(unittest.TestCase):
         own Example lines as the only permitted overlap) plus AST literal extraction.
         """
         import ast
+
         from verify_loop import extract_example_assertions
 
         # 1. Read all task prompts and extract each task's permitted Example assertions
@@ -671,6 +670,7 @@ class TestEvalHarness(unittest.TestCase):
         """
         import contextlib
         import io
+
         import pai
 
         # Mock model: generates a valid non-vacuous test suite that expects wrong output (999),

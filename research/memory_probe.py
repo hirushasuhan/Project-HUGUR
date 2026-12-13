@@ -6,9 +6,9 @@ Python-level allocations are measured separately with tracemalloc by the callers
 
 from __future__ import annotations
 
+import ctypes
 import os
 import sys
-import ctypes
 from typing import Optional
 
 

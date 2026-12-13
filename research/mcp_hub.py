@@ -10,23 +10,20 @@ Implements:
 from __future__ import annotations
 
 import json
-import os
 import re
 import sys
 import threading
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 if __package__ == "research":
-    from research import credential_store, ingest, mcp_client, net_guard
+    from research import credential_store, mcp_client
     from research.capabilities import PermissionDenied, Risk, ToolRequest
 else:
     import credential_store
-    import ingest
     import mcp_client
-    import net_guard
     from capabilities import PermissionDenied, Risk, ToolRequest
 
 

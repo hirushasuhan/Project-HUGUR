@@ -13,9 +13,7 @@ import zlib
 from pathlib import Path
 
 from tests.e2e_security.harness import (
-    DESKTOP_DIR,
     REPO_ROOT,
-    RESEARCH_DIR,
     BridgeTestServer,
     IsolatedPaiHome,
     LocalMockHTTPServer,
@@ -184,7 +182,7 @@ class TestSecretsAndComplianceSmoke(unittest.TestCase):
 class TestUpdaterAndArchiveFixturesSmoke(unittest.TestCase):
     def test_signed_update_bundle_positive_and_negative_variants(self) -> None:
         ensure_research_on_path()
-        from updater import UpdateRejected, Updater
+        from updater import Updater, UpdateRejected
 
         with tempfile.TemporaryDirectory(prefix="pai_bundle_smoke_") as tmp:
             base = Path(tmp)

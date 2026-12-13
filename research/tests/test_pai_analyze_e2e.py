@@ -30,7 +30,7 @@ import shutil
 import tempfile
 import threading
 import unittest
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 
 import _bootstrap  # noqa: F401
 import pai
@@ -230,10 +230,9 @@ class TestPaiAnalyzeE2E(unittest.TestCase):
                 f.write("root:x:0:0:root:/root:/bin/bash\n")
 
             symlink_path = os.path.join(repo_dir, "shadow_link.txt")
-            symlink_created = False
             try:
                 os.symlink(outside_target, symlink_path)
-                symlink_created = True
+                pass
             except OSError:
                 pass
 
@@ -315,8 +314,8 @@ class TestPaiAnalyzeE2E(unittest.TestCase):
                 f.write(f"def func_{i}(): return {i}\n")
 
         # Capped run: max 2 files
-        import io
         import contextlib
+        import io
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             ret = pai.main(["analyze", repo_dir, "--max-files", "2", "--model", "test-model", "--json"])
@@ -347,8 +346,8 @@ class TestPaiAnalyzeE2E(unittest.TestCase):
         2. Files omitted due to character budget are tracked and reported in JSON context_coverage.
         3. Plain text output reports context coverage clearly.
         """
-        import io
         import contextlib
+        import io
 
         repo_dir = os.path.join(self.tmp_dir, "coverage_repo")
         os.makedirs(repo_dir, exist_ok=True)
@@ -400,8 +399,8 @@ class TestPaiAnalyzeE2E(unittest.TestCase):
         - Raw ASCII BEL character \\x07
         Asserts terminal output strips all ESC (\\x1b) and BEL (\\x07) bytes before display.
         """
-        import io
         import contextlib
+        import io
 
         repo_dir = self._create_sample_repo()
 

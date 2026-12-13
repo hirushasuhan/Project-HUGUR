@@ -18,11 +18,9 @@ import io
 import json
 import os
 import re
-import socket
 import sys
 import tempfile
 import threading
-import time
 import unittest
 import urllib.error
 import urllib.request
@@ -32,10 +30,10 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 try:
-    import _bootstrap
+    import _bootstrap  # noqa: F401
 except ImportError:
     try:
-        import tests._bootstrap
+        import tests._bootstrap  # noqa: F401
     except ImportError:
         pass
 
@@ -46,15 +44,13 @@ if str(REPO_ROOT) not in sys.path:
 if str(RESEARCH_DIR) not in sys.path:
     sys.path.insert(0, str(RESEARCH_DIR))
 
-import desktop.bridge_server as bridge_server
-from desktop.bridge_server import (
-    PAIBridgeHandler,
+import desktop.bridge_server as bridge_server  # noqa: E402
+from desktop.bridge_server import (  # noqa: E402
     PAI_BRIDGE_TOKEN,
-    _is_valid_origin,
-    _is_valid_host,
-    _MAX_REQUEST_BODY,
-    _MAX_DECOMPRESSED_ARCHIVE_BYTES,
+    PAIBridgeHandler,
     _get_or_compile_windows_folder_picker,
+    _is_valid_host,
+    _is_valid_origin,
     create_physical_model_folder,
     parse_uploaded_file_content,
     set_model_storage_path,
@@ -238,6 +234,7 @@ class TestUpdaterSecurity(unittest.TestCase):
     def test_apply_pending_update_ci_manifest_sha256_and_negative_controls(self):
         import hashlib
         import zipfile
+
         from desktop.apply_pending_update import check_and_apply_pending
 
         with tempfile.TemporaryDirectory() as td:
@@ -347,6 +344,7 @@ class TestUpdaterSecurity(unittest.TestCase):
         import hashlib
         import zipfile
         from http.server import BaseHTTPRequestHandler
+
         from desktop.apply_pending_update import check_and_apply_pending
 
         with tempfile.TemporaryDirectory() as td:
@@ -430,6 +428,7 @@ class TestUpdaterSecurity(unittest.TestCase):
     def test_apply_pending_update_preserves_root_manifest_over_ui_manifest(self):
         import hashlib
         import zipfile
+
         from desktop.apply_pending_update import check_and_apply_pending
 
         with tempfile.TemporaryDirectory() as td:
@@ -484,7 +483,6 @@ class TestUIAndCSPSecurity(unittest.TestCase):
         self.assertIn("data:", content)
 
     def test_no_native_browser_dialogs_and_modal_present(self):
-        import re
 
         ui_dir = REPO_ROOT / "desktop" / "ui"
         app_js = (ui_dir / "app.js").read_text(encoding="utf-8")

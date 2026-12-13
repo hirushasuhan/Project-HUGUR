@@ -12,12 +12,12 @@ Everything arriving from the network is UNTRUSTED. This module:
 from __future__ import annotations
 
 import html
+import math
 import re
 import unicodedata
 import zlib
-import math
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from html.parser import HTMLParser
 from typing import List, Tuple
 

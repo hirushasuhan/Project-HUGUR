@@ -12,10 +12,8 @@ import json
 import os
 import platform
 import shutil
-import socket
 import subprocess
 import sys
-import tempfile
 import time
 import uuid
 from typing import Any, Dict, List
@@ -25,7 +23,7 @@ ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
 if ROOT_DIR not in sys.path:
     sys.path.insert(0, ROOT_DIR)
 
-from sandbox import get_sandbox, is_sandbox_supported, probe_system_boundary
+from sandbox import get_sandbox, is_sandbox_supported, probe_system_boundary  # noqa: E402
 
 
 def get_platform_metadata() -> Dict[str, Any]:

@@ -31,14 +31,13 @@ import hashlib
 import io
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
-from typing import Any, Dict
+from typing import Dict
 from unittest import mock
 
 _tests_dir = os.path.dirname(os.path.abspath(__file__))
@@ -51,9 +50,9 @@ if _research_dir not in sys.path:
 if _tests_dir not in sys.path:
     sys.path.insert(0, _tests_dir)
 
-import _bootstrap  # noqa: F401
-import pai_core_bridge
-from pai import main
+import _bootstrap  # noqa: E402, F401
+import pai_core_bridge  # noqa: E402
+from pai import main  # noqa: E402
 
 
 def _compute_file_sha256(path: Path) -> str:
@@ -164,7 +163,7 @@ class TestShadowIsolationGuard(unittest.TestCase):
 
         is_ci = bool(os.environ.get("GITHUB_ACTIONS") or os.environ.get("CI"))
         if is_ci or has_binary:
-            self.assertGreater(ran_count, 0, f"Differential test module executed 0 tests! (Finding AM)")
+            self.assertGreater(ran_count, 0, "Differential test module executed 0 tests! (Finding AM)")
 
         final_sha256 = _compute_file_sha256(self.default_log_file)
         self.assertEqual(
@@ -600,7 +599,7 @@ class TestShadowIsolationGuard(unittest.TestCase):
                 # 1. Human-readable doctor output
                 f_out = io.StringIO()
                 with redirect_stdout(f_out):
-                    rc = main(["doctor"])
+                    main(["doctor"])
                 out_str = f_out.getvalue()
                 self.assertIn("Write Failure Marker :", out_str)
                 self.assertIn(str(m_file), out_str)
@@ -611,7 +610,7 @@ class TestShadowIsolationGuard(unittest.TestCase):
                 # 2. JSON doctor output
                 f_json = io.StringIO()
                 with redirect_stdout(f_json):
-                    rc_j = main(["doctor", "--json"])
+                    main(["doctor", "--json"])
                 parsed = json.loads(f_json.getvalue())
                 st = parsed.get("shadow_telemetry", {})
                 self.assertEqual(st.get("write_failure_marker_path"), str(m_file))

@@ -16,7 +16,7 @@ import os
 import subprocess
 import sys
 import tempfile
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Tuple
 
 try:
     from research.subprocess_win32 import no_window_kwargs
@@ -290,7 +290,7 @@ def run_isolated_task_eval(
 ) -> Tuple[bool, str]:
     """
     Evaluates untrusted model code against a hidden test evaluator in an isolated sandbox.
-    
+
     1. Creates a dedicated TemporaryDirectory.
     2. Writes model code to solution.py and worker script to worker.py.
     3. Runs compile check.

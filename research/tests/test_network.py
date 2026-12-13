@@ -1,8 +1,8 @@
 import http.server
+import json
 import socketserver
 import threading
 import unittest
-import json
 
 import _bootstrap  # noqa: F401
 from net_guard import UrlRejected, validate_url

@@ -32,20 +32,15 @@ for _p in (str(_TESTS_DIR), str(_RESEARCH_DIR), str(_ROOT_DIR)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from research import (
+from research import (  # noqa: E402
     agent_trace_otel,
     ast_chassis_verifier,
-    context_engine,
     finetune_studio,
     hardware_deep_probe,
     hardware_telemetry,
-    local_sidecars,
     mcp_apps_host,
-    model_family_spec,
     model_resource_manager,
     replay_simulator,
-    skill_learner,
-    thinking_engine,
     trajectory_evals,
 )
 
@@ -339,7 +334,7 @@ class TestLeakageSafeFineTuneAndMcpApps(unittest.TestCase):
 class TestLiveHttpBridgeEndpoints(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        from desktop.bridge_server import PAIBridgeHandler, PAI_BRIDGE_TOKEN
+        from desktop.bridge_server import PAI_BRIDGE_TOKEN, PAIBridgeHandler
 
         cls.token = PAI_BRIDGE_TOKEN
         cls.server = ThreadingHTTPServer(("127.0.0.1", 0), PAIBridgeHandler)

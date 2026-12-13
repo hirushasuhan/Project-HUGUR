@@ -20,7 +20,11 @@ from typing import Any, Callable, Dict, List, Optional
 if __package__:
     from . import automation, ingest
     from .capabilities import PermissionDenied, ToolRequest
-    from .desktop_control import DesktopControlError, DesktopController, FailSafeTriggered
+    from .desktop_control import (
+        DesktopControlError,
+        DesktopController,
+        FailSafeTriggered,
+    )
     from .desktop_verifier import (
         ActionDeltaVerifier,
         CredentialGuard,
@@ -34,7 +38,11 @@ else:
     import automation
     import ingest
     from capabilities import PermissionDenied, ToolRequest
-    from desktop_control import DesktopControlError, DesktopController, FailSafeTriggered
+    from desktop_control import (
+        DesktopControlError,
+        DesktopController,
+        FailSafeTriggered,
+    )
     from desktop_verifier import (
         ActionDeltaVerifier,
         CredentialGuard,

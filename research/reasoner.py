@@ -16,7 +16,7 @@ import socket
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any, Dict, List, Optional, Protocol, Tuple
+from typing import Any, Dict, Optional, Protocol, Tuple
 
 from hardware_telemetry import HardwareBudget
 
@@ -86,8 +86,8 @@ class NeuroSymbolicReasoner:
     name = "NeuroSymbolicReasoner (experimental research prototype v0.1)"
 
     def __init__(self):
-        from symbolic_core import SymbolicCore
         from code_synthesizer import CodeSynthesizer
+        from symbolic_core import SymbolicCore
         self.core = SymbolicCore()
         self.synthesizer = CodeSynthesizer()
 

@@ -6,12 +6,11 @@ Validates:
 3. Clean save/load roundtrips for config.json and machine_profile.json.
 """
 
-from datetime import datetime, timedelta, timezone
-import json
 import os
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from config import (

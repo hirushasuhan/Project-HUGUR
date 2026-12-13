@@ -27,7 +27,6 @@ import platform
 import re
 import secrets
 import shutil
-import socket
 import subprocess
 import sys
 import tempfile
@@ -40,7 +39,11 @@ import uuid
 import webbrowser
 from dataclasses import asdict, is_dataclass
 from functools import partial
-from http.server import BaseHTTPRequestHandler, SimpleHTTPRequestHandler, ThreadingHTTPServer
+from http.server import (
+    BaseHTTPRequestHandler,
+    SimpleHTTPRequestHandler,
+    ThreadingHTTPServer,
+)
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
@@ -557,7 +560,10 @@ def _build_idle_office_state(registry: Optional[Any] = None) -> Dict[str, Any]:
         ctrl_snap = {}
     try:
         try:
-            from research.multi_agent import TeamRoleModelRegistry, assess_team_execution_policy
+            from research.multi_agent import (
+                TeamRoleModelRegistry,
+                assess_team_execution_policy,
+            )
         except ImportError:
             from multi_agent import TeamRoleModelRegistry, assess_team_execution_policy
         reg = registry if registry is not None else TeamRoleModelRegistry()
@@ -772,7 +778,7 @@ class ChatJobManager:
                     data = json.loads(sess_file.read_text(encoding="utf-8"))
                 except Exception:
                     _log.debug('ChatJobManager.save_turn_to_session_disk (line 848) suppressed exception', exc_info=True)
-            
+
             data.setdefault("messages", [])
             msgs = data["messages"]
             if not msgs or msgs[-1].get("text") != user_record.get("text") or msgs[-1].get("role") != "user":
@@ -965,8 +971,11 @@ def _run_cowork_step_llm(
         _log.debug('_run_cowork_step_llm (line 1039) suppressed exception', exc_info=True)
     if use_cloud or (is_internet_enabled() and has_usable_cloud_keys()):
         try:
-            ok_c, reply_c, _, _ = _call_cloud_chat_with_fallback(
-                active_m, step_prompt, history=[], system_prompt=sys_prompt
+            ok_c, reply_c = query_cloud_ai(
+                prompt=f"{sys_prompt}\n\n{step_prompt}",
+                model=active_m,
+                temperature=0.25,
+                max_tokens=max_tokens,
             )
             if ok_c and str(reply_c).strip():
                 return True, reply_c
@@ -1135,7 +1144,7 @@ def _run_cowork_background_loop(task_id: str, mode: str = "team") -> None:
                 f"Objective Goal: {task.goal}\n"
                 f"Current Step #{step_id}: {step_name}\n"
                 f"Workspace Path: {task.workspace_dir or 'Global workspace'}\n"
-                + (f"\nPrior Step Outputs:\n" + "\n".join(step_outputs[-2:])[:2000] if step_outputs else "")
+                + ("\nPrior Step Outputs:\n" + "\n".join(step_outputs[-2:])[:2000] if step_outputs else "")
                 + (f"\n\n{extra_recovery}" if extra_recovery else "")
             )
 
@@ -1330,6 +1339,19 @@ def _spawn_ollama_daemon(models_path: str, timeout: float = 8.0) -> bool:
         return False
 
 
+def is_ollama_running(timeout: float = 1.0) -> bool:
+    """Return True if the local Ollama daemon responds on 127.0.0.1:11434."""
+    for endpoint in ("http://127.0.0.1:11434/api/version", "http://127.0.0.1:11434/api/tags"):
+        try:
+            req = urllib.request.Request(endpoint, headers={"User-Agent": "HUGUR-Desktop/1.5"})
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                if r.status == 200:
+                    return True
+        except Exception:
+            _log.debug("Ollama probe failed for %s", endpoint, exc_info=True)
+    return False
+
+
 def ensure_ollama_server(timeout: float = 8.0, custom_models_path: Optional[str] = None) -> bool:
     """Ensure Ollama daemon is running on 127.0.0.1:11434 pointing to desired models path."""
     global _CURRENT_ACTIVE_OLLAMA_PATH
@@ -1392,6 +1414,11 @@ def load_projects_data() -> Dict[str, Any]:
 def save_projects_data(data: Dict[str, Any]) -> None:
     cfg = get_projects_config_path()
     cfg.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+def get_current_project_path() -> str:
+    """Return the active project path from persisted projects config, or empty string."""
+    return str(load_projects_data().get("active_project") or "")
 
 
 def get_project_codebase_context(folder_path: Path, max_chars: int = 12000, query: str = "") -> str:
@@ -1587,9 +1614,9 @@ def get_all_installed_local_models() -> Tuple[List[Dict[str, Any]], bool]:
                             # Grounding check: verify that model weight blobs actually exist on disk!
                             has_real_blobs = False
                             size_bytes = 0
-                            for l in layers:
-                                l_digest = l.get("digest", "")
-                                l_size = l.get("size", 0)
+                            for layer in layers:
+                                l_digest = layer.get("digest", "")
+                                l_size = layer.get("size", 0)
                                 size_bytes += l_size
                                 if l_size > 50 * 1024 * 1024 and l_digest:
                                     clean_digest = l_digest.replace(":", "-")
@@ -1688,7 +1715,7 @@ def delete_local_model(model_name: str) -> Tuple[bool, str]:
             headers={"Content-Type": "application/json", "User-Agent": "HUGUR-Desktop/1.5"},
             method="DELETE",
         )
-        with urllib.request.urlopen(req, timeout=15) as resp:
+        with urllib.request.urlopen(req, timeout=15):
             pass
     except Exception:
         _log.debug('delete_local_model (line 1768) suppressed exception', exc_info=True)
@@ -2760,7 +2787,7 @@ def parse_uploaded_file_content(filename: str, raw_bytes: bytes, max_chars: int 
                             if si.tag.endswith("si"):
                                 item_text = "".join(t.text for t in si.iter() if t.tag.endswith("t") and t.text)
                                 shared_strings.append(item_text.strip())
-                    
+
                     sheets = [n for n in z.namelist() if n.startswith("xl/worksheets/sheet") and n.endswith(".xml")]
                     sheet_rows = []
                     for sheet_name in sheets[:3]:  # read up to 3 sheets
@@ -3822,7 +3849,9 @@ class PAIUpdateManager:
                         raise ValueError(f"Unsupported update URL scheme: {parsed_dl.scheme}")
                     try:
                         try:
-                            from research.net_guard import validate_url as _ng_validate_url
+                            from research.net_guard import (
+                                validate_url as _ng_validate_url,
+                            )
                         except ImportError:
                             from net_guard import validate_url as _ng_validate_url
                         if parsed_dl.hostname not in ("127.0.0.1", "localhost", "::1"):
@@ -4757,7 +4786,6 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         # 15. Software Updates
         elif path == "/api/update/check":
             channel = query_params.get("channel", ["stable"])[0]
-            force = query_params.get("force", ["false"])[0].lower() == "true"
             res = _update_manager.check_for_updates(channel=channel)
             self._send_json(res)
         elif path == "/api/update/status":
@@ -6113,8 +6141,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 _log.debug('PAIBridgeHandler._run_humanizer_llm (line 6158) suppressed exception', exc_info=True)
         if use_cloud or (is_internet_enabled() and has_usable_cloud_keys()):
             try:
-                ok_c, reply_c, _, _ = _call_cloud_chat_with_fallback(
-                    active_m, user_prompt, history=[], system_prompt=sys_prompt
+                ok_c, reply_c = query_cloud_ai(
+                    prompt=f"{sys_prompt}\n\n{user_prompt}",
+                    model=active_m,
+                    temperature=temperature,
+                    max_tokens=1600,
                 )
                 if ok_c and str(reply_c).strip():
                     return True, reply_c
@@ -6186,9 +6217,10 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     "and switched to local deterministic mode."
                 )
             else:
-                llm_cb = lambda sys_p, usr_p, temp=0.78: self._run_humanizer_llm(
-                    sys_p, usr_p, temperature=float(temp)
-                )
+                def llm_cb(sys_p, usr_p, temp=0.78):
+                    return self._run_humanizer_llm(
+                                    sys_p, usr_p, temperature=float(temp)
+                                )
 
         try:
             res = TextHumanizer.humanize(
@@ -6224,7 +6256,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         if use_llm:
             sec_findings = ingest.scan_secret_content(text, file_path="tools_grammar_input.txt")
             if not sec_findings:
-                llm_cb = lambda sys_p, usr_p, temp=0.1: self._run_humanizer_llm(sys_p, usr_p, temperature=float(temp))
+                def llm_cb(sys_p, usr_p, temp=0.1):
+                    return self._run_humanizer_llm(sys_p, usr_p, temperature=float(temp))
         try:
             res = GrammarChecker.analyze(text=text, tone=tone, llm_callback=llm_cb)
             self._send_json(res)
@@ -6581,7 +6614,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         _log.debug('PAIBridgeHandler._handle_project_files (line 6626) suppressed exception', exc_info=True)
                 if len(files) >= max_files:
                     break
-        except Exception as exc:
+        except Exception:
             _log.debug('PAIBridgeHandler._handle_project_files (line 6630) suppressed exception', exc_info=True)
 
         self._send_json({"success": True, "path": str(base), "files": files, "count": len(files)})
@@ -6648,7 +6681,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         try:
             from research import ast_guard, ingest
         except ImportError:
-            import ast_guard, ingest
+            import ast_guard
+            import ingest
         if ingest.has_ads_colon(str(target)) or ingest.is_reserved_device_name(target.name):
             self._send_json({"error": "Reserved device or alternate data stream filename rejected."}, status=400)
             return
@@ -7376,7 +7410,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         if kind == "time":
             return pc_diagnostics.format_clock_report()
         if kind == "doctor":
-            hw = get_system_hardware_info()
+            hw = detect_system_hardware()
             installed, _ = get_all_installed_local_models()
             return pc_diagnostics.get_system_doctor_report(
                 hardware_info=hw,
@@ -7989,18 +8023,18 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 })
 
             summary_lines = [
-                f"###  Autonomous AI Team Sprint Completed",
+                "###  Autonomous AI Team Sprint Completed",
                 f"**Objective:** {raw_prompt}",
-                f"",
+                "",
                 f"**Project Workspace:** `{p_dir}`",
-                f"",
-                f"####  Work Breakdown (PM Plan):",
+                "",
+                "####  Work Breakdown (PM Plan):",
                 f"```text\n{res.get('plan', 'Sprint plan finalized.')}\n```",
-                f"",
+                "",
                 f"####  Files Created / Updated in Project ({len(saved_files)}):",
                 "\n".join([f"- `{f}`" for f in saved_files]) if saved_files else "- No code files written directly.",
-                f"",
-                f"####  QA Verification Verdict:",
+                "",
+                "####  QA Verification Verdict:",
                 f"> {res.get('qa_verdict', 'QA Audit complete.')}",
             ]
 
@@ -9494,16 +9528,6 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     f"  Notes: Deterministically verified by HUGUR Truth Arbiter against live web ground truth."
                 )
 
-        def _safe_asdict(val: Any) -> Any:
-            if val is None:
-                return None
-            try:
-                if is_dataclass(val):
-                    return asdict(val)
-            except Exception:
-                _log.debug('PAIBridgeHandler._execute_chat_pipeline_sync._safe_asdict (line 9549) suppressed exception', exc_info=True)
-            return None
-
         # 4b. Post-LLM Safeguards: recover leaked `generate_image` JSON, proposed terminal permissions, & interactive questions
         pending_question = None
         pending_confirmation_out = None
@@ -9828,7 +9852,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 )
             else:
                 try:
-                    from research.antigravity_driver import run_antigravity_continuous_task
+                    from research.antigravity_driver import (
+                        run_antigravity_continuous_task,
+                    )
                 except ImportError:
                     from antigravity_driver import run_antigravity_continuous_task
                 ok, msg = run_antigravity_continuous_task(
@@ -9871,10 +9897,10 @@ def run_bridge_server():
     # FINDING-01: Readiness marker for Tauri/desktop_launcher port discovery (no token in stdout)
     print(f'PAI_BRIDGE_READY {{"port": {actual_port}}}', flush=True)
     threading.Thread(target=ensure_hugur_cli_on_path, daemon=True).start()
-    print(f"================================================================================")
+    print("================================================================================")
     print(f"HUGUR DESKTOP BRIDGE SERVER ACTIVE ON http://{HOST}:{actual_port}")
-    print(f"Strict loopback binding verified (Threat T21 Compliant).")
-    print(f"================================================================================")
+    print("Strict loopback binding verified (Threat T21 Compliant).")
+    print("================================================================================")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

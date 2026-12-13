@@ -414,7 +414,6 @@ class TestTernaryBonsaiAndImageGeneration(unittest.TestCase):
             self.assertEqual(called_models, ["ternary-bonsai-2.5-27b-q2_0"])
 
     def test_memory_optimizer_mutual_exclusion_64_layer_and_sse_streaming(self) -> None:
-        import json
         import memory_optimizer
 
         # 1. Mutual exclusion: prepare_memory_for_engine stops running llama-server & evicts idle Ollama before sd.cpp

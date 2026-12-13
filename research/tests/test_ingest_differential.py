@@ -19,21 +19,12 @@ import shutil
 import sys
 import tempfile
 import unittest
-from typing import Any, Dict, List, Optional, Tuple
+from typing import List
 
 import _bootstrap  # noqa: F401
 import ingest
 import pai_core_bridge
 from ingest import (
-    DEFAULT_JUNK_DIR_PATTERNS,
-    DEFAULT_MAX_DEPTH,
-    DEFAULT_MAX_FILE_COUNT,
-    DEFAULT_MAX_FILE_SIZE,
-    DEFAULT_MAX_LINE_LENGTH,
-    DEFAULT_MAX_REJECTIONS_PER_REASON,
-    DEFAULT_MAX_TOTAL_BYTES,
-    DEFAULT_MAX_TOTAL_REJECTIONS,
-    DEFAULT_SECRET_DENY_PATTERNS,
     IngestedItem,
     IngestionRejection,
     IngestionReport,
@@ -379,6 +370,7 @@ class TestIngestDifferential(unittest.TestCase):
     def test_cmd_analyze_and_cmd_docs_shadow_counters_incremented(self):
         """Verifies pai analyze and pai docs with PAI_USE_RUST_CORE=1 increment shadow comparison counters."""
         from unittest import mock
+
         import pai
 
         # Create a valid test repository folder
@@ -849,8 +841,9 @@ class TestIngestDifferential(unittest.TestCase):
         - When PAI_RUST_FALLBACK_PYTHON=1: 'fallback to Python active'
         - When PAI_USE_RUST_CORE=1 and PAI_SHADOW_COMPARE=0: 'comparison disabled'
         """
-        from unittest import mock
         import argparse
+        from unittest import mock
+
         import pai
 
         args = argparse.Namespace(skip_smoke=True, clear_shadow=False, reset_shadow=False, json=True)
@@ -867,7 +860,9 @@ class TestIngestDifferential(unittest.TestCase):
 
             with mock.patch("sandbox.probe_system_boundary", return_value=(True, "OK")):
                 with mock.patch("pai.probe_ollama_server", return_value={"reachable": False}):
-                    import io, contextlib, json
+                    import contextlib
+                    import io
+                    import json
                     buf = io.StringIO()
                     with contextlib.redirect_stdout(buf):
                         pai.cmd_doctor(args)

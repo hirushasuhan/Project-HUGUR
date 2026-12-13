@@ -22,7 +22,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 if sys.platform == "win32":
-    from sandbox_win32 import Win32Sandbox, probe_win32_boundary, _get_pai_dir
+    from sandbox_win32 import Win32Sandbox, _get_pai_dir, probe_win32_boundary
 else:
     Win32Sandbox = None
     probe_win32_boundary = None
@@ -229,6 +229,7 @@ class TestPaiDirResolution(unittest.TestCase):
 
     def test_pai_dir_default_fail_closed_when_inaccessible(self):
         from unittest import mock
+
         from sandbox_win32 import _get_pai_dir
 
         env_copy = os.environ.copy()
@@ -241,6 +242,7 @@ class TestPaiDirResolution(unittest.TestCase):
 
     def test_pai_dir_override_valid(self):
         from unittest import mock
+
         from sandbox_win32 import _get_pai_dir
 
         with tempfile.TemporaryDirectory(prefix="pai_dir_test_") as tmp:
@@ -250,6 +252,7 @@ class TestPaiDirResolution(unittest.TestCase):
 
     def test_pai_dir_override_unwritable_fail_closed(self):
         from unittest import mock
+
         from sandbox_win32 import _get_pai_dir
 
         with mock.patch.dict(os.environ, {"PAI_DIR": "/invalid/nonexistent/read_only_root/pai"}):

@@ -1,7 +1,6 @@
+import os
 import subprocess
 import tempfile
-import os
-from pathlib import Path
 
 temp_dir = tempfile.gettempdir()
 ps1_path = os.path.join(temp_dir, "test_picker.ps1")

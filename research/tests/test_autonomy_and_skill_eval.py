@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import base64
 import sys
 import unittest
 from pathlib import Path

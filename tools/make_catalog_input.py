@@ -227,7 +227,7 @@ def build_model_entry(
         raise ValueError(f"Model '{tag}' manifest contains no layers")
 
     # Sum of layer sizes for download and disk (excludes config blob)
-    download_bytes = sum(l.get("size", 0) for l in layers)
+    download_bytes = sum(layer.get("size", 0) for layer in layers)
     if download_bytes <= 0:
         raise ValueError(f"Model '{tag}' layer sum is non-positive: {download_bytes}")
     disk_bytes = download_bytes
@@ -323,7 +323,7 @@ def generate_catalog_input_payload(
 
         # Finding FQ: Fetch license blob if present in manifest layers
         layers = manifest.get("layers", [])
-        lic_layer = next((l for l in layers if l.get("mediaType") == LICENSE_MEDIA_TYPE), None)
+        lic_layer = next((layer for layer in layers if layer.get("mediaType") == LICENSE_MEDIA_TYPE), None)
         lic_text: Optional[str] = None
         lic_digest: Optional[str] = None
         if lic_layer:

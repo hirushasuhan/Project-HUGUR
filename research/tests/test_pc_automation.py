@@ -23,7 +23,7 @@ RESEARCH_DIR = Path(__file__).resolve().parent.parent
 if str(RESEARCH_DIR) not in sys.path:
     sys.path.insert(0, str(RESEARCH_DIR))
 
-import automation as auto_mod
+import automation as auto_mod  # noqa: E402
 
 
 class TestPCAutomation(unittest.TestCase):

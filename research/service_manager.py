@@ -18,10 +18,8 @@ Invariants Enforced:
 from __future__ import annotations
 
 import atexit
-import json
 import logging
 import os
-import signal
 import subprocess
 import sys
 import time
@@ -29,7 +27,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Dict, Optional, Tuple
 
 try:
     from research.subprocess_win32 import no_window_kwargs
@@ -89,7 +87,7 @@ def get_ollama_consent_mode(config_dir: Optional[str | Path] = None) -> str:
     Returns user consent mode from ~/.pai/config.json.
     Allowed values: 'ask', 'always', 'never'. Default: 'ask' (D17 provisional default).
     """
-    from config import load_user_config, get_user_config_path
+    from config import get_user_config_path, load_user_config
     try:
         cfg_path = get_user_config_path(str(config_dir) if config_dir else None)
         cfg = load_user_config(cfg_path)
@@ -107,7 +105,7 @@ def set_ollama_consent_mode(mode: str, config_dir: Optional[str | Path] = None) 
     """
     if mode not in ALLOWED_CONSENT_MODES:
         raise ValueError(f"Invalid consent mode: {mode!r}; must be one of {ALLOWED_CONSENT_MODES}")
-    from config import load_user_config, save_user_config, get_user_config_path
+    from config import get_user_config_path, load_user_config, save_user_config
     cfg_path = get_user_config_path(str(config_dir) if config_dir else None)
     cfg = load_user_config(cfg_path)
     cfg["ollama_start_consent"] = mode

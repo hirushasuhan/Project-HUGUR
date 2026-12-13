@@ -14,11 +14,16 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from eval_m1_dataset import TASKS
 from eval_m1 import extract_python_code, run_single_task_eval
+from eval_m1_dataset import TASKS
 from hardware_telemetry import HardwareBudget
-from reasoner import LocalLLMReasoner, ReasonerError, fence, UNTRUSTED_OPEN, UNTRUSTED_CLOSE
-
+from reasoner import (
+    UNTRUSTED_CLOSE,
+    UNTRUSTED_OPEN,
+    LocalLLMReasoner,
+    ReasonerError,
+    fence,
+)
 
 
 class TestMilestoneM1(unittest.TestCase):

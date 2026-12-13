@@ -17,7 +17,7 @@ import re
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import urlsplit
 
 try:
@@ -404,7 +404,7 @@ def search_duckduckgo_lite(query: str, max_results: int = 5, timeout: float = 6.
             ddg_html = raw_ddg.decode("utf-8", errors="ignore")
             links = re.findall(r"<a\b(?=[^>]*class=['\"]result-link['\"])(?=[^>]*href=['\"]([^'\"]+)['\"])[^>]*>([\s\S]*?)</a>", ddg_html)
             snippets = re.findall(r"<td[^>]+class=['\"]result-snippet['\"][^>]*>([\s\S]*?)</td>", ddg_html)
-            
+
             for i in range(min(len(links), len(snippets))):
                 raw_href, raw_title = links[i]
                 raw_snippet = snippets[i]
@@ -415,10 +415,10 @@ def search_duckduckgo_lite(query: str, max_results: int = 5, timeout: float = 6.
                         clean_url = urllib.parse.unquote(m.group(1))
                 if not clean_url.lower().startswith(("http://", "https://")):
                     continue
-                        
+
                 clean_title = _clean_html_text(raw_title)
                 clean_snippet = _clean_html_text(raw_snippet)
-                
+
                 if clean_title and clean_snippet:
                     results.append({
                         "title": clean_title,

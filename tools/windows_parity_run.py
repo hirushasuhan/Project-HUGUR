@@ -18,20 +18,17 @@ Run after each Rust core change or release build on Windows.
 
 from __future__ import annotations
 
-import argparse
 import contextlib
-import hashlib
 import http.server
 import io
 import json
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
 import threading
-from typing import Any, Dict
+from pathlib import Path
 
 # Resolve paths
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -43,10 +40,10 @@ if RESEARCH_DIR not in sys.path:
 if TESTS_DIR not in sys.path:
     sys.path.insert(0, TESTS_DIR)
 
-import pai
-import pai_core_bridge
-from updater import Updater
-from test_updater_differential import make_test_release, TEST_PUB, TEST_CONST_SHA
+import pai  # noqa: E402
+import pai_core_bridge  # noqa: E402
+from test_updater_differential import TEST_CONST_SHA, TEST_PUB, make_test_release  # noqa: E402
+from updater import Updater  # noqa: E402
 
 
 class StubOllamaHandler(http.server.BaseHTTPRequestHandler):
@@ -301,7 +298,7 @@ def run_windows_parity() -> int:
         print("\n--- Step 4: pai_core_bridge.ingest_folder ---")
         res_folder = pai_core_bridge.ingest_folder(root_dir)
         if not res_folder.items:
-            print(f"FATAL: ingest_folder returned 0 items", file=sys.stderr)
+            print("FATAL: ingest_folder returned 0 items", file=sys.stderr)
             return 1
         print(f"Ingested {len(res_folder.items)} items, rejected {len(res_folder.rejections)} items.")
         print(f"Rejection counts: {res_folder.rejection_counts}")
@@ -364,7 +361,7 @@ def run_windows_parity() -> int:
                 doc_json = json.loads(doc_out)
                 failed_checks = [ch.get("check") for ch in doc_json.get("checks", []) if not ch.get("passed")]
                 if failed_checks == ["ram_admission"]:
-                    print(f"[INFO] pai doctor reported ram_admission failure on host (< 1.4 GB free RAM); core bridge shadow checks verified.")
+                    print("[INFO] pai doctor reported ram_admission failure on host (< 1.4 GB free RAM); core bridge shadow checks verified.")
                 else:
                     print(f"FATAL: pai doctor failed with exit code {rc_doctor} (failed checks: {failed_checks})", file=sys.stderr)
                     return 1

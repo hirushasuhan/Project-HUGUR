@@ -5,8 +5,7 @@ Every mutant MUST fail the hidden reference test suite (verified by test_mutants
 The adopted verification gate MUST reject 100% of these mutants (0 false accepts).
 """
 
-from typing import Any, Callable, Dict, List, Tuple
-
+from typing import Any, Dict, List
 
 MUTANTS: List[Dict[str, Any]] = [
     # code_01: parse_simple_csv

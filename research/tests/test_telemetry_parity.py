@@ -19,7 +19,6 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from hardware_telemetry import HardwareTelemetry
 
 
-
 class TestTelemetryParity(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

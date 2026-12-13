@@ -4,8 +4,7 @@ Hand-crafted suite of 20 diverse coding tasks with hidden unit tests.
 This frozen dataset serves as the yardstick for measuring pass@1 baseline.
 """
 
-from typing import Any, Callable, Dict, List
-
+from typing import Any, Dict, List
 
 TASKS: List[Dict[str, Any]] = [
     {

@@ -15,7 +15,6 @@ import re
 from statistics import mean
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-
 EPSILON = 0.005
 FAIL_BELOW = 0.5
 

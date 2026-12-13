@@ -9,19 +9,19 @@ Verifies:
 
 from __future__ import annotations
 
-import unittest
 import os
 import sys
+import unittest
 
 _DIR = os.path.dirname(os.path.abspath(__file__))
 _PARENT = os.path.dirname(_DIR)
 if _PARENT not in sys.path:
     sys.path.insert(0, _PARENT)
 
-from eval_sets.mutants import MUTANTS
-from eval_sets.mutants_holdout import MUTANTS_HOLDOUT
-from eval_sets.hidden_tests.test_coding_tasks import HIDDEN_TESTS
-from eval_sets.hidden_tests.test_coding_tasks_holdout import HIDDEN_TESTS_HOLDOUT
+from eval_sets.hidden_tests.test_coding_tasks import HIDDEN_TESTS  # noqa: E402
+from eval_sets.hidden_tests.test_coding_tasks_holdout import HIDDEN_TESTS_HOLDOUT  # noqa: E402
+from eval_sets.mutants import MUTANTS  # noqa: E402
+from eval_sets.mutants_holdout import MUTANTS_HOLDOUT  # noqa: E402
 
 
 class TestMutantBenchmark(unittest.TestCase):

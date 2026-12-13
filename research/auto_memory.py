@@ -24,9 +24,17 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 try:
-    from ingest import sanitize_text_content, scan_secret_content, wrap_untrusted_envelope
+    from ingest import (
+        sanitize_text_content,
+        scan_secret_content,
+        wrap_untrusted_envelope,
+    )
 except ModuleNotFoundError:
-    from research.ingest import sanitize_text_content, scan_secret_content, wrap_untrusted_envelope
+    from research.ingest import (
+        sanitize_text_content,
+        scan_secret_content,
+        wrap_untrusted_envelope,
+    )
 
 VALID_MEMORY_TYPES = ("user", "feedback", "project", "reference")
 

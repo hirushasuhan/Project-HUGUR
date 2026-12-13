@@ -26,8 +26,7 @@ if str(REPO_ROOT) not in sys.path:
 if str(RESEARCH_DIR) not in sys.path:
     sys.path.insert(0, str(RESEARCH_DIR))
 
-from desktop.bridge_server import PAIBridgeHandler, PAI_BRIDGE_TOKEN
-from humanizer_engine import (
+from humanizer_engine import (  # noqa: E402
     AIDetector,
     GrammarChecker,
     PlagiarismChecker,
@@ -37,6 +36,7 @@ from humanizer_engine import (
     strip_llm_artifacts,
 )
 
+from desktop.bridge_server import PAI_BRIDGE_TOKEN, PAIBridgeHandler  # noqa: E402
 
 AI_SAMPLE_PROSE = (
     "It is worth noting that modern neural architectures are not just statistical predictors, "
@@ -350,7 +350,9 @@ class TestToolsBridgeEndpoints(unittest.TestCase):
         self.assertIn("Secret-like pattern", data.get("fallback_note", ""))
 
     def test_grammar_plagiarism_and_extract_file_endpoints(self):
-        import base64, io, zipfile
+        import base64
+        import io
+        import zipfile
 
         st_g, d_g = self._post(
             "/api/tools/grammar",

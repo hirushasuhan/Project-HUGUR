@@ -36,10 +36,10 @@ import json
 import os
 import shutil
 import subprocess
-import zipfile
-from pathlib import Path
 import sys
 import time
+import zipfile
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 # Ensure research/ is on sys.path
@@ -48,9 +48,9 @@ RESEARCH_DIR = REPO_ROOT / "research"
 if str(RESEARCH_DIR) not in sys.path:
     sys.path.insert(0, str(RESEARCH_DIR))
 
-import ingest
-import pai
-import pai_core_bridge
+import ingest  # noqa: E402
+import pai  # noqa: E402
+import pai_core_bridge  # noqa: E402
 
 
 def resolve_evaluated_commit(cli_commit: Optional[str] = None, repo_root: Optional[Path] = None) -> str:
@@ -262,7 +262,7 @@ def verify_shadow_evaluation_gate(repo_root: Path, evaluated_commit: Optional[st
         bin_hash = hashlib.sha256(bf.read()).hexdigest()
 
     try:
-        handshake_resp = pai_core_bridge.check_handshake(bin_path_str)
+        pai_core_bridge.check_handshake(bin_path_str)
     except Exception as e:
         raise RuntimeError(f"Finding AW Gate Failed: pai-core bridge handshake failed ({e}).")
 
@@ -673,7 +673,7 @@ def run_workload(
     else:
         resolved_commit = resolve_evaluated_commit(commit_sha, REPO_ROOT)
         snapshot_dir, resolved_commit = ensure_frozen_snapshot(REPO_ROOT, commit_sha=resolved_commit)
-        print(f"Corpus Mode           : FROZEN SNAPSHOT (Finding AS & AY)")
+        print("Corpus Mode           : FROZEN SNAPSHOT (Finding AS & AY)")
         print(f"Frozen Commit SHA     : {resolved_commit} (Finding AU pinned)")
         print(f"Snapshot Directory    : {snapshot_dir}")
 
@@ -684,9 +684,9 @@ def run_workload(
     print("         PAI SHADOW WORKLOAD DOGFOOD DRIVER (Findings AN, AW, AX, AY, BA)")
     print("=" * 70)
     print("Shadow Gate Status    : PASSED (Findings AW, AZ, BA verified)")
-    print(f"PAI_USE_RUST_CORE     : 1")
-    print(f"PAI_SHADOW_COMPARE    : 1")
-    print(f"PAI_RUST_FALLBACK     : 0")
+    print("PAI_USE_RUST_CORE     : 1")
+    print("PAI_SHADOW_COMPARE    : 1")
+    print("PAI_RUST_FALLBACK     : 0")
     print(f"Rust Core Binary      : {gate_info['bin_path']}")
     print(f"Rust Core Binary SHA  : {gate_info['bin_hash']} (Finding AX)")
     if gate_info.get("research_tree_id"):

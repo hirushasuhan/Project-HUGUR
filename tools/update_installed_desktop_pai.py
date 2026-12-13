@@ -17,13 +17,13 @@ def update_pai_installation():
     target_pai = Path(local_app_raw) / "Programs" / "HUGUR"
     if not target_pai.is_dir():
         target_pai = Path(local_app_raw) / "Programs" / "PAI"
-    
+
     if not target_pai.is_dir():
         _log.error("Target directory not found: %s", target_pai)
         return False
 
     _log.info("Found installed HUGUR/PAI at: %s", target_pai)
-    
+
     # 0. Terminate running desktop and bridge server processes so files can be replaced
     _log.info("Ensuring old HUGUR Studio and bridge server processes are stopped...")
     if sys.platform == "win32":
@@ -193,7 +193,8 @@ def update_pai_installation():
     # Restore/update root release manifest.json with current bin/pai-core.exe SHA-256
     pai_core_dest = bin_dir / "pai-core.exe"
     if pai_core_dest.is_file():
-        import hashlib, json
+        import hashlib
+        import json
         ver_str = "1.5.2-beta.2"
         if v_src.is_file():
             ver_str = v_src.read_text(encoding="utf-8").strip() or ver_str
@@ -226,7 +227,7 @@ def update_pai_installation():
     desktop = Path.home() / "Desktop"
     shortcut_path = desktop / "HUGUR Studio.lnk"
     _log.info("Verifying Desktop shortcut at: %s", shortcut_path)
-    
+
     # Run shortcut creator
     sys.path.insert(0, str(repo_root / "tools"))
     try:

@@ -14,11 +14,12 @@ import os
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout, redirect_stderr
-from unittest.mock import MagicMock, patch
+from contextlib import redirect_stderr, redirect_stdout
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _bootstrap  # noqa: F401
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from pai import main, probe_gpu, probe_ollama_server
 
@@ -210,7 +211,7 @@ class TestPaiCLI(unittest.TestCase):
 
         try:
             f_err = io.StringIO()
-            with io.StringIO() as f_out, patch("sys.stderr", f_err):
+            with io.StringIO(), patch("sys.stderr", f_err):
                 code = main(["code", "--tests", test_path])
             self.assertEqual(code, 1)
             self.assertIn("Stub probe failed", f_err.getvalue())
@@ -227,6 +228,7 @@ class TestPaiCLI(unittest.TestCase):
         """
         import shutil
         import tempfile
+
         from hardware_telemetry import HardwareBudget
         from router import ModelRouter
 
@@ -531,7 +533,7 @@ class TestPaiCLI(unittest.TestCase):
             self.assertNotIn("Traceback", err)
             self.assertIn("Error: max_file_count must be between 1 and 1000000", err)
             # Exactly one non-empty line
-            lines = [l for l in err.strip().splitlines() if l.strip()]
+            lines = [line for line in err.strip().splitlines() if line.strip()]
             self.assertEqual(len(lines), 1)
 
     def test_cli_pai_debug_re_raises_value_error(self):
@@ -557,8 +559,8 @@ class TestPaiCLI(unittest.TestCase):
 
     def test_cli_missing_binary_clean_one_line_error_analyze_and_docs_exit_2(self):
         """Verifies pai analyze and pai docs catch CoreBridgeUnavailableError with clean 1-line message and exit 2."""
-        from pai_core_bridge import CoreBridgeUnavailableError
         import pai_core_bridge
+        from pai_core_bridge import CoreBridgeUnavailableError
 
         old_core = os.environ.get("PAI_USE_RUST_CORE")
         old_fb = os.environ.get("PAI_RUST_FALLBACK_PYTHON")
@@ -584,7 +586,7 @@ class TestPaiCLI(unittest.TestCase):
                     self.assertIn("Error: pai-core binary not found", err1)
                     self.assertIn("cargo build --release", err1)
                     self.assertIn("PAI_RUST_FALLBACK_PYTHON=1", err1)
-                    lines1 = [l for l in err1.strip().splitlines() if l.strip()]
+                    lines1 = [line for line in err1.strip().splitlines() if line.strip()]
                     self.assertEqual(len(lines1), 1)
 
                     # 2. pai docs
@@ -597,7 +599,7 @@ class TestPaiCLI(unittest.TestCase):
                     self.assertIn("Error: pai-core binary not found", err2)
                     self.assertIn("cargo build --release", err2)
                     self.assertIn("PAI_RUST_FALLBACK_PYTHON=1", err2)
-                    lines2 = [l for l in err2.strip().splitlines() if l.strip()]
+                    lines2 = [line for line in err2.strip().splitlines() if line.strip()]
                     self.assertEqual(len(lines2), 1)
         finally:
             if old_core is not None:
@@ -616,8 +618,8 @@ class TestPaiCLI(unittest.TestCase):
 
     def test_cli_missing_binary_doctor_reports_failed_core_bridge_and_continues(self):
         """Verifies pai doctor turns missing binary into a failed core_bridge check and continues remaining checks."""
-        from pai_core_bridge import CoreBridgeUnavailableError
         import pai_core_bridge
+        from pai_core_bridge import CoreBridgeUnavailableError
 
         old_core = os.environ.get("PAI_USE_RUST_CORE")
         old_fb = os.environ.get("PAI_RUST_FALLBACK_PYTHON")
@@ -738,7 +740,6 @@ class TestPaiCLI(unittest.TestCase):
         """
         import tempfile
         from pathlib import Path
-        import pai_core_bridge
         with tempfile.TemporaryDirectory() as td:
             log_path = Path(td) / "test_shadow.jsonl"
             records = [
@@ -800,8 +801,8 @@ class TestPaiCLI(unittest.TestCase):
         Finding BH: pai doctor smoke tests must be tagged with source='doctor'
         and never erroneously tagged with source='cli' (which would inflate organic counts).
         """
-        import tempfile
         import subprocess
+        import tempfile
 
         with tempfile.NamedTemporaryFile(suffix=".jsonl", delete=False) as f:
             log_path = f.name

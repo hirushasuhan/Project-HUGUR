@@ -12,12 +12,10 @@ REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from desktop.bridge_server import (
+from desktop.bridge_server import (  # noqa: E402
     delete_local_model,
     get_current_model,
     set_current_model,
-    get_installed_image_models,
-    set_installed_image_model,
 )
 
 
@@ -43,11 +41,11 @@ class TestModelLifecycle(unittest.TestCase):
         m1_dir = self.manifests_dir / "testmodel"
         m1_dir.mkdir(parents=True, exist_ok=True)
         m1_file = m1_dir / "1b"
-        
+
         # Two layers: blob_unique and blob_shared
         d_unique = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
         d_shared = "sha256:2222222222222222222222222222222222222222222222222222222222222222"
-        
+
         m1_file.write_text(json.dumps({
             "schemaVersion": 2,
             "config": {"digest": "sha256:cfg111"},

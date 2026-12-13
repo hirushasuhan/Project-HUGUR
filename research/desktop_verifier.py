@@ -16,9 +16,8 @@ import hashlib
 import io
 import json
 import re
-from dataclasses import asdict, dataclass, field
-from typing import Any, Dict, List, Optional, Tuple
-
+from dataclasses import asdict, dataclass
+from typing import Any, Dict, Optional, Tuple
 
 _CREDENTIAL_WINDOW_RE = re.compile(
     r"(?:1password|bitwarden|keepass|lastpass|dashlane|keeper\s*vault|"

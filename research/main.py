@@ -15,15 +15,6 @@ import logging
 import sys
 from dataclasses import asdict
 
-_log = logging.getLogger(__name__)
-
-# Ensure UTF-8 console output if supported (Windows consoles, Sinhala text)
-if hasattr(sys.stdout, "reconfigure"):
-    try:
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    except Exception:
-        pass
-
 from agent_core import StatelessAgentCore
 from ast_guard import check_source
 from benchmark import OfflineNetwork, run_purge_benchmark
@@ -32,6 +23,15 @@ from local_knowledge import CompositeKnowledge, LocalKnowledge
 from network_pipeline import NetworkPipeline
 from outbound_policy import DEFAULT_ALLOWED_DOMAINS, OutboundPolicy
 from reasoner import LocalLLMReasoner, NeuroSymbolicReasoner, TemplateReasoner
+
+_log = logging.getLogger(__name__)
+
+# Ensure UTF-8 console output if supported (Windows consoles, Sinhala text)
+if hasattr(sys.stdout, "reconfigure"):
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
 
 BANNER = """
 ========================================================================

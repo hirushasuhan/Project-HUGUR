@@ -13,9 +13,7 @@ import os
 import re
 import shlex
 import subprocess
-import sys
 import threading
-import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -24,7 +22,6 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 if __package__ == "research":
     from research import ingest, net_guard
-    from research.subprocess_win32 import no_window_kwargs
     from research.capabilities import (
         Grant,
         PermissionDenied,
@@ -33,10 +30,10 @@ if __package__ == "research":
         ToolBroker,
         ToolRequest,
     )
+    from research.subprocess_win32 import no_window_kwargs
 else:
     import ingest
     import net_guard
-    from subprocess_win32 import no_window_kwargs
     from capabilities import (
         Grant,
         PermissionDenied,
@@ -45,6 +42,7 @@ else:
         ToolBroker,
         ToolRequest,
     )
+    from subprocess_win32 import no_window_kwargs
 
 
 SAFE_MCP_ENV_ALLOWLIST: Tuple[str, ...] = (

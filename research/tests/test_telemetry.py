@@ -1,8 +1,14 @@
+import ctypes
 import unittest
 
 import _bootstrap  # noqa: F401
-import ctypes
-from hardware_telemetry import (HardwareTelemetry, MEMORYSTATUSEX, SYSTEM_POWER_STATUS, CONTEXT_BYTES, MiB)
+from hardware_telemetry import (
+    CONTEXT_BYTES,
+    MEMORYSTATUSEX,
+    SYSTEM_POWER_STATUS,
+    HardwareTelemetry,
+    MiB,
+)
 
 
 class TierPolicy(unittest.TestCase):

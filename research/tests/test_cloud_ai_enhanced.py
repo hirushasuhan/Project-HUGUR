@@ -3,17 +3,16 @@
 import json
 import os
 import sys
-import time
 import unittest
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 RESEARCH_DIR = os.path.dirname(TEST_DIR)
 if RESEARCH_DIR not in sys.path:
     sys.path.insert(0, RESEARCH_DIR)
 
-from quota_engine import QuotaLedger
-import cloud_ai
+import cloud_ai  # noqa: E402
+from quota_engine import QuotaLedger  # noqa: E402
 
 
 class TestEnhancedCloudAI(unittest.TestCase):
@@ -94,16 +93,16 @@ class TestEnhancedCloudAI(unittest.TestCase):
         k1 = "gsk_key_one"
         k2 = "gsk_key_two"
 
-        with patch.object(cloud_ai, "get_cloud_credentials_path") as mock_path:
+        with patch.object(cloud_ai, "get_cloud_credentials_path"):
             # Test in-memory config dict
             mem_cfg = {"keys": {}}
             with patch.object(cloud_ai, "load_cloud_config", return_value=mem_cfg), \
                  patch.object(cloud_ai, "save_cloud_config"):
-                
+
                 # Add first key
                 ok1 = cloud_ai.add_provider_key(test_prov, k1)
                 self.assertTrue(ok1)
-                
+
                 # Add second key
                 ok2 = cloud_ai.add_provider_key(test_prov, k2)
                 self.assertTrue(ok2)
@@ -140,7 +139,7 @@ class TestEnhancedCloudAI(unittest.TestCase):
     def test_resolve_local_virtual_model(self):
         """Verify intelligent local mapping for fast, smart, and balanced auto models."""
         installed = ["deepseek-r1:7b", "llama3.2:1b", "llama3.2:3b", "qwen2.5-coder:7b"]
-        
+
         # Fast should pick smallest/lightest model
         fast_choice = cloud_ai.resolve_local_virtual_model("auto:fast", installed)
         self.assertEqual(fast_choice, "llama3.2:1b")
@@ -296,6 +295,7 @@ class TestEnhancedCloudAI(unittest.TestCase):
         """Cowork tasks, bridge _can_route_model_via_cloud, and TeamRoleModelRegistry accept zero-key cloud models."""
         import tempfile
         from pathlib import Path
+
         import cowork
         import multi_agent
 

@@ -38,9 +38,16 @@ if str(REPO_ROOT) not in sys.path:
 if str(RESEARCH_DIR) not in sys.path:
     sys.path.insert(0, str(RESEARCH_DIR))
 
-import desktop.bridge_server as bridge_server
-from desktop.bridge_server import PAIBridgeHandler, PAI_BRIDGE_TOKEN
-from research import cloud_ai, fact_checker, internet_service, openui_catalog, openui_tools, thinking_engine
+import desktop.bridge_server as bridge_server  # noqa: E402
+from desktop.bridge_server import PAI_BRIDGE_TOKEN, PAIBridgeHandler  # noqa: E402
+from research import (  # noqa: E402
+    cloud_ai,
+    fact_checker,
+    internet_service,
+    openui_catalog,
+    openui_tools,
+    thinking_engine,
+)
 
 
 class TestOpenUICatalogAndSafeguards(unittest.TestCase):
@@ -359,7 +366,6 @@ class TestOpenUIBridgeAuthAndSSEStreaming(unittest.TestCase):
         self.assertIn("Not enough free RAM/VRAM right now", msg_bad)
 
     def test_desktop_open_url_endpoint_and_negative_controls(self):
-        import socket
         from unittest.mock import patch
 
         def _post(payload, token=PAI_BRIDGE_TOKEN):

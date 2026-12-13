@@ -1,4 +1,3 @@
-import os
 import subprocess
 from pathlib import Path
 
@@ -81,7 +80,7 @@ namespace Pai {
                 uint options;
                 dialog.GetOptions(out options);
                 dialog.SetOptions(options | 0x20 | 0x40); // FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM
-                
+
                 if (!string.IsNullOrEmpty(title)) {
                     dialog.SetTitle(title);
                 }

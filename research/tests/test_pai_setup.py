@@ -25,7 +25,6 @@ import io
 import json
 import os
 import shutil
-import socketserver
 import subprocess
 import sys
 import tempfile
@@ -34,6 +33,7 @@ import time
 import unittest
 import urllib.error
 from pathlib import Path
+from typing import Any, Dict, Optional
 from unittest.mock import MagicMock, patch
 
 TESTS_DIR = Path(__file__).resolve().parent
@@ -50,19 +50,16 @@ RESEARCH_DIR = Path(__file__).resolve().parent.parent
 if str(RESEARCH_DIR) not in sys.path:
     sys.path.insert(0, str(RESEARCH_DIR))
 
-import ed25519_ref
-
-from pai_setup import (
-    CatalogSecurityError,
-    HardwareProfile,
-    ModelFitReport,
-    OllamaVerificationError,
-    DownloadCancelledError,
-    ModelPullError,
+import ed25519_ref  # noqa: E402
+from pai_setup import (  # noqa: E402
     CancelToken,
-    PullProgressTracker,
-    ConsoleProgressBar,
+    CatalogSecurityError,
+    DownloadCancelledError,
+    HardwareProfile,
+    ModelPullError,
+    OllamaVerificationError,
     ProgressEmitter,
+    PullProgressTracker,
     canonical_json_bytes,
     collect_hardware_survey,
     delete_ollama_model,
@@ -71,16 +68,12 @@ from pai_setup import (
     format_eta_human,
     get_highest_seen_catalog_version,
     load_trust_keys,
-    main,
     normalize_digest,
     plan_model_selection,
     probe_ollama_daemon,
     pull_model_stream,
     query_ollama_model_digest,
-    record_catalog_version,
     run_setup,
-    survey_disk_free,
-    survey_gpu_windows,
     survey_ram_windows,
     verify_authenticode_publisher,
     verify_catalog_payload,
@@ -752,6 +745,7 @@ class TestPaiSetupP3(unittest.TestCase):
           - socket.create_connection is intercepted to guarantee fail-closed enforcement.
         """
         import socket
+
         import pai_setup
 
         # Case A: External installer downloader removed completely
@@ -762,7 +756,6 @@ class TestPaiSetupP3(unittest.TestCase):
         # Case B: Loopback-only network policy enforcement
         loopback_hosts = {"127.0.0.1", "localhost", "::1"}
         recorded_connections = []
-        real_create_connection = socket.create_connection
 
         def guarded_create_connection(address, *args, **kwargs):
             host = address[0]
@@ -1503,10 +1496,10 @@ class TestPaiSetupP3(unittest.TestCase):
              record shadow discrepancy entries (preserves N+1 window integrity).
         """
         import difflib
-        pai_py = RESEARCH_DIR / "pai.py"
         golden_dir = Path(__file__).resolve().parent / "golden"
         self.assertTrue(golden_dir.is_dir(), f"Golden directory not found: {golden_dir}")
 
+        pai_py = RESEARCH_DIR / "pai.py"
         env = os.environ.copy()
         env["PYTHONPATH"] = str(RESEARCH_DIR)
 
@@ -1573,9 +1566,9 @@ class TestPaiSetupP3(unittest.TestCase):
             fromfile="golden_8ce81cb",
             tofile="current_pai",
         ))
-        added_lines = [l for l in diff if l.startswith("+") and not l.startswith("+++")]
-        for l in added_lines:
-            self.assertIn("setup", l, f"Unexpected added line in help diff: {l}")
+        added_lines = [line for line in diff if line.startswith("+") and not line.startswith("+++")]
+        for line in added_lines:
+            self.assertIn("setup", line, f"Unexpected added line in help diff: {line}")
 
         # Test D: Shadow isolation - pai setup must NOT write shadow comparisons
         shadow_test_log = Path(self.tmp_dir) / "test_shadow_isolation.jsonl"
@@ -1674,7 +1667,6 @@ class TestPaiSetupP3(unittest.TestCase):
         self.assertEqual(len(preselected), 0, "Zero models may be preselected when RAM survey is unavailable")
 
         # Case E: CLI --survey-only emits null RAM and ram_source 'unavailable'
-        pai_py = RESEARCH_DIR / "pai.py"
         env = os.environ.copy()
         env["PYTHONPATH"] = str(RESEARCH_DIR)
         with patch("pai_setup.survey_ram_windows", return_value=(None, None, "unavailable")):
@@ -1722,6 +1714,7 @@ class TestPaiSetupP3(unittest.TestCase):
         """
         import datetime
         from unittest.mock import patch
+
         import pai_setup
 
         # Create a catalog with issued_utc 150 days ago (> 90 days)
@@ -1836,8 +1829,9 @@ class TestPaiSetupP3(unittest.TestCase):
           (c) bundled catalog fails verification (bad signature) -> pai setup stops fail-closed (exit 1).
         """
         from unittest.mock import patch
+
         import pai_setup
-        from pai_setup import build_setup_parser, run_setup, HardwareProfile
+        from pai_setup import HardwareProfile, build_setup_parser
 
         parser = build_setup_parser()
         mock_profile = HardwareProfile(

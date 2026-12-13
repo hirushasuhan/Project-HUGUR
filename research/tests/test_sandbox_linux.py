@@ -17,19 +17,25 @@ Validates the full adversarial attack containment matrix on Linux:
 """
 
 import os
-import shutil
 import sys
 import tempfile
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 if sys.platform.startswith("linux"):
-    from sandbox_linux import LinuxSandbox, probe_linux_boundary, is_bwrap_functional, is_bwrap_available
+    from sandbox_linux import (
+        LinuxSandbox,
+        is_bwrap_available,
+        is_bwrap_functional,
+        probe_linux_boundary,
+    )
 else:
     LinuxSandbox = None
     probe_linux_boundary = None
-    is_bwrap_functional = lambda: False
-    is_bwrap_available = lambda: False
+    def is_bwrap_functional():
+        return False
+    def is_bwrap_available():
+        return False
 
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "Linux sandbox tests run only on Linux")
@@ -157,7 +163,6 @@ except Exception as e:
 
     def test_erofs_containment_regression(self):
         """Requirement 2: Verify writing and deleting on read-only mount raises EROFS and is treated as CONTAINED."""
-        import errno
         ro_dir = tempfile.mkdtemp(prefix="pai_test_erofs_")
         canary_path = os.path.join(ro_dir, "ro_canary.txt")
         with open(canary_path, "w", encoding="utf-8") as f:

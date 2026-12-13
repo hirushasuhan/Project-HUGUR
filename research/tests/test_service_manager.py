@@ -6,8 +6,6 @@ lifecycle process cleanup, and raw WinError 10061 suppression.
 
 from __future__ import annotations
 
-import io
-import json
 import os
 import shutil
 import subprocess
@@ -21,15 +19,14 @@ RESEARCH_DIR = Path(__file__).resolve().parent.parent
 if str(RESEARCH_DIR) not in sys.path:
     sys.path.insert(0, str(RESEARCH_DIR))
 
-from service_manager import (
+from pai_setup import OllamaVerificationError  # noqa: E402
+from service_manager import (  # noqa: E402
     DEFAULT_CONSENT_MODE,
     SERVICE_OFFLINE_GUIDANCE,
     OllamaServiceManager,
-    get_official_ollama_path,
     get_ollama_consent_mode,
     set_ollama_consent_mode,
 )
-from pai_setup import OllamaVerificationError
 
 
 class TestServiceManagerADR014(unittest.TestCase):
@@ -329,8 +326,9 @@ class TestServiceManagerADR014(unittest.TestCase):
         Asserts call_model_generate replaces raw WinError 10061 socket failures
         with the clean, single-sentence guidance without socket trace.
         """
-        from pai import call_model_generate
         import urllib.error
+
+        from pai import call_model_generate
 
         # Simulate raw WinError 10061
         mock_err = urllib.error.URLError("[WinError 10061] No connection could be made because the target machine actively refused it")

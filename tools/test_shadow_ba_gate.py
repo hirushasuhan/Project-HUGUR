@@ -4,8 +4,6 @@ Strictly confined to tools/ directory.
 Uses tempfile.TemporaryDirectory for full environment and filesystem isolation.
 """
 import json
-import os
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -17,7 +15,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "tools"))
 sys.path.insert(0, str(REPO_ROOT / "research"))
 
-import run_shadow_workload
+import run_shadow_workload  # noqa: E402
 
 
 class TestFindingBAGate(unittest.TestCase):

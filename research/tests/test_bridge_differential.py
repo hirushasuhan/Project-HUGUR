@@ -22,10 +22,11 @@ import _bootstrap  # noqa: F401
 import ingest
 import pai
 import pai_core_bridge
+import value_codec
+import verify_loop
 from pai_core_bridge import (
     call_core_bridge,
     decode_envelope_json,
-    defang_envelope_markers,
     extract_example_assertions,
     find_core_binary,
     get_ingest_limits,
@@ -33,15 +34,9 @@ from pai_core_bridge import (
     ingest_folder,
     is_junk_dir,
     is_secret_file,
-    sanitize_header,
-    sanitize_terminal_output,
     sanitize_text_content,
-    scan_secret_content,
     verify_verdict_frame,
-    wrap_untrusted_envelope,
 )
-import value_codec
-import verify_loop
 
 
 class TestBridgeDifferential(unittest.TestCase):
@@ -607,7 +602,6 @@ class TestBridgeDifferential(unittest.TestCase):
 
     def test_kill_switch_forces_pure_python(self):
         """Verifies that PAI_RUST_FALLBACK_PYTHON=1 forces pure Python mode regardless of binary."""
-        from unittest import mock
 
         old_fb = os.environ.get("PAI_RUST_FALLBACK_PYTHON")
         os.environ["PAI_RUST_FALLBACK_PYTHON"] = "1"
@@ -685,7 +679,6 @@ class TestBridgeDifferential(unittest.TestCase):
 
     def test_standalone_subprocess_analyze_content_digest_deterministic(self):
         """Verifies that standalone pai analyze records non-null and deterministic ingest_folder content_digest (Finding BC)."""
-        import hashlib
         from pathlib import Path
 
         repo_root = Path(__file__).resolve().parent.parent
@@ -740,6 +733,7 @@ class TestBridgeDifferential(unittest.TestCase):
         """Verifies that direct verify_verdict_frame call records non-null content_digest matching input frame (Finding BC)."""
         import hashlib
         from pathlib import Path
+
         from verify_loop import format_authenticated_verdict_frame
 
         with tempfile.TemporaryDirectory() as td:
@@ -796,6 +790,7 @@ class TestBridgeDifferential(unittest.TestCase):
     def test_discrepancy_policy_ingest_file_returns_python_and_logs(self):
         """Verifies that on shadow discrepancy in ingest_file, Python reference result is returned and discrepancy is logged."""
         from unittest import mock
+
         from ingest import IngestionRejection
 
         pai_core_bridge.reset_shadow_discrepancies()
@@ -832,6 +827,7 @@ class TestBridgeDifferential(unittest.TestCase):
         """Verifies that on shadow discrepancy in ingest_folder, Python reference report is returned."""
         from pathlib import Path
         from unittest import mock
+
         from ingest import IngestionReport
 
         pai_core_bridge.reset_shadow_discrepancies()
@@ -865,6 +861,7 @@ class TestBridgeDifferential(unittest.TestCase):
     def test_discrepancy_policy_deny_wins_ops(self):
         """Verifies that for accept/deny ops (verify_ed25519, verify_verdict_frame), deny wins on mismatch."""
         from unittest import mock
+
         from verify_loop import format_authenticated_verdict_frame
 
         pai_core_bridge.reset_shadow_discrepancies()
@@ -914,6 +911,7 @@ class TestBridgeDifferential(unittest.TestCase):
     def test_discrepancy_policy_shadow_compare_off_returns_rust(self):
         """Verifies that when PAI_SHADOW_COMPARE=0, no shadow comparison occurs and Rust result is returned."""
         from unittest import mock
+
         from ingest import IngestionRejection
 
         pai_core_bridge.reset_shadow_discrepancies()
@@ -944,8 +942,8 @@ class TestBridgeDifferential(unittest.TestCase):
 
     def test_find_core_binary_disallows_path_by_default_and_allows_with_opt_in(self):
         """Verifies Finding BE: PATH resolution is blocked by default and allowed only with PAI_CORE_ALLOW_PATH=1."""
-        from unittest import mock
         from pathlib import Path
+        from unittest import mock
 
         pai_core_bridge.reset_core_binary_cache()
         old_allow = os.environ.get("PAI_CORE_ALLOW_PATH")
@@ -1012,8 +1010,8 @@ class TestBridgeDifferential(unittest.TestCase):
 
     def test_negative_binary_lookup_cached_per_process(self):
         """Verifies Finding BE: negative lookup failures are cached in _CORE_BIN_NOT_FOUND."""
-        from unittest import mock
         from pathlib import Path
+        from unittest import mock
 
         pai_core_bridge.reset_core_binary_cache()
         old_allow = os.environ.get("PAI_CORE_ALLOW_PATH")
@@ -1039,9 +1037,9 @@ class TestBridgeDifferential(unittest.TestCase):
     def test_verify_release_metadata_mismatch_fails_closed(self):
         """Verifies Finding BF: verify_release raises UpdateRejected when metadata mismatches."""
         from unittest import mock
-        from updater import Updater, UpdateRejected, VerifiedRelease
 
         import ed25519_ref
+        from updater import Updater, UpdateRejected, VerifiedRelease
         pub_hex = ed25519_ref.secret_to_public(bytes(range(32))).hex()
         with tempfile.TemporaryDirectory() as td:
             trust_dir = os.path.join(td, "trust")
@@ -1098,7 +1096,8 @@ class TestBridgeDifferential(unittest.TestCase):
     def test_ingest_file_mismatch_rejection_wins(self):
         """Verifies Recommended: when one side rejects a file and the other accepts, rejection wins."""
         from unittest import mock
-        from ingest import IngestedItem, IngestionRejection
+
+        from ingest import IngestionRejection
 
         pai_core_bridge.reset_shadow_discrepancies()
         pai_core_bridge.PAI_USE_RUST_CORE = True

@@ -1,11 +1,11 @@
-import unittest
 import tracemalloc
+import unittest
 
 import _bootstrap  # noqa: F401
 from agent_core import StatelessAgentCore
 from benchmark import OfflineNetwork, run_purge_benchmark
 from data_verifier import VerifiedPayload
-from secure_buffer import SecureBuffer, BufferOverflow
+from secure_buffer import BufferOverflow, SecureBuffer
 
 
 class SecureBufferTests(unittest.TestCase):
@@ -20,7 +20,8 @@ class SecureBufferTests(unittest.TestCase):
 
     def test_wipe_is_idempotent_and_blocks_writes(self):
         buf = SecureBuffer(b"abc")
-        buf.wipe(); buf.wipe()
+        buf.wipe()
+        buf.wipe()
         with self.assertRaises(ValueError):
             buf.write("x")
 

@@ -20,7 +20,7 @@ import os
 import random
 import subprocess
 import sys
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from hardware_telemetry import HardwareTelemetry
 from ingest import (
@@ -1111,7 +1111,7 @@ def generate_fuzz_dataset(num_cases: int, seed: int) -> Dict[str, Any]:
     # Fuzz URL cases - specifically target embedded IPv4 in IPv6, transition mechanisms, port leading zeros
     url_cases = []
     sample_schemes = ["http", "https", "HTTP", "HTTPS", "ftp", "gopher", "file", "ws", ""]
-    
+
     # Pool of IPv4 targets (blocked and public)
     target_v4s = [
         ("127.0.0.1", "7f00:1"),

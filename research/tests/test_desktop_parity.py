@@ -28,7 +28,7 @@ import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 try:
     import _bootstrap  # noqa: F401
@@ -42,9 +42,9 @@ if str(REPO_ROOT) not in sys.path:
 if str(RESEARCH_DIR) not in sys.path:
     sys.path.insert(0, str(RESEARCH_DIR))
 
-import desktop.bridge_server as bridge_server
-from desktop.bridge_server import PAIBridgeHandler, _resolve_ui_dir, get_pai_version
-from research import antigravity_driver
+import desktop.bridge_server as bridge_server  # noqa: E402
+from desktop.bridge_server import PAIBridgeHandler, _resolve_ui_dir, get_pai_version  # noqa: E402
+from research import antigravity_driver  # noqa: E402
 
 
 class TestCanonicalLayout(unittest.TestCase):

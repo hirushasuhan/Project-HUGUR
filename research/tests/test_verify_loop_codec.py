@@ -16,19 +16,18 @@ _PARENT = os.path.dirname(_DIR)
 if _PARENT not in sys.path:
     sys.path.insert(0, _PARENT)
 
-from value_codec import (
-    CodecError,
-    EqualityHijackError,
+from value_codec import (  # noqa: E402
     MAX_COLLECTION_LENGTH,
     MAX_INT64,
-    MAX_ITEM_COUNT,
     MAX_RECURSION_DEPTH,
     MIN_INT64,
+    CodecError,
+    EqualityHijackError,
     decode_value,
     encode_value,
     get_codec_policy,
 )
-from verify_loop import format_authenticated_verdict_frame, verify_verdict_frame
+from verify_loop import format_authenticated_verdict_frame, verify_verdict_frame  # noqa: E402
 
 
 class TestValueCodecPositiveControls(unittest.TestCase):

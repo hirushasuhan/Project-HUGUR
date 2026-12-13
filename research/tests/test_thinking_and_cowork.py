@@ -1,6 +1,5 @@
 """Unit tests for PAI Thinking Engine, Auto-Memory, Stylometry, and Cowork Engine."""
 
-import os
 import shutil
 import sys
 import tempfile
@@ -13,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from auto_memory import AutoMemoryManager, detect_memory_intent
 from cowork import ConnectedFoldersManager, CoworkOrchestrator
-from stylometry import StylometryAnalyzer, scrub_pii, tokenize
+from stylometry import StylometryAnalyzer, scrub_pii
 from thinking_engine import (
     assess_temporal_stability,
     detect_puzzle_or_constraints,

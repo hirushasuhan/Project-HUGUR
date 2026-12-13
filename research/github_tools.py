@@ -229,7 +229,7 @@ def get_git_status_report(project_path: str = "") -> Dict[str, Any]:
     branch = branch_out.strip() or "HEAD"
 
     ok_st, st_out, _ = _run_git(["status", "--porcelain"], repo_root)
-    dirty_lines = [l for l in st_out.splitlines() if l.strip()] if ok_st else []
+    dirty_lines = [line for line in st_out.splitlines() if line.strip()] if ok_st else []
 
     ok_br, br_out, _ = _run_git(["branch", "--format=%(refname:short)"], repo_root)
     branches = [b.strip() for b in br_out.splitlines() if b.strip()] if ok_br else [branch]
@@ -248,7 +248,7 @@ def get_git_status_report(project_path: str = "") -> Dict[str, Any]:
             ahead, behind = int(parts[0] or 0), int(parts[1] or 0)
 
     ok_log, log_out, _ = _run_git(["log", "-n", "5", "--oneline"], repo_root)
-    commits = [ingest.defang_envelope_markers(l.strip()) for l in log_out.splitlines() if l.strip()] if ok_log else []
+    commits = [ingest.defang_envelope_markers(line.strip()) for line in log_out.splitlines() if line.strip()] if ok_log else []
 
     md_lines = [
         f"### Git & GitHub Workspace Status (`{repo_slug}`)\n",
@@ -805,7 +805,7 @@ def audit_dependency_manifest(project_path: Optional[str] = None) -> Dict[str, A
             dev_deps = pdata.get("devDependencies") or {}
             overlap = sorted(set(deps.keys()) & set(dev_deps.keys()))
             for o in overlap:
-                findings.append({"file": "package.json", "pkg": o, "severity": "LOW", "issue": f"Listed in both `dependencies` and `devDependencies`."})
+                findings.append({"file": "package.json", "pkg": o, "severity": "LOW", "issue": "Listed in both `dependencies` and `devDependencies`."})
             for d_map_name, d_map in (("dependencies", deps), ("devDependencies", dev_deps)):
                 for k, v in d_map.items():
                     if str(v).strip() in ("*", "latest", ""):

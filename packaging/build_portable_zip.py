@@ -19,13 +19,10 @@ containing:
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import logging
 import os
-import re
 import shutil
-import subprocess
 import sys
 import tempfile
 import zipfile
@@ -36,16 +33,12 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from packaging.build_launcher import build_launcher
-from packaging.build_payload import (
+from packaging.build_launcher import build_launcher  # noqa: E402
+from packaging.build_payload import (  # noqa: E402
     DEFAULT_PLATFORM,
     DEFAULT_TAG,
-    EXPECTED_BINARY_SHA256,
-    EXPECTED_CORE_TREE,
-    EXPECTED_RESEARCH_TREE,
     PINNED_PYTHON_ZIP_SHA256,
     SUPPORTED_PLATFORMS,
-    PayloadBuildError,
     build_payload,
     sha256_file,
     verify_binary_format,
@@ -344,7 +337,7 @@ def main() -> None:
         embed_python_zip=args.embed_python_zip,
         expected_python_sha256=args.expected_python_sha256,
     )
-    print(f"\nPortable zip created successfully:")
+    print("\nPortable zip created successfully:")
     print(f"  Path:       {res['zip_path']}")
     print(f"  SHA-256:    {res['zip_sha256']}")
     print(f"  Size:       {res['zip_size']:,} bytes ({res['file_count']} files)")

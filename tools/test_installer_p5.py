@@ -27,13 +27,13 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Dict, List
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from packaging.build_installer import (
+from packaging.build_installer import (  # noqa: E402
     CompilerNotFoundError,
     InstallerBuildError,
     build_inno_installer,
@@ -41,14 +41,9 @@ from packaging.build_installer import (
     has_pe_resource_icon,
     verify_installer_pe,
 )
-from packaging.build_payload import (
-    DEFAULT_PLATFORM,
+from packaging.build_payload import (  # noqa: E402
     DEFAULT_TAG,
-    EXPECTED_BINARY_SHA256,
-    EXPECTED_CORE_TREE,
-    EXPECTED_RESEARCH_TREE,
     PINNED_PYTHON_VERSION,
-    PINNED_PYTHON_ZIP_SHA256,
     PayloadBuildError,
     sha256_file,
 )
@@ -347,7 +342,6 @@ class TestInstallerP5(unittest.TestCase):
         self.assertEqual(acc_data["agreement_text_sha256"], build_res["agreement_sha256"])
         self.assertTrue(acc_data["accepted"])
         self.assertIn("accepted_utc", acc_data)
-        import re
         self.assertRegex(acc_data["accepted_utc"], r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 
         # 3. Verify User PATH entry added
@@ -443,7 +437,6 @@ class TestInstallerP5(unittest.TestCase):
         Hostile negative control:
         Attempting to build payload or installer with tampered core/ or research/ tree hash fails closed.
         """
-        out_dist = Path(self.tmp_dir) / "dist_tamper"
         bogus_core_tree = "0000000000000000000000000000000000000000"
 
         with self.assertRaises(PayloadBuildError) as cm:
@@ -587,8 +580,7 @@ class TestInstallerP5(unittest.TestCase):
         packaging/install.bat and packaging/uninstall.bat delegate PATH operations
         to tools/update_path.ps1 rather than duplicating registry logic.
         """
-        sub = self._create_isolated_reg_subkey("Test_PAI_Portable_Batch", "%USERPROFILE%\\bin")
-        bin_dir = str(Path(self.tmp_dir) / "portable_app" / "bin")
+        self._create_isolated_reg_subkey("Test_PAI_Portable_Batch", "%USERPROFILE%\\bin")
 
         install_bat = self.packaging_dir / "install.bat"
         uninstall_bat = self.packaging_dir / "uninstall.bat"
@@ -636,7 +628,7 @@ class TestInstallerP5(unittest.TestCase):
         sub_user_file = sub_dir / "report.pdf"
         sub_user_file.write_text("PDF_CONTENT_PRESERVE", encoding="utf-8")
 
-        sub = self._create_isolated_reg_subkey("Test_PAI_Rollback_DK14", "%USERPROFILE%\\bin")
+        self._create_isolated_reg_subkey("Test_PAI_Rollback_DK14", "%USERPROFILE%\\bin")
         illegal_subkey = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run"
 
         cmd = f'"{installer_exe}" /VERYSILENT /SUPPRESSMSGBOXES /NOICONS /TASKS="" /DIR="{install_target}" /REG_SUBKEY="{illegal_subkey}"'
@@ -847,7 +839,7 @@ class TestInstallerP5(unittest.TestCase):
         installer_exe = Path(build_res["installer_path"])
         install_target = Path(self.tmp_dir) / "PAI_Hostile_DM18"
 
-        sub = self._create_isolated_reg_subkey("Test_PAI_Hostile_DM18", "%USERPROFILE%\\bin")
+        self._create_isolated_reg_subkey("Test_PAI_Hostile_DM18", "%USERPROFILE%\\bin")
         illegal_subkey = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run"
 
         cmd = f'"{installer_exe}" /VERYSILENT /SUPPRESSMSGBOXES /NOICONS /TASKS="" /DIR="{install_target}" /REG_SUBKEY="{illegal_subkey}"'
@@ -891,7 +883,7 @@ class TestInstallerP5(unittest.TestCase):
         (install_target / "manifest.json").write_text('{"version": "1.0.0"}', encoding="utf-8")
         (install_target / "manifest.files").write_text("bin/pai.exe\n", encoding="utf-8")
 
-        sub = self._create_isolated_reg_subkey("Test_PAI_Upgrade_DN19", "%USERPROFILE%\\bin")
+        self._create_isolated_reg_subkey("Test_PAI_Upgrade_DN19", "%USERPROFILE%\\bin")
         illegal_subkey = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run"
 
         cmd = f'"{installer_exe}" /VERYSILENT /SUPPRESSMSGBOXES /NOICONS /TASKS="" /DIR="{install_target}" /REG_SUBKEY="{illegal_subkey}"'

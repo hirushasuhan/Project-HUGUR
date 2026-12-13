@@ -32,11 +32,10 @@ if str(RESEARCH_DIR) not in sys.path:
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric import ed25519
-
-from pai_setup import CatalogSecurityError, verify_catalog_payload
-from sign_catalog import canonical_catalog_bytes, main, sign_catalog
+from cryptography.hazmat.primitives import serialization  # noqa: E402
+from cryptography.hazmat.primitives.asymmetric import ed25519  # noqa: E402
+from pai_setup import CatalogSecurityError, verify_catalog_payload  # noqa: E402
+from sign_catalog import canonical_catalog_bytes, main, sign_catalog  # noqa: E402
 
 
 def create_sample_catalog(version: int = 1) -> dict:

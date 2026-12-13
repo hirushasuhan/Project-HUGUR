@@ -13,7 +13,6 @@ Design & Architectural Foundations:
 
 from __future__ import annotations
 
-import os
 import re
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
@@ -81,7 +80,7 @@ STOPWORDS = {
 
 def extract_verifiable_claims(text: str, max_claims: int = 3) -> List[str]:
     """Extract candidate factual sentences from generated text.
-    
+
     Filters out greetings, conversational meta-commentary, code blocks,
     and questions, prioritizing statements containing numbers, dates,
     proper nouns, or factual assertions.
@@ -163,7 +162,7 @@ def evaluate_entailment(
     entities: Optional[List[str]] = None,
 ) -> Tuple[str, float, List[Dict[str, str]], str]:
     """Evaluate whether evidence supports, is neutral towards, or refutes a claim.
-    
+
     Returns:
       verdict: 'VERIFIED', 'UNVERIFIED', or 'CONTRADICTED'
       confidence: float between 0.0 and 1.0
@@ -444,7 +443,7 @@ def calculate_information_trust_score(
     is_temporally_unstable: bool = False,
 ) -> float:
     """Calculates a continuous, multi-factor Information Trust & Confidence score (0.05 to 0.99).
-    
+
     Rather than binary 0.0 or 1.0 step functions, this algorithmic scoring model evaluates:
       1. Effective claim confidence modulated by semantic entailment & verification verdict.
       2. Partial corroboration credit for unverified propositions.

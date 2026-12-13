@@ -6,13 +6,13 @@ Measures pass@1 baseline on the frozen 20 hand-crafted coding tasks.
 import json
 import os
 import re
-import sys
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
 from eval_m1_dataset import TASKS
 from hardware_telemetry import HardwareBudget
 from reasoner import LocalLLMReasoner, TemplateReasoner
+from safe_code_runner import run_isolated_task_eval
 
 
 def extract_python_code(raw_text: str) -> str:
@@ -23,9 +23,6 @@ def extract_python_code(raw_text: str) -> str:
     if matches:
         return matches[0].strip()
     return raw_text.strip()
-
-
-from safe_code_runner import run_isolated_task_eval
 
 
 def run_single_task_eval(code_str: str, entry_point: str, hidden_tests: List[Any], timeout_sec: float = 3.0) -> Tuple[bool, str]:
@@ -43,9 +40,9 @@ def evaluate_model(
     tasks: List[Dict[str, Any]],
     output_dir: Optional[str] = None,
 ) -> Dict[str, Any]:
-    print(f"\n=======================================================")
+    print("\n=======================================================")
     print(f"Evaluating model: {model_name} on {len(tasks)} tasks...")
-    print(f"=======================================================")
+    print("=======================================================")
 
     budget = HardwareBudget(
         compute_tier="HIGH",

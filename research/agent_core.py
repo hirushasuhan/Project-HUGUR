@@ -18,15 +18,15 @@ import secrets
 import time
 import tracemalloc
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
-_log = logging.getLogger(__name__)
-
-from hardware_telemetry import HardwareTelemetry, HardwareBudget
+from hardware_telemetry import HardwareBudget, HardwareTelemetry
 from memory_probe import rss_bytes
 from network_pipeline import NetworkPipeline
 from reasoner import Reasoner, TemplateReasoner
 from secure_buffer import SecureBuffer
+
+_log = logging.getLogger(__name__)
 
 _TRIGGER = re.compile(
     r"^\s*(?:what is|what are|who is|who was|explain|research|how does|summari[sz]e|tell me about)\s+(.+?)[\s?.!]*$",

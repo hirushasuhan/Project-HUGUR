@@ -6,22 +6,17 @@ import hashlib
 import os
 import tempfile
 import unittest
+from unittest import mock
 
 import _bootstrap  # noqa: F401
-from unittest import mock
 from verify_loop import (
     FrozenTestSuite,
-    RepairIteration,
-    RepairLoopResult,
-    StubProbeResult,
     TestExecutionResult,
     TestMutationError,
     TestSyntaxError,
     VacuousTestError,
     VerifyLoop,
-    append_canonical_example_tests,
     extract_example_assertions,
-    generate_stub_code,
     sanitize_untrusted_diagnostics,
     stage_artifacts,
 )
@@ -1201,6 +1196,7 @@ def compact_number_formatter(n):
 
     def test_stage_unverified_artifact_isolated_and_collision_safe(self):
         import shutil
+
         from verify_loop import stage_unverified_artifact
 
         out_dir = tempfile.mkdtemp(prefix="pai_unverified_test_")
@@ -1233,7 +1229,13 @@ def compact_number_formatter(n):
 
     def test_decode_envelope_json_strict_policy_and_canonical_set_order(self):
         import json
-        from value_codec import CodecError, decode_envelope_json, decode_value, encode_value
+
+        from value_codec import (
+            CodecError,
+            decode_envelope_json,
+            decode_value,
+            encode_value,
+        )
 
         # Canonical set and frozenset element ordering is deterministic
         enc_set = encode_value({"b", "a", "c"})

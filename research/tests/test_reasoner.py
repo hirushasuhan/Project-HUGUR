@@ -6,8 +6,15 @@ import unittest
 
 import _bootstrap  # noqa: F401
 from hardware_telemetry import HardwareTelemetry
-from reasoner import (LocalLLMReasoner, ReasonerError, TemplateReasoner, fence, SYSTEM_PROMPT,
-                      UNTRUSTED_CLOSE, UNTRUSTED_OPEN)
+from reasoner import (
+    SYSTEM_PROMPT,
+    UNTRUSTED_CLOSE,
+    UNTRUSTED_OPEN,
+    LocalLLMReasoner,
+    ReasonerError,
+    TemplateReasoner,
+    fence,
+)
 
 CAPTURED = []
 
@@ -22,9 +29,14 @@ class _ModelHandler(http.server.BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         CAPTURED.append((self.path, body))
         if self.mode == "500":
-            self.send_response(500); self.end_headers(); return
+            self.send_response(500)
+            self.end_headers()
+            return
         if self.mode == "redirect":
-            self.send_response(302); self.send_header("Location", "http://169.254.169.254/"); self.end_headers(); return
+            self.send_response(302)
+            self.send_header("Location", "http://169.254.169.254/")
+            self.end_headers()
+            return
         payload = b"not json" if self.mode == "garbage" else json.dumps(
             {"choices": [{"message": {"content": "A" * 50000 if self.mode == "long" else "42"}}]}).encode()
         self.send_response(200)
@@ -49,7 +61,8 @@ class Srv:
         return self
 
     def __exit__(self, *a):
-        self.s.shutdown(); self.s.server_close()
+        self.s.shutdown()
+        self.s.server_close()
 
 
 def budget(tier="HIGH"):

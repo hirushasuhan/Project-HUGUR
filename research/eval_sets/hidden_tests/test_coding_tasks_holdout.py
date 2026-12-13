@@ -6,7 +6,6 @@ Contains 4-5 rigorous assertions per task testing edge cases, boundaries, and ne
 
 from typing import Any, Callable, Dict, List
 
-
 HIDDEN_TESTS_HOLDOUT: Dict[str, List[Callable[[Any], bool]]] = {
     "code_21": [  # group_anagrams
         lambda f: f([]) == [],

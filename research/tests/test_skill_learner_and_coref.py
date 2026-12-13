@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import sys
 import tempfile
 import unittest
@@ -11,8 +10,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
-import auto_memory
 import agency_registry
+import auto_memory
 import context_engine
 import cowork
 import eval_harness
@@ -22,6 +21,7 @@ import plugin_manager
 import reasoning_engine
 import skill_learner
 import thinking_engine
+
 from desktop.bridge_server import ChatJobManager, PAIBridgeHandler
 
 
@@ -425,10 +425,11 @@ class TestSelfEvolvingSkillLearnerAndAgency(unittest.TestCase):
         self.assertFalse(bad_gate)
 
     def test_ecc_merged_agents_skills_commands_and_pc_diagnostics(self):
-        import agency_registry
-        import plugin_manager
-        import pc_diagnostics
         from unittest.mock import patch
+
+        import agency_registry
+        import pc_diagnostics
+        import plugin_manager
 
         # 1. Agent catalog deduplication: no duplicate IDs, ECC overlaps merged with ecc_aliases
         agents = agency_registry.load_agency_catalog(force_reload=True)
@@ -522,10 +523,11 @@ class TestSelfEvolvingSkillLearnerAndAgency(unittest.TestCase):
 
     def test_github_tools_and_terminal_executor_governance(self):
         import os
+        from unittest.mock import patch
+
         import github_tools
         import internet_service
         import terminal_executor
-        from unittest.mock import patch
 
         # 1. GitHub Singlish + English intent classification (read-only vs HITL mutation)
         self.assertEqual(github_tools.detect_github_intent("ci status balanna"), {"op": "ci", "read_only": True})
@@ -586,7 +588,6 @@ class TestSelfEvolvingSkillLearnerAndAgency(unittest.TestCase):
         import internet_service
         import mcp_hub
         import pc_diagnostics
-        from unittest.mock import patch
 
         # 1. Standalone questions must NOT inherit prior turn entities via coreference
         hist = [
@@ -775,8 +776,12 @@ class TestSelfEvolvingSkillLearnerAndAgency(unittest.TestCase):
             self.assertIn("references/checklist.md", ctx)
 
     def test_natural_image_routing_interactive_questions_and_dev_terminal_permissions(self) -> None:
-        from desktop.bridge_server import _extract_llm_image_action_json, _extract_natural_image_prompt
         import terminal_executor
+
+        from desktop.bridge_server import (
+            _extract_llm_image_action_json,
+            _extract_natural_image_prompt,
+        )
 
         # 1. Natural language & typo image intent detection + negative controls for web/code queries
         self.assertEqual(_extract_natural_image_prompt("can you genarate sunset beach"), "sunset beach")

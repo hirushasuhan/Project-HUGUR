@@ -12,7 +12,7 @@ import time
 import urllib.parse
 from collections import deque
 from dataclasses import dataclass
-from typing import Deque, Iterable, List, Optional
+from typing import Deque, Iterable, Optional
 
 from net_guard import UrlRejected
 

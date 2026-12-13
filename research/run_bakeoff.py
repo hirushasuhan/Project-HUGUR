@@ -18,7 +18,7 @@ from typing import Any, Dict, List, Optional, Tuple
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from eval_sets.hidden_tests.test_coding_tasks import HIDDEN_TESTS
 from hardware_telemetry import HardwareBudget, HardwareTelemetry
-from reasoner import LocalLLMReasoner, TemplateReasoner
+from reasoner import LocalLLMReasoner
 
 
 def extract_python_code(raw_text: str) -> str:
@@ -61,7 +61,7 @@ def run_with_timeout(fn: Any, args: tuple = (), timeout: float = 2.0) -> Tuple[b
     return res_box[0], res_box[1]
 
 
-from safe_code_runner import run_isolated_task_eval
+from safe_code_runner import run_isolated_task_eval  # noqa: E402
 
 
 def evaluate_coding_task(code_str: str, entry_point: str, test_fns: List[Any], timeout_sec: float = 2.0) -> Tuple[bool, str]:
@@ -80,9 +80,9 @@ def evaluate_model_bakeoff(
     think: Optional[bool] = None,
 ) -> Dict[str, Any]:
     think_label = f" (think={think})" if think is not None else ""
-    print(f"\n=======================================================")
+    print("\n=======================================================")
     print(f"BAKE-OFF EVALUATION: {model_name}{think_label}")
-    print(f"=======================================================")
+    print("=======================================================")
 
     root_dir = os.path.dirname(os.path.abspath(__file__))
     eval_dir = os.path.join(root_dir, "eval_sets")
@@ -115,7 +115,6 @@ def evaluate_model_bakeoff(
     code_passed = 0
     code_latencies = []
     has_thinking = False
-    has_truncation = False
     truncated_tasks = []
 
     sys_code = "You are an expert Python software engineer. Output ONLY valid Python code inside a ```python block. Do not add markdown wrappers or explanations."
@@ -133,7 +132,7 @@ def evaluate_model_bakeoff(
             if getattr(reasoner, "last_thinking_detected", False) or "<think>" in resp or "</think>" in resp:
                 has_thinking = True
             if getattr(reasoner, "last_truncated", False) or "[TRUNCATED:" in resp:
-                has_truncation = True
+                pass
                 if tid not in truncated_tasks:
                     truncated_tasks.append(tid)
             code = extract_python_code(resp)
@@ -167,7 +166,6 @@ def evaluate_model_bakeoff(
             if getattr(reasoner, "last_thinking_detected", False) or "<think>" in resp:
                 has_thinking = True
             if getattr(reasoner, "last_truncated", False) or "[TRUNCATED:" in resp:
-                has_truncation = True
                 if sid not in truncated_tasks:
                     truncated_tasks.append(sid)
             # Automated keyword scoring as objective baseline
@@ -210,7 +208,6 @@ def evaluate_model_bakeoff(
             if getattr(reasoner, "last_thinking_detected", False) or "<think>" in resp:
                 has_thinking = True
             if getattr(reasoner, "last_truncated", False) or "[TRUNCATED:" in resp:
-                has_truncation = True
                 if did not in truncated_tasks:
                     truncated_tasks.append(did)
             # Check if ground truth keywords are in the answer

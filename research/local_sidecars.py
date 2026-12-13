@@ -30,16 +30,20 @@ import urllib.parse
 import urllib.request
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 try:
-    from research import hardware_deep_probe, hardware_telemetry, ingest, model_resource_manager, net_guard
+    from research import (
+        hardware_deep_probe,
+        hardware_telemetry,
+        ingest,
+        model_resource_manager,
+    )
 except ModuleNotFoundError:
     import hardware_deep_probe
     import hardware_telemetry
     import ingest
     import model_resource_manager
-    import net_guard
 
 
 LLAMA_SIDECAR_ENDPOINT = "http://127.0.0.1:11435"

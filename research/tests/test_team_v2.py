@@ -8,7 +8,6 @@ Verifies:
 - End-to-end collaborative workflow with self-healing repair
 """
 
-import os
 import tempfile
 import unittest
 from pathlib import Path

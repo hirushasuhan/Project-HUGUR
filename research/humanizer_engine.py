@@ -1161,12 +1161,12 @@ class PyODStylometricScorer:
         else:
             burstiness_cv = 0.40
 
-        short_sentence_ratio = sum(1 for l in sent_lens if l <= 10) / len(sent_lens)
-        long_sentence_ratio = sum(1 for l in sent_lens if l >= 20) / len(sent_lens)
+        short_sentence_ratio = sum(1 for length in sent_lens if length <= 10) / len(sent_lens)
+        long_sentence_ratio = sum(1 for length in sent_lens if length >= 20) / len(sent_lens)
 
         bins: Dict[int, int] = {}
-        for l in sent_lens:
-            b = min(8, l // 6)
+        for length in sent_lens:
+            b = min(8, length // 6)
             bins[b] = bins.get(b, 0) + 1
         sent_entropy = 0.0
         for cnt in bins.values():
@@ -2545,11 +2545,6 @@ class TextHumanizer:
                 "grammar_score": grammar_report["grammar_score"],
                 "issue_count": grammar_report["issue_count"],
                 "auto_fixed": gram_fixes_applied,
-            },
-            "paraphrase_originality": {
-                "originality_score": paraphrase_originality["originality_score"],
-                "source_overlap_pct": paraphrase_originality["similarity_percent"],
-                "longest_shared_words": paraphrase_originality["longest_shared_words"],
             },
             "paraphrase_originality": {
                 "originality_score": paraphrase_originality["originality_score"],

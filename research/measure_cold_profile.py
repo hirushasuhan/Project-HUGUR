@@ -7,8 +7,9 @@ import json
 import os
 import statistics
 import time
-import urllib.request
 import urllib.error
+import urllib.request
+
 from hardware_telemetry import HardwareTelemetry
 
 
@@ -68,7 +69,7 @@ def run_cold_profiling(model_name: str, num_runs: int = 5, base_url: str = "http
         t0 = time.time()
         try:
             with urllib.request.urlopen(req, timeout=45) as resp:
-                resp_json = json.loads(resp.read().decode("utf-8"))
+                json.loads(resp.read().decode("utf-8"))
         except Exception as e:
             print(f"Run {i} failed: {e}")
             continue

@@ -40,7 +40,7 @@ except ImportError:
     ed25519 = None  # type: ignore
     serialization = None  # type: ignore
 
-from pai_setup import CatalogSecurityError, load_trust_keys, verify_catalog_payload
+from pai_setup import CatalogSecurityError, load_trust_keys, verify_catalog_payload  # noqa: E402
 
 
 def load_private_key_file(key_path: Path) -> ed25519.Ed25519PrivateKey:
