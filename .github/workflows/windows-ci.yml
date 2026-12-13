@@ -110,7 +110,7 @@ jobs:
 
       - name: Verify Unsafe Isolation (win32.rs only per ADR-009)
         run: |
-          $unsafe_matches = Get-ChildItem -Path core/src -Filter "*.rs" | Where-Object { $_.Name -ne "win32.rs" } | Select-String -Pattern "unsafe\s*(\{|fn|trait|impl)"
+          $unsafe_matches = Get-ChildItem -Path core/src -Filter "*.rs" -Recurse | Where-Object { $_.Name -ne "win32.rs" } | Select-String -Pattern "unsafe\s*(\{|fn|trait|impl)"
           if ($unsafe_matches) {
             Write-Error "CRITICAL: Unsafe code detected outside win32.rs: $unsafe_matches"
             exit 1
@@ -342,5 +342,150 @@ jobs:
                   if not any(allowed in reason_str for allowed in ALLOWED_SKIP_REASONS):
                       sys.exit(f'FATAL: Linux differential test \'{test_case}\' skipped with unauthorized reason: {reason_str}')
               print(f'SUCCESS: All {result.testsRun} differential tests passed on Linux with PAI_USE_RUST_CORE={flag_val} ({len(result.skipped)} allowed skips).')
+          "
+
+      - name: Run Cross-Platform Rust Verifier, Launcher & Payload Suites on Linux
+        run: |
+          python tools/test_rust_verifier_e2e.py -v
+          python tools/test_build_payload.py -v
+
+  packaging-ci:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'  # Pinned CI Python runtime (Finding DZ)
+
+      - name: Install Python dependencies
+        working-directory: research
+        run: |
+          python -m pip install --upgrade pip
+          if (Test-Path requirements.txt) { pip install -r requirements.txt }
+          pip install cryptography
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build Release Rust Binaries (pai-core, hugur-core, pai-launcher)
+        working-directory: core
+        run: |
+          cargo build --release --bin pai-core --bin hugur-core --bin pai-launcher
+
+      - name: Ensure Inno Setup Compiler
+        run: |
+          if (-not (Get-Command ISCC.exe -ErrorAction SilentlyContinue) -and -not (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup -y --no-progress
+          } else {
+            Write-Host "Inno Setup compiler already installed."
+          }
+
+      - name: Download and Verify Pinned Embeddable Python Zip
+        run: |
+          python -c "
+          import hashlib, json, os, tempfile, urllib.request
+          from pathlib import Path
+          pins = json.loads(Path('packaging/release_pins.json').read_text(encoding='utf-8'))['python_embed']
+          version = pins['version']
+          url = pins['source_url']
+          expected_sha = pins['sha256'].lower()
+          dest = Path(tempfile.gettempdir()) / f'python-{version}-embed-amd64.zip'
+          print(f'Downloading {url} -> {dest}')
+          urllib.request.urlretrieve(url, dest)
+          h = hashlib.sha256()
+          with open(dest, 'rb') as f:
+              while chunk := f.read(65536):
+                  h.update(chunk)
+          actual = h.hexdigest().lower()
+          if actual != expected_sha:
+              dest.unlink(missing_ok=True)
+              raise SystemExit(f'FATAL: Python embed zip SHA-256 mismatch: got {actual}, expected {expected_sha}')
+          print(f'Verified {dest.name} SHA-256: {actual}')
+          "
+
+      - name: Build Rust Standalone Launcher (dist/bin/pai.exe)
+        run: |
+          python -c "
+          import subprocess, sys
+          proc = subprocess.run([sys.executable, 'packaging/build_launcher.py', '--out', 'dist/bin/pai.exe'], capture_output=True, text=True)
+          if proc.stdout:
+              print(proc.stdout, end='')
+          if proc.stderr:
+              print(proc.stderr, end='', file=sys.stderr)
+          if proc.returncode != 0:
+              tail = ' | '.join((proc.stderr or proc.stdout).strip().splitlines()[-10:])[:800]
+              print(f'::error title=build_launcher failed::{tail}')
+              sys.exit(proc.returncode)
+          "
+
+      - name: Run Rust Verifier & Launcher E2E Suite (Zero Skips)
+        run: |
+          python -c "
+          import sys, unittest
+          sys.path.insert(0, 'tools')
+          suite = unittest.TestLoader().loadTestsFromName('test_rust_verifier_e2e')
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          if not result.wasSuccessful() or result.testsRun == 0 or len(result.skipped) > 0:
+              for test, tb in result.failures + result.errors:
+                  msg = ' | '.join(tb.strip().splitlines()[-4:])[:500]
+                  print(f'::error title=test_rust_verifier_e2e {test}::{msg}')
+              for test, reason in result.skipped:
+                  print(f'::error title=test_rust_verifier_e2e skipped {test}::{reason}')
+              sys.exit(f'FATAL: test_rust_verifier_e2e failed (run={result.testsRun}, failures={len(result.failures)}, errors={len(result.errors)}, skipped={len(result.skipped)})')
+          "
+
+      - name: Run Payload Builder Suite (Zero Unauthorized Skips)
+        run: |
+          python -c "
+          import sys, unittest
+          sys.path.insert(0, 'tools')
+          ALLOWED_SKIPS = ('Symlinks not permitted by OS user privileges',)
+          suite = unittest.TestLoader().loadTestsFromName('test_build_payload')
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          bad_skips = [(t, r) for t, r in result.skipped if not any(a in str(r) for a in ALLOWED_SKIPS)]
+          if not result.wasSuccessful() or result.testsRun == 0 or bad_skips:
+              for test, tb in result.failures + result.errors:
+                  msg = ' | '.join(tb.strip().splitlines()[-4:])[:500]
+                  print(f'::error title=test_build_payload {test}::{msg}')
+              for test, reason in bad_skips:
+                  print(f'::error title=test_build_payload skipped {test}::{reason}')
+              sys.exit(f'FATAL: test_build_payload failed (run={result.testsRun}, failures={len(result.failures)}, errors={len(result.errors)}, bad_skips={bad_skips})')
+          "
+
+      - name: Run Launcher, Portable Zip & Batch Installer Suite (Zero Skips)
+        run: |
+          python -c "
+          import sys, unittest
+          sys.path.insert(0, 'tools')
+          suite = unittest.TestLoader().loadTestsFromName('test_launcher_and_zip')
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          if not result.wasSuccessful() or result.testsRun == 0 or len(result.skipped) > 0:
+              for test, tb in result.failures + result.errors:
+                  msg = ' | '.join(tb.strip().splitlines()[-4:])[:500]
+                  print(f'::error title=test_launcher_and_zip {test}::{msg}')
+              for test, reason in result.skipped:
+                  print(f'::error title=test_launcher_and_zip skipped {test}::{reason}')
+              sys.exit(f'FATAL: test_launcher_and_zip failed (run={result.testsRun}, failures={len(result.failures)}, errors={len(result.errors)}, skipped={len(result.skipped)})')
+          "
+
+      - name: Run Inno Setup Installer P5 Suite (Zero Skips)
+        run: |
+          python -c "
+          import sys, unittest
+          sys.path.insert(0, 'tools')
+          suite = unittest.TestLoader().loadTestsFromName('test_installer_p5')
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          if not result.wasSuccessful() or result.testsRun == 0 or len(result.skipped) > 0:
+              for test, tb in result.failures + result.errors:
+                  msg = ' | '.join(tb.strip().splitlines()[-4:])[:500]
+                  print(f'::error title=test_installer_p5 {test}::{msg}')
+              for test, reason in result.skipped:
+                  print(f'::error title=test_installer_p5 skipped {test}::{reason}')
+              sys.exit(f'FATAL: test_installer_p5 failed (run={result.testsRun}, failures={len(result.failures)}, errors={len(result.errors)}, skipped={len(result.skipped)})')
           "
 

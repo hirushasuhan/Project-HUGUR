@@ -115,10 +115,14 @@ jobs:
 
           print(f'Configured Release: Version={ver}, Channel={chan}, IsPrerelease={is_pre}, Tag={tag_out}')
 
-      - name: Build Rust Policy Core Binary
+      - name: Build Rust Policy Core & Native Launcher Binaries
         working-directory: core
         run: |
-          cargo build --release
+          cargo build --release --bin pai-core --bin hugur-core --bin pai-launcher
+          if (-not (Test-Path "target\release\pai-launcher.exe")) {
+            Write-Error "FATAL: core/target/release/pai-launcher.exe was not produced"
+            exit 1
+          }
 
       - name: Build Tauri 2.0 Desktop Application
         working-directory: desktop/src-tauri
