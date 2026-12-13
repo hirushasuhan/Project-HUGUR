@@ -149,21 +149,21 @@ class _BridgeLogStore:
         self._seq: int = 0
         self._log_path: Path = log_path or _default_bridge_log_path()
         self._file_handler: Optional[RotatingFileHandler] = None
+        self._file_write_errors: int = 0
+        self._stderr_write_errors: int = 0
         self._file_logger = logging.getLogger("hugur.bridge.file_sink")
         self._file_logger.setLevel(logging.DEBUG)
         self._file_logger.propagate = False
         self.configure_file(self._log_path)
 
     def configure_file(self, log_path: Path) -> None:
+        old_handler: Optional[RotatingFileHandler] = None
         with self._lock:
             self._log_path = Path(log_path)
             if self._file_handler is not None:
-                try:
-                    self._file_logger.removeHandler(self._file_handler)
-                    self._file_handler.close()
-                except Exception:
-                    pass
+                old_handler = self._file_handler
                 self._file_handler = None
+                self._file_logger.removeHandler(old_handler)
             try:
                 self._log_path.parent.mkdir(parents=True, exist_ok=True)
                 handler = RotatingFileHandler(
@@ -178,6 +178,11 @@ class _BridgeLogStore:
                 self._file_handler = handler
             except Exception:
                 self._file_handler = None
+        if old_handler is not None:
+            try:
+                old_handler.close()
+            except Exception:
+                _log.debug("_BridgeLogStore.configure_file: failed to close previous file handler", exc_info=True)
 
     def record(self, message: str, *, level: str = "INFO", source: str = "bridge") -> Dict[str, Any]:
         now = time.time()
@@ -211,7 +216,7 @@ class _BridgeLogStore:
                     )
                     self._file_handler.flush()
                 except Exception:
-                    pass
+                    self._file_write_errors += 1
             return dict(entry)
 
     def query(
@@ -254,6 +259,10 @@ class _BridgeLogStore:
         with self._lock:
             self._buffer.clear()
 
+    def record_stderr_error(self) -> None:
+        with self._lock:
+            self._stderr_write_errors += 1
+
 
 class _BridgeRingBufferHandler(logging.Handler):
     """Captures stdlib _log records into the bridge ring buffer & rotating file."""
@@ -270,7 +279,7 @@ class _BridgeRingBufferHandler(logging.Handler):
                 src = "bridge"
             _BRIDGE_LOG_STORE.record(msg, level=record.levelname, source=src)
         except Exception:
-            pass
+            self.handleError(record)
 
 
 _BRIDGE_LOG_STORE = _BridgeLogStore()
@@ -297,7 +306,7 @@ def append_log(msg: str, level: str = "INFO", source: str = "") -> None:
             sys.stderr.write(f"[{ts}] {msg}\n")
             sys.stderr.flush()
     except Exception:
-        pass
+        _BRIDGE_LOG_STORE.record_stderr_error()
 
 
 def _import_research_module(module_name: str) -> Any:
@@ -665,7 +674,7 @@ def _redact_home_paths(text: str) -> str:
                 if v and v in out:
                     out = out.replace(v, "~")
     except Exception:
-        pass
+        _log.debug("_redact_home_paths: Path.home() resolution failed", exc_info=True)
     out = _DIAG_GENERIC_HOME_RE.sub("~", out)
     return out
 
@@ -681,7 +690,7 @@ def _redact_diagnostics_text(text: str) -> str:
         if ingest.scan_secret_content(out) is not None:
             return "[REDACTED_SECRET]"
     except Exception:
-        pass
+        _log.debug("_redact_diagnostics_text: secret scan failed", exc_info=True)
     return out
 
 
