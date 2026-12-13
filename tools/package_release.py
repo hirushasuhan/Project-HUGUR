@@ -47,10 +47,164 @@ def make_zip(source_dir: Path, zip_dest: Path) -> None:
     print(f"  [Compressing] {source_dir.name} -> {zip_dest.name}...")
     with zipfile.ZipFile(zip_dest, "w", zipfile.ZIP_DEFLATED) as zf:
         for root, _, files in os.walk(source_dir):
-            for file in files:
+            for file in sorted(files):
                 abs_path = Path(root) / file
                 rel_path = abs_path.relative_to(source_dir)
-                zf.write(abs_path, arcname=str(rel_path))
+                zf.write(abs_path, arcname=rel_path.as_posix())
+
+
+def verify_ui_version(ui_src: Path, expected_version: str) -> str:
+    """Fail closed if desktop/ui/VERSION is missing or disagrees with expected_version."""
+    clean_expected = expected_version.strip().lstrip("vV")
+    ui_version_path = ui_src / "VERSION"
+    if not ui_version_path.is_file():
+        raise FileNotFoundError(f"Canonical UI VERSION file not found: {ui_version_path}")
+    lines = ui_version_path.read_text(encoding="utf-8").splitlines()
+    actual = lines[0].strip() if lines else ""
+    if actual != clean_expected:
+        raise ValueError(
+            f"Version mismatch: desktop/ui/VERSION declares '{actual}', "
+            f"but packaging requested '--version {clean_expected}'."
+        )
+    return actual
+
+
+def smoke_check_release_artifacts(output_dir: Path, version: str, channel: str) -> None:
+    """Verify packaged zip archives, inner/outer manifest.json, and SHA256SUMS.txt."""
+    clean_version = version.strip().lstrip("vV")
+    expected_zips = [
+        f"pai-payload-{clean_version}-win-x64.zip",
+        f"pai-desktop-{clean_version}-win-x64.zip",
+    ]
+    required_zip_entries = {
+        "hugur-desktop.exe",
+        "pai-desktop.exe",
+        "VERSION",
+        "ui/VERSION",
+        "manifest.json",
+    }
+
+    actual_hashes: dict[str, str] = {}
+    actual_sizes: dict[str, int] = {}
+
+    for zip_name in expected_zips:
+        zip_path = output_dir / zip_name
+        if not zip_path.is_file() or zip_path.stat().st_size == 0:
+            raise RuntimeError(f"Smoke check failed: missing or empty archive {zip_path}")
+
+        try:
+            with zipfile.ZipFile(zip_path, "r") as zf:
+                bad_member = zf.testzip()
+                if bad_member is not None:
+                    raise RuntimeError(
+                        f"Smoke check failed: corrupted CRC in {zip_name} (member: {bad_member})"
+                    )
+                normalized_names: dict[str, str] = {}
+                for raw_name in zf.namelist():
+                    norm = raw_name.replace("\\", "/")
+                    if norm.startswith("/") or ".." in norm.split("/"):
+                        raise RuntimeError(
+                            f"Smoke check failed: unsafe zip entry '{raw_name}' in {zip_name}"
+                        )
+                    normalized_names[norm] = raw_name
+
+                missing_entries = sorted(required_zip_entries - set(normalized_names))
+                if missing_entries:
+                    raise RuntimeError(
+                        f"Smoke check failed: {zip_name} missing required entries: {missing_entries}"
+                    )
+
+                for ver_entry in ("VERSION", "ui/VERSION"):
+                    ver_text = zf.read(normalized_names[ver_entry]).decode("utf-8").strip()
+                    if ver_text != clean_version:
+                        raise RuntimeError(
+                            f"Smoke check failed: {zip_name}:{ver_entry} contains '{ver_text}', "
+                            f"expected '{clean_version}'"
+                        )
+
+                inner_manifest = json.loads(zf.read(normalized_names["manifest.json"]).decode("utf-8"))
+                if inner_manifest.get("format") != 1:
+                    raise RuntimeError(f"Smoke check failed: invalid inner manifest format in {zip_name}")
+                if inner_manifest.get("version") != clean_version:
+                    raise RuntimeError(
+                        f"Smoke check failed: inner manifest version '{inner_manifest.get('version')}' "
+                        f"!= '{clean_version}' in {zip_name}"
+                    )
+                if inner_manifest.get("tag") != f"v{clean_version}":
+                    raise RuntimeError(
+                        f"Smoke check failed: inner manifest tag '{inner_manifest.get('tag')}' "
+                        f"!= 'v{clean_version}' in {zip_name}"
+                    )
+                inner_files = inner_manifest.get("files")
+                if not isinstance(inner_files, dict) or not inner_files:
+                    raise RuntimeError(f"Smoke check failed: inner manifest 'files' empty in {zip_name}")
+                missing_manifest_files = [
+                    rel for rel in inner_files if rel.replace("\\", "/") not in normalized_names
+                ]
+                if missing_manifest_files:
+                    raise RuntimeError(
+                        f"Smoke check failed: {zip_name} missing files listed in inner manifest: "
+                        f"{missing_manifest_files[:5]}"
+                    )
+        except zipfile.BadZipFile as exc:
+            raise RuntimeError(f"Smoke check failed: invalid zip archive {zip_name}: {exc}") from exc
+
+        actual_hashes[zip_name] = sha256_file(zip_path)
+        actual_sizes[zip_name] = zip_path.stat().st_size
+
+    manifest_path = output_dir / "manifest.json"
+    if not manifest_path.is_file():
+        raise RuntimeError(f"Smoke check failed: missing outer manifest {manifest_path}")
+    outer_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if outer_manifest.get("format") != 1:
+        raise RuntimeError("Smoke check failed: outer manifest.json has invalid 'format'")
+    if outer_manifest.get("version") != clean_version:
+        raise RuntimeError(
+            f"Smoke check failed: outer manifest.json version '{outer_manifest.get('version')}' "
+            f"!= '{clean_version}'"
+        )
+    if outer_manifest.get("channel") != channel:
+        raise RuntimeError(
+            f"Smoke check failed: outer manifest.json channel '{outer_manifest.get('channel')}' "
+            f"!= '{channel}'"
+        )
+    outer_files = outer_manifest.get("files")
+    if not isinstance(outer_files, dict):
+        raise RuntimeError("Smoke check failed: outer manifest.json missing 'files' object")
+    for zip_name in expected_zips:
+        entry = outer_files.get(zip_name)
+        if not isinstance(entry, dict):
+            raise RuntimeError(f"Smoke check failed: outer manifest.json missing '{zip_name}'")
+        if entry.get("sha256") != actual_hashes[zip_name]:
+            raise RuntimeError(
+                f"Smoke check failed: outer manifest.json sha256 mismatch for {zip_name}"
+            )
+        if entry.get("size") != actual_sizes[zip_name]:
+            raise RuntimeError(
+                f"Smoke check failed: outer manifest.json size mismatch for {zip_name}"
+            )
+
+    checksums_path = output_dir / "SHA256SUMS.txt"
+    if not checksums_path.is_file():
+        raise RuntimeError(f"Smoke check failed: missing {checksums_path}")
+    parsed_sums: dict[str, str] = {}
+    for line_no, line in enumerate(checksums_path.read_text(encoding="utf-8").splitlines(), 1):
+        stripped = line.strip()
+        if not stripped:
+            continue
+        parts = stripped.split()
+        if len(parts) != 2 or len(parts[0]) != 64:
+            raise RuntimeError(f"Smoke check failed: malformed SHA256SUMS.txt line {line_no}: {line!r}")
+        digest, fname = parts[0].lower(), parts[1]
+        parsed_sums[fname] = digest
+
+    for zip_name in expected_zips:
+        if zip_name not in parsed_sums:
+            raise RuntimeError(f"Smoke check failed: SHA256SUMS.txt missing entry for {zip_name}")
+        if parsed_sums[zip_name] != actual_hashes[zip_name]:
+            raise RuntimeError(f"Smoke check failed: SHA256SUMS.txt digest mismatch for {zip_name}")
+
+    print("  [Smoke Check] Verified zip integrity, required entries, manifest.json, and SHA256SUMS.txt")
 
 
 def package_release(version: str, channel: str, output_dir: Path) -> None:
@@ -108,14 +262,14 @@ def package_release(version: str, channel: str, output_dir: Path) -> None:
         if pai_core_bin:
             shutil.copy2(pai_core_bin, core_dir / "pai-core.exe")
 
-    # 3. Copy canonical UI directory
+    # 3. Copy canonical UI directory and enforce version alignment
     ui_src = REPO_ROOT / "desktop" / "ui"
     if not ui_src.is_dir():
         raise FileNotFoundError(f"Canonical UI directory not found: {ui_src}")
+    verify_ui_version(ui_src, version)
     shutil.copytree(ui_src, staging_dir / "ui", dirs_exist_ok=True)
     ui_version = ui_src / "VERSION"
-    if ui_version.is_file():
-        shutil.copy2(ui_version, staging_dir / "VERSION")
+    shutil.copy2(ui_version, staging_dir / "VERSION")
 
     # 4. Copy Assets directory (prefer ui/assets, fallback to desktop/assets)
     assets_src = ui_src / "assets"
@@ -257,6 +411,9 @@ def package_release(version: str, channel: str, output_dir: Path) -> None:
         f"{hash_desktop}  pai-desktop-{version}-win-x64.zip\n"
     )
     checksums_path.write_text(checksums_content, encoding="utf-8")
+
+    # 8. Smoke-check packaged archives, manifest.json, and SHA256SUMS.txt
+    smoke_check_release_artifacts(output_dir, version, channel)
 
     print(f"\n[OK] Release artifacts created successfully in {output_dir}")
     print(f"  - {payload_zip.name} ({size_payload:,} bytes, sha256: {hash_payload[:16]}...)")

@@ -89,6 +89,16 @@ python tools/test_shadow_ba_gate.py                  # Shadow BA/BB gate tests
 python tools/windows_parity_run.py                   # Windows real-tree parity regression gate
 ```
 
+### Release Preflight & GitHub Environment Requirements (run from repo root)
+- **GitHub Environment Prerequisite**: A repository administrator must configure a protected GitHub Environment named `release-production` with required reviewers in repository settings (`Settings -> Environments -> release-production`). The `publish` job in `.github/workflows/release.yml` is bound to `release-production` and is the only job granted `contents: write`.
+- **Branch CI Prerequisite**: Before tagging a release commit, ensure `.github/workflows/windows-ci.yml` (`python-research`, `rust-core`, and `linux-portability`) has completed with `conclusion: success` on that exact commit SHA on `master`, `main`, or `build-stage`.
+- **Local Preflight Commands** (run before tagging):
+```powershell
+python tools/check_secrets.py                                            # Secret leak scan on tracked files
+python tools/release_gates.py check-versions --expected <version>        # Verify VERSION, desktop/ui/VERSION, Cargo.toml, tauri.conf.json
+python tools/publish_release.py --version <version> --dry-run            # Fail-closed check for clean git tree and version alignment
+```
+
 ### Differential Rust-vs-Python Integration Suites (from `research/`)
 Run both `$env:PAI_USE_RUST_CORE="0"` and `$env:PAI_USE_RUST_CORE="1"` against:
 - `tests/test_bridge_differential.py`

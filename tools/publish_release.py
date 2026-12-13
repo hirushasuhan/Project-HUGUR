@@ -28,6 +28,11 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from release_gates import check_version_alignment  # noqa: E402
+
 SEMVER_REGEX = re.compile(
     r"^v?(?P<major>\d+)\.(?P<minor>\d+)\.(?P<patch>\d+)(?:-(?P<prerelease>[0-9A-Za-z.-]+))?$"
 )
@@ -57,13 +62,27 @@ def validate_version(ver_str: str) -> tuple[str, str, bool]:
     return clean_ver, inferred_channel, is_prerelease
 
 
-def check_git_status() -> None:
-    res = run_cmd(["git", "status", "--porcelain"], check=False)
+def check_git_status(cwd: Path = REPO_ROOT) -> None:
+    res = run_cmd(["git", "status", "--porcelain"], cwd=cwd, check=False)
+    if res.returncode != 0:
+        sys.exit(f"❌ Error: Unable to inspect git working tree status: {res.stderr.strip()}")
     if res.stdout.strip():
-        print("⚠️ Warning: You have uncommitted changes in your working tree:")
-        for line in res.stdout.strip().splitlines()[:5]:
-            print(f"   {line}")
-        print("   It is recommended to commit your changes before tagging a release.\n")
+        lines = res.stdout.strip().splitlines()
+        preview = "\n".join(f"   {line}" for line in lines[:10])
+        more = f"\n   ... and {len(lines) - 10} more" if len(lines) > 10 else ""
+        sys.exit(
+            "❌ Error: Working tree is dirty. Commit or stash all changes before releasing:\n"
+            f"{preview}{more}"
+        )
+
+
+def verify_release_preflight(clean_ver: str, repo_root: Path = REPO_ROOT) -> None:
+    """Fail closed on dirty git working tree or version mismatches across the four release files."""
+    check_git_status(cwd=repo_root)
+    try:
+        check_version_alignment(repo_root=repo_root, expected_version=clean_ver)
+    except Exception as exc:
+        sys.exit(f"❌ Error: {exc}")
 
 
 def main() -> None:
@@ -141,7 +160,7 @@ def main() -> None:
     print(f"  • Release Title:  {release_title}")
     print("=" * 68)
 
-    check_git_status()
+    verify_release_preflight(clean_ver)
 
     if args.dry_run:
         print("🔍 [Dry-Run Active]: No git tags or remote pushes will be executed.")
@@ -172,12 +191,12 @@ def main() -> None:
         if push_res.returncode == 0:
             print(f"🎉 Successfully pushed '{tag_name}' to GitHub!")
             print("\n⚙️ GitHub Actions Workflow Triggered:")
-            print("  1. GitHub Actions runner (.github/workflows/release.yml) is now building:")
+            print("  1. GitHub Actions verify-and-build (.github/workflows/release.yml) verifies CI checks, secrets, versions, and builds:")
             print("     - hugur-desktop.exe / pai-desktop.exe (Tauri 2.0 Rust Native)")
             print("     - hugur-core.exe / pai-core.exe (Memory-Safe Stateless Reasoning Core)")
             print("     - UI assets & bridge server bundle")
-            print("  2. Payload packaging (pai-desktop-win-x64.zip, manifest.json, SHA256SUMS.txt)")
-            print(f"  3. Automatic publishing to GitHub Releases (prerelease={is_prerelease})")
+            print("  2. Payload packaging & smoke checks (pai-desktop-win-x64.zip, manifest.json, SHA256SUMS.txt)")
+            print(f"  3. Publish job awaits 'release-production' Environment reviewer approval (prerelease={is_prerelease})")
             print(f"\n🔗 Monitor release progress at:")
             print(f"   https://github.com/hirushasuhan/Project-HUGUR/actions")
             print(f"   https://github.com/hirushasuhan/Project-HUGUR/releases/tag/{tag_name}")

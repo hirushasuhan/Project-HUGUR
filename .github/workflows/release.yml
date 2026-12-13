@@ -27,15 +27,24 @@ on:
         required: false
         default: ''
 
-permissions:
-  contents: write
+permissions: {}
 
 jobs:
-  build-and-release:
-    name: Build & Publish Release
+  verify-and-build:
+    name: Verify CI & Build Release
     runs-on: windows-latest
+    permissions:
+      contents: read
+      checks: read
     env:
       PYTHONIOENCODING: utf-8
+    outputs:
+      VERSION: ${{ steps.vars.outputs.VERSION }}
+      CHANNEL: ${{ steps.vars.outputs.CHANNEL }}
+      IS_PRERELEASE: ${{ steps.vars.outputs.IS_PRERELEASE }}
+      TITLE: ${{ steps.vars.outputs.TITLE }}
+      NOTES: ${{ steps.vars.outputs.NOTES }}
+      TAG: ${{ steps.vars.outputs.TAG }}
 
     steps:
       - name: Checkout repository
@@ -48,22 +57,26 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Set up Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
       - name: Determine Version & Channel
         id: vars
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+          INPUT_CHANNEL: ${{ github.event.inputs.channel }}
+          INPUT_TITLE: ${{ github.event.inputs.release_title }}
+          INPUT_NOTES: ${{ github.event.inputs.release_notes }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
           python -c "
-          import os, re
-          event_name = '${{ github.event_name }}'
+          import os, re, secrets
+          event_name = os.environ.get('EVENT_NAME', '').strip()
           if event_name == 'workflow_dispatch':
-              ver = '${{ github.event.inputs.version }}'.strip().lstrip('vV')
-              chan = '${{ github.event.inputs.channel }}'.strip()
-              title = '${{ github.event.inputs.release_title }}'.strip() or f'HUGUR AI v{ver}'
-              notes = '''${{ github.event.inputs.release_notes }}'''.strip() or f'Automated release of HUGUR AI (formerly PAI) v{ver}.'
+              ver = os.environ.get('INPUT_VERSION', '').strip().lstrip('vV')
+              chan = os.environ.get('INPUT_CHANNEL', 'stable').strip()
+              title = os.environ.get('INPUT_TITLE', '').strip() or f'HUGUR AI v{ver}'
+              notes = os.environ.get('INPUT_NOTES', '').strip() or f'Automated release of HUGUR AI (formerly PAI) v{ver}.'
           else:
-              tag = '${{ github.ref_name }}'.strip()
+              tag = os.environ.get('REF_NAME', '').strip()
               ver = tag.lstrip('vV')
               chan = 'beta' if re.search(r'(beta|rc|preview|alpha)', ver, re.I) else 'stable'
               title = f'HUGUR AI v{ver}'
@@ -71,15 +84,33 @@ jobs:
           is_pre = 'true' if (chan == 'beta' or bool(re.search(r'(beta|rc|preview|alpha)', ver, re.I))) else 'false'
           gh_out = os.environ.get('GITHUB_OUTPUT')
           if gh_out:
+              delim = f'EOF_{secrets.token_hex(8)}'
               with open(gh_out, 'a', encoding='utf-8') as f:
                   f.write(f'VERSION={ver}\n')
                   f.write(f'CHANNEL={chan}\n')
                   f.write(f'IS_PRERELEASE={is_pre}\n')
                   f.write(f'TITLE={title}\n')
-                  f.write(f'NOTES={notes}\n')
+                  f.write(f'NOTES<<{delim}\n{notes}\n{delim}\n')
                   f.write(f'TAG=v{ver}\n')
           print(f'Configured Release: Version={ver}, Channel={chan}, IsPrerelease={is_pre}, Tag=v{ver}')
           "
+
+      - name: Verify Branch CI Check Runs on Target Commit
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python tools/release_gates.py check-ci
+
+      - name: Run Repository Secret Leak Scanner
+        run: |
+          python tools/check_secrets.py
+
+      - name: Verify Release Version Alignment
+        run: |
+          python tools/release_gates.py check-versions --expected "${{ steps.vars.outputs.VERSION }}"
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
 
       - name: Build Rust Policy Core Binary
         working-directory: core
@@ -107,21 +138,47 @@ jobs:
             }
           }
 
-      - name: Package Desktop Standalone & Payload
+      - name: Package & Smoke-Test Desktop Standalone & Payload
         run: |
           python tools/package_release.py --version "${{ steps.vars.outputs.VERSION }}" --channel "${{ steps.vars.outputs.CHANNEL }}" --output-dir dist
+
+      - name: Upload Verified Release Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-dist-${{ steps.vars.outputs.VERSION }}
+          path: |
+            dist/pai-payload-${{ steps.vars.outputs.VERSION }}-win-x64.zip
+            dist/pai-desktop-${{ steps.vars.outputs.VERSION }}-win-x64.zip
+            dist/manifest.json
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: verify-and-build
+    runs-on: ubuntu-latest
+    environment: release-production
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download Verified Release Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: release-dist-${{ needs.verify-and-build.outputs.VERSION }}
+          path: dist
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.vars.outputs.TAG }}
-          name: ${{ steps.vars.outputs.TITLE }}
-          body: ${{ steps.vars.outputs.NOTES }}
+          tag_name: ${{ needs.verify-and-build.outputs.TAG }}
+          name: ${{ needs.verify-and-build.outputs.TITLE }}
+          body: ${{ needs.verify-and-build.outputs.NOTES }}
           draft: false
-          prerelease: ${{ steps.vars.outputs.IS_PRERELEASE == 'true' }}
+          prerelease: ${{ needs.verify-and-build.outputs.IS_PRERELEASE == 'true' }}
           files: |
-            dist/pai-payload-${{ steps.vars.outputs.VERSION }}-win-x64.zip
-            dist/pai-desktop-${{ steps.vars.outputs.VERSION }}-win-x64.zip
+            dist/pai-payload-${{ needs.verify-and-build.outputs.VERSION }}-win-x64.zip
+            dist/pai-desktop-${{ needs.verify-and-build.outputs.VERSION }}-win-x64.zip
             dist/manifest.json
             dist/SHA256SUMS.txt
         env:
