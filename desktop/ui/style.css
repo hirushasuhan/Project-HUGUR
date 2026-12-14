@@ -6588,7 +6588,7 @@ body.light-theme .cid-option-btn.tone-decline { color: #dc2626; }
   white-space: nowrap;
 }
 
-/* Assistant footer layout with left version switcher and right action buttons */
+/* Assistant footer layout with left action buttons and right telemetry strip */
 .msg-footer-actions {
   justify-content: space-between;
   flex-wrap: wrap;
@@ -6598,7 +6598,6 @@ body.light-theme .cid-option-btn.tone-decline { color: #dc2626; }
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
-  margin-left: auto;
 }
 
 /* Inline assistant message editor */
@@ -7136,4 +7135,204 @@ body.light-theme .cid-option-btn.tone-decline { color: #dc2626; }
   font-family: var(--font-sans);
   font-size: 12px;
 }
+
+/* ==========================================================================
+   Inline Message Footer Telemetry Strip & Composer Context-Window Usage Bar
+   ========================================================================== */
+
+.msg-footer-telemetry {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: default;
+  padding: 2px 4px;
+  border-radius: var(--radius-xs);
+  transition: color var(--trans-fast);
+}
+
+.msg-footer-telemetry:hover {
+  color: var(--text-muted);
+}
+
+.composer-context-bar {
+  position: relative;
+  margin-bottom: 10px;
+}
+
+.composer-context-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 5px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--text-muted);
+}
+
+.composer-context-summary-btn,
+.composer-context-toggle {
+  background: transparent;
+  border: none;
+  padding: 0;
+  margin: 0;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  transition: color var(--trans-fast);
+}
+
+.composer-context-summary-btn:hover,
+.composer-context-toggle:hover,
+.composer-context-summary-btn:focus-visible,
+.composer-context-toggle:focus-visible {
+  color: var(--text-main);
+  outline: none;
+}
+
+.composer-context-summary {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.composer-context-caret {
+  display: inline-block;
+  font-size: 10px;
+  transition: transform var(--trans-fast);
+}
+
+.composer-context-bar.popover-open .composer-context-caret {
+  transform: rotate(180deg);
+}
+
+.composer-context-track {
+  width: 100%;
+  height: 4px;
+  background: var(--bg-elevated);
+  border-radius: var(--radius-full);
+  overflow: hidden;
+}
+
+.composer-context-fill {
+  height: 100%;
+  width: 0%;
+  background: var(--accent-green);
+  border-radius: var(--radius-full);
+  transition: width 0.25s ease, background-color 0.2s ease;
+}
+
+.composer-context-bar[data-level="warning"] .composer-context-fill {
+  background: var(--accent-amber);
+}
+
+.composer-context-bar[data-level="warning"] .composer-context-summary {
+  color: var(--accent-amber);
+}
+
+.composer-context-bar[data-level="critical"] .composer-context-fill {
+  background: var(--accent-red);
+}
+
+.composer-context-bar[data-level="critical"] .composer-context-summary {
+  color: var(--accent-red);
+}
+
+.composer-context-popover {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 8px);
+  z-index: 40;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  padding: 10px 12px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.composer-context-popover-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 6px;
+  margin-bottom: 6px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.composer-context-popover-title {
+  color: var(--text-main);
+  font-weight: 600;
+  font-size: 11px;
+}
+
+.composer-context-popover-meta {
+  color: var(--text-dim);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.composer-context-sections {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 180px;
+  overflow-y: auto;
+}
+
+.composer-context-section-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 2px 0;
+}
+
+.composer-context-section-name {
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-context-section-val {
+  color: var(--text-main);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.composer-context-popover-footer {
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  color: var(--text-dim);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 720px) {
+  .msg-footer-telemetry {
+    margin-left: 0;
+    width: 100%;
+  }
+}
+
 

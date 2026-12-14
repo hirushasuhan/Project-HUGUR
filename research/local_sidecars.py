@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import math
 import os
 import re
@@ -42,6 +43,8 @@ except ModuleNotFoundError:
     import model_resource_manager
     import net_guard
 
+
+_log = logging.getLogger(__name__)
 
 LLAMA_SIDECAR_ENDPOINT = "http://127.0.0.1:11435"
 SD_SIDECAR_DEFAULT_PORT = 7860
@@ -958,6 +961,7 @@ class SidecarRuntimeManager:
         on_token: Optional[Any] = None,
         on_reasoning: Optional[Any] = None,
         abort_fn: Optional[Any] = None,
+        metrics_out: Optional[Dict[str, Any]] = None,
     ) -> Tuple[bool, str]:
         """Queries loopback llama.cpp via SSE streaming with per-token stall tolerance & 503/500 resilience."""
         endpoint = _validate_loopback_url(self.llama_endpoint) + "/v1/chat/completions"
@@ -978,12 +982,15 @@ class SidecarRuntimeManager:
         per_token_timeout = max(20.0, min(float(timeout), 60.0))
 
         for attempt in range(4):
-            payload = {
+            if isinstance(metrics_out, dict):
+                metrics_out.clear()
+            payload: Dict[str, Any] = {
                 "model": model_name,
                 "messages": [{"role": "user", "content": cur_prompt}],
                 "temperature": float(temperature),
                 "max_tokens": safe_max_tokens,
                 "stream": True,
+                "stream_options": {"include_usage": True},
             }
             if min_p and float(min_p) > 0.0:
                 payload["min_p"] = float(min_p)
@@ -995,6 +1002,10 @@ class SidecarRuntimeManager:
             )
             pieces: List[str] = []
             reasoning_pieces: List[str] = []
+            captured_timings: Optional[Dict[str, Any]] = None
+            captured_usage: Optional[Dict[str, Any]] = None
+            t_start = time.monotonic()
+            first_token_ts: Optional[float] = None
             try:
                 with opener.open(req, timeout=per_token_timeout) as resp:
                     hdrs = getattr(resp, "headers", None) or {}
@@ -1011,12 +1022,21 @@ class SidecarRuntimeManager:
                                 continue
                             if line.startswith("{"):
                                 obj = json.loads(line)
-                                msg_obj = obj.get("choices", [{}])[0].get("message", {})
+                                if isinstance(obj.get("timings"), dict):
+                                    captured_timings = obj["timings"]
+                                if isinstance(obj.get("usage"), dict):
+                                    captured_usage = obj["usage"]
+                                choices = obj.get("choices") or []
+                                msg_obj = (choices[0].get("message") or {}) if choices and isinstance(choices[0], dict) else {}
                                 full_c = msg_obj.get("content") or ""
                                 full_r = msg_obj.get("reasoning_content") or ""
                                 if full_c:
+                                    if first_token_ts is None:
+                                        first_token_ts = time.monotonic()
                                     pieces.append(full_c)
                                 if full_r:
+                                    if first_token_ts is None:
+                                        first_token_ts = time.monotonic()
                                     reasoning_pieces.append(full_r)
                                 break
                             if not line.startswith("data:"):
@@ -1026,34 +1046,45 @@ class SidecarRuntimeManager:
                                 break
                             try:
                                 ev = json.loads(data_str)
-                                ch0 = ev.get("choices", [{}])[0]
-                                delta = ch0.get("delta", {})
+                                if isinstance(ev.get("timings"), dict):
+                                    captured_timings = ev["timings"]
+                                if isinstance(ev.get("usage"), dict):
+                                    captured_usage = ev["usage"]
+                                choices = ev.get("choices") or []
+                                ch0 = choices[0] if choices and isinstance(choices[0], dict) else {}
+                                delta = ch0.get("delta") or {}
                                 tok = delta.get("content") or ""
                                 rtok = delta.get("reasoning_content") or ""
                                 if tok:
+                                    if first_token_ts is None:
+                                        first_token_ts = time.monotonic()
                                     pieces.append(tok)
                                     if callable(on_token):
                                         try:
                                             on_token(tok)
                                         except Exception:
-                                            pass
+                                            _log.debug("query_llama_cpp on_token callback error", exc_info=True)
                                 if rtok:
+                                    if first_token_ts is None:
+                                        first_token_ts = time.monotonic()
                                     reasoning_pieces.append(rtok)
                                     if callable(on_reasoning):
                                         try:
                                             on_reasoning(rtok)
                                         except Exception:
-                                            pass
-                                msg_full = ch0.get("message", {}).get("content") or ""
+                                            _log.debug("query_llama_cpp on_reasoning callback error", exc_info=True)
+                                msg_full = (ch0.get("message") or {}).get("content") or ""
                                 if msg_full and not pieces:
+                                    if first_token_ts is None:
+                                        first_token_ts = time.monotonic()
                                     pieces.append(msg_full)
                                     if callable(on_token):
                                         try:
                                             on_token(msg_full)
                                         except Exception:
-                                            pass
+                                            _log.debug("query_llama_cpp on_token full-message callback error", exc_info=True)
                             except Exception:
-                                pass
+                                _log.debug("query_llama_cpp SSE chunk parse error", exc_info=True)
                     else:
                         raw_txt = resp.read(8 * 1024 * 1024).decode("utf-8", errors="replace").strip()
                         if raw_txt.startswith("data:"):
@@ -1066,24 +1097,55 @@ class SidecarRuntimeManager:
                                     break
                                 try:
                                     ev = json.loads(data_str)
-                                    delta = ev.get("choices", [{}])[0].get("delta", {})
+                                    if isinstance(ev.get("timings"), dict):
+                                        captured_timings = ev["timings"]
+                                    if isinstance(ev.get("usage"), dict):
+                                        captured_usage = ev["usage"]
+                                    choices = ev.get("choices") or []
+                                    ch0 = choices[0] if choices and isinstance(choices[0], dict) else {}
+                                    delta = ch0.get("delta") or {}
                                     tok = delta.get("content") or ""
                                     rtok = delta.get("reasoning_content") or ""
                                     if tok:
+                                        if first_token_ts is None:
+                                            first_token_ts = time.monotonic()
                                         pieces.append(tok)
                                     if rtok:
+                                        if first_token_ts is None:
+                                            first_token_ts = time.monotonic()
                                         reasoning_pieces.append(rtok)
                                 except Exception:
-                                    pass
+                                    _log.debug("query_llama_cpp buffered SSE chunk parse error", exc_info=True)
                         elif raw_txt:
                             obj = json.loads(raw_txt)
-                            msg_obj = obj.get("choices", [{}])[0].get("message", {})
+                            if isinstance(obj.get("timings"), dict):
+                                captured_timings = obj["timings"]
+                            if isinstance(obj.get("usage"), dict):
+                                captured_usage = obj["usage"]
+                            choices = obj.get("choices") or []
+                            msg_obj = (choices[0].get("message") or {}) if choices and isinstance(choices[0], dict) else {}
                             full_c = msg_obj.get("content") or ""
                             full_r = msg_obj.get("reasoning_content") or ""
                             if full_c:
+                                if first_token_ts is None:
+                                    first_token_ts = time.monotonic()
                                 pieces.append(full_c)
                             if full_r:
+                                if first_token_ts is None:
+                                    first_token_ts = time.monotonic()
                                 reasoning_pieces.append(full_r)
+
+                wall_elapsed_ms = round((time.monotonic() - t_start) * 1000.0, 2)
+                if isinstance(metrics_out, dict):
+                    metrics_out["engine"] = "llama.cpp"
+                    metrics_out["model"] = model_name
+                    metrics_out["wall_elapsed_ms"] = wall_elapsed_ms
+                    if first_token_ts is not None:
+                        metrics_out["ttft_ms"] = round((first_token_ts - t_start) * 1000.0, 2)
+                    if captured_timings is not None:
+                        metrics_out["timings"] = captured_timings
+                    if captured_usage is not None:
+                        metrics_out["usage"] = captured_usage
 
                 self._last_llama_used_ts = time.time()
                 content = "".join(pieces).strip()
