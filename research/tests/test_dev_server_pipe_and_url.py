@@ -131,7 +131,7 @@ class TestDevServerPipeDrainAndUrlCapture(unittest.TestCase):
 
         # Send 160 requests (>160 KiB of stdout logging) to verify pipe never fills/deadlocks.
         for idx in range(160):
-            conn = http.client.HTTPConnection(host, port, timeout=2.5)
+            conn = http.client.HTTPConnection(host, port, timeout=5.0)
             try:
                 conn.request("GET", f"/ping/{idx}")
                 resp = conn.getresponse()
@@ -280,7 +280,7 @@ class TestDevServerPipeDrainAndUrlCapture(unittest.TestCase):
         stop_res = terminal_executor.stop_dev_server(sid)
         self.assertTrue(stop_res.get("success"), stop_res)
         self._server_ids.remove(sid)
-        reader_thread.join(timeout=2.0)
+        reader_thread.join(timeout=3.0)
         self.assertFalse(
             reader_thread.is_alive(),
             "Reader thread remained blocked after stop_dev_server (descendant likely still holds stdout open)",

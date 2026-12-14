@@ -465,12 +465,16 @@ def start_dev_server_task(
             if rc_now is not None:
                 return rc_now
             try:
-                return proc.wait(timeout=0.1)
+                return proc.wait(timeout=0.5)
             except Exception:
                 _log.debug("dev server still running after stdout EOF", exc_info=True)
                 return proc.poll()
 
-        deadline = time.monotonic() + max(1.2, min(startup_wait, 4.5))
+        wait_budget = max(1.2, min(startup_wait, 4.5))
+        start_ts = time.monotonic()
+        deadline = start_ts + wait_budget
+        pid_probe_after = start_ts + min(1.5, wait_budget * 0.6)
+        pid_probe_attempted = False
         detected_url = ""
         while True:
             with server_lock:
@@ -495,7 +499,16 @@ def start_dev_server_task(
                 exited_rc = _reap_if_exiting()
                 detected_url = _probe_with_budget("\n".join(snapshot), allow_pid_probe=(exited_rc is None))
                 break
-            detected_url = _probe_with_budget("\n".join(snapshot), allow_pid_probe=(proc.poll() is None))
+            now_ts = time.monotonic()
+            should_pid_probe = (
+                not pid_probe_attempted
+                and proc.poll() is None
+                and now_ts >= pid_probe_after
+                and (deadline - now_ts) >= 0.5
+            )
+            if should_pid_probe:
+                pid_probe_attempted = True
+            detected_url = _probe_with_budget("\n".join(snapshot), allow_pid_probe=should_pid_probe)
             if detected_url:
                 break
 
@@ -508,7 +521,10 @@ def start_dev_server_task(
 
         full_out = "\n".join(snapshot)
         raw_out = "\n".join(snapshot[-25:])
-        if not detected_url and proc.poll() is None:
+        rc = proc.poll()
+        if rc is None and done_evt.is_set():
+            rc = _reap_if_exiting()
+        if not detected_url and rc is None and not pid_probe_attempted:
             detected_url = _probe_with_budget(full_out, allow_pid_probe=True)
             if detected_url:
                 with server_lock:
@@ -516,7 +532,6 @@ def start_dev_server_task(
                         url_state["url"] = detected_url
 
         clean_out = _sanitize_output(raw_out, max_chars=2500)
-        rc = proc.poll()
         preview_info = inspect_loopback_web_preview(detected_url) if detected_url else {}
 
         if rc is not None and rc != 0:
@@ -635,10 +650,10 @@ def stop_dev_server(server_id: str) -> Dict[str, Any]:
             if sys.platform == "win32":
                 subprocess.run(
                     ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
-                    **no_window_kwargs({"capture_output": True, "timeout": 4.0, "check": False}),
+                    **no_window_kwargs({"capture_output": True, "timeout": 6.0, "check": False}),
                 )
                 try:
-                    proc.wait(timeout=2.0)
+                    proc.wait(timeout=3.0)
                 except Exception:
                     _log.debug("dev server wait after taskkill timed out", exc_info=True)
             else:
@@ -662,7 +677,7 @@ def stop_dev_server(server_id: str) -> Dict[str, Any]:
                         _log.debug("dev server wait after SIGKILL timed out", exc_info=True)
         reader_thread = rec.get("reader_thread")
         if isinstance(reader_thread, threading.Thread) and reader_thread.is_alive():
-            reader_thread.join(timeout=1.0)
+            reader_thread.join(timeout=2.0)
         return {"success": True, "server_id": server_id, "summary": f"Stopped dev server `{rec['command']}`."}
     except Exception as exc:
         return {"success": False, "error": str(exc)}
