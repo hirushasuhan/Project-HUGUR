@@ -538,45 +538,379 @@ def _resolve_static_preview_entry(root: Path) -> Optional[Path]:
     return None
 
 
+_PREVIEW_COOKIE_NAME = "hugur_preview_session"
+_PREVIEW_BOOTSTRAP_PARAM = "_hugur_preview_token"
+
+
+def _extract_cookie_value(cookie_header: str, name: str) -> str:
+    """Extract a named cookie value from an HTTP Cookie header without throwing on malformed cookies."""
+    for part in (cookie_header or "").split(";"):
+        if "=" not in part:
+            continue
+        k, v = part.split("=", 1)
+        if k.strip() == name:
+            return v.strip().strip('"')
+    return ""
+
+
+def _has_unsafe_path_syntax(raw_path: str) -> Optional[str]:
+    """Reject control characters, NTFS ADS colons, and reserved device names in any path component."""
+    if any(ord(c) < 32 for c in raw_path):
+        return "Control characters rejected in path."
+    if ingest.has_ads_colon(raw_path):
+        return "Alternate data stream path rejected."
+    for part in Path(raw_path).parts:
+        # Skip filesystem root / drive prefixes (e.g. '/', '\\', 'C:\\')
+        if not part or part in ("/", "\\") or (len(part) >= 2 and part[0].isascii() and part[0].isalpha() and part[1] == ":"):
+            continue
+        if ingest.is_reserved_device_name(part):
+            return "Reserved device name rejected in path."
+    return None
+
+
+def _check_ancestors_for_symlinks(raw_path: Path, stop_at: Optional[Path] = None) -> bool:
+    """Return True if raw_path or any ancestor down to stop_at is a symlink or reparse point."""
+    cur = raw_path
+    while True:
+        if ingest._is_symlink_or_reparse(str(cur)):
+            return True
+        if stop_at is not None:
+            try:
+                if cur.resolve() == stop_at:
+                    break
+            except OSError:
+                break
+        parent = cur.parent
+        if parent == cur:
+            break
+        cur = parent
+    return False
+
+
+def _get_allowed_workspace_roots() -> List[Path]:
+    """Build the canonical allowlist of workspace roots from registered projects and connected folders."""
+    candidates: List[str] = []
+    try:
+        proj_data = load_projects_data()
+        if isinstance(proj_data, dict):
+            for entry in proj_data.get("projects", []):
+                if isinstance(entry, dict):
+                    p_val = str(entry.get("path") or "").strip()
+                    if p_val:
+                        candidates.append(p_val)
+    except Exception:
+        _log.debug("_get_allowed_workspace_roots: failed loading projects data", exc_info=True)
+
+    try:
+        for folder in _connected_folders_mgr.list_folders():
+            host_p = str(getattr(folder, "host_path", "") or "").strip()
+            if host_p:
+                candidates.append(host_p)
+    except Exception:
+        _log.debug("_get_allowed_workspace_roots: failed loading connected folders", exc_info=True)
+
+    roots: List[Path] = []
+    seen: Set[str] = set()
+    for raw in candidates:
+        if _has_unsafe_path_syntax(raw) is not None:
+            continue
+        expanded = os.path.expanduser(raw)
+        if ingest._is_symlink_or_reparse(expanded):
+            continue
+        try:
+            resolved = Path(expanded).resolve()
+        except (OSError, ValueError):
+            _log.debug("_get_allowed_workspace_roots: skipping unresolvable path %r", raw)
+            continue
+        if not resolved.is_dir():
+            continue
+        norm_key = os.path.normcase(str(resolved))
+        if norm_key not in seen:
+            seen.add(norm_key)
+            roots.append(resolved)
+    return roots
+
+
+def _resolve_allowed_workspace_dir(
+    raw_path: str,
+    *,
+    must_exist: bool = True,
+) -> Tuple[Optional[Path], Optional[Path], Optional[str], int]:
+    """Validate raw_path against registered projects and connected folders.
+
+    Returns (resolved_dir, matched_root, error_message, http_status).
+    """
+    p_raw = (raw_path or "").strip()
+    if not p_raw:
+        return None, None, "Workspace folder path is required.", 400
+
+    syntax_err = _has_unsafe_path_syntax(p_raw)
+    if syntax_err is not None:
+        return None, None, syntax_err, 400
+
+    expanded = os.path.expanduser(p_raw)
+    if ingest._is_symlink_or_reparse(expanded):
+        return None, None, "Symlink or junction folder path rejected.", 403
+
+    try:
+        resolved = Path(expanded).resolve()
+    except (OSError, ValueError) as exc:
+        return None, None, f"Invalid folder path: {exc}", 400
+
+    allowed_roots = _get_allowed_workspace_roots()
+    matched_root: Optional[Path] = None
+    for root in allowed_roots:
+        if resolved.is_relative_to(root):
+            matched_root = root
+            break
+
+    if matched_root is None:
+        return None, None, "Access denied: path is outside registered projects and connected folders.", 403
+
+    if _check_ancestors_for_symlinks(Path(os.path.abspath(expanded)), stop_at=matched_root):
+        return None, None, "Symlink or junction folder path rejected.", 403
+
+    if must_exist and not resolved.is_dir():
+        return None, matched_root, "Folder not found", 404
+
+    return resolved, matched_root, None, 200
+
+
+def _resolve_allowed_workspace_file(
+    raw_dir: str,
+    rel_file: str,
+    *,
+    must_exist: bool = True,
+) -> Tuple[Optional[Path], Optional[Path], Optional[str], int]:
+    """Validate workspace directory and a relative file path strictly inside it.
+
+    Returns (resolved_file, resolved_base, error_message, http_status).
+    """
+    base, _matched_root, err, status = _resolve_allowed_workspace_dir(raw_dir, must_exist=True)
+    if base is None:
+        return None, None, err, status
+
+    f_raw = (rel_file or "").strip()
+    if not f_raw:
+        return None, base, "File parameter is required.", 400
+
+    syntax_err = _has_unsafe_path_syntax(f_raw)
+    if syntax_err is not None:
+        return None, base, syntax_err, 400
+
+    if f_raw.startswith(("/", "\\")) or Path(f_raw).is_absolute():
+        return None, base, "Path traversal detected; access denied.", 403
+
+    cur = base
+    parts = [pt for pt in Path(f_raw).parts if pt not in ("", ".")]
+    if not parts:
+        return None, base, "File parameter is required.", 400
+    for pt in parts:
+        if pt == "..":
+            return None, base, "Path traversal detected; access denied.", 403
+        if ingest.is_reserved_device_name(pt):
+            return None, base, "Reserved device name rejected in path.", 400
+        cur = cur / pt
+        if cur.exists() or os.path.islink(str(cur)):
+            if ingest._is_symlink_or_reparse(str(cur)):
+                return None, base, "Symlink or junction file target rejected.", 403
+
+    try:
+        target = cur.resolve()
+    except (OSError, ValueError) as exc:
+        return None, base, f"Invalid file path: {exc}", 400
+
+    if not target.is_relative_to(base):
+        return None, base, "Path traversal detected; access denied.", 403
+    if target.exists() or os.path.islink(str(target)):
+        if ingest._is_symlink_or_reparse(str(target)):
+            return None, base, "Symlink or junction file target rejected.", 403
+    if must_exist and not target.is_file():
+        return None, base, "File not found", 404
+
+    return target, base, None, 200
+
+
+def _is_managed_static_preview_url(url: str) -> bool:
+    """Return True if url points to a loopback port managed by _STATIC_PREVIEW_SERVERS."""
+    try:
+        parsed = urllib.parse.urlparse(url)
+        if parsed.scheme != "http" or parsed.hostname not in ("127.0.0.1", "localhost"):
+            return False
+        port = parsed.port
+        if port is None:
+            return False
+        with _STATIC_PREVIEW_LOCK:
+            return any(int(entry.get("port", 0)) == port for entry in _STATIC_PREVIEW_SERVERS.values())
+    except Exception:
+        _log.debug("_is_managed_static_preview_url failed", exc_info=True)
+        return False
+
+
 def _start_or_reuse_static_preview(project_dir: str) -> Dict[str, Any]:
-    """Start a strictly contained localhost static preview server for a web workspace."""
-    p_raw = (project_dir or "").strip()
-    if not p_raw or not Path(p_raw).is_dir() or ingest._is_symlink_or_reparse(p_raw):
-        return {"success": False, "error": "Valid project workspace directory is required."}
-    root = Path(p_raw).resolve()
+    """Start a strictly contained, authenticated localhost static preview server for a web workspace."""
+    root, _matched_root, ws_err, ws_status = _resolve_allowed_workspace_dir(project_dir, must_exist=True)
+    if root is None:
+        return {"success": False, "error": ws_err or "Valid project workspace directory is required.", "status": ws_status}
+
     entry = _resolve_static_preview_entry(root)
     if entry is None:
         return {
             "success": False,
+            "status": 400,
             "error": (
                 "No HTML entry page (index.html, dist/index.html, public/index.html, or *.html) "
                 "was found in this workspace. Start a dev server or generate a web page first."
             ),
         }
     rel_entry = entry.relative_to(root).as_posix().lstrip("/")
-    key = str(root).lower()
+    key = os.path.normcase(str(root))
     with _STATIC_PREVIEW_LOCK:
         existing = _STATIC_PREVIEW_SERVERS.get(key)
         if existing and existing.get("port"):
-            reused_url = f"http://127.0.0.1:{int(existing['port'])}/{rel_entry}"
-            prev = terminal_executor.inspect_loopback_web_preview(reused_url)
-            return {"success": True, "url": reused_url, "entry_file": rel_entry, "preview": prev, "reused": True}
+            boot_token = secrets.token_urlsafe(32)
+            boot_tokens: Set[str] = existing["bootstrap_tokens"]
+            if len(boot_tokens) >= 32:
+                boot_tokens.clear()
+            boot_tokens.add(boot_token)
+            port_existing = int(existing["port"])
+            entry_url = f"http://127.0.0.1:{port_existing}/{rel_entry}"
+            reused_url = f"{entry_url}?{_PREVIEW_BOOTSTRAP_PARAM}={boot_token}"
+            prev = terminal_executor.inspect_loopback_web_preview(
+                entry_url,
+                headers={"X-HUGUR-Token": PAI_BRIDGE_TOKEN},
+            )
+            return {
+                "success": True,
+                "url": reused_url,
+                "entry_url": entry_url,
+                "entry_file": rel_entry,
+                "preview": prev,
+                "reused": True,
+            }
+
+    session_token = secrets.token_urlsafe(32)
+    bootstrap_tokens: Set[str] = {secrets.token_urlsafe(32)}
+    initial_boot_token = next(iter(bootstrap_tokens))
+    token_lock = threading.Lock()
 
     class _SafeWorkspaceHandler(SimpleHTTPRequestHandler):
+        def _send_preview_error(self, code: int, message: str) -> None:
+            try:
+                raw = json.dumps({"error": message}).encode("utf-8")
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(raw)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(raw)
+                self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+                _log.debug("_SafeWorkspaceHandler._send_preview_error socket closed", exc_info=True)
+
+        def _validate_preview_host_origin(self) -> bool:
+            bound_port = self.server.server_address[1]
+            host_hdr = self.headers.get("Host", "")
+            if not _is_valid_host(host_hdr, bound_port):
+                self._send_preview_error(403, "Forbidden: invalid Host header")
+                return False
+            origin = self.headers.get("Origin", "")
+            if origin and not _is_valid_origin(origin, bound_port):
+                self._send_preview_error(403, "Forbidden: invalid Origin")
+                return False
+            return True
+
+        def _is_preview_authorized(self) -> bool:
+            cookie_val = _extract_cookie_value(self.headers.get("Cookie", ""), _PREVIEW_COOKIE_NAME)
+            if cookie_val and hmac.compare_digest(cookie_val, session_token):
+                return True
+            prev_hdr = (self.headers.get("X-HUGUR-Preview-Token", "") or "").strip()
+            if prev_hdr and hmac.compare_digest(prev_hdr, session_token):
+                return True
+            bridge_hdr = (self.headers.get("X-HUGUR-Token", "") or self.headers.get("X-PAI-Token", "")).strip()
+            if bridge_hdr and hmac.compare_digest(bridge_hdr, PAI_BRIDGE_TOKEN):
+                return True
+            return False
+
+        def _consume_bootstrap_token(self, candidate: str) -> bool:
+            if not candidate:
+                return False
+            with token_lock:
+                matched: Optional[str] = None
+                for valid_tok in list(bootstrap_tokens):
+                    if hmac.compare_digest(candidate, valid_tok):
+                        matched = valid_tok
+                if matched is not None:
+                    bootstrap_tokens.discard(matched)
+                    return True
+            return False
+
+        def _handle_bootstrap_or_auth(self, *, allow_bootstrap: bool) -> bool:
+            if not self._validate_preview_host_origin():
+                return False
+            parsed = urllib.parse.urlsplit(self.path)
+            query_pairs = urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)
+            boot_vals = [v for k, v in query_pairs if k == _PREVIEW_BOOTSTRAP_PARAM]
+            if boot_vals:
+                if not allow_bootstrap or not self._consume_bootstrap_token(boot_vals[0]):
+                    self._send_preview_error(403, "Forbidden: invalid or expired preview bootstrap token")
+                    return False
+                remaining = [(k, v) for k, v in query_pairs if k != _PREVIEW_BOOTSTRAP_PARAM]
+                clean_path = parsed.path if parsed.path and parsed.path != "/" else f"/{rel_entry}"
+                if not clean_path.startswith("/"):
+                    clean_path = "/" + clean_path
+                location = clean_path + (f"?{urllib.parse.urlencode(remaining)}" if remaining else "")
+                self.send_response(302)
+                self.send_header("Location", location)
+                self.send_header(
+                    "Set-Cookie",
+                    f"{_PREVIEW_COOKIE_NAME}={session_token}; HttpOnly; SameSite=Strict; Path=/",
+                )
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return False
+            if not self._is_preview_authorized():
+                self._send_preview_error(403, "Forbidden: preview authentication required")
+                return False
+            return True
+
+        def do_GET(self) -> None:
+            if not self._handle_bootstrap_or_auth(allow_bootstrap=True):
+                return
+            super().do_GET()
+
+        def do_HEAD(self) -> None:
+            if not self._handle_bootstrap_or_auth(allow_bootstrap=False):
+                return
+            super().do_HEAD()
+
         def translate_path(self, req_path: str) -> str:
             rel = urllib.parse.unquote(req_path.split("?", 1)[0].split("#", 1)[0]).lstrip("/")
-            parts = [pt for pt in Path(rel).parts if pt not in ("", ".")]
-            if any(pt == ".." or pt.startswith(".") for pt in parts):
+            if _has_unsafe_path_syntax(rel) is not None:
                 return str(root / "__forbidden__")
-            cand = root.joinpath(*parts) if parts else entry
+            parts = [pt for pt in Path(rel).parts if pt not in ("", ".")]
+            if any(pt == ".." or pt.startswith(".") or ingest.is_reserved_device_name(pt) for pt in parts):
+                return str(root / "__forbidden__")
+            cur = root
+            for pt in parts:
+                cur = cur / pt
+                if cur.exists() or os.path.islink(str(cur)):
+                    if ingest._is_symlink_or_reparse(str(cur)):
+                        return str(root / "__forbidden__")
+            cand = cur if parts else entry
             try:
                 cand_res = cand.resolve()
                 if not cand_res.is_relative_to(root) or ingest._is_symlink_or_reparse(str(cand)):
                     return str(root / "__forbidden__")
-                if cand_res.is_file() and ingest.is_secret_file(cand_res.name):
+                if cand_res.is_file() and (
+                    ingest.is_secret_file(cand_res.name)
+                    or ingest.is_secret_file(str(cand_res.relative_to(root)).replace("\\", "/"))
+                ):
                     return str(root / "__forbidden__")
                 return str(cand_res)
             except Exception:
+                _log.debug("_SafeWorkspaceHandler.translate_path rejected path", exc_info=True)
                 return str(root / "__forbidden__")
 
         def log_message(self, format: str, *args: Any) -> None:
@@ -587,7 +921,8 @@ def _start_or_reuse_static_preview(project_dir: str) -> Dict[str, Any]:
     port = srv.server_address[1]
     t = threading.Thread(target=srv.serve_forever, name=f"HUGURPreview-{port}", daemon=True)
     t.start()
-    url = f"http://127.0.0.1:{port}/{rel_entry}"
+    entry_url = f"http://127.0.0.1:{port}/{rel_entry}"
+    bootstrap_url = f"{entry_url}?{_PREVIEW_BOOTSTRAP_PARAM}={initial_boot_token}"
     with _STATIC_PREVIEW_LOCK:
         if len(_STATIC_PREVIEW_SERVERS) >= 4:
             old_k = next(iter(_STATIC_PREVIEW_SERVERS))
@@ -598,9 +933,26 @@ def _start_or_reuse_static_preview(project_dir: str) -> Dict[str, Any]:
                     old_srv["server"].server_close()
                 except Exception:
                     _log.debug("Old static preview server shutdown error", exc_info=True)
-        _STATIC_PREVIEW_SERVERS[key] = {"server": srv, "port": port, "url": f"http://127.0.0.1:{port}/", "root": str(root)}
-    prev = terminal_executor.inspect_loopback_web_preview(url)
-    return {"success": True, "url": url, "entry_file": rel_entry, "preview": prev, "reused": False}
+        _STATIC_PREVIEW_SERVERS[key] = {
+            "server": srv,
+            "port": port,
+            "url": f"http://127.0.0.1:{port}/",
+            "root": str(root),
+            "session_token": session_token,
+            "bootstrap_tokens": bootstrap_tokens,
+        }
+    prev = terminal_executor.inspect_loopback_web_preview(
+        entry_url,
+        headers={"X-HUGUR-Token": PAI_BRIDGE_TOKEN},
+    )
+    return {
+        "success": True,
+        "url": bootstrap_url,
+        "entry_url": entry_url,
+        "entry_file": rel_entry,
+        "preview": prev,
+        "reused": False,
+    }
 
 
 def _build_idle_office_state(registry: Optional[Any] = None) -> Dict[str, Any]:
@@ -5379,27 +5731,50 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 self._send_json({"success": ok_set, "path": get_model_storage_path(), "storage": st})
         # 2e. Validate or Create Project Directory Path
         elif path == "/api/projects/validate_path":
-            target_p = body.get("path", "").strip()
-            if not target_p:
-                self._send_json({"success": False, "error": "Folder path cannot be empty."}, status=400)
-            elif any(ord(c) < 32 for c in target_p):
-                self._send_json({"success": False, "error": "Control characters rejected in folder path."}, status=400)
-            else:
+            target_p = str(body.get("path") or "").strip()
+            create_requested = body.get("create") is True
+            confirm_requested = body.get("confirm") is True
+            resolved_dir, _matched_root, ws_err, ws_status = _resolve_allowed_workspace_dir(
+                target_p,
+                must_exist=False,
+            )
+            if resolved_dir is None:
+                self._send_json({"success": False, "error": ws_err or "Invalid workspace path."}, status=ws_status)
+            elif resolved_dir.exists() and not resolved_dir.is_dir():
+                self._send_json({"success": False, "error": "Path exists and is not a directory."}, status=400)
+            elif resolved_dir.is_dir():
+                self._send_json({
+                    "success": True,
+                    "path": str(resolved_dir),
+                    "name": resolved_dir.name or "Workspace",
+                    "exists": True,
+                    "created": False,
+                })
+            elif create_requested and not confirm_requested:
+                self._send_json(
+                    {"success": False, "error": "Directory creation requires explicit create=true and confirm=true."},
+                    status=403,
+                )
+            elif create_requested and confirm_requested:
                 try:
-                    from research import ingest
-                except ImportError:
-                    import ingest
-                if ingest.has_ads_colon(target_p) or ingest.is_reserved_device_name(Path(target_p).name):
-                    self._send_json({"success": False, "error": "Reserved device or alternate data stream path rejected."}, status=400)
-                elif ingest._is_symlink_or_reparse(target_p):
-                    self._send_json({"success": False, "error": "Symlink or junction folder path rejected."}, status=400)
-                else:
-                    try:
-                        norm = os.path.normpath(target_p)
-                        os.makedirs(norm, exist_ok=True)
-                        self._send_json({"success": True, "path": norm, "name": Path(norm).name or "Workspace"})
-                    except Exception as exc:
-                        self._send_json({"success": False, "error": f"Invalid path: {exc}"}, status=400)
+                    os.makedirs(str(resolved_dir), exist_ok=True)
+                    self._send_json({
+                        "success": True,
+                        "path": str(resolved_dir),
+                        "name": resolved_dir.name or "Workspace",
+                        "exists": True,
+                        "created": True,
+                    })
+                except Exception as exc:
+                    self._send_json({"success": False, "error": f"Invalid path: {exc}"}, status=400)
+            else:
+                self._send_json({
+                    "success": True,
+                    "path": str(resolved_dir),
+                    "name": resolved_dir.name or "Workspace",
+                    "exists": False,
+                    "created": False,
+                })
         # 3. Model Switch
         elif path == "/api/models/switch":
             m = body.get("model", "").strip()
@@ -5829,11 +6204,13 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     self._send_json({"success": False, "error": str(exc)}, status=400)
                     return
                 if inspect_only:
-                    preview_info = terminal_executor.inspect_loopback_web_preview(target_url)
+                    inspect_headers = {"X-HUGUR-Token": PAI_BRIDGE_TOKEN} if _is_managed_static_preview_url(target_url) else None
+                    preview_info = terminal_executor.inspect_loopback_web_preview(target_url, headers=inspect_headers)
             elif proj_dir:
                 st_res = _start_or_reuse_static_preview(proj_dir)
                 if not st_res.get("success"):
-                    self._send_json(st_res, status=400)
+                    err_status = int(st_res.get("status") or 400)
+                    self._send_json(st_res, status=err_status)
                     return
                 target_url = st_res["url"]
                 entry_file = str(st_res.get("entry_file") or "")
@@ -7073,17 +7450,21 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         p_str = query_params.get("path", [""])[0].strip()
         if not p_str:
             data = load_projects_data()
-            act = data.get("active_project", "")
+            act = str(data.get("active_project") or "").strip()
+            act_norm = os.path.normcase(os.path.normpath(act)) if act else ""
             for p in data.get("projects", []):
-                if p.get("name", "").lower() == act.lower():
-                    p_str = p.get("path", "")
+                p_path = str(p.get("path") or "").strip()
+                if p.get("name", "").lower() == act.lower() or (
+                    p_path and act_norm and os.path.normcase(os.path.normpath(p_path)) == act_norm
+                ):
+                    p_str = p_path
                     break
 
-        if not p_str or not Path(p_str).is_dir():
-            self._send_json({"files": [], "error": "Folder not found"}, status=404)
+        base, _matched_root, ws_err, ws_status = _resolve_allowed_workspace_dir(p_str, must_exist=True)
+        if base is None:
+            self._send_json({"files": [], "error": ws_err or "Folder not found"}, status=ws_status)
             return
 
-        base = Path(p_str).resolve()
         files = []
         max_files = 350
         excluded_dirs = {
@@ -7101,16 +7482,33 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         }
 
         try:
-            for root, dirs, fnames in os.walk(base):
-                # Filter out heavy/build directories in place
-                dirs[:] = [d for d in dirs if d.lower() not in excluded_dirs and not d.startswith(".")]
+            for root, dirs, fnames in os.walk(base, followlinks=False):
+                # Filter out heavy/build, hidden, reserved, and symlink/reparse directories in place
+                dirs[:] = [
+                    d for d in dirs
+                    if d.lower() not in excluded_dirs
+                    and not d.startswith(".")
+                    and not ingest.is_reserved_device_name(d)
+                    and not ingest._is_symlink_or_reparse(str(Path(root) / d))
+                ]
                 for fname in sorted(fnames):
                     f_path = Path(root) / fname
+                    if (
+                        ingest._is_symlink_or_reparse(str(f_path))
+                        or ingest.has_ads_colon(str(f_path))
+                        or ingest.is_reserved_device_name(fname)
+                    ):
+                        continue
                     ext = f_path.suffix.lower()
                     if ext in binary_exts:
                         continue
                     try:
+                        resolved_file = f_path.resolve()
+                        if not resolved_file.is_relative_to(base):
+                            continue
                         rel = str(f_path.relative_to(base)).replace("\\", "/")
+                        if ingest.is_secret_file(rel) or ingest.is_secret_file(fname):
+                            continue
                         stat = f_path.stat()
                         # Skip huge files (> 1.5MB) to prevent browser editor crashes
                         if stat.st_size > 1536 * 1024:
@@ -7140,18 +7538,14 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._send_json({"error": "Path and file parameters required"}, status=400)
             return
 
-        base = Path(p_str).resolve()
-        target = (base / f_str).resolve()
-        if not target.is_relative_to(base) or not target.is_file():
-            self._send_json({"error": "File not found or access denied"}, status=404)
+        target, base, ws_err, ws_status = _resolve_allowed_workspace_file(p_str, f_str, must_exist=True)
+        if target is None or base is None:
+            self._send_json({"error": ws_err or "File not found or access denied"}, status=ws_status)
             return
 
-        try:
-            from research import ingest
-        except ImportError:
-            import ingest
-        if ingest._is_symlink_or_reparse(str(target)) or ingest._is_symlink_or_reparse(str(target.parent)):
-            self._send_json({"error": "Symlink file access denied"}, status=403)
+        rel_posix = str(target.relative_to(base)).replace("\\", "/")
+        if ingest.is_secret_file(f_str) or ingest.is_secret_file(rel_posix) or ingest.is_secret_file(target.name):
+            self._send_json({"error": "Access denied: secret or sensitive file cannot be read."}, status=403)
             return
 
         # Safeguard: prevent loading files > 1.5 MB into the in-app textarea
@@ -7174,36 +7568,33 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     return
 
             content = target.read_text(encoding="utf-8", errors="replace")
+            sec = ingest.scan_secret_content(content, file_path=rel_posix)
+            if sec is not None:
+                self._send_json(
+                    {"error": f"Access denied: secret content detected ({sec})."},
+                    status=403,
+                )
+                return
             self._send_json({"success": True, "file": f_str, "content": content})
         except Exception as exc:
             self._send_json({"error": f"Failed to read file: {exc}"}, status=500)
 
     def _handle_project_file_save(self, body: Dict[str, Any]) -> None:
-        p_str = body.get("path", "").strip()
-        f_str = body.get("file", "").strip()
+        p_str = str(body.get("path") or "").strip()
+        f_str = str(body.get("file") or "").strip()
         content = body.get("content", "")
         if not p_str or not f_str:
             self._send_json({"error": "Path and file are required."}, status=400)
             return
 
-        base = Path(p_str).resolve()
-        target = (base / f_str).resolve()
-        if not target.is_relative_to(base):
-            self._send_json({"error": "Path traversal detected; access denied."}, status=403)
+        target, _base, ws_err, ws_status = _resolve_allowed_workspace_file(p_str, f_str, must_exist=False)
+        if target is None:
+            self._send_json({"error": ws_err or "Path traversal detected; access denied."}, status=ws_status)
             return
 
-        try:
-            from research import ast_guard, ingest
-        except ImportError:
-            import ast_guard, ingest
-        if ingest.has_ads_colon(str(target)) or ingest.is_reserved_device_name(target.name):
-            self._send_json({"error": "Reserved device or alternate data stream filename rejected."}, status=400)
-            return
-        if ingest._is_symlink_or_reparse(str(target)) or ingest._is_symlink_or_reparse(str(target.parent)):
-            self._send_json({"error": "Symlink file target rejected."}, status=403)
-            return
+        ast_guard_mod = _import_research_module("ast_guard")
         if target.suffix.lower() == ".py":
-            rep = ast_guard.check_source(content)
+            rep = ast_guard_mod.check_source(content)
             if not rep.ok:
                 err_detail = rep.violations[0] if rep.violations else "ast check failed"
                 self._send_json({"error": f"ast_guard rejected Python source: {err_detail}"}, status=400)

@@ -184,7 +184,11 @@ def _detect_descendant_listening_url(root_pid: int, raw_out: str, work_dir: Path
     return ""
 
 
-def inspect_loopback_web_preview(url: str, timeout: float = 2.5) -> Dict[str, Any]:
+def inspect_loopback_web_preview(
+    url: str,
+    timeout: float = 2.5,
+    headers: Optional[Dict[str, str]] = None,
+) -> Dict[str, Any]:
     """Fetch a loopback URL safely to verify HTTP status, page title, and script/canvas presence."""
     clean_url = _normalize_dev_url(url)
     if not clean_url:
@@ -194,7 +198,14 @@ def inspect_loopback_web_preview(url: str, timeout: float = 2.5) -> Dict[str, An
         return {"ok": False, "error": "Web preview inspection is restricted strictly to loopback dev servers."}
     try:
         net_guard.validate_url(clean_url, allow_private=True)
-        req = urllib.request.Request(clean_url, headers={"User-Agent": "HUGUR-WebPreview/1.0"})
+        req_headers = {"User-Agent": "HUGUR-WebPreview/1.0"}
+        if isinstance(headers, dict):
+            for k, v in headers.items():
+                if not isinstance(k, str) or not isinstance(v, str):
+                    continue
+                if k.lower() in ("x-pai-token", "x-hugur-token", "x-hugur-preview-token") and v.strip():
+                    req_headers[k] = v.strip()
+        req = urllib.request.Request(clean_url, headers=req_headers)
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         with opener.open(req, timeout=timeout) as resp:
             status = int(getattr(resp, "status", 200) or 200)

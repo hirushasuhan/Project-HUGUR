@@ -180,6 +180,11 @@ jobs:
         run: |
           python -m unittest tests/test_m1_code.py
 
+      - name: Desktop Bridge Security & Route Coverage Gate
+        working-directory: research
+        run: |
+          python -m unittest discover -s tests -p "test_desktop_security.py" -v
+
       - name: Build Release Rust Core Binary
         working-directory: core
         run: |

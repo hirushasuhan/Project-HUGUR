@@ -1116,5 +1116,561 @@ class TestZipStreamingByteCaps(unittest.TestCase):
             self.assertFalse((root / "ui" / "app.js").exists())
 
 
+class TestWorkspaceAllowlistAndFileSecurity(unittest.TestCase):
+    """Enforce workspace allowlists, secret read blocking, and read-only validate_path."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), PAIBridgeHandler)
+        cls.port = cls.server.server_address[1]
+        cls.base_url = f"http://127.0.0.1:{cls.port}"
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    def _request(self, method: str, path: str, body: dict | None = None):
+        import http.client
+
+        headers = {"X-PAI-Token": PAI_BRIDGE_TOKEN}
+        raw_body = None
+        if body is not None:
+            headers["Content-Type"] = "application/json"
+            raw_body = json.dumps(body).encode("utf-8")
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        conn.request(method, path, body=raw_body, headers=headers)
+        resp = conn.getresponse()
+        raw = resp.read().decode("utf-8", errors="replace")
+        conn.close()
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            data = {"raw": raw}
+        return resp.status, data
+
+    def test_workspace_allowlist_enforced_across_all_five_routes(self):
+        import urllib.parse
+        from research.cowork import ConnectedFoldersManager
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            reg_proj = root / "registered_project"
+            reg_proj.mkdir()
+            (reg_proj / "index.html").write_text(
+                "<!doctype html><html><head><title>Registered</title></head><body>Hello</body></html>",
+                encoding="utf-8",
+            )
+            (reg_proj / "notes.txt").write_text("safe project notes\n", encoding="utf-8")
+            (reg_proj / ".env").write_text("DATABASE_URL=sqlite:///local.db\n", encoding="utf-8")
+            # Construct secret token dynamically at runtime per AGENTS.md hygiene policy
+            dynamic_secret = "ghp_" + ("A" * 36)
+            (reg_proj / "leaked.txt").write_text(f"token = {dynamic_secret}\n", encoding="utf-8")
+
+            connected_dir = root / "connected_workspace"
+            connected_dir.mkdir()
+            (connected_dir / "doc.md").write_text("# Connected\n", encoding="utf-8")
+
+            unreg_dir = root / "unregistered_host_dir"
+            unreg_dir.mkdir()
+            (unreg_dir / "secret.txt").write_text("host secret\n", encoding="utf-8")
+            (unreg_dir / "index.html").write_text("<html><body>Host</body></html>", encoding="utf-8")
+            unreg_new_dir = root / "unregistered_new_dir"
+
+            projects_cfg = root / "projects.json"
+            projects_cfg.write_text(
+                json.dumps({"active_project": str(reg_proj), "projects": [{"name": "Reg", "path": str(reg_proj)}]}),
+                encoding="utf-8",
+            )
+            cf_mgr = ConnectedFoldersManager(config_path=root / "connected_folders.json")
+            cf_mgr.connect_folder(str(connected_dir), name="ConnDocs")
+
+            with (
+                patch.object(bridge_server, "get_projects_config_path", return_value=projects_cfg),
+                patch.object(bridge_server, "_connected_folders_mgr", cf_mgr),
+            ):
+                # 1. Negative controls: unregistered paths return 403 on all 5 routes
+                qs_unreg = urllib.parse.urlencode({"path": str(unreg_dir)})
+                st, _ = self._request("GET", f"/api/projects/files?{qs_unreg}")
+                self.assertEqual(st, 403)
+
+                qs_unreg_content = urllib.parse.urlencode({"path": str(unreg_dir), "file": "secret.txt"})
+                st, d = self._request("GET", f"/api/projects/file/content?{qs_unreg_content}")
+                self.assertEqual(st, 403)
+                self.assertNotIn("host secret", json.dumps(d))
+
+                st, _ = self._request(
+                    "POST",
+                    "/api/projects/file/save",
+                    {"path": str(unreg_dir), "file": "pwn.txt", "content": "nope"},
+                )
+                self.assertEqual(st, 403)
+                self.assertFalse((unreg_dir / "pwn.txt").exists())
+
+                st, _ = self._request("POST", "/api/projects/validate_path", {"path": str(unreg_new_dir)})
+                self.assertEqual(st, 403)
+                self.assertFalse(unreg_new_dir.exists())
+
+                st, _ = self._request(
+                    "POST",
+                    "/api/projects/validate_path",
+                    {"path": str(unreg_new_dir), "create": True, "confirm": True},
+                )
+                self.assertEqual(st, 403)
+                self.assertFalse(unreg_new_dir.exists())
+
+                st, _ = self._request(
+                    "POST",
+                    "/api/desktop/open_preview",
+                    {"project_dir": str(unreg_dir), "open_browser": False},
+                )
+                self.assertEqual(st, 403)
+
+                # 2. Positive controls: registered project & connected folder allowed, secret files filtered
+                qs_reg = urllib.parse.urlencode({"path": str(reg_proj)})
+                st, d_files = self._request("GET", f"/api/projects/files?{qs_reg}")
+                self.assertEqual(st, 200)
+                listed_names = {f["name"] for f in d_files.get("files", [])}
+                self.assertIn("notes.txt", listed_names)
+                self.assertIn("index.html", listed_names)
+                self.assertNotIn(".env", listed_names)
+
+                qs_conn = urllib.parse.urlencode({"path": str(connected_dir)})
+                st, d_conn = self._request("GET", f"/api/projects/files?{qs_conn}")
+                self.assertEqual(st, 200)
+                self.assertIn("doc.md", {f["name"] for f in d_conn.get("files", [])})
+
+                # Normal file read & save succeed inside registered project
+                qs_ok_read = urllib.parse.urlencode({"path": str(reg_proj), "file": "notes.txt"})
+                st, d_read = self._request("GET", f"/api/projects/file/content?{qs_ok_read}")
+                self.assertEqual(st, 200)
+                self.assertEqual(d_read.get("content"), "safe project notes\n")
+
+                st, d_save = self._request(
+                    "POST",
+                    "/api/projects/file/save",
+                    {"path": str(reg_proj), "file": "sub/new_file.txt", "content": "hello workspace\n"},
+                )
+                self.assertEqual(st, 200)
+                self.assertTrue(d_save.get("success"))
+                self.assertEqual((reg_proj / "sub" / "new_file.txt").read_text(encoding="utf-8"), "hello workspace\n")
+
+                # 3. Secret filename (.env) & secret content blocked with 403 without leaking content
+                qs_env = urllib.parse.urlencode({"path": str(reg_proj), "file": ".env"})
+                st, d_env = self._request("GET", f"/api/projects/file/content?{qs_env}")
+                self.assertEqual(st, 403)
+                self.assertNotIn("DATABASE_URL", json.dumps(d_env))
+
+                qs_secret = urllib.parse.urlencode({"path": str(reg_proj), "file": "leaked.txt"})
+                st, d_sec = self._request("GET", f"/api/projects/file/content?{qs_secret}")
+                self.assertEqual(st, 403)
+                self.assertNotIn(dynamic_secret, json.dumps(d_sec))
+
+                # 4. /api/projects/validate_path is read-only by default and requires create+confirm
+                new_sub = reg_proj / "pending_subdir"
+                st, d_val_ro = self._request("POST", "/api/projects/validate_path", {"path": str(new_sub)})
+                self.assertEqual(st, 200)
+                self.assertTrue(d_val_ro.get("success"))
+                self.assertFalse(d_val_ro.get("exists"))
+                self.assertFalse(d_val_ro.get("created"))
+                self.assertFalse(new_sub.exists())
+
+                st, d_val_noconf = self._request(
+                    "POST",
+                    "/api/projects/validate_path",
+                    {"path": str(new_sub), "create": True},
+                )
+                self.assertEqual(st, 403)
+                self.assertFalse(d_val_noconf.get("success"))
+                self.assertFalse(new_sub.exists())
+
+                st, d_val_create = self._request(
+                    "POST",
+                    "/api/projects/validate_path",
+                    {"path": str(new_sub), "create": True, "confirm": True},
+                )
+                self.assertEqual(st, 200)
+                self.assertTrue(d_val_create.get("success"))
+                self.assertTrue(d_val_create.get("created"))
+                self.assertTrue(new_sub.is_dir())
+
+                # 5. Traversal, ADS colons, reserved device names, and symlinks rejected
+                qs_trav = urllib.parse.urlencode({"path": str(reg_proj), "file": "../unregistered_host_dir/secret.txt"})
+                st, _ = self._request("GET", f"/api/projects/file/content?{qs_trav}")
+                self.assertEqual(st, 403)
+
+                st, _ = self._request(
+                    "POST",
+                    "/api/projects/file/save",
+                    {"path": str(reg_proj), "file": "../escape.txt", "content": "bad"},
+                )
+                self.assertEqual(st, 403)
+
+                st, _ = self._request(
+                    "POST",
+                    "/api/projects/file/save",
+                    {"path": str(reg_proj), "file": "notes.txt:ads", "content": "bad"},
+                )
+                self.assertIn(st, (400, 403))
+
+                st, _ = self._request(
+                    "POST",
+                    "/api/projects/file/save",
+                    {"path": str(reg_proj), "file": "CON.txt", "content": "bad"},
+                )
+                self.assertIn(st, (400, 403))
+
+                # Symlink / reparse rejection verified deterministically via ingest hook
+                with patch.object(bridge_server.ingest, "_is_symlink_or_reparse", return_value=True):
+                    st_sym_dir, _ = self._request("POST", "/api/projects/validate_path", {"path": str(reg_proj)})
+                    self.assertEqual(st_sym_dir, 403)
+
+
+class TestStaticPreviewAuthSecurity(unittest.TestCase):
+    """Verify static preview capability tokens, Host/Origin checks, and browser cookie exchange."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), PAIBridgeHandler)
+        cls.port = cls.server.server_address[1]
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    def test_preview_bootstrap_cookie_exchange_and_fail_closed_auth(self):
+        import http.client
+        import urllib.parse
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            proj = root / "web_app"
+            proj.mkdir()
+            (proj / "index.html").write_text(
+                "<!doctype html><html><head><title>Demo App</title>"
+                "<link rel='stylesheet' href='/styles.css'></head>"
+                "<body><h1>Hello</h1><script src='/app.js'></script></body></html>",
+                encoding="utf-8",
+            )
+            (proj / "styles.css").write_text("body { color: #222; }\n", encoding="utf-8")
+            (proj / "app.js").write_text("console.log('preview ok');\n", encoding="utf-8")
+            (proj / ".env").write_text("SECRET_TOKEN=hidden\n", encoding="utf-8")
+
+            projects_cfg = root / "projects.json"
+            projects_cfg.write_text(
+                json.dumps({"active_project": str(proj), "projects": [{"name": "WebApp", "path": str(proj)}]}),
+                encoding="utf-8",
+            )
+            preview_key = os.path.normcase(str(proj.resolve()))
+
+            with patch.object(bridge_server, "get_projects_config_path", return_value=projects_cfg):
+                try:
+                    conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+                    conn.request(
+                        "POST",
+                        "/api/desktop/open_preview",
+                        body=json.dumps({"project_dir": str(proj), "open_browser": False, "inspect": True}).encode("utf-8"),
+                        headers={"X-PAI-Token": PAI_BRIDGE_TOKEN, "Content-Type": "application/json"},
+                    )
+                    resp = conn.getresponse()
+                    data = json.loads(resp.read().decode("utf-8"))
+                    conn.close()
+
+                    self.assertEqual(resp.status, 200, data)
+                    self.assertTrue(data["success"])
+                    self.assertTrue(data["preview"]["ok"])
+                    self.assertEqual(data["preview"]["title"], "Demo App")
+
+                    boot_url = data["url"]
+                    parsed = urllib.parse.urlparse(boot_url)
+                    prev_port = parsed.port
+                    self.assertIsNotNone(prev_port)
+                    self.assertIn("_hugur_preview_token=", parsed.query)
+
+                    # 1. Direct unauthenticated request to HTML & assets -> 403
+                    for asset_path in ("/index.html", "/styles.css", "/app.js"):
+                        c = http.client.HTTPConnection("127.0.0.1", prev_port, timeout=5)
+                        c.request("GET", asset_path)
+                        r = c.getresponse()
+                        r.read()
+                        c.close()
+                        self.assertEqual(r.status, 403, f"Expected 403 for unauthenticated {asset_path}")
+
+                    # 2. Invalid Host and invalid Origin headers -> 403 even with valid bridge token
+                    c = http.client.HTTPConnection("127.0.0.1", prev_port, timeout=5)
+                    c.request("GET", "/index.html", headers={"Host": "attacker.example", "X-PAI-Token": PAI_BRIDGE_TOKEN})
+                    r = c.getresponse()
+                    r.read()
+                    c.close()
+                    self.assertEqual(r.status, 403)
+
+                    c = http.client.HTTPConnection("127.0.0.1", prev_port, timeout=5)
+                    c.request("GET", "/index.html", headers={"Origin": "http://attacker.example", "X-HUGUR-Token": PAI_BRIDGE_TOKEN})
+                    r = c.getresponse()
+                    r.read()
+                    c.close()
+                    self.assertEqual(r.status, 403)
+
+                    # 3. Programmatic inspection with X-PAI-Token succeeds
+                    c = http.client.HTTPConnection("127.0.0.1", prev_port, timeout=5)
+                    c.request("GET", "/index.html", headers={"X-PAI-Token": PAI_BRIDGE_TOKEN})
+                    r = c.getresponse()
+                    body_html = r.read().decode("utf-8")
+                    c.close()
+                    self.assertEqual(r.status, 200)
+                    self.assertIn("Demo App", body_html)
+
+                    # 4. Browser bootstrap URL -> 302 redirect + HttpOnly; SameSite=Strict cookie
+                    c = http.client.HTTPConnection("127.0.0.1", prev_port, timeout=5)
+                    c.request("GET", f"{parsed.path}?{parsed.query}")
+                    r = c.getresponse()
+                    r.read()
+                    location = r.getheader("Location", "")
+                    set_cookie = r.getheader("Set-Cookie", "")
+                    c.close()
+
+                    self.assertEqual(r.status, 302)
+                    self.assertEqual(location, "/index.html")
+                    self.assertIn("hugur_preview_session=", set_cookie)
+                    self.assertIn("HttpOnly", set_cookie)
+                    self.assertIn("SameSite=Strict", set_cookie)
+                    cookie_pair = set_cookie.split(";", 1)[0].strip()
+
+                    # 5. Replaying one-time bootstrap token without cookie -> 403
+                    c = http.client.HTTPConnection("127.0.0.1", prev_port, timeout=5)
+                    c.request("GET", f"{parsed.path}?{parsed.query}")
+                    r = c.getresponse()
+                    r.read()
+                    c.close()
+                    self.assertEqual(r.status, 403)
+
+                    # 6. Following redirect with cookie loads HTML, CSS, and JS assets, and still blocks .env
+                    for path_ok, expected_snip in (
+                        ("/index.html", "Demo App"),
+                        ("/styles.css", "color: #222"),
+                        ("/app.js", "preview ok"),
+                    ):
+                        c = http.client.HTTPConnection("127.0.0.1", prev_port, timeout=5)
+                        c.request("GET", path_ok, headers={"Cookie": cookie_pair})
+                        r = c.getresponse()
+                        txt = r.read().decode("utf-8")
+                        c.close()
+                        self.assertEqual(r.status, 200, f"Cookie fetch failed for {path_ok}")
+                        self.assertIn(expected_snip, txt)
+
+                    c = http.client.HTTPConnection("127.0.0.1", prev_port, timeout=5)
+                    c.request("GET", "/.env", headers={"Cookie": cookie_pair})
+                    r = c.getresponse()
+                    env_txt = r.read().decode("utf-8", errors="replace")
+                    c.close()
+                    self.assertIn(r.status, (403, 404))
+                    self.assertNotIn("SECRET_TOKEN", env_txt)
+                finally:
+                    with bridge_server._STATIC_PREVIEW_LOCK:
+                        entry = bridge_server._STATIC_PREVIEW_SERVERS.pop(preview_key, None)
+                    if entry and entry.get("server"):
+                        entry["server"].shutdown()
+                        entry["server"].server_close()
+
+
+class TestBridgeRouteCoverageAudit(unittest.TestCase):
+    """Static route-coverage ratchet gate ensuring no new /api/* route lands without test coverage."""
+
+    # Frozen legacy allowlist of pre-existing routes outside the current security-hardening scope.
+    # Ratchet rule: new routes MUST NOT be added here; adding tests for legacy routes shrinks this set.
+    _LEGACY_UNCOVERED_API_ROUTES = frozenset({
+        "/api/agents/activate",
+        "/api/agents/catalog",
+        "/api/antigravity/run",
+        "/api/chat",
+        "/api/chat/jobs",
+        "/api/chat/status",
+        "/api/chat/submit",
+        "/api/cloud/add_key",
+        "/api/cloud/config",
+        "/api/cloud/delete_model",
+        "/api/cloud/remove_key",
+        "/api/cloud/save_model",
+        "/api/context/budget",
+        "/api/cowork/council",
+        "/api/cowork/folders",
+        "/api/cowork/folders/connect",
+        "/api/cowork/folders/disconnect",
+        "/api/cowork/memory",
+        "/api/cowork/memory/delete",
+        "/api/cowork/memory/save",
+        "/api/cowork/runbooks",
+        "/api/cowork/tasks",
+        "/api/cowork/tasks/cancel",
+        "/api/cowork/tasks/complete",
+        "/api/cowork/tasks/create",
+        "/api/cowork/tasks/graph",
+        "/api/cowork/tasks/handoff",
+        "/api/cowork/tasks/pause",
+        "/api/cowork/tasks/progress",
+        "/api/cowork/tasks/resume",
+        "/api/cowork/tasks/run_auto",
+        "/api/cowork/voice",
+        "/api/cowork/voice/analyze",
+        "/api/cowork/voice/delete",
+        "/api/desktop/abort",
+        "/api/desktop/capabilities",
+        "/api/desktop/confirm_action",
+        "/api/desktop/control_toggle",
+        "/api/desktop/dev_server_status",
+        "/api/desktop/dev_servers",
+        "/api/desktop/state",
+        "/api/desktop/stop_dev_server",
+        "/api/desktop/verify_webapp",
+        "/api/finetune/dataset",
+        "/api/finetune/run",
+        "/api/finetune/status",
+        "/api/github/ci",
+        "/api/github/config",
+        "/api/github/prs",
+        "/api/github/status",
+        "/api/github/token",
+        "/api/graph/affected",
+        "/api/graph/overview",
+        "/api/graph/query",
+        "/api/graph/reflect",
+        "/api/health",
+        "/api/local-server/config",
+        "/api/local-server/logs/clear",
+        "/api/mcp/call_tool",
+        "/api/mcp/connect",
+        "/api/mcp/delete",
+        "/api/mcp/elicitation_check",
+        "/api/mcp/firewall",
+        "/api/mcp/list",
+        "/api/mcp/prompts",
+        "/api/mcp/registry",
+        "/api/mcp/resource_read",
+        "/api/mcp/resources",
+        "/api/mcp/save",
+        "/api/mcp/toggle",
+        "/api/mcp/tools",
+        "/api/mcp_apps/list",
+        "/api/models/delete",
+        "/api/models/preflight_fit",
+        "/api/models/recommended/refresh",
+        "/api/models/storage",
+        "/api/models/switch",
+        "/api/plugins/delete",
+        "/api/plugins/list",
+        "/api/plugins/save",
+        "/api/projects",
+        "/api/projects/delete",
+        "/api/projects/save",
+        "/api/projects/set_active",
+        "/api/sessions",
+        "/api/skills/learn_from_chat",
+        "/api/skills/learned",
+        "/api/skills/optimize",
+        "/api/skills/read",
+        "/api/skills/save_distilled",
+        "/api/skills/toggle",
+        "/api/skills/update",
+        "/api/status",
+        "/api/system/diagnostics",
+        "/api/system/memory_status",
+        "/api/system/optimize_memory",
+        "/api/system/preflight",
+        "/api/system/sidecars",
+        "/api/team/assign",
+        "/api/team/debug",
+        "/api/team/explore",
+        "/api/team/plan",
+        "/api/team/roster",
+        "/api/traces/detail",
+        "/api/update/apply",
+        "/api/update/cancel",
+        "/api/update/check",
+        "/api/update/download",
+        "/api/update/pause",
+        "/api/update/resume",
+        "/api/update/simulate_test",
+        "/api/update/status",
+        "/api/utils/select_folder",
+    })
+
+    _REQUIRED_HARDENED_ROUTES = frozenset({
+        "/api/projects/files",
+        "/api/projects/file/content",
+        "/api/projects/file/save",
+        "/api/projects/validate_path",
+        "/api/desktop/open_preview",
+    })
+
+    @staticmethod
+    def _extract_bridge_api_routes() -> set[str]:
+        import ast
+
+        src = (REPO_ROOT / "desktop" / "bridge_server.py").read_text(encoding="utf-8")
+        tree = ast.parse(src)
+        routes: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Compare):
+                for comp in node.comparators:
+                    if isinstance(comp, ast.Constant) and isinstance(comp.value, str) and comp.value.startswith("/api/"):
+                        routes.add(comp.value)
+                if isinstance(node.left, ast.Constant) and isinstance(node.left.value, str) and node.left.value.startswith("/api/"):
+                    routes.add(node.left.value)
+            elif isinstance(node, ast.Call):
+                if isinstance(node.func, ast.Attribute) and node.func.attr == "startswith" and node.args:
+                    arg0 = node.args[0]
+                    if isinstance(arg0, ast.Constant) and isinstance(arg0.value, str) and arg0.value.startswith("/api/"):
+                        routes.add(arg0.value)
+        return routes
+
+    def test_no_new_untested_bridge_api_routes(self):
+        all_routes = self._extract_bridge_api_routes()
+        self.assertGreaterEqual(len(all_routes), 150, "Expected bridge_server.py to define >= 150 /api/* routes")
+
+        # Read all test files, stripping this audit class's allowlist definition so it never self-counts
+        this_file = Path(__file__).resolve()
+        test_corpus_parts = []
+        for test_path in sorted((RESEARCH_DIR / "tests").glob("test_*.py")):
+            text = test_path.read_text(encoding="utf-8", errors="ignore")
+            if test_path.resolve() == this_file:
+                marker = "class TestBridgeRouteCoverageAudit"
+                text = text.split(marker, 1)[0]
+            test_corpus_parts.append(text)
+        test_corpus = "\n".join(test_corpus_parts)
+
+        def _route_referenced(route: str) -> bool:
+            pat = re.compile(r"(?<![A-Za-z0-9_/-])" + re.escape(route) + r"(?![A-Za-z0-9_/-])")
+            return bool(pat.search(test_corpus))
+
+        # Every required hardened route must be actively tested outside the audit class
+        for route in sorted(self._REQUIRED_HARDENED_ROUTES):
+            self.assertIn(route, all_routes, f"Hardened route missing from bridge_server.py: {route}")
+            self.assertNotIn(route, self._LEGACY_UNCOVERED_API_ROUTES, f"Hardened route cannot be grandfathered: {route}")
+            self.assertTrue(_route_referenced(route), f"Hardened route missing test coverage: {route}")
+
+        uncovered = {r for r in all_routes if not _route_referenced(r)}
+        unexpected_uncovered = sorted(uncovered - self._LEGACY_UNCOVERED_API_ROUTES)
+        self.assertEqual(
+            unexpected_uncovered,
+            [],
+            f"New or regressed /api/* routes lack test coverage in research/tests/: {unexpected_uncovered}",
+        )
+
+        # Ratchet check: ensure legacy allowlist has no stale entries or already-covered routes
+        stale = sorted(self._LEGACY_UNCOVERED_API_ROUTES - all_routes)
+        self.assertEqual(stale, [], f"Remove deleted routes from _LEGACY_UNCOVERED_API_ROUTES: {stale}")
+        now_covered = sorted(self._LEGACY_UNCOVERED_API_ROUTES - uncovered)
+        self.assertEqual(
+            now_covered,
+            [],
+            f"Shrink _LEGACY_UNCOVERED_API_ROUTES for newly covered routes: {now_covered}",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

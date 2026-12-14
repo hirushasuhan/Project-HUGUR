@@ -374,83 +374,159 @@ class TestVirtualOfficeAndScheduler(unittest.TestCase):
             self.assertFalse(ok_bad)
 
     def test_static_preview_entry_discovery_security_and_negative_controls(self):
-        import io
+        import http.client
         import json
+        import os
+        import threading
         import urllib.error
+        import urllib.parse
         import urllib.request
         import webbrowser
+        from http.server import ThreadingHTTPServer
         from unittest.mock import patch
         from desktop import bridge_server
 
         with tempfile.TemporaryDirectory() as td:
-            root = Path(td)
-            # 1. Negative control: empty/non-web directory returns explicit helpful error (no blind 404 server)
-            no_html = bridge_server._start_or_reuse_static_preview(str(root))
-            self.assertFalse(no_html["success"])
-            self.assertIn("No HTML entry page", no_html["error"])
+            base_td = Path(td)
+            root = base_td / "registered_app"
+            root.mkdir()
+            unregistered = base_td / "unregistered_app"
+            unregistered.mkdir()
+            (unregistered / "index.html").write_text("<html><body>Unregistered</body></html>", encoding="utf-8")
 
-            # 2. Nested public/index.html + secret file guard
-            pub = root / "public"
-            pub.mkdir()
-            (pub / "index.html").write_text(
-                "<!doctype html><html><head><title>Preview App</title></head><body><h1>Hi</h1></body></html>",
+            projects_cfg = base_td / "projects.json"
+            projects_cfg.write_text(
+                json.dumps({"active_project": str(root), "projects": [{"name": "PreviewTest", "path": str(root)}]}),
                 encoding="utf-8",
             )
-            (root / ".env").write_text("SECRET_KEY=topsecret\n", encoding="utf-8")
+            preview_key = os.path.normcase(str(root.resolve()))
 
-            res = bridge_server._start_or_reuse_static_preview(str(root))
-            self.assertTrue(res["success"], res)
-            self.assertEqual(res["entry_file"], "public/index.html")
-            self.assertTrue(res["url"].endswith("/public/index.html"))
-            self.assertTrue(res["preview"]["ok"])
-            self.assertEqual(res["preview"]["title"], "Preview App")
+            with patch.object(bridge_server, "get_projects_config_path", return_value=projects_cfg):
+                try:
+                    # 0. Negative control: unregistered directory is rejected with 403
+                    unreg_res = bridge_server._start_or_reuse_static_preview(str(unregistered))
+                    self.assertFalse(unreg_res["success"])
+                    self.assertEqual(unreg_res.get("status"), 403)
 
-            base_url = res["url"].rsplit("public/index.html", 1)[0]
-            with self.assertRaises(urllib.error.HTTPError) as ctx:
-                urllib.request.urlopen(f"{base_url}.env", timeout=5)
-            self.assertEqual(ctx.exception.code, 404)
-            ctx.exception.close()
+                    # 1. Negative control: empty/non-web registered directory returns explicit helpful error
+                    no_html = bridge_server._start_or_reuse_static_preview(str(root))
+                    self.assertFalse(no_html["success"])
+                    self.assertIn("No HTML entry page", no_html["error"])
 
-            # 3. /api/desktop/open_preview rejects external SSRF URL & uses Win32 loopback startfile fallback cleanly
-            from http.server import ThreadingHTTPServer
-            import http.client
-            import threading
+                    # 2. Nested public/index.html + secret file guard + preview auth controls
+                    pub = root / "public"
+                    pub.mkdir()
+                    (pub / "index.html").write_text(
+                        "<!doctype html><html><head><title>Preview App</title></head><body><h1>Hi</h1></body></html>",
+                        encoding="utf-8",
+                    )
+                    (root / ".env").write_text("SECRET_KEY=topsecret\n", encoding="utf-8")
 
-            srv = ThreadingHTTPServer(("127.0.0.1", 0), bridge_server.PAIBridgeHandler)
-            port = srv.server_address[1]
-            th = threading.Thread(target=srv.serve_forever, daemon=True)
-            th.start()
-            try:
-                headers = {
-                    "X-PAI-Token": bridge_server.PAI_BRIDGE_TOKEN,
-                    "Content-Type": "application/json",
-                }
+                    res = bridge_server._start_or_reuse_static_preview(str(root))
+                    self.assertTrue(res["success"], res)
+                    self.assertEqual(res["entry_file"], "public/index.html")
+                    self.assertIn("?_hugur_preview_token=", res["url"])
+                    self.assertTrue(res["entry_url"].endswith("/public/index.html"))
+                    self.assertTrue(res["preview"]["ok"])
+                    self.assertEqual(res["preview"]["title"], "Preview App")
 
-                def post_preview(payload):
-                    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-                    conn.request("POST", "/api/desktop/open_preview", body=json.dumps(payload).encode("utf-8"), headers=headers)
-                    resp = conn.getresponse()
-                    data = json.loads(resp.read().decode("utf-8"))
-                    conn.close()
-                    return resp.status, data
+                    parsed_entry = urllib.parse.urlparse(res["entry_url"])
+                    preview_port = parsed_entry.port
+                    base_url = f"http://127.0.0.1:{preview_port}/"
 
-                st_evil, d_evil = post_preview({"url": "https://evil.example.com/"})
-                self.assertEqual(st_evil, 403)
-                self.assertFalse(d_evil["success"])
+                    # 2a. Unauthenticated direct request returns 403
+                    with self.assertRaises(urllib.error.HTTPError) as ctx_unauth:
+                        urllib.request.urlopen(res["entry_url"], timeout=5)
+                    self.assertEqual(ctx_unauth.exception.code, 403)
+                    ctx_unauth.exception.close()
 
-                started_urls = []
-                with patch.object(webbrowser, "open", return_value=False), \
-                     patch.object(bridge_server.sys, "platform", "win32"), \
-                     patch.object(bridge_server.os, "startfile", side_effect=lambda u: started_urls.append(u), create=True):
-                    st_ok, d_ok = post_preview({"project_dir": str(root), "open_browser": True, "inspect": True})
-                self.assertEqual(st_ok, 200)
-                self.assertTrue(d_ok["success"])
-                self.assertTrue(d_ok["opened"])
-                self.assertEqual(started_urls, [res["url"]])
-                self.assertEqual(d_ok["entry_file"], "public/index.html")
-            finally:
-                srv.shutdown()
-                srv.server_close()
+                    # 2b. Invalid Host header rejected with 403 even with valid bridge token
+                    conn_host = http.client.HTTPConnection("127.0.0.1", preview_port, timeout=5)
+                    conn_host.request(
+                        "GET",
+                        "/public/index.html",
+                        headers={
+                            "Host": "evil.example.com",
+                            "X-HUGUR-Token": bridge_server.PAI_BRIDGE_TOKEN,
+                        },
+                    )
+                    resp_host = conn_host.getresponse()
+                    resp_host.read()
+                    conn_host.close()
+                    self.assertEqual(resp_host.status, 403)
+
+                    # 2c. Invalid Origin header rejected with 403 even with valid bridge token
+                    conn_orig = http.client.HTTPConnection("127.0.0.1", preview_port, timeout=5)
+                    conn_orig.request(
+                        "GET",
+                        "/public/index.html",
+                        headers={
+                            "Origin": "http://evil.example.com",
+                            "X-HUGUR-Token": bridge_server.PAI_BRIDGE_TOKEN,
+                        },
+                    )
+                    resp_orig = conn_orig.getresponse()
+                    resp_orig.read()
+                    conn_orig.close()
+                    self.assertEqual(resp_orig.status, 403)
+
+                    # 2d. Secret file blocked even when authenticated
+                    req_env = urllib.request.Request(
+                        f"{base_url}.env",
+                        headers={"X-HUGUR-Token": bridge_server.PAI_BRIDGE_TOKEN},
+                    )
+                    with self.assertRaises(urllib.error.HTTPError) as ctx:
+                        urllib.request.urlopen(req_env, timeout=5)
+                    self.assertIn(ctx.exception.code, (403, 404))
+                    ctx.exception.close()
+
+                    # 3. /api/desktop/open_preview rejects external SSRF URL & unregistered dir, and uses Win32 loopback startfile fallback cleanly
+                    srv = ThreadingHTTPServer(("127.0.0.1", 0), bridge_server.PAIBridgeHandler)
+                    port = srv.server_address[1]
+                    th = threading.Thread(target=srv.serve_forever, daemon=True)
+                    th.start()
+                    try:
+                        headers = {
+                            "X-PAI-Token": bridge_server.PAI_BRIDGE_TOKEN,
+                            "Content-Type": "application/json",
+                        }
+
+                        def post_preview(payload):
+                            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                            conn.request("POST", "/api/desktop/open_preview", body=json.dumps(payload).encode("utf-8"), headers=headers)
+                            resp = conn.getresponse()
+                            data = json.loads(resp.read().decode("utf-8"))
+                            conn.close()
+                            return resp.status, data
+
+                        st_evil, d_evil = post_preview({"url": "https://evil.example.com/"})
+                        self.assertEqual(st_evil, 403)
+                        self.assertFalse(d_evil["success"])
+
+                        st_unreg, d_unreg = post_preview({"project_dir": str(unregistered), "open_browser": False})
+                        self.assertEqual(st_unreg, 403)
+                        self.assertFalse(d_unreg["success"])
+
+                        started_urls = []
+                        with patch.object(webbrowser, "open", return_value=False), \
+                             patch.object(bridge_server.sys, "platform", "win32"), \
+                             patch.object(bridge_server.os, "startfile", side_effect=lambda u: started_urls.append(u), create=True):
+                            st_ok, d_ok = post_preview({"project_dir": str(root), "open_browser": True, "inspect": True})
+                        self.assertEqual(st_ok, 200)
+                        self.assertTrue(d_ok["success"])
+                        self.assertTrue(d_ok["opened"])
+                        self.assertEqual(started_urls, [d_ok["url"]])
+                        self.assertIn("?_hugur_preview_token=", d_ok["url"])
+                        self.assertEqual(d_ok["entry_file"], "public/index.html")
+                    finally:
+                        srv.shutdown()
+                        srv.server_close()
+                finally:
+                    with bridge_server._STATIC_PREVIEW_LOCK:
+                        entry = bridge_server._STATIC_PREVIEW_SERVERS.pop(preview_key, None)
+                    if entry and entry.get("server"):
+                        entry["server"].shutdown()
+                        entry["server"].server_close()
 
     def test_team_status_releases_lock_before_idle_office_build(self):
         import threading
