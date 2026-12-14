@@ -3471,6 +3471,14 @@ console.log('Playable Verified');
             parse_shell_line('/fix "C:\\my app\\main.py"'),
             ("fix", ["C:\\my app\\main.py", ""]),
         )
+        self.assertEqual(
+            parse_shell_line('fix "C:\\my app\\main.py" fix startup crash'),
+            ("fix", ["C:\\my app\\main.py", "fix startup crash"]),
+        )
+        self.assertEqual(
+            parse_shell_line('bugfix bug fix startup crash'),
+            ("fix", ["bug", "fix startup crash"]),
+        )
 
         # 4. /factcheck, /api, and /agent with quoted subcommands
         self.assertEqual(

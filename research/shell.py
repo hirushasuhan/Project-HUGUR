@@ -3620,10 +3620,9 @@ def parse_shell_line(line: str) -> Tuple[str, List[str]]:
     # Check for unslashed fix / bugfix command
     if lower_unslashed.startswith("fix ") or lower_unslashed.startswith("bugfix "):
         try:
-            tokens = tokenize_windows_line(stripped)
-            target = tokens[1] if len(tokens) > 1 else "."
-            idx = stripped.find(target) + len(target)
-            inst = stripped[idx:].strip() if idx < len(stripped) else ""
+            spans = tokenize_windows_line_with_spans(stripped)
+            target = spans[1][0] if len(spans) > 1 else "."
+            inst = stripped[spans[1][2]:].strip() if len(spans) > 2 else ""
             return "fix", [target, inst]
         except Exception:
             pass
