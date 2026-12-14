@@ -1759,10 +1759,29 @@ function toggleBranchesDrawer(forceOpen) {
   const shouldOpen = typeof forceOpen === "boolean"
     ? forceOpen
     : drawer.classList.contains("collapsed");
+  const focusWasInsideDrawer = !shouldOpen && drawer.contains(document.activeElement);
+
   drawer.classList.toggle("collapsed", !shouldOpen);
+  drawer.inert = !shouldOpen;
+  drawer.setAttribute("aria-hidden", shouldOpen ? "false" : "true");
+
   if (btn) {
     btn.classList.toggle("active", shouldOpen);
-    btn.setAttribute("aria-pressed", shouldOpen ? "true" : "false");
+    btn.setAttribute("aria-expanded", shouldOpen ? "true" : "false");
+  }
+
+  if (shouldOpen) {
+    // Ensure visibility: hidden removal is applied before focusing a descendant.
+    void drawer.offsetWidth;
+    const focusTarget =
+      drawer.querySelector(".branch-card.active") ||
+      drawer.querySelector(".branch-card") ||
+      document.getElementById("btn-close-branches-drawer");
+    if (focusTarget && typeof focusTarget.focus === "function") {
+      focusTarget.focus();
+    }
+  } else if (focusWasInsideDrawer && btn && typeof btn.focus === "function") {
+    btn.focus();
   }
 }
 
@@ -1782,6 +1801,24 @@ function initBranchesDrawer() {
     btnClose.dataset.bound = "1";
     btnClose.addEventListener("click", () => toggleBranchesDrawer(false));
   }
+  if (!document.documentElement.dataset.branchesDrawerEscBound) {
+    document.documentElement.dataset.branchesDrawerEscBound = "1";
+    document.addEventListener("keydown", (e) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      const drawer = document.getElementById("branches-drawer");
+      if (!drawer || drawer.classList.contains("collapsed")) return;
+      const hasOpenModal = Boolean(
+        document.querySelector('.modal-backdrop:not(.hidden), [role="dialog"][aria-modal="true"]:not(.hidden)')
+      );
+      if (hasOpenModal) return;
+      e.preventDefault();
+      toggleBranchesDrawer(false);
+      const toggleBtn = document.getElementById("btn-toggle-branches-drawer");
+      if (toggleBtn && document.activeElement !== toggleBtn && typeof toggleBtn.focus === "function") {
+        toggleBtn.focus();
+      }
+    });
+  }
   renderBranchesDrawer();
 }
 
@@ -1789,6 +1826,7 @@ function renderBranchesDrawer() {
   const badge = document.getElementById("branches-count-badge");
   const subtitle = document.getElementById("branches-drawer-subtitle");
   const listEl = document.getElementById("branches-drawer-list");
+  const drawer = document.getElementById("branches-drawer");
   const branches = Array.isArray(activeDagState.branches) ? activeDagState.branches : [];
   const count = branches.length;
 
@@ -1798,8 +1836,16 @@ function renderBranchesDrawer() {
   }
   if (!listEl) return;
 
+  const drawerIsOpen = drawer && !drawer.classList.contains("collapsed") && !drawer.inert;
+  const activeEl = document.activeElement;
+  const focusWasOnCard = drawerIsOpen && activeEl && activeEl !== listEl && listEl.contains(activeEl);
+  const focusedTopicId = focusWasOnCard ? activeEl.getAttribute("data-topic-id") : null;
+
   if (count === 0) {
     listEl.innerHTML = `<div class="branches-drawer-empty">No conversation branches yet. Send a message or fork any turn to create a branch.</div>`;
+    if (focusWasOnCard) {
+      document.getElementById("btn-close-branches-drawer")?.focus();
+    }
     return;
   }
 
@@ -1847,6 +1893,21 @@ function renderBranchesDrawer() {
 
     listEl.appendChild(card);
   });
+
+  if (focusWasOnCard) {
+    const restored =
+      (focusedTopicId
+        ? Array.from(listEl.querySelectorAll(".branch-card")).find(
+            (el) => el.getAttribute("data-topic-id") === focusedTopicId
+          )
+        : null) ||
+      listEl.querySelector(".branch-card.active") ||
+      listEl.querySelector(".branch-card") ||
+      document.getElementById("btn-close-branches-drawer");
+    if (restored && typeof restored.focus === "function") {
+      restored.focus();
+    }
+  }
 }
 
 function renderVersionSwitcherHtml(turnMeta) {
