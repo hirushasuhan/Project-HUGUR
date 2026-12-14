@@ -1,0 +1,298 @@
+"""Regression tests for lazy module, symbol, and singleton proxies in desktop/bridge_server.py."""
+
+from __future__ import annotations
+
+import importlib
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import urllib.request
+from pathlib import Path
+from unittest.mock import patch
+
+try:
+    import _bootstrap  # noqa: F401
+except ImportError:
+    try:
+        import tests._bootstrap  # noqa: F401
+    except ImportError:
+        pass
+
+RESEARCH_DIR = Path(__file__).resolve().parent.parent
+REPO_ROOT = RESEARCH_DIR.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+if str(RESEARCH_DIR) not in sys.path:
+    sys.path.insert(0, str(RESEARCH_DIR))
+
+import desktop.bridge_server as bridge_server
+
+BRIDGE_SERVER_PATH = REPO_ROOT / "desktop" / "bridge_server.py"
+
+
+class TestBridgeLazyImportIsolation(unittest.TestCase):
+    """Verify cold import of desktop.bridge_server defers optional research modules and singletons."""
+
+    HEAVY_OPTIONAL_MODULES = (
+        "research.humanizer_engine",
+        "research.cloud_ai",
+        "research.finetune_studio",
+        "research.cowork",
+        "research.desktop_control",
+        "humanizer_engine",
+        "cloud_ai",
+        "finetune_studio",
+        "cowork",
+        "desktop_control",
+    )
+
+    def test_fresh_import_does_not_load_heavy_optional_modules_until_accessed(self) -> None:
+        script = f"""
+import json, sys
+import desktop.bridge_server as bs
+
+before_all_research = sorted(k for k in sys.modules if k == "research" or k.startswith("research."))
+before_heavy = [m for m in {list(self.HEAVY_OPTIONAL_MODULES)!r} if m in sys.modules]
+preset_done_before = bs._PRESET_SEED_DONE
+
+# Accessing/calling a symbol should trigger only the required module
+_ = bs.AIDetector()
+after_humanizer_loaded = ("research.humanizer_engine" in sys.modules) or ("humanizer_engine" in sys.modules)
+still_unloaded = [
+    m for m in ("research.finetune_studio", "research.cowork", "research.desktop_control")
+    if m in sys.modules
+]
+
+print(json.dumps({{
+    "before_all_research": before_all_research,
+    "before_heavy": before_heavy,
+    "preset_done_before": preset_done_before,
+    "after_humanizer_loaded": after_humanizer_loaded,
+    "still_unloaded": still_unloaded,
+}}))
+"""
+        out = subprocess.check_output(
+            [sys.executable, "-c", script],
+            cwd=str(REPO_ROOT),
+            text=True,
+            timeout=30,
+        )
+        data = json.loads(out.strip().splitlines()[-1])
+        self.assertEqual(data["before_all_research"], [], f"Eager research imports detected: {data['before_all_research']}")
+        self.assertEqual(data["before_heavy"], [], f"Heavy optional modules loaded on import: {data['before_heavy']}")
+        self.assertFalse(data["preset_done_before"], "Agency preset seeding should not run during module import")
+        self.assertTrue(data["after_humanizer_loaded"], "Accessing AIDetector should lazily load humanizer_engine")
+        self.assertEqual(data["still_unloaded"], [], f"Unrelated modules loaded unexpectedly: {data['still_unloaded']}")
+
+    def test_health_endpoint_does_not_trigger_research_imports(self) -> None:
+        script = """
+import json, sys, threading, urllib.request
+from http.server import ThreadingHTTPServer
+import desktop.bridge_server as bs
+
+srv = ThreadingHTTPServer(("127.0.0.1", 0), bs.PAIBridgeHandler)
+port = srv.server_address[1]
+t = threading.Thread(target=srv.serve_forever, daemon=True)
+t.start()
+try:
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/health",
+        headers={"X-PAI-Token": bs.PAI_BRIDGE_TOKEN},
+    )
+    with urllib.request.urlopen(req, timeout=5) as resp:
+        status = resp.status
+        body = json.loads(resp.read().decode("utf-8"))
+finally:
+    srv.shutdown()
+    srv.server_close()
+
+loaded = sorted(k for k in sys.modules if k == "research" or k.startswith("research."))
+print(json.dumps({"status": status, "body": body, "loaded": loaded}))
+"""
+        out = subprocess.check_output(
+            [sys.executable, "-c", script],
+            cwd=str(REPO_ROOT),
+            text=True,
+            timeout=30,
+        )
+        data = json.loads(out.strip().splitlines()[-1])
+        self.assertEqual(data["status"], 200)
+        self.assertTrue(data["body"].get("ok"))
+        self.assertEqual(data["loaded"], [], f"/api/health triggered research imports: {data['loaded']}")
+
+
+class TestBridgeLazyProxySemantics(unittest.TestCase):
+    """Verify proxy thread safety, isinstance, dual-mode resolution, and mock.patch.object."""
+
+    def test_dual_mode_lazy_resolution_mode2_bare_fallback(self) -> None:
+        orig_import = importlib.import_module
+
+        def fake_import(name: str, package: str | None = None):
+            if name.startswith("research."):
+                raise ImportError(f"Simulated flat deployment: {name}")
+            return orig_import(name, package)
+
+        spec = importlib.util.spec_from_file_location("bridge_server_lazy_mode2_test", str(BRIDGE_SERVER_PATH))
+        mod = importlib.util.module_from_spec(spec)
+        with patch("importlib.import_module", side_effect=fake_import):
+            spec.loader.exec_module(mod)
+            # Trigger lazy resolution while in Mode 2
+            self.assertIn("openai", mod.CLOUD_PROVIDERS)
+            self.assertTrue(callable(mod.query_cloud_ai))
+            self.assertTrue(hasattr(mod.net_guard, "validate_url"))
+
+    def test_isinstance_and_instantiation_on_lazy_class_proxies(self) -> None:
+        claim = bridge_server.FactualClaim(
+            statement="Water boils at 100C.",
+            entities=["Water"],
+            keywords=["boils"],
+            verdict="VERIFIED",
+            confidence=0.95,
+            citations=[],
+        )
+        self.assertIsInstance(claim, bridge_server.FactualClaim)
+        self.assertTrue(bridge_server.is_dataclass(claim))
+        self.assertEqual(bridge_server.asdict(claim)["statement"], "Water boils at 100C.")
+
+        policy = bridge_server.BudgetPolicy(calls_limit=10, token_budget=5000)
+        self.assertIsInstance(policy, bridge_server.BudgetPolicy)
+
+    def test_lazy_singleton_attribute_read_write_delete_and_patch_object(self) -> None:
+        # Read attribute on _agent_executor
+        self.assertEqual(bridge_server._agent_executor._max_workers, 4)
+
+        # Read/write attribute on _chat_job_manager
+        orig_dir = bridge_server._chat_job_manager.sessions_dir
+        with tempfile.TemporaryDirectory() as td:
+            try:
+                bridge_server._chat_job_manager.sessions_dir = Path(td)
+                self.assertEqual(bridge_server._chat_job_manager.sessions_dir, Path(td))
+            finally:
+                bridge_server._chat_job_manager.sessions_dir = orig_dir
+        self.assertEqual(bridge_server._chat_job_manager.sessions_dir, orig_dir)
+
+        # patch.object on lazy singleton method restores cleanly
+        orig_snap_fn = bridge_server._office_control.snapshot
+        with patch.object(bridge_server._office_control, "snapshot", return_value={"mocked": True}) as m_snap:
+            self.assertEqual(bridge_server._office_control.snapshot(), {"mocked": True})
+            m_snap.assert_called_once()
+        self.assertEqual(bridge_server._office_control.snapshot.__func__, orig_snap_fn.__func__)
+
+        # patch.object on lazy module function restores cleanly
+        orig_validate = bridge_server.net_guard.validate_url
+        with patch.object(bridge_server.net_guard, "validate_url", return_value="93.184.216.34") as m_val:
+            self.assertEqual(bridge_server.net_guard.validate_url("https://example.com"), "93.184.216.34")
+            m_val.assert_called_once()
+        self.assertIs(bridge_server.net_guard.validate_url, orig_validate)
+
+    def test_lazy_singleton_proxy_thread_safe_single_construction(self) -> None:
+        calls = 0
+        calls_lock = threading.Lock()
+        barrier = threading.Barrier(8)
+
+        def factory():
+            nonlocal calls
+            time.sleep(0.01)
+            with calls_lock:
+                calls += 1
+            return {"created_id": calls}
+
+        proxy = bridge_server._LazySingletonProxy(factory)
+        results = []
+
+        def worker():
+            barrier.wait()
+            results.append(proxy._lazy_resolve())
+
+        threads = [threading.Thread(target=worker) for _ in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+
+        self.assertEqual(calls, 1)
+        self.assertEqual(len({id(r) for r in results}), 1)
+
+    def test_json_default_serializes_lazy_symbol_proxies(self) -> None:
+        payload = json.dumps(
+            {
+                "virtual_models": bridge_server.VIRTUAL_MODELS,
+                "agency_presets": bridge_server.AGENCY_SPECIALIST_SKILLS,
+            },
+            default=bridge_server._json_default,
+        )
+        decoded = json.loads(payload)
+        self.assertIn("virtual_models", decoded)
+        self.assertIn("agency_presets", decoded)
+
+
+class TestBridgeServerLiveStartup(unittest.TestCase):
+    """Verify bridge_server.py --port 0 emits PAI_BRIDGE_READY and serves /api/health and /api/status."""
+
+    def test_cli_startup_readiness_and_endpoints(self) -> None:
+        token = "test-lazy-bridge-token-12345"
+        with tempfile.TemporaryDirectory() as tmp_home:
+            env = os.environ.copy()
+            env["PAI_BRIDGE_TOKEN"] = token
+            env["PAI_SKIP_PRESET_SEED"] = "1"
+            env["PYTHONUNBUFFERED"] = "1"
+            env["HOME"] = tmp_home
+            env["USERPROFILE"] = tmp_home
+
+            proc = subprocess.Popen(
+                [sys.executable, str(BRIDGE_SERVER_PATH), "--port", "0"],
+                cwd=str(REPO_ROOT),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                env=env,
+            )
+            try:
+                ready_line = ""
+                deadline = time.monotonic() + 15.0
+                while time.monotonic() < deadline:
+                    line = proc.stdout.readline()
+                    if not line:
+                        if proc.poll() is not None:
+                            break
+                        continue
+                    if line.startswith("PAI_BRIDGE_READY "):
+                        ready_line = line.strip()
+                        break
+
+                self.assertTrue(ready_line.startswith("PAI_BRIDGE_READY "), f"Missing PAI_BRIDGE_READY, got: {ready_line!r}")
+                self.assertNotIn(token, ready_line, "Bridge token must never be logged in PAI_BRIDGE_READY")
+                marker = json.loads(ready_line[len("PAI_BRIDGE_READY "):])
+                port = int(marker["port"])
+                self.assertGreater(port, 0)
+
+                for route in ("/api/health", "/api/status"):
+                    req = urllib.request.Request(
+                        f"http://127.0.0.1:{port}{route}",
+                        headers={"X-PAI-Token": token},
+                    )
+                    with urllib.request.urlopen(req, timeout=5) as resp:
+                        self.assertEqual(resp.status, 200)
+                        body = json.loads(resp.read().decode("utf-8"))
+                        self.assertEqual(body.get("status"), "ready")
+            finally:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=5)
+                if proc.stdout is not None:
+                    proc.stdout.close()
+                if proc.stderr is not None:
+                    proc.stderr.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

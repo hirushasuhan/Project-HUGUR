@@ -15,9 +15,7 @@ high-speed endpoints for the HUGUR Studio Desktop UI:
 
 from __future__ import annotations
 
-import argparse
 import base64
-import concurrent.futures
 import errno
 import hmac
 import io
@@ -40,7 +38,6 @@ import urllib.request
 import uuid
 import webbrowser
 from collections import deque
-from dataclasses import asdict, is_dataclass
 from functools import partial
 from http.server import BaseHTTPRequestHandler, SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -100,205 +97,445 @@ def _import_research_module(module_name: str) -> Any:
         return importlib.import_module(module_name)
 
 
-_cloud_ai_mod = _import_research_module("cloud_ai")
-_service_manager_mod = _import_research_module("service_manager")
-OLLAMA_LOOPBACK_ENDPOINT = _service_manager_mod.OLLAMA_LOOPBACK_ENDPOINT
-fetch_ollama_tags = _service_manager_mod.fetch_ollama_tags
-probe_ollama_endpoint = _service_manager_mod.probe_ollama_endpoint
-CLOUD_PROVIDERS = _cloud_ai_mod.CLOUD_PROVIDERS
-VIRTUAL_MODELS = _cloud_ai_mod.VIRTUAL_MODELS
-add_configured_model = _cloud_ai_mod.add_configured_model
-add_provider_key = _cloud_ai_mod.add_provider_key
-generate_image_cloud = _cloud_ai_mod.generate_image_cloud
-get_active_cloud_model = _cloud_ai_mod.get_active_cloud_model
-get_active_cloud_provider = _cloud_ai_mod.get_active_cloud_provider
-get_configured_models = _cloud_ai_mod.get_configured_models
-get_provider_key = _cloud_ai_mod.get_provider_key
-get_provider_keys = _cloud_ai_mod.get_provider_keys
-has_usable_cloud_keys = _cloud_ai_mod.has_usable_cloud_keys
-is_cloud_model = _cloud_ai_mod.is_cloud_model
-list_available_cloud_models = _cloud_ai_mod.list_available_cloud_models
-load_cloud_config = _cloud_ai_mod.load_cloud_config
-query_cloud_ai = _cloud_ai_mod.query_cloud_ai
-remove_configured_model = _cloud_ai_mod.remove_configured_model
-remove_provider_key = _cloud_ai_mod.remove_provider_key
-resolve_local_virtual_model = _cloud_ai_mod.resolve_local_virtual_model
-run_model_fusion = _cloud_ai_mod.run_model_fusion
-set_active_cloud_model = _cloud_ai_mod.set_active_cloud_model
-set_custom_endpoint = _cloud_ai_mod.set_custom_endpoint
-set_provider_key = _cloud_ai_mod.set_provider_key
-test_provider_connection = _cloud_ai_mod.test_provider_connection
+_UNRESOLVED = object()
 
-_fact_checker_mod = _import_research_module("fact_checker")
-FactualClaim = _fact_checker_mod.FactualClaim
-calculate_information_trust_score = _fact_checker_mod.calculate_information_trust_score
-format_factcheck_report = _fact_checker_mod.format_factcheck_report
-is_factcheck_enabled = _fact_checker_mod.is_factcheck_enabled
-set_factcheck_enabled = _fact_checker_mod.set_factcheck_enabled
-verify_text_claims = _fact_checker_mod.verify_text_claims
 
-_internet_service_mod = _import_research_module("internet_service")
-fetch_live_weather = _internet_service_mod.fetch_live_weather
-filter_relevant_citations = _internet_service_mod.filter_relevant_citations
-get_live_grounding_context = _internet_service_mod.get_live_grounding_context
-is_internet_enabled = _internet_service_mod.is_internet_enabled
-search_web = _internet_service_mod.search_web
-set_internet_enabled = _internet_service_mod.set_internet_enabled
+class _LazyModuleProxy:
+    """Thread-safe lazy proxy for a ``research`` module loaded via ``_import_research_module``."""
 
-_humanizer_engine_mod = _import_research_module("humanizer_engine")
-AIDetector = _humanizer_engine_mod.AIDetector
-GrammarChecker = _humanizer_engine_mod.GrammarChecker
-OllamaLogprobScorer = _humanizer_engine_mod.OllamaLogprobScorer
-PlagiarismChecker = _humanizer_engine_mod.PlagiarismChecker
-TextHumanizer = _humanizer_engine_mod.TextHumanizer
+    __slots__ = ("_mod_name", "_resolved", "_lock")
 
-_thinking_engine_mod = _import_research_module("thinking_engine")
-assess_temporal_stability = _thinking_engine_mod.assess_temporal_stability
-classify_context_mode = _thinking_engine_mod.classify_context_mode
-compute_adaptive_context_budget = _thinking_engine_mod.compute_adaptive_context_budget
-detect_puzzle_or_constraints = _thinking_engine_mod.detect_puzzle_or_constraints
-enforce_commonmark_compliance = _thinking_engine_mod.enforce_commonmark_compliance
-extract_interactive_question = _thinking_engine_mod.extract_interactive_question
-extract_structured_verdict = _thinking_engine_mod.extract_structured_verdict
-format_cognitive_system_prompt = _thinking_engine_mod.format_cognitive_system_prompt
-format_role_cognitive_prompt = _thinking_engine_mod.format_role_cognitive_prompt
-parse_thinking_response = _thinking_engine_mod.parse_thinking_response
-evaluate_clarification_vs_assumption = _thinking_engine_mod.evaluate_clarification_vs_assumption
-quarantine_untrusted_input = _thinking_engine_mod.quarantine_untrusted_input
-resolve_conversational_coreference = _thinking_engine_mod.resolve_conversational_coreference
-score_query_complexity = _thinking_engine_mod.score_query_complexity
+    def __init__(self, module_name: str) -> None:
+        object.__setattr__(self, "_mod_name", module_name)
+        object.__setattr__(self, "_resolved", _UNRESOLVED)
+        object.__setattr__(self, "_lock", threading.RLock())
 
-_auto_memory_mod = _import_research_module("auto_memory")
-AutoMemoryManager = _auto_memory_mod.AutoMemoryManager
-detect_implicit_preferences = _auto_memory_mod.detect_implicit_preferences
-detect_memory_intent = _auto_memory_mod.detect_memory_intent
+    def _lazy_resolve(self) -> Any:
+        mod = object.__getattribute__(self, "_resolved")
+        if mod is _UNRESOLVED:
+            lock = object.__getattribute__(self, "_lock")
+            with lock:
+                mod = object.__getattribute__(self, "_resolved")
+                if mod is _UNRESOLVED:
+                    mod = _import_research_module(object.__getattribute__(self, "_mod_name"))
+                    object.__setattr__(self, "_resolved", mod)
+        return mod
 
-StylometryAnalyzer = _import_research_module("stylometry").StylometryAnalyzer
+    @property
+    def __dict__(self) -> Dict[str, Any]:
+        return self._lazy_resolve().__dict__
 
-_cowork_mod = _import_research_module("cowork")
-ConnectedFoldersManager = _cowork_mod.ConnectedFoldersManager
-CoworkOrchestrator = _cowork_mod.CoworkOrchestrator
-StuckDetectorWatchdog = _cowork_mod.StuckDetectorWatchdog
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._lazy_resolve(), name)
 
-ModelCouncilRunner = _import_research_module("council").ModelCouncilRunner
+    def __setattr__(self, name: str, value: Any) -> None:
+        setattr(self._lazy_resolve(), name, value)
 
-_thought_graph_mod = _import_research_module("thought_graph")
-SubconsciousBlackboard = _thought_graph_mod.SubconsciousBlackboard
-ThoughtGraph = _thought_graph_mod.ThoughtGraph
+    def __delattr__(self, name: str) -> None:
+        delattr(self._lazy_resolve(), name)
 
-CRASHTracker = _import_research_module("crash_reasoning_mcp").CRASHTracker
+    def __dir__(self) -> List[str]:
+        return dir(self._lazy_resolve())
 
-_reasoning_engine_mod = _import_research_module("reasoning_engine")
-RadialExplorer = _reasoning_engine_mod.RadialExplorer
-ThinkToolsPipeline = _reasoning_engine_mod.ThinkToolsPipeline
-TreeOfThoughtsEngine = _reasoning_engine_mod.TreeOfThoughtsEngine
+    def __repr__(self) -> str:
+        mod = object.__getattribute__(self, "_resolved")
+        if mod is not _UNRESOLVED:
+            return repr(mod)
+        return f"<_LazyModuleProxy {object.__getattribute__(self, '_mod_name')!r} (unloaded)>"
 
-HardwareTelemetry = _import_research_module("hardware_telemetry").HardwareTelemetry
 
-_automation_mod = _import_research_module("automation")
-parse_automation_intent = _automation_mod.parse_automation_intent
-execute_automation_task = _automation_mod.execute_automation_task
-parse_telegram_intent = _automation_mod.parse_telegram_intent
-parse_whatsapp_intent = _automation_mod.parse_whatsapp_intent
+class _LazySymbolProxy:
+    """Thread-safe lazy proxy for a re-exported function, class, or constant on a lazy module."""
 
-_desktop_control_mod = _import_research_module("desktop_control")
-DesktopController = _desktop_control_mod.DesktopController
-find_ui_agent_binary = _desktop_control_mod.find_ui_agent_binary
+    __slots__ = ("_mod_proxy", "_attr_name", "_resolved", "_lock")
 
-DesktopOrchestrator = _import_research_module("desktop_orchestrator").DesktopOrchestrator
+    def __init__(self, mod_proxy: _LazyModuleProxy, attr_name: str) -> None:
+        object.__setattr__(self, "_mod_proxy", mod_proxy)
+        object.__setattr__(self, "_attr_name", attr_name)
+        object.__setattr__(self, "_resolved", _UNRESOLVED)
+        object.__setattr__(self, "_lock", threading.RLock())
 
-ingest = _import_research_module("ingest")
-mcp_client = _import_research_module("mcp_client")
-net_guard = _import_research_module("net_guard")
+    def _lazy_resolve(self) -> Any:
+        val = object.__getattribute__(self, "_resolved")
+        if val is _UNRESOLVED:
+            lock = object.__getattribute__(self, "_lock")
+            with lock:
+                val = object.__getattribute__(self, "_resolved")
+                if val is _UNRESOLVED:
+                    mod = object.__getattribute__(self, "_mod_proxy")._lazy_resolve()
+                    val = getattr(mod, object.__getattribute__(self, "_attr_name"))
+                    object.__setattr__(self, "_resolved", val)
+        return val
 
-_mcp_hub_mod = _import_research_module("mcp_hub")
-MCPHubManager = _mcp_hub_mod.MCPHubManager
-MCPVaultManager = _mcp_hub_mod.MCPVaultManager
+    @property
+    def __dict__(self) -> Dict[str, Any]:
+        return self._lazy_resolve().__dict__
 
-_plugin_manager_mod = _import_research_module("plugin_manager")
-PluginBundleManager = _plugin_manager_mod.PluginBundleManager
-PluginScanner = _plugin_manager_mod.PluginScanner
-load_ecc_commands_catalog = _plugin_manager_mod.load_ecc_commands_catalog
-load_ecc_skills_catalog = _plugin_manager_mod.load_ecc_skills_catalog
-resolve_ecc_slash_command = _plugin_manager_mod.resolve_ecc_slash_command
-resolve_skill_slash_command = _plugin_manager_mod.resolve_skill_slash_command
-sanitize_skill_slug = _plugin_manager_mod.sanitize_skill_slug
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        return self._lazy_resolve()(*args, **kwargs)
 
-finetune_studio = _import_research_module("finetune_studio")
-github_tools = _import_research_module("github_tools")
-pc_diagnostics = _import_research_module("pc_diagnostics")
-prompt_optimizer = _import_research_module("prompt_optimizer")
-terminal_executor = _import_research_module("terminal_executor")
+    def __instancecheck__(self, instance: Any) -> bool:
+        return isinstance(instance, self._lazy_resolve())
 
-_skill_learner_mod = _import_research_module("skill_learner")
-AGENCY_SPECIALIST_SKILLS = _skill_learner_mod.AGENCY_SPECIALIST_SKILLS
-NEXUS_RUNBOOKS = _skill_learner_mod.NEXUS_RUNBOOKS
-SkillDistiller = _skill_learner_mod.SkillDistiller
-assess_workflow_worthiness = _skill_learner_mod.assess_workflow_worthiness
-classify_nexus_runbook = _skill_learner_mod.classify_nexus_runbook
+    def __subclasscheck__(self, subclass: Any) -> bool:
+        return issubclass(subclass, self._lazy_resolve())
 
-_agency_registry_mod = _import_research_module("agency_registry")
-activate_agent_as_skill = _agency_registry_mod.activate_agent_as_skill
-get_agency_agent = _agency_registry_mod.get_agency_agent
-list_agency_divisions = _agency_registry_mod.list_agency_divisions
-load_agency_catalog = _agency_registry_mod.load_agency_catalog
-resolve_agent_mentions = _agency_registry_mod.resolve_agent_mentions
-search_agency_agents = _agency_registry_mod.search_agency_agents
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._lazy_resolve(), name)
 
-_context_engine_mod = _import_research_module("context_engine")
-AgentToolLoop = _context_engine_mod.AgentToolLoop
-ContextWindowAssembler = _context_engine_mod.ContextWindowAssembler
-iterative_retrieve_workspace_context = _context_engine_mod.iterative_retrieve_workspace_context
+    def __setattr__(self, name: str, value: Any) -> None:
+        setattr(self._lazy_resolve(), name, value)
 
-_local_sidecars_mod = _import_research_module("local_sidecars")
-BONSAI_MODEL_CATALOG = _local_sidecars_mod.BONSAI_MODEL_CATALOG
-FREE_CLOUD_IMAGE_CATALOG = _local_sidecars_mod.FREE_CLOUD_IMAGE_CATALOG
-LOCAL_IMAGE_MODEL_CATALOG = _local_sidecars_mod.LOCAL_IMAGE_MODEL_CATALOG
-SidecarRuntimeManager = _local_sidecars_mod.SidecarRuntimeManager
-assess_install_and_run_readiness = _local_sidecars_mod.assess_install_and_run_readiness
-assess_model_hardware_fit = _local_sidecars_mod.assess_model_hardware_fit
-check_runtime_admission = _local_sidecars_mod.check_runtime_admission
-find_sd_cpp_binary = _local_sidecars_mod.find_sd_cpp_binary
-get_gguf_models_dir = _local_sidecars_mod.get_gguf_models_dir
-get_image_models_dir = _local_sidecars_mod.get_image_models_dir
-get_model_spec = _local_sidecars_mod.get_model_spec
+    def __delattr__(self, name: str) -> None:
+        delattr(self._lazy_resolve(), name)
 
-provision_runtime_and_model = _import_research_module("sidecar_installer").provision_runtime_and_model
-memory_optimizer = _import_research_module("memory_optimizer")
+    def __dir__(self) -> List[str]:
+        return dir(self._lazy_resolve())
 
-_office_control_plane_mod = _import_research_module("office_control_plane")
-BudgetPolicy = _office_control_plane_mod.BudgetPolicy
-OfficeControlPlane = _office_control_plane_mod.OfficeControlPlane
-TicketBoard = _office_control_plane_mod.TicketBoard
+    def __getitem__(self, key: Any) -> Any:
+        return self._lazy_resolve()[key]
 
-_conversation_dag_mod = _import_research_module("conversation_dag")
-ConversationDAG = _conversation_dag_mod.ConversationDAG
-extract_distilled_conclusion = _conversation_dag_mod.extract_distilled_conclusion
-_DAG_UNSET = getattr(_conversation_dag_mod, "_UNSET", object())
+    def __setitem__(self, key: Any, value: Any) -> None:
+        self._lazy_resolve()[key] = value
 
-_topic_router_mod = _import_research_module("topic_router")
-SemanticTopicRouter = _topic_router_mod.SemanticTopicRouter
-TopicRoutingDecision = _topic_router_mod.TopicRoutingDecision
-should_attach_workspace = _topic_router_mod.should_attach_workspace
+    def __delitem__(self, key: Any) -> None:
+        del self._lazy_resolve()[key]
 
-WorkspaceGraphBridge = _import_research_module("graph_bridge").WorkspaceGraphBridge
-ReflectionStore = _import_research_module("memory_reflector").ReflectionStore
-McpAppsHostManager = _import_research_module("mcp_apps_host").McpAppsHostManager
+    def __iter__(self) -> Any:
+        return iter(self._lazy_resolve())
 
-_config_mod = _import_research_module("config")
-get_user_config_path = _config_mod.get_user_config_path
-load_user_config = _config_mod.load_user_config
-save_user_config = _config_mod.save_user_config
+    def __len__(self) -> int:
+        return len(self._lazy_resolve())
 
-agent_trace_otel = _import_research_module("agent_trace_otel")
-ast_chassis_verifier = _import_research_module("ast_chassis_verifier")
-hardware_deep_probe = _import_research_module("hardware_deep_probe")
-model_resource_manager = _import_research_module("model_resource_manager")
-openui_catalog = _import_research_module("openui_catalog")
-openui_tools = _import_research_module("openui_tools")
-replay_simulator = _import_research_module("replay_simulator")
-trajectory_evals = _import_research_module("trajectory_evals")
-webapp_verifier = _import_research_module("webapp_verifier")
+    def __contains__(self, item: Any) -> bool:
+        return item in self._lazy_resolve()
+
+    def __bool__(self) -> bool:
+        return bool(self._lazy_resolve())
+
+    def __eq__(self, other: Any) -> bool:
+        if isinstance(other, _LazySymbolProxy):
+            other = other._lazy_resolve()
+        return self._lazy_resolve() == other
+
+    def __ne__(self, other: Any) -> bool:
+        return not self.__eq__(other)
+
+    def __hash__(self) -> int:
+        return hash(self._lazy_resolve())
+
+    def __str__(self) -> str:
+        return str(self._lazy_resolve())
+
+    def __add__(self, other: Any) -> Any:
+        return self._lazy_resolve() + other
+
+    def __radd__(self, other: Any) -> Any:
+        return other + self._lazy_resolve()
+
+    def __repr__(self) -> str:
+        val = object.__getattribute__(self, "_resolved")
+        if val is not _UNRESOLVED:
+            return repr(val)
+        mod_name = object.__getattribute__(object.__getattribute__(self, "_mod_proxy"), "_mod_name")
+        attr_name = object.__getattribute__(self, "_attr_name")
+        return f"<_LazySymbolProxy {mod_name}.{attr_name} (unloaded)>"
+
+
+class _LazySingletonProxy:
+    """Thread-safe lazy proxy for a module-level singleton constructed on first access."""
+
+    __slots__ = ("_factory", "_resolved", "_lock")
+
+    def __init__(self, factory: Any) -> None:
+        object.__setattr__(self, "_factory", factory)
+        object.__setattr__(self, "_resolved", _UNRESOLVED)
+        object.__setattr__(self, "_lock", threading.RLock())
+
+    def _lazy_resolve(self) -> Any:
+        obj = object.__getattribute__(self, "_resolved")
+        if obj is _UNRESOLVED:
+            lock = object.__getattribute__(self, "_lock")
+            with lock:
+                obj = object.__getattribute__(self, "_resolved")
+                if obj is _UNRESOLVED:
+                    obj = object.__getattribute__(self, "_factory")()
+                    object.__setattr__(self, "_resolved", obj)
+        return obj
+
+    @property
+    def __dict__(self) -> Dict[str, Any]:
+        return self._lazy_resolve().__dict__
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        return self._lazy_resolve()(*args, **kwargs)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._lazy_resolve(), name)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        setattr(self._lazy_resolve(), name, value)
+
+    def __delattr__(self, name: str) -> None:
+        delattr(self._lazy_resolve(), name)
+
+    def __dir__(self) -> List[str]:
+        return dir(self._lazy_resolve())
+
+    def __iter__(self) -> Any:
+        return iter(self._lazy_resolve())
+
+    def __len__(self) -> int:
+        return len(self._lazy_resolve())
+
+    def __getitem__(self, key: Any) -> Any:
+        return self._lazy_resolve()[key]
+
+    def __contains__(self, item: Any) -> bool:
+        return item in self._lazy_resolve()
+
+    def __bool__(self) -> bool:
+        return bool(self._lazy_resolve())
+
+    def __repr__(self) -> str:
+        obj = object.__getattribute__(self, "_resolved")
+        if obj is not _UNRESOLVED:
+            return repr(obj)
+        return "<_LazySingletonProxy (uninitialized)>"
+
+
+def _json_default(obj: Any) -> Any:
+    if isinstance(obj, (_LazySymbolProxy, _LazySingletonProxy)):
+        return obj._lazy_resolve()
+    raise TypeError(f"Object of type {type(obj).__name__} is not JSON serializable")
+
+
+def asdict(obj: Any, **kwargs: Any) -> Any:
+    import dataclasses
+
+    return dataclasses.asdict(obj, **kwargs)
+
+
+def is_dataclass(obj: Any) -> bool:
+    import dataclasses
+
+    return dataclasses.is_dataclass(obj)
+
+
+def _create_thread_pool(max_workers: int, thread_name_prefix: str) -> Any:
+    import concurrent.futures
+
+    return concurrent.futures.ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix=thread_name_prefix)
+
+
+_cloud_ai_mod = _LazyModuleProxy("cloud_ai")
+_service_manager_mod = _LazyModuleProxy("service_manager")
+OLLAMA_LOOPBACK_ENDPOINT = _LazySymbolProxy(_service_manager_mod, "OLLAMA_LOOPBACK_ENDPOINT")
+fetch_ollama_tags = _LazySymbolProxy(_service_manager_mod, "fetch_ollama_tags")
+probe_ollama_endpoint = _LazySymbolProxy(_service_manager_mod, "probe_ollama_endpoint")
+CLOUD_PROVIDERS = _LazySymbolProxy(_cloud_ai_mod, "CLOUD_PROVIDERS")
+VIRTUAL_MODELS = _LazySymbolProxy(_cloud_ai_mod, "VIRTUAL_MODELS")
+add_configured_model = _LazySymbolProxy(_cloud_ai_mod, "add_configured_model")
+add_provider_key = _LazySymbolProxy(_cloud_ai_mod, "add_provider_key")
+generate_image_cloud = _LazySymbolProxy(_cloud_ai_mod, "generate_image_cloud")
+get_active_cloud_model = _LazySymbolProxy(_cloud_ai_mod, "get_active_cloud_model")
+get_active_cloud_provider = _LazySymbolProxy(_cloud_ai_mod, "get_active_cloud_provider")
+get_configured_models = _LazySymbolProxy(_cloud_ai_mod, "get_configured_models")
+get_provider_key = _LazySymbolProxy(_cloud_ai_mod, "get_provider_key")
+get_provider_keys = _LazySymbolProxy(_cloud_ai_mod, "get_provider_keys")
+has_usable_cloud_keys = _LazySymbolProxy(_cloud_ai_mod, "has_usable_cloud_keys")
+is_cloud_model = _LazySymbolProxy(_cloud_ai_mod, "is_cloud_model")
+list_available_cloud_models = _LazySymbolProxy(_cloud_ai_mod, "list_available_cloud_models")
+load_cloud_config = _LazySymbolProxy(_cloud_ai_mod, "load_cloud_config")
+query_cloud_ai = _LazySymbolProxy(_cloud_ai_mod, "query_cloud_ai")
+remove_configured_model = _LazySymbolProxy(_cloud_ai_mod, "remove_configured_model")
+remove_provider_key = _LazySymbolProxy(_cloud_ai_mod, "remove_provider_key")
+resolve_local_virtual_model = _LazySymbolProxy(_cloud_ai_mod, "resolve_local_virtual_model")
+run_model_fusion = _LazySymbolProxy(_cloud_ai_mod, "run_model_fusion")
+set_active_cloud_model = _LazySymbolProxy(_cloud_ai_mod, "set_active_cloud_model")
+set_custom_endpoint = _LazySymbolProxy(_cloud_ai_mod, "set_custom_endpoint")
+set_provider_key = _LazySymbolProxy(_cloud_ai_mod, "set_provider_key")
+test_provider_connection = _LazySymbolProxy(_cloud_ai_mod, "test_provider_connection")
+
+_fact_checker_mod = _LazyModuleProxy("fact_checker")
+FactualClaim = _LazySymbolProxy(_fact_checker_mod, "FactualClaim")
+calculate_information_trust_score = _LazySymbolProxy(_fact_checker_mod, "calculate_information_trust_score")
+format_factcheck_report = _LazySymbolProxy(_fact_checker_mod, "format_factcheck_report")
+is_factcheck_enabled = _LazySymbolProxy(_fact_checker_mod, "is_factcheck_enabled")
+set_factcheck_enabled = _LazySymbolProxy(_fact_checker_mod, "set_factcheck_enabled")
+verify_text_claims = _LazySymbolProxy(_fact_checker_mod, "verify_text_claims")
+
+_internet_service_mod = _LazyModuleProxy("internet_service")
+fetch_live_weather = _LazySymbolProxy(_internet_service_mod, "fetch_live_weather")
+filter_relevant_citations = _LazySymbolProxy(_internet_service_mod, "filter_relevant_citations")
+get_live_grounding_context = _LazySymbolProxy(_internet_service_mod, "get_live_grounding_context")
+is_internet_enabled = _LazySymbolProxy(_internet_service_mod, "is_internet_enabled")
+search_web = _LazySymbolProxy(_internet_service_mod, "search_web")
+set_internet_enabled = _LazySymbolProxy(_internet_service_mod, "set_internet_enabled")
+
+_humanizer_engine_mod = _LazyModuleProxy("humanizer_engine")
+AIDetector = _LazySymbolProxy(_humanizer_engine_mod, "AIDetector")
+GrammarChecker = _LazySymbolProxy(_humanizer_engine_mod, "GrammarChecker")
+OllamaLogprobScorer = _LazySymbolProxy(_humanizer_engine_mod, "OllamaLogprobScorer")
+PlagiarismChecker = _LazySymbolProxy(_humanizer_engine_mod, "PlagiarismChecker")
+TextHumanizer = _LazySymbolProxy(_humanizer_engine_mod, "TextHumanizer")
+
+_thinking_engine_mod = _LazyModuleProxy("thinking_engine")
+assess_temporal_stability = _LazySymbolProxy(_thinking_engine_mod, "assess_temporal_stability")
+classify_context_mode = _LazySymbolProxy(_thinking_engine_mod, "classify_context_mode")
+compute_adaptive_context_budget = _LazySymbolProxy(_thinking_engine_mod, "compute_adaptive_context_budget")
+detect_puzzle_or_constraints = _LazySymbolProxy(_thinking_engine_mod, "detect_puzzle_or_constraints")
+enforce_commonmark_compliance = _LazySymbolProxy(_thinking_engine_mod, "enforce_commonmark_compliance")
+extract_interactive_question = _LazySymbolProxy(_thinking_engine_mod, "extract_interactive_question")
+extract_structured_verdict = _LazySymbolProxy(_thinking_engine_mod, "extract_structured_verdict")
+format_cognitive_system_prompt = _LazySymbolProxy(_thinking_engine_mod, "format_cognitive_system_prompt")
+format_role_cognitive_prompt = _LazySymbolProxy(_thinking_engine_mod, "format_role_cognitive_prompt")
+parse_thinking_response = _LazySymbolProxy(_thinking_engine_mod, "parse_thinking_response")
+evaluate_clarification_vs_assumption = _LazySymbolProxy(_thinking_engine_mod, "evaluate_clarification_vs_assumption")
+quarantine_untrusted_input = _LazySymbolProxy(_thinking_engine_mod, "quarantine_untrusted_input")
+resolve_conversational_coreference = _LazySymbolProxy(_thinking_engine_mod, "resolve_conversational_coreference")
+score_query_complexity = _LazySymbolProxy(_thinking_engine_mod, "score_query_complexity")
+
+_auto_memory_mod = _LazyModuleProxy("auto_memory")
+AutoMemoryManager = _LazySymbolProxy(_auto_memory_mod, "AutoMemoryManager")
+detect_implicit_preferences = _LazySymbolProxy(_auto_memory_mod, "detect_implicit_preferences")
+detect_memory_intent = _LazySymbolProxy(_auto_memory_mod, "detect_memory_intent")
+
+_stylometry_mod = _LazyModuleProxy("stylometry")
+StylometryAnalyzer = _LazySymbolProxy(_stylometry_mod, "StylometryAnalyzer")
+
+_cowork_mod = _LazyModuleProxy("cowork")
+ConnectedFoldersManager = _LazySymbolProxy(_cowork_mod, "ConnectedFoldersManager")
+CoworkOrchestrator = _LazySymbolProxy(_cowork_mod, "CoworkOrchestrator")
+StuckDetectorWatchdog = _LazySymbolProxy(_cowork_mod, "StuckDetectorWatchdog")
+
+_council_mod = _LazyModuleProxy("council")
+ModelCouncilRunner = _LazySymbolProxy(_council_mod, "ModelCouncilRunner")
+
+_thought_graph_mod = _LazyModuleProxy("thought_graph")
+SubconsciousBlackboard = _LazySymbolProxy(_thought_graph_mod, "SubconsciousBlackboard")
+ThoughtGraph = _LazySymbolProxy(_thought_graph_mod, "ThoughtGraph")
+
+_crash_reasoning_mcp_mod = _LazyModuleProxy("crash_reasoning_mcp")
+CRASHTracker = _LazySymbolProxy(_crash_reasoning_mcp_mod, "CRASHTracker")
+
+_reasoning_engine_mod = _LazyModuleProxy("reasoning_engine")
+RadialExplorer = _LazySymbolProxy(_reasoning_engine_mod, "RadialExplorer")
+ThinkToolsPipeline = _LazySymbolProxy(_reasoning_engine_mod, "ThinkToolsPipeline")
+TreeOfThoughtsEngine = _LazySymbolProxy(_reasoning_engine_mod, "TreeOfThoughtsEngine")
+
+_hardware_telemetry_mod = _LazyModuleProxy("hardware_telemetry")
+HardwareTelemetry = _LazySymbolProxy(_hardware_telemetry_mod, "HardwareTelemetry")
+
+_automation_mod = _LazyModuleProxy("automation")
+parse_automation_intent = _LazySymbolProxy(_automation_mod, "parse_automation_intent")
+execute_automation_task = _LazySymbolProxy(_automation_mod, "execute_automation_task")
+parse_telegram_intent = _LazySymbolProxy(_automation_mod, "parse_telegram_intent")
+parse_whatsapp_intent = _LazySymbolProxy(_automation_mod, "parse_whatsapp_intent")
+
+_desktop_control_mod = _LazyModuleProxy("desktop_control")
+DesktopController = _LazySymbolProxy(_desktop_control_mod, "DesktopController")
+find_ui_agent_binary = _LazySymbolProxy(_desktop_control_mod, "find_ui_agent_binary")
+
+_desktop_orchestrator_mod = _LazyModuleProxy("desktop_orchestrator")
+DesktopOrchestrator = _LazySymbolProxy(_desktop_orchestrator_mod, "DesktopOrchestrator")
+
+ingest = _LazyModuleProxy("ingest")
+mcp_client = _LazyModuleProxy("mcp_client")
+net_guard = _LazyModuleProxy("net_guard")
+
+_mcp_hub_mod = _LazyModuleProxy("mcp_hub")
+MCPHubManager = _LazySymbolProxy(_mcp_hub_mod, "MCPHubManager")
+MCPVaultManager = _LazySymbolProxy(_mcp_hub_mod, "MCPVaultManager")
+
+_plugin_manager_mod = _LazyModuleProxy("plugin_manager")
+PluginBundleManager = _LazySymbolProxy(_plugin_manager_mod, "PluginBundleManager")
+PluginScanner = _LazySymbolProxy(_plugin_manager_mod, "PluginScanner")
+load_ecc_commands_catalog = _LazySymbolProxy(_plugin_manager_mod, "load_ecc_commands_catalog")
+load_ecc_skills_catalog = _LazySymbolProxy(_plugin_manager_mod, "load_ecc_skills_catalog")
+resolve_ecc_slash_command = _LazySymbolProxy(_plugin_manager_mod, "resolve_ecc_slash_command")
+resolve_skill_slash_command = _LazySymbolProxy(_plugin_manager_mod, "resolve_skill_slash_command")
+sanitize_skill_slug = _LazySymbolProxy(_plugin_manager_mod, "sanitize_skill_slug")
+
+finetune_studio = _LazyModuleProxy("finetune_studio")
+github_tools = _LazyModuleProxy("github_tools")
+pc_diagnostics = _LazyModuleProxy("pc_diagnostics")
+prompt_optimizer = _LazyModuleProxy("prompt_optimizer")
+terminal_executor = _LazyModuleProxy("terminal_executor")
+
+_skill_learner_mod = _LazyModuleProxy("skill_learner")
+AGENCY_SPECIALIST_SKILLS = _LazySymbolProxy(_skill_learner_mod, "AGENCY_SPECIALIST_SKILLS")
+NEXUS_RUNBOOKS = _LazySymbolProxy(_skill_learner_mod, "NEXUS_RUNBOOKS")
+SkillDistiller = _LazySymbolProxy(_skill_learner_mod, "SkillDistiller")
+assess_workflow_worthiness = _LazySymbolProxy(_skill_learner_mod, "assess_workflow_worthiness")
+classify_nexus_runbook = _LazySymbolProxy(_skill_learner_mod, "classify_nexus_runbook")
+
+_agency_registry_mod = _LazyModuleProxy("agency_registry")
+activate_agent_as_skill = _LazySymbolProxy(_agency_registry_mod, "activate_agent_as_skill")
+get_agency_agent = _LazySymbolProxy(_agency_registry_mod, "get_agency_agent")
+list_agency_divisions = _LazySymbolProxy(_agency_registry_mod, "list_agency_divisions")
+load_agency_catalog = _LazySymbolProxy(_agency_registry_mod, "load_agency_catalog")
+resolve_agent_mentions = _LazySymbolProxy(_agency_registry_mod, "resolve_agent_mentions")
+search_agency_agents = _LazySymbolProxy(_agency_registry_mod, "search_agency_agents")
+
+_context_engine_mod = _LazyModuleProxy("context_engine")
+AgentToolLoop = _LazySymbolProxy(_context_engine_mod, "AgentToolLoop")
+ContextWindowAssembler = _LazySymbolProxy(_context_engine_mod, "ContextWindowAssembler")
+iterative_retrieve_workspace_context = _LazySymbolProxy(_context_engine_mod, "iterative_retrieve_workspace_context")
+
+_local_sidecars_mod = _LazyModuleProxy("local_sidecars")
+BONSAI_MODEL_CATALOG = _LazySymbolProxy(_local_sidecars_mod, "BONSAI_MODEL_CATALOG")
+FREE_CLOUD_IMAGE_CATALOG = _LazySymbolProxy(_local_sidecars_mod, "FREE_CLOUD_IMAGE_CATALOG")
+LOCAL_IMAGE_MODEL_CATALOG = _LazySymbolProxy(_local_sidecars_mod, "LOCAL_IMAGE_MODEL_CATALOG")
+SidecarRuntimeManager = _LazySymbolProxy(_local_sidecars_mod, "SidecarRuntimeManager")
+assess_install_and_run_readiness = _LazySymbolProxy(_local_sidecars_mod, "assess_install_and_run_readiness")
+assess_model_hardware_fit = _LazySymbolProxy(_local_sidecars_mod, "assess_model_hardware_fit")
+check_runtime_admission = _LazySymbolProxy(_local_sidecars_mod, "check_runtime_admission")
+find_sd_cpp_binary = _LazySymbolProxy(_local_sidecars_mod, "find_sd_cpp_binary")
+get_gguf_models_dir = _LazySymbolProxy(_local_sidecars_mod, "get_gguf_models_dir")
+get_image_models_dir = _LazySymbolProxy(_local_sidecars_mod, "get_image_models_dir")
+get_model_spec = _LazySymbolProxy(_local_sidecars_mod, "get_model_spec")
+
+_sidecar_installer_mod = _LazyModuleProxy("sidecar_installer")
+provision_runtime_and_model = _LazySymbolProxy(_sidecar_installer_mod, "provision_runtime_and_model")
+memory_optimizer = _LazyModuleProxy("memory_optimizer")
+
+_office_control_plane_mod = _LazyModuleProxy("office_control_plane")
+BudgetPolicy = _LazySymbolProxy(_office_control_plane_mod, "BudgetPolicy")
+OfficeControlPlane = _LazySymbolProxy(_office_control_plane_mod, "OfficeControlPlane")
+TicketBoard = _LazySymbolProxy(_office_control_plane_mod, "TicketBoard")
+
+_conversation_dag_mod = _LazyModuleProxy("conversation_dag")
+ConversationDAG = _LazySymbolProxy(_conversation_dag_mod, "ConversationDAG")
+extract_distilled_conclusion = _LazySymbolProxy(_conversation_dag_mod, "extract_distilled_conclusion")
+_DAG_UNSET = object()
+
+_topic_router_mod = _LazyModuleProxy("topic_router")
+SemanticTopicRouter = _LazySymbolProxy(_topic_router_mod, "SemanticTopicRouter")
+TopicRoutingDecision = _LazySymbolProxy(_topic_router_mod, "TopicRoutingDecision")
+should_attach_workspace = _LazySymbolProxy(_topic_router_mod, "should_attach_workspace")
+
+_graph_bridge_mod = _LazyModuleProxy("graph_bridge")
+WorkspaceGraphBridge = _LazySymbolProxy(_graph_bridge_mod, "WorkspaceGraphBridge")
+_memory_reflector_mod = _LazyModuleProxy("memory_reflector")
+ReflectionStore = _LazySymbolProxy(_memory_reflector_mod, "ReflectionStore")
+_mcp_apps_host_mod = _LazyModuleProxy("mcp_apps_host")
+McpAppsHostManager = _LazySymbolProxy(_mcp_apps_host_mod, "McpAppsHostManager")
+
+_config_mod = _LazyModuleProxy("config")
+get_user_config_path = _LazySymbolProxy(_config_mod, "get_user_config_path")
+load_user_config = _LazySymbolProxy(_config_mod, "load_user_config")
+save_user_config = _LazySymbolProxy(_config_mod, "save_user_config")
+
+agent_trace_otel = _LazyModuleProxy("agent_trace_otel")
+ast_chassis_verifier = _LazyModuleProxy("ast_chassis_verifier")
+hardware_deep_probe = _LazyModuleProxy("hardware_deep_probe")
+model_resource_manager = _LazyModuleProxy("model_resource_manager")
+openui_catalog = _LazyModuleProxy("openui_catalog")
+openui_tools = _LazyModuleProxy("openui_tools")
+replay_simulator = _LazyModuleProxy("replay_simulator")
+trajectory_evals = _LazyModuleProxy("trajectory_evals")
+webapp_verifier = _LazyModuleProxy("webapp_verifier")
 
 # Desktop PC Control Governance & HITL Pending Actions
 _desktop_control_enabled: bool = False
@@ -474,24 +711,41 @@ def _is_valid_host(host_header: str, bound_port: int) -> bool:
         return False
     return host_header in (f"127.0.0.1:{bound_port}", "127.0.0.1", "localhost", f"localhost:{bound_port}")
 
-# Cowork, Thinking & MCP/Plugin Global Managers
-_cowork_orchestrator = CoworkOrchestrator()
-_connected_folders_mgr = ConnectedFoldersManager()
-_auto_memory_mgr = AutoMemoryManager()
-_stylometry_analyzer = StylometryAnalyzer()
-_council_runner = ModelCouncilRunner()
-_mcp_vault = MCPVaultManager()
-_mcp_hub = MCPHubManager(vault=_mcp_vault, offline_check_fn=is_internet_enabled)
-_plugin_mgr = PluginBundleManager()
-_skill_learner = SkillDistiller(plugin_mgr=_plugin_mgr)
-_office_control = OfficeControlPlane()
-_backlog_ticket_board = TicketBoard(goal_title="Office Task & Issue Queue")
-try:
-    if os.environ.get("PAI_SKIP_PRESET_SEED") != "1":
-        _skill_learner.ensure_agency_presets_seeded(enable_core=True)
-except Exception:
-    _log.warning("Agency preset seeding failed at startup", exc_info=True)
-_sidecar_mgr = SidecarRuntimeManager()
+# Cowork, Thinking & MCP/Plugin Global Managers (lazily constructed on first use)
+_cowork_orchestrator = _LazySingletonProxy(lambda: CoworkOrchestrator())
+_connected_folders_mgr = _LazySingletonProxy(lambda: ConnectedFoldersManager())
+_auto_memory_mgr = _LazySingletonProxy(lambda: AutoMemoryManager())
+_stylometry_analyzer = _LazySingletonProxy(lambda: StylometryAnalyzer())
+_council_runner = _LazySingletonProxy(lambda: ModelCouncilRunner())
+_mcp_vault = _LazySingletonProxy(lambda: MCPVaultManager())
+_mcp_hub = _LazySingletonProxy(lambda: MCPHubManager(vault=_mcp_vault._lazy_resolve(), offline_check_fn=lambda: is_internet_enabled()))
+_plugin_mgr = _LazySingletonProxy(lambda: PluginBundleManager())
+_skill_learner = _LazySingletonProxy(lambda: SkillDistiller(plugin_mgr=_plugin_mgr._lazy_resolve()))
+_office_control = _LazySingletonProxy(lambda: OfficeControlPlane())
+_backlog_ticket_board = _LazySingletonProxy(lambda: TicketBoard(goal_title="Office Task & Issue Queue"))
+_sidecar_mgr = _LazySingletonProxy(lambda: SidecarRuntimeManager())
+
+_PRESET_SEED_LOCK = threading.Lock()
+_PRESET_SEED_DONE = False
+
+
+def _ensure_agency_presets_seeded_once() -> None:
+    """Idempotently seed core agency presets once (deferred out of module import)."""
+    global _PRESET_SEED_DONE
+    if _PRESET_SEED_DONE:
+        return
+    if os.environ.get("PAI_SKIP_PRESET_SEED") == "1":
+        _PRESET_SEED_DONE = True
+        return
+    with _PRESET_SEED_LOCK:
+        if _PRESET_SEED_DONE:
+            return
+        try:
+            _skill_learner.ensure_agency_presets_seeded(enable_core=True)
+        except Exception:
+            _log.warning("Agency preset seeding failed", exc_info=True)
+        finally:
+            _PRESET_SEED_DONE = True
 _chat_abort_event = threading.Event()
 _TEAM_RUNS_LOCK = threading.Lock()
 _TEAM_RUNS: Dict[str, Dict[str, Any]] = {}
@@ -737,7 +991,7 @@ class ChatJobManager:
         self.cond = threading.Condition(self.lock)
         self.sessions_dir = Path.home() / ".pai" / "sessions"
         self.sessions_dir.mkdir(parents=True, exist_ok=True)
-        self.executor = concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="pai_chat_worker")
+        self.executor = _create_thread_pool(max_workers=4, thread_name_prefix="pai_chat_worker")
 
     def register_job(self, task_id: str, session_id: str, prompt: str, model: str, user_record: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         with self.lock:
@@ -992,7 +1246,7 @@ class ChatJobManager:
                             "user",
                             u_txt,
                             uses_workspace=bool(assistant_record.get("workspace_attached")),
-                            parent_turn_id=parent_turn_id,
+                            parent_turn_id=_conversation_dag_mod._UNSET if parent_turn_id is _DAG_UNSET else parent_turn_id,
                         )
                         a_turn = dag.append_turn(
                             tid,
@@ -1067,12 +1321,10 @@ class ChatJobManager:
             return []
 
 
-_chat_job_manager = ChatJobManager()
-_agent_executor = concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="pai_agent_worker")
+_chat_job_manager = _LazySingletonProxy(lambda: ChatJobManager())
+_agent_executor = _LazySingletonProxy(lambda: _create_thread_pool(max_workers=4, thread_name_prefix="pai_agent_worker"))
 _GRAPH_BRIDGE_CACHE: Dict[str, WorkspaceGraphBridge] = {}
 _GRAPH_BRIDGE_LOCK = threading.RLock()
-_mcp_apps_host = McpAppsHostManager()
-_trace_collector = agent_trace_otel.TraceCollector()
 
 
 def _mcp_tool_refresh_hw(_args: Dict[str, Any]) -> Dict[str, Any]:
@@ -1088,8 +1340,15 @@ def _mcp_tool_reclaim_mem(_args: Dict[str, Any]) -> Dict[str, Any]:
     return memory_optimizer.prepare_memory_for_engine("manual", sidecar_mgr=_get_active_sidecar_manager())
 
 
-_mcp_apps_host.register_tool("refresh_hardware_deep_status", destructive=False, handler=_mcp_tool_refresh_hw)
-_mcp_apps_host.register_tool("reclaim_idle_memory", destructive=True, handler=_mcp_tool_reclaim_mem)
+def _create_mcp_apps_host() -> Any:
+    host = McpAppsHostManager()
+    host.register_tool("refresh_hardware_deep_status", destructive=False, handler=_mcp_tool_refresh_hw)
+    host.register_tool("reclaim_idle_memory", destructive=True, handler=_mcp_tool_reclaim_mem)
+    return host
+
+
+_mcp_apps_host = _LazySingletonProxy(_create_mcp_apps_host)
+_trace_collector = _LazySingletonProxy(lambda: agent_trace_otel.TraceCollector())
 
 
 def _get_workspace_graph_bridge(project_path: str) -> Optional[WorkspaceGraphBridge]:
@@ -1556,14 +1815,14 @@ def ensure_ollama_server(timeout: float = 8.0, custom_models_path: Optional[str]
 
     # Check if Ollama is currently online
     is_online = probe_ollama_endpoint(
-        OLLAMA_LOOPBACK_ENDPOINT,
+        str(OLLAMA_LOOPBACK_ENDPOINT),
         path="/api/version",
         timeout=1.0,
         headers={"User-Agent": "HUGUR-Desktop/1.5"},
     )
     if not is_online:
         is_online = probe_ollama_endpoint(
-            OLLAMA_LOOPBACK_ENDPOINT,
+            str(OLLAMA_LOOPBACK_ENDPOINT),
             path="/api/tags",
             timeout=1.0,
             headers={"User-Agent": "HUGUR-Desktop/1.5"},
@@ -1793,7 +2052,7 @@ def _scan_installed_local_models() -> Tuple[List[Dict[str, Any]], bool]:
     # 1. Probe Ollama live endpoint
     try:
         data = fetch_ollama_tags(
-            OLLAMA_LOOPBACK_ENDPOINT,
+            str(OLLAMA_LOOPBACK_ENDPOINT),
             timeout=1.5,
             headers={"User-Agent": "HUGUR-Desktop/1.5"},
         )
@@ -2145,74 +2404,78 @@ def delete_local_model(model_name: str) -> Tuple[bool, str]:
     return True, f"Model '{m_name}' successfully uninstalled.{freed_str}"
 
 
-DEFAULT_RECOMMENDED_MODELS: List[Dict[str, Any]] = [
-    {
-        "name": "llama3.2:3b",
-        "tag": "llama3.2:3b",
-        "size": "2.0 GB",
-        "desc": "Meta Llama 3.2 3B - Ultra fast, low RAM reasoning & chat",
-        "category": "Chat & Fast Reasoning",
-    },
-    {
-        "name": "qwen2.5-coder:7b",
-        "tag": "qwen2.5-coder:7b",
-        "size": "4.7 GB",
-        "desc": "Qwen 2.5 Coder 7B - Best-in-class coding & architecture",
-        "category": "Software Engineering",
-    },
-    {
-        "name": "deepseek-r1:7b",
-        "tag": "deepseek-r1:7b",
-        "size": "4.7 GB",
-        "desc": "DeepSeek R1 7B - Deep chain-of-thought mathematical reasoning",
-        "category": "Deep Reasoning",
-    },
-    {
-        "name": "mistral:7b",
-        "tag": "mistral:7b",
-        "size": "4.1 GB",
-        "desc": "Mistral 7B Instruct - High precision versatile reasoning",
-        "category": "General Intelligence",
-    },
-    {
-        "name": "phi3.5:3.8b",
-        "tag": "phi3.5:3.8b",
-        "size": "2.2 GB",
-        "desc": "Microsoft Phi-3.5 Mini - Lightweight agentic assistant",
-        "category": "Compact Agent",
-    },
-    {
-        "name": "llava:7b",
-        "tag": "llava:7b",
-        "size": "4.7 GB",
-        "desc": "LLaVA 7B - Vision Understanding (Inspects & explains uploaded images; does NOT generate new images)",
-        "category": "Vision Understanding",
-    },
-    {
-        "name": "moondream:latest",
-        "tag": "moondream:latest",
-        "size": "1.7 GB",
-        "desc": "Moondream 2 - Vision Understanding (Inspects & captions uploaded images; does NOT generate new images)",
-        "category": "Vision Understanding",
-    },
-    {
-        "name": "qwen2.5-coder:1.5b",
-        "tag": "qwen2.5-coder:1.5b",
-        "size": "986 MB",
-        "desc": "Qwen 2.5 Coder 1.5B - Ultra-lightweight coding model for fast agentic reasoning",
-        "category": "Software Engineering",
-    },
-    {
-        "name": "llama3.2:1b",
-        "tag": "llama3.2:1b",
-        "size": "1.3 GB",
-        "desc": "Meta Llama 3.2 1B - Ultra-compact, low latency conversational model",
-        "category": "Chat & Fast Reasoning",
-    },
-    *[{k: v for k, v in item.items() if k != "download_url"} for item in BONSAI_MODEL_CATALOG],
-    *[{k: v for k, v in item.items() if k != "download_url"} for item in LOCAL_IMAGE_MODEL_CATALOG],
-    *FREE_CLOUD_IMAGE_CATALOG,
-]
+def _build_default_recommended_models() -> List[Dict[str, Any]]:
+    return [
+        {
+            "name": "llama3.2:3b",
+            "tag": "llama3.2:3b",
+            "size": "2.0 GB",
+            "desc": "Meta Llama 3.2 3B - Ultra fast, low RAM reasoning & chat",
+            "category": "Chat & Fast Reasoning",
+        },
+        {
+            "name": "qwen2.5-coder:7b",
+            "tag": "qwen2.5-coder:7b",
+            "size": "4.7 GB",
+            "desc": "Qwen 2.5 Coder 7B - Best-in-class coding & architecture",
+            "category": "Software Engineering",
+        },
+        {
+            "name": "deepseek-r1:7b",
+            "tag": "deepseek-r1:7b",
+            "size": "4.7 GB",
+            "desc": "DeepSeek R1 7B - Deep chain-of-thought mathematical reasoning",
+            "category": "Deep Reasoning",
+        },
+        {
+            "name": "mistral:7b",
+            "tag": "mistral:7b",
+            "size": "4.1 GB",
+            "desc": "Mistral 7B Instruct - High precision versatile reasoning",
+            "category": "General Intelligence",
+        },
+        {
+            "name": "phi3.5:3.8b",
+            "tag": "phi3.5:3.8b",
+            "size": "2.2 GB",
+            "desc": "Microsoft Phi-3.5 Mini - Lightweight agentic assistant",
+            "category": "Compact Agent",
+        },
+        {
+            "name": "llava:7b",
+            "tag": "llava:7b",
+            "size": "4.7 GB",
+            "desc": "LLaVA 7B - Vision Understanding (Inspects & explains uploaded images; does NOT generate new images)",
+            "category": "Vision Understanding",
+        },
+        {
+            "name": "moondream:latest",
+            "tag": "moondream:latest",
+            "size": "1.7 GB",
+            "desc": "Moondream 2 - Vision Understanding (Inspects & captions uploaded images; does NOT generate new images)",
+            "category": "Vision Understanding",
+        },
+        {
+            "name": "qwen2.5-coder:1.5b",
+            "tag": "qwen2.5-coder:1.5b",
+            "size": "986 MB",
+            "desc": "Qwen 2.5 Coder 1.5B - Ultra-lightweight coding model for fast agentic reasoning",
+            "category": "Software Engineering",
+        },
+        {
+            "name": "llama3.2:1b",
+            "tag": "llama3.2:1b",
+            "size": "1.3 GB",
+            "desc": "Meta Llama 3.2 1B - Ultra-compact, low latency conversational model",
+            "category": "Chat & Fast Reasoning",
+        },
+        *[{k: v for k, v in item.items() if k != "download_url"} for item in BONSAI_MODEL_CATALOG],
+        *[{k: v for k, v in item.items() if k != "download_url"} for item in LOCAL_IMAGE_MODEL_CATALOG],
+        *FREE_CLOUD_IMAGE_CATALOG,
+    ]
+
+
+DEFAULT_RECOMMENDED_MODELS: Any = _LazySingletonProxy(_build_default_recommended_models)
 
 
 def get_recommended_catalog_path() -> Path:
@@ -4390,7 +4653,7 @@ class PAIUpdateManager:
         }
 
 
-_update_manager = PAIUpdateManager()
+_update_manager = _LazySingletonProxy(lambda: PAIUpdateManager())
 
 
 def _resolve_ui_dir(desktop_dir: Optional[Path] = None) -> Path:
@@ -4599,7 +4862,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
 
     def _send_json(self, data: Any, status: int = 200) -> None:
         try:
-            raw = json.dumps(data, ensure_ascii=False).encode("utf-8")
+            raw = json.dumps(data, ensure_ascii=False, default=_json_default).encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(raw)))
@@ -4816,8 +5079,10 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 self._send_json({"success": True, "resource": res})
         # 8. Skills list
         elif path == "/api/skills":
+            _ensure_agency_presets_seeded_once()
             self._handle_skills_list(query_params)
         elif path == "/api/skills/read":
+            _ensure_agency_presets_seeded_once()
             sid = query_params.get("id", [""])[0].strip()
             proj_q = query_params.get("project_path", [""])[0].strip()
             detail = _plugin_mgr.read_skill_bundle_detail(sid, project_path=proj_q, include_external=True) if sid else None
@@ -4907,6 +5172,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             plugins = load_plugins_list()
             self._send_json({"success": True, "plugins": plugins})
         elif path == "/api/skills/learned":
+            _ensure_agency_presets_seeded_once()
             proj_q = query_params.get("project_path", [""])[0]
             self._send_json({
                 "success": True,
@@ -5645,6 +5911,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     self._send_json({"success": False, "error": str(exc)}, status=400)
         # 9. Skills Toggle
         elif path == "/api/skills/toggle":
+            _ensure_agency_presets_seeded_once()
             self._handle_skill_toggle(body)
         # 10. Toggle Internet / Factcheck
         elif path == "/api/settings/toggle":
@@ -6156,6 +6423,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             comp = trajectory_evals.compare_eval_runs(base_rows, cand_rows, baseline_label=b_lbl, candidate_label=c_lbl)
             self._send_json({"success": True, "comparison": comp})
         elif path == "/api/skills/optimize":
+            _ensure_agency_presets_seeded_once()
             skill_id = str(body.get("skill_id") or "").strip()
             proj_p = str(body.get("project_path") or "").strip()
             scenarios = body.get("scenarios") if isinstance(body.get("scenarios"), list) else None
@@ -6251,6 +6519,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 self._send_json({"success": False, "error": str(e)}, status=500)
         # 18b. Distill Workflow Skill Preview (Chat / Multi-Turn Session / Cowork Task)
         elif path == "/api/skills/preview_distill":
+            _ensure_agency_presets_seeded_once()
             u_prompt = str(body.get("prompt") or "").strip()
             a_reply = str(body.get("response") or "").strip()
             sess_id = str(body.get("session_id") or "").strip()
@@ -6300,6 +6569,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._send_json(draft_res, status=200 if draft_res.get("success") else 400)
         # 18c. Save Reviewed Distilled Skill (Global or Workspace .hugur/skills)
         elif path == "/api/skills/save_distilled":
+            _ensure_agency_presets_seeded_once()
             proj_p = str(body.get("project_path") or "").strip()
             res_save = _skill_learner.save_distilled_skill(
                 skill_id=str(body.get("id") or "").strip(),
@@ -6317,6 +6587,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._send_json(res_save, status=200 if res_save.get("success") else 400)
         # 18d. Update Existing Skill SKILL.md (with fail-closed scan)
         elif path == "/api/skills/update":
+            _ensure_agency_presets_seeded_once()
             sid = str(body.get("id") or "").strip()
             new_md = str(body.get("skill_md") or "").strip()
             proj_p = str(body.get("project_path") or "").strip()
@@ -6344,6 +6615,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 self._send_json(upd_res, status=200 if upd_res.get("success") else 400)
         # 18e. Legacy / Fast Save Skill from Chat Turn
         elif path == "/api/skills/learn_from_chat":
+            _ensure_agency_presets_seeded_once()
             u_prompt = body.get("prompt", "").strip()
             a_reply = body.get("response", "").strip()
             sess_id = body.get("session_id", "").strip()
@@ -11491,7 +11763,7 @@ class OpenAILocalServer:
         return res
 
 
-_openai_local_server = OpenAILocalServer()
+_openai_local_server = _LazySingletonProxy(lambda: OpenAILocalServer())
 
 
 def run_bridge_server():
@@ -11501,6 +11773,8 @@ def run_bridge_server():
     prints PAI_BRIDGE_READY JSON marker on stdout for Tauri/launcher discovery.
     """
     global PORT
+    import argparse
+
     parser = argparse.ArgumentParser(description="HUGUR Desktop Bridge Server")
     parser.add_argument("--port", type=int, default=PORT, help="Port to bind (0 for ephemeral)")
     args, _unknown = parser.parse_known_args()
@@ -11517,6 +11791,7 @@ def run_bridge_server():
     actual_port = server.server_address[1]
     # FINDING-01: Readiness marker for Tauri/desktop_launcher port discovery (no token in stdout)
     print(f'PAI_BRIDGE_READY {{"port": {actual_port}}}', flush=True)
+    threading.Thread(target=_ensure_agency_presets_seeded_once, daemon=True, name="pai_preset_seed").start()
     threading.Thread(target=ensure_hugur_cli_on_path, daemon=True).start()
     if _openai_local_server.auto_start:
         auto_res = _openai_local_server.start()
