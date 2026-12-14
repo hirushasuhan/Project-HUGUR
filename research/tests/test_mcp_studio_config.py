@@ -262,6 +262,29 @@ class TestMCPJsonConversionAndVaultResolution(unittest.TestCase):
         self.assertEqual(diff["removed"], ["drop-me"])
         self.assertEqual(diff["unchanged"], ["keep-me"])
 
+    def test_windows_command_string_roundtrip_with_spaces_and_apostrophe(self):
+        with mock.patch.object(mcp_hub.os, "name", "nt"), mock.patch.object(mcp_client.os, "name", "nt"):
+            cfg = {
+                "mcpServers": {
+                    "win-py": {
+                        "command": r"C:\Users\O'Brien\Program Files\Python312\python.exe",
+                        "args": ["-m", "windows_mcp_server", r"C:\My Projects\demo"],
+                    }
+                }
+            }
+            servers = mcp_hub.mcp_json_to_servers_list(cfg, allow_unpinned=True)
+            self.assertEqual(len(servers), 1)
+            parsed = mcp_client.parse_mcp_command_string(servers[0]["command"], allow_unpinned=True)
+            self.assertEqual(
+                parsed,
+                [
+                    r"C:\Users\O'Brien\Program Files\Python312\python.exe",
+                    "-m",
+                    "windows_mcp_server",
+                    r"C:\My Projects\demo",
+                ],
+            )
+
 
 class TestMCPStudioBridgeEndpoints(unittest.TestCase):
     """End-to-end HTTP tests against desktop/bridge_server.py MCP Studio routes."""

@@ -387,7 +387,15 @@ def _format_command_string(tokens: Sequence[str]) -> str:
     parts: List[str] = []
     for tok in tokens:
         if any(ch.isspace() or ch in ('"', "'") for ch in tok):
-            parts.append(shlex.quote(tok))
+            if os.name == "nt":
+                if '"' not in tok:
+                    parts.append(f'"{tok}"')
+                elif "'" not in tok:
+                    parts.append(f"'{tok}'")
+                else:
+                    parts.append(shlex.quote(tok))
+            else:
+                parts.append(shlex.quote(tok))
         else:
             parts.append(tok)
     return " ".join(parts)
