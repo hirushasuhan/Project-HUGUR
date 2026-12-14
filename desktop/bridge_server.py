@@ -9071,26 +9071,22 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
 
         topic_routing: Optional[TopicRoutingDecision] = None
         if session_dag is not None and (has_explicit_parent or explicit_topic_id):
-            target_tid = explicit_topic_id if (explicit_topic_id and explicit_topic_id in session_dag.branches) else ""
-            if not target_tid and has_explicit_parent and explicit_parent_turn_id and str(explicit_parent_turn_id) in session_dag.turns:
-                target_tid = session_dag.turns[str(explicit_parent_turn_id)].topic_id
-            if not target_tid:
-                target_tid = session_dag.active_topic_id or ""
-            target_branch = session_dag.branches.get(target_tid) if target_tid else None
-            coref_explicit = resolve_conversational_coreference(history, mention_clean_query)
-            topic_routing = TopicRoutingDecision(
-                decision="same_topic",
-                target_topic_id=target_tid,
-                target_topic_label=target_branch.label if target_branch else "Main Conversation",
-                similarity_active=1.0,
-                similarity_best_dormant=0.0,
-                attach_workspace=bool(project_path and (target_branch.uses_workspace if target_branch else True)),
-                attach_project_skills=bool(project_path),
-                isolated_history=list(history or []),
-                aligned_search_query=coref_explicit.rewritten_query or mention_clean_query,
-                coref=coref_explicit,
-                reason="Explicit DAG parent_turn_id / topic_id branch continuation.",
-            )
+            try:
+                topic_routing = SemanticTopicRouter().route_explicit(
+                    mention_clean_query,
+                    dag=session_dag,
+                    parent_turn_id=explicit_parent_turn_id if has_explicit_parent else None,
+                    topic_id=explicit_topic_id or None,
+                    history=history,
+                    has_project=bool(project_path),
+                    graph_symbols=graph_symbols_hint,
+                )
+            except Exception:
+                _log.warning(
+                    "PAIBridgeHandler._execute_chat_pipeline_sync explicit topic routing failed; falling back cleanly.",
+                    exc_info=True,
+                )
+                topic_routing = None
         elif topic_isolation_enabled:
             try:
                 topic_routing, session_dag = SemanticTopicRouter().route(
@@ -9101,6 +9097,10 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     graph_symbols=graph_symbols_hint,
                 )
             except Exception:
+                _log.warning(
+                    "PAIBridgeHandler._execute_chat_pipeline_sync automatic topic routing failed; falling back cleanly.",
+                    exc_info=True,
+                )
                 topic_routing = None
 
         if topic_routing is not None:
