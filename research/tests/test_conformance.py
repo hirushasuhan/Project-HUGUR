@@ -111,16 +111,20 @@ class Vectors(unittest.TestCase):
                 os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                 "..",
                 "core",
+                "pai-core",
                 "src",
                 rust_rel,
             )
-            if os.path.exists(rust_path):
-                with open(rust_path, encoding="utf-8") as f:
-                    raw_rs = f.read()
-                self.assertIsNone(
-                    scan_secret_content(raw_rs, file_path=f"core/src/{rust_rel}"),
-                    f"core/src/{rust_rel} must not contain contiguous secret-shaped literals at rest",
-                )
+            self.assertTrue(
+                os.path.exists(rust_path),
+                f"Expected Rust source file at core/pai-core/src/{rust_rel}",
+            )
+            with open(rust_path, encoding="utf-8") as f:
+                raw_rs = f.read()
+            self.assertIsNone(
+                scan_secret_content(raw_rs, file_path=f"core/pai-core/src/{rust_rel}"),
+                f"core/pai-core/src/{rust_rel} must not contain contiguous secret-shaped literals at rest",
+            )
         test_ingest_path = os.path.join(
             os.path.dirname(os.path.abspath(__file__)),
             "test_ingest.py",
