@@ -78,6 +78,10 @@ jobs:
         run: |
           python tools/ci_gate_runner.py full-suite
 
+      - name: Run JavaScript MCP App Host CSP Behavioral Tests (T50)
+        run: |
+          node tools/test_mcp_app_host_js.js
+
       - name: Run Shadow BA & BB Gate Tests
         run: |
           python tools/test_shadow_ba_gate.py
@@ -262,6 +266,10 @@ jobs:
           PAI_REQUIRE_RUST_CORE: "1"
         run: |
           python tools/ci_gate_runner.py full-suite
+
+      - name: Run JavaScript MCP App Host CSP Behavioral Tests on Linux (T50)
+        run: |
+          node tools/test_mcp_app_host_js.js
 
       - name: Run Shadow BA & BB Gate Tests on Linux
         run: |
