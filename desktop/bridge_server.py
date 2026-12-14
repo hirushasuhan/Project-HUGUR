@@ -735,9 +735,43 @@ class ChatJobManager:
         self.jobs: Dict[str, Dict[str, Any]] = {}
         self.lock = threading.Lock()
         self.cond = threading.Condition(self.lock)
+        self._session_locks_guard = threading.Lock()
+        self._session_locks: Dict[str, threading.RLock] = {}
         self.sessions_dir = Path.home() / ".pai" / "sessions"
         self.sessions_dir.mkdir(parents=True, exist_ok=True)
         self.executor = concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="pai_chat_worker")
+
+    def get_session_lock(self, session_id: str) -> threading.RLock:
+        """Returns a per-session reentrant lock keyed by validated session ID."""
+        clean_sid = self._validate_session_id(session_id)
+        with self._session_locks_guard:
+            lock = self._session_locks.get(clean_sid)
+            if lock is None:
+                lock = threading.RLock()
+                self._session_locks[clean_sid] = lock
+            return lock
+
+    @staticmethod
+    def _atomic_write_json(target: Path, payload: Dict[str, Any]) -> None:
+        """Atomically writes JSON to a dot-prefixed temp file in target.parent and replaces target."""
+        raw_json = json.dumps(payload, indent=2, ensure_ascii=False)
+        tmp = target.with_name(f".{target.name}.{uuid.uuid4().hex[:8]}.tmp")
+        try:
+            tmp.write_text(raw_json, encoding="utf-8")
+            for attempt in range(4):
+                try:
+                    os.replace(tmp, target)
+                    return
+                except PermissionError:
+                    if attempt == 3:
+                        raise
+                    time.sleep(0.02 * (attempt + 1))
+        except Exception:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
 
     def register_job(self, task_id: str, session_id: str, prompt: str, model: str, user_record: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         with self.lock:
@@ -864,49 +898,81 @@ class ChatJobManager:
                 _log.debug('ChatJobManager.load_or_migrate_session_dag suppressed exception', exc_info=True)
         return ConversationDAG(session_id=clean_sid)
 
-    def sync_flat_session_from_dag(self, session_id: str, dag: ConversationDAG) -> None:
-        """Mirrors the DAG's active path to `{session_id}.json` for legacy session list consumers."""
+    def sync_flat_session_from_dag(
+        self,
+        session_id: str,
+        dag: ConversationDAG,
+        turn_records: Optional[Dict[str, Dict[str, Any]]] = None,
+    ) -> None:
+        """Mirrors the DAG's active path to `{session_id}.json` while preserving rich message metadata."""
         try:
-            self.sessions_dir.mkdir(parents=True, exist_ok=True)
             clean_sid = self._validate_session_id(session_id)
-            base = self.sessions_dir.resolve()
-            sess_file = (base / f"{clean_sid}.json").resolve()
-            if not sess_file.is_relative_to(base):
-                return
-            now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ")
-            data: Dict[str, Any] = {
-                "id": session_id,
-                "title": "Conversation",
-                "createdAt": now_iso,
-                "updatedAt": now_iso,
-                "messages": [],
-            }
-            if sess_file.is_file():
-                try:
-                    existing = json.loads(sess_file.read_text(encoding="utf-8"))
-                    if isinstance(existing, dict):
-                        data.update(existing)
-                except Exception:
-                    _log.debug('ChatJobManager.sync_flat_session_from_dag suppressed exception', exc_info=True)
-            active_path = dag.get_active_path()
-            data["messages"] = [
-                {
-                    "role": node.role,
-                    "text": node.content,
-                    "turn_id": node.turn_id,
-                    "parent_turn_id": node.parent_turn_id,
-                    "topic_id": node.topic_id,
-                    "edited": bool(node.edited),
+            with self.get_session_lock(clean_sid):
+                self.sessions_dir.mkdir(parents=True, exist_ok=True)
+                base = self.sessions_dir.resolve()
+                sess_file = (base / f"{clean_sid}.json").resolve()
+                if not sess_file.is_relative_to(base):
+                    return
+                now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ")
+                data: Dict[str, Any] = {
+                    "id": session_id,
+                    "title": "Conversation",
+                    "createdAt": now_iso,
+                    "updatedAt": now_iso,
+                    "messages": [],
                 }
-                for node in active_path
-            ]
-            data["updatedAt"] = now_iso
-            if data.get("title") in ("Conversation", "New Conversation") and active_path:
-                first_user = next((n.content for n in active_path if n.role == "user" and n.content), "")
-                if first_user:
-                    clean_t = re.sub(r"^[\/\#\*\-\s]+", "", first_user).strip()
-                    data["title"] = (clean_t[:28] + "...") if len(clean_t) > 28 else (clean_t or "Conversation")
-            sess_file.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+                if sess_file.is_file():
+                    try:
+                        existing = json.loads(sess_file.read_text(encoding="utf-8"))
+                        if isinstance(existing, dict):
+                            data.update(existing)
+                    except Exception:
+                        _log.debug('ChatJobManager.sync_flat_session_from_dag suppressed exception', exc_info=True)
+
+                existing_msgs = data.get("messages") if isinstance(data.get("messages"), list) else []
+                by_turn_id: Dict[str, Dict[str, Any]] = {}
+                by_role_text: Dict[Tuple[str, str], deque] = {}
+                for msg in existing_msgs:
+                    if not isinstance(msg, dict):
+                        continue
+                    tid_key = str(msg.get("turn_id") or "").strip()
+                    if tid_key:
+                        by_turn_id[tid_key] = msg
+                    else:
+                        m_role = str(msg.get("role") or ("user" if msg.get("is_user") else "assistant")).strip()
+                        m_text = str(msg.get("text") if msg.get("text") is not None else msg.get("content") or "").strip()
+                        by_role_text.setdefault((m_role, m_text), deque()).append(msg)
+
+                active_path = dag.get_active_path()
+                merged_messages: List[Dict[str, Any]] = []
+                for node in active_path:
+                    base_rec: Dict[str, Any] = {}
+                    if node.turn_id in by_turn_id:
+                        base_rec = dict(by_turn_id[node.turn_id])
+                    else:
+                        fallback_queue = by_role_text.get((node.role, node.content.strip()))
+                        if fallback_queue:
+                            base_rec = dict(fallback_queue.popleft())
+                    if turn_records and node.turn_id in turn_records and isinstance(turn_records[node.turn_id], dict):
+                        base_rec.update(turn_records[node.turn_id])
+                    base_rec.update({
+                        "role": node.role,
+                        "text": node.content,
+                        "turn_id": node.turn_id,
+                        "parent_turn_id": node.parent_turn_id,
+                        "topic_id": node.topic_id,
+                        "edited": bool(node.edited),
+                    })
+                    merged_messages.append(base_rec)
+
+                data["messages"] = merged_messages
+                data["updatedAt"] = now_iso
+                if data.get("title") in ("Conversation", "New Conversation") and active_path:
+                    first_user = next((n.content for n in active_path if n.role == "user" and n.content), "")
+                    if first_user:
+                        clean_t = re.sub(r"^[\/\#\*\-\s]+", "", first_user).strip()
+                        data["title"] = (clean_t[:28] + "...") if len(clean_t) > 28 else (clean_t or "Conversation")
+                self._atomic_write_json(sess_file, data)
         except Exception as e:
             append_log(f"[SessionDisk] Error syncing flat session {session_id}: {e}")
 
@@ -922,124 +988,138 @@ class ChatJobManager:
     ) -> Dict[str, Any]:
         dag_meta: Dict[str, Any] = {}
         try:
-            self.sessions_dir.mkdir(parents=True, exist_ok=True)
-            clean_sid = re.sub(r"[^a-zA-Z0-9_\-]", "_", session_id)
-            # Load or lazily migrate DAG BEFORE mutating the flat session JSON so first-turn writes are not duplicated
-            preloaded_dag: Optional[ConversationDAG] = None
-            try:
-                preloaded_dag = self.load_or_migrate_session_dag(session_id)
-            except Exception:
-                preloaded_dag = None
-
-            sess_file = self.sessions_dir / f"{clean_sid}.json"
-            data = {"id": session_id, "title": "Conversation", "createdAt": time.strftime("%Y-%m-%dT%H:%M:%SZ"), "updatedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ"), "messages": []}
-            if sess_file.is_file():
+            clean_sid = self._validate_session_id(session_id)
+            with self.get_session_lock(clean_sid):
+                self.sessions_dir.mkdir(parents=True, exist_ok=True)
+                # Load or lazily migrate DAG BEFORE mutating session files so first-turn writes are not duplicated
+                preloaded_dag: Optional[ConversationDAG] = None
                 try:
-                    data = json.loads(sess_file.read_text(encoding="utf-8"))
+                    preloaded_dag = self.load_or_migrate_session_dag(session_id)
                 except Exception:
-                    _log.debug('ChatJobManager.save_turn_to_session_disk (line 848) suppressed exception', exc_info=True)
-            
-            data.setdefault("messages", [])
-            msgs = data["messages"]
-            if not regenerate:
-                if not msgs or msgs[-1].get("text") != user_record.get("text") or msgs[-1].get("role") != "user":
-                    msgs.append(user_record)
-            msgs.append(assistant_record)
-            data["updatedAt"] = time.strftime("%Y-%m-%dT%H:%M:%SZ")
+                    preloaded_dag = None
 
-            if data.get("title") in ("Conversation", "New Conversation") or len(msgs) <= 2:
-                raw_u = user_record.get("text", "")
-                clean_t = re.sub(r"^[\/\#\*\-\s]+", "", raw_u).strip()
-                if len(clean_t) > 28:
-                    clean_t = clean_t[:28] + "..."
-                data["title"] = clean_t or "Conversation"
-
-            sess_file.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
-
-            # Sync topic-scoped ConversationDAG (fail-closed on secrets per T48)
-            try:
-                dag = preloaded_dag if preloaded_dag is not None else ConversationDAG.load(self.sessions_dir, session_id)
                 u_txt = str(user_record.get("text") or user_record.get("content") or "").strip()
                 a_txt = str(assistant_record.get("text") or assistant_record.get("content") or "").strip()
-                tid = str(topic_id or assistant_record.get("topic_id") or "").strip()
+
                 if u_txt and a_txt:
-                    if not tid or tid not in dag.branches:
-                        if parent_turn_id is not _DAG_UNSET and parent_turn_id and str(parent_turn_id) in dag.turns:
-                            tid = dag.turns[str(parent_turn_id)].topic_id
-                        elif dag.active_topic_id and dag.active_topic_id in dag.branches and (regenerate or parent_turn_id is not _DAG_UNSET):
-                            tid = dag.active_topic_id
-                        else:
-                            dec, dag = SemanticTopicRouter().route(u_txt, dag=dag, has_project=bool(assistant_record.get("workspace_attached")))
-                            dag.session_id = clean_sid
-                            tid = dec.target_topic_id
-
-                    if tid in dag.branches:
-                        dag.switch_active_branch(tid)
-
-                    if regenerate and parent_turn_id is not _DAG_UNSET and parent_turn_id and str(parent_turn_id) in dag.turns:
-                        u_turn = dag.turns[str(parent_turn_id)]
-                        a_turn = dag.append_turn(
-                            tid,
-                            "assistant",
-                            a_txt,
-                            distilled_conclusion=extract_distilled_conclusion(a_txt),
-                            uses_workspace=bool(assistant_record.get("workspace_attached")),
-                            parent_turn_id=u_turn.turn_id,
-                        )
-                    else:
-                        u_turn = dag.append_turn(
-                            tid,
-                            "user",
-                            u_txt,
-                            uses_workspace=bool(assistant_record.get("workspace_attached")),
-                            parent_turn_id=parent_turn_id,
-                        )
-                        a_turn = dag.append_turn(
-                            tid,
-                            "assistant",
-                            a_txt,
-                            distilled_conclusion=extract_distilled_conclusion(a_txt),
-                            uses_workspace=bool(assistant_record.get("workspace_attached")),
-                            parent_turn_id=u_turn.turn_id,
-                        )
-                    dag.save(self.sessions_dir)
-                    self.sync_flat_session_from_dag(session_id, dag)
-
-                    tree_snap = dag.serialize_tree_response()
-                    u_sibs = dag.get_siblings(u_turn.turn_id, topic_id=tid)
-                    a_sibs = dag.get_siblings(a_turn.turn_id, topic_id=tid)
-                    dag_meta = {
-                        "topic_id": tid,
-                        "user_turn_id": u_turn.turn_id,
-                        "assistant_turn_id": a_turn.turn_id,
-                        "user_sibling_count": len(u_sibs),
-                        "assistant_sibling_count": len(a_sibs),
-                        "branches": tree_snap.get("branches", []),
-                        "active_path": tree_snap.get("active_path", []),
-                    }
+                    # Sync topic-scoped ConversationDAG (fail-closed on secrets per T48)
                     try:
-                        ids = agent_trace_otel.TraceCollector.new_ids()
-                        _trace_collector.record_span(
-                            agent_trace_otel.TraceSpan(
-                                trace_id=ids["trace_id"],
-                                span_id=ids["span_id"],
-                                name="chat.turn",
-                                span_type="entry_point",
-                                capability_id="chat.general",
-                                conversation_id=clean_sid,
-                                topic_branch_id=tid or "main",
-                                status="ok",
-                                started_at=time.time(),
-                                model_id=str(assistant_record.get("model") or ""),
-                                intent=u_txt[:240],
-                                input_redacted=u_txt,
-                                output_redacted=a_txt,
+                        dag = preloaded_dag if preloaded_dag is not None else ConversationDAG.load(self.sessions_dir, session_id)
+                        tid = str(topic_id or assistant_record.get("topic_id") or "").strip()
+                        if not tid or tid not in dag.branches:
+                            if parent_turn_id is not _DAG_UNSET and parent_turn_id and str(parent_turn_id) in dag.turns:
+                                tid = dag.turns[str(parent_turn_id)].topic_id
+                            elif dag.active_topic_id and dag.active_topic_id in dag.branches and (regenerate or parent_turn_id is not _DAG_UNSET):
+                                tid = dag.active_topic_id
+                            else:
+                                dec, dag = SemanticTopicRouter().route(u_txt, dag=dag, has_project=bool(assistant_record.get("workspace_attached")))
+                                dag.session_id = clean_sid
+                                tid = dec.target_topic_id
+
+                        if tid in dag.branches:
+                            dag.switch_active_branch(tid)
+
+                        turn_records: Dict[str, Dict[str, Any]] = {}
+                        if regenerate and parent_turn_id is not _DAG_UNSET and parent_turn_id and str(parent_turn_id) in dag.turns:
+                            u_turn = dag.turns[str(parent_turn_id)]
+                            a_turn = dag.append_turn(
+                                tid,
+                                "assistant",
+                                a_txt,
+                                distilled_conclusion=extract_distilled_conclusion(a_txt),
+                                uses_workspace=bool(assistant_record.get("workspace_attached")),
+                                parent_turn_id=u_turn.turn_id,
                             )
-                        )
+                            turn_records[a_turn.turn_id] = dict(assistant_record)
+                        else:
+                            u_turn = dag.append_turn(
+                                tid,
+                                "user",
+                                u_txt,
+                                uses_workspace=bool(assistant_record.get("workspace_attached")),
+                                parent_turn_id=parent_turn_id,
+                            )
+                            a_turn = dag.append_turn(
+                                tid,
+                                "assistant",
+                                a_txt,
+                                distilled_conclusion=extract_distilled_conclusion(a_txt),
+                                uses_workspace=bool(assistant_record.get("workspace_attached")),
+                                parent_turn_id=u_turn.turn_id,
+                            )
+                            turn_records[u_turn.turn_id] = dict(user_record)
+                            turn_records[a_turn.turn_id] = dict(assistant_record)
+                        dag.save(self.sessions_dir)
+                        self.sync_flat_session_from_dag(session_id, dag, turn_records=turn_records)
+
+                        tree_snap = dag.serialize_tree_response()
+                        u_sibs = dag.get_siblings(u_turn.turn_id, topic_id=tid)
+                        a_sibs = dag.get_siblings(a_turn.turn_id, topic_id=tid)
+                        dag_meta = {
+                            "topic_id": tid,
+                            "user_turn_id": u_turn.turn_id,
+                            "assistant_turn_id": a_turn.turn_id,
+                            "user_sibling_count": len(u_sibs),
+                            "assistant_sibling_count": len(a_sibs),
+                            "branches": tree_snap.get("branches", []),
+                            "active_path": tree_snap.get("active_path", []),
+                        }
+                        try:
+                            ids = agent_trace_otel.TraceCollector.new_ids()
+                            _trace_collector.record_span(
+                                agent_trace_otel.TraceSpan(
+                                    trace_id=ids["trace_id"],
+                                    span_id=ids["span_id"],
+                                    name="chat.turn",
+                                    span_type="entry_point",
+                                    capability_id="chat.general",
+                                    conversation_id=clean_sid,
+                                    topic_branch_id=tid or "main",
+                                    status="ok",
+                                    started_at=time.time(),
+                                    model_id=str(assistant_record.get("model") or ""),
+                                    intent=u_txt[:240],
+                                    input_redacted=u_txt,
+                                    output_redacted=a_txt,
+                                )
+                            )
+                        except Exception:
+                            _log.debug('ChatJobManager.save_turn_to_session_disk (line 910) suppressed exception', exc_info=True)
                     except Exception:
-                        _log.debug('ChatJobManager.save_turn_to_session_disk (line 910) suppressed exception', exc_info=True)
-            except Exception:
-                _log.debug('ChatJobManager.save_turn_to_session_disk (line 912) suppressed exception', exc_info=True)
+                        _log.debug('ChatJobManager.save_turn_to_session_disk (line 912) suppressed exception', exc_info=True)
+                else:
+                    base = self.sessions_dir.resolve()
+                    sess_file = (base / f"{clean_sid}.json").resolve()
+                    if sess_file.is_relative_to(base):
+                        now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ")
+                        data: Dict[str, Any] = {
+                            "id": session_id,
+                            "title": "Conversation",
+                            "createdAt": now_iso,
+                            "updatedAt": now_iso,
+                            "messages": [],
+                        }
+                        if sess_file.is_file():
+                            try:
+                                existing = json.loads(sess_file.read_text(encoding="utf-8"))
+                                if isinstance(existing, dict):
+                                    data.update(existing)
+                            except Exception:
+                                _log.debug('ChatJobManager.save_turn_to_session_disk (line 848) suppressed exception', exc_info=True)
+                        data.setdefault("messages", [])
+                        msgs = data["messages"]
+                        if not regenerate:
+                            if not msgs or msgs[-1].get("text") != user_record.get("text") or msgs[-1].get("role") != "user":
+                                msgs.append(user_record)
+                        msgs.append(assistant_record)
+                        data["updatedAt"] = now_iso
+                        if data.get("title") in ("Conversation", "New Conversation") or len(msgs) <= 2:
+                            raw_u = user_record.get("text", "")
+                            clean_t = re.sub(r"^[\/\#\*\-\s]+", "", raw_u).strip()
+                            if len(clean_t) > 28:
+                                clean_t = clean_t[:28] + "..."
+                            data["title"] = clean_t or "Conversation"
+                        self._atomic_write_json(sess_file, data)
         except Exception as e:
             append_log(f"[SessionDisk] Error auto-saving session {session_id}: {e}")
         return dag_meta
@@ -5215,17 +5295,19 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._send_json({"success": False, "error": "Either topic_id or turn_id is required."}, status=400)
             return
         try:
-            dag = _chat_job_manager.load_or_migrate_session_dag(session_id, persist_if_migrated=False)
-            if turn_id:
-                dag.switch_to_turn(turn_id, topic_id=topic_id or None)
-            else:
-                target = dag.switch_active_branch(topic_id)
-                if target is None:
-                    self._send_json({"success": False, "error": f"Branch not found: {topic_id}"}, status=404)
-                    return
-            dag.save(_chat_job_manager.sessions_dir)
-            _chat_job_manager.sync_flat_session_from_dag(session_id, dag)
-            self._send_json(dag.serialize_tree_response())
+            with _chat_job_manager.get_session_lock(session_id):
+                dag = _chat_job_manager.load_or_migrate_session_dag(session_id, persist_if_migrated=False)
+                if turn_id:
+                    dag.switch_to_turn(turn_id, topic_id=topic_id or None)
+                else:
+                    target = dag.switch_active_branch(topic_id)
+                    if target is None:
+                        self._send_json({"success": False, "error": f"Branch not found: {topic_id}"}, status=404)
+                        return
+                dag.save(_chat_job_manager.sessions_dir)
+                _chat_job_manager.sync_flat_session_from_dag(session_id, dag)
+                resp = dag.serialize_tree_response()
+            self._send_json(resp)
         except KeyError as exc:
             self._send_json({"success": False, "error": str(exc)}, status=404)
         except ValueError as exc:
@@ -5244,12 +5326,13 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._send_json({"success": False, "error": "turn_id is required to fork a branch."}, status=400)
             return
         try:
-            dag = _chat_job_manager.load_or_migrate_session_dag(session_id, persist_if_migrated=False)
-            new_branch = dag.fork_from_turn(turn_id, label=label or None, activate=True)
-            dag.save(_chat_job_manager.sessions_dir)
-            _chat_job_manager.sync_flat_session_from_dag(session_id, dag)
-            resp = dag.serialize_tree_response()
-            resp["branch"] = new_branch.to_dict()
+            with _chat_job_manager.get_session_lock(session_id):
+                dag = _chat_job_manager.load_or_migrate_session_dag(session_id, persist_if_migrated=False)
+                new_branch = dag.fork_from_turn(turn_id, label=label or None, activate=True)
+                dag.save(_chat_job_manager.sessions_dir)
+                _chat_job_manager.sync_flat_session_from_dag(session_id, dag)
+                resp = dag.serialize_tree_response()
+                resp["branch"] = new_branch.to_dict()
             self._send_json(resp)
         except KeyError as exc:
             self._send_json({"success": False, "error": str(exc)}, status=404)
@@ -5268,12 +5351,13 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._send_json({"success": False, "error": "Updated turn content is required."}, status=400)
             return
         try:
-            dag = _chat_job_manager.load_or_migrate_session_dag(session_id, persist_if_migrated=False)
-            updated_turn = dag.edit_turn_in_place(turn_id, new_content)
-            dag.save(_chat_job_manager.sessions_dir)
-            _chat_job_manager.sync_flat_session_from_dag(session_id, dag)
-            resp = dag.serialize_tree_response()
-            resp["turn"] = updated_turn.to_dict()
+            with _chat_job_manager.get_session_lock(session_id):
+                dag = _chat_job_manager.load_or_migrate_session_dag(session_id, persist_if_migrated=False)
+                updated_turn = dag.edit_turn_in_place(turn_id, new_content)
+                dag.save(_chat_job_manager.sessions_dir)
+                _chat_job_manager.sync_flat_session_from_dag(session_id, dag)
+                resp = dag.serialize_tree_response()
+                resp["turn"] = updated_turn.to_dict()
             self._send_json(resp)
         except KeyError as exc:
             self._send_json({"success": False, "error": str(exc)}, status=404)
@@ -5288,13 +5372,14 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._send_json({"success": False, "error": "Invalid turn delete path."}, status=400)
             return
         try:
-            dag = _chat_job_manager.load_or_migrate_session_dag(session_id, persist_if_migrated=False)
-            reparented_to = dag.delete_turn(turn_id)
-            dag.save(_chat_job_manager.sessions_dir)
-            _chat_job_manager.sync_flat_session_from_dag(session_id, dag)
-            resp = dag.serialize_tree_response()
-            resp["deleted_turn_id"] = turn_id
-            resp["reparented_to"] = reparented_to
+            with _chat_job_manager.get_session_lock(session_id):
+                dag = _chat_job_manager.load_or_migrate_session_dag(session_id, persist_if_migrated=False)
+                reparented_to = dag.delete_turn(turn_id)
+                dag.save(_chat_job_manager.sessions_dir)
+                _chat_job_manager.sync_flat_session_from_dag(session_id, dag)
+                resp = dag.serialize_tree_response()
+                resp["deleted_turn_id"] = turn_id
+                resp["reparented_to"] = reparented_to
             self._send_json(resp)
         except KeyError as exc:
             self._send_json({"success": False, "error": str(exc)}, status=404)
