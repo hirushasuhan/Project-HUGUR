@@ -577,7 +577,7 @@ const fs = require("fs");
 const http = require("http");
 const vm = require("vm");
 
-const src = fs.readFileSync(process.argv[1], "utf8");
+const src = fs.readFileSync(process.env.APP_JS, "utf8").replace(/\r\n/g, "\n");
 const blockMatch = src.match(/let API_BASE = "[^"]+";[\s\S]*?const _bridgeAuth = \(\(\) => \{[\s\S]*?\n\}\)\(\);/);
 if (!blockMatch) {
   throw new Error("Could not extract _bridgeAuth block from desktop/ui/app.js");
@@ -588,14 +588,24 @@ function startRecordingServer() {
   const received = [];
   const server = http.createServer((req, res) => {
     received.push({ url: req.url, headers: { ...req.headers } });
-    res.writeHead(200, { "Content-Type": "application/json" });
+    res.writeHead(200, { "Content-Type": "application/json", "Connection": "close" });
     res.end(JSON.stringify({ ok: true }));
   });
+  server.keepAliveTimeout = 100;
   return new Promise((resolve, reject) => {
     server.on("error", reject);
     server.listen(0, "127.0.0.1", () => {
       resolve({ server, port: server.address().port, received });
     });
+  });
+}
+
+function closeServer(server) {
+  return new Promise((resolve) => {
+    server.close(() => resolve());
+    if (typeof server.closeAllConnections === "function") {
+      server.closeAllConnections();
+    }
   });
 }
 
@@ -622,20 +632,25 @@ function startRecordingServer() {
       context
     );
 
+    const fetchAndDrain = async (...args) => {
+      const resp = await sandboxWindow.fetch(...args);
+      await resp.text();
+    };
+
     // Bridge origin (string) -> receives token
-    await sandboxWindow.fetch(`${bridgeOrigin}/api/status`);
+    await fetchAndDrain(`${bridgeOrigin}/api/status`);
     assert.strictEqual(bridge.received.length, 1);
     assert.strictEqual(bridge.received[0].url, "/api/status");
     assert.strictEqual(bridge.received[0].headers["x-pai-token"], "canary-bridge-token-001");
 
     // Default bridge port (string) -> rewritten to API_BASE and receives token
-    await sandboxWindow.fetch("http://127.0.0.1:8765/api/default-port?x=1");
+    await fetchAndDrain("http://127.0.0.1:8765/api/default-port?x=1");
     assert.strictEqual(bridge.received.length, 2);
     assert.strictEqual(bridge.received[1].url, "/api/default-port?x=1");
     assert.strictEqual(bridge.received[1].headers["x-pai-token"], "canary-bridge-token-001");
 
     // Default bridge port (Request with existing headers) -> rewritten url passed to fetch, preserves custom header & injects token
-    await sandboxWindow.fetch(
+    await fetchAndDrain(
       new Request("http://127.0.0.1:8765/api/from-request", {
         headers: { "X-Custom": "keep-me" },
       })
@@ -646,19 +661,19 @@ function startRecordingServer() {
     assert.strictEqual(bridge.received[2].headers["x-custom"], "keep-me");
 
     // URL instances (both API_BASE and default bridge port) -> receive token
-    await sandboxWindow.fetch(new URL(`${bridgeOrigin}/api/url-instance`));
-    await sandboxWindow.fetch(new URL("http://127.0.0.1:8765/api/url-default"));
+    await fetchAndDrain(new URL(`${bridgeOrigin}/api/url-instance`));
+    await fetchAndDrain(new URL("http://127.0.0.1:8765/api/url-default"));
     assert.strictEqual(bridge.received.length, 5);
     assert.strictEqual(bridge.received[3].headers["x-pai-token"], "canary-bridge-token-001");
     assert.strictEqual(bridge.received[4].url, "/api/url-default");
     assert.strictEqual(bridge.received[4].headers["x-pai-token"], "canary-bridge-token-001");
 
     // Header formats: Headers, header array, plain object (and explicit token preserved)
-    await sandboxWindow.fetch(`${bridgeOrigin}/api/hdr-obj`, { headers: new Headers({ "X-A": "1" }) });
-    await sandboxWindow.fetch(`${bridgeOrigin}/api/hdr-arr`, { headers: [["X-B", "2"]] });
+    await fetchAndDrain(`${bridgeOrigin}/api/hdr-obj`, { headers: new Headers({ "X-A": "1" }) });
+    await fetchAndDrain(`${bridgeOrigin}/api/hdr-arr`, { headers: [["X-B", "2"]] });
     const sharedInit = { headers: { "X-C": "3" } };
-    await sandboxWindow.fetch(`${bridgeOrigin}/api/hdr-plain`, sharedInit);
-    await sandboxWindow.fetch(`${bridgeOrigin}/api/hdr-explicit`, { headers: { "x-pai-token": "custom-tok" } });
+    await fetchAndDrain(`${bridgeOrigin}/api/hdr-plain`, sharedInit);
+    await fetchAndDrain(`${bridgeOrigin}/api/hdr-explicit`, { headers: { "x-pai-token": "custom-tok" } });
     assert.strictEqual(bridge.received[5].headers["x-pai-token"], "canary-bridge-token-001");
     assert.strictEqual(bridge.received[5].headers["x-a"], "1");
     assert.strictEqual(bridge.received[6].headers["x-pai-token"], "canary-bridge-token-001");
@@ -668,13 +683,13 @@ function startRecordingServer() {
     assert.strictEqual(bridge.received[8].headers["x-pai-token"], "custom-tok");
 
     // Negative control: canary server on another loopback port MUST NOT receive X-PAI-Token
-    await sandboxWindow.fetch(`${canaryOrigin}/probe`);
-    await sandboxWindow.fetch(new URL(`${canaryOrigin}/probe-url`));
-    await sandboxWindow.fetch(
+    await fetchAndDrain(`${canaryOrigin}/probe`);
+    await fetchAndDrain(new URL(`${canaryOrigin}/probe-url`));
+    await fetchAndDrain(
       new Request(`${canaryOrigin}/probe-req`, { headers: { "X-Keep": "yes" } })
     );
     // Reusing sharedInit from earlier bridge call must not leak token to canary
-    await sandboxWindow.fetch(`${canaryOrigin}/probe-reused-init`, sharedInit);
+    await fetchAndDrain(`${canaryOrigin}/probe-reused-init`, sharedInit);
     assert.strictEqual(canary.received.length, 4);
     for (const req of canary.received) {
       assert.strictEqual(req.headers["x-pai-token"], undefined, `Token leaked to canary on ${req.url}`);
@@ -743,19 +758,24 @@ function startRecordingServer() {
     await mockWindow.fetch("http://127.0.0.1:8765/api/status");
     assert.strictEqual(hasTokenHeader(calls[calls.length - 1].init), false);
   } finally {
-    await new Promise((r) => bridge.server.close(r));
-    await new Promise((r) => canary.server.close(r));
+    await Promise.all([closeServer(bridge.server), closeServer(canary.server)]);
   }
 })().catch((err) => {
   console.error(err);
   process.exit(1);
 });
 """
+        env = os.environ.copy()
+        env["APP_JS"] = str(app_js_path)
         proc = subprocess.run(
-            [node_bin, "-e", js_harness, str(app_js_path)],
+            [node_bin, "-"],
+            input=js_harness,
+            env=env,
             capture_output=True,
             text=True,
-            timeout=15,
+            encoding="utf-8",
+            errors="replace",
+            timeout=60,
         )
         self.assertEqual(
             proc.returncode,
