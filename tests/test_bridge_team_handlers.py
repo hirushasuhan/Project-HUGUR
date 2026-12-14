@@ -369,9 +369,14 @@ class TestBridgeTeamHandlers(unittest.TestCase):
                 created_threads: List[threading.Thread] = []
                 real_thread = threading.Thread
 
-                def _capture_thread(*args: Any, **kwargs: Any) -> threading.Thread:
-                    thread = real_thread(*args, **kwargs)
-                    created_threads.append(thread)
+                def _capture_thread(
+                    *args: Any,
+                    _real_thread: Any = real_thread,
+                    _threads: List[threading.Thread] = created_threads,
+                    **kwargs: Any,
+                ) -> threading.Thread:
+                    thread = _real_thread(*args, **kwargs)
+                    _threads.append(thread)
                     return thread
 
                 def _cancel_explore(team: _FakeMultiAgentTeam, query: str, project_dir: Optional[Path]) -> Dict[str, Any]:
@@ -415,9 +420,14 @@ class TestBridgeTeamHandlers(unittest.TestCase):
                 created_threads: List[threading.Thread] = []
                 real_thread = threading.Thread
 
-                def _capture_thread(*args: Any, **kwargs: Any) -> threading.Thread:
-                    thread = real_thread(*args, **kwargs)
-                    created_threads.append(thread)
+                def _capture_thread(
+                    *args: Any,
+                    _real_thread: Any = real_thread,
+                    _threads: List[threading.Thread] = created_threads,
+                    **kwargs: Any,
+                ) -> threading.Thread:
+                    thread = _real_thread(*args, **kwargs)
+                    _threads.append(thread)
                     return thread
 
                 def _fail_explore(*args: Any, **kwargs: Any) -> Dict[str, Any]:
