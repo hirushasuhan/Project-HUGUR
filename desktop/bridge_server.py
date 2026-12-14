@@ -11308,10 +11308,31 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             status=status,
         )
 
+    def _drain_small_request_body(self, max_bytes: int = 65536) -> None:
+        """Drain small unread POST bodies before closing so Windows clients receive 401/403/404 instead of TCP RST."""
+        try:
+            length = int(self.headers.get("Content-Length", 0))
+        except ValueError:
+            length = 0
+        if 0 < length <= max_bytes:
+            prev_timeout = None
+            try:
+                prev_timeout = self.connection.gettimeout()
+                self.connection.settimeout(1.0)
+                self.rfile.read(length)
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError, OSError):
+                _log.debug("OpenAILocalHandler: failed draining small request body", exc_info=True)
+            finally:
+                try:
+                    self.connection.settimeout(prev_timeout)
+                except OSError:
+                    _log.debug("OpenAILocalHandler: failed restoring socket timeout", exc_info=True)
+
     def _validate_host(self, started: float, method: str, path: str) -> bool:
         bound_port = self.server.server_address[1]
         host_hdr = self.headers.get("Host", "")
         if not _is_valid_openai_host(host_hdr, bound_port):
+            self._drain_small_request_body()
             msg = "Forbidden: invalid Host header"
             self._owner.record_log(
                 method=method,
@@ -11334,6 +11355,7 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
         if auth_hdr.lower().startswith("bearer "):
             token = auth_hdr[7:].strip()
         if not token or not expected or not hmac.compare_digest(token, expected):
+            self._drain_small_request_body()
             msg = "Incorrect API key provided or missing Authorization: Bearer header."
             self._owner.record_log(
                 method=method,
@@ -11463,6 +11485,7 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
         elif path in ("/v1/embeddings", "/v1/embeddings/"):
             norm_path = "/v1/embeddings"
         else:
+            self._drain_small_request_body()
             msg = f"Unknown endpoint: {path}"
             self._owner.record_log(
                 method="POST",

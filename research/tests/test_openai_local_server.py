@@ -621,8 +621,7 @@ class TestOpenAINativeAdaptersAndEmbeddings(unittest.TestCase):
             conn.putheader("Host", "attacker.example.com")
             conn.putheader("Content-Type", "application/json")
             conn.putheader("Content-Length", str(len(payload)))
-            conn.endheaders()
-            conn.send(payload)
+            conn.endheaders(payload)
             self.assertEqual(conn.getresponse().status, 403)
         finally:
             conn.close()
