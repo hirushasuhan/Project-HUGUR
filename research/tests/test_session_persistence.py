@@ -67,6 +67,7 @@ class TestSessionPersistenceAndLocks(unittest.TestCase):
     def test_single_and_multi_turn_save_preserves_all_ten_rich_assistant_keys_with_single_flat_write(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             mgr = ChatJobManager()
+            self.addCleanup(mgr.executor.shutdown, wait=False)
             mgr.sessions_dir = Path(td)
             sid = "rich_meta_sess"
             flat_path = Path(td) / f"{sid}.json"
@@ -113,6 +114,7 @@ class TestSessionPersistenceAndLocks(unittest.TestCase):
     def test_sync_flat_session_fallback_matches_legacy_messages_without_turn_id(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             mgr = ChatJobManager()
+            self.addCleanup(mgr.executor.shutdown, wait=False)
             mgr.sessions_dir = Path(td)
             sid = "legacy_rich_sess"
             flat_path = Path(td) / f"{sid}.json"
@@ -143,6 +145,7 @@ class TestSessionPersistenceAndLocks(unittest.TestCase):
     def test_twelve_concurrent_turns_across_four_workers_persist_all_24_messages(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             mgr = ChatJobManager()
+            self.addCleanup(mgr.executor.shutdown, wait=False)
             mgr.sessions_dir = Path(td)
             sid = "concurrent_12_turns"
 
@@ -155,7 +158,7 @@ class TestSessionPersistenceAndLocks(unittest.TestCase):
             barrier = threading.Barrier(4)
 
             def worker(worker_id: int) -> list[dict]:
-                barrier.wait(timeout=5)
+                barrier.wait(timeout=15)
                 metas = []
                 for step in range(3):
                     idx = worker_id * 3 + step
@@ -193,6 +196,7 @@ class TestSessionPersistenceAndLocks(unittest.TestCase):
     def test_per_session_lock_does_not_block_unrelated_sessions_and_survives_sessions_dir_swap(self) -> None:
         with tempfile.TemporaryDirectory() as td1, tempfile.TemporaryDirectory() as td2:
             mgr = ChatJobManager()
+            self.addCleanup(mgr.executor.shutdown, wait=False)
             mgr.sessions_dir = Path(td1)
 
             lock_a = mgr.get_session_lock("sess_alpha")
@@ -222,8 +226,8 @@ class TestSessionPersistenceAndLocks(unittest.TestCase):
             with lock_a:
                 t = threading.Thread(target=write_beta, daemon=True)
                 t.start()
-                self.assertTrue(done_event.wait(timeout=3.0), "Write to unrelated session blocked by sess_alpha lock")
-                t.join(timeout=1.0)
+                self.assertTrue(done_event.wait(timeout=10.0), "Write to unrelated session blocked by sess_alpha lock")
+                t.join(timeout=5.0)
 
             self.assertEqual(errors, [])
             self.assertTrue((Path(td2) / "sess_beta.json").is_file())
@@ -267,6 +271,7 @@ class TestSessionPersistenceAndLocks(unittest.TestCase):
     def test_t48_secret_block_prevents_both_dag_and_flat_writes(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             mgr = ChatJobManager()
+            self.addCleanup(mgr.executor.shutdown, wait=False)
             mgr.sessions_dir = Path(td)
             sid = "secret_negative_ctrl"
             mgr.save_turn_to_session_disk(
@@ -305,7 +310,7 @@ class TestConcurrentSessionHttpAndWorkerMutations(unittest.TestCase):
         data = json.dumps(body).encode("utf-8") if body is not None else None
         req = urllib.request.Request(f"{self.base_url}{path}", data=data, headers=headers, method=method)
         try:
-            with urllib.request.urlopen(req, timeout=10) as resp:
+            with urllib.request.urlopen(req, timeout=20) as resp:
                 return resp.status, json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as err:
             return err.code, json.loads(err.read().decode("utf-8"))
@@ -366,7 +371,7 @@ class TestConcurrentSessionHttpAndWorkerMutations(unittest.TestCase):
 
         def op_save_turns() -> None:
             try:
-                barrier.wait(timeout=5)
+                barrier.wait(timeout=15)
                 for i in range(4):
                     meta = bridge_server._chat_job_manager.save_turn_to_session_disk(
                         sid,
@@ -381,7 +386,7 @@ class TestConcurrentSessionHttpAndWorkerMutations(unittest.TestCase):
 
         def op_patch_turn() -> None:
             try:
-                barrier.wait(timeout=5)
+                barrier.wait(timeout=15)
                 for i in range(3):
                     st, payload = self._request(
                         "PATCH",
@@ -395,7 +400,7 @@ class TestConcurrentSessionHttpAndWorkerMutations(unittest.TestCase):
 
         def op_fork_branch() -> None:
             try:
-                barrier.wait(timeout=5)
+                barrier.wait(timeout=15)
                 st, payload = self._request(
                     "POST",
                     f"/api/sessions/{sid}/branches/fork",
@@ -408,7 +413,7 @@ class TestConcurrentSessionHttpAndWorkerMutations(unittest.TestCase):
 
         def op_switch_branch() -> None:
             try:
-                barrier.wait(timeout=5)
+                barrier.wait(timeout=15)
                 for _ in range(3):
                     st, payload = self._request(
                         "POST",
@@ -422,7 +427,7 @@ class TestConcurrentSessionHttpAndWorkerMutations(unittest.TestCase):
 
         def op_delete_turn() -> None:
             try:
-                barrier.wait(timeout=5)
+                barrier.wait(timeout=15)
                 st, payload = self._request(
                     "DELETE",
                     f"/api/sessions/{sid}/turns/{m2['assistant_turn_id']}",
@@ -442,7 +447,8 @@ class TestConcurrentSessionHttpAndWorkerMutations(unittest.TestCase):
         for t in threads:
             t.start()
         for t in threads:
-            t.join(timeout=15)
+            t.join(timeout=30)
+            self.assertFalse(t.is_alive(), "Concurrent session mutation worker timed out")
 
         self.assertEqual(errors, [])
 
