@@ -7,7 +7,6 @@ from __future__ import annotations
 import hashlib
 import http.client
 import json
-import os
 import sys
 import tempfile
 import threading
@@ -25,7 +24,7 @@ for _p in (str(_REPO_ROOT), str(_RESEARCH_DIR)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from desktop import apply_pending_update, bridge_server  # noqa: E402
+from desktop import apply_pending_update, bridge_server
 
 
 def _make_signed_release_zip(tmp_dir: Path, *, version: str = "9.9.1", tamper_sig: bool = False):
