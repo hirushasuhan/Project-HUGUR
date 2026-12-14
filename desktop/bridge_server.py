@@ -23,7 +23,6 @@ import hmac
 import io
 import json
 import logging
-import math
 import os
 import platform
 import re
@@ -89,6 +88,9 @@ def append_log(msg: str) -> None:
         sys.stderr.flush()
     except Exception:
         pass
+
+
+import math
 
 
 def _import_research_module(module_name: str) -> Any:
