@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import shlex
 import socket
 import subprocess
 import sys
@@ -284,7 +285,7 @@ _DISALLOWED_SESSION_INTERPRETERS_AND_SHELLS = frozenset({
     "python", "python3", "py",
     "node", "nodejs", "deno", "bun",
     "bash", "sh", "zsh", "dash", "ksh", "csh", "tcsh", "fish",
-    "cmd", "powershell", "pwsh",
+    "cmd", "powershell", "pwsh", "wsl",
     "perl", "ruby", "php", "lua", "wscript", "cscript", "mshta",
 })
 
@@ -377,15 +378,18 @@ def extract_permission_prefix(command: str) -> str:
     cmd = raw.strip()
     if not cmd or _has_shell_control(raw):
         return ""
-    parts = cmd.split()
+    try:
+        parts = shlex.split(cmd, posix=False)
+    except ValueError:
+        return ""
     if not parts:
         return ""
-    head_raw = parts[0].strip().strip("\"'")
+    head_raw = parts[0].strip().strip("\"'").rstrip(".")
     head_base = head_raw.replace("\\", "/").rsplit("/", 1)[-1].lower()
     head_stem = head_base
     for ext in (".exe", ".cmd", ".bat", ".com", ".ps1"):
         if head_base.endswith(ext):
-            head_stem = head_base[: -len(ext)]
+            head_stem = head_base[: -len(ext)].rstrip(".")
             break
     if not head_stem:
         return ""

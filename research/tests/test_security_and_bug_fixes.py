@@ -684,6 +684,12 @@ class TestTerminalCommandClassifierHardening(unittest.TestCase):
                 "pyw.exe -m pytest",
                 "PYTHON.EXE -c print(1)",
                 "C:\\Python312\\python.exe script.py",
+                '"C:\\Program Files\\Python312\\python.exe" script.py',
+                '"C:\\Program Files\\Python312\\python.exe" -c print(1)',
+                '"C:\\Program Files\\PowerShell\\7\\pwsh.exe" -Command Get-Date',
+                '"C:\\Program Files\\nodejs\\node.exe" app.js',
+                '"C:\\Program Files\\Python312\\python.exe script.py',
+                "python.exe. script.py",
                 "/usr/bin/python3 script.py",
                 "python3.12 script.py",
                 "python3 -m http.server 8000",
@@ -700,6 +706,8 @@ class TestTerminalCommandClassifierHardening(unittest.TestCase):
                 "PowerShell.EXE -NoProfile -Command Get-Date",
                 "pwsh -Command Get-Date",
                 "pwsh.exe -Command Get-Date",
+                "wsl -e id",
+                "wsl.exe -- ls",
             ]
             for cmd in disallowed_cmds:
                 self.assertEqual(
@@ -716,6 +724,7 @@ class TestTerminalCommandClassifierHardening(unittest.TestCase):
                 ("python -m pytest -q", "python -m pytest"),
                 ("python3 -m unittest discover -s tests", "python3 -m unittest"),
                 ("python.exe -m pytest tests/", "python -m pytest"),
+                ('"C:\\Program Files\\Python312\\python.exe" -m pytest -q', "python -m pytest"),
                 ("PY.EXE -m unittest", "py -m unittest"),
             ]
             for cmd, expected_pref in allowed_python_subcommands:
