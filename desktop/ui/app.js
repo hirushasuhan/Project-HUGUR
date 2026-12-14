@@ -6,42 +6,126 @@
 let API_BASE = "http://127.0.0.1:8765";
 
 // Keep loopback bridge token in private IIFE closure scope (never exposed on window)
-// and wrap window.fetch to inject X-PAI-Token and rewrite API_BASE if bound port changes.
+// and wrap window.fetch to inject X-PAI-Token only for API_BASE origin and rewrite default bridge port if bound port changes.
 const _bridgeAuth = (() => {
   let _token = "";
   const _originalFetch = window.fetch;
+  const DEFAULT_BRIDGE_ORIGIN = "http://127.0.0.1:8765";
 
-  window.fetch = async function(resource, init = {}) {
+  function _getBridgeOrigin() {
+    try {
+      const parsed = new URL(API_BASE);
+      return parsed.origin && parsed.origin !== "null" ? parsed.origin : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function _resolveTargetUrl(target) {
+    let raw = "";
+    if (typeof target === "string") {
+      raw = target;
+    } else if (typeof URL !== "undefined" && target instanceof URL) {
+      raw = target.href;
+    } else if (typeof Request !== "undefined" && target instanceof Request) {
+      raw = target.url;
+    } else {
+      return null;
+    }
+    try {
+      const base =
+        typeof window !== "undefined" &&
+        window.location &&
+        typeof window.location.href === "string" &&
+        window.location.href
+          ? window.location.href
+          : undefined;
+      return base ? new URL(raw, base) : new URL(raw);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function _rewriteDefaultBridgeUrl(rawUrl) {
+    const bridgeOrigin = _getBridgeOrigin();
+    if (!bridgeOrigin || bridgeOrigin === DEFAULT_BRIDGE_ORIGIN) {
+      return rawUrl;
+    }
+    try {
+      const parsed = new URL(rawUrl);
+      if (parsed.origin === DEFAULT_BRIDGE_ORIGIN) {
+        return `${bridgeOrigin}${parsed.pathname}${parsed.search}${parsed.hash}`;
+      }
+    } catch (_) {
+      return rawUrl;
+    }
+    return rawUrl;
+  }
+
+  function _isBridgeTarget(target) {
+    const bridgeOrigin = _getBridgeOrigin();
+    if (!bridgeOrigin) {
+      return false;
+    }
+    const resolved = _resolveTargetUrl(target);
+    if (!resolved || !resolved.origin || resolved.origin === "null") {
+      return false;
+    }
+    return resolved.origin === bridgeOrigin;
+  }
+
+  window.fetch = async function(resource, init) {
     let url = resource;
     if (typeof resource === "string") {
-      if (resource.startsWith("http://127.0.0.1:8765")) {
-        url = resource.replace("http://127.0.0.1:8765", API_BASE);
+      url = _rewriteDefaultBridgeUrl(resource);
+    } else if (typeof URL !== "undefined" && resource instanceof URL) {
+      const rewritten = _rewriteDefaultBridgeUrl(resource.href);
+      if (rewritten !== resource.href) {
+        url = new URL(rewritten);
       }
-    } else if (resource instanceof Request) {
-      let reqUrl = resource.url;
-      if (reqUrl.startsWith("http://127.0.0.1:8765")) {
-        reqUrl = reqUrl.replace("http://127.0.0.1:8765", API_BASE);
-        resource = new Request(reqUrl, resource);
+    } else if (typeof Request !== "undefined" && resource instanceof Request) {
+      const reqUrl = _rewriteDefaultBridgeUrl(resource.url);
+      if (reqUrl !== resource.url) {
+        url = new Request(reqUrl, resource);
       }
     }
-    init = init || {};
-    init.headers = init.headers || {};
-    if (_token) {
-      if (init.headers instanceof Headers) {
-        if (!init.headers.has("X-PAI-Token")) {
-          init.headers.set("X-PAI-Token", _token);
+
+    if (_token && _isBridgeTarget(url)) {
+      const nextInit = init ? { ...init } : {};
+      const existingHeaders = nextInit.headers;
+      if (existingHeaders instanceof Headers) {
+        const headers = new Headers(existingHeaders);
+        if (!headers.has("X-PAI-Token")) {
+          headers.set("X-PAI-Token", _token);
         }
-      } else if (Array.isArray(init.headers)) {
-        if (!init.headers.some(([k]) => k.toLowerCase() === "x-pai-token")) {
-          init.headers.push(["X-PAI-Token", _token]);
+        nextInit.headers = headers;
+      } else if (Array.isArray(existingHeaders)) {
+        const headers = existingHeaders.slice();
+        if (!headers.some(([k]) => String(k).toLowerCase() === "x-pai-token")) {
+          headers.push(["X-PAI-Token", _token]);
         }
+        nextInit.headers = headers;
+      } else if (existingHeaders && typeof existingHeaders === "object") {
+        const headers = { ...existingHeaders };
+        if (!Object.keys(headers).some((k) => k.toLowerCase() === "x-pai-token")) {
+          headers["X-PAI-Token"] = _token;
+        }
+        nextInit.headers = headers;
+      } else if (typeof Request !== "undefined" && url instanceof Request) {
+        const headers = new Headers(url.headers);
+        if (!headers.has("X-PAI-Token")) {
+          headers.set("X-PAI-Token", _token);
+        }
+        nextInit.headers = headers;
       } else {
-        if (!init.headers["X-PAI-Token"] && !init.headers["x-pai-token"]) {
-          init.headers["X-PAI-Token"] = _token;
-        }
+        nextInit.headers = { "X-PAI-Token": _token };
       }
+      return _originalFetch.call(this, url, nextInit);
     }
-    return _originalFetch.call(this, url, init);
+
+    return init === undefined
+      ? _originalFetch.call(this, url)
+      : _originalFetch.call(this, url, init);
   };
 
   return Object.freeze({
