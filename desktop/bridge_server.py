@@ -182,6 +182,7 @@ def redact_diagnostics_text(text: str, extra_secrets: Optional[List[str]] = None
     try:
         home_str = str(Path.home())
         if home_str and len(home_str) > 1:
+            out = out.replace(home_str.replace("\\", "\\\\"), "~")
             out = out.replace(home_str, "~")
             out = out.replace(home_str.replace("\\", "/"), "~")
             out = out.replace(home_str.replace("/", "\\"), "~")
@@ -7505,7 +7506,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     break
                 # Detect peer disconnect promptly without waiting for next keepalive
                 try:
-                    rlist, _, _ = select.select([self.connection], [], [], 0)
+                    rlist, _, xlist = select.select([self.connection], [], [self.connection], 0)
+                    if xlist:
+                        break
                     if rlist:
                         peek = self.connection.recv(1, socket.MSG_PEEK)
                         if not peek:

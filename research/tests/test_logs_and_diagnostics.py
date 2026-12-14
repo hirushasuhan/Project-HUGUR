@@ -267,10 +267,12 @@ class TestLogsAndDiagnosticsBundle(unittest.TestCase):
 
     def test_redact_diagnostics_text_strips_windows_and_posix_home_paths(self):
         win_path = "".join(["C:", "\\Users\\", "alice_dev", "\\.pai\\logs\\bridge.log"])
+        win_escaped = "".join(["C:", "\\\\Users\\\\", "dave_dev", "\\\\.pai\\\\logs\\\\bridge.log"])
         mac_path = "".join(["/Users/", "bob_dev", "/workspace/app.py"])
         lin_path = "".join(["/home/", "carol_dev", "/.pai/config.json"])
-        out = redact_diagnostics_text(f"{win_path} | {mac_path} | {lin_path}")
+        out = redact_diagnostics_text(f"{win_path} | {win_escaped} | {mac_path} | {lin_path}")
         self.assertNotIn("alice_dev", out)
+        self.assertNotIn("dave_dev", out)
         self.assertNotIn("bob_dev", out)
         self.assertNotIn("carol_dev", out)
         self.assertIn("~", out)
