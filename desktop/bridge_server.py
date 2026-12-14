@@ -10714,8 +10714,39 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             self._emit_cors_headers()
             self.end_headers()
             self.wfile.write(raw)
+            self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
             pass
+
+    def _drain_small_request_body(self, max_bytes: int = 65536) -> None:
+        """Drain a small unread request body before sending an early error response.
+
+        On Windows (Winsock2), closing a socket while unread request bytes remain
+        in the receive buffer emits a TCP RST (WSAECONNRESET) that can discard
+        the HTTP 401/403/415 response before the client reads it.
+        """
+        if getattr(self, "_body_consumed", False):
+            return
+        try:
+            length = int(self.headers.get("Content-Length", 0))
+        except ValueError:
+            return
+        if length <= 0 or length > max_bytes:
+            return
+        self._body_consumed = True
+        prev_timeout = None
+        try:
+            prev_timeout = self.connection.gettimeout()
+            if prev_timeout is None or prev_timeout > 0.5:
+                self.connection.settimeout(0.5)
+            self.rfile.read(length)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError, OSError):
+            pass
+        finally:
+            try:
+                self.connection.settimeout(prev_timeout)
+            except OSError:
+                pass
 
     def _send_openai_error(
         self,
@@ -10725,6 +10756,8 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
         code: Optional[str] = None,
         param: Optional[str] = None,
     ) -> None:
+        if getattr(self, "command", "") in ("POST", "PUT", "PATCH") and status != 413:
+            self._drain_small_request_body()
         self._send_openai_json(
             {
                 "error": {
@@ -10977,6 +11010,7 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             return
 
         try:
+            self._body_consumed = True
             raw_body = self.rfile.read(length).decode("utf-8") if length > 0 else "{}"
             body = json.loads(raw_body)
             if not isinstance(body, dict):

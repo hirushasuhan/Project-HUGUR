@@ -15075,7 +15075,7 @@ const _devServerState = {
   host: "127.0.0.1",
   port: 1234,
   baseUrl: "http://127.0.0.1:1234/v1",
-  requireAuth: false,
+  requireAuth: true,
   apiKey: "",
   apiKeyMasked: "sk-hugur-••••••••",
   corsEnabled: false,

@@ -364,6 +364,7 @@ class TestOpenAILocalServer(unittest.TestCase):
             urllib.request.urlopen(req_disabled, timeout=5)
         self.assertEqual(ctx_dis.exception.code, 403)
         self.assertIsNone(ctx_dis.exception.headers.get("Access-Control-Allow-Origin"))
+        ctx_dis.exception.close()
 
         # Enable CORS -> untrusted origins MUST still be rejected with 403 and no ACAO
         self.srv.update_config({"cors_enabled": True})
@@ -384,6 +385,7 @@ class TestOpenAILocalServer(unittest.TestCase):
                 urllib.request.urlopen(opt_bad, timeout=5)
             self.assertEqual(octx.exception.code, 403, f"OPTIONS should reject {bad_origin}")
             self.assertIsNone(octx.exception.headers.get("Access-Control-Allow-Origin"))
+            octx.exception.close()
 
             get_bad = urllib.request.Request(
                 f"http://127.0.0.1:{self.port}/v1/models",
@@ -393,6 +395,7 @@ class TestOpenAILocalServer(unittest.TestCase):
                 urllib.request.urlopen(get_bad, timeout=5)
             self.assertEqual(gctx.exception.code, 403, f"GET should reject {bad_origin}")
             self.assertIsNone(gctx.exception.headers.get("Access-Control-Allow-Origin"))
+            gctx.exception.close()
 
         # Loopback origins (localhost, 127.0.0.1, [::1]) are reflected when cors_enabled=True
         for good_origin in (
@@ -437,6 +440,7 @@ class TestOpenAILocalServer(unittest.TestCase):
             urllib.request.urlopen(req_unauth, timeout=5)
         self.assertEqual(ctx1.exception.code, 401)
         self.assertIsNone(ctx1.exception.headers.get("Access-Control-Allow-Origin"))
+        ctx1.exception.close()
 
         # Cross-origin text/plain POST with auth -> 403 (Origin rejected)
         req_cross = urllib.request.Request(
@@ -453,6 +457,7 @@ class TestOpenAILocalServer(unittest.TestCase):
             urllib.request.urlopen(req_cross, timeout=5)
         self.assertEqual(ctx2.exception.code, 403)
         self.assertIsNone(ctx2.exception.headers.get("Access-Control-Allow-Origin"))
+        ctx2.exception.close()
 
         # Same-host non-JSON POST (text/plain or missing Content-Type) with auth -> 415
         for bad_headers in (
@@ -469,6 +474,7 @@ class TestOpenAILocalServer(unittest.TestCase):
                 urllib.request.urlopen(req_ct, timeout=5)
             self.assertEqual(ctx3.exception.code, 415)
             err_json = json.loads(ctx3.exception.read().decode("utf-8"))
+            ctx3.exception.close()
             self.assertEqual(err_json["error"]["code"], "unsupported_media_type")
 
     def test_route_isolation_and_host_rebinding_guard(self):
