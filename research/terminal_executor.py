@@ -17,9 +17,12 @@ Error handling convention: assessment functions (`assess_terminal_command`,
 
 from __future__ import annotations
 
+import collections
 import json
 import logging
+import os
 import re
+import signal
 import socket
 import subprocess
 import sys
@@ -398,44 +401,101 @@ def start_dev_server_task(
         }
         if sys.platform == "win32":
             kwargs["creationflags"] = _NO_WINDOW
+        else:
+            kwargs["start_new_session"] = True
         proc = subprocess.Popen(argv, **kwargs)
 
-        lines: List[str] = []
+        lines: collections.deque[str] = collections.deque(maxlen=200)
+        server_lock = threading.Lock()
+        url_state: Dict[str, str] = {"url": ""}
+        url_evt = threading.Event()
         done_evt = threading.Event()
+        wake_evt = threading.Event()
 
         def _reader() -> None:
             try:
                 if proc.stdout:
                     for raw_ln in proc.stdout:
-                        lines.append(raw_ln.rstrip("\r\n"))
-                        if len(lines) >= 80:
-                            break
+                        line = raw_ln.rstrip("\r\n")
+                        captured_now = False
+                        with server_lock:
+                            lines.append(line)
+                            need_url = not url_state["url"]
+                        if need_url:
+                            m_url = _DEV_URL_RE.search(line)
+                            if m_url:
+                                candidate = _normalize_dev_url(m_url.group(0))
+                                if candidate:
+                                    with server_lock:
+                                        if not url_state["url"]:
+                                            url_state["url"] = candidate
+                                            captured_now = True
+                        if captured_now:
+                            url_evt.set()
+                            wake_evt.set()
             except Exception:
                 _log.debug("dev server stdout reader error", exc_info=True)
             finally:
+                if proc.stdout:
+                    try:
+                        proc.stdout.close()
+                    except Exception:
+                        _log.debug("dev server stdout close error", exc_info=True)
                 done_evt.set()
+                wake_evt.set()
 
         t = threading.Thread(target=_reader, daemon=True)
         t.start()
 
         deadline = time.monotonic() + max(1.2, min(startup_wait, 4.5))
         detected_url = ""
-        while time.monotonic() < deadline:
-            if done_evt.wait(timeout=0.45):
+        while True:
+            with server_lock:
+                detected_url = url_state["url"]
+                snapshot = list(lines)
+            if detected_url:
                 break
-            detected_url = _detect_descendant_listening_url(proc.pid, "\n".join(lines), work_dir)
+            if done_evt.is_set():
+                detected_url = _detect_descendant_listening_url(proc.pid, "\n".join(snapshot), work_dir)
+                break
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            wake_evt.wait(timeout=min(0.45, remaining))
+            with server_lock:
+                detected_url = url_state["url"]
+                snapshot = list(lines)
+            if detected_url:
+                break
+            if done_evt.is_set():
+                detected_url = _detect_descendant_listening_url(proc.pid, "\n".join(snapshot), work_dir)
+                break
+            detected_url = _detect_descendant_listening_url(proc.pid, "\n".join(snapshot), work_dir)
             if detected_url:
                 break
 
-        raw_out = "\n".join(lines[-25:])
+        with server_lock:
+            if not detected_url:
+                detected_url = url_state["url"]
+            elif not url_state["url"]:
+                url_state["url"] = detected_url
+            snapshot = list(lines)
+
+        full_out = "\n".join(snapshot)
+        raw_out = "\n".join(snapshot[-25:])
         if not detected_url and proc.poll() is None:
-            detected_url = _detect_descendant_listening_url(proc.pid, raw_out, work_dir)
+            detected_url = _detect_descendant_listening_url(proc.pid, full_out, work_dir)
+            if detected_url:
+                with server_lock:
+                    if not url_state["url"]:
+                        url_state["url"] = detected_url
 
         clean_out = _sanitize_output(raw_out, max_chars=2500)
         rc = proc.poll()
         preview_info = inspect_loopback_web_preview(detected_url) if detected_url else {}
 
         if rc is not None and rc != 0:
+            t.join(timeout=0.5)
             return {
                 "success": False,
                 "kind": "terminal",
@@ -461,7 +521,10 @@ def start_dev_server_task(
                 "command": command,
                 "cwd": str(work_dir),
                 "url": detected_url,
+                "url_state": url_state,
+                "lock": server_lock,
                 "lines": lines,
+                "reader_thread": t,
                 "started_at": time.time(),
             }
 
@@ -501,14 +564,29 @@ def get_dev_server_status(server_id: str) -> Dict[str, Any]:
         return {"success": False, "error": f"Dev server '{server_id}' not found."}
     proc = rec["proc"]
     running = proc.poll() is None
-    raw_out = "\n".join(list(rec.get("lines") or [])[-25:])
-    url = rec.get("url") or ""
+    server_lock = rec.get("lock")
+    url_state = rec.get("url_state")
+    if server_lock is not None:
+        with server_lock:
+            snapshot = list(rec.get("lines") or ())
+            captured_url = (url_state.get("url") or "") if isinstance(url_state, dict) else ""
+    else:
+        snapshot = list(rec.get("lines") or ())
+        captured_url = (url_state.get("url") or "") if isinstance(url_state, dict) else ""
+
+    full_out = "\n".join(snapshot)
+    raw_out = "\n".join(snapshot[-25:])
+    url = captured_url or rec.get("url") or ""
     if running and not url:
-        url = _detect_descendant_listening_url(rec["pid"], raw_out, Path(rec["cwd"]))
-        if url:
-            with _DEV_SERVER_LOCK:
-                if server_id in _ACTIVE_DEV_SERVERS:
-                    _ACTIVE_DEV_SERVERS[server_id]["url"] = url
+        url = _detect_descendant_listening_url(rec["pid"], full_out, Path(rec["cwd"]))
+    if url:
+        if server_lock is not None and isinstance(url_state, dict):
+            with server_lock:
+                if not url_state.get("url"):
+                    url_state["url"] = url
+        with _DEV_SERVER_LOCK:
+            if server_id in _ACTIVE_DEV_SERVERS:
+                _ACTIVE_DEV_SERVERS[server_id]["url"] = url
     preview = inspect_loopback_web_preview(url) if (running and url) else {}
     return {
         "success": True,
@@ -535,11 +613,27 @@ def stop_dev_server(server_id: str) -> Dict[str, Any]:
                     **no_window_kwargs({"capture_output": True, "timeout": 4.0, "check": False}),
                 )
             else:
-                proc.terminate()
+                try:
+                    os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+                except Exception:
+                    _log.debug("dev server killpg SIGTERM failed; falling back to proc.terminate()", exc_info=True)
+                    proc.terminate()
                 try:
                     proc.wait(timeout=3.0)
                 except Exception:
-                    proc.kill()
+                    _log.debug("dev server did not exit after SIGTERM; escalating to SIGKILL", exc_info=True)
+                    try:
+                        os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                    except Exception:
+                        _log.debug("dev server killpg SIGKILL failed; falling back to proc.kill()", exc_info=True)
+                        proc.kill()
+                    try:
+                        proc.wait(timeout=2.0)
+                    except Exception:
+                        _log.debug("dev server wait after SIGKILL timed out", exc_info=True)
+        reader_thread = rec.get("reader_thread")
+        if isinstance(reader_thread, threading.Thread) and reader_thread.is_alive():
+            reader_thread.join(timeout=1.0)
         return {"success": True, "server_id": server_id, "summary": f"Stopped dev server `{rec['command']}`."}
     except Exception as exc:
         return {"success": False, "error": str(exc)}
@@ -550,16 +644,26 @@ def list_dev_servers() -> List[Dict[str, Any]]:
         dead = [k for k, v in _ACTIVE_DEV_SERVERS.items() if v["proc"].poll() is not None]
         for dk in dead:
             _ACTIVE_DEV_SERVERS.pop(dk, None)
-        return [
+        records = list(_ACTIVE_DEV_SERVERS.values())
+    result: List[Dict[str, Any]] = []
+    for v in records:
+        server_lock = v.get("lock")
+        url_state = v.get("url_state")
+        if server_lock is not None and isinstance(url_state, dict):
+            with server_lock:
+                url = url_state.get("url") or v.get("url") or ""
+        else:
+            url = v.get("url") or ""
+        result.append(
             {
                 "server_id": v["server_id"],
                 "pid": v["pid"],
                 "command": v["command"],
                 "cwd": v["cwd"],
-                "url": v["url"],
+                "url": url,
             }
-            for v in _ACTIVE_DEV_SERVERS.values()
-        ]
+        )
+    return result
 
 
 def run_terminal_task(
