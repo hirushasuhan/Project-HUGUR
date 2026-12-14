@@ -381,7 +381,11 @@ def extract_permission_prefix(command: str) -> str:
         return ""
     head_raw = parts[0].strip().strip("\"'")
     head_base = head_raw.replace("\\", "/").rsplit("/", 1)[-1].lower()
-    head_stem = head_base[:-4] if head_base.endswith(".exe") else head_base
+    head_stem = head_base
+    for ext in (".exe", ".cmd", ".bat", ".com", ".ps1"):
+        if head_base.endswith(ext):
+            head_stem = head_base[: -len(ext)]
+            break
     if not head_stem:
         return ""
     if _PYTHON_INTERPRETER_RE.fullmatch(head_stem):

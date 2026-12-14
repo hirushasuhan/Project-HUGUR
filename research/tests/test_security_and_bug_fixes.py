@@ -615,7 +615,7 @@ class TestTerminalCommandClassifierHardening(unittest.TestCase):
             self.assertEqual(tier, "confirm_required", f"Expected confirm_required for {cmd!r}")
 
     def test_git_log_output_and_branch_delete_blocked_end_to_end_in_repo(self) -> None:
-        with tempfile.TemporaryDirectory() as td:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
             repo_dir = Path(td)
             subprocess.run(["git", "init"], cwd=str(repo_dir), check=True, capture_output=True)
             subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=str(repo_dir), check=True, capture_output=True)
@@ -676,6 +676,7 @@ class TestTerminalCommandClassifierHardening(unittest.TestCase):
                 "python3 benign_script.py",
                 "py script.py",
                 "python.exe benign_script.py",
+                "python.bat script.py",
                 "PYTHON.EXE -c print(1)",
                 "C:\\Python312\\python.exe script.py",
                 "/usr/bin/python3 script.py",
@@ -684,10 +685,12 @@ class TestTerminalCommandClassifierHardening(unittest.TestCase):
                 "python -m pip install foo",
                 "node app.js",
                 "node.exe -e 1",
+                "node.cmd app.js",
                 "bash -c id",
                 "sh script.sh",
                 "cmd /c dir",
                 "cmd.exe /c dir",
+                "cmd.bat /c dir",
                 "powershell -Command Get-Date",
                 "PowerShell.EXE -NoProfile -Command Get-Date",
                 "pwsh -Command Get-Date",
