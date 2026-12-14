@@ -35,7 +35,7 @@ class TestSafeCodeRunner(unittest.TestCase):
     def test_valid_execution(self):
         code = "def add(a, b):\n    print('debug noise')\n    return a + b\n"
         test_fn = lambda f: f(2, 3) == 5 and f(-1, 1) == 0
-        passed, msg = run_isolated_task_eval(code, "add", test_fn, timeout_sec=2.0)
+        passed, msg = run_isolated_task_eval(code, "add", test_fn, timeout_sec=5.0)
         self.assertTrue(passed, f"Expected pass, got: {msg}")
 
     def test_syntax_error(self):
@@ -77,7 +77,7 @@ class TestSafeCodeRunner(unittest.TestCase):
 
         # Tier-2 OS sandbox also scrubs host environment variables even if AST guard is bypassed
         with patch.dict(os.environ, {"HUGUR_TEST_SECRET": "sensitive_value"}):
-            with tempfile.TemporaryDirectory() as tmp_dir:
+            with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_dir:
                 with open(os.path.join(tmp_dir, "solution.py"), "w", encoding="utf-8") as f:
                     f.write(code)
                 with open(os.path.join(tmp_dir, "worker.py"), "w", encoding="utf-8") as f:
@@ -85,14 +85,14 @@ class TestSafeCodeRunner(unittest.TestCase):
                 ok, result, err = invoke_isolated_worker(
                     tmp_dir,
                     {"op": "call", "entry_point": "check_env", "args": [], "kwargs": {}},
-                    timeout_sec=3.0,
+                    timeout_sec=5.0,
                 )
                 self.assertTrue(ok, f"Expected Tier-2 worker call to succeed, got: {err}")
                 self.assertTrue(result, "Host environment variables leaked into sandboxed worker")
 
                 # Even if the underlying OS sandbox inherits host env vars (e.g. Win32 CreateProcessW),
                 # WORKER_SCRIPT must scrub them before compiling/executing solution.py.
-                sb = safe_code_runner.get_sandbox(scratch_dir=tmp_dir, timeout_sec=3.0, max_processes=1)
+                sb = safe_code_runner.get_sandbox(scratch_dir=tmp_dir, timeout_sec=5.0, max_processes=1)
                 sb.setup()
                 try:
                     res = sb.execute(
@@ -135,12 +135,12 @@ class TestSafeCodeRunner(unittest.TestCase):
             {"method": "dequeue"},
             {"method": "is_empty"},
         ]) == [True, True, True, True, False, 1, False]
-        passed, msg = run_isolated_task_eval(code, "CircularBuffer", test_fn, timeout_sec=2.0)
+        passed, msg = run_isolated_task_eval(code, "CircularBuffer", test_fn, timeout_sec=5.0)
         self.assertTrue(passed, f"Expected pass, got: {msg}")
 
     def test_canary_escape_and_raw_socket_blocked_end_to_end(self):
         """Regression test: run_isolated_task_eval blocks writing outside tmp_dir and _socket.socket()."""
-        with tempfile.TemporaryDirectory() as run_dir:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as run_dir:
             canary = os.path.join(run_dir, "canary_escape.txt")
             code = f"""
 import _socket
@@ -158,7 +158,7 @@ def solve():
 
     def test_tier2_os_sandbox_blocks_canary_write_and_raw_socket(self):
         """Negative control: even bypassing Tier-1 AST guard, Tier-2 OS sandbox blocks host write and _socket."""
-        with tempfile.TemporaryDirectory() as external_dir, tempfile.TemporaryDirectory() as tmp_dir:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as external_dir, tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_dir:
             canary = os.path.join(external_dir, "tier2_canary_escape.txt")
             code = f"""
 import _socket

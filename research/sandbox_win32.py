@@ -572,6 +572,9 @@ class Win32Sandbox:
 
         if timed_out:
             self.k32.TerminateJobObject(self.hJob, 99)
+            # TerminateJobObject is asynchronous; wait briefly for process teardown
+            # so open handles (e.g. cwd on scratch_dir) are released before cleanup.
+            self.k32.WaitForSingleObject(pi.hProcess, 2000)
             exit_code = 99
         else:
             raw_code = wintypes.DWORD()
@@ -626,7 +629,7 @@ class Win32Sandbox:
                 _log.debug("sandbox: stderr file read failed", exc_info=True)
 
         # Determine status
-        if timed_out:
+        if timed_out or exit_code in (1816, 0xC0000044):
             status = "timeout"
         elif exit_code == 0:
             status = "ok"

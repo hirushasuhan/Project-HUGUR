@@ -452,7 +452,7 @@ def run_isolated_task_eval(
             return False, f"SyntaxError: {details}"
         return False, f"AST guard rejected code: {details}"
 
-    with tempfile.TemporaryDirectory() as tmp_dir:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_dir:
         # Write solution
         sol_path = os.path.join(tmp_dir, "solution.py")
         with open(sol_path, "w", encoding="utf-8") as f:

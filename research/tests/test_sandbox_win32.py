@@ -523,6 +523,74 @@ class TestWin32PipeDraining(unittest.TestCase):
             self.assertEqual(len(res.stdout), 65536)
             self.assertLess(elapsed, 1.5)
 
+    def test_job_object_cpu_quota_exit_classified_as_timeout(self):
+        """Regression: Job Object PerProcessUserTimeLimit exit (ERROR_NOT_ENOUGH_QUOTA 1816) must report status='timeout'."""
+        import ctypes
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory(prefix="pai_win32_cpu_quota_test_") as td:
+            script_path = os.path.join(td, "cpu_loop.py")
+            with open(script_path, "w", encoding="utf-8") as f:
+                f.write("while True: pass\n")
+
+            class CpuQuotaK32:
+                def CreatePipe(self, *args):
+                    return 1
+
+                def SetHandleInformation(self, *args):
+                    return 1
+
+                def InitializeProcThreadAttributeList(self, buf, count, flags, size_ptr):
+                    if buf is None:
+                        ctypes.cast(size_ptr, ctypes.POINTER(ctypes.c_uint32)).contents.value = 64
+                    return 1
+
+                def UpdateProcThreadAttribute(self, *args):
+                    return 1
+
+                def CreateProcessW(self, *args):
+                    return 1
+
+                def AssignProcessToJobObject(self, *args):
+                    return 1
+
+                def ResumeThread(self, *args):
+                    return 1
+
+                def PeekNamedPipe(self, h_read, buf, buf_size, read_ptr, avail_ptr, left_ptr):
+                    ctypes.cast(avail_ptr, ctypes.POINTER(ctypes.c_uint32)).contents.value = 0
+                    return 1
+
+                def ReadFile(self, *args):
+                    return 0
+
+                def WaitForSingleObject(self, proc, ms):
+                    # Kernel terminated process due to PerProcessUserTimeLimit before wall-clock poll fired
+                    return 0  # WAIT_OBJECT_0
+
+                def TerminateJobObject(self, *args):
+                    return 1
+
+                def GetExitCodeProcess(self, proc, code_ptr):
+                    ctypes.cast(code_ptr, ctypes.POINTER(ctypes.c_uint32)).contents.value = 1816  # ERROR_NOT_ENOUGH_QUOTA
+                    return 1
+
+                def CloseHandle(self, handle):
+                    return 1
+
+                def DeleteProcThreadAttributeList(self, buf):
+                    return 1
+
+                def LocalFree(self, ptr):
+                    return 0
+
+            sb = self._make_mocked_sandbox(td, CpuQuotaK32(), timeout_sec=1.0, max_output_bytes=65536)
+            with mock.patch("sandbox_win32.ensure_sandbox_runtime", return_value="python.exe"):
+                res = sb.execute(script_path)
+
+            self.assertEqual(res.status, "timeout")
+            self.assertEqual(res.exit_code, 1816)
+
 
 if __name__ == "__main__":
     unittest.main()
