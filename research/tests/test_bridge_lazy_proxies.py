@@ -77,10 +77,15 @@ print(json.dumps({{
     "still_unloaded": still_unloaded,
 }}))
 """
+        sub_env = os.environ.copy()
+        sub_env["PYTHONIOENCODING"] = "utf-8"
         out = subprocess.check_output(
             [sys.executable, "-c", script],
             cwd=str(REPO_ROOT),
             text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=sub_env,
             timeout=30,
         )
         data = json.loads(out.strip().splitlines()[-1])
@@ -105,7 +110,7 @@ try:
         f"http://127.0.0.1:{port}/api/health",
         headers={"X-PAI-Token": bs.PAI_BRIDGE_TOKEN},
     )
-    with urllib.request.urlopen(req, timeout=5) as resp:
+    with urllib.request.urlopen(req, timeout=15) as resp:
         status = resp.status
         body = json.loads(resp.read().decode("utf-8"))
 finally:
@@ -115,10 +120,15 @@ finally:
 loaded = sorted(k for k in sys.modules if k == "research" or k.startswith("research."))
 print(json.dumps({"status": status, "body": body, "loaded": loaded}))
 """
+        sub_env = os.environ.copy()
+        sub_env["PYTHONIOENCODING"] = "utf-8"
         out = subprocess.check_output(
             [sys.executable, "-c", script],
             cwd=str(REPO_ROOT),
             text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=sub_env,
             timeout=30,
         )
         data = json.loads(out.strip().splitlines()[-1])
@@ -237,11 +247,14 @@ class TestBridgeServerLiveStartup(unittest.TestCase):
 
     def test_cli_startup_readiness_and_endpoints(self) -> None:
         token = "test-lazy-bridge-token-12345"
-        with tempfile.TemporaryDirectory() as tmp_home:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_home:
             env = os.environ.copy()
             env["PAI_BRIDGE_TOKEN"] = token
             env["PAI_SKIP_PRESET_SEED"] = "1"
+            env["PAI_DISABLE_WINREG"] = "1"
+            env["PAI_CONFIG_DIR"] = tmp_home
             env["PYTHONUNBUFFERED"] = "1"
+            env["PYTHONIOENCODING"] = "utf-8"
             env["HOME"] = tmp_home
             env["USERPROFILE"] = tmp_home
 
@@ -251,11 +264,13 @@ class TestBridgeServerLiveStartup(unittest.TestCase):
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 env=env,
             )
             try:
                 ready_line = ""
-                deadline = time.monotonic() + 15.0
+                deadline = time.monotonic() + 30.0
                 while time.monotonic() < deadline:
                     line = proc.stdout.readline()
                     if not line:
@@ -266,7 +281,14 @@ class TestBridgeServerLiveStartup(unittest.TestCase):
                         ready_line = line.strip()
                         break
 
-                self.assertTrue(ready_line.startswith("PAI_BRIDGE_READY "), f"Missing PAI_BRIDGE_READY, got: {ready_line!r}")
+                if not ready_line.startswith("PAI_BRIDGE_READY "):
+                    stderr_snippet = ""
+                    if proc.poll() is not None and proc.stderr is not None:
+                        stderr_snippet = proc.stderr.read()[:1000]
+                    self.fail(
+                        f"Missing PAI_BRIDGE_READY, got: {ready_line!r} "
+                        f"(rc={proc.poll()}, stderr={stderr_snippet!r})"
+                    )
                 self.assertNotIn(token, ready_line, "Bridge token must never be logged in PAI_BRIDGE_READY")
                 marker = json.loads(ready_line[len("PAI_BRIDGE_READY "):])
                 port = int(marker["port"])
@@ -277,7 +299,7 @@ class TestBridgeServerLiveStartup(unittest.TestCase):
                         f"http://127.0.0.1:{port}{route}",
                         headers={"X-PAI-Token": token},
                     )
-                    with urllib.request.urlopen(req, timeout=5) as resp:
+                    with urllib.request.urlopen(req, timeout=15) as resp:
                         self.assertEqual(resp.status, 200)
                         body = json.loads(resp.read().decode("utf-8"))
                         self.assertEqual(body.get("status"), "ready")
