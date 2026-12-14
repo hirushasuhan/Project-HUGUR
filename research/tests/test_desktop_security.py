@@ -690,6 +690,29 @@ class TestUpdaterSecurity(unittest.TestCase):
                 self.assertTrue(check_and_apply_pending())
             self.assertEqual((hugur_dir / "VERSION").read_text(encoding="utf-8").strip(), "1.5.4")
 
+    def test_update_manager_verify_staged_rejects_spoofed_zip_bomb(self):
+        spoofed_zip_bytes = _build_spoofed_zip([
+            ("manifest.json", b'{"format":1,"version":"9.9.9","files":{}}', None),
+            ("manifest.sig", b"A" * 64, None),
+            ("ui/app.js", b"Z" * (512 * 1024), 100),
+        ])
+        with tempfile.TemporaryDirectory() as td:
+            hugur_dir = Path(td) / "Programs" / "HUGUR"
+            trust_dir = hugur_dir / "research"
+            trust_dir.mkdir(parents=True, exist_ok=True)
+            (trust_dir / "trust.json").write_text(
+                json.dumps({"keys": [], "constitution_sha256": "0" * 64}),
+                encoding="utf-8",
+            )
+            pkg_path = Path(td) / "spoofed_staged.zip"
+            pkg_path.write_bytes(spoofed_zip_bytes)
+
+            with patch.dict(os.environ, {"LOCALAPPDATA": td}), \
+                 patch.object(bridge_server, "_MAX_UPDATE_ZIP_BYTES", 128 * 1024):
+                mgr = bridge_server.PAIUpdateManager(current_version="1.5.1")
+                with self.assertRaises((ValueError, zipfile.BadZipFile)):
+                    mgr._verify_staged_release_signature(str(pkg_path), None, None)
+
 
 class TestUIAndCSPSecurity(unittest.TestCase):
     """FINDING-09: Tauri CSP and URL sanitization."""

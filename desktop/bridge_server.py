@@ -3803,11 +3803,16 @@ class PAIUpdateManager:
         except ImportError:
             from updater import Updater as _Updater
 
+        try:
+            from desktop.apply_pending_update import _extract_zip_bounded as _extract_update_zip_bounded
+        except ImportError:
+            from apply_pending_update import _extract_zip_bounded as _extract_update_zip_bounded
+
         updater = _Updater(str(trust_root), str(pai_dir), product="pai-desktop")
         with tempfile.TemporaryDirectory(prefix="pai_verify_") as verify_tmp:
             with _zipfile.ZipFile(pkg_path, "r") as zf:
                 self._validate_zip_safety(zf)
-                zf.extractall(verify_tmp)
+                _extract_update_zip_bounded(zf, Path(verify_tmp), max_bytes=_MAX_UPDATE_ZIP_BYTES)
             if sig_local_path and os.path.isfile(sig_local_path) and not (Path(verify_tmp) / "manifest.sig").is_file():
                 shutil.copy2(sig_local_path, Path(verify_tmp) / "manifest.sig")
             if manifest_local_path and os.path.isfile(manifest_local_path) and not (Path(verify_tmp) / "manifest.json").is_file():
