@@ -801,6 +801,54 @@ def is_interactive_terminal() -> bool:
         return False
 
 
+def tokenize_windows_line_with_spans(line: str) -> List[Tuple[str, int, int]]:
+    """
+    Tokenizes a Windows command line without stripping backslashes (Findings DW & EC),
+    returning ``(token, start_idx, end_idx)`` tuples where ``start_idx`` and ``end_idx``
+    mark the token's slice in ``line`` (including enclosing double quotes).
+    Only double quotes (\") are treated as quote delimiters on Windows (Finding EC).
+    Single quotes / apostrophes (') are treated as literal characters (e.g. C:\\Users\\O'Brien\\notes.txt).
+    Raises ValueError on unclosed double quote.
+    """
+    tokens: List[Tuple[str, int, int]] = []
+    current: List[str] = []
+    in_quote = False
+    start_idx: Optional[int] = None
+    i = 0
+    n = len(line)
+
+    while i < n:
+        ch = line[i]
+        if in_quote:
+            if ch == '"':
+                in_quote = False
+            else:
+                current.append(ch)
+        else:
+            if ch == '"':
+                if start_idx is None:
+                    start_idx = i
+                in_quote = True
+            elif ch.isspace():
+                if current and start_idx is not None:
+                    tokens.append(("".join(current), start_idx, i))
+                    current = []
+                start_idx = None
+            else:
+                if start_idx is None:
+                    start_idx = i
+                current.append(ch)
+        i += 1
+
+    if in_quote:
+        raise ValueError("No closing quotation")
+
+    if current and start_idx is not None:
+        tokens.append(("".join(current), start_idx, n))
+
+    return tokens
+
+
 def tokenize_windows_line(line: str) -> List[str]:
     """
     Tokenizes a Windows command line without stripping backslashes (Findings DW & EC).
@@ -814,37 +862,7 @@ def tokenize_windows_line(line: str) -> List[str]:
       - Enclosing double quote removal for quoted tokens
     Raises ValueError on unclosed double quote.
     """
-    tokens: List[str] = []
-    current: List[str] = []
-    in_quote = False
-    i = 0
-    n = len(line)
-
-    while i < n:
-        ch = line[i]
-        if in_quote:
-            if ch == '"':
-                in_quote = False
-            else:
-                current.append(ch)
-        else:
-            if ch == '"':
-                in_quote = True
-            elif ch.isspace():
-                if current:
-                    tokens.append("".join(current))
-                    current = []
-            else:
-                current.append(ch)
-        i += 1
-
-    if in_quote:
-        raise ValueError("No closing quotation")
-
-    if current:
-        tokens.append("".join(current))
-
-    return tokens
+    return [tok for tok, _, _ in tokenize_windows_line_with_spans(line)]
 
 
 def scan_local_wifi(timeout: float = 8.0) -> List[dict]:
@@ -3298,12 +3316,14 @@ def parse_shell_line(line: str) -> Tuple[str, List[str]]:
 
     if stripped.startswith("/"):
         try:
-            tokens = tokenize_windows_line(stripped)
+            spans = tokenize_windows_line_with_spans(stripped)
         except ValueError as e:
             return "error", [f"Error: {e}"]
 
-        if not tokens:
+        if not spans:
             return "empty", []
+
+        tokens = [tok for tok, _, _ in spans]
 
         raw_cmd = tokens[0].lstrip("/").lower()
 
@@ -3403,20 +3423,13 @@ def parse_shell_line(line: str) -> Tuple[str, List[str]]:
             if not args and raw_cmd in ("project", "folder"):
                 return "project_status", []
             target_dir = args[0] if args else "my_project"
-            rest_idx = stripped.find(tokens[0]) + len(tokens[0])
-            rest = stripped[rest_idx:].strip()
-            if len(args) > 1:
-                idx2 = rest.find(args[0]) + len(args[0])
-                proj_prompt = rest[idx2:].strip()
-            else:
-                proj_prompt = ""
+            proj_prompt = stripped[spans[1][2]:].strip() if len(args) > 1 else ""
             return "project", [target_dir, proj_prompt]
 
         if raw_cmd in ("fix", "bugfix"):
             args = tokens[1:]
             active_p = get_active_project_dir()
-            rest_idx = stripped.find(tokens[0]) + len(tokens[0])
-            rest = stripped[rest_idx:].strip()
+            rest = stripped[spans[0][2]:].strip()
             if not args:
                 target_file_or_dir = str(active_p) if (active_p and active_p.is_dir()) else "."
                 return "fix", [target_file_or_dir, ""]
@@ -3431,18 +3444,13 @@ def parse_shell_line(line: str) -> Tuple[str, List[str]]:
             )
             if looks_like_path:
                 target_file_or_dir = first
-                if len(args) > 1:
-                    idx2 = rest.find(first) + len(first)
-                    fix_inst = rest[idx2:].strip()
-                else:
-                    fix_inst = ""
+                fix_inst = stripped[spans[1][2]:].strip() if len(args) > 1 else ""
             elif active_p and active_p.is_dir():
                 target_file_or_dir = str(active_p)
                 fix_inst = rest
             else:
                 target_file_or_dir = first
-                idx2 = rest.find(first) + len(first)
-                fix_inst = rest[idx2:].strip() if len(args) > 1 else ""
+                fix_inst = stripped[spans[1][2]:].strip() if len(args) > 1 else ""
             return "fix", [target_file_or_dir, fix_inst]
 
         if raw_cmd in ("auto", "automate", "mail", "email", "whatsapp", "wa", "antigravity", "agy", "weather", "web", "search"):
@@ -3469,12 +3477,7 @@ def parse_shell_line(line: str) -> Tuple[str, List[str]]:
         if raw_cmd in ("factcheck", "fact-check", "fact", "grounding"):
             args = tokens[1:]
             sub_cmd = args[0].lower() if args else "status"
-            rest = stripped[len(tokens[0]):].strip()
-            if len(args) > 1:
-                idx = rest.find(args[0]) + len(args[0])
-                rest_args = rest[idx:].strip()
-            else:
-                rest_args = ""
+            rest_args = stripped[spans[1][2]:].strip() if len(args) > 1 else ""
             return "factcheck", [sub_cmd, rest_args]
 
         if raw_cmd in ("desktop", "gui", "studio", "ui"):
@@ -3483,12 +3486,7 @@ def parse_shell_line(line: str) -> Tuple[str, List[str]]:
         if raw_cmd in ("api", "cloud", "key", "keys"):
             args = tokens[1:]
             sub_cmd = args[0].lower() if args else "status"
-            rest = stripped[len(tokens[0]):].strip()
-            if len(args) > 1:
-                idx = rest.find(args[0]) + len(args[0])
-                rest_args = rest[idx:].strip()
-            else:
-                rest_args = ""
+            rest_args = stripped[spans[1][2]:].strip() if len(args) > 1 else ""
             return "cloud_api", [sub_cmd, rest_args]
 
         if raw_cmd in ("open", "preview", "browse"):
@@ -3502,11 +3500,9 @@ def parse_shell_line(line: str) -> Tuple[str, List[str]]:
                 return "multi_agent", ["status"]
             first_arg = args[0].lower()
             if first_arg in ("set", "assign", "config", "configure", "models", "reset", "roles"):
-                rest = stripped[len(tokens[0]):].strip()
-                idx = rest.find(args[0]) + len(args[0])
-                sub_args = rest[idx:].strip()
+                sub_args = stripped[spans[1][2]:].strip()
                 return "team_config", [first_arg, sub_args]
-            rest = stripped[len(tokens[0]):].strip()
+            rest = stripped[spans[0][2]:].strip()
             return "multi_agent", [rest]
 
         if raw_cmd == "mcp":
@@ -3531,8 +3527,7 @@ def parse_shell_line(line: str) -> Tuple[str, List[str]]:
                 if len(args) < 2:
                     return "error", ["Error: /skill learn requires a skill name and guidance instructions."]
                 name = args[1]
-                idx = stripped.find(name) + len(name)
-                guidance = stripped[idx:].strip()
+                guidance = stripped[spans[2][2]:].strip()
                 if not guidance:
                     return "error", [f"Error: Please provide guidance instructions for skill '{name}'."]
                 return "skill_learn", [name, guidance]
@@ -3547,8 +3542,7 @@ def parse_shell_line(line: str) -> Tuple[str, List[str]]:
             if not args:
                 return "error", ["Error: /learn requires a skill name and guidance instructions (e.g. /learn web-game Focus on modular Three.js scripts)."]
             name = args[0]
-            idx = stripped.find(name) + len(name)
-            guidance = stripped[idx:].strip()
+            guidance = stripped[spans[1][2]:].strip()
             if not guidance:
                 return "error", [f"Error: Please provide guidance instructions for skill '{name}'."]
             return "skill_learn", [name, guidance]

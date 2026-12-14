@@ -937,6 +937,96 @@ class TestPaiCLI(unittest.TestCase):
         self.assertEqual(out_text.getvalue(), "")
         self.assertIn("FATAL:", err_text.getvalue())
 
+    def test_pai_doctor_bridge_mode_error_does_not_crash_text_and_json(self):
+        """Regression: cmd_doctor must initialize bridge_mode before try so bridge errors never raise UnboundLocalError."""
+        from hardware_telemetry import HardwareTelemetry
+
+        real_snap = HardwareTelemetry().get_system_snapshot()
+        mock_snap = dict(real_snap)
+        mock_snap["avail_ram_mb"] = max(float(real_snap.get("avail_ram_mb") or 0.0), 8192.0)
+        mock_snap["avail_ram_gb"] = max(float(real_snap.get("avail_ram_gb") or 0.0), 8.0)
+        mock_snap["memory_load_pct"] = min(int(real_snap.get("memory_load_pct") or 50), 50)
+
+        with (
+            patch("pai.HardwareTelemetry.get_system_snapshot", return_value=mock_snap),
+            patch("sandbox.is_sandbox_supported", return_value=True),
+            patch("sandbox.probe_system_boundary", return_value=(True, "OK")),
+            patch("pai_core_bridge.get_bridge_mode", side_effect=RuntimeError("bridge mode probe failed")),
+        ):
+            # 1. Text mode
+            f_text = io.StringIO()
+            with redirect_stdout(f_text):
+                code_text = main(["doctor", "--skip-smoke"])
+            self.assertEqual(code_text, 0)
+            out_text = f_text.getvalue()
+            self.assertIn("Bridge Mode          : [unknown]", out_text)
+            self.assertIn("Not evaluated: bridge mode probe failed", out_text)
+
+            # 2. JSON mode
+            f_json = io.StringIO()
+            with redirect_stdout(f_json):
+                code_json = main(["doctor", "--skip-smoke", "--json"])
+            self.assertEqual(code_json, 0)
+            parsed = json.loads(f_json.getvalue())
+            self.assertEqual(parsed["bridge_mode"], "unknown")
+            shadow_checks = [c for c in parsed["checks"] if c["check"] == "core_bridge_shadow"]
+            self.assertEqual(len(shadow_checks), 1)
+            self.assertIn("Not evaluated: bridge mode probe failed", shadow_checks[0]["detail"])
+
+    def test_call_model_generate_num_ctx_selection(self):
+        """Regression: call_model_generate must check > 6000 before > 2000 so 16384 num_ctx is reachable."""
+        from pai import call_model_generate
+
+        captured_payloads = []
+
+        class _FakeResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+            def read(self):
+                return json.dumps({"response": "ok"}).encode("utf-8")
+
+        def _fake_urlopen(req, timeout=None):
+            captured_payloads.append(json.loads(req.data.decode("utf-8")))
+            return _FakeResponse()
+
+        def _invoke(prompt_text: str, env_override=None):
+            captured_payloads.clear()
+            env_patch = dict(os.environ)
+            env_patch.pop("PAI_NUM_CTX", None)
+            if env_override is not None:
+                env_patch["PAI_NUM_CTX"] = str(env_override)
+            with (
+                patch.dict(os.environ, env_patch, clear=True),
+                patch("urllib.request.urlopen", side_effect=_fake_urlopen),
+            ):
+                res = call_model_generate(
+                    "qwen2.5-coder:7b",
+                    prompt_text,
+                    base_url="http://127.0.0.1:11434",
+                )
+            self.assertEqual(res, "ok")
+            self.assertEqual(len(captured_payloads), 1)
+            return captured_payloads[0]["options"]
+
+        # > 6000 chars without keywords -> 16384
+        self.assertEqual(_invoke("a" * 6001).get("num_ctx"), 16384)
+        # > 6000 chars with "code" and "file" -> still 16384 (not shadowed by 8192)
+        self.assertEqual(_invoke("code file " + ("a" * 6001)).get("num_ctx"), 16384)
+        # 2001..6000 chars -> 8192
+        self.assertEqual(_invoke("a" * 2500).get("num_ctx"), 8192)
+        # <= 2000 chars with "code" or "file" -> 8192
+        self.assertEqual(_invoke("review this code").get("num_ctx"), 8192)
+        self.assertEqual(_invoke("inspect this file").get("num_ctx"), 8192)
+        # <= 2000 chars without keywords -> num_ctx omitted
+        self.assertNotIn("num_ctx", _invoke("hello world"))
+        # PAI_NUM_CTX env override respected in both branches
+        self.assertEqual(_invoke("a" * 6500, env_override="32768").get("num_ctx"), 32768)
+        self.assertEqual(_invoke("a" * 2500, env_override="12288").get("num_ctx"), 12288)
+
 
 if __name__ == "__main__":
     unittest.main()
