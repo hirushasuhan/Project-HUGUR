@@ -4,19 +4,20 @@ from __future__ import annotations
 
 import json
 import sys
-from typing import Any, Callable, Dict, Iterable, List, Optional, TextIO
+from collections.abc import Callable, Iterable
+from typing import Any, TextIO
 
 DEFAULT_MCP_PROTOCOL_VERSION = "2024-11-05"
 
 
 def dispatch_jsonrpc_request(
-    req: Dict[str, Any],
+    req: dict[str, Any],
     *,
-    server_info: Dict[str, str],
-    tools: List[Dict[str, Any]],
-    call_tool: Callable[[str, Dict[str, Any]], Dict[str, Any]],
+    server_info: dict[str, str],
+    tools: list[dict[str, Any]],
+    call_tool: Callable[[str, dict[str, Any]], dict[str, Any]],
     protocol_version: str = DEFAULT_MCP_PROTOCOL_VERSION,
-) -> Optional[Dict[str, Any]]:
+) -> dict[str, Any] | None:
     """Dispatches a single MCP JSON-RPC 2.0 request object.
 
     Handles `notifications/initialized`, `initialize`, `tools/list`, `tools/call`,
@@ -25,7 +26,8 @@ def dispatch_jsonrpc_request(
     """
     req_id = req.get("id")
     method = str(req.get("method", ""))
-    params = req.get("params") or {}
+    raw_params = req.get("params")
+    params = raw_params if isinstance(raw_params, dict) else {}
 
     if method == "notifications/initialized":
         return None
@@ -50,7 +52,8 @@ def dispatch_jsonrpc_request(
 
     if method == "tools/call":
         tool_name = str(params.get("name", ""))
-        tool_args = params.get("arguments") or {}
+        raw_args = params.get("arguments")
+        tool_args = raw_args if isinstance(raw_args, dict) else {}
         result = call_tool(tool_name, tool_args)
         return {
             "jsonrpc": "2.0",
@@ -66,10 +69,10 @@ def dispatch_jsonrpc_request(
 
 
 def run_jsonrpc_stdio_loop(
-    handle_request: Callable[[Dict[str, Any]], Optional[Dict[str, Any]]],
+    handle_request: Callable[[dict[str, Any]], dict[str, Any] | None],
     *,
-    stdin: Optional[Iterable[str]] = None,
-    stdout: Optional[TextIO] = None,
+    stdin: Iterable[str] | None = None,
+    stdout: TextIO | None = None,
     include_parse_error_detail: bool = False,
 ) -> int:
     """Runs a newline-delimited JSON-RPC 2.0 request/response loop over STDIO."""
@@ -84,10 +87,20 @@ def run_jsonrpc_stdio_loop(
             req = json.loads(raw)
         except json.JSONDecodeError as exc:
             error_msg = f"Parse error: {exc}" if include_parse_error_detail else "Parse error"
-            resp: Optional[Dict[str, Any]] = {
+            resp: dict[str, Any] | None = {
                 "jsonrpc": "2.0",
                 "id": None,
                 "error": {"code": -32700, "message": error_msg},
+            }
+            out_stream.write(json.dumps(resp) + "\n")
+            out_stream.flush()
+            continue
+
+        if not isinstance(req, dict):
+            resp = {
+                "jsonrpc": "2.0",
+                "id": None,
+                "error": {"code": -32600, "message": "Invalid Request"},
             }
             out_stream.write(json.dumps(resp) + "\n")
             out_stream.flush()

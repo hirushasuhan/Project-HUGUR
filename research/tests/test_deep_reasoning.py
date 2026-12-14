@@ -407,11 +407,21 @@ class TestCrashReasoningAndMCP(unittest.TestCase):
         self.assertEqual(missing_method["error"]["code"], -32601)
         self.assertEqual(missing_method["error"]["message"], "Method not found: ")
 
-        # Direct stdio loop test with injected streams: blank lines, parse error detail, notification silence
+        non_dict_params = srv.handle_request({
+            "jsonrpc": "2.0",
+            "id": 13,
+            "method": "tools/call",
+            "params": ["not-a-dict"],
+        })
+        self.assertTrue(non_dict_params["result"]["isError"])
+
+        # Direct stdio loop test with injected streams: blank lines, parse error detail,
+        # non-object JSON (-32600), and notification silence
         stdin_buf = io.StringIO(
             "\n"
             "   \n"
             "{bad json\n"
+            "[1, 2, 3]\n"
             + json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n"
             + json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize"}) + "\n"
         )
@@ -424,12 +434,13 @@ class TestCrashReasoningAndMCP(unittest.TestCase):
         )
         self.assertEqual(rc, 0)
         lines = [json.loads(line) for line in stdout_buf.getvalue().splitlines()]
-        self.assertEqual(len(lines), 2)
+        self.assertEqual(len(lines), 3)
         self.assertEqual(lines[0]["error"]["code"], -32700)
         self.assertIsNone(lines[0]["id"])
         self.assertTrue(lines[0]["error"]["message"].startswith("Parse error: "))
-        self.assertEqual(lines[1]["id"], 1)
-        self.assertEqual(lines[1]["result"]["protocolVersion"], DEFAULT_MCP_PROTOCOL_VERSION)
+        self.assertEqual(lines[1], {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request"}})
+        self.assertEqual(lines[2]["id"], 1)
+        self.assertEqual(lines[2]["result"]["protocolVersion"], DEFAULT_MCP_PROTOCOL_VERSION)
 
         # Verify run_stdio_server preserves verbose -32700 parse error formatting
         patched_in = io.StringIO("not-json\n")

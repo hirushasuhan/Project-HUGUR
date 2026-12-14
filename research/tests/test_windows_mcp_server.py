@@ -140,10 +140,19 @@ class TestWindowsMCPServer(unittest.TestCase):
 
     def test_serve_stdio_parse_error_blank_lines_and_notifications(self) -> None:
         srv = wmcp.WindowsMCPServer(confirm=None)
+        non_dict_args = srv.handle_request({
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "tools/call",
+            "params": {"name": "Click-Tool", "arguments": "not-a-dict"},
+        })
+        self.assertTrue(non_dict_args["result"]["isError"])
+
         stdin_buf = io.StringIO(
             "\n"
             "  \t \n"
             "{invalid json\n"
+            "null\n"
             + json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n"
             + json.dumps({"jsonrpc": "2.0", "id": 7, "method": "initialize"}) + "\n"
         )
@@ -156,10 +165,11 @@ class TestWindowsMCPServer(unittest.TestCase):
         )
         self.assertEqual(rc, 0)
         lines = [json.loads(line) for line in stdout_buf.getvalue().splitlines()]
-        self.assertEqual(len(lines), 2)
+        self.assertEqual(len(lines), 3)
         self.assertEqual(lines[0], {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}})
-        self.assertEqual(lines[1]["id"], 7)
-        self.assertEqual(lines[1]["result"]["serverInfo"]["name"], "pai-windows-mcp")
+        self.assertEqual(lines[1], {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request"}})
+        self.assertEqual(lines[2]["id"], 7)
+        self.assertEqual(lines[2]["result"]["serverInfo"]["name"], "pai-windows-mcp")
 
         # Verify serve_stdio keeps exact "Parse error" text (no detail)
         patched_in = io.StringIO("\n{bad\n")
