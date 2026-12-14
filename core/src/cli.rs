@@ -4,7 +4,7 @@
 //! - `--conformance <dir>` runner and `--differential <file>` tester (VS2)
 //! - `--telemetry [--json]` native Win32 hardware telemetry inspection (VS3)
 
-#![deny(unsafe_code)]
+#![forbid(unsafe_code)]
 
 use std::env;
 use std::path::{Path, PathBuf};

@@ -28,28 +28,81 @@ on:
         default: ''
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  build-and-release:
-    name: Build & Publish Release
+  verify:
+    name: Pre-Release Verification Gates
     runs-on: windows-latest
+    permissions:
+      contents: read
     env:
       PYTHONIOENCODING: utf-8
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+
+      - name: Install Python dependencies (hash-verified)
+        working-directory: research
+        run: |
+          pip install --require-hashes -r requirements-ci.txt
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - name: Rust Test Suite & Release Core Build
+        working-directory: core
+        run: |
+          cargo test
+          cargo build --release
+
+      - name: Verify Unsafe Isolation (win32.rs only per ADR-009)
+        run: |
+          python tools/check_unsafe_isolation.py
+
+      - name: Conformance Drift Check
+        run: |
+          python research/conformance.py
+          git diff --exit-code research/conformance
+
+      - name: Differential Integration Test Suites (Rust Core vs Python Reference)
+        run: |
+          python tools/ci_gate_runner.py differential
+
+      - name: Secret Leak Scan
+        run: |
+          python tools/check_secrets.py
+
+  build-and-release:
+    name: Build & Publish Release
+    needs: verify
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    env:
+      PYTHONIOENCODING: utf-8
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.12'
 
       - name: Set up Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
       - name: Determine Version & Channel
         id: vars
@@ -145,12 +198,12 @@ jobs:
           python tools/package_release.py --version $env:RELEASE_VERSION --channel $env:RELEASE_CHANNEL --output-dir dist
 
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           tag_name: ${{ steps.vars.outputs.TAG }}
           name: ${{ steps.vars.outputs.TITLE }}
           body: ${{ steps.vars.outputs.NOTES }}
-          draft: false
+          draft: true
           prerelease: ${{ steps.vars.outputs.IS_PRERELEASE == 'true' }}
           files: |
             dist/pai-payload-${{ steps.vars.outputs.VERSION }}-win-x64.zip
