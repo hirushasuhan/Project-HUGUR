@@ -34,11 +34,14 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 try:
     from research import ingest, local_sidecars, net_guard
-    from research.hash_utils import sha256_file
 except ModuleNotFoundError:
     import ingest
     import local_sidecars
     import net_guard
+
+if __package__:
+    from .hash_utils import sha256_file
+else:
     from hash_utils import sha256_file
 
 

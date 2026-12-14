@@ -36,9 +36,9 @@ from typing import Dict, List, Optional, Tuple
 import ed25519_ref
 import pai_core_bridge
 
-try:
-    from research.hash_utils import sha256_file
-except ModuleNotFoundError:
+if __package__:
+    from .hash_utils import sha256_file
+else:
     from hash_utils import sha256_file
 
 MANIFEST = "manifest.json"
