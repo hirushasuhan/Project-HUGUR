@@ -1845,12 +1845,12 @@
                   <div class="dev-card-header dev-card-header-compact">
                     <h3>Quick Connect</h3>
                     <div class="dev-seg-group" role="tablist" aria-label="Quick connect client snippets">
-                      <button type="button" class="dev-seg-btn active" data-dev-snippet="cursor" role="tab" aria-selected="true">Cursor</button>
-                      <button type="button" class="dev-seg-btn" data-dev-snippet="continue" role="tab" aria-selected="false">Continue</button>
-                      <button type="button" class="dev-seg-btn" data-dev-snippet="curl" role="tab" aria-selected="false">cURL</button>
+                      <button type="button" id="dev-tab-cursor" class="dev-seg-btn active" data-dev-snippet="cursor" role="tab" aria-selected="true" aria-controls="dev-quick-connect-code" tabindex="0">Cursor</button>
+                      <button type="button" id="dev-tab-continue" class="dev-seg-btn" data-dev-snippet="continue" role="tab" aria-selected="false" aria-controls="dev-quick-connect-code" tabindex="-1">Continue</button>
+                      <button type="button" id="dev-tab-curl" class="dev-seg-btn" data-dev-snippet="curl" role="tab" aria-selected="false" aria-controls="dev-quick-connect-code" tabindex="-1">cURL</button>
                     </div>
                   </div>
-                  <pre class="dev-code-block" id="dev-quick-connect-code"></pre>
+                  <pre class="dev-code-block" id="dev-quick-connect-code" role="tabpanel" aria-labelledby="dev-tab-cursor" tabindex="0"></pre>
                   <div class="dev-card-footer-right">
                     <button type="button" id="dev-copy-snippet-btn" class="dev-secondary-btn">Copy Snippet</button>
                   </div>
@@ -1862,7 +1862,7 @@
                 <div class="dev-card dev-logs-card">
                   <div class="dev-logs-header">
                     <div class="dev-logs-title-wrap">
-                      <h3>Live Server Logs</h3>
+                      <h3 id="dev-logs-heading">Live Server Logs</h3>
                       <span class="dev-count-badge" id="dev-logs-count">0 events</span>
                     </div>
                     <div class="dev-logs-actions">
@@ -1875,16 +1875,17 @@
                       <button type="button" id="dev-logs-clear-btn" class="dev-secondary-btn">Clear</button>
                     </div>
                   </div>
-                  <div class="dev-logs-table-wrap">
+                  <div class="dev-logs-table-wrap" tabindex="0" role="region" aria-labelledby="dev-logs-heading">
                     <table class="dev-logs-table">
+                      <caption class="sr-only">Live Local OpenAI Server request logs</caption>
                       <thead>
                         <tr>
-                          <th>Time</th>
-                          <th>Method</th>
-                          <th>Endpoint</th>
-                          <th>Model</th>
-                          <th>Status</th>
-                          <th class="dev-col-right">Latency</th>
+                          <th scope="col">Time</th>
+                          <th scope="col">Method</th>
+                          <th scope="col">Endpoint</th>
+                          <th scope="col">Model</th>
+                          <th scope="col">Status</th>
+                          <th scope="col" class="dev-col-right">Latency</th>
                         </tr>
                       </thead>
                       <tbody id="dev-logs-tbody">

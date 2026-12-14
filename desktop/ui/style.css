@@ -6971,10 +6971,27 @@ body.light-theme .cid-option-btn.tone-decline { color: #dc2626; }
   color: var(--text-main);
 }
 
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
 .dev-seg-btn.active {
   background: var(--bg-elevated);
   color: var(--text-main);
   font-weight: 600;
+}
+
+.dev-seg-btn:focus-visible {
+  outline: 2px solid var(--text-main);
+  outline-offset: 2px;
 }
 
 .dev-code-block {
@@ -6989,6 +7006,11 @@ body.light-theme .cid-option-btn.tone-decline { color: #dc2626; }
   color: var(--text-secondary);
   overflow-x: auto;
   white-space: pre;
+}
+
+.dev-code-block:focus-visible {
+  outline: 2px solid var(--text-main);
+  outline-offset: 2px;
 }
 
 .dev-card-footer-right {
@@ -7039,9 +7061,16 @@ body.light-theme .cid-option-btn.tone-decline { color: #dc2626; }
 
 .dev-logs-table-wrap {
   flex: 1;
+  margin: 2px;
+  border-radius: 0 0 var(--radius-md) var(--radius-md);
   overflow-x: auto;
   overflow-y: auto;
   max-height: 540px;
+}
+
+.dev-logs-table-wrap:focus-visible {
+  outline: 2px solid var(--text-main);
+  outline-offset: 0;
 }
 
 .dev-logs-table {
