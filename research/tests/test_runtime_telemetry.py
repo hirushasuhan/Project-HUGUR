@@ -132,7 +132,7 @@ class TestRuntimeLifecycleManager(unittest.TestCase):
                 "page_avail_mb": 12000.0,
             }
         ), patch.object(
-            local_sidecars, "detect_nvidia_vram_metrics", return_value={
+            memory_optimizer.local_sidecars, "detect_nvidia_vram_metrics", return_value={
                 "vram_total_mb": 8192,
                 "vram_used_mb": 512,
                 "vram_free_mb": 7680,
