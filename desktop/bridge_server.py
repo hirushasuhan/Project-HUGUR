@@ -10514,6 +10514,7 @@ _OPENAI_HTTP_STATUS_TEXT = {
     404: "404 Not Found",
     409: "409 Conflict",
     413: "413 Payload Too Large",
+    415: "415 Unsupported Media Type",
     500: "500 Internal Server Error",
     502: "502 Bad Gateway",
 }
@@ -10602,6 +10603,34 @@ def _is_valid_openai_host(host_header: str, bound_port: int) -> bool:
     return h in allowed
 
 
+def _is_loopback_origin(origin: str) -> bool:
+    """Return True if origin is strictly an http(s) loopback origin with no credentials, path, or query."""
+    if not origin or not isinstance(origin, str):
+        return False
+    if any(ch.isspace() or ord(ch) < 0x20 for ch in origin):
+        return False
+    if "?" in origin or "#" in origin or ";" in origin:
+        return False
+    try:
+        parsed = urllib.parse.urlparse(origin)
+        port = parsed.port
+    except ValueError:
+        return False
+    if parsed.scheme not in ("http", "https"):
+        return False
+    if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+        return False
+    if parsed.netloc.endswith(":"):
+        return False
+    if port is not None and not (1 <= port <= 65535):
+        return False
+    if parsed.hostname not in ("127.0.0.1", "localhost", "::1"):
+        return False
+    if parsed.path or parsed.params or parsed.query or parsed.fragment:
+        return False
+    return True
+
+
 def _find_free_loopback_port(preferred: int) -> int:
     """Find an available loopback port near preferred, falling back to OS ephemeral."""
     start = max(1024, min(65500, preferred + 1))
@@ -10652,7 +10681,9 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
         if not self._owner.cors_enabled:
             return
         origin = (self.headers.get("Origin") or "").strip()
-        self.send_header("Access-Control-Allow-Origin", origin if origin else "*")
+        if not _is_loopback_origin(origin):
+            return
+        self.send_header("Access-Control-Allow-Origin", origin)
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Requested-With")
         self.send_header("Access-Control-Max-Age", "600")
@@ -10708,6 +10739,63 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             return False
         return True
 
+    def _validate_origin(self, started: float, method: str, path: str) -> bool:
+        raw_origin = self.headers.get("Origin")
+        origin = raw_origin.strip() if raw_origin is not None else ""
+        if self._owner.cors_enabled:
+            if raw_origin is not None and not _is_loopback_origin(origin):
+                msg = "Forbidden: Origin is not an allowed loopback origin."
+                self._owner.record_log(
+                    method=method,
+                    path=path,
+                    status=403,
+                    latency_ms=(time.perf_counter() - started) * 1000.0,
+                    error="Origin not allowed",
+                    headers=self.headers,
+                )
+                self._send_openai_error(403, msg, err_type="permission_error", code="origin_not_allowed")
+                return False
+            return True
+
+        bound_port = self.server.server_address[1]
+        allowed_same_origins = {
+            f"http://127.0.0.1:{bound_port}",
+            f"http://localhost:{bound_port}",
+            f"http://[::1]:{bound_port}",
+        }
+        sec_fetch_site = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+        origin_rejected = raw_origin is not None and origin.lower() not in allowed_same_origins
+        if origin_rejected or sec_fetch_site == "cross-site":
+            msg = "CORS is disabled on the HUGUR Local OpenAI Server."
+            self._owner.record_log(
+                method=method,
+                path=path,
+                status=403,
+                latency_ms=(time.perf_counter() - started) * 1000.0,
+                error="CORS disabled",
+                headers=self.headers,
+            )
+            self._send_openai_error(403, msg, err_type="permission_error", code="cors_disabled")
+            return False
+        return True
+
+    def _validate_json_content_type(self, started: float, method: str, path: str) -> bool:
+        content_type_raw = self.headers.get("Content-Type") or ""
+        media_type = content_type_raw.split(";", 1)[0].strip().lower()
+        if media_type != "application/json":
+            msg = "Unsupported Media Type: Content-Type must be application/json."
+            self._owner.record_log(
+                method=method,
+                path=path,
+                status=415,
+                latency_ms=(time.perf_counter() - started) * 1000.0,
+                error="Unsupported Media Type",
+                headers=self.headers,
+            )
+            self._send_openai_error(415, msg, err_type="invalid_request_error", code="unsupported_media_type")
+            return False
+        return True
+
     def _validate_bearer_auth(self, started: float, method: str, path: str) -> bool:
         if not self._owner.require_auth:
             return True
@@ -10734,6 +10822,8 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
         started = time.perf_counter()
         path = urllib.parse.urlparse(self.path).path
         if not self._validate_host(started, "OPTIONS", path):
+            return
+        if not self._validate_origin(started, "OPTIONS", path):
             return
         if not path.startswith("/v1/"):
             msg = f"Unknown endpoint: {path}"
@@ -10778,6 +10868,8 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
         started = time.perf_counter()
         path = urllib.parse.urlparse(self.path).path
         if not self._validate_host(started, "GET", path):
+            return
+        if not self._validate_origin(started, "GET", path):
             return
         if path in ("/v1/models", "/v1/models/"):
             if not self._validate_bearer_auth(started, "GET", path):
@@ -10841,6 +10933,8 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
         path = urllib.parse.urlparse(self.path).path
         if not self._validate_host(started, "POST", path):
             return
+        if not self._validate_origin(started, "POST", path):
+            return
         if path not in ("/v1/chat/completions", "/v1/chat/completions/"):
             msg = f"Unknown endpoint: {path}"
             self._owner.record_log(
@@ -10854,6 +10948,8 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             self._send_openai_error(404, msg, code="not_found")
             return
         if not self._validate_bearer_auth(started, "POST", "/v1/chat/completions"):
+            return
+        if not self._validate_json_content_type(started, "POST", "/v1/chat/completions"):
             return
 
         try:
