@@ -569,16 +569,28 @@ class TestUpdaterSecurity(unittest.TestCase):
             }), encoding="utf-8")
 
             real_write = apu._write_with_lock_retry
+            deployed_targets = []
+            lock_triggered = {"count": 0}
+            locked_target = (pai_dir / "ui" / "app.js").resolve()
 
-            def failing_write(src_stream, dst_path: Path) -> None:
-                if dst_path.name == "app.js":
-                    raise PermissionError("Simulated file lock on app.js")
-                return real_write(src_stream, dst_path)
+            def failing_write(src_stream, dst_path: Path, *args, **kwargs):
+                dst_resolved = dst_path.resolve()
+                if not any(part.startswith(".pai_update_tx_") for part in dst_resolved.parts):
+                    if dst_resolved == locked_target:
+                        lock_triggered["count"] += 1
+                        raise PermissionError("Simulated file lock on app.js")
+                    deployed_targets.append(dst_resolved.name)
+                return real_write(src_stream, dst_path, *args, **kwargs)
 
             with patch.dict(os.environ, {"LOCALAPPDATA": td}), patch.object(
                 apu, "_write_with_lock_retry", side_effect=failing_write
             ):
                 self.assertFalse(apu.check_and_apply_pending())
+
+            # Confirm deployment actually wrote earlier files and hit the simulated lock on app.js
+            self.assertIn("index.html", deployed_targets)
+            self.assertIn("new_feature.js", deployed_targets)
+            self.assertEqual(lock_triggered["count"], 1)
 
             # Previously overwritten file must be restored, newly created file removed, staging cleaned
             self.assertEqual((pai_dir / "ui" / "index.html").read_text(encoding="utf-8"), "<html>old-index</html>")
