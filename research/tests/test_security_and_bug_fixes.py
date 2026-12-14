@@ -579,6 +579,107 @@ class TestTerminalCommandClassifierHardening(unittest.TestCase):
             tier, _ = self.te.assess_terminal_command(shell_kind, cmd)
             self.assertEqual(tier, "readonly", f"Expected readonly for safe cmd ({shell_kind}, {cmd!r})")
 
+    def test_bare_interpreters_shells_and_unknown_binaries_rejected_from_session_allowlist(self) -> None:
+        rejected_cmds = [
+            "python script.py",
+            'python3 -c "print(1)"',
+            "python.exe script.py",
+            r"C:\Python312\python.exe script.py",
+            "/usr/bin/python3 script.py",
+            "py script.py",
+            "node app.js",
+            "deno run app.ts",
+            "bun run app.ts",
+            "cmd /c dir",
+            "cmd.exe /c dir",
+            "powershell -NoProfile -File safe.ps1",
+            'powershell.exe -Command "Write-Host hi"',
+            "pwsh -File safe.ps1",
+            'sh -c "echo hi"',
+            "bash script.sh",
+            "zsh script.zsh",
+            "wsl ls",
+            "cscript foo.vbs",
+            "wscript foo.vbs",
+            "python -m pip install evil",
+            "python3 -m http.client",
+            "curl https://example.com",
+            "git -c core.sshCommand=evil status",
+            "npm exec evil",
+            "pnpm dlx evil",
+            "unknown_tool --flag",
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            for cmd in rejected_cmds:
+                self.assertEqual(
+                    self.te.extract_permission_prefix(cmd),
+                    "",
+                    f"Expected empty prefix for {cmd!r}",
+                )
+                self.assertIsNone(
+                    self.te.allow_prefix_for_session(td, cmd),
+                    f"Expected allow_prefix_for_session to return None for {cmd!r}",
+                )
+
+            # Approving a bare interpreter script must never auto-approve another script
+            self.assertFalse(self.te.is_session_allowed("powershell", "python evil.py", cwd=td))
+            tier_py, _ = self.te.assess_terminal_command("powershell", "python evil.py", cwd=td)
+            self.assertEqual(tier_py, "confirm_required")
+            tier_ps, _ = self.te.assess_terminal_command("powershell", "powershell -NoProfile -File evil.ps1", cwd=td)
+            self.assertEqual(tier_ps, "confirm_required")
+
+    def test_allowlisted_project_runners_permitted_for_session(self) -> None:
+        allowed_cases = [
+            ("npm run dev -- --port 3000", "npm run dev"),
+            ("pnpm run build", "pnpm run build"),
+            ("yarn test", "yarn test"),
+            ("cargo test --release", "cargo test"),
+            ("git status --short", "git status"),
+            ("pytest -q", "pytest"),
+            ("/usr/local/bin/pytest -q", "pytest"),
+            (r"C:\venv\Scripts\pytest.exe -q", "pytest"),
+            ("vitest run", "vitest"),
+            ("jest --watchAll=false", "jest"),
+            ("ruff check .", "ruff"),
+            ("mypy research/", "mypy"),
+            ("eslint src/", "eslint"),
+            ("tsc --noEmit", "tsc"),
+            ("uvicorn app:app --reload", "uvicorn"),
+            ("vite --port 5173", "vite"),
+            ("python -m unittest", "python -m unittest"),
+            ("python3 -m pytest -q", "python3 -m pytest"),
+            ("py -m http.server 8000", "py -m http.server"),
+            ("python.exe -m venv .venv", "python -m venv"),
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            for cmd, expected_prefix in allowed_cases:
+                self.assertEqual(
+                    self.te.extract_permission_prefix(cmd),
+                    expected_prefix,
+                    f"Unexpected prefix for {cmd!r}",
+                )
+                registered = self.te.allow_prefix_for_session(td, cmd)
+                self.assertEqual(
+                    registered,
+                    expected_prefix,
+                    f"Expected allow_prefix_for_session to return {expected_prefix!r} for {cmd!r}",
+                )
+                self.assertTrue(
+                    self.te.is_session_allowed("powershell", cmd, cwd=td),
+                    f"Expected {cmd!r} to be session-allowed",
+                )
+
+    def test_allow_prefix_for_session_passes_shell_kind(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            with patch.object(
+                self.te,
+                "assess_terminal_command",
+                wraps=self.te.assess_terminal_command,
+            ) as mock_assess:
+                pref = self.te.allow_prefix_for_session(td, "pytest -q", shell_kind="cmd")
+            self.assertEqual(pref, "pytest")
+            mock_assess.assert_called_once_with("cmd", "pytest -q", cwd=td)
+
 
 if __name__ == "__main__":
     unittest.main()

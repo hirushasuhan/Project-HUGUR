@@ -1116,5 +1116,197 @@ class TestZipStreamingByteCaps(unittest.TestCase):
             self.assertFalse((root / "ui" / "app.js").exists())
 
 
+class TestConfirmActionHITLHardening(unittest.TestCase):
+    """HTTP-level HITL negative controls for POST /api/desktop/confirm_action and Permission Dock."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), PAIBridgeHandler)
+        cls.port = cls.server.server_address[1]
+        cls.base_url = f"http://127.0.0.1:{cls.port}"
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    def setUp(self):
+        bridge_server.terminal_executor.clear_session_allowlist()
+        with bridge_server._pending_hitl_lock:
+            bridge_server._pending_hitl_actions.clear()
+
+    def tearDown(self):
+        bridge_server.terminal_executor.clear_session_allowlist()
+        with bridge_server._pending_hitl_lock:
+            bridge_server._pending_hitl_actions.clear()
+
+    def _post_confirm(self, payload: dict, *, include_token: bool = True) -> tuple[int, dict]:
+        headers = {
+            "Content-Type": "application/json",
+            "Host": f"127.0.0.1:{self.port}",
+        }
+        if include_token:
+            headers["X-PAI-Token"] = PAI_BRIDGE_TOKEN
+        req = urllib.request.Request(
+            f"{self.base_url}/api/desktop/confirm_action",
+            data=json.dumps(payload).encode("utf-8"),
+            headers=headers,
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                return resp.status, json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as err:
+            return err.code, json.loads(err.read().decode("utf-8"))
+
+    def _stage_terminal_action(self, action_id: str, command: str, cwd: str, shell: str = "powershell") -> None:
+        bridge_server._store_pending_hitl({
+            "action_id": action_id,
+            "kind": "terminal_command",
+            "app": f"{shell.upper()} Terminal",
+            "step_description": f"Run `{command}` in `{cwd}`",
+            "spec": {
+                "command": command,
+                "shell": shell,
+                "cwd": cwd,
+                "prefix": bridge_server.terminal_executor.extract_permission_prefix(command),
+                "is_dev_server": bridge_server.terminal_executor.is_dev_server_command(command),
+            },
+        })
+
+    def test_modified_custom_command_restages_and_requires_second_confirmation(self):
+        with tempfile.TemporaryDirectory() as td:
+            orig_id = "term_test_orig_1"
+            self._stage_terminal_action(orig_id, "npm run dev -- --port 3000", td, shell="cmd")
+
+            with (
+                patch.object(
+                    bridge_server.terminal_executor,
+                    "run_terminal_task",
+                    return_value={"success": True, "summary": "ran"},
+                ) as mock_run,
+                patch.object(
+                    bridge_server.terminal_executor,
+                    "allow_prefix_for_session",
+                    wraps=bridge_server.terminal_executor.allow_prefix_for_session,
+                ) as mock_allow,
+            ):
+                status, data = self._post_confirm({
+                    "action_id": orig_id,
+                    "approved": True,
+                    "confirm": True,
+                    "session_allow": True,
+                    "custom_command": "npm run dev -- --port 4000",
+                })
+                self.assertEqual(status, 200)
+                self.assertTrue(data.get("success"))
+                self.assertEqual(data.get("status"), "restaged")
+                mock_run.assert_not_called()
+                mock_allow.assert_not_called()
+
+                restaged = data.get("pending_confirmation") or {}
+                new_id = restaged.get("action_id")
+                self.assertTrue(new_id)
+                self.assertNotEqual(new_id, orig_id)
+                self.assertEqual(restaged["spec"]["command"], "npm run dev -- --port 4000")
+                self.assertEqual(restaged["spec"]["prefix"], "npm run dev")
+                self.assertEqual(restaged["spec"]["shell"], "cmd")
+
+                # Replaying old action_id must fail with 404
+                replay_status, _ = self._post_confirm({
+                    "action_id": orig_id,
+                    "approved": True,
+                    "confirm": True,
+                })
+                self.assertEqual(replay_status, 404)
+                mock_run.assert_not_called()
+
+                # Second confirmed request on new action_id executes the re-staged command
+                status2, data2 = self._post_confirm({
+                    "action_id": new_id,
+                    "approved": True,
+                    "confirm": True,
+                    "session_allow": True,
+                })
+                self.assertEqual(status2, 200)
+                self.assertTrue(data2.get("success"))
+                self.assertEqual(data2.get("status"), "completed")
+                self.assertEqual(data2.get("session_allowed_prefix"), "npm run dev")
+                mock_run.assert_called_once_with(
+                    command="npm run dev -- --port 4000",
+                    shell_kind="cmd",
+                    cwd=td,
+                    approved=True,
+                )
+                mock_allow.assert_called_once_with(td, "npm run dev -- --port 4000", shell_kind="cmd")
+
+    def test_catastrophic_custom_command_returns_403_and_leaves_allowlist_unchanged(self):
+        with tempfile.TemporaryDirectory() as td:
+            self._stage_terminal_action("term_test_cat_1", "pytest -q", td)
+
+            with (
+                patch.object(bridge_server.terminal_executor, "run_terminal_task") as mock_run,
+                patch.object(bridge_server.terminal_executor, "allow_prefix_for_session") as mock_allow,
+            ):
+                status, data = self._post_confirm({
+                    "action_id": "term_test_cat_1",
+                    "approved": True,
+                    "confirm": True,
+                    "session_allow": True,
+                    "custom_command": "format C: /q",
+                })
+                self.assertEqual(status, 403)
+                self.assertFalse(data.get("success"))
+                self.assertEqual(data.get("status"), "blocked")
+                mock_run.assert_not_called()
+                mock_allow.assert_not_called()
+                with bridge_server.terminal_executor._SESSION_ALLOW_LOCK:
+                    self.assertEqual(bridge_server.terminal_executor._SESSION_ALLOWED_PREFIXES, {})
+
+    def test_bare_interpreter_custom_command_restages_with_empty_prefix(self):
+        with tempfile.TemporaryDirectory() as td:
+            self._stage_terminal_action("term_test_py_1", "npm run dev", td)
+
+            with (
+                patch.object(bridge_server.terminal_executor, "run_terminal_task") as mock_run,
+                patch.object(bridge_server.terminal_executor, "allow_prefix_for_session") as mock_allow,
+            ):
+                status, data = self._post_confirm({
+                    "action_id": "term_test_py_1",
+                    "approved": True,
+                    "confirm": True,
+                    "session_allow": True,
+                    "custom_command": "python script.py",
+                })
+                self.assertEqual(status, 200)
+                self.assertEqual(data.get("status"), "restaged")
+                self.assertEqual(data["pending_confirmation"]["spec"]["prefix"], "")
+                mock_run.assert_not_called()
+                mock_allow.assert_not_called()
+
+    def test_confirm_action_preserves_token_and_confirm_flag_guards(self):
+        with tempfile.TemporaryDirectory() as td:
+            self._stage_terminal_action("term_test_auth_1", "pytest -q", td)
+            status_no_tok, _ = self._post_confirm(
+                {"action_id": "term_test_auth_1", "approved": True, "confirm": True},
+                include_token=False,
+            )
+            self.assertEqual(status_no_tok, 403)
+
+            status_no_confirm, _ = self._post_confirm(
+                {"action_id": "term_test_auth_1", "approved": True, "confirm": False},
+                include_token=True,
+            )
+            self.assertEqual(status_no_confirm, 403)
+
+    def test_permission_dock_ui_hides_empty_prefix_and_handles_restaged(self):
+        app_js = (REPO_ROOT / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
+        self.assertNotIn("spec.prefix || cmd.split(/\\s+/)[0]", app_js)
+        self.assertIn('resp.status === "restaged"', app_js)
+        self.assertIn("showChatPermissionDock(restaged, submitDecision)", app_js)
+
+
 if __name__ == "__main__":
     unittest.main()

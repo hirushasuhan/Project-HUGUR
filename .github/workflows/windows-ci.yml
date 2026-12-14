@@ -78,6 +78,23 @@ jobs:
         run: |
           python tools/ci_gate_runner.py full-suite
 
+      - name: Run Terminal & Desktop Security Regression Suite (Zero Skips)
+        working-directory: research
+        run: |
+          python -c "
+          import sys, unittest
+          sys.path.insert(0, '.')
+          sys.path.insert(0, 'tests')
+          loader = unittest.TestLoader()
+          suite = unittest.TestSuite([
+              loader.loadTestsFromName('test_security_and_bug_fixes'),
+              loader.loadTestsFromName('test_desktop_security'),
+          ])
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          if not result.wasSuccessful() or result.testsRun == 0 or len(result.skipped) > 0:
+              sys.exit(f'FATAL: terminal/desktop security suite failed (run={result.testsRun}, failures={len(result.failures)}, errors={len(result.errors)}, skipped={len(result.skipped)})')
+          "
+
       - name: Run Shadow BA & BB Gate Tests
         run: |
           python tools/test_shadow_ba_gate.py
@@ -262,6 +279,23 @@ jobs:
           PAI_REQUIRE_RUST_CORE: "1"
         run: |
           python tools/ci_gate_runner.py full-suite
+
+      - name: Run Terminal & Desktop Security Regression Suite on Linux (Zero Skips)
+        working-directory: research
+        run: |
+          python -c "
+          import sys, unittest
+          sys.path.insert(0, '.')
+          sys.path.insert(0, 'tests')
+          loader = unittest.TestLoader()
+          suite = unittest.TestSuite([
+              loader.loadTestsFromName('test_security_and_bug_fixes'),
+              loader.loadTestsFromName('test_desktop_security'),
+          ])
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          if not result.wasSuccessful() or result.testsRun == 0 or len(result.skipped) > 0:
+              sys.exit(f'FATAL: terminal/desktop security suite failed (run={result.testsRun}, failures={len(result.failures)}, errors={len(result.errors)}, skipped={len(result.skipped)})')
+          "
 
       - name: Run Shadow BA & BB Gate Tests on Linux
         run: |

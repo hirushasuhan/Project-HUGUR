@@ -264,8 +264,98 @@ def _norm_cwd_key(cwd: Optional[str]) -> str:
         return str(cwd).replace("\\", "/").lower()
 
 
+_ALLOWLISTED_STANDALONE_RUNNERS = frozenset({
+    "pytest",
+    "vitest",
+    "jest",
+    "ruff",
+    "mypy",
+    "eslint",
+    "tsc",
+    "uvicorn",
+    "vite",
+})
+_ALLOWLISTED_JS_SUBCOMMANDS = frozenset({
+    "run",
+    "test",
+    "start",
+    "dev",
+    "build",
+    "lint",
+    "typecheck",
+    "check",
+    "preview",
+    "serve",
+    "ci",
+    "install",
+    "add",
+    "update",
+    "audit",
+    "outdated",
+    "list",
+    "ls",
+    "info",
+    "view",
+    "version",
+})
+_ALLOWLISTED_CARGO_SUBCOMMANDS = frozenset({
+    "build",
+    "check",
+    "test",
+    "clippy",
+    "fmt",
+    "doc",
+    "bench",
+    "run",
+    "clean",
+    "metadata",
+    "tree",
+    "update",
+    "fetch",
+    "verify-project",
+})
+_ALLOWLISTED_SAFE_GIT_SUBCOMMANDS = frozenset({
+    "status",
+    "diff",
+    "log",
+    "branch",
+    "show",
+    "rev-parse",
+    "ls-files",
+    "remote",
+    "tag",
+    "blame",
+    "shortlog",
+    "describe",
+    "grep",
+    "fetch",
+    "add",
+    "commit",
+    "switch",
+    "stash",
+})
+_ALLOWLISTED_PYTHON_MODULES = frozenset({
+    "unittest",
+    "pytest",
+    "http.server",
+    "venv",
+})
+_SAFE_SCRIPT_TOKEN_RE = re.compile(r"^[a-z0-9][a-z0-9:._-]*$")
+
+
+def _normalize_executable_name(token: str) -> str:
+    """Normalizes an executable token by stripping quotes, path prefixes, and trailing .exe."""
+    cleaned = (token or "").strip().strip("\"'")
+    if not cleaned:
+        return ""
+    base = re.split(r"[/\\]", cleaned)[-1].lower()
+    if base.endswith(".exe"):
+        base = base[:-4]
+    return base
+
+
 def extract_permission_prefix(command: str) -> str:
-    """Extracts a narrow non-chained prefix (e.g. 'npm run dev', 'pytest') for session approval."""
+    """Extracts a narrow non-chained prefix (e.g. 'npm run dev', 'pytest') from a positive allowlist."""
     raw = command or ""
     cmd = raw.strip()
     if not cmd or _has_shell_control(raw):
@@ -273,19 +363,47 @@ def extract_permission_prefix(command: str) -> str:
     parts = cmd.split()
     if not parts:
         return ""
-    head = parts[0].lower()
-    if head in ("npm", "pnpm", "yarn", "cargo", "git") and len(parts) >= 2:
-        if len(parts) >= 3 and parts[1].lower() == "run":
-            return " ".join(parts[:3]).lower()
-        return " ".join(parts[:2]).lower()
+    head = _normalize_executable_name(parts[0])
+    if not head:
+        return ""
+    if head in _ALLOWLISTED_STANDALONE_RUNNERS:
+        return head
+    if head in ("npm", "pnpm", "yarn") and len(parts) >= 2:
+        sub = parts[1].lower()
+        if sub == "run":
+            if len(parts) >= 3:
+                script = parts[2].lower()
+                if _SAFE_SCRIPT_TOKEN_RE.fullmatch(script):
+                    return f"{head} run {script}"
+            return ""
+        if sub in _ALLOWLISTED_JS_SUBCOMMANDS:
+            return f"{head} {sub}"
+        return ""
+    if head == "cargo" and len(parts) >= 2:
+        sub = parts[1].lower()
+        if sub in _ALLOWLISTED_CARGO_SUBCOMMANDS:
+            return f"cargo {sub}"
+        return ""
+    if head == "git" and len(parts) >= 2:
+        sub = parts[1].lower()
+        if sub in _ALLOWLISTED_SAFE_GIT_SUBCOMMANDS:
+            return f"git {sub}"
+        return ""
     if head in ("python", "python3", "py") and len(parts) >= 3 and parts[1] == "-m":
-        return " ".join(parts[:3]).lower()
-    return head
+        mod = parts[2].lower()
+        if mod in _ALLOWLISTED_PYTHON_MODULES:
+            return f"{head} -m {mod}"
+        return ""
+    return ""
 
 
-def allow_prefix_for_session(cwd: Optional[str], command: str) -> Optional[str]:
+def allow_prefix_for_session(
+    cwd: Optional[str],
+    command: str,
+    shell_kind: str = "powershell",
+) -> Optional[str]:
     """Registers a validated command prefix for the active workspace session (never bypasses blocked list)."""
-    tier, _ = assess_terminal_command("powershell", command, cwd=cwd)
+    tier, _ = assess_terminal_command(shell_kind, command, cwd=cwd)
     if tier == "blocked":
         return None
     pref = extract_permission_prefix(command)
