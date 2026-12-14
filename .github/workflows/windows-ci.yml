@@ -82,6 +82,31 @@ jobs:
         run: |
           python tools/test_shadow_ba_gate.py
 
+      - name: Run Omitted Tooling, Pin & E2E Security Suites (Zero Skips)
+        run: |
+          python -c "
+          import sys, unittest
+          modules = [
+              'tools.test_docs_supported_exts',
+              'tools.test_make_catalog_input',
+              'tools.test_save_unit_test_evidence',
+              'tools.test_sign_catalog',
+              'tools.test_check_pins',
+              'tools.test_check_n_plus_1',
+              'tests.e2e_security.test_harness_smoke',
+          ]
+          loader = unittest.TestLoader()
+          suite = unittest.TestSuite(loader.loadTestsFromName(m) for m in modules)
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          if not result.wasSuccessful() or result.testsRun == 0 or len(result.skipped) > 0:
+              for test, tb in result.failures + result.errors:
+                  msg = ' | '.join(tb.strip().splitlines()[-4:])[:500]
+                  print(f'::error title=tooling_security_suites {test}::{msg}')
+              for test, reason in result.skipped:
+                  print(f'::error title=tooling_security_suites skipped {test}::{reason}')
+              sys.exit(f'FATAL: tooling & security suites failed (run={result.testsRun}, failures={len(result.failures)}, errors={len(result.errors)}, skipped={len(result.skipped)})')
+          "
+
       - name: Verify Telemetry
         working-directory: research
         run: |
@@ -293,6 +318,31 @@ jobs:
         run: |
           python tools/test_rust_verifier_e2e.py -v
           python tools/test_build_payload.py -v
+
+      - name: Run Omitted Tooling, Pin & E2E Security Suites on Linux (Zero Skips)
+        run: |
+          python -c "
+          import sys, unittest
+          modules = [
+              'tools.test_docs_supported_exts',
+              'tools.test_make_catalog_input',
+              'tools.test_save_unit_test_evidence',
+              'tools.test_sign_catalog',
+              'tools.test_check_pins',
+              'tools.test_check_n_plus_1',
+              'tests.e2e_security.test_harness_smoke',
+          ]
+          loader = unittest.TestLoader()
+          suite = unittest.TestSuite(loader.loadTestsFromName(m) for m in modules)
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          if not result.wasSuccessful() or result.testsRun == 0 or len(result.skipped) > 0:
+              for test, tb in result.failures + result.errors:
+                  msg = ' | '.join(tb.strip().splitlines()[-4:])[:500]
+                  print(f'::error title=tooling_security_suites {test}::{msg}')
+              for test, reason in result.skipped:
+                  print(f'::error title=tooling_security_suites skipped {test}::{reason}')
+              sys.exit(f'FATAL: tooling & security suites failed (run={result.testsRun}, failures={len(result.failures)}, errors={len(result.errors)}, skipped={len(result.skipped)})')
+          "
 
   packaging-ci:
     runs-on: windows-latest
