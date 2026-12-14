@@ -42,7 +42,6 @@ import webbrowser
 from collections import deque
 from dataclasses import asdict, is_dataclass
 from functools import partial
-from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
@@ -498,6 +497,8 @@ _TEAM_RUNS_LOCK = threading.Lock()
 _TEAM_RUNS: Dict[str, Dict[str, Any]] = {}
 _TEAM_CANCEL_EVENTS: Dict[str, threading.Event] = {}
 _TEAM_LATEST_RUN_ID: str = ""
+from http.cookies import SimpleCookie
+
 _STATIC_PREVIEW_LOCK = threading.Lock()
 _STATIC_PREVIEW_SERVERS: Dict[str, Dict[str, Any]] = {}
 _PREVIEW_COOKIE_NAME = "__hugur_preview_token"
