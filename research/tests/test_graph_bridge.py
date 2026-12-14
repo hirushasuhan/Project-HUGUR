@@ -505,6 +505,43 @@ class TestGraphifyAndHeavyMemory(unittest.TestCase):
             self.assertEqual(gb_perm.edges, gb_base.edges)
             self.assertEqual(gb_perm.communities, gb_base.communities)
 
+            for exc in (
+                graph_bridge.concurrent.futures.process.BrokenProcessPool("worker died"),
+                ImportError("worker cannot import module"),
+                graph_bridge.pickle.PicklingError("unpicklable"),
+            ):
+                with tempfile.TemporaryDirectory() as td_exc:
+                    ws_exc = Path(td_exc)
+                    for i in range(26):
+                        (ws_exc / f"mod_{i:02d}.py").write_text(
+                            f"def fn_{i:02d}(x):\n    return fn_{(i + 1) % 26:02d}(x)\n",
+                            encoding="utf-8",
+                        )
+                    gb_exc = graph_bridge.WorkspaceGraphBridge(ws_exc)
+                    with mock.patch.object(graph_bridge.concurrent.futures, "ProcessPoolExecutor", side_effect=exc):
+                        rep_exc = gb_exc.ensure_index(incremental=False)
+                    self.assertEqual(rep_exc.parsed_files, 26)
+                    self.assertEqual(gb_exc.nodes, gb_base.nodes)
+                    self.assertEqual(gb_exc.edges, gb_base.edges)
+                    self.assertEqual(gb_exc.communities, gb_base.communities)
+
+            with tempfile.TemporaryDirectory() as td_daemon:
+                ws_d = Path(td_daemon)
+                for i in range(26):
+                    (ws_d / f"mod_{i:02d}.py").write_text(
+                        f"def fn_{i:02d}(x):\n    return fn_{(i + 1) % 26:02d}(x)\n",
+                        encoding="utf-8",
+                    )
+                gb_d = graph_bridge.WorkspaceGraphBridge(ws_d)
+                fake_proc = mock.Mock(daemon=True)
+                with mock.patch.object(graph_bridge.multiprocessing, "current_process", return_value=fake_proc), \
+                     mock.patch.object(graph_bridge.concurrent.futures, "ProcessPoolExecutor", side_effect=AssertionError("must not spawn in daemon")):
+                    rep_d = gb_d.ensure_index(incremental=False)
+                self.assertEqual(rep_d.parsed_files, 26)
+                self.assertEqual(gb_d.nodes, gb_base.nodes)
+                self.assertEqual(gb_d.edges, gb_base.edges)
+                self.assertEqual(gb_d.communities, gb_base.communities)
+
 
 if __name__ == "__main__":
     unittest.main()

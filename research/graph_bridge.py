@@ -22,7 +22,9 @@ import ast
 import concurrent.futures
 import hashlib
 import json
+import multiprocessing
 import os
+import pickle
 import re
 import stat
 import threading
@@ -891,7 +893,8 @@ class WorkspaceGraphBridge:
         if pending_py_tasks:
             py_results: Optional[List[Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]]] = None
             worker_count = min(_MAX_PARSE_WORKERS, os.cpu_count() or 1)
-            if len(pending_py_tasks) >= _PARALLEL_PYTHON_THRESHOLD and worker_count > 1:
+            is_daemon = bool(getattr(multiprocessing.current_process(), "daemon", False))
+            if len(pending_py_tasks) >= _PARALLEL_PYTHON_THRESHOLD and worker_count > 1 and not is_daemon:
                 chunks = _partition_python_tasks(pending_py_tasks, worker_count * 2)
                 try:
                     ordered_results: List[Optional[Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]]] = [
@@ -904,7 +907,15 @@ class WorkspaceGraphBridge:
                     py_results = [res for res in ordered_results if res is not None]
                     if len(py_results) != len(pending_py_tasks):
                         py_results = None
-                except (OSError, RuntimeError, concurrent.futures.process.BrokenProcessPool):
+                except (
+                    OSError,
+                    RuntimeError,
+                    EOFError,
+                    ImportError,
+                    ValueError,
+                    pickle.PicklingError,
+                    concurrent.futures.BrokenExecutor,
+                ):
                     py_results = None
 
             if py_results is None:
