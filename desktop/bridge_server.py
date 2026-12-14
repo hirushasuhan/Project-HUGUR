@@ -10454,7 +10454,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     sock = getattr(self, "connection", None)
                     if sock is None or sock.fileno() < 0:
                         return True
-                    rlist, _, _ = select.select([sock], [], [], 0)
+                    rlist, _, xlist = select.select([sock], [], [sock], 0)
+                    if xlist:
+                        return True
                     if rlist:
                         peek = sock.recv(1, socket.MSG_PEEK)
                         if not peek:
@@ -10470,8 +10472,20 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     break
                 active_transition = _runtime_lifecycle_mgr.state in ("LOADING", "EVICTING")
                 wait_s = 1.0 if active_transition else 4.0
-                new_ver = _runtime_lifecycle_mgr.wait_for_change(last_ver, timeout=wait_s)
-                if getattr(self.server, "_BaseServer__shutdown_request", False) or _client_disconnected():
+                deadline = time.monotonic() + wait_s
+                new_ver = last_ver
+                disconnected = False
+                while True:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    new_ver = _runtime_lifecycle_mgr.wait_for_change(last_ver, timeout=min(0.25, remaining))
+                    if getattr(self.server, "_BaseServer__shutdown_request", False) or _client_disconnected():
+                        disconnected = True
+                        break
+                    if new_ver != last_ver:
+                        break
+                if disconnected:
                     break
 
                 snap = _runtime_lifecycle_mgr.get_snapshot(sidecar_mgr=sc_mgr)

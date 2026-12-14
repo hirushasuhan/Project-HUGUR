@@ -216,16 +216,20 @@ class TestRuntimeTelemetryEndpoints(unittest.TestCase):
             "vram_free_mb": 3277,
             "vram_used_pct": 60.0,
         }
-        with patch.object(memory_optimizer, "get_host_ram_stats", return_value=fake_ram), patch.object(
-            local_sidecars, "detect_nvidia_vram_metrics", return_value=fake_vram
+        mo = bridge_server.memory_optimizer
+        ls = bridge_server._local_sidecars_mod
+        with patch.object(mo, "get_host_ram_stats", return_value=fake_ram), patch.object(
+            ls, "detect_nvidia_vram_metrics", return_value=fake_vram
         ), patch.object(
-            memory_optimizer, "list_loaded_ollama_models_detailed", return_value=[]
+            ls.SidecarRuntimeManager, "is_llama_server_running", return_value=False
         ), patch.object(
-            memory_optimizer, "evict_ollama_loaded_models", return_value=["qwen2.5-coder:14b"]
+            mo, "list_loaded_ollama_models_detailed", return_value=[]
+        ), patch.object(
+            mo, "evict_ollama_loaded_models", return_value=["qwen2.5-coder:14b"]
         ), patch.object(
             bridge_server, "set_current_model", return_value=None
         ):
-            conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=3.0)
+            conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5.0)
             conn.request(
                 "GET",
                 "/api/system/runtime_stream",
@@ -255,6 +259,17 @@ class TestRuntimeTelemetryEndpoints(unittest.TestCase):
                         data_lines.append(stripped[5:].strip())
                 return ev_name, None
 
+            def _read_until_state(target_states, max_events: int = 6):
+                seen = []
+                for _ in range(max_events):
+                    ev, snap = _read_sse_event()
+                    self.assertEqual(ev, "telemetry")
+                    self.assertIsNotNone(snap)
+                    seen.append(snap.get("state"))
+                    if snap.get("state") in target_states:
+                        return ev, snap
+                self.fail(f"Did not observe state in {target_states}; saw {seen}")
+
             # 1. Immediate initial snapshot
             ev0, snap0 = _read_sse_event()
             self.assertEqual(ev0, "telemetry")
@@ -263,7 +278,7 @@ class TestRuntimeTelemetryEndpoints(unittest.TestCase):
             self.assertEqual(snap0["vram_total_mb"], 8192)
             self.assertEqual(snap0["vram_used_mb"], 4915)
 
-            # 2. Switch local model (preload=False for deterministic fast transition)
+            # 2. Switch local model (preload=False emits LOADING -> RESIDENT; drain to RESIDENT)
             sw_status, sw_data = self._request_json(
                 "POST",
                 "/api/models/switch",
@@ -272,12 +287,12 @@ class TestRuntimeTelemetryEndpoints(unittest.TestCase):
             self.assertEqual(sw_status, 200)
             self.assertTrue(sw_data["success"])
 
-            ev1, snap1 = _read_sse_event()
+            ev1, snap1 = _read_until_state({"RESIDENT"})
             self.assertEqual(ev1, "telemetry")
             self.assertEqual(snap1["state"], "RESIDENT")
             self.assertEqual(snap1["active_model"], "qwen2.5-coder:14b")
 
-            # 3. Eject model -> reflects IDLE immediately
+            # 3. Eject model -> emits EVICTING -> IDLE; drain to IDLE
             ej_status, ej_data = self._request_json(
                 "POST",
                 "/api/models/eject",
@@ -286,15 +301,14 @@ class TestRuntimeTelemetryEndpoints(unittest.TestCase):
             self.assertEqual(ej_status, 200)
             self.assertTrue(ej_data["success"])
 
-            ev2, snap2 = _read_sse_event()
+            ev2, snap2 = _read_until_state({"IDLE"})
             self.assertEqual(ev2, "telemetry")
-            self.assertIn(snap2["state"], ("EVICTING", "IDLE"))
+            self.assertEqual(snap2["state"], "IDLE")
 
-            # 4. Close client response & socket and trigger wakeup so handler exits and decrements active count
+            # 4. Close client response & socket; handler detects disconnect and decrements active count
             resp.close()
             conn.close()
-            bridge_server._runtime_lifecycle_mgr.mark_idle("Standby")
-            deadline = time.time() + 2.0
+            deadline = time.time() + 5.0
             while time.time() < deadline:
                 with bridge_server._RUNTIME_SSE_LOCK:
                     if bridge_server._ACTIVE_RUNTIME_SSE_CLIENTS == 0:
