@@ -31,7 +31,10 @@ import terminal_executor  # noqa: E402
 
 def _quote_cmd(args: list[str]) -> str:
     if sys.platform == "win32":
-        return subprocess.list2cmdline(args)
+        cmd = subprocess.list2cmdline(args)
+        if cmd.startswith('"') and cmd.endswith('"'):
+            return f'"{cmd}"'
+        return cmd
     return " ".join(shlex.quote(a) for a in args)
 
 
@@ -153,6 +156,7 @@ class TestDevServerPipeDrainAndUrlCapture(unittest.TestCase):
         script = """\
             import http.server
             import time
+            from pathlib import Path
 
             class QuietHandler(http.server.BaseHTTPRequestHandler):
                 def do_GET(self):
@@ -167,7 +171,10 @@ class TestDevServerPipeDrainAndUrlCapture(unittest.TestCase):
                     return
 
             print("booting slow compiler...", flush=True)
-            time.sleep(1.8)
+            trigger = Path("emit_url.trigger")
+            wait_deadline = time.monotonic() + 15.0
+            while not trigger.exists() and time.monotonic() < wait_deadline:
+                time.sleep(0.05)
             srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), QuietHandler)
             port = srv.server_address[1]
             print(f"Ready on http://127.0.0.1:{port}", flush=True)
@@ -176,10 +183,13 @@ class TestDevServerPipeDrainAndUrlCapture(unittest.TestCase):
             srv.serve_forever()
         """
         with tempfile.TemporaryDirectory() as td:
-            res = self._start_script_server(Path(td), "late_url_server.py", script, startup_wait=1.2)
+            td_path = Path(td)
+            res = self._start_script_server(td_path, "late_url_server.py", script, startup_wait=1.2)
             self.assertTrue(res.get("success"), res)
             sid = res["server_id"]
             self.assertEqual(res.get("url"), "")
+
+            (td_path / "emit_url.trigger").write_text("ready", encoding="utf-8")
 
             deadline = time.monotonic() + 5.0
             found_url = ""
@@ -256,6 +266,31 @@ class TestDevServerPipeDrainAndUrlCapture(unittest.TestCase):
             self.assertFalse(
                 reader_thread.is_alive(),
                 "Reader thread remained blocked after stop_dev_server (descendant likely still holds stdout open)",
+            )
+
+    def test_early_exit_skips_pid_probe_and_respects_startup_budget(self) -> None:
+        from unittest.mock import patch
+
+        probe_calls: list[tuple[int, float]] = []
+        orig_detect = terminal_executor._detect_descendant_listening_url
+
+        def spy_detect(root_pid: int, raw_out: str, work_dir: Path, probe_timeout: float = 2.0) -> str:
+            probe_calls.append((root_pid, probe_timeout))
+            return orig_detect(root_pid, raw_out, work_dir, probe_timeout=probe_timeout)
+
+        script = """\
+            import sys
+            print("fatal: startup error", flush=True)
+            sys.exit(3)
+        """
+        with tempfile.TemporaryDirectory() as td:
+            with patch.object(terminal_executor, "_detect_descendant_listening_url", side_effect=spy_detect):
+                res = self._start_script_server(Path(td), "early_exit_spy.py", script, startup_wait=4.5)
+            self.assertFalse(res.get("success"), res)
+            self.assertEqual(res.get("exit_code"), 3)
+            self.assertTrue(
+                all(pid == 0 for pid, _ in probe_calls),
+                f"Expected dead process to skip PID descendant probe, got calls: {probe_calls}",
             )
 
 

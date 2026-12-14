@@ -142,7 +142,12 @@ def _probe_tcp_open(port: int, host: str = "127.0.0.1", timeout: float = 0.25) -
         return False
 
 
-def _detect_descendant_listening_url(root_pid: int, raw_out: str, work_dir: Path) -> str:
+def _detect_descendant_listening_url(
+    root_pid: int,
+    raw_out: str,
+    work_dir: Path,
+    probe_timeout: float = 2.0,
+) -> str:
     """Detect local URL from server stdout, listening descendant TCP sockets, or open dev port hints."""
     m_url = _DEV_URL_RE.search(raw_out or "")
     if m_url:
@@ -156,7 +161,7 @@ def _detect_descendant_listening_url(root_pid: int, raw_out: str, work_dir: Path
         except Exception:
             _log.debug("descendant port hint check failed", exc_info=True)
 
-    if sys.platform == "win32" and root_pid > 0:
+    if sys.platform == "win32" and root_pid > 0 and probe_timeout > 0.0:
         try:
             ps_cmd = (
                 f"$root = {int(root_pid)}; "
@@ -173,7 +178,7 @@ def _detect_descendant_listening_url(root_pid: int, raw_out: str, work_dir: Path
             )
             proc = subprocess.run(
                 ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", ps_cmd],
-                **no_window_kwargs({"capture_output": True, "text": True, "timeout": 2.0, "check": False}),
+                **no_window_kwargs({"capture_output": True, "text": True, "timeout": probe_timeout, "check": False}),
             )
             if proc.returncode == 0 and proc.stdout:
                 for tok in proc.stdout.split():
@@ -447,6 +452,24 @@ def start_dev_server_task(
         t = threading.Thread(target=_reader, daemon=True)
         t.start()
 
+        def _probe_with_budget(raw_snapshot: str, *, allow_pid_probe: bool) -> str:
+            rem = max(0.0, deadline - time.monotonic())
+            if allow_pid_probe and rem >= 0.2:
+                return _detect_descendant_listening_url(
+                    proc.pid, raw_snapshot, work_dir, probe_timeout=min(2.0, rem)
+                )
+            return _detect_descendant_listening_url(0, raw_snapshot, work_dir, probe_timeout=0.0)
+
+        def _reap_if_exiting() -> Optional[int]:
+            rc_now = proc.poll()
+            if rc_now is not None:
+                return rc_now
+            try:
+                return proc.wait(timeout=0.1)
+            except Exception:
+                _log.debug("dev server still running after stdout EOF", exc_info=True)
+                return proc.poll()
+
         deadline = time.monotonic() + max(1.2, min(startup_wait, 4.5))
         detected_url = ""
         while True:
@@ -456,7 +479,8 @@ def start_dev_server_task(
             if detected_url:
                 break
             if done_evt.is_set():
-                detected_url = _detect_descendant_listening_url(proc.pid, "\n".join(snapshot), work_dir)
+                exited_rc = _reap_if_exiting()
+                detected_url = _probe_with_budget("\n".join(snapshot), allow_pid_probe=(exited_rc is None))
                 break
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -468,9 +492,10 @@ def start_dev_server_task(
             if detected_url:
                 break
             if done_evt.is_set():
-                detected_url = _detect_descendant_listening_url(proc.pid, "\n".join(snapshot), work_dir)
+                exited_rc = _reap_if_exiting()
+                detected_url = _probe_with_budget("\n".join(snapshot), allow_pid_probe=(exited_rc is None))
                 break
-            detected_url = _detect_descendant_listening_url(proc.pid, "\n".join(snapshot), work_dir)
+            detected_url = _probe_with_budget("\n".join(snapshot), allow_pid_probe=(proc.poll() is None))
             if detected_url:
                 break
 
@@ -484,7 +509,7 @@ def start_dev_server_task(
         full_out = "\n".join(snapshot)
         raw_out = "\n".join(snapshot[-25:])
         if not detected_url and proc.poll() is None:
-            detected_url = _detect_descendant_listening_url(proc.pid, full_out, work_dir)
+            detected_url = _probe_with_budget(full_out, allow_pid_probe=True)
             if detected_url:
                 with server_lock:
                     if not url_state["url"]:
@@ -612,6 +637,10 @@ def stop_dev_server(server_id: str) -> Dict[str, Any]:
                     ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
                     **no_window_kwargs({"capture_output": True, "timeout": 4.0, "check": False}),
                 )
+                try:
+                    proc.wait(timeout=2.0)
+                except Exception:
+                    _log.debug("dev server wait after taskkill timed out", exc_info=True)
             else:
                 try:
                     os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
