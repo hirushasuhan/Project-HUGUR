@@ -5,6 +5,8 @@ Unit and Negative-Control Tests for PAI Deep Reasoning Architecture:
 - CRASHTracker & JSON-RPC 2.0 CrashMCPServer (crash_reasoning_mcp.py)
 """
 
+import io
+import json
 import os
 import sys
 import tempfile
@@ -29,7 +31,14 @@ from reasoning_engine import (
     ThinkToolsPipeline,
     TreeOfThoughtsEngine,
 )
-from crash_reasoning_mcp import CRASHTracker, CrashMCPServer
+from crash_reasoning_mcp import (
+    CRASH_SERVER_INFO,
+    MCP_PROTOCOL_VERSION,
+    CRASHTracker,
+    CrashMCPServer,
+    run_stdio_server,
+)
+from mcp_stdio_server import DEFAULT_MCP_PROTOCOL_VERSION, run_jsonrpc_stdio_loop
 
 
 class TestThoughtGraphAndContextBudget(unittest.TestCase):
@@ -351,6 +360,85 @@ class TestCrashReasoningAndMCP(unittest.TestCase):
             "params": {"name": "crash_think", "arguments": {"purpose": "analysis"}},
         })
         self.assertTrue(call_bad["result"]["isError"])
+
+        # Unknown tool and invalid numeric argument both return isError=True
+        call_unknown = srv.handle_request({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {"name": "nonexistent_tool", "arguments": {}},
+        })
+        self.assertTrue(call_unknown["result"]["isError"])
+        self.assertIn("Unknown tool", json.loads(call_unknown["result"]["content"][0]["text"])["error"])
+
+        call_invalid_conf = srv.handle_request({
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "tools/call",
+            "params": {
+                "name": "crash_think",
+                "arguments": {
+                    "purpose": "analysis",
+                    "context": "ctx",
+                    "thought": "t",
+                    "outcome": "o",
+                    "confidence": "not-a-float",
+                },
+            },
+        })
+        self.assertTrue(call_invalid_conf["result"]["isError"])
+
+    def test_crash_mcp_protocol_edge_cases_and_stdio_loop(self) -> None:
+        self.assertEqual(MCP_PROTOCOL_VERSION, DEFAULT_MCP_PROTOCOL_VERSION)
+        self.assertEqual(CRASH_SERVER_INFO["name"], "pai-crash-reasoning")
+
+        srv = CrashMCPServer()
+        self.assertIsNone(srv.handle_request({"jsonrpc": "2.0", "method": "notifications/initialized"}))
+
+        unknown_resp = srv.handle_request({"jsonrpc": "2.0", "id": 10, "method": "tools/unknown"})
+        self.assertEqual(unknown_resp["error"]["code"], -32601)
+        self.assertEqual(unknown_resp["error"]["message"], "Method not found: tools/unknown")
+
+        non_str_method = srv.handle_request({"jsonrpc": "2.0", "id": 11, "method": 42})
+        self.assertEqual(non_str_method["error"]["code"], -32601)
+        self.assertEqual(non_str_method["error"]["message"], "Method not found: 42")
+
+        missing_method = srv.handle_request({"jsonrpc": "2.0", "id": 12})
+        self.assertEqual(missing_method["error"]["code"], -32601)
+        self.assertEqual(missing_method["error"]["message"], "Method not found: ")
+
+        # Direct stdio loop test with injected streams: blank lines, parse error detail, notification silence
+        stdin_buf = io.StringIO(
+            "\n"
+            "   \n"
+            "{bad json\n"
+            + json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n"
+            + json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize"}) + "\n"
+        )
+        stdout_buf = io.StringIO()
+        rc = run_jsonrpc_stdio_loop(
+            srv.handle_request,
+            stdin=stdin_buf,
+            stdout=stdout_buf,
+            include_parse_error_detail=True,
+        )
+        self.assertEqual(rc, 0)
+        lines = [json.loads(line) for line in stdout_buf.getvalue().splitlines()]
+        self.assertEqual(len(lines), 2)
+        self.assertEqual(lines[0]["error"]["code"], -32700)
+        self.assertIsNone(lines[0]["id"])
+        self.assertTrue(lines[0]["error"]["message"].startswith("Parse error: "))
+        self.assertEqual(lines[1]["id"], 1)
+        self.assertEqual(lines[1]["result"]["protocolVersion"], DEFAULT_MCP_PROTOCOL_VERSION)
+
+        # Verify run_stdio_server preserves verbose -32700 parse error formatting
+        patched_in = io.StringIO("not-json\n")
+        patched_out = io.StringIO()
+        with mock.patch("sys.stdin", patched_in), mock.patch("sys.stdout", patched_out):
+            self.assertEqual(run_stdio_server(), 0)
+        err_resp = json.loads(patched_out.getvalue().strip())
+        self.assertEqual(err_resp["error"]["code"], -32700)
+        self.assertTrue(err_resp["error"]["message"].startswith("Parse error: "))
 
 
 if __name__ == "__main__":
