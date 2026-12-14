@@ -24,6 +24,13 @@ def dispatch_jsonrpc_request(
     and `-32601` unknown-method responses. Returns `None` for notifications so
     callers emit no response line.
     """
+    if not isinstance(req, dict):
+        return {
+            "jsonrpc": "2.0",
+            "id": None,
+            "error": {"code": -32600, "message": "Invalid Request"},
+        }
+
     req_id = req.get("id")
     method = str(req.get("method", ""))
     raw_params = req.get("params")

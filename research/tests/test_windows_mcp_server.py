@@ -7,7 +7,7 @@ import json
 import sys
 import unittest
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 RESEARCH_DIR = Path(__file__).resolve().parent.parent
 if str(RESEARCH_DIR) not in sys.path:
@@ -79,6 +79,12 @@ class TestWindowsMCPServer(unittest.TestCase):
         missing = srv.handle_request({"jsonrpc": "2.0", "id": 12})
         self.assertEqual(missing["error"]["code"], -32601)
         self.assertEqual(missing["error"]["message"], "Method not found: ")
+
+        non_dict_req = srv.handle_request(["not-a-dict"])  # type: ignore[arg-type]
+        self.assertEqual(
+            non_dict_req,
+            {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request"}},
+        )
 
     def test_tool_call_error_paths_and_duck_typed_permission_denied(self) -> None:
         ctrl = dc_mod.DesktopController(confirm=lambda _r: True, binary_path=Path(__file__))

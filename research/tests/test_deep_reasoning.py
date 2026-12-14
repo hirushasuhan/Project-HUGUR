@@ -7,7 +7,6 @@ Unit and Negative-Control Tests for PAI Deep Reasoning Architecture:
 
 import io
 import json
-import os
 import sys
 import tempfile
 import threading
@@ -19,11 +18,7 @@ RESEARCH_DIR = Path(__file__).resolve().parents[1]
 if str(RESEARCH_DIR) not in sys.path:
     sys.path.insert(0, str(RESEARCH_DIR))
 
-from thinking_engine import (
-    compute_adaptive_context_budget,
-    extract_structured_verdict,
-    format_role_cognitive_prompt,
-)
+from thinking_engine import compute_adaptive_context_budget
 from thought_graph import SubconsciousBlackboard, ThoughtGraph
 from reasoning_engine import (
     InferenceScaler,
@@ -414,6 +409,12 @@ class TestCrashReasoningAndMCP(unittest.TestCase):
             "params": ["not-a-dict"],
         })
         self.assertTrue(non_dict_params["result"]["isError"])
+
+        non_dict_req = srv.handle_request(["not-a-dict"])  # type: ignore[arg-type]
+        self.assertEqual(
+            non_dict_req,
+            {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request"}},
+        )
 
         # Direct stdio loop test with injected streams: blank lines, parse error detail,
         # non-object JSON (-32600), and notification silence
