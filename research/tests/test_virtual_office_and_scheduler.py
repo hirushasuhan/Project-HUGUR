@@ -729,13 +729,17 @@ class TestVirtualOfficeAndScheduler(unittest.TestCase):
                 method="POST",
             )
             no_proxy_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-            with mock.patch.object(bridge_server.webbrowser, "open", return_value=True) as mock_browser_open:
-                with no_proxy_opener.open(req, timeout=5) as resp:
-                    data = json.loads(resp.read().decode("utf-8"))
+            with (
+                mock.patch.object(bridge_server.webbrowser, "open", return_value=True) as mock_browser_open,
+                mock.patch.object(bridge_server.os, "startfile", create=True) as mock_startfile,
+                no_proxy_opener.open(req, timeout=5) as resp,
+            ):
+                data = json.loads(resp.read().decode("utf-8"))
             self.assertFalse(data["preview"]["ok"])
             self.assertTrue(data["preview"].get("blocked"))
             self.assertFalse(data["opened"])
             mock_browser_open.assert_not_called()
+            mock_startfile.assert_not_called()
             self.assertNotIn("CanaryRedirectTarget", json.dumps(data))
             self.assertEqual(canary_hits, [])
         finally:
