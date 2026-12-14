@@ -1116,5 +1116,210 @@ class TestZipStreamingByteCaps(unittest.TestCase):
             self.assertFalse((root / "ui" / "app.js").exists())
 
 
+class TestStaticPreviewServerSecurity(unittest.TestCase):
+    """Static preview workspace registration, Host/Origin checks, capability token, and no directory listing."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), PAIBridgeHandler)
+        cls.port = cls.server.server_address[1]
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    def _cleanup_preview_servers(self):
+        with bridge_server._STATIC_PREVIEW_LOCK:
+            items = list(bridge_server._STATIC_PREVIEW_SERVERS.values())
+            bridge_server._STATIC_PREVIEW_SERVERS.clear()
+        for item in items:
+            srv = item.get("server")
+            if srv is not None:
+                try:
+                    srv.shutdown()
+                    srv.server_close()
+                except Exception:
+                    pass
+
+    def tearDown(self):
+        self._cleanup_preview_servers()
+
+    def _post_open_preview(self, payload):
+        import http.client
+
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        conn.request(
+            "POST",
+            "/api/desktop/open_preview",
+            body=json.dumps(payload).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "Host": f"127.0.0.1:{self.port}",
+                "X-PAI-Token": PAI_BRIDGE_TOKEN,
+            },
+        )
+        resp = conn.getresponse()
+        body = json.loads(resp.read().decode("utf-8"))
+        conn.close()
+        return resp.status, body
+
+    def test_unregistered_project_dir_rejected_with_403(self):
+        with tempfile.TemporaryDirectory() as reg_td, tempfile.TemporaryDirectory() as unreg_td:
+            unreg = Path(unreg_td)
+            (unreg / "index.html").write_text("<html><title>Unreg</title></html>", encoding="utf-8")
+            reg_data = {"active_project": str(Path(reg_td)), "projects": [{"name": "reg", "path": str(Path(reg_td))}]}
+            with patch.object(bridge_server, "load_projects_data", return_value=reg_data):
+                status, body = self._post_open_preview(
+                    {"project_dir": str(unreg), "open_browser": False, "inspect": False}
+                )
+            self.assertEqual(status, 403)
+            self.assertFalse(body.get("success"))
+
+    def test_registered_preview_enforces_host_origin_token_cookie_and_no_dir_listing(self):
+        import http.client
+        import urllib.parse
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "index.html").write_text(
+                "<!doctype html><html><head><title>Secure Preview</title></head><body>OK</body></html>",
+                encoding="utf-8",
+            )
+            (root / "canary.txt").write_text("canary-secret-content", encoding="utf-8")
+            assets = root / "assets"
+            assets.mkdir()
+            (assets / "app.js").write_text("console.log('ok');", encoding="utf-8")
+            subdir = root / "subdir"
+            subdir.mkdir()
+            (subdir / "note.txt").write_text("hidden-listing", encoding="utf-8")
+
+            reg_data = {"active_project": "", "projects": [{"name": "demo", "path": str(root)}]}
+            with patch.object(bridge_server, "load_projects_data", return_value=reg_data):
+                status, body = self._post_open_preview(
+                    {"project_dir": str(root), "open_browser": False, "inspect": True}
+                )
+                self.assertEqual(status, 200, body)
+                self.assertTrue(body.get("success"))
+                preview_url = body["url"]
+
+                parsed = urllib.parse.urlparse(preview_url)
+                self.assertEqual(parsed.hostname, "127.0.0.1")
+                pport = parsed.port
+                self.assertIsNotNone(pport)
+                path_parts = [p for p in parsed.path.split("/") if p]
+                self.assertGreaterEqual(len(path_parts), 2)
+                cap_token = path_parts[0]
+                self.assertGreaterEqual(len(cap_token), 32)
+                self.assertEqual(path_parts[-1], "index.html")
+
+                # 1) Spoofed Host header must be rejected with 403 (GET and HEAD)
+                for method in ("GET", "HEAD"):
+                    for bad_host in ("rebind.example.invalid", f"localhost:{pport}", "127.0.0.1"):
+                        pconn = http.client.HTTPConnection("127.0.0.1", pport, timeout=5)
+                        pconn.putrequest(method, f"/{cap_token}/index.html", skip_host=True)
+                        pconn.putheader("Host", bad_host)
+                        pconn.endheaders()
+                        presp = pconn.getresponse()
+                        presp.read()
+                        pconn.close()
+                        self.assertEqual(presp.status, 403, f"{method} with Host={bad_host}")
+
+                # 2) Disallowed Origin header must be rejected with 403
+                pconn = http.client.HTTPConnection("127.0.0.1", pport, timeout=5)
+                pconn.request(
+                    "GET",
+                    f"/{cap_token}/index.html",
+                    headers={"Host": f"127.0.0.1:{pport}", "Origin": "http://evil.example.invalid"},
+                )
+                presp = pconn.getresponse()
+                presp.read()
+                pconn.close()
+                self.assertEqual(presp.status, 403)
+
+                # 3) Missing or invalid capability token must be rejected with 403 (GET and HEAD)
+                for method in ("GET", "HEAD"):
+                    for bad_path in ("/canary.txt", "/wrong-token-value/index.html", "/assets/app.js"):
+                        pconn = http.client.HTTPConnection("127.0.0.1", pport, timeout=5)
+                        pconn.request(method, bad_path, headers={"Host": f"127.0.0.1:{pport}"})
+                        presp = pconn.getresponse()
+                        presp.read()
+                        pconn.close()
+                        self.assertEqual(presp.status, 403, f"{method} {bad_path}")
+
+                # 4) Directory listing must be disabled (HTTP 403)
+                pconn = http.client.HTTPConnection("127.0.0.1", pport, timeout=5)
+                pconn.request("GET", f"/{cap_token}/subdir/", headers={"Host": f"127.0.0.1:{pport}"})
+                presp = pconn.getresponse()
+                body_bytes = presp.read()
+                pconn.close()
+                self.assertEqual(presp.status, 403)
+                self.assertNotIn(b"note.txt", body_bytes)
+
+                # 5) Valid tokenized GET returns 200 and issues HttpOnly SameSite=Strict cookie
+                pconn = http.client.HTTPConnection("127.0.0.1", pport, timeout=5)
+                pconn.request("GET", f"/{cap_token}/index.html", headers={"Host": f"127.0.0.1:{pport}"})
+                presp = pconn.getresponse()
+                html_bytes = presp.read()
+                set_cookie = presp.getheader("Set-Cookie") or ""
+                pconn.close()
+                self.assertEqual(presp.status, 200)
+                self.assertIn(b"Secure Preview", html_bytes)
+                self.assertIn("HttpOnly", set_cookie)
+                self.assertIn("SameSite=Strict", set_cookie)
+
+                # 6) Valid tokenized HEAD returns 200
+                pconn = http.client.HTTPConnection("127.0.0.1", pport, timeout=5)
+                pconn.request("HEAD", f"/{cap_token}/index.html", headers={"Host": f"127.0.0.1:{pport}"})
+                presp = pconn.getresponse()
+                presp.read()
+                pconn.close()
+                self.assertEqual(presp.status, 200)
+
+                # 7) Root-relative asset authenticated via issued cookie returns 200
+                cookie_pair = set_cookie.split(";", 1)[0]
+                pconn = http.client.HTTPConnection("127.0.0.1", pport, timeout=5)
+                pconn.request(
+                    "GET",
+                    "/assets/app.js",
+                    headers={"Host": f"127.0.0.1:{pport}", "Cookie": cookie_pair},
+                )
+                presp = pconn.getresponse()
+                js_bytes = presp.read()
+                pconn.close()
+                self.assertEqual(presp.status, 200)
+                self.assertIn(b"console.log('ok')", js_bytes)
+
+    def test_subdirectory_and_symlinked_registered_workspace_allowed(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            workspace = base / "workspace"
+            sub = workspace / "web"
+            sub.mkdir(parents=True)
+            (sub / "index.html").write_text("<html><title>Sub</title></html>", encoding="utf-8")
+
+            # Subdirectory of registered workspace is allowed
+            reg_data = {"active_project": str(workspace), "projects": []}
+            with patch.object(bridge_server, "load_projects_data", return_value=reg_data):
+                status, body = self._post_open_preview(
+                    {"project_dir": str(sub), "open_browser": False, "inspect": False}
+                )
+            self.assertEqual(status, 200, body)
+            self.assertTrue(body.get("success"))
+
+            # Symlinked workspace path stored in projects.json resolves cleanly
+            if hasattr(os, "symlink"):
+                link_path = base / "workspace_link"
+                try:
+                    os.symlink(str(workspace), str(link_path), target_is_directory=True)
+                except OSError:
+                    return
+                reg_link = {"active_project": "", "projects": [{"name": "linked", "path": str(link_path)}]}
+                with patch.object(bridge_server, "load_projects_data", return_value=reg_link):
+                    self.assertTrue(bridge_server._is_registered_workspace_dir(sub))
+
+
 if __name__ == "__main__":
     unittest.main()

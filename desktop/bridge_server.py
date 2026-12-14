@@ -42,6 +42,7 @@ import webbrowser
 from collections import deque
 from dataclasses import asdict, is_dataclass
 from functools import partial
+from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
@@ -499,6 +500,45 @@ _TEAM_CANCEL_EVENTS: Dict[str, threading.Event] = {}
 _TEAM_LATEST_RUN_ID: str = ""
 _STATIC_PREVIEW_LOCK = threading.Lock()
 _STATIC_PREVIEW_SERVERS: Dict[str, Dict[str, Any]] = {}
+_PREVIEW_COOKIE_NAME = "__hugur_preview_token"
+
+
+def _is_registered_workspace_dir(target_dir: Path) -> bool:
+    """Return True if target_dir is a registered workspace or a subdirectory of one."""
+    try:
+        resolved_target = target_dir.resolve()
+    except Exception:
+        return False
+
+    data = load_projects_data()
+    if not isinstance(data, dict):
+        return False
+
+    candidates: List[str] = []
+    active = str(data.get("active_project") or "").strip()
+    if active:
+        candidates.append(active)
+    for entry in data.get("projects") or []:
+        if isinstance(entry, dict):
+            p_str = str(entry.get("path") or "").strip()
+            if p_str:
+                candidates.append(p_str)
+        elif isinstance(entry, str) and entry.strip():
+            candidates.append(entry.strip())
+
+    for raw_path in candidates:
+        try:
+            expanded = Path(os.path.expanduser(raw_path))
+            if not expanded.is_absolute():
+                continue
+            reg_root = expanded.resolve()
+            if not reg_root.is_dir():
+                continue
+            if resolved_target.is_relative_to(reg_root):
+                return True
+        except Exception:
+            continue
+    return False
 
 
 def _resolve_static_preview_entry(root: Path) -> Optional[Path]:
@@ -539,11 +579,17 @@ def _resolve_static_preview_entry(root: Path) -> Optional[Path]:
 
 
 def _start_or_reuse_static_preview(project_dir: str) -> Dict[str, Any]:
-    """Start a strictly contained localhost static preview server for a web workspace."""
+    """Start a strictly contained localhost static preview server for a registered web workspace."""
     p_raw = (project_dir or "").strip()
     if not p_raw or not Path(p_raw).is_dir() or ingest._is_symlink_or_reparse(p_raw):
         return {"success": False, "error": "Valid project workspace directory is required."}
     root = Path(p_raw).resolve()
+    if not _is_registered_workspace_dir(root):
+        return {
+            "success": False,
+            "status_code": 403,
+            "error": "Static preview is restricted to registered project workspaces.",
+        }
     entry = _resolve_static_preview_entry(root)
     if entry is None:
         return {
@@ -557,12 +603,79 @@ def _start_or_reuse_static_preview(project_dir: str) -> Dict[str, Any]:
     key = str(root).lower()
     with _STATIC_PREVIEW_LOCK:
         existing = _STATIC_PREVIEW_SERVERS.get(key)
-        if existing and existing.get("port"):
-            reused_url = f"http://127.0.0.1:{int(existing['port'])}/{rel_entry}"
+        if existing and existing.get("port") and existing.get("token"):
+            reused_url = f"http://127.0.0.1:{int(existing['port'])}/{existing['token']}/{rel_entry}"
             prev = terminal_executor.inspect_loopback_web_preview(reused_url)
             return {"success": True, "url": reused_url, "entry_file": rel_entry, "preview": prev, "reused": True}
 
+    preview_token = secrets.token_urlsafe(32)
+
     class _SafeWorkspaceHandler(SimpleHTTPRequestHandler):
+        def _has_valid_preview_cookie(self) -> bool:
+            cookie_hdr = self.headers.get("Cookie") or ""
+            if not cookie_hdr:
+                return False
+            try:
+                jar = SimpleCookie()
+                jar.load(cookie_hdr)
+                morsel = jar.get(_PREVIEW_COOKIE_NAME)
+                if morsel is not None and hmac.compare_digest(morsel.value, preview_token):
+                    return True
+            except Exception:
+                return False
+            return False
+
+        def _validate_and_strip_auth(self) -> bool:
+            self._issue_preview_cookie = False
+            bound_port = int(self.server.server_address[1])
+            host_hdr = (self.headers.get("Host") or "").strip()
+            if host_hdr != f"127.0.0.1:{bound_port}":
+                self.send_error(403, "Forbidden: invalid Host header")
+                return False
+
+            origin_hdr = (self.headers.get("Origin") or "").strip()
+            if not _is_valid_origin(origin_hdr, bound_port):
+                self.send_error(403, "Forbidden: invalid Origin header")
+                return False
+
+            raw_path, sep, query = self.path.partition("?")
+            if raw_path.startswith("/"):
+                first_seg, has_slash, remainder = raw_path[1:].partition("/")
+                if first_seg and hmac.compare_digest(first_seg, preview_token):
+                    stripped = ("/" + remainder) if has_slash else "/"
+                    self.path = stripped + (sep + query if sep else "")
+                    self._issue_preview_cookie = True
+                    return True
+
+            if self._has_valid_preview_cookie():
+                return True
+
+            self.send_error(403, "Forbidden: invalid or missing preview token")
+            return False
+
+        def do_GET(self) -> None:
+            if not self._validate_and_strip_auth():
+                return
+            super().do_GET()
+
+        def do_HEAD(self) -> None:
+            if not self._validate_and_strip_auth():
+                return
+            super().do_HEAD()
+
+        def end_headers(self) -> None:
+            if getattr(self, "_issue_preview_cookie", False):
+                self._issue_preview_cookie = False
+                self.send_header(
+                    "Set-Cookie",
+                    f"{_PREVIEW_COOKIE_NAME}={preview_token}; Path=/; HttpOnly; SameSite=Strict",
+                )
+            super().end_headers()
+
+        def list_directory(self, path: str) -> None:
+            self.send_error(403, "Forbidden: directory listing is disabled")
+            return None
+
         def translate_path(self, req_path: str) -> str:
             rel = urllib.parse.unquote(req_path.split("?", 1)[0].split("#", 1)[0]).lstrip("/")
             parts = [pt for pt in Path(rel).parts if pt not in ("", ".")]
@@ -587,7 +700,7 @@ def _start_or_reuse_static_preview(project_dir: str) -> Dict[str, Any]:
     port = srv.server_address[1]
     t = threading.Thread(target=srv.serve_forever, name=f"HUGURPreview-{port}", daemon=True)
     t.start()
-    url = f"http://127.0.0.1:{port}/{rel_entry}"
+    url = f"http://127.0.0.1:{port}/{preview_token}/{rel_entry}"
     with _STATIC_PREVIEW_LOCK:
         if len(_STATIC_PREVIEW_SERVERS) >= 4:
             old_k = next(iter(_STATIC_PREVIEW_SERVERS))
@@ -598,7 +711,13 @@ def _start_or_reuse_static_preview(project_dir: str) -> Dict[str, Any]:
                     old_srv["server"].server_close()
                 except Exception:
                     _log.debug("Old static preview server shutdown error", exc_info=True)
-        _STATIC_PREVIEW_SERVERS[key] = {"server": srv, "port": port, "url": f"http://127.0.0.1:{port}/", "root": str(root)}
+        _STATIC_PREVIEW_SERVERS[key] = {
+            "server": srv,
+            "port": port,
+            "token": preview_token,
+            "url": f"http://127.0.0.1:{port}/{preview_token}/",
+            "root": str(root),
+        }
     prev = terminal_executor.inspect_loopback_web_preview(url)
     return {"success": True, "url": url, "entry_file": rel_entry, "preview": prev, "reused": False}
 
@@ -5833,7 +5952,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             elif proj_dir:
                 st_res = _start_or_reuse_static_preview(proj_dir)
                 if not st_res.get("success"):
-                    self._send_json(st_res, status=400)
+                    err_status = int(st_res.get("status_code") or 400)
+                    self._send_json(st_res, status=err_status)
                     return
                 target_url = st_res["url"]
                 entry_file = str(st_res.get("entry_file") or "")
