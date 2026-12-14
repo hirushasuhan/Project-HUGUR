@@ -10611,6 +10611,8 @@ def _parse_http_origin(origin_header: str) -> Optional[Tuple[str, str, Optional[
     raw = (origin_header or "").strip()
     if not raw or raw == "*" or raw.lower() == "null":
         return None
+    if any(ch in raw for ch in ("\r", "\n", "\x00")):
+        return None
     try:
         parsed = urllib.parse.urlparse(raw)
         port = parsed.port

@@ -417,10 +417,38 @@ class TestOpenAILocalServer(unittest.TestCase):
             f"http://127.0.0.1:{self.port}/v1/models",
             headers={"Authorization": auth_hdr},
         )
-        with patch.object(bridge_server, "get_all_installed_local_models", return_value=([], False)):
-            with urllib.request.urlopen(req_no_origin, timeout=5) as resp:
-                self.assertEqual(resp.status, 200)
-                self.assertIsNone(resp.headers.get("Access-Control-Allow-Origin"))
+        with (
+            patch.object(bridge_server, "get_all_installed_local_models", return_value=([], False)),
+            urllib.request.urlopen(req_no_origin, timeout=5) as resp,
+        ):
+            self.assertEqual(resp.status, 200)
+            self.assertIsNone(resp.headers.get("Access-Control-Allow-Origin"))
+
+        # Explicit cors_allowed_origins filters invalid/wildcard entries, persists, and allows configured origin
+        self.srv.update_config({
+            "cors_allowed_origins": [
+                "https://studio.internal.example",
+                "*",
+                "null",
+                "http://localhost:3000\r\nX-Injected: 1",
+            ]
+        })
+        self.assertEqual(self.srv.cors_allowed_origins, ["https://studio.internal.example"])
+        reloaded = OpenAILocalServer(config_path=self.cfg_path)
+        self.assertEqual(reloaded.cors_allowed_origins, ["https://studio.internal.example"])
+
+        opt_explicit = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}/v1/chat/completions",
+            headers={"Origin": "https://studio.internal.example"},
+            method="OPTIONS",
+        )
+        with urllib.request.urlopen(opt_explicit, timeout=5) as resp:
+            self.assertEqual(resp.status, 204)
+            self.assertEqual(resp.headers.get("Access-Control-Allow-Origin"), "https://studio.internal.example")
+
+        # Control-character / CRLF injection in Origin parser is rejected
+        self.assertIsNone(bridge_server._parse_http_origin("http://localhost:3000\r\nX-Injected: 1"))
+        self.assertIsNone(bridge_server._parse_http_origin("http://127.0.0.1:3000\x00"))
 
     def test_post_chat_completions_rejects_non_json_and_cross_origin_simple_post(self):
         self.srv.start(port=self.port)
