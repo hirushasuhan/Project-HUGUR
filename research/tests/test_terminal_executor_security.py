@@ -236,12 +236,19 @@ class TestConfirmActionCustomCommandBinding(unittest.TestCase):
         cls.server.server_close()
 
     def setUp(self) -> None:
+        self._staged_ids: list[str] = []
         terminal_executor.clear_session_allowlist()
+        self.bridge_server.terminal_executor.clear_session_allowlist()
 
     def tearDown(self) -> None:
         terminal_executor.clear_session_allowlist()
+        self.bridge_server.terminal_executor.clear_session_allowlist()
+        with self.bridge_server._pending_hitl_lock:
+            for action_id in self._staged_ids:
+                self.bridge_server._pending_hitl_actions.pop(action_id, None)
 
     def _stage_pending_terminal(self, action_id: str, command: str, cwd: str, shell: str = "powershell") -> None:
+        self._staged_ids.append(action_id)
         with self.bridge_server._pending_hitl_lock:
             self.bridge_server._pending_hitl_actions[action_id] = {
                 "kind": "terminal_command",
@@ -332,6 +339,29 @@ class TestConfirmActionCustomCommandBinding(unittest.TestCase):
             self.assertTrue(
                 self.bridge_server.terminal_executor.is_session_allowed("powershell", "npm run dev", cwd=td)
             )
+
+    def test_bare_interpreter_staged_command_with_session_allow_registers_no_prefix(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            self._stage_pending_terminal("act_bare_interp_1", "python script.py", td)
+            fake_result = {
+                "success": True,
+                "kind": "terminal",
+                "command": "python script.py",
+                "summary": "ok",
+                "markdown": "ok",
+            }
+            with patch.object(self.bridge_server.terminal_executor, "run_terminal_task", return_value=fake_result) as mock_run:
+                status, body = self._post_confirm({
+                    "action_id": "act_bare_interp_1",
+                    "approved": True,
+                    "confirm": True,
+                    "session_allow": True,
+                })
+            self.assertEqual(status, 200)
+            self.assertTrue(body.get("success"))
+            self.assertEqual(body.get("session_allowed_prefix"), "")
+            mock_run.assert_called_once()
+            self.assertEqual(self.bridge_server.terminal_executor._SESSION_ALLOWED_PREFIXES, {})
 
 
 if __name__ == "__main__":
