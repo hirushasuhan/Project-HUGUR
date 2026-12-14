@@ -233,42 +233,46 @@ class TestInferenceTelemetry(unittest.TestCase):
 
     def test_sync_flat_session_from_dag_preserves_telemetry(self) -> None:
         with tempfile.TemporaryDirectory() as td:
-            mgr = bridge_server.ChatJobManager()
-            mgr.sessions_dir = Path(td)
-            user_rec = {"role": "user", "text": "Explain KV cache", "timestamp": "09:00 PM"}
-            inf_tel = {
-                "tokens_per_sec": 42.6,
-                "ttft_ms": 340.0,
-                "prompt_tokens": 512,
-                "completion_tokens": 184,
-                "total_duration_ms": 4659.2,
-                "engine": "ollama",
-                "model": "qwen3.5:4b",
-            }
-            ctx_tel = {
-                "num_ctx": 8192,
-                "tier": "BALANCED",
-                "total_tokens_est": 2410,
-                "utilization_pct": 29.4,
-                "compacted_turns": 1,
-                "sections": {"system_prompt": 640, "conversation_history": 1770},
-                "context_mode": "chat",
-            }
-            asst_rec = {
-                "role": "assistant",
-                "text": "KV cache quantization reduces VRAM bandwidth.",
-                "model": "qwen3.5:4b",
-                "inference_telemetry": inf_tel,
-                "context_telemetry": ctx_tel,
-                "timestamp": "09:00 PM",
-            }
+            with patch.object(Path, "home", return_value=Path(td)):
+                mgr = bridge_server.ChatJobManager()
+            try:
+                mgr.sessions_dir = Path(td)
+                user_rec = {"role": "user", "text": "Explain KV cache", "timestamp": "09:00 PM"}
+                inf_tel = {
+                    "tokens_per_sec": 42.6,
+                    "ttft_ms": 340.0,
+                    "prompt_tokens": 512,
+                    "completion_tokens": 184,
+                    "total_duration_ms": 4659.2,
+                    "engine": "ollama",
+                    "model": "qwen3.5:4b",
+                }
+                ctx_tel = {
+                    "num_ctx": 8192,
+                    "tier": "BALANCED",
+                    "total_tokens_est": 2410,
+                    "utilization_pct": 29.4,
+                    "compacted_turns": 1,
+                    "sections": {"system_prompt": 640, "conversation_history": 1770},
+                    "context_mode": "chat",
+                }
+                asst_rec = {
+                    "role": "assistant",
+                    "text": "KV cache quantization reduces VRAM bandwidth.",
+                    "model": "qwen3.5:4b",
+                    "inference_telemetry": inf_tel,
+                    "context_telemetry": ctx_tel,
+                    "timestamp": "09:00 PM",
+                }
 
-            mgr.save_turn_to_session_disk("sess_telemetry_test", user_rec, asst_rec)
-            saved = json.loads((Path(td) / "sess_telemetry_test.json").read_text(encoding="utf-8"))
-            asst_msgs = [m for m in saved.get("messages", []) if m.get("role") == "assistant"]
-            self.assertEqual(len(asst_msgs), 1)
-            self.assertEqual(asst_msgs[0].get("inference_telemetry"), inf_tel)
-            self.assertEqual(asst_msgs[0].get("context_telemetry"), ctx_tel)
+                mgr.save_turn_to_session_disk("sess_telemetry_test", user_rec, asst_rec)
+                saved = json.loads((Path(td) / "sess_telemetry_test.json").read_text(encoding="utf-8"))
+                asst_msgs = [m for m in saved.get("messages", []) if m.get("role") == "assistant"]
+                self.assertEqual(len(asst_msgs), 1)
+                self.assertEqual(asst_msgs[0].get("inference_telemetry"), inf_tel)
+                self.assertEqual(asst_msgs[0].get("context_telemetry"), ctx_tel)
+            finally:
+                mgr.executor.shutdown(wait=False)
 
 
 if __name__ == "__main__":
