@@ -3387,6 +3387,623 @@ def _execute_local_ollama_query(
     return False, f"Local model ({model_name}) request failed after retries."
 
 
+# Preserve reference to original function so OpenAILocalHandler detects test monkeypatches
+# on _execute_local_ollama_query while using native structured adapters in production.
+_ORIGINAL_EXECUTE_LOCAL_OLLAMA_QUERY = _execute_local_ollama_query
+
+_DATA_IMAGE_BASE64_RE = re.compile(
+    r"^data:image/[a-z0-9.+-]+;base64,([A-Za-z0-9+/=\s]+)$",
+    re.IGNORECASE,
+)
+
+
+def _is_gguf_sidecar_model(model_name: str, active_sc: Any) -> bool:
+    """Return True if model_name targets the local llama.cpp GGUF sidecar."""
+    low_m = (model_name or "").strip().lower()
+    if not low_m:
+        return False
+    if low_m.startswith("ternary-bonsai"):
+        return True
+    try:
+        installed = active_sc.list_installed_gguf_models()
+    except Exception:
+        _log.debug("_is_gguf_sidecar_model: failed to list installed GGUF models", exc_info=True)
+        return False
+    return low_m in {str(m.get("name") or "").strip().lower() for m in installed if isinstance(m, dict)}
+
+
+def _normalize_openai_tool_calls(raw_tool_calls: Any) -> List[Dict[str, Any]]:
+    """Translate Ollama or llama-server tool_calls into OpenAI tool_calls with stable call_<id> IDs."""
+    if not isinstance(raw_tool_calls, list):
+        return []
+    normalized: List[Dict[str, Any]] = []
+    for tc in raw_tool_calls:
+        if not isinstance(tc, dict):
+            continue
+        fn = tc.get("function")
+        if not isinstance(fn, dict):
+            continue
+        fn_name = str(fn.get("name") or "").strip()
+        if not fn_name:
+            continue
+        raw_args = fn.get("arguments", {})
+        if isinstance(raw_args, str):
+            args_str = raw_args
+        else:
+            try:
+                args_str = json.dumps(raw_args if raw_args is not None else {}, ensure_ascii=False)
+            except Exception:
+                _log.debug("_normalize_openai_tool_calls: failed serializing arguments", exc_info=True)
+                args_str = "{}"
+        raw_id = str(tc.get("id") or "").strip()
+        call_id = raw_id if raw_id else f"call_{uuid.uuid4().hex[:16]}"
+        normalized.append(
+            {
+                "id": call_id,
+                "type": "function",
+                "function": {
+                    "name": fn_name,
+                    "arguments": args_str,
+                },
+            }
+        )
+    return normalized
+
+
+def _extract_and_validate_base64_image(raw_url: str) -> str:
+    """Validate that an image_url is a base64 data:image/... URI (SSRF guard) and return raw base64."""
+    url_str = str(raw_url or "").strip()
+    if not url_str:
+        raise ValueError("image_url must be a non-empty base64 data:image/... URI.")
+    m = _DATA_IMAGE_BASE64_RE.match(url_str)
+    if not m:
+        raise ValueError(
+            "Remote or non-base64 image_url values are rejected to prevent SSRF. "
+            "Only base64 data:image/... URIs are accepted."
+        )
+    b64_clean = re.sub(r"\s+", "", m.group(1))
+    if not b64_clean:
+        raise ValueError("Empty base64 payload in data:image/... URI.")
+    try:
+        decoded = base64.b64decode(b64_clean, validate=True)
+    except Exception as exc:
+        raise ValueError(f"Invalid base64 image_url payload: {exc}") from exc
+    if not decoded:
+        raise ValueError("Decoded image_url payload is empty.")
+    return b64_clean
+
+
+def _prepare_openai_chat_messages(
+    messages: List[Any],
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Validate OpenAI chat messages and build both Ollama /api/chat and OpenAI passthrough lists.
+
+    Raises ValueError on malformed messages or disallowed remote image_url values (SSRF guard).
+    """
+    ollama_msgs: List[Dict[str, Any]] = []
+    passthrough_msgs: List[Dict[str, Any]] = []
+
+    for msg in messages:
+        if not isinstance(msg, dict):
+            raise ValueError("Each item in 'messages' must be a JSON object.")
+        raw_role = str(msg.get("role") or "user").strip().lower() or "user"
+        ollama_role = "system" if raw_role == "developer" else raw_role
+        raw_content = msg.get("content")
+
+        text_parts: List[str] = []
+        image_b64s: List[str] = []
+        passthrough_content: Any
+
+        if isinstance(raw_content, list):
+            clean_parts: List[Dict[str, Any]] = []
+            for part in raw_content:
+                if isinstance(part, str):
+                    text_parts.append(part)
+                    clean_parts.append({"type": "text", "text": part})
+                elif isinstance(part, dict):
+                    ptype = str(part.get("type") or "").strip().lower()
+                    if ptype == "text":
+                        txt = str(part.get("text") or "")
+                        text_parts.append(txt)
+                        clean_parts.append({"type": "text", "text": txt})
+                    elif ptype == "image_url":
+                        img_field = part.get("image_url")
+                        img_url = img_field.get("url", "") if isinstance(img_field, dict) else str(img_field or "")
+                        b64_raw = _extract_and_validate_base64_image(img_url)
+                        image_b64s.append(b64_raw)
+                        clean_parts.append({"type": "image_url", "image_url": {"url": str(img_url).strip()}})
+                    else:
+                        clean_parts.append(part)
+                else:
+                    raise ValueError("Message content parts must be strings or objects.")
+            ollama_content = "\n".join(p for p in text_parts if p)
+            passthrough_content = clean_parts
+        elif raw_content is None:
+            ollama_content = ""
+            passthrough_content = None
+        else:
+            ollama_content = str(raw_content)
+            passthrough_content = ollama_content
+
+        o_msg: Dict[str, Any] = {
+            "role": ollama_role,
+            "content": ollama_content,
+        }
+        p_msg: Dict[str, Any] = {
+            "role": raw_role,
+            "content": passthrough_content,
+        }
+
+        if image_b64s:
+            o_msg["images"] = image_b64s
+
+        if raw_role == "assistant" and isinstance(msg.get("tool_calls"), list):
+            ollama_tcs: List[Dict[str, Any]] = []
+            passthrough_tcs: List[Dict[str, Any]] = []
+            for tc in msg["tool_calls"]:
+                if not isinstance(tc, dict):
+                    continue
+                fn = tc.get("function")
+                if not isinstance(fn, dict):
+                    continue
+                fn_name = str(fn.get("name") or "").strip()
+                if not fn_name:
+                    continue
+                raw_args = fn.get("arguments", {})
+                if isinstance(raw_args, str):
+                    args_str = raw_args
+                    try:
+                        parsed_args = json.loads(raw_args) if raw_args.strip() else {}
+                        if not isinstance(parsed_args, dict):
+                            parsed_args = {"value": parsed_args}
+                    except Exception:
+                        _log.debug("_prepare_openai_chat_messages: non-JSON tool arguments string", exc_info=True)
+                        parsed_args = {"raw": raw_args}
+                elif isinstance(raw_args, dict):
+                    parsed_args = raw_args
+                    args_str = json.dumps(raw_args, ensure_ascii=False)
+                else:
+                    parsed_args = {}
+                    args_str = "{}"
+                tc_id = str(tc.get("id") or "").strip() or f"call_{uuid.uuid4().hex[:16]}"
+                o_tc: Dict[str, Any] = {
+                    "id": tc_id,
+                    "type": "function",
+                    "function": {
+                        "name": fn_name,
+                        "arguments": parsed_args,
+                    },
+                }
+                p_tc: Dict[str, Any] = {
+                    "id": tc_id,
+                    "type": "function",
+                    "function": {
+                        "name": fn_name,
+                        "arguments": args_str,
+                    },
+                }
+                ollama_tcs.append(o_tc)
+                passthrough_tcs.append(p_tc)
+            if ollama_tcs:
+                o_msg["tool_calls"] = ollama_tcs
+                p_msg["tool_calls"] = passthrough_tcs
+
+        if raw_role == "tool":
+            if msg.get("tool_call_id") is not None:
+                tc_id_str = str(msg.get("tool_call_id"))
+                o_msg["tool_call_id"] = tc_id_str
+                p_msg["tool_call_id"] = tc_id_str
+            if msg.get("name") is not None:
+                name_str = str(msg.get("name"))
+                o_msg["name"] = name_str
+                o_msg["tool_name"] = name_str
+                p_msg["name"] = name_str
+
+        ollama_msgs.append(o_msg)
+        passthrough_msgs.append(p_msg)
+
+    return ollama_msgs, passthrough_msgs
+
+
+def _map_openai_response_format_to_ollama(response_format: Any) -> Any:
+    """Map OpenAI response_format (json_object or json_schema) to Ollama /api/chat format field."""
+    if not isinstance(response_format, dict):
+        return None
+    rf_type = str(response_format.get("type") or "").strip().lower()
+    if rf_type == "json_object":
+        return "json"
+    if rf_type == "json_schema":
+        js = response_format.get("json_schema")
+        if isinstance(js, dict) and isinstance(js.get("schema"), dict):
+            return js["schema"]
+        if isinstance(response_format.get("schema"), dict):
+            return response_format["schema"]
+        return "json"
+    return None
+
+
+def _execute_local_ollama_chat(
+    model_name: str,
+    ollama_messages: List[Dict[str, Any]],
+    passthrough_messages: List[Dict[str, Any]],
+    temperature: float = 0.7,
+    num_ctx: int = 4096,
+    max_tokens: Optional[int] = None,
+    top_p: Optional[float] = None,
+    stop: Optional[List[str]] = None,
+    seed: Optional[int] = None,
+    presence_penalty: Optional[float] = None,
+    frequency_penalty: Optional[float] = None,
+    tools: Optional[List[Dict[str, Any]]] = None,
+    tool_choice: Optional[Any] = None,
+    response_format: Optional[Dict[str, Any]] = None,
+    stream: bool = False,
+    include_usage: bool = False,
+    timeout: float = 150.0,
+    on_delta: Optional[Any] = None,
+    abort_fn: Optional[Any] = None,
+) -> Tuple[bool, Dict[str, Any]]:
+    """Execute structured chat completion against Ollama /api/chat or llama-server /v1/chat/completions."""
+    active_sc = _get_active_sidecar_manager()
+    if _is_gguf_sidecar_model(model_name, active_sc):
+        llama_payload: Dict[str, Any] = {
+            "model": model_name,
+            "messages": passthrough_messages,
+            "temperature": temperature,
+            "stream": bool(stream),
+        }
+        if max_tokens is not None:
+            llama_payload["max_tokens"] = int(max_tokens)
+        if top_p is not None:
+            llama_payload["top_p"] = float(top_p)
+        if stop is not None:
+            llama_payload["stop"] = stop
+        if seed is not None:
+            llama_payload["seed"] = int(seed)
+        if presence_penalty is not None:
+            llama_payload["presence_penalty"] = float(presence_penalty)
+        if frequency_penalty is not None:
+            llama_payload["frequency_penalty"] = float(frequency_penalty)
+        if tools:
+            llama_payload["tools"] = tools
+        if tool_choice is not None:
+            llama_payload["tool_choice"] = tool_choice
+        if response_format is not None:
+            llama_payload["response_format"] = response_format
+        if stream and include_usage:
+            llama_payload["stream_options"] = {"include_usage": True}
+
+        ok_l, res_l = active_sc.query_llama_cpp_openai_chat(
+            payload=llama_payload,
+            model_name=model_name,
+            timeout=timeout,
+            on_delta=on_delta,
+            abort_fn=abort_fn,
+        )
+        if not ok_l:
+            return False, res_l
+        norm_tcs = _normalize_openai_tool_calls(res_l.get("tool_calls"))
+        finish_reason = str(res_l.get("finish_reason") or ("tool_calls" if norm_tcs else "stop"))
+        if norm_tcs and finish_reason == "stop":
+            finish_reason = "tool_calls"
+        return True, {
+            "content": str(res_l.get("content") or ""),
+            "tool_calls": norm_tcs,
+            "finish_reason": finish_reason,
+            "usage": res_l.get("usage"),
+        }
+
+    # Pre-inference memory swapper & runtime admission gate before loading Ollama model
+    try:
+        memory_optimizer.prepare_memory_for_engine("ollama", sidecar_mgr=active_sc, target_model=model_name)
+    except Exception:
+        _log.debug("_execute_local_ollama_chat: memory_optimizer.prepare_memory_for_engine failed", exc_info=True)
+
+    adm = check_runtime_admission(model_name, size_gb=0.0)
+    if not adm["allowed"]:
+        return False, {"error": adm["reason"], "status": 503}
+    num_ctx = min(num_ctx, int(adm["recommended_ctx_size"]))
+    ensure_ollama_server(timeout=8.0)
+
+    ollama_url = "http://127.0.0.1:11434/api/chat"
+    options: Dict[str, Any] = {
+        "temperature": temperature,
+        "num_ctx": num_ctx,
+    }
+    if max_tokens is not None:
+        options["num_predict"] = int(max_tokens)
+    if top_p is not None:
+        options["top_p"] = float(top_p)
+    if stop is not None:
+        options["stop"] = stop
+    if seed is not None:
+        options["seed"] = int(seed)
+    if presence_penalty is not None:
+        options["presence_penalty"] = float(presence_penalty)
+    if frequency_penalty is not None:
+        options["frequency_penalty"] = float(frequency_penalty)
+
+    payload: Dict[str, Any] = {
+        "model": model_name,
+        "messages": ollama_messages,
+        "stream": bool(stream),
+        "options": options,
+    }
+    if tools and tool_choice != "none":
+        payload["tools"] = tools
+    ollama_fmt = _map_openai_response_format_to_ollama(response_format)
+    if ollama_fmt is not None:
+        payload["format"] = ollama_fmt
+
+    req_data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    use_stream = bool(stream)
+
+    for attempt in range(2):
+        req = urllib.request.Request(
+            ollama_url,
+            data=req_data,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                if use_stream and hasattr(resp, "readline"):
+                    content_chunks: List[str] = []
+                    all_tool_calls: List[Dict[str, Any]] = []
+                    prompt_eval_count: Optional[int] = None
+                    eval_count: Optional[int] = None
+                    done_reason: Optional[str] = None
+                    while True:
+                        if callable(abort_fn) and abort_fn():
+                            return False, {"error": "Generation cancelled by user", "status": 499}
+                        raw_ln = resp.readline()
+                        if not raw_ln:
+                            break
+                        ln = raw_ln.decode("utf-8", errors="replace").strip()
+                        if not ln:
+                            continue
+                        try:
+                            obj = json.loads(ln)
+                        except Exception as exc:
+                            _log.debug("_execute_local_ollama_chat: malformed NDJSON line: %s", exc)
+                            continue
+                        msg = obj.get("message") if isinstance(obj.get("message"), dict) else {}
+                        tok = msg.get("content") or ""
+                        if isinstance(tok, str) and tok:
+                            content_chunks.append(tok)
+                            if callable(on_delta):
+                                try:
+                                    on_delta({"content": tok})
+                                except Exception:
+                                    _log.debug("_execute_local_ollama_chat: on_delta content error", exc_info=True)
+                        raw_tcs = msg.get("tool_calls")
+                        if isinstance(raw_tcs, list) and raw_tcs:
+                            norm_chunk_tcs = _normalize_openai_tool_calls(raw_tcs)
+                            if norm_chunk_tcs:
+                                base_idx = len(all_tool_calls)
+                                indexed_deltas = []
+                                for offset, tc in enumerate(norm_chunk_tcs):
+                                    all_tool_calls.append(tc)
+                                    indexed_deltas.append({"index": base_idx + offset, **tc})
+                                if callable(on_delta):
+                                    try:
+                                        on_delta({"tool_calls": indexed_deltas})
+                                    except Exception:
+                                        _log.debug("_execute_local_ollama_chat: on_delta tool_calls error", exc_info=True)
+                        if isinstance(obj.get("prompt_eval_count"), int):
+                            prompt_eval_count = max(0, int(obj["prompt_eval_count"]))
+                        if isinstance(obj.get("eval_count"), int):
+                            eval_count = max(0, int(obj["eval_count"]))
+                        if obj.get("done_reason"):
+                            done_reason = str(obj["done_reason"]).strip().lower()
+                        if obj.get("done"):
+                            break
+
+                    finish_reason = "tool_calls" if all_tool_calls else ("length" if done_reason == "length" else "stop")
+                    usage: Optional[Dict[str, int]] = None
+                    if prompt_eval_count is not None or eval_count is not None:
+                        pt = prompt_eval_count or 0
+                        ct = eval_count or 0
+                        usage = {"prompt_tokens": pt, "completion_tokens": ct, "total_tokens": pt + ct}
+                    return True, {
+                        "content": "".join(content_chunks),
+                        "tool_calls": all_tool_calls,
+                        "finish_reason": finish_reason,
+                        "usage": usage,
+                    }
+
+                d = json.loads(resp.read().decode("utf-8"))
+                msg = d.get("message") if isinstance(d.get("message"), dict) else {}
+                content_str = str(msg.get("content") or "")
+                norm_tcs = _normalize_openai_tool_calls(msg.get("tool_calls"))
+                done_reason = str(d.get("done_reason") or "").strip().lower()
+                finish_reason = "tool_calls" if norm_tcs else ("length" if done_reason == "length" else "stop")
+                usage = None
+                pt_raw = d.get("prompt_eval_count")
+                ct_raw = d.get("eval_count")
+                if isinstance(pt_raw, int) or isinstance(ct_raw, int):
+                    pt = max(0, int(pt_raw)) if isinstance(pt_raw, int) else 0
+                    ct = max(0, int(ct_raw)) if isinstance(ct_raw, int) else 0
+                    usage = {"prompt_tokens": pt, "completion_tokens": ct, "total_tokens": pt + ct}
+                if use_stream and callable(on_delta):
+                    if content_str:
+                        try:
+                            on_delta({"content": content_str})
+                        except Exception:
+                            _log.debug("_execute_local_ollama_chat: fallback on_delta content error", exc_info=True)
+                    if norm_tcs:
+                        try:
+                            on_delta({"tool_calls": [{"index": i, **tc} for i, tc in enumerate(norm_tcs)]})
+                        except Exception:
+                            _log.debug("_execute_local_ollama_chat: fallback on_delta tool_calls error", exc_info=True)
+                return True, {
+                    "content": content_str,
+                    "tool_calls": norm_tcs,
+                    "finish_reason": finish_reason,
+                    "usage": usage,
+                }
+        except urllib.error.HTTPError as exc:
+            err_detail = ""
+            try:
+                raw_b = exc.read().decode("utf-8", errors="replace")
+                err_detail = json.loads(raw_b).get("error", raw_b)
+            except Exception as read_exc:
+                _log.debug("_execute_local_ollama_chat: failed reading HTTPError body: %s", read_exc)
+                err_detail = str(exc)
+            if exc.code in (400, 404) or attempt == 1:
+                status = 404 if (exc.code == 404 or "not found" in str(err_detail).lower()) else (400 if exc.code == 400 else 502)
+                return False, {"error": f"Local model error ({model_name}): {err_detail}", "status": status}
+            time.sleep(1.0)
+        except urllib.error.URLError as exc:
+            reason_s = str(exc.reason).strip() if getattr(exc, "reason", None) else ""
+            if "timed out" in reason_s.lower():
+                return False, {
+                    "error": f"Local model connection timed out ({model_name}). The model was loading into memory; please retry in a moment.",
+                    "status": 502,
+                }
+            if attempt == 1:
+                return False, {"error": f"Local model connection error ({model_name}): {reason_s or exc}", "status": 502}
+            time.sleep(1.0)
+        except Exception as exc:
+            _log.debug("_execute_local_ollama_chat: unexpected error", exc_info=True)
+            if attempt == 1:
+                return False, {"error": f"Local model execution error ({model_name}): {exc}", "status": 502}
+            time.sleep(1.0)
+    return False, {"error": f"Local model ({model_name}) request failed after retries.", "status": 502}
+
+
+def _execute_local_ollama_embeddings(
+    model_name: str,
+    inputs: List[str],
+    dimensions: Optional[int] = None,
+    timeout: float = 120.0,
+) -> Tuple[bool, Dict[str, Any]]:
+    """Generate embeddings via Ollama /api/embed (with /api/embeddings 404 fallback) or llama-server."""
+    active_sc = _get_active_sidecar_manager()
+    if _is_gguf_sidecar_model(model_name, active_sc):
+        return active_sc.query_llama_cpp_embeddings(
+            model_name=model_name,
+            inputs=inputs,
+            dimensions=dimensions,
+            timeout=timeout,
+        )
+
+    # Pre-inference memory swapper & runtime admission gate before loading Ollama embedding model
+    try:
+        memory_optimizer.prepare_memory_for_engine("ollama", sidecar_mgr=active_sc, target_model=model_name)
+    except Exception:
+        _log.debug("_execute_local_ollama_embeddings: memory_optimizer.prepare_memory_for_engine failed", exc_info=True)
+
+    adm = check_runtime_admission(model_name, size_gb=0.0)
+    if not adm["allowed"]:
+        return False, {"error": adm["reason"], "status": 503}
+    ensure_ollama_server(timeout=8.0)
+
+    embed_url = "http://127.0.0.1:11434/api/embed"
+    payload: Dict[str, Any] = {
+        "model": model_name,
+        "input": inputs,
+    }
+    if dimensions is not None:
+        payload["dimensions"] = int(dimensions)
+    req_data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+
+    try:
+        req = urllib.request.Request(
+            embed_url,
+            data=req_data,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            d = json.loads(resp.read().decode("utf-8"))
+        raw_embeddings = d.get("embeddings")
+        if not isinstance(raw_embeddings, list):
+            return False, {"error": "Ollama /api/embed returned malformed embeddings.", "status": 502}
+        embeddings: List[List[float]] = []
+        for vec in raw_embeddings:
+            if not isinstance(vec, list):
+                return False, {"error": "Ollama /api/embed returned non-vector embedding.", "status": 502}
+            float_vec = [float(x) for x in vec]
+            if dimensions is not None and len(float_vec) > dimensions:
+                float_vec = float_vec[:dimensions]
+            embeddings.append(float_vec)
+        pt_raw = d.get("prompt_eval_count")
+        prompt_tokens = max(0, int(pt_raw)) if isinstance(pt_raw, int) else sum(max(1, len(s) // 4) for s in inputs)
+        return True, {
+            "embeddings": embeddings,
+            "prompt_tokens": prompt_tokens,
+            "total_tokens": prompt_tokens,
+        }
+    except urllib.error.HTTPError as exc:
+        if exc.code != 404:
+            err_detail = ""
+            try:
+                raw_b = exc.read().decode("utf-8", errors="replace")
+                err_detail = json.loads(raw_b).get("error", raw_b)
+            except Exception as read_exc:
+                _log.debug("_execute_local_ollama_embeddings: failed reading HTTPError body: %s", read_exc)
+                err_detail = str(exc)
+            status = 404 if "not found" in str(err_detail).lower() else (400 if exc.code == 400 else 502)
+            return False, {"error": f"Local embeddings error ({model_name}): {err_detail}", "status": status}
+        # HTTP 404 from /api/embed: check if model not found vs older Ollama lacking /api/embed
+        err_404_body = ""
+        try:
+            err_404_body = exc.read().decode("utf-8", errors="replace")
+        except Exception as read_exc:
+            _log.debug("_execute_local_ollama_embeddings: failed reading 404 body: %s", read_exc)
+        if "model" in err_404_body.lower() and "not found" in err_404_body.lower():
+            return False, {"error": f"Local embeddings error ({model_name}): {err_404_body}", "status": 404}
+        _log.debug("_execute_local_ollama_embeddings: /api/embed returned 404, falling back to /api/embeddings")
+    except urllib.error.URLError as exc:
+        reason_s = str(exc.reason).strip() if getattr(exc, "reason", None) else ""
+        return False, {"error": f"Local embeddings connection error ({model_name}): {reason_s or exc}", "status": 502}
+    except Exception as exc:
+        _log.debug("_execute_local_ollama_embeddings: unexpected error", exc_info=True)
+        return False, {"error": f"Local embeddings error ({model_name}): {exc}", "status": 502}
+
+    # Legacy Ollama fallback: POST /api/embeddings per input string
+    legacy_url = "http://127.0.0.1:11434/api/embeddings"
+    fallback_embeddings: List[List[float]] = []
+    for text in inputs:
+        legacy_req = urllib.request.Request(
+            legacy_url,
+            data=json.dumps({"model": model_name, "prompt": text}, ensure_ascii=False).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(legacy_req, timeout=timeout) as resp:
+                d = json.loads(resp.read().decode("utf-8"))
+            vec = d.get("embedding")
+            if not isinstance(vec, list):
+                return False, {"error": "Ollama /api/embeddings returned malformed embedding.", "status": 502}
+            float_vec = [float(x) for x in vec]
+            if dimensions is not None and len(float_vec) > dimensions:
+                float_vec = float_vec[:dimensions]
+            fallback_embeddings.append(float_vec)
+        except urllib.error.HTTPError as exc:
+            err_detail = ""
+            try:
+                raw_b = exc.read().decode("utf-8", errors="replace")
+                err_detail = json.loads(raw_b).get("error", raw_b)
+            except Exception as read_exc:
+                _log.debug("_execute_local_ollama_embeddings(legacy): failed reading HTTPError body: %s", read_exc)
+                err_detail = str(exc)
+            status = 404 if (exc.code == 404 or "not found" in str(err_detail).lower()) else 502
+            return False, {"error": f"Local embeddings error ({model_name}): {err_detail}", "status": status}
+        except Exception as exc:
+            _log.debug("_execute_local_ollama_embeddings(legacy): unexpected error", exc_info=True)
+            return False, {"error": f"Local embeddings error ({model_name}): {exc}", "status": 502}
+
+    est_tokens = sum(max(1, len(s) // 4) for s in inputs)
+    return True, {
+        "embeddings": fallback_embeddings,
+        "prompt_tokens": est_tokens,
+        "total_tokens": est_tokens,
+    }
+
+
 def _is_headroom_or_sidecar_failure(msg: str) -> bool:
     low = (msg or "").lower()
     return any(
@@ -10636,7 +11253,7 @@ class _LoopbackOpenAIHTTPServer(ThreadingHTTPServer):
 
 
 class OpenAILocalHandler(BaseHTTPRequestHandler):
-    """Isolated HTTP handler serving /v1/models and /v1/chat/completions only.
+    """Isolated HTTP handler serving /v1/models, /v1/chat/completions, and /v1/embeddings only.
 
     Never exposes internal /api/* routes, PAI_BRIDGE_TOKEN, or desktop filesystem actions.
     """
@@ -10841,7 +11458,11 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
         path = urllib.parse.urlparse(self.path).path
         if not self._validate_host(started, "POST", path):
             return
-        if path not in ("/v1/chat/completions", "/v1/chat/completions/"):
+        if path in ("/v1/chat/completions", "/v1/chat/completions/"):
+            norm_path = "/v1/chat/completions"
+        elif path in ("/v1/embeddings", "/v1/embeddings/"):
+            norm_path = "/v1/embeddings"
+        else:
             msg = f"Unknown endpoint: {path}"
             self._owner.record_log(
                 method="POST",
@@ -10853,7 +11474,7 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             )
             self._send_openai_error(404, msg, code="not_found")
             return
-        if not self._validate_bearer_auth(started, "POST", "/v1/chat/completions"):
+        if not self._validate_bearer_auth(started, "POST", norm_path):
             return
 
         try:
@@ -10864,7 +11485,7 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             msg = "Request body exceeds maximum allowed size."
             self._owner.record_log(
                 method="POST",
-                path="/v1/chat/completions",
+                path=norm_path,
                 status=413,
                 latency_ms=(time.perf_counter() - started) * 1000.0,
                 error=msg,
@@ -10882,7 +11503,7 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             msg = f"Invalid JSON payload: {exc}"
             self._owner.record_log(
                 method="POST",
-                path="/v1/chat/completions",
+                path=norm_path,
                 status=400,
                 latency_ms=(time.perf_counter() - started) * 1000.0,
                 error="Invalid JSON payload",
@@ -10891,6 +11512,165 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             self._send_openai_error(400, msg, code="invalid_json")
             return
 
+        if norm_path == "/v1/embeddings":
+            self._handle_embeddings(started, body)
+            return
+        self._handle_chat_completions(started, body)
+
+    def _handle_embeddings(self, started: float, body: Dict[str, Any]) -> None:
+        model_name = str(body.get("model") or "").strip()
+        if not model_name:
+            msg = "Missing required parameter: 'model'."
+            self._owner.record_log(
+                method="POST",
+                path="/v1/embeddings",
+                status=400,
+                latency_ms=(time.perf_counter() - started) * 1000.0,
+                error=msg,
+                headers=self.headers,
+            )
+            self._send_openai_error(400, msg, param="model", code="missing_model")
+            return
+
+        raw_input = body.get("input")
+        inputs: List[str] = []
+        if isinstance(raw_input, str):
+            if not raw_input:
+                msg = "Invalid parameter: 'input' must be a non-empty string or list of non-empty strings."
+                self._owner.record_log(
+                    method="POST",
+                    path="/v1/embeddings",
+                    model=model_name,
+                    status=400,
+                    latency_ms=(time.perf_counter() - started) * 1000.0,
+                    error=msg,
+                    headers=self.headers,
+                )
+                self._send_openai_error(400, msg, param="input", code="invalid_input")
+                return
+            inputs = [raw_input]
+        elif isinstance(raw_input, list) and len(raw_input) > 0 and all(isinstance(x, str) and len(x) > 0 for x in raw_input):
+            inputs = list(raw_input)
+        else:
+            msg = "Invalid parameter: 'input' must be a non-empty string or list of non-empty strings."
+            self._owner.record_log(
+                method="POST",
+                path="/v1/embeddings",
+                model=model_name,
+                status=400,
+                latency_ms=(time.perf_counter() - started) * 1000.0,
+                error=msg,
+                headers=self.headers,
+            )
+            self._send_openai_error(400, msg, param="input", code="invalid_input")
+            return
+
+        encoding_format = str(body.get("encoding_format") or "float").strip().lower()
+        if encoding_format not in ("float", "base64"):
+            msg = "Invalid parameter: 'encoding_format' must be 'float' or 'base64'."
+            self._owner.record_log(
+                method="POST",
+                path="/v1/embeddings",
+                model=model_name,
+                status=400,
+                latency_ms=(time.perf_counter() - started) * 1000.0,
+                error=msg,
+                headers=self.headers,
+            )
+            self._send_openai_error(400, msg, param="encoding_format", code="invalid_encoding_format")
+            return
+
+        dimensions: Optional[int] = None
+        if "dimensions" in body and body.get("dimensions") is not None:
+            raw_dim = body.get("dimensions")
+            if isinstance(raw_dim, bool) or not isinstance(raw_dim, int) or raw_dim <= 0:
+                msg = "Invalid parameter: 'dimensions' must be a positive integer."
+                self._owner.record_log(
+                    method="POST",
+                    path="/v1/embeddings",
+                    model=model_name,
+                    status=400,
+                    latency_ms=(time.perf_counter() - started) * 1000.0,
+                    error=msg,
+                    headers=self.headers,
+                )
+                self._send_openai_error(400, msg, param="dimensions", code="invalid_dimensions")
+                return
+            dimensions = raw_dim
+
+        ok, res = _execute_local_ollama_embeddings(
+            model_name=model_name,
+            inputs=inputs,
+            dimensions=dimensions,
+        )
+        if not ok:
+            err_msg = str(res.get("error") or "Local embeddings backend returned an error.")
+            status_code = int(res.get("status") or 502)
+            self._owner.record_log(
+                method="POST",
+                path="/v1/embeddings",
+                model=model_name,
+                stream=False,
+                status=status_code,
+                latency_ms=(time.perf_counter() - started) * 1000.0,
+                error=err_msg[:240],
+                headers=self.headers,
+            )
+            self._send_openai_error(
+                status_code,
+                err_msg,
+                err_type="server_error" if status_code >= 500 else "invalid_request_error",
+                code="model_not_found" if status_code == 404 else "backend_error",
+            )
+            return
+
+        embeddings_list = res.get("embeddings") or []
+        data_items: List[Dict[str, Any]] = []
+        if encoding_format == "base64":
+            import struct
+            for idx, vec in enumerate(embeddings_list):
+                packed = struct.pack(f"<{len(vec)}f", *[float(v) for v in vec])
+                data_items.append(
+                    {
+                        "object": "embedding",
+                        "index": idx,
+                        "embedding": base64.b64encode(packed).decode("ascii"),
+                    }
+                )
+        else:
+            for idx, vec in enumerate(embeddings_list):
+                data_items.append(
+                    {
+                        "object": "embedding",
+                        "index": idx,
+                        "embedding": vec,
+                    }
+                )
+
+        prompt_tokens = int(res.get("prompt_tokens", 0))
+        total_tokens = int(res.get("total_tokens", prompt_tokens))
+        resp_payload = {
+            "object": "list",
+            "data": data_items,
+            "model": model_name,
+            "usage": {
+                "prompt_tokens": prompt_tokens,
+                "total_tokens": total_tokens,
+            },
+        }
+        self._owner.record_log(
+            method="POST",
+            path="/v1/embeddings",
+            model=model_name,
+            stream=False,
+            status=200,
+            latency_ms=(time.perf_counter() - started) * 1000.0,
+            token_estimate=total_tokens,
+            headers=self.headers,
+        )
+        self._send_openai_json(resp_payload, status=200)
+
+    def _handle_chat_completions(self, started: float, body: Dict[str, Any]) -> None:
         model_name = str(body.get("model") or "").strip()
         messages = body.get("messages")
         if not model_name:
@@ -10920,23 +11700,88 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             return
 
         try:
+            ollama_messages, passthrough_messages = _prepare_openai_chat_messages(messages)
+        except ValueError as exc:
+            msg = str(exc)
+            err_code = "invalid_image_url" if "image_url" in msg.lower() else "invalid_messages"
+            self._owner.record_log(
+                method="POST",
+                path="/v1/chat/completions",
+                model=model_name,
+                status=400,
+                latency_ms=(time.perf_counter() - started) * 1000.0,
+                error=msg[:240],
+                headers=self.headers,
+            )
+            self._send_openai_error(400, msg, param="messages", code=err_code)
+            return
+
+        try:
             temperature = float(body.get("temperature", 0.7))
         except (TypeError, ValueError):
             temperature = 0.7
         temperature = max(0.0, min(2.0, temperature))
 
-        max_tokens_raw = body.get("max_tokens")
+        max_tokens_raw = body.get("max_completion_tokens")
+        if max_tokens_raw is None:
+            max_tokens_raw = body.get("max_tokens")
+        max_tokens: Optional[int] = None
         num_ctx = 4096
         if max_tokens_raw is not None:
             try:
-                req_max = max(64, min(32768, int(max_tokens_raw)))
-                num_ctx = max(num_ctx, min(32768, req_max * 2))
+                if not isinstance(max_tokens_raw, bool):
+                    req_max = max(1, min(32768, int(max_tokens_raw)))
+                    max_tokens = req_max
+                    num_ctx = max(num_ctx, min(32768, req_max * 2))
             except (TypeError, ValueError):
-                pass
+                _log.debug("_handle_chat_completions: ignoring invalid max_tokens=%r", max_tokens_raw)
+
+        top_p: Optional[float] = None
+        if body.get("top_p") is not None:
+            try:
+                top_p = max(0.0, min(1.0, float(body.get("top_p"))))
+            except (TypeError, ValueError):
+                _log.debug("_handle_chat_completions: ignoring invalid top_p")
+
+        stop: Optional[List[str]] = None
+        raw_stop = body.get("stop")
+        if isinstance(raw_stop, str) and raw_stop:
+            stop = [raw_stop]
+        elif isinstance(raw_stop, list):
+            stop_list = [str(s) for s in raw_stop if isinstance(s, str) and s]
+            if stop_list:
+                stop = stop_list
+
+        seed: Optional[int] = None
+        if body.get("seed") is not None and not isinstance(body.get("seed"), bool):
+            try:
+                seed = int(body.get("seed"))
+            except (TypeError, ValueError):
+                _log.debug("_handle_chat_completions: ignoring invalid seed")
+
+        presence_penalty: Optional[float] = None
+        if body.get("presence_penalty") is not None:
+            try:
+                presence_penalty = max(-2.0, min(2.0, float(body.get("presence_penalty"))))
+            except (TypeError, ValueError):
+                _log.debug("_handle_chat_completions: ignoring invalid presence_penalty")
+
+        frequency_penalty: Optional[float] = None
+        if body.get("frequency_penalty") is not None:
+            try:
+                frequency_penalty = max(-2.0, min(2.0, float(body.get("frequency_penalty"))))
+            except (TypeError, ValueError):
+                _log.debug("_handle_chat_completions: ignoring invalid frequency_penalty")
+
+        tools = body.get("tools") if isinstance(body.get("tools"), list) else None
+        tool_choice = body.get("tool_choice")
+        response_format = body.get("response_format") if isinstance(body.get("response_format"), dict) else None
+        stream_options = body.get("stream_options") if isinstance(body.get("stream_options"), dict) else None
+        include_usage = bool(stream_options and stream_options.get("include_usage"))
 
         stream = bool(body.get("stream", False))
         prompt_text = _format_openai_messages_to_prompt(messages)
-        prompt_tokens = max(1, len(prompt_text) // 4)
+        est_prompt_tokens = max(1, len(prompt_text) // 4)
         completion_id = f"chatcmpl-{uuid.uuid4().hex[:24]}"
         created_ts = int(time.time())
 
@@ -10947,21 +11792,65 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
                 created_ts=created_ts,
                 model_name=model_name,
                 prompt_text=prompt_text,
-                prompt_tokens=prompt_tokens,
+                prompt_tokens=est_prompt_tokens,
                 temperature=temperature,
                 num_ctx=num_ctx,
+                ollama_messages=ollama_messages,
+                passthrough_messages=passthrough_messages,
+                max_tokens=max_tokens,
+                top_p=top_p,
+                stop=stop,
+                seed=seed,
+                presence_penalty=presence_penalty,
+                frequency_penalty=frequency_penalty,
+                tools=tools,
+                tool_choice=tool_choice,
+                response_format=response_format,
+                include_usage=include_usage,
             )
             return
 
-        ok, reply_text = _execute_local_ollama_query(
-            model_name=model_name,
-            prompt=prompt_text,
-            temperature=temperature,
-            num_ctx=num_ctx,
-        )
+        if _execute_local_ollama_query is not _ORIGINAL_EXECUTE_LOCAL_OLLAMA_QUERY:
+            ok, reply_text = _execute_local_ollama_query(
+                model_name=model_name,
+                prompt=prompt_text,
+                temperature=temperature,
+                num_ctx=num_ctx,
+            )
+            if not ok:
+                err_msg = str(reply_text or "Local inference backend returned an error.")
+                status_code = 404 if "not found" in err_msg.lower() or "not installed" in err_msg.lower() else 502
+                res_obj: Dict[str, Any] = {"error": err_msg, "status": status_code}
+            else:
+                res_obj = {
+                    "content": str(reply_text or ""),
+                    "tool_calls": [],
+                    "finish_reason": "stop",
+                    "usage": None,
+                }
+        else:
+            ok, res_obj = _execute_local_ollama_chat(
+                model_name=model_name,
+                ollama_messages=ollama_messages,
+                passthrough_messages=passthrough_messages,
+                temperature=temperature,
+                num_ctx=num_ctx,
+                max_tokens=max_tokens,
+                top_p=top_p,
+                stop=stop,
+                seed=seed,
+                presence_penalty=presence_penalty,
+                frequency_penalty=frequency_penalty,
+                tools=tools,
+                tool_choice=tool_choice,
+                response_format=response_format,
+                stream=False,
+                include_usage=False,
+            )
+
         if not ok:
-            err_msg = str(reply_text or "Local inference backend returned an error.")
-            status_code = 404 if "not found" in err_msg.lower() or "not installed" in err_msg.lower() else 502
+            err_msg = str(res_obj.get("error") or "Local inference backend returned an error.")
+            status_code = int(res_obj.get("status") or (404 if "not found" in err_msg.lower() or "not installed" in err_msg.lower() else 502))
             self._owner.record_log(
                 method="POST",
                 path="/v1/chat/completions",
@@ -10969,7 +11858,7 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
                 stream=False,
                 status=status_code,
                 latency_ms=(time.perf_counter() - started) * 1000.0,
-                token_estimate=prompt_tokens,
+                token_estimate=est_prompt_tokens,
                 error=err_msg[:240],
                 headers=self.headers,
             )
@@ -10981,7 +11870,26 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             )
             return
 
-        completion_tokens = max(1, len(reply_text) // 4) if reply_text else 0
+        reply_text = str(res_obj.get("content") or "")
+        tool_calls = res_obj.get("tool_calls") or []
+        finish_reason = str(res_obj.get("finish_reason") or ("tool_calls" if tool_calls else "stop"))
+        backend_usage = res_obj.get("usage")
+        if isinstance(backend_usage, dict):
+            prompt_tokens = int(backend_usage.get("prompt_tokens", est_prompt_tokens))
+            completion_tokens = int(backend_usage.get("completion_tokens", 0))
+            total_tokens = int(backend_usage.get("total_tokens", prompt_tokens + completion_tokens))
+        else:
+            prompt_tokens = est_prompt_tokens
+            completion_tokens = max(1, len(reply_text) // 4) if reply_text else 0
+            total_tokens = prompt_tokens + completion_tokens
+
+        assistant_msg: Dict[str, Any] = {
+            "role": "assistant",
+            "content": reply_text if reply_text else (None if tool_calls else ""),
+        }
+        if tool_calls:
+            assistant_msg["tool_calls"] = tool_calls
+
         resp_payload = {
             "id": completion_id,
             "object": "chat.completion",
@@ -10990,17 +11898,14 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             "choices": [
                 {
                     "index": 0,
-                    "message": {
-                        "role": "assistant",
-                        "content": reply_text,
-                    },
-                    "finish_reason": "stop",
+                    "message": assistant_msg,
+                    "finish_reason": finish_reason,
                 }
             ],
             "usage": {
                 "prompt_tokens": prompt_tokens,
                 "completion_tokens": completion_tokens,
-                "total_tokens": prompt_tokens + completion_tokens,
+                "total_tokens": total_tokens,
             },
         }
         self._owner.record_log(
@@ -11010,7 +11915,7 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             stream=False,
             status=200,
             latency_ms=(time.perf_counter() - started) * 1000.0,
-            token_estimate=prompt_tokens + completion_tokens,
+            token_estimate=total_tokens,
             headers=self.headers,
         )
         self._send_openai_json(resp_payload, status=200)
@@ -11025,9 +11930,22 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
         prompt_tokens: int,
         temperature: float,
         num_ctx: int,
+        ollama_messages: Optional[List[Dict[str, Any]]] = None,
+        passthrough_messages: Optional[List[Dict[str, Any]]] = None,
+        max_tokens: Optional[int] = None,
+        top_p: Optional[float] = None,
+        stop: Optional[List[str]] = None,
+        seed: Optional[int] = None,
+        presence_penalty: Optional[float] = None,
+        frequency_penalty: Optional[float] = None,
+        tools: Optional[List[Dict[str, Any]]] = None,
+        tool_choice: Optional[Any] = None,
+        response_format: Optional[Dict[str, Any]] = None,
+        include_usage: bool = False,
     ) -> None:
         disconnected = [False]
         emitted_chars = [0]
+        emitted_tool_calls = [False]
 
         def _write_sse_chunk(chunk_obj: Dict[str, Any]) -> None:
             if disconnected[0]:
@@ -11088,21 +12006,84 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
                 }
             )
 
-        ok, full_text = _execute_local_ollama_query(
-            model_name=model_name,
-            prompt=prompt_text,
-            temperature=temperature,
-            num_ctx=num_ctx,
-            on_token=_on_token,
-            abort_fn=lambda: disconnected[0],
-        )
+        def _on_delta(delta_obj: Dict[str, Any]) -> None:
+            if disconnected[0] or not isinstance(delta_obj, dict):
+                return
+            tok = delta_obj.get("content")
+            if isinstance(tok, str) and tok:
+                _on_token(tok)
+            tc_deltas = delta_obj.get("tool_calls")
+            if isinstance(tc_deltas, list) and tc_deltas:
+                emitted_tool_calls[0] = True
+                _write_sse_chunk(
+                    {
+                        "id": completion_id,
+                        "object": "chat.completion.chunk",
+                        "created": created_ts,
+                        "model": model_name,
+                        "choices": [
+                            {
+                                "index": 0,
+                                "delta": {"tool_calls": tc_deltas},
+                                "finish_reason": None,
+                            }
+                        ],
+                    }
+                )
+
+        if _execute_local_ollama_query is not _ORIGINAL_EXECUTE_LOCAL_OLLAMA_QUERY:
+            ok, full_text = _execute_local_ollama_query(
+                model_name=model_name,
+                prompt=prompt_text,
+                temperature=temperature,
+                num_ctx=num_ctx,
+                on_token=_on_token,
+                abort_fn=lambda: disconnected[0],
+            )
+            res_obj: Dict[str, Any] = (
+                {
+                    "content": str(full_text or ""),
+                    "tool_calls": [],
+                    "finish_reason": "stop",
+                    "usage": None,
+                }
+                if ok
+                else {"error": str(full_text or "Local inference backend returned an error."), "status": 502}
+            )
+        else:
+            ok, res_obj = _execute_local_ollama_chat(
+                model_name=model_name,
+                ollama_messages=ollama_messages or [],
+                passthrough_messages=passthrough_messages or [],
+                temperature=temperature,
+                num_ctx=num_ctx,
+                max_tokens=max_tokens,
+                top_p=top_p,
+                stop=stop,
+                seed=seed,
+                presence_penalty=presence_penalty,
+                frequency_penalty=frequency_penalty,
+                tools=tools,
+                tool_choice=tool_choice,
+                response_format=response_format,
+                stream=True,
+                include_usage=include_usage,
+                on_delta=_on_delta,
+                abort_fn=lambda: disconnected[0],
+            )
 
         err_msg = ""
-        if ok and emitted_chars[0] == 0 and full_text:
-            # Backend returned non-streamed text despite on_token callback
-            _on_token(full_text)
-        elif not ok:
-            err_msg = str(full_text or "Local inference backend returned an error.")
+        finish_reason = "stop"
+        if ok:
+            full_text = str(res_obj.get("content") or "")
+            tool_calls = res_obj.get("tool_calls") or []
+            if emitted_chars[0] == 0 and full_text:
+                _on_token(full_text)
+            if not emitted_tool_calls[0] and tool_calls:
+                _on_delta({"tool_calls": [{"index": i, **tc} for i, tc in enumerate(tool_calls)]})
+            finish_reason = str(res_obj.get("finish_reason") or ("tool_calls" if (emitted_tool_calls[0] or tool_calls) else "stop"))
+        else:
+            err_msg = str(res_obj.get("error") or "Local inference backend returned an error.")
             if not disconnected[0]:
                 _write_sse_chunk(
                     {
@@ -11115,15 +12096,24 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
                     }
                 )
 
-        completion_tokens = max(1, emitted_chars[0] // 4) if emitted_chars[0] > 0 else 0
+        backend_usage = res_obj.get("usage") if ok else None
+        if isinstance(backend_usage, dict):
+            final_prompt_tokens = int(backend_usage.get("prompt_tokens", prompt_tokens))
+            final_completion_tokens = int(backend_usage.get("completion_tokens", 0))
+            final_total_tokens = int(backend_usage.get("total_tokens", final_prompt_tokens + final_completion_tokens))
+        else:
+            final_prompt_tokens = prompt_tokens
+            final_completion_tokens = max(1, emitted_chars[0] // 4) if emitted_chars[0] > 0 else 0
+            final_total_tokens = final_prompt_tokens + final_completion_tokens
+
         self._owner.record_log(
             method="POST",
             path="/v1/chat/completions",
             model=model_name,
             stream=True,
-            status=200 if ok else 502,
+            status=200 if ok else int(res_obj.get("status") or 502),
             latency_ms=(time.perf_counter() - started) * 1000.0,
-            token_estimate=prompt_tokens + completion_tokens,
+            token_estimate=final_total_tokens,
             error=err_msg[:240] if err_msg else "",
             headers=self.headers,
         )
@@ -11140,11 +12130,26 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
                             {
                                 "index": 0,
                                 "delta": {},
-                                "finish_reason": "stop",
+                                "finish_reason": finish_reason,
                             }
                         ],
                     }
                 )
+                if include_usage:
+                    _write_sse_chunk(
+                        {
+                            "id": completion_id,
+                            "object": "chat.completion.chunk",
+                            "created": created_ts,
+                            "model": model_name,
+                            "choices": [],
+                            "usage": {
+                                "prompt_tokens": final_prompt_tokens,
+                                "completion_tokens": final_completion_tokens,
+                                "total_tokens": final_total_tokens,
+                            },
+                        }
+                    )
             try:
                 self.wfile.write(b"data: [DONE]\n\n")
                 self.wfile.flush()

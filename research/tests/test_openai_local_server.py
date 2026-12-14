@@ -436,5 +436,557 @@ class TestBridgeLocalServerControlEndpoints(unittest.TestCase):
             tmp.cleanup()
 
 
+class _FakeHTTPResponse:
+    """Minimal context-manager HTTP response stub for urllib.request.urlopen / opener.open."""
+
+    def __init__(self, body: bytes, content_type: str = "application/json"):
+        self._body = body
+        self._lines = body.splitlines(keepends=True)
+        self._idx = 0
+        self.headers = {"Content-Type": content_type}
+        self.status = 200
+
+    def read(self, amt: int = -1) -> bytes:
+        return self._body
+
+    def readline(self) -> bytes:
+        if self._idx >= len(self._lines):
+            return b""
+        ln = self._lines[self._idx]
+        self._idx += 1
+        return ln
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        return False
+
+
+class TestOpenAINativeAdaptersAndEmbeddings(unittest.TestCase):
+    """Tests for /v1/embeddings, native Ollama /api/chat, SSRF guard, and llama.cpp passthrough."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.cfg_path = Path(self._tmp.name) / "local_server_config.json"
+        self.srv = OpenAILocalServer(config_path=self.cfg_path)
+        self.port = _alloc_free_port()
+        self.srv.start(port=self.port)
+
+    def tearDown(self):
+        try:
+            self.srv.stop()
+        finally:
+            self._tmp.cleanup()
+
+    def _post_json(self, path: str, payload: dict, headers: dict | None = None):
+        hdrs = {"Content-Type": "application/json"}
+        if headers:
+            hdrs.update(headers)
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}{path}",
+            data=json.dumps(payload).encode("utf-8"),
+            headers=hdrs,
+            method="POST",
+        )
+        return urllib.request.urlopen(req, timeout=5)
+
+    def test_embeddings_ollama_batch_dimensions_and_base64(self):
+        import base64
+        import struct
+
+        captured = []
+        mock_sc = MagicMock()
+        mock_sc.list_installed_gguf_models.return_value = []
+        orig_urlopen = urllib.request.urlopen
+
+        def _fake_urlopen(req, timeout=None):
+            url = req.full_url if hasattr(req, "full_url") else str(req)
+            if "127.0.0.1:11434" not in url:
+                return orig_urlopen(req, timeout=timeout)
+            captured.append((url, json.loads(req.data.decode("utf-8"))))
+            return _FakeHTTPResponse(
+                json.dumps({
+                    "embeddings": [[0.1, 0.2, 0.3, 0.4], [0.5, 0.6, 0.7, 0.8]],
+                    "prompt_eval_count": 17,
+                }).encode("utf-8")
+            )
+
+        with patch.object(bridge_server, "_get_active_sidecar_manager", return_value=mock_sc), \
+             patch.object(bridge_server, "ensure_ollama_server", return_value=True), \
+             patch.object(bridge_server, "check_runtime_admission", return_value={"allowed": True, "recommended_ctx_size": 8192}) as mock_adm, \
+             patch.object(bridge_server.memory_optimizer, "prepare_memory_for_engine") as mock_prep, \
+             patch.object(urllib.request, "urlopen", side_effect=_fake_urlopen):
+            # 1. Float batch with dimensions=2
+            with self._post_json(
+                "/v1/embeddings",
+                {"model": "nomic-embed-text", "input": ["alpha", "beta"], "dimensions": 2},
+            ) as resp:
+                self.assertEqual(resp.status, 200)
+                data = json.loads(resp.read().decode("utf-8"))
+
+            self.assertEqual(data["object"], "list")
+            self.assertEqual(data["model"], "nomic-embed-text")
+            self.assertEqual(len(data["data"]), 2)
+            self.assertEqual(data["data"][0]["embedding"], [0.1, 0.2])
+            self.assertEqual(data["data"][1]["embedding"], [0.5, 0.6])
+            self.assertEqual(data["usage"], {"prompt_tokens": 17, "total_tokens": 17})
+            self.assertEqual(captured[0][0], "http://127.0.0.1:11434/api/embed")
+            self.assertEqual(captured[0][1]["input"], ["alpha", "beta"])
+            self.assertEqual(captured[0][1]["dimensions"], 2)
+            mock_prep.assert_called()
+            mock_adm.assert_called()
+
+            # 2. Base64 single string input
+            with self._post_json(
+                "/v1/embeddings",
+                {"model": "nomic-embed-text", "input": "hello", "encoding_format": "base64", "dimensions": 2},
+            ) as resp2:
+                self.assertEqual(resp2.status, 200)
+                data2 = json.loads(resp2.read().decode("utf-8"))
+            b64_vec = data2["data"][0]["embedding"]
+            self.assertIsInstance(b64_vec, str)
+            unpacked = struct.unpack("<2f", base64.b64decode(b64_vec))
+            self.assertAlmostEqual(unpacked[0], 0.1, places=5)
+            self.assertAlmostEqual(unpacked[1], 0.2, places=5)
+
+    def test_embeddings_ollama_404_fallback_to_legacy_endpoint(self):
+        import io
+
+        urls = []
+        mock_sc = MagicMock()
+        mock_sc.list_installed_gguf_models.return_value = []
+        orig_urlopen = urllib.request.urlopen
+
+        def _fake_urlopen(req, timeout=None):
+            url = req.full_url if hasattr(req, "full_url") else str(req)
+            if "127.0.0.1:11434" not in url:
+                return orig_urlopen(req, timeout=timeout)
+            urls.append(url)
+            if url.endswith("/api/embed"):
+                raise urllib.error.HTTPError(
+                    url, 404, "Not Found", {}, io.BytesIO(b"404 page not found")
+                )
+            body = json.loads(req.data.decode("utf-8"))
+            vec = [1.0, 2.0] if body["prompt"] == "first" else [3.0, 4.0]
+            return _FakeHTTPResponse(json.dumps({"embedding": vec}).encode("utf-8"))
+
+        with patch.object(bridge_server, "_get_active_sidecar_manager", return_value=mock_sc), \
+             patch.object(bridge_server, "ensure_ollama_server", return_value=True), \
+             patch.object(bridge_server, "check_runtime_admission", return_value={"allowed": True, "recommended_ctx_size": 4096}), \
+             patch.object(bridge_server.memory_optimizer, "prepare_memory_for_engine"), \
+             patch.object(urllib.request, "urlopen", side_effect=_fake_urlopen):
+            with self._post_json(
+                "/v1/embeddings",
+                {"model": "nomic-embed-text", "input": ["first", "second"]},
+            ) as resp:
+                self.assertEqual(resp.status, 200)
+                data = json.loads(resp.read().decode("utf-8"))
+
+        self.assertEqual(urls, [
+            "http://127.0.0.1:11434/api/embed",
+            "http://127.0.0.1:11434/api/embeddings",
+            "http://127.0.0.1:11434/api/embeddings",
+        ])
+        self.assertEqual(data["data"][0]["embedding"], [1.0, 2.0])
+        self.assertEqual(data["data"][1]["embedding"], [3.0, 4.0])
+
+    def test_embeddings_validation_and_security_negative_controls(self):
+        # 1. Missing model -> 400
+        with self.assertRaises(urllib.error.HTTPError) as ctx_m:
+            self._post_json("/v1/embeddings", {"input": "hello"})
+        self.assertEqual(ctx_m.exception.code, 400)
+
+        # 2. Invalid/empty input -> 400
+        for bad_input in (None, "", [], [123], [""]):
+            with self.assertRaises(urllib.error.HTTPError) as ctx_i:
+                self._post_json("/v1/embeddings", {"model": "nomic-embed-text", "input": bad_input})
+            self.assertEqual(ctx_i.exception.code, 400)
+
+        # 3. Invalid encoding_format -> 400
+        with self.assertRaises(urllib.error.HTTPError) as ctx_f:
+            self._post_json("/v1/embeddings", {"model": "nomic-embed-text", "input": "hi", "encoding_format": "hex"})
+        self.assertEqual(ctx_f.exception.code, 400)
+
+        # 4. Invalid dimensions -> 400
+        with self.assertRaises(urllib.error.HTTPError) as ctx_d:
+            self._post_json("/v1/embeddings", {"model": "nomic-embed-text", "input": "hi", "dimensions": -5})
+        self.assertEqual(ctx_d.exception.code, 400)
+
+        # 5. Host header rebinding guard -> 403
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        try:
+            payload = json.dumps({"model": "nomic-embed-text", "input": "hi"}).encode("utf-8")
+            conn.putrequest("POST", "/v1/embeddings", skip_host=True)
+            conn.putheader("Host", "attacker.example.com")
+            conn.putheader("Content-Type", "application/json")
+            conn.putheader("Content-Length", str(len(payload)))
+            conn.endheaders()
+            conn.send(payload)
+            self.assertEqual(conn.getresponse().status, 403)
+        finally:
+            conn.close()
+
+        # 6. Scoped CORS disabled -> OPTIONS /v1/embeddings returns 403
+        opt_req = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}/v1/embeddings",
+            headers={"Origin": "http://localhost:3000"},
+            method="OPTIONS",
+        )
+        with self.assertRaises(urllib.error.HTTPError) as ctx_c:
+            urllib.request.urlopen(opt_req, timeout=5)
+        self.assertEqual(ctx_c.exception.code, 403)
+
+        # 7. Bearer auth enabled -> 401 without key, Authorization redacted in logs
+        self.srv.update_config({"require_auth": True})
+        with self.assertRaises(urllib.error.HTTPError) as ctx_a:
+            self._post_json("/v1/embeddings", {"model": "nomic-embed-text", "input": "hi"})
+        self.assertEqual(ctx_a.exception.code, 401)
+
+        bad_key = "".join(["bad", "-", "embed", "-", "token"])
+        with self.assertRaises(urllib.error.HTTPError) as ctx_a2:
+            self._post_json(
+                "/v1/embeddings",
+                {"model": "nomic-embed-text", "input": "hi"},
+                headers={"Authorization": f"Bearer {bad_key}"},
+            )
+        self.assertEqual(ctx_a2.exception.code, 401)
+        logs = self.srv.get_logs()["logs"]
+        self.assertNotIn(bad_key, json.dumps(logs))
+
+    def test_chat_completions_ollama_tool_calling_non_streaming_and_streaming(self):
+        captured_payloads = []
+        mock_sc = MagicMock()
+        mock_sc.list_installed_gguf_models.return_value = []
+        orig_urlopen = urllib.request.urlopen
+
+        def _fake_urlopen(req, timeout=None):
+            url = req.full_url if hasattr(req, "full_url") else str(req)
+            if "127.0.0.1:11434" not in url:
+                return orig_urlopen(req, timeout=timeout)
+            body = json.loads(req.data.decode("utf-8"))
+            captured_payloads.append((url, body))
+            if body.get("stream"):
+                ndjson = "\n".join([
+                    json.dumps({
+                        "message": {
+                            "role": "assistant",
+                            "content": "",
+                            "tool_calls": [
+                                {"function": {"name": "read_file", "arguments": {"path": "app.py"}}}
+                            ],
+                        },
+                        "done": False,
+                    }),
+                    json.dumps({
+                        "message": {"role": "assistant", "content": ""},
+                        "done": True,
+                        "done_reason": "stop",
+                        "prompt_eval_count": 42,
+                        "eval_count": 19,
+                    }),
+                ]) + "\n"
+                return _FakeHTTPResponse(ndjson.encode("utf-8"), content_type="application/x-ndjson")
+            return _FakeHTTPResponse(
+                json.dumps({
+                    "message": {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [
+                            {"function": {"name": "read_file", "arguments": {"path": "README.md"}}}
+                        ],
+                    },
+                    "done": True,
+                    "done_reason": "stop",
+                    "prompt_eval_count": 31,
+                    "eval_count": 14,
+                }).encode("utf-8")
+            )
+
+        tools = [{
+            "type": "function",
+            "function": {
+                "name": "read_file",
+                "description": "Read a file",
+                "parameters": {"type": "object", "properties": {"path": {"type": "string"}}},
+            },
+        }]
+        messages = [
+            {"role": "developer", "content": "Be concise."},
+            {"role": "user", "content": "Inspect README.md"},
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [{
+                    "id": "call_prev_1",
+                    "type": "function",
+                    "function": {"name": "read_file", "arguments": "{\"path\": \"README.md\"}"},
+                }],
+            },
+            {"role": "tool", "tool_call_id": "call_prev_1", "name": "read_file", "content": "# HUGUR"},
+        ]
+
+        with patch.object(bridge_server, "_get_active_sidecar_manager", return_value=mock_sc), \
+             patch.object(bridge_server, "ensure_ollama_server", return_value=True), \
+             patch.object(bridge_server, "check_runtime_admission", return_value={"allowed": True, "recommended_ctx_size": 8192}), \
+             patch.object(bridge_server.memory_optimizer, "prepare_memory_for_engine"), \
+             patch.object(urllib.request, "urlopen", side_effect=_fake_urlopen):
+            # 1. Non-streaming tool call
+            with self._post_json(
+                "/v1/chat/completions",
+                {"model": "qwen2.5-coder:7b", "messages": messages, "tools": tools, "stream": False},
+            ) as resp:
+                self.assertEqual(resp.status, 200)
+                res_json = json.loads(resp.read().decode("utf-8"))
+
+            self.assertEqual(captured_payloads[0][0], "http://127.0.0.1:11434/api/chat")
+            sent_msgs = captured_payloads[0][1]["messages"]
+            self.assertEqual(sent_msgs[0]["role"], "system")
+            self.assertEqual(sent_msgs[2]["tool_calls"][0]["function"]["arguments"], {"path": "README.md"})
+            self.assertEqual(sent_msgs[3]["role"], "tool")
+            self.assertEqual(sent_msgs[3]["tool_call_id"], "call_prev_1")
+            self.assertEqual(sent_msgs[3]["name"], "read_file")
+
+            ch0 = res_json["choices"][0]
+            self.assertEqual(ch0["finish_reason"], "tool_calls")
+            tcs = ch0["message"]["tool_calls"]
+            self.assertEqual(len(tcs), 1)
+            self.assertTrue(tcs[0]["id"].startswith("call_"))
+            self.assertEqual(tcs[0]["function"]["name"], "read_file")
+            self.assertEqual(json.loads(tcs[0]["function"]["arguments"]), {"path": "README.md"})
+            self.assertEqual(res_json["usage"], {"prompt_tokens": 31, "completion_tokens": 14, "total_tokens": 45})
+
+            # 2. Streaming SSE tool call + stream_options.include_usage
+            with self._post_json(
+                "/v1/chat/completions",
+                {
+                    "model": "qwen2.5-coder:7b",
+                    "messages": [{"role": "user", "content": "Read app.py"}],
+                    "tools": tools,
+                    "stream": True,
+                    "stream_options": {"include_usage": True},
+                },
+            ) as sresp:
+                self.assertEqual(sresp.status, 200)
+                raw_sse = sresp.read().decode("utf-8")
+
+        data_lines = [ln[6:] for ln in raw_sse.splitlines() if ln.startswith("data: ")]
+        self.assertEqual(data_lines[-1], "[DONE]")
+        chunks = [json.loads(c) for c in data_lines[:-1]]
+        tc_chunks = [c for c in chunks if c.get("choices") and c["choices"][0].get("delta", {}).get("tool_calls")]
+        self.assertEqual(len(tc_chunks), 1)
+        tc_delta = tc_chunks[0]["choices"][0]["delta"]["tool_calls"][0]
+        self.assertEqual(tc_delta["index"], 0)
+        self.assertTrue(tc_delta["id"].startswith("call_"))
+        self.assertEqual(tc_delta["function"]["name"], "read_file")
+        finish_chunks = [c for c in chunks if c.get("choices") and c["choices"][0].get("finish_reason") == "tool_calls"]
+        self.assertEqual(len(finish_chunks), 1)
+        usage_chunks = [c for c in chunks if c.get("usage")]
+        self.assertEqual(len(usage_chunks), 1)
+        self.assertEqual(usage_chunks[0]["usage"], {"prompt_tokens": 42, "completion_tokens": 19, "total_tokens": 61})
+        # Verify real token totals were logged in record_log
+        latest_log = self.srv.get_logs()["logs"][0]
+        self.assertEqual(latest_log["token_estimate"], 61)
+
+    def test_chat_completions_structured_output_sampling_params_and_vision_ssrf_guard(self):
+        import base64
+
+        captured = []
+        mock_sc = MagicMock()
+        mock_sc.list_installed_gguf_models.return_value = []
+        orig_urlopen = urllib.request.urlopen
+
+        def _fake_urlopen(req, timeout=None):
+            url = req.full_url if hasattr(req, "full_url") else str(req)
+            if "127.0.0.1:11434" not in url:
+                return orig_urlopen(req, timeout=timeout)
+            captured.append(json.loads(req.data.decode("utf-8")))
+            return _FakeHTTPResponse(
+                json.dumps({
+                    "message": {"role": "assistant", "content": "{\"ok\":true}"},
+                    "done": True,
+                    "done_reason": "length",
+                    "prompt_eval_count": 20,
+                    "eval_count": 10,
+                }).encode("utf-8")
+            )
+
+        # Negative control: remote http:// and https:// image_url rejected with HTTP 400 (SSRF guard)
+        for bad_url in ("http://169.254.169.254/latest/meta-data", "https://evil.example.com/pixel.png"):
+            with self.assertRaises(urllib.error.HTTPError) as ctx_ssrf:
+                self._post_json(
+                    "/v1/chat/completions",
+                    {
+                        "model": "llava:7b",
+                        "messages": [{
+                            "role": "user",
+                            "content": [
+                                {"type": "text", "text": "Describe"},
+                                {"type": "image_url", "image_url": {"url": bad_url}},
+                            ],
+                        }],
+                    },
+                )
+            self.assertEqual(ctx_ssrf.exception.code, 400)
+            err = json.loads(ctx_ssrf.exception.read().decode("utf-8"))
+            self.assertEqual(err["error"]["code"], "invalid_image_url")
+
+        # Valid base64 data:image/png;base64,... + json_schema + sampling params
+        sample_b64 = base64.b64encode(b"\x89PNG\r\n\x1a\nfake").decode("ascii")
+        schema = {"type": "object", "properties": {"ok": {"type": "boolean"}}, "required": ["ok"]}
+
+        with patch.object(bridge_server, "_get_active_sidecar_manager", return_value=mock_sc), \
+             patch.object(bridge_server, "ensure_ollama_server", return_value=True), \
+             patch.object(bridge_server, "check_runtime_admission", return_value={"allowed": True, "recommended_ctx_size": 8192}), \
+             patch.object(bridge_server.memory_optimizer, "prepare_memory_for_engine"), \
+             patch.object(urllib.request, "urlopen", side_effect=_fake_urlopen):
+            with self._post_json(
+                "/v1/chat/completions",
+                {
+                    "model": "llava:7b",
+                    "messages": [{
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": "Analyze image"},
+                            {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{sample_b64}"}},
+                        ],
+                    }],
+                    "response_format": {"type": "json_schema", "json_schema": {"name": "check", "schema": schema}},
+                    "max_completion_tokens": 128,
+                    "top_p": 0.85,
+                    "stop": ["END"],
+                    "seed": 7,
+                    "presence_penalty": 0.4,
+                    "frequency_penalty": 0.2,
+                },
+            ) as resp:
+                self.assertEqual(resp.status, 200)
+                out = json.loads(resp.read().decode("utf-8"))
+
+        sent = captured[0]
+        self.assertEqual(sent["messages"][0]["images"], [sample_b64])
+        self.assertEqual(sent["format"], schema)
+        self.assertEqual(sent["options"]["num_predict"], 128)
+        self.assertEqual(sent["options"]["top_p"], 0.85)
+        self.assertEqual(sent["options"]["stop"], ["END"])
+        self.assertEqual(sent["options"]["seed"], 7)
+        self.assertEqual(sent["options"]["presence_penalty"], 0.4)
+        self.assertEqual(sent["options"]["frequency_penalty"], 0.2)
+        self.assertEqual(out["choices"][0]["finish_reason"], "length")
+        self.assertEqual(out["usage"]["total_tokens"], 30)
+
+    def test_llama_cpp_openai_chat_and_embeddings_passthrough_no_clamp(self):
+        from research.local_sidecars import SidecarRuntimeManager
+
+        mgr = SidecarRuntimeManager()
+        long_text = "A" * 15000  # Exceeds legacy 9200-char clamp
+        sent_requests = []
+        orig_build_opener = urllib.request.build_opener
+
+        class _FakeOpener:
+            def open(self, req, timeout=None):
+                url = req.full_url if hasattr(req, "full_url") else str(req)
+                if "127.0.0.1:11435" not in url:
+                    return orig_build_opener().open(req, timeout=timeout)
+                body = json.loads(req.data.decode("utf-8"))
+                sent_requests.append((url, body))
+                if url.endswith("/v1/embeddings"):
+                    return _FakeHTTPResponse(
+                        json.dumps({
+                            "object": "list",
+                            "data": [{"object": "embedding", "index": 0, "embedding": [0.25, 0.75, 1.0]}],
+                            "usage": {"prompt_tokens": 9, "total_tokens": 9},
+                        }).encode("utf-8")
+                    )
+                if body.get("stream"):
+                    sse = (
+                        "data: " + json.dumps({
+                            "choices": [{"index": 0, "delta": {"content": "Patched!"}, "finish_reason": None}]
+                        }) + "\n\n"
+                        "data: " + json.dumps({
+                            "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+                            "usage": {"prompt_tokens": 111, "completion_tokens": 22, "total_tokens": 133},
+                        }) + "\n\n"
+                        "data: [DONE]\n\n"
+                    )
+                    return _FakeHTTPResponse(sse.encode("utf-8"), content_type="text/event-stream")
+                return _FakeHTTPResponse(
+                    json.dumps({
+                        "choices": [{
+                            "index": 0,
+                            "message": {
+                                "role": "assistant",
+                                "content": "",
+                                "tool_calls": [{
+                                    "id": "call_llama_1",
+                                    "type": "function",
+                                    "function": {"name": "edit_file", "arguments": "{\"line\":1}"},
+                                }],
+                            },
+                            "finish_reason": "tool_calls",
+                        }],
+                        "usage": {"prompt_tokens": 500, "completion_tokens": 25, "total_tokens": 525},
+                    }).encode("utf-8")
+                )
+
+        with patch.object(mgr, "is_llama_server_running", return_value=True), \
+             patch.object(mgr, "list_installed_gguf_models", return_value=[{"name": "ternary-bonsai-2.5-27b-q2_0", "path": "/tmp/m.gguf"}]), \
+             patch.object(urllib.request, "build_opener", return_value=_FakeOpener()), \
+             patch.object(bridge_server, "_get_active_sidecar_manager", return_value=mgr):
+            # 1. Non-streaming chat completions passthrough via OpenAILocalServer
+            with self._post_json(
+                "/v1/chat/completions",
+                {
+                    "model": "ternary-bonsai-2.5-27b-q2_0",
+                    "messages": [
+                        {"role": "system", "content": "You are a coding assistant."},
+                        {"role": "user", "content": long_text},
+                    ],
+                    "tools": [{"type": "function", "function": {"name": "edit_file", "parameters": {}}}],
+                    "response_format": {"type": "json_object"},
+                    "max_tokens": 256,
+                },
+            ) as resp:
+                self.assertEqual(resp.status, 200)
+                chat_res = json.loads(resp.read().decode("utf-8"))
+
+            self.assertEqual(chat_res["choices"][0]["finish_reason"], "tool_calls")
+            self.assertEqual(chat_res["choices"][0]["message"]["tool_calls"][0]["id"], "call_llama_1")
+            self.assertEqual(chat_res["usage"], {"prompt_tokens": 500, "completion_tokens": 25, "total_tokens": 525})
+            self.assertTrue(sent_requests[0][0].endswith("/v1/chat/completions"))
+            self.assertEqual(len(sent_requests[0][1]["messages"]), 2)
+            self.assertEqual(len(sent_requests[0][1]["messages"][1]["content"]), 15000)
+            self.assertEqual(sent_requests[0][1]["response_format"], {"type": "json_object"})
+
+            # 2. Streaming SSE chat completions passthrough via OpenAILocalServer
+            with self._post_json(
+                "/v1/chat/completions",
+                {
+                    "model": "ternary-bonsai-2.5-27b-q2_0",
+                    "messages": [{"role": "user", "content": "stream"}],
+                    "stream": True,
+                    "stream_options": {"include_usage": True},
+                },
+            ) as sresp:
+                self.assertEqual(sresp.status, 200)
+                raw_sse = sresp.read().decode("utf-8")
+            sse_lines = [ln[6:] for ln in raw_sse.splitlines() if ln.startswith("data: ")]
+            self.assertEqual(sse_lines[-1], "[DONE]")
+            sse_objs = [json.loads(c) for c in sse_lines[:-1]]
+            self.assertTrue(any(o.get("usage") == {"prompt_tokens": 111, "completion_tokens": 22, "total_tokens": 133} for o in sse_objs))
+
+            # 3. Embeddings passthrough via OpenAILocalServer
+            with self._post_json(
+                "/v1/embeddings",
+                {"model": "ternary-bonsai-2.5-27b-q2_0", "input": "embed me", "dimensions": 2},
+            ) as eresp:
+                self.assertEqual(eresp.status, 200)
+                emb_res = json.loads(eresp.read().decode("utf-8"))
+
+            self.assertTrue(sent_requests[2][0].endswith("/v1/embeddings"))
+            self.assertEqual(emb_res["data"][0]["embedding"], [0.25, 0.75])
+            self.assertEqual(emb_res["usage"], {"prompt_tokens": 9, "total_tokens": 9})
+
+
 if __name__ == "__main__":
     unittest.main()

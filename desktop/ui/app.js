@@ -15117,6 +15117,12 @@ function _devRenderQuickConnectSnippet() {
             apiKey: keyDisplay,
           },
         ],
+        embeddingsProvider: {
+          provider: "openai",
+          model: "nomic-embed-text",
+          apiBase: baseUrl,
+          apiKey: keyDisplay,
+        },
       },
       null,
       2
@@ -15126,10 +15132,16 @@ function _devRenderQuickConnectSnippet() {
       ? `  -H "Authorization: Bearer ${keyDisplay}" \\\n`
       : "";
     text =
+      `# Chat completions\n` +
       `curl ${baseUrl}/chat/completions \\\n` +
       authLine +
       `  -H "Content-Type: application/json" \\\n` +
-      `  -d '{"model":"${model}","stream":true,"messages":[{"role":"user","content":"Hello"}]}'`;
+      `  -d '{"model":"${model}","stream":true,"messages":[{"role":"user","content":"Hello"}]}'\n\n` +
+      `# Embeddings\n` +
+      `curl ${baseUrl}/embeddings \\\n` +
+      authLine +
+      `  -H "Content-Type: application/json" \\\n` +
+      `  -d '{"model":"nomic-embed-text","input":"Hello from HUGUR"}'`;
   } else {
     text = JSON.stringify(
       {
