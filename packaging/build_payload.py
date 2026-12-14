@@ -121,12 +121,9 @@ class SymlinkRejectedError(PayloadBuildError):
 
 
 def sha256_file(path: str | Path) -> str:
-    """Computes hexadecimal SHA-256 digest of a file in 1 MiB chunks."""
-    h = hashlib.sha256()
+    """Computes lowercase hexadecimal SHA-256 digest of a file."""
     with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
+        return hashlib.file_digest(f, "sha256").hexdigest()
 
 
 def _run_git(args: List[str], cwd: Path) -> subprocess.CompletedProcess[bytes]:

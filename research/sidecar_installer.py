@@ -16,7 +16,6 @@ Security Invariants:
 
 from __future__ import annotations
 
-import hashlib
 import http.client
 import json
 import os
@@ -35,10 +34,12 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 try:
     from research import ingest, local_sidecars, net_guard
+    from research.hash_utils import sha256_file
 except ModuleNotFoundError:
     import ingest
     import local_sidecars
     import net_guard
+    from hash_utils import sha256_file
 
 
 ALLOWED_PROVISION_HOSTS = (
@@ -71,17 +72,6 @@ def validate_safe_storage_path(raw_path: Optional[str | Path]) -> Optional[Path]
     if p.exists() and ingest._is_symlink_or_reparse(str(p)):
         raise ValueError(f"Symlink/reparse point storage paths are blocked: {p}")
     return p.resolve()
-
-
-def _sha256_file(file_path: Path) -> str:
-    h = hashlib.sha256()
-    with open(file_path, "rb") as f:
-        while True:
-            blk = f.read(1024 * 1024)
-            if not blk:
-                break
-            h.update(blk)
-    return h.hexdigest()
 
 
 def _is_allowed_provision_host(url: str) -> bool:
@@ -306,7 +296,7 @@ def _stream_download_resumable(
         raise ValueError(f"Refusing symlink/reparse target file: {dest_file}")
     if dest_file.is_file() and dest_file.stat().st_size > 1024:
         size = dest_file.stat().st_size
-        if expected_sha256 and _sha256_file(dest_file) != expected_sha256:
+        if expected_sha256 and sha256_file(dest_file) != expected_sha256:
             dest_file.unlink(missing_ok=True)
         else:
             if progress_cb:
@@ -413,7 +403,7 @@ def _stream_download_resumable(
             time.sleep(wait_s)
 
     if expected_sha256:
-        actual = _sha256_file(part_file)
+        actual = sha256_file(part_file)
         if actual != expected_sha256:
             part_file.unlink(missing_ok=True)
             raise ValueError(f"SHA-256 mismatch on '{dest_file.name}' (expected {expected_sha256[:12]}..., got {actual[:12]}...).")
@@ -619,7 +609,7 @@ def provision_runtime_and_model(
         )
         if dest_f.is_file():
             prior_bytes += dest_f.stat().st_size
-            file_hashes[fname] = _sha256_file(dest_f)
+            file_hashes[fname] = sha256_file(dest_f)
 
     manifest = {
         "name": spec["name"],

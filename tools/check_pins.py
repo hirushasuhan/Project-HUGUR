@@ -16,7 +16,6 @@ Prints a clear PASS / FAIL tabular summary and exits with code 0 on full consist
 from __future__ import annotations
 
 import argparse
-import hashlib
 import re
 import subprocess
 import sys
@@ -31,24 +30,13 @@ from packaging.build_payload import (
     EXPECTED_BINARY_SHA256,
     EXPECTED_CORE_TREE,
     EXPECTED_RESEARCH_TREE,
+    sha256_file,
 )
 from tools.check_n_plus_1 import (
     PINNED_BINARY_SHA256,
     PINNED_CORE_TREE,
     PINNED_RESEARCH_TREE,
 )
-
-
-def sha256_file(path: Path) -> str:
-    """Computes SHA-256 digest of a file in lowercase hex."""
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        while True:
-            chunk = f.read(65536)
-            if not chunk:
-                break
-            h.update(chunk)
-    return h.hexdigest().lower()
 
 
 def get_git_tree_hash(ref: str, subtree: str) -> str:

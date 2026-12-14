@@ -36,6 +36,11 @@ from typing import Dict, List, Optional, Tuple
 import ed25519_ref
 import pai_core_bridge
 
+try:
+    from research.hash_utils import sha256_file
+except ModuleNotFoundError:
+    from hash_utils import sha256_file
+
 MANIFEST = "manifest.json"
 SIGNATURE = "manifest.sig"
 MAX_MANIFEST_BYTES = 1024 * 1024
@@ -63,14 +68,6 @@ def parse_version(v: str) -> Tuple[int, int, int]:
     if any(n > 4294967295 for n in nums):
         raise UpdateRejected(f"bad version '{v}' (exceeds u32)")
     return (nums[0], nums[1], nums[2])
-
-
-def sha256_file(path: str) -> str:
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
 
 
 def build_manifest(release_dir: str, product: str, version: str, constitution_sha256: str) -> bytes:
@@ -250,10 +247,7 @@ class Updater:
                             pre_lst.st_ino,
                         ):
                             raise UpdateRejected(f"listed file replaced during verification: {rel}")
-                    h = hashlib.sha256()
-                    for chunk in iter(lambda: f.read(1 << 20), b""):
-                        h.update(chunk)
-                    if h.hexdigest() != meta["sha256"]:
+                    if hashlib.file_digest(f, "sha256").hexdigest() != meta["sha256"]:
                         raise UpdateRejected(f"SHA-256 mismatch (tampered?): {rel}")
             except UpdateRejected:
                 raise
