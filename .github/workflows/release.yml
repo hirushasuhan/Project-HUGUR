@@ -34,6 +34,7 @@ jobs:
   build-and-release:
     name: Build & Publish Release
     runs-on: windows-latest
+    timeout-minutes: 45
     env:
       PYTHONIOENCODING: utf-8
 
@@ -145,6 +146,7 @@ jobs:
           python tools/package_release.py --version $env:RELEASE_VERSION --channel $env:RELEASE_CHANNEL --output-dir dist
 
       - name: Publish GitHub Release
+        timeout-minutes: 10
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.vars.outputs.TAG }}
