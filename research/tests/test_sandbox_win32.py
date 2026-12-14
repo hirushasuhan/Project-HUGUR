@@ -772,6 +772,8 @@ class TestWin32SandboxHardening(unittest.TestCase):
 
     def test_execute_skips_symlinked_std_output_and_std_error(self):
         """Symlinked std_output.txt and std_error.txt must not be read into SandboxResult."""
+        import stat
+        from types import SimpleNamespace
         from unittest import mock
 
         with tempfile.TemporaryDirectory(prefix="pai_win32_sym_out_") as outside_dir, \
@@ -784,15 +786,34 @@ class TestWin32SandboxHardening(unittest.TestCase):
             with open(script, "w", encoding="utf-8") as f:
                 f.write("print('ok')\n")
 
+            out_path = os.path.join(scratch_dir, "std_output.txt")
+            err_path = os.path.join(scratch_dir, "std_error.txt")
+            real_lstat = os.lstat
+            mocked_reparse = False
             try:
-                os.symlink(secret_path, os.path.join(scratch_dir, "std_output.txt"))
-                os.symlink(secret_path, os.path.join(scratch_dir, "std_error.txt"))
+                os.symlink(secret_path, out_path)
+                os.symlink(secret_path, err_path)
             except OSError:
-                self.skipTest("Symlinks not permitted by OS user privileges")
+                # Fallback for unprivileged Windows environments where os.symlink is denied:
+                # write sentinel files and simulate symlink/reparse metadata via os.lstat.
+                mocked_reparse = True
+                for p in (out_path, err_path):
+                    with open(p, "w", encoding="utf-8") as f:
+                        f.write("WIN32_HOST_SECRET")
+
+            def _fake_lstat(path, *args, **kwargs):
+                if os.path.abspath(path) in (os.path.abspath(out_path), os.path.abspath(err_path)):
+                    return SimpleNamespace(st_mode=stat.S_IFLNK | 0o777, st_reparse_tag=0xA000000C)
+                return real_lstat(path, *args, **kwargs)
 
             k32, adv, _ = self._make_tracking_harness()
             sb = self._build_sandbox(scratch_dir, k32, adv)
-            with mock.patch("sandbox_win32.ensure_sandbox_runtime", return_value="python.exe"):
+            lstat_ctx = (
+                mock.patch("sandbox_win32.os.lstat", side_effect=_fake_lstat)
+                if mocked_reparse
+                else mock.patch("sandbox_win32.os.lstat", wraps=real_lstat)
+            )
+            with mock.patch("sandbox_win32.ensure_sandbox_runtime", return_value="python.exe"), lstat_ctx:
                 res = sb.execute(script)
 
             self.assertEqual(res.status, "ok")

@@ -506,7 +506,7 @@ except Exception as e:
             listener.close()
 
 
-@unittest.skipUnless(sys.platform.startswith("linux"), "Linux sandbox unit tests run only on Linux")
+@unittest.skipUnless(sys.platform.startswith("linux"), "Linux sandbox tests run only on Linux")
 class TestLinuxSandboxUnit(unittest.TestCase):
     """Unit tests for LinuxSandbox setup, error handling, and rlimit parity (no bwrap required)."""
 
