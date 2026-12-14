@@ -1,9 +1,9 @@
 import http.server
+import json
+import os
 import socketserver
 import threading
 import unittest
-import json
-import urllib.request
 from unittest.mock import patch
 
 import _bootstrap  # noqa: F401
@@ -110,7 +110,7 @@ class UrlPolicy(unittest.TestCase):
                 self.wfile.write(body)
 
         class _Quiet(socketserver.ThreadingTCPServer):
-            allow_reuse_address = True
+            allow_reuse_address = os.name != "nt"
 
         with _Quiet(("127.0.0.1", 0), _DestHandler) as dest_srv:
             dest_port = dest_srv.server_address[1]
@@ -195,6 +195,25 @@ class UrlPolicy(unittest.TestCase):
                 finally:
                     src_srv.shutdown()
                     dest_srv.shutdown()
+
+    def test_http_guard_package_and_flat_url_rejected_identity(self):
+        import importlib
+        import sys
+        from pathlib import Path
+        import net_guard as flat_net_guard
+
+        self.assertIs(http_guard.UrlRejected, flat_net_guard.UrlRejected)
+        repo_root = str(Path(__file__).resolve().parents[2])
+        added = repo_root not in sys.path
+        if added:
+            sys.path.insert(0, repo_root)
+        try:
+            pkg_http_guard = importlib.import_module("research.http_guard")
+            pkg_net_guard = importlib.import_module("research.net_guard")
+            self.assertIs(pkg_http_guard.UrlRejected, pkg_net_guard.UrlRejected)
+        finally:
+            if added and repo_root in sys.path:
+                sys.path.remove(repo_root)
 
     def test_pipeline_surfaces_policy_error_instead_of_fake_content(self):
         r = NetworkPipeline().fetch_url("file:///etc/hostname")

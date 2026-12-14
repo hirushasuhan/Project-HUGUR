@@ -13,10 +13,10 @@ import urllib.request
 from typing import Any, Callable, Dict, Optional, Tuple
 from urllib.parse import urlsplit
 
-try:
+if __package__:
+    from .net_guard import UrlRejected, validate_url
+else:
     from net_guard import UrlRejected, validate_url
-except ModuleNotFoundError:
-    from research.net_guard import UrlRejected, validate_url
 
 SENSITIVE_REDIRECT_HEADERS = frozenset({
     "authorization",
