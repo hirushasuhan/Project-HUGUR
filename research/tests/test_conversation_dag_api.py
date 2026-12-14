@@ -351,5 +351,201 @@ class TestSessionDAGHttpEndpoints(unittest.TestCase):
         self.assertFalse(payload.get("success", True))
 
 
+class TestConversationDAGScalingAndIncrementalScreening(unittest.TestCase):
+    """Regression tests for O(1) indexing, linear append fast path, and incremental T48 secret screening."""
+
+    def test_in_memory_tampering_triggers_t48_fail_closed_without_writing_disk(self) -> None:
+        dag = conversation_dag.ConversationDAG(session_id="tamper_test")
+        branch = dag.spawn_branch("Clean Topic")
+        u1 = dag.append_turn(branch.topic_id, "user", "Initial clean prompt")
+        a1 = dag.append_turn(branch.topic_id, "assistant", "Initial clean response")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            saved_path = dag.save(Path(tmpdir))
+            clean_disk = saved_path.read_text(encoding="utf-8")
+
+            # Mutate turn.content in memory to inject a fake secret
+            u1.content = f"Injected secret {_fake_secret_token()}"
+            with self.assertRaises(ValueError):
+                dag.save(Path(tmpdir))
+            self.assertEqual(saved_path.read_text(encoding="utf-8"), clean_disk)
+            self.assertNotIn(_fake_secret_token(), saved_path.read_text(encoding="utf-8"))
+            u1.content = "Initial clean prompt"
+
+            # Mutate turn.distilled_conclusion in memory
+            a1.distilled_conclusion = f"Summary {_fake_secret_token()}"
+            with self.assertRaises(ValueError):
+                dag.save(Path(tmpdir))
+            self.assertEqual(saved_path.read_text(encoding="utf-8"), clean_disk)
+            a1.distilled_conclusion = "Initial clean response"
+
+            # Mutate branch.label in memory
+            branch.label = f"Branch {_fake_secret_token()}"
+            with self.assertRaises(ValueError):
+                dag.save(Path(tmpdir))
+            self.assertEqual(saved_path.read_text(encoding="utf-8"), clean_disk)
+            branch.label = "Clean Topic"
+
+            # Mutate branch.branch_summary in memory
+            branch.branch_summary = f"Branch summary {_fake_secret_token()}"
+            with self.assertRaises(ValueError):
+                dag.save(Path(tmpdir))
+            self.assertEqual(saved_path.read_text(encoding="utf-8"), clean_disk)
+            branch.branch_summary = "Initial clean response"
+
+            # Mutate top-level metadata in memory
+            orig_active = dag.active_topic_id
+            dag.active_topic_id = _fake_secret_token()
+            with self.assertRaises(ValueError):
+                dag.save(Path(tmpdir))
+            self.assertEqual(saved_path.read_text(encoding="utf-8"), clean_disk)
+            dag.active_topic_id = orig_active
+
+    def test_save_screens_only_dirty_records_incrementally_and_writes_compact_v2_json(self) -> None:
+        dag = conversation_dag.ConversationDAG(session_id="incremental_scan_test")
+        branch = dag.spawn_branch("Long Session")
+        for i in range(40):
+            role = "user" if i % 2 == 0 else "assistant"
+            dag.append_turn(branch.topic_id, role, f"Clean historical message {i}")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            saved_path = dag.save(Path(tmpdir))
+            raw_text = saved_path.read_text(encoding="utf-8")
+            # Compact JSON format with exact v2 schema
+            self.assertNotIn("\n  ", raw_text)
+            parsed = json.loads(raw_text)
+            self.assertEqual(parsed["version"], 2)
+            self.assertEqual(parsed["session_id"], "incremental_scan_test")
+            self.assertEqual(len(parsed["turns"]), 40)
+
+            # Append 2 new turns and verify save() scans only metadata + 1 dirty branch + 2 new turns
+            u_new = dag.append_turn(branch.topic_id, "user", "New user turn 40")
+            a_new = dag.append_turn(branch.topic_id, "assistant", "New assistant turn 41")
+            with mock.patch.object(
+                conversation_dag.ingest,
+                "scan_secret_content",
+                wraps=conversation_dag.ingest.scan_secret_content,
+            ) as spy_scan:
+                dag.save(Path(tmpdir))
+                self.assertEqual(spy_scan.call_count, 4)
+
+            # Reload from disk (simulating bridge_server save_turn_to_session_disk) and append 2 more turns
+            reloaded = conversation_dag.ConversationDAG.load(Path(tmpdir), "incremental_scan_test")
+            self.assertEqual(len(reloaded.turns), 42)
+            reloaded.append_turn(branch.topic_id, "user", "Post-reload user turn")
+            reloaded.append_turn(branch.topic_id, "assistant", "Post-reload assistant turn")
+            with mock.patch.object(
+                conversation_dag.ingest,
+                "scan_secret_content",
+                wraps=conversation_dag.ingest.scan_secret_content,
+            ) as spy_reload_scan:
+                reloaded.save(Path(tmpdir))
+                self.assertEqual(spy_reload_scan.call_count, 4)
+
+            # Edit 1 historical turn in place -> save() scans metadata + 1 branch + 1 edited turn
+            reloaded.edit_turn_in_place(a_new.turn_id, "Updated assistant response")
+            with mock.patch.object(
+                conversation_dag.ingest,
+                "scan_secret_content",
+                wraps=conversation_dag.ingest.scan_secret_content,
+            ) as spy_edit_scan:
+                reloaded.save(Path(tmpdir))
+                self.assertEqual(spy_edit_scan.call_count, 3)
+
+            # Unchanged save -> scans only top-level metadata (1 call)
+            with mock.patch.object(
+                conversation_dag.ingest,
+                "scan_secret_content",
+                wraps=conversation_dag.ingest.scan_secret_content,
+            ) as spy_noop_scan:
+                reloaded.save(Path(tmpdir))
+                self.assertEqual(spy_noop_scan.call_count, 1)
+            self.assertIn(u_new.turn_id, reloaded.turns)
+
+    def test_serialize_skips_turn_order_map_and_linear_append_uses_o1_fast_path(self) -> None:
+        dag = conversation_dag.ConversationDAG(session_id="o1_fast_path_test")
+        branch = dag.spawn_branch("600 Turn Thread")
+        first_turn = None
+        for i in range(600):
+            role = "user" if i % 2 == 0 else "assistant"
+            node = dag.append_turn(branch.topic_id, role, f"Turn {i} content")
+            if first_turn is None:
+                first_turn = node
+        assert first_turn is not None
+
+        # Linear append on a 600-turn branch must not traverse ancestor chain
+        with (
+            mock.patch.object(dag, "_sync_branch_path", wraps=dag._sync_branch_path) as spy_sync,
+            mock.patch.object(dag, "get_path_to_turn", wraps=dag.get_path_to_turn) as spy_path,
+        ):
+            t601 = dag.append_turn(branch.topic_id, "user", "Turn 600 linear append")
+            t602 = dag.append_turn(branch.topic_id, "assistant", "Turn 601 linear append", parent_turn_id=t601.turn_id)
+            self.assertEqual(spy_sync.call_count, 0)
+            self.assertEqual(spy_path.call_count, 0)
+            self.assertEqual(branch.active_leaf_turn_id, t602.turn_id)
+            self.assertEqual(branch.turn_ids[-2:], [t601.turn_id, t602.turn_id])
+            self.assertEqual(len(branch.turn_ids), 602)
+
+        # Non-leaf append must fall back to _sync_branch_path cleanly
+        with mock.patch.object(dag, "_sync_branch_path", wraps=dag._sync_branch_path) as spy_fallback:
+            alt = dag.append_turn(branch.topic_id, "assistant", "Alt reply to turn 0", parent_turn_id=first_turn.turn_id)
+            self.assertEqual(spy_fallback.call_count, 1)
+            self.assertEqual(branch.turn_ids, [first_turn.turn_id, alt.turn_id])
+
+        # serialize_tree_response must never call _turn_order_map
+        dag.switch_to_turn(t602.turn_id)
+        with mock.patch.object(dag, "_turn_order_map", side_effect=AssertionError("_turn_order_map should not be called")):
+            snap = dag.serialize_tree_response()
+        self.assertEqual(len(snap["active_path"]), 602)
+        self.assertEqual(snap["active_path"][-1]["turn_id"], t602.turn_id)
+
+    def test_from_dict_initializes_monotonic_timestamp_and_operations_match_under_coarse_clock(self) -> None:
+        with mock.patch.object(conversation_dag.time, "time", return_value=1700000000.0):
+            dag = conversation_dag.ConversationDAG(session_id="coarse_ops_test")
+            b1 = dag.spawn_branch("Primary")
+            u1 = dag.append_turn(b1.topic_id, "user", "Prompt 1")
+            a1 = dag.append_turn(b1.topic_id, "assistant", "Reply 1")
+            u2 = dag.append_turn(b1.topic_id, "user", "Prompt 2")
+            a2 = dag.append_turn(b1.topic_id, "assistant", "Reply 2")
+            a1_v2 = dag.append_turn(b1.topic_id, "assistant", "Reply 1 v2", parent_turn_id=u1.turn_id)
+
+            # Flatten timestamps to identical values and round-trip via from_dict
+            for t in dag.turns.values():
+                t.created_at = 1700000000.0
+            a1_v2.updated_at = 1700000005.0
+            reloaded = conversation_dag.ConversationDAG.from_dict(dag.to_dict(), session_id="coarse_ops_test")
+
+            # _next_timestamp must advance strictly past max(created_at, updated_at, last_active_at)
+            self.assertGreater(reloaded._next_timestamp(), 1700000005.0)
+
+            # Sibling ordering preserves deterministic insertion order under flattened timestamps
+            self.assertEqual(
+                [s.turn_id for s in reloaded.get_siblings(a1.turn_id)],
+                [a1.turn_id, a1_v2.turn_id],
+            )
+
+            # switch_to_turn restores full original path under a1
+            switched = reloaded.switch_to_turn(a1.turn_id)
+            self.assertEqual([n.turn_id for n in switched], [u1.turn_id, a1.turn_id, u2.turn_id, a2.turn_id])
+
+            # fork_from_turn preserves ancestor path
+            forked = reloaded.fork_from_turn(a1.turn_id, label="Forked Branch", activate=True)
+            self.assertEqual([n.turn_id for n in reloaded.get_active_path()], [u1.turn_id, a1.turn_id])
+
+            # edit_turn_in_place updates content and advances timestamp monotonically
+            edited = reloaded.edit_turn_in_place(a1.turn_id, "Reply 1 edited")
+            self.assertTrue(edited.edited)
+            self.assertGreater(edited.updated_at, 1700000005.0)
+
+            # delete_turn re-parents u2 cleanly under u1 and updates sibling index
+            reloaded.switch_active_branch(b1.topic_id)
+            parent_after_del = reloaded.delete_turn(a1.turn_id)
+            self.assertEqual(parent_after_del, u1.turn_id)
+            self.assertEqual(reloaded.turns[u2.turn_id].parent_turn_id, u1.turn_id)
+            self.assertEqual([s.turn_id for s in reloaded.get_siblings(a1_v2.turn_id)], [a1_v2.turn_id])
+            self.assertEqual([n.turn_id for n in reloaded.get_active_path(b1.topic_id)], [u1.turn_id, u2.turn_id, a2.turn_id])
+            self.assertEqual(reloaded.branches[forked.topic_id].root_turn_id, u1.turn_id)
+
+
 if __name__ == "__main__":
     unittest.main()
