@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from html.parser import HTMLParser
 import json
 import re
+import shutil
+import subprocess
 import sys
 import threading
 import unittest
@@ -25,6 +28,35 @@ import mcp_apps_host
 
 def _fake_token() -> str:
     return "ghp_" + ("M" * 36)
+
+
+class _ActiveCspMetaCollector(HTMLParser):
+    """Collects active <meta http-equiv='Content-Security-Policy*'> tags outside comments/raw-text."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.csp_metas: list[dict[str, str]] = []
+
+    def _inspect_meta(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag.lower() != "meta":
+            return
+        attr_map = {(k or "").strip().lower(): (v or "") for k, v in attrs}
+        equiv = attr_map.get("http-equiv", "").strip().lower()
+        if "content-security-policy" in equiv:
+            self.csp_metas.append(attr_map)
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self._inspect_meta(tag, attrs)
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self._inspect_meta(tag, attrs)
+
+
+def _collect_active_csp_metas(html_doc: str) -> list[dict[str, str]]:
+    parser = _ActiveCspMetaCollector()
+    parser.feed(html_doc)
+    parser.close()
+    return parser.csp_metas
 
 
 class TestMcpAppHostAndSecurity(unittest.TestCase):
@@ -137,13 +169,188 @@ class TestMcpAppHostAndSecurity(unittest.TestCase):
         self.assertIn("data.needs_confirmation === true", js_text)
         self.assertIn("global.showPaiConfirm", js_text)
         self.assertIn("_callToolWithStatus(toolName, toolArgs, true)", js_text)
-        # Must inject CSP meta tag before assigning srcdoc
+        # Must inject CSP meta tag before assigning srcdoc via DOMParser with comment-stripping fallback
         self.assertIn("this._iframeEl.srcdoc = this._injectCspMeta(res.html, res.csp_header);", js_text)
+        self.assertIn("new global.DOMParser()", js_text)
+        self.assertIn('parseFromString(htmlStr, "text/html")', js_text)
         self.assertIn('http-equiv="Content-Security-Policy"', js_text)
         # Must preserve sandbox="allow-scripts" without allow-same-origin and built-in ui://hugur/ native renderer
         self.assertIn('frame.setAttribute("sandbox", "allow-scripts")', js_text)
         self.assertNotIn("allow-same-origin", js_text.split("const Host =")[1])
         self.assertIn('String(uri).startsWith("ui://hugur/")', js_text)
+
+    def test_csp_origin_canonicalization_rejects_injection_and_malformed_origins(self) -> None:
+        host = mcp_apps_host.McpAppsHostManager()
+        malicious_origins = (
+            "https://127.0.0.1/ https://canary.invalid",
+            "https://127.0.0.1/; frame-src https://canary.invalid",
+            "http://localhost:8765;script-src 'unsafe-eval'",
+            "http://127.0.0.1:8765,https://canary.invalid",
+            "http://127.0.0.1:8765'unsafe-inline'",
+            'http://127.0.0.1:8765"unsafe-inline"',
+            "http://user:pass@127.0.0.1:8765",
+            "https://127.0.0.1/",
+            "https://127.0.0.1/api/v1",
+            "https://localhost?foo=bar",
+            "https://localhost#frag",
+            "http://127.0.0.1:0",
+            "http://127.0.0.1:65536",
+            "http://127.0.0.1:",
+            "ws://127.0.0.1:8765",
+            "127.0.0.1:8765",
+            " https://127.0.0.1",
+            "https://127.0.0.1\n",
+            "",
+        )
+        for bad in malicious_origins:
+            res_conn = mcp_apps_host.McpUiResource(
+                uri="ui://external/bad-conn",
+                title="T",
+                entrypoint="aux_pane",
+                html_content="<html><head></head><body>ok</body></html>",
+                csp=mcp_apps_host.McpAppCspConfig(connect_domains=[bad]),
+            )
+            with self.assertRaises(ValueError, msg=f"connect_domains should reject {bad!r}"):
+                host.register_resource(res_conn)
+
+            res_img = mcp_apps_host.McpUiResource(
+                uri="ui://external/bad-res",
+                title="T",
+                entrypoint="aux_pane",
+                html_content="<html><head></head><body>ok</body></html>",
+                csp=mcp_apps_host.McpAppCspConfig(resource_domains=[bad]),
+            )
+            with self.assertRaises(ValueError, msg=f"resource_domains should reject {bad!r}"):
+                host.register_resource(res_img)
+
+            with self.assertRaises(ValueError, msg=f"build_csp_header should reject {bad!r}"):
+                mcp_apps_host.build_csp_header(mcp_apps_host.McpAppCspConfig(connect_domains=[bad]))
+
+        # Valid loopback origins canonicalize to lowercase scheme://host[:port]
+        valid_res = mcp_apps_host.McpUiResource(
+            uri="ui://external/valid-loopback",
+            title="Valid Loopback",
+            entrypoint="aux_pane",
+            html_content="<html><head></head><body>ok</body></html>",
+            csp=mcp_apps_host.McpAppCspConfig(
+                connect_domains=["http://127.0.0.1:8765", "HTTPS://LOCALHOST:3000"],
+                resource_domains=["https://127.0.0.1", "HTTP://LOCALHOST"],
+            ),
+        )
+        host.register_resource(valid_res)
+        payload = host.get_resource_payload("ui://external/valid-loopback")
+        self.assertIsNotNone(payload)
+        self.assertIn("connect-src http://127.0.0.1:8765 https://localhost:3000;", payload["csp_header"])
+        self.assertIn("img-src 'self' data: https://127.0.0.1 http://localhost;", payload["csp_header"])
+        self.assertIn("frame-src 'none';", payload["csp_header"])
+
+    def test_inject_csp_meta_ignores_comments_raw_text_and_handles_fragments(self) -> None:
+        policy = "default-src 'none'; connect-src 'none'; frame-src 'none';"
+        cases = (
+            "<!-- <head> --><html><head><title>x</title></head><body>ok</body></html>",
+            "<!-- <head><meta http-equiv='Content-Security-Policy' content='default-src *'> -->"
+            "<html><head><meta http-equiv='&#67;ontent-Security-Policy' content='default-src *'></head><body>ok</body></html>",
+            '<script>const fake = "<head></head>";</script><html><head><title>x</title></head><body>ok</body></html>',
+            "<div>fragment without head or html</div>",
+            "<!DOCTYPE html><!-- <head> --><body>no head tag</body>",
+        )
+        for raw_html in cases:
+            out = mcp_apps_host.inject_csp_meta(raw_html, policy)
+            metas = _collect_active_csp_metas(out)
+            self.assertEqual(len(metas), 1, f"Expected 1 active CSP meta for payload: {raw_html!r}\nGot:\n{out}")
+            self.assertEqual(metas[0].get("content"), policy)
+            self.assertEqual(metas[0].get("http-equiv", "").lower(), "content-security-policy")
+
+    def test_js_inject_csp_meta_handles_comment_head_payload(self) -> None:
+        node_bin = shutil.which("node")
+        if not node_bin:
+            return
+        js_path = (REPO_ROOT / "desktop" / "ui" / "mcp_app_host.js").resolve()
+        script = r"""
+const fs = require("fs");
+const vm = require("vm");
+const code = fs.readFileSync(process.argv[1], "utf8");
+const policy = "default-src 'none'; connect-src 'none'; frame-src 'none';";
+const commentPayload = "<!-- <head> --><html><head><meta http-equiv='Content-Security-Policy' content='default-src *'><title>x</title></head><body>ok</body></html>";
+
+// 1. Test comment-stripping fallback when DOMParser is unavailable
+const fallbackWindow = {};
+vm.runInNewContext(code, { window: fallbackWindow, document: {} });
+const fallbackOut = fallbackWindow.HugurMcpAppHost._injectCspMeta(commentPayload, policy);
+const fragmentOut = fallbackWindow.HugurMcpAppHost._injectCspMeta("<div>fragment</div>", policy);
+
+// 2. Test DOMParser branch with a minimal DOMParser stub
+class FakeEl {
+  constructor(tag, attrs = {}) {
+    this.tagName = tag.toUpperCase();
+    this.attrs = Object.assign({}, attrs);
+    this.children = [];
+    this.parent = null;
+  }
+  get firstChild() { return this.children[0] || null; }
+  getAttribute(k) { return this.attrs[k.toLowerCase()] ?? null; }
+  setAttribute(k, v) { this.attrs[k.toLowerCase()] = String(v); }
+  insertBefore(child, ref) {
+    child.parent = this;
+    const idx = ref ? this.children.indexOf(ref) : -1;
+    if (idx >= 0) this.children.splice(idx, 0, child);
+    else this.children.push(child);
+    return child;
+  }
+  remove() {
+    if (!this.parent) return;
+    const idx = this.parent.children.indexOf(this);
+    if (idx >= 0) this.parent.children.splice(idx, 1);
+  }
+  get outerHTML() {
+    const tag = this.tagName.toLowerCase();
+    const attrs = Object.entries(this.attrs)
+      .map(([k, v]) => ` ${k}="${String(v).replace(/&/g, "&amp;").replace(/"/g, "&quot;")}"`)
+      .join("");
+    if (tag === "meta") return `<${tag}${attrs}>`;
+    return `<${tag}${attrs}>${this.children.map((c) => c.outerHTML).join("")}</${tag}>`;
+  }
+}
+class FakeDOMParser {
+  parseFromString(_html, _mime) {
+    const htmlEl = new FakeEl("html");
+    const headEl = new FakeEl("head");
+    const attackerMeta = new FakeEl("meta", { "http-equiv": "Content-Security-Policy", content: "default-src *" });
+    const titleEl = new FakeEl("title");
+    const bodyEl = new FakeEl("body");
+    headEl.insertBefore(attackerMeta, null);
+    headEl.insertBefore(titleEl, null);
+    htmlEl.insertBefore(headEl, null);
+    htmlEl.insertBefore(bodyEl, null);
+    return {
+      doctype: { name: "html" },
+      documentElement: htmlEl,
+      head: headEl,
+      createElement: (tag) => new FakeEl(tag),
+      querySelectorAll: (sel) => (sel === "meta[http-equiv]" ? [attackerMeta] : []),
+    };
+  }
+}
+const domWindow = { DOMParser: FakeDOMParser };
+vm.runInNewContext(code, { window: domWindow, document: {} });
+const domOut = domWindow.HugurMcpAppHost._injectCspMeta(commentPayload, policy);
+
+process.stdout.write(JSON.stringify({ fallbackOut, fragmentOut, domOut }));
+"""
+        proc = subprocess.run(
+            [node_bin, "-e", script, str(js_path)],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=15,
+        )
+        outputs = json.loads(proc.stdout)
+        policy = "default-src 'none'; connect-src 'none'; frame-src 'none';"
+        for key in ("fallbackOut", "fragmentOut", "domOut"):
+            metas = _collect_active_csp_metas(outputs[key])
+            self.assertEqual(len(metas), 1, f"{key} should contain exactly 1 active CSP meta: {outputs[key]!r}")
+            self.assertEqual(metas[0].get("content"), policy)
+            self.assertNotIn("default-src *", outputs[key])
 
 
 class TestMcpAppBridgeConfirmationGating(unittest.TestCase):

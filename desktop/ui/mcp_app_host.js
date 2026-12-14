@@ -95,14 +95,40 @@
 
     _injectCspMeta(rawHtml, cspHeader) {
       const htmlStr = String(rawHtml || "");
-      const cleaned = htmlStr.replace(/<meta\b(?:[^"'>]|"[^"]*"|'[^']*')*>/gi, (tag) => {
+      const policy =
+        String(cspHeader || "").trim() ||
+        "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; frame-src 'none';";
+
+      if (typeof global.DOMParser === "function") {
+        const parser = new global.DOMParser();
+        const doc = parser.parseFromString(htmlStr, "text/html");
+        doc.querySelectorAll("meta[http-equiv]").forEach((el) => {
+          const equiv = String(el.getAttribute("http-equiv") || "").trim().toLowerCase();
+          if (equiv.includes("content-security-policy")) {
+            el.remove();
+          }
+        });
+        let head = doc.head;
+        if (!head) {
+          head = doc.createElement("head");
+          if (doc.documentElement) {
+            doc.documentElement.insertBefore(head, doc.documentElement.firstChild);
+          }
+        }
+        const meta = doc.createElement("meta");
+        meta.setAttribute("http-equiv", "Content-Security-Policy");
+        meta.setAttribute("content", policy);
+        head.insertBefore(meta, head.firstChild);
+        const doctype = doc.doctype ? `<!DOCTYPE ${doc.doctype.name}>` : "<!DOCTYPE html>";
+        return `${doctype}\n${doc.documentElement.outerHTML}`;
+      }
+
+      const withoutComments = htmlStr.replace(/<!--[\s\S]*?(?:-->|$)/g, "");
+      const cleaned = withoutComments.replace(/<meta\b(?:[^"'>]|"[^"]*"|'[^']*')*>/gi, (tag) => {
         return /\bhttp-equiv\s*=\s*(?:"[^"]*content-security-policy[^"]*"|'[^']*content-security-policy[^']*'|content-security-policy(?:-report-only)?\b)/i.test(tag)
           ? ""
           : tag;
       });
-      const policy =
-        String(cspHeader || "").trim() ||
-        "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; frame-src 'none';";
       const escaped = policy
         .replace(/&/g, "&amp;")
         .replace(/"/g, "&quot;")
@@ -118,7 +144,7 @@
       if (/<!doctype\b[^>]*>/i.test(cleaned)) {
         return cleaned.replace(/<!doctype\b[^>]*>/i, (m) => m + "<head>" + metaTag + "</head>");
       }
-      return metaTag + cleaned;
+      return `<head>${metaTag}</head>` + cleaned;
     },
 
     _ensureDrawer() {
