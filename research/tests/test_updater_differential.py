@@ -392,14 +392,11 @@ class TestUpdaterDifferential(unittest.TestCase):
         """Verifies updater behavior in shadow mode with PAI_USE_RUST_CORE=1."""
         rel_dir = make_test_release(self.src_dir, version="0.3.0")
         pai_core_bridge.reset_shadow_discrepancies()
-        pai_core_bridge.PAI_USE_RUST_CORE = True
-        try:
+        with pai_core_bridge.scoped_bridge_flags(use_rust_core=True):
             u = Updater(self.trust_dir, self.install_dir)
             rel = u.verify_release(rel_dir)
             self.assertEqual(rel.version, "0.3.0")
             self.assertEqual(pai_core_bridge.get_shadow_discrepancy_count(), 0)
-        finally:
-            pai_core_bridge.PAI_USE_RUST_CORE = False
 
     def test_signature_internal_spaces_rejected_both(self):
         rel_dir = make_test_release(self.src_dir, version="0.3.0")
@@ -732,9 +729,7 @@ class TestUpdaterDifferential(unittest.TestCase):
         - Replay of 0.2.0 or intermediate 0.2.5 is rejected by both Python and Rust anti-rollback check
         - Subsequent install of 0.4.0 succeeds across both implementations
         """
-        orig_flag = pai_core_bridge.PAI_USE_RUST_CORE
-        pai_core_bridge.PAI_USE_RUST_CORE = True
-        try:
+        with pai_core_bridge.scoped_bridge_flags(use_rust_core=True):
             u = Updater(self.trust_dir, self.install_dir)
 
             # 1. Install 0.2.0
@@ -778,8 +773,6 @@ class TestUpdaterDifferential(unittest.TestCase):
             u.install(r4)
             self.assertEqual(u.current_version(), "0.4.0")
             self.assertEqual(u._state()["highest_seen"], "0.4.0")
-        finally:
-            pai_core_bridge.PAI_USE_RUST_CORE = orig_flag
 
     def test_real_binary_rust_authoritative_verify_release_and_ed25519(self):
         """
@@ -791,13 +784,11 @@ class TestUpdaterDifferential(unittest.TestCase):
         4. Real pai-core binary verifies valid ed25519 signatures and rejects tampered signatures.
         """
         from unittest import mock
-        orig_core = pai_core_bridge.PAI_USE_RUST_CORE
-        orig_shadow = pai_core_bridge.PAI_SHADOW_COMPARE
-        orig_fallback = pai_core_bridge.PAI_RUST_FALLBACK_PYTHON
-        pai_core_bridge.PAI_USE_RUST_CORE = True
-        pai_core_bridge.PAI_SHADOW_COMPARE = False
-        pai_core_bridge.PAI_RUST_FALLBACK_PYTHON = False
-        try:
+        with pai_core_bridge.scoped_bridge_flags(
+            use_rust_core=True,
+            shadow_compare=False,
+            fallback_python=False,
+        ):
             u = Updater(self.trust_dir, self.install_dir)
             r_valid = make_test_release(self.src_dir, version="0.3.0")
 
@@ -826,10 +817,6 @@ class TestUpdaterDifferential(unittest.TestCase):
                     bad_sig = bytearray(sig)
                     bad_sig[0] ^= 0xFF
                     self.assertFalse(pai_core_bridge.verify_ed25519(TEST_PUB, msg, bytes(bad_sig)))
-        finally:
-            pai_core_bridge.PAI_USE_RUST_CORE = orig_core
-            pai_core_bridge.PAI_SHADOW_COMPARE = orig_shadow
-            pai_core_bridge.PAI_RUST_FALLBACK_PYTHON = orig_fallback
 
     def test_python_fallback_flag_bypasses_rust(self):
         """
@@ -839,11 +826,10 @@ class TestUpdaterDifferential(unittest.TestCase):
         2. Operations safely fall back to Python reference implementations.
         """
         from unittest import mock
-        orig_core = pai_core_bridge.PAI_USE_RUST_CORE
-        orig_fallback = pai_core_bridge.PAI_RUST_FALLBACK_PYTHON
-        pai_core_bridge.PAI_USE_RUST_CORE = True
-        pai_core_bridge.PAI_RUST_FALLBACK_PYTHON = True
-        try:
+        with pai_core_bridge.scoped_bridge_flags(
+            use_rust_core=True,
+            fallback_python=True,
+        ):
             u = Updater(self.trust_dir, self.install_dir)
             r_valid = make_test_release(self.src_dir, version="0.3.0")
 
@@ -858,9 +844,6 @@ class TestUpdaterDifferential(unittest.TestCase):
                     msg = b"fallback test"
                     sig = ed25519_ref.sign(TEST_SEED, msg)
                     self.assertTrue(pai_core_bridge.verify_ed25519(TEST_PUB, msg, sig))
-        finally:
-            pai_core_bridge.PAI_USE_RUST_CORE = orig_core
-            pai_core_bridge.PAI_RUST_FALLBACK_PYTHON = orig_fallback
 
 
 if __name__ == "__main__":

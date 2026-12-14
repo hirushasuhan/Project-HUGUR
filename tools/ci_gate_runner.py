@@ -93,6 +93,68 @@ DIFFERENTIAL_MODULES: Tuple[str, ...] = (
     "test_updater_differential",
 )
 
+BRIDGE_ENV_KEYS: Tuple[str, ...] = (
+    "PAI_USE_RUST_CORE",
+    "HUGUR_USE_RUST_CORE",
+    "PAI_RUST_FALLBACK_PYTHON",
+    "HUGUR_RUST_FALLBACK_PYTHON",
+    "PAI_SHADOW_COMPARE",
+    "HUGUR_SHADOW_COMPARE",
+    "PAI_REQUIRE_RUST_CORE",
+    "HUGUR_REQUIRE_RUST_CORE",
+)
+
+BRIDGE_ATTR_KEYS: Tuple[str, ...] = (
+    "PAI_USE_RUST_CORE",
+    "HUGUR_USE_RUST_CORE",
+    "PAI_RUST_FALLBACK_PYTHON",
+    "HUGUR_RUST_FALLBACK_PYTHON",
+    "PAI_SHADOW_COMPARE",
+    "HUGUR_SHADOW_COMPARE",
+)
+
+
+def _get_bridge_module():
+    """Returns the pai_core_bridge module, importing it if available."""
+    mod = sys.modules.get("pai_core_bridge")
+    if mod is not None:
+        return mod
+    try:
+        ensure_research_paths()
+        import pai_core_bridge as mod  # type: ignore[import-not-found]
+        return mod
+    except Exception:
+        return None
+
+
+def snapshot_bridge_state() -> Dict[str, object]:
+    """Captures bridge environment variables, module attributes, and effective mode."""
+    state: Dict[str, object] = {}
+    for key in BRIDGE_ENV_KEYS:
+        state[f"env.{key}"] = os.environ.get(key)
+    mod = _get_bridge_module()
+    if mod is not None:
+        for attr in BRIDGE_ATTR_KEYS:
+            if hasattr(mod, attr):
+                state[f"attr.{attr}"] = getattr(mod, attr)
+        if hasattr(mod, "is_rust_core_enabled"):
+            state["effective.is_rust_core_enabled"] = mod.is_rust_core_enabled()
+        if hasattr(mod, "get_bridge_mode"):
+            state["effective.get_bridge_mode"] = mod.get_bridge_mode()
+    return state
+
+
+def diff_bridge_state(
+    before: Dict[str, object],
+    after: Dict[str, object],
+) -> List[str]:
+    """Returns human-readable descriptions of any bridge flag drift between snapshots."""
+    diffs: List[str] = []
+    for key in sorted(set(before.keys()) | set(after.keys())):
+        if before.get(key) != after.get(key):
+            diffs.append(f"{key}: {before.get(key)!r} -> {after.get(key)!r}")
+    return diffs
+
 
 def normalize_platform(platform_name: Optional[str] = None) -> str:
     """Normalizes sys.platform or explicit platform argument to 'win32', 'linux', or raw value."""
@@ -309,26 +371,38 @@ def run_full_suite(
         allowlist.extend(extra_allowed_skips)
 
     orig_cwd = os.getcwd()
+    before_bridge_state: Dict[str, object] = {}
+    after_bridge_state: Dict[str, object] = {}
     try:
         os.chdir(str(RESEARCH_DIR))
         loader = unittest.TestLoader()
         suite = loader.discover("tests")
+        before_bridge_state = snapshot_bridge_state()
         runner = unittest.TextTestRunner(verbosity=verbosity)
         result = runner.run(suite)
+        after_bridge_state = snapshot_bridge_state()
     except Exception as exc:
         print(f"FATAL: Failed to discover or execute full test suite: {exc}", file=sys.stderr)
         return 1
     finally:
         os.chdir(orig_cwd)
 
+    gate_label = f"Full test suite ({plat})"
     passed, msg = validate_test_result(
         result,
-        gate_label=f"Full test suite ({plat})",
+        gate_label=gate_label,
         min_tests=floor,
         allowed_skips=allowlist,
         allow_any_skips=True,
     )
     print(msg, file=sys.stdout if passed else sys.stderr)
+    drift = diff_bridge_state(before_bridge_state, after_bridge_state)
+    if drift:
+        print(
+            f"FATAL: {gate_label} detected bridge flag state drift: " + "; ".join(drift),
+            file=sys.stderr,
+        )
+        return 1
     return 0 if passed else 1
 
 
@@ -352,24 +426,32 @@ def run_differential(
         allowlist.extend(extra_allowed_skips)
 
     orig_cwd = os.getcwd()
-    orig_use = os.environ.get("PAI_USE_RUST_CORE")
-    orig_req = os.environ.get("PAI_REQUIRE_RUST_CORE")
-    orig_hugur_req = os.environ.get("HUGUR_REQUIRE_RUST_CORE")
+    orig_env = {k: os.environ.get(k) for k in BRIDGE_ENV_KEYS}
+    bridge_mod = _get_bridge_module()
+    orig_attrs = (
+        {attr: getattr(bridge_mod, attr) for attr in BRIDGE_ATTR_KEYS if hasattr(bridge_mod, attr)}
+        if bridge_mod is not None
+        else {}
+    )
     try:
         os.chdir(str(RESEARCH_DIR))
         for flag_val in ("0", "1"):
             os.environ["PAI_USE_RUST_CORE"] = flag_val
+            os.environ.pop("HUGUR_USE_RUST_CORE", None)
             if flag_val == "0":
                 os.environ.pop("PAI_REQUIRE_RUST_CORE", None)
                 os.environ.pop("HUGUR_REQUIRE_RUST_CORE", None)
             else:
-                if orig_req is not None:
-                    os.environ["PAI_REQUIRE_RUST_CORE"] = orig_req
-                if orig_hugur_req is not None:
-                    os.environ["HUGUR_REQUIRE_RUST_CORE"] = orig_hugur_req
+                if orig_env["PAI_REQUIRE_RUST_CORE"] is not None:
+                    os.environ["PAI_REQUIRE_RUST_CORE"] = orig_env["PAI_REQUIRE_RUST_CORE"]
+                if orig_env["HUGUR_REQUIRE_RUST_CORE"] is not None:
+                    os.environ["HUGUR_REQUIRE_RUST_CORE"] = orig_env["HUGUR_REQUIRE_RUST_CORE"]
 
-            if "pai_core_bridge" in sys.modules:
-                sys.modules["pai_core_bridge"].PAI_USE_RUST_CORE = (flag_val == "1")
+            bridge_mod = _get_bridge_module()
+            if bridge_mod is not None:
+                bridge_mod.PAI_USE_RUST_CORE = (flag_val == "1")
+                if hasattr(bridge_mod, "HUGUR_USE_RUST_CORE"):
+                    bridge_mod.HUGUR_USE_RUST_CORE = (flag_val == "1")
 
             print(
                 f"=== RUNNING DIFFERENTIAL SUITES ({plat}) WITH PAI_USE_RUST_CORE={flag_val} ==="
@@ -377,17 +459,27 @@ def run_differential(
             loader = unittest.TestLoader()
             suites = [loader.loadTestsFromName(mod) for mod in DIFFERENTIAL_MODULES]
             all_suite = unittest.TestSuite(suites)
+            before_bridge_state = snapshot_bridge_state()
             runner = unittest.TextTestRunner(verbosity=verbosity)
             result = runner.run(all_suite)
+            after_bridge_state = snapshot_bridge_state()
 
+            gate_label = f"Differential suite ({plat}, PAI_USE_RUST_CORE={flag_val})"
             passed, msg = validate_test_result(
                 result,
-                gate_label=f"Differential suite ({plat}, PAI_USE_RUST_CORE={flag_val})",
+                gate_label=gate_label,
                 min_tests=floor,
                 allowed_skips=allowlist,
                 allow_any_skips=True,
             )
             print(msg, file=sys.stdout if passed else sys.stderr)
+            drift = diff_bridge_state(before_bridge_state, after_bridge_state)
+            if drift:
+                print(
+                    f"FATAL: {gate_label} detected bridge flag state drift: " + "; ".join(drift),
+                    file=sys.stderr,
+                )
+                return 1
             if not passed:
                 return 1
         return 0
@@ -396,18 +488,15 @@ def run_differential(
         return 1
     finally:
         os.chdir(orig_cwd)
-        if orig_use is not None:
-            os.environ["PAI_USE_RUST_CORE"] = orig_use
-        else:
-            os.environ.pop("PAI_USE_RUST_CORE", None)
-        if orig_req is not None:
-            os.environ["PAI_REQUIRE_RUST_CORE"] = orig_req
-        else:
-            os.environ.pop("PAI_REQUIRE_RUST_CORE", None)
-        if orig_hugur_req is not None:
-            os.environ["HUGUR_REQUIRE_RUST_CORE"] = orig_hugur_req
-        else:
-            os.environ.pop("HUGUR_REQUIRE_RUST_CORE", None)
+        for key, val in orig_env.items():
+            if val is not None:
+                os.environ[key] = val
+            else:
+                os.environ.pop(key, None)
+        bridge_mod = sys.modules.get("pai_core_bridge")
+        if bridge_mod is not None:
+            for attr, val in orig_attrs.items():
+                setattr(bridge_mod, attr, val)
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
