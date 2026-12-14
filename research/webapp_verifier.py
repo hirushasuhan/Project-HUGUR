@@ -106,6 +106,7 @@ def verify_live_webapp(
         blocked_nav_reason: List[str] = []
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True)
+            page: Any = None
             try:
                 page = browser.new_page()
                 page.on("console", lambda m: console_errs.append(m.text[:220]) if m.type == "error" else None)
@@ -202,10 +203,11 @@ def verify_live_webapp(
 
                     shot_b64 = base64.b64encode(page.screenshot(full_page=False)).decode("ascii")
             finally:
-                try:
-                    page.unroute_all(behavior="ignoreErrors")
-                except Exception:
-                    pass
+                if page is not None:
+                    try:
+                        page.unroute_all(behavior="ignoreErrors")
+                    except Exception:
+                        pass
                 browser.close()
 
         healthy = (200 <= status < 400) and not page_errs and len(console_errs) == 0

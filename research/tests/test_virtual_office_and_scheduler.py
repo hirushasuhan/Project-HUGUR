@@ -714,12 +714,12 @@ class TestVirtualOfficeAndScheduler(unittest.TestCase):
             self.assertTrue(res_rel["ok"])
             self.assertEqual(res_rel["title"], "Login Page")
 
-            # 5. POST /api/desktop/open_preview blocks redirect to disallowed host without hitting canary
+            # 5. POST /api/desktop/open_preview blocks redirect to disallowed host without hitting canary or opening browser
             req = urllib.request.Request(
                 f"http://127.0.0.1:{bridge_port}/api/desktop/open_preview",
                 data=json.dumps({
                     "url": f"http://127.0.0.1:{redir_port}/to-canary",
-                    "open_browser": False,
+                    "open_browser": True,
                     "inspect": True,
                 }).encode("utf-8"),
                 headers={
@@ -729,9 +729,13 @@ class TestVirtualOfficeAndScheduler(unittest.TestCase):
                 method="POST",
             )
             no_proxy_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-            with no_proxy_opener.open(req, timeout=5) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
+            with mock.patch.object(bridge_server.webbrowser, "open", return_value=True) as mock_browser_open:
+                with no_proxy_opener.open(req, timeout=5) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
             self.assertFalse(data["preview"]["ok"])
+            self.assertTrue(data["preview"].get("blocked"))
+            self.assertFalse(data["opened"])
+            mock_browser_open.assert_not_called()
             self.assertNotIn("CanaryRedirectTarget", json.dumps(data))
             self.assertEqual(canary_hits, [])
         finally:

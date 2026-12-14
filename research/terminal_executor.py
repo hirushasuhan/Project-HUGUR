@@ -227,11 +227,18 @@ class _LoopbackOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
         if raw_loc is not None:
             self._hops += 1
             if self._hops > self._max_hops:
+                if fp is not None:
+                    fp.close()
                 raise _LoopbackRedirectBlocked(
                     f"Preview redirect limit exceeded (max {self._max_hops} hops)."
                 )
             resolved_url = urllib.parse.urljoin(req.full_url, str(raw_loc).strip())
-            _validate_loopback_preview_url(resolved_url)
+            try:
+                _validate_loopback_preview_url(resolved_url)
+            except Exception:
+                if fp is not None:
+                    fp.close()
+                raise
         return super().http_error_302(req, fp, code, msg, headers)
 
     http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
