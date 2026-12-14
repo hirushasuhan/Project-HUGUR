@@ -10687,6 +10687,33 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
         self.send_header("Access-Control-Max-Age", "600")
         self.send_header("Vary", "Origin")
 
+    def _graceful_close_after_error(self) -> None:
+        """Half-close write side and briefly drain bounded unread POST bytes to prevent TCP RST on Windows."""
+        conn = getattr(self, "connection", None)
+        if conn is None:
+            return
+        try:
+            conn.shutdown(socket.SHUT_WR)
+        except OSError:
+            return
+        prev_timeout = None
+        try:
+            prev_timeout = conn.gettimeout()
+            conn.settimeout(0.05)
+            drained = 0
+            while drained < 8192:
+                chunk = conn.recv(min(4096, 8192 - drained))
+                if not chunk:
+                    break
+                drained += len(chunk)
+        except OSError:
+            return
+        finally:
+            try:
+                conn.settimeout(prev_timeout)
+            except OSError:
+                return
+
     def _send_openai_json(self, payload: Dict[str, Any], status: int = 200) -> None:
         try:
             raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -10697,6 +10724,9 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             self._emit_cors_headers()
             self.end_headers()
             self.wfile.write(raw)
+            self.wfile.flush()
+            if status >= 400 and getattr(self, "command", "") == "POST":
+                self._graceful_close_after_error()
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
             pass
 

@@ -478,6 +478,22 @@ class TestOpenAILocalServer(unittest.TestCase):
                 self.assertEqual(ctx.exception.code, 415)
                 err = json.loads(ctx.exception.read().decode("utf-8"))
                 self.assertEqual(err["error"]["code"], "unsupported_media_type")
+
+            # Raw HTTP POST with truly omitted Content-Type header -> 415 unsupported_media_type
+            conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+            try:
+                conn.request(
+                    "POST",
+                    "/v1/chat/completions",
+                    body=body,
+                    headers={"Authorization": f"Bearer {secret_hdr}"},
+                )
+                raw_resp = conn.getresponse()
+                self.assertEqual(raw_resp.status, 415)
+                raw_err = json.loads(raw_resp.read().decode("utf-8"))
+                self.assertEqual(raw_err["error"]["code"], "unsupported_media_type")
+            finally:
+                conn.close()
             mock_infer.assert_not_called()
 
             # Case-insensitive application/json with charset parameter -> 200
