@@ -354,16 +354,23 @@ class TestEnhancedCloudAI(unittest.TestCase):
 class TestCloudConfigStatCacheAndReuse(unittest.TestCase):
     """Tests for stat-validated cloud config caching, invalidation, and config reuse."""
 
+    @staticmethod
+    def _invalidate_all_cloud_caches():
+        cloud_ai._invalidate_cloud_config_cache()
+        r_cloud = sys.modules.get("research.cloud_ai")
+        if r_cloud is not None and r_cloud is not cloud_ai and hasattr(r_cloud, "_invalidate_cloud_config_cache"):
+            r_cloud._invalidate_cloud_config_cache()
+
     def setUp(self):
         import tempfile
         self._tmp_dir = tempfile.TemporaryDirectory()
         self._orig_cfg_dir = os.environ.get("PAI_CONFIG_DIR")
         os.environ["PAI_CONFIG_DIR"] = self._tmp_dir.name
-        cloud_ai._invalidate_cloud_config_cache()
+        self._invalidate_all_cloud_caches()
         QuotaLedger._instance = QuotaLedger(persistent=False)
 
     def tearDown(self):
-        cloud_ai._invalidate_cloud_config_cache()
+        self._invalidate_all_cloud_caches()
         if self._orig_cfg_dir is None:
             os.environ.pop("PAI_CONFIG_DIR", None)
         else:
@@ -416,7 +423,7 @@ class TestCloudConfigStatCacheAndReuse(unittest.TestCase):
         cfg_path.write_text(external_payload, encoding="utf-8")
         # Bump mtime explicitly in case filesystem mtime granularity matches the previous write
         st = cfg_path.stat()
-        os.utime(cfg_path, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+        os.utime(cfg_path, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
         third = cloud_ai.load_cloud_config()
         self.assertEqual(third["keys"].get("gemini"), [k3, k1])
         self.assertNotIn("groq", third["keys"])
@@ -620,6 +627,7 @@ class TestCloudConfigStatCacheAndReuse(unittest.TestCase):
 
         with patch.object(Path, "read_text", _counting_read_text), \
              patch.object(bridge_cloud, "unprotect_secret", side_effect=_counting_unprotect), \
+             patch.object(bridge_server, "is_internet_enabled", return_value=True), \
              patch.object(bridge_server, "get_all_installed_local_models", return_value=([], False)), \
              patch.object(bridge_server, "get_current_model", return_value="gemini-2.5-flash"):
             t1 = threading.Thread(target=_run_models)
