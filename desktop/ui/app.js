@@ -389,8 +389,21 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   await reportStartupProgress("Loading AI models, hardware profile, projects & agents...", 55);
   let deferredPreflight = null;
+  let startupWindowRevealed = false;
+  const maybeShowPreflightModal = (pf) => {
+    if (pf && pf.success && pf.models) {
+      if (!preflightDismissed && (!pf.ready || (pf.ollama && !pf.ollama.running))) {
+        showPreflightModal(pf);
+      }
+    }
+  };
   const startupTasks = Promise.allSettled([
-    checkStartupPreflight(true).then((pf) => { deferredPreflight = pf; }),
+    checkStartupPreflight(true).then((pf) => {
+      deferredPreflight = pf;
+      if (startupWindowRevealed) {
+        maybeShowPreflightModal(pf);
+      }
+    }),
     loadCloudModels(),
     loadModelStoragePath(),
     refreshMemoryOptimizerPill(false),
@@ -412,11 +425,8 @@ document.addEventListener("DOMContentLoaded", async () => {
   }
   await invokeTauri("app_window_ready");
 
-  if (deferredPreflight && deferredPreflight.success && deferredPreflight.models) {
-    if (!preflightDismissed && (!deferredPreflight.ready || (deferredPreflight.ollama && !deferredPreflight.ollama.running))) {
-      showPreflightModal(deferredPreflight);
-    }
-  }
+  startupWindowRevealed = true;
+  maybeShowPreflightModal(deferredPreflight);
 
   setInterval(checkServerHealth, 5000);
 });

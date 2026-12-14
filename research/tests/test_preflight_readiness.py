@@ -54,10 +54,12 @@ class TestPreflightAndReadiness(unittest.TestCase):
         mock_running.assert_called_once()
         mock_bg_boot.assert_not_called()
 
+    @patch("desktop.bridge_server.get_disk_free_for_path", return_value={"drive": "C:", "free_gb": 100.0, "total_gb": 500.0, "used_gb": 400.0})
+    @patch("desktop.bridge_server.get_model_storage_path", return_value="/tmp/hugur-test-models")
     @patch("desktop.bridge_server.detect_system_hardware", return_value={"cpu": "TestCPU", "gpus": [], "ram_total_gb": 16})
     @patch("desktop.bridge_server.load_recommended_catalog", return_value=[])
     @patch("desktop.bridge_server.get_all_installed_local_models", return_value=([], False))
-    @patch("desktop.bridge_server.os.path.isfile", return_value=True)
+    @patch("desktop.bridge_server.os.path.isfile", side_effect=lambda p: str(p) == "/usr/local/bin/ollama")
     @patch("desktop.bridge_server.shutil.which", return_value="/usr/local/bin/ollama")
     @patch("desktop.bridge_server.is_ollama_running", return_value=False)
     def test_get_system_preflight_nonblocking_and_single_boot_thread(
@@ -68,6 +70,8 @@ class TestPreflightAndReadiness(unittest.TestCase):
         _mock_models,
         _mock_rec,
         _mock_hw,
+        _mock_storage_path,
+        _mock_disk_free,
     ):
         boot_started = threading.Event()
         release_boot = threading.Event()
@@ -104,6 +108,8 @@ class TestPreflightAndReadiness(unittest.TestCase):
             release_boot.set()
 
     @patch("desktop.bridge_server._trigger_ollama_background_boot")
+    @patch("desktop.bridge_server.get_disk_free_for_path", return_value={"drive": "C:", "free_gb": 100.0, "total_gb": 500.0, "used_gb": 400.0})
+    @patch("desktop.bridge_server.get_model_storage_path", return_value="/tmp/hugur-test-models")
     @patch("desktop.bridge_server.detect_system_hardware", return_value={"cpu": "TestCPU", "gpus": [], "ram_total_gb": 16})
     @patch("desktop.bridge_server.load_recommended_catalog", return_value=[])
     @patch("desktop.bridge_server.get_all_installed_local_models", return_value=([], False))
@@ -118,6 +124,8 @@ class TestPreflightAndReadiness(unittest.TestCase):
         _mock_models,
         _mock_rec,
         _mock_hw,
+        _mock_storage_path,
+        _mock_disk_free,
         mock_bg_boot,
     ):
         data = get_system_preflight()
