@@ -61,13 +61,16 @@ function parseActiveMetaTags(html) {
     "style",
     "title",
     "textarea",
+    "noscript",
     "xmp",
     "iframe",
     "noembed",
     "noframes",
   ]);
+  const inertContainerTags = new Set(["template", "svg", "math"]);
   const metas = [];
   let inHead = false;
+  let inertDepth = 0;
   let headCount = 0;
   let i = 0;
   const len = html.length;
@@ -98,8 +101,13 @@ function parseActiveMetaTags(html) {
     if (html[i + 1] === "/") {
       const closeMatch = /^<\/([A-Za-z][A-Za-z0-9:-]*)/.exec(html.slice(i, i + 64));
       const gt = html.indexOf(">", i + 2);
-      if (closeMatch && closeMatch[1].toLowerCase() === "head") {
-        inHead = false;
+      if (closeMatch) {
+        const closeTag = closeMatch[1].toLowerCase();
+        if (inertContainerTags.has(closeTag) && inertDepth > 0) {
+          inertDepth -= 1;
+        } else if (inertDepth === 0 && closeTag === "head") {
+          inHead = false;
+        }
       }
       i = gt === -1 ? len : gt + 1;
       continue;
@@ -141,6 +149,18 @@ function parseActiveMetaTags(html) {
         const gt = html.indexOf(">", i + m.index + 2 + tag.length);
         i = gt === -1 ? len : gt + 1;
       }
+      continue;
+    }
+
+    if (inertContainerTags.has(tag)) {
+      const selfClosing = html.slice(attrStart, j - 1).trimEnd().endsWith("/");
+      if (!selfClosing) inertDepth += 1;
+      i = j;
+      continue;
+    }
+
+    if (inertDepth > 0) {
+      i = j;
       continue;
     }
 
@@ -201,6 +221,29 @@ const ADVERSARIAL_CORPUS = [
   {
     name: "fake <head> inside attribute value",
     html: '<html><div data-decoy="<head>"></div><head></head><body>hi</body></html>',
+    expectInHead: true,
+  },
+  {
+    name: "fake <head> inside <noscript> block",
+    html: "<html><noscript><head></noscript><head></head><body>hi</body></html>",
+    expectInHead: true,
+  },
+  {
+    name: "fake <head> inside <template> inert container",
+    html: "<html><template><head></template><head></head><body>hi</body></html>",
+    expectInHead: true,
+  },
+  {
+    name: "fake <head> inside <svg> foreign container",
+    html: "<html><svg><head></head></svg><head></head><body>hi</body></html>",
+    expectInHead: true,
+  },
+  {
+    name: "CRLF multiline comment and attacker CSP meta",
+    html:
+      "<!-- <head>\r\n-->\r\n<!DOCTYPE html>\r\n<html>\r\n<head>\r\n" +
+      '<meta http-equiv="Content-Security-Policy" content="default-src *">\r\n' +
+      "</head>\r\n<body>ok</body>\r\n</html>",
     expectInHead: true,
   },
   {
@@ -280,7 +323,8 @@ const INVALID_CSP_HEADERS = [
 ];
 
 for (const badHeader of INVALID_CSP_HEADERS) {
-  runTest(`cspHeader validation fallback for ${JSON.stringify(badHeader)}`, () => {
+  const label = JSON.stringify(badHeader)?.replace(/\x7f/g, "\\x7f") || "undefined";
+  runTest(`cspHeader validation fallback for ${label}`, () => {
     const rendered = hostNoDom._injectCspMeta("<html><head></head><body>hi</body></html>", badHeader);
     const parsed = parseActiveMetaTags(rendered);
     const cspMetas = parsed.metas.filter((m) => m.httpEquiv.includes("content-security-policy"));

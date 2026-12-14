@@ -192,11 +192,13 @@ class _CspHtmlScanner(HTMLParser):
         "style",
         "title",
         "textarea",
+        "noscript",
         "xmp",
         "iframe",
         "noembed",
         "noframes",
     )
+    _INERT_CONTAINER_ELEMENTS = frozenset({"template", "svg", "math"})
 
     def __init__(self, raw_html: str) -> None:
         super().__init__(convert_charrefs=False)
@@ -206,6 +208,7 @@ class _CspHtmlScanner(HTMLParser):
         while idx != -1:
             self._line_starts.append(idx + 1)
             idx = raw_html.find("\n", idx + 1)
+        self._inert_depth = 0
         self.remove_spans: List[Tuple[int, int]] = []
         self.first_head_end: Optional[int] = None
         self.first_html_end: Optional[int] = None
@@ -226,12 +229,18 @@ class _CspHtmlScanner(HTMLParser):
             return None
         return start, end
 
-    def _record_tag(self, tag: str, attrs: List[Tuple[str, Optional[str]]]) -> None:
+    def _record_tag(self, tag: str, attrs: List[Tuple[str, Optional[str]]], *, is_self_closing: bool) -> None:
+        low = tag.lower()
+        if low in self._INERT_CONTAINER_ELEMENTS:
+            if not is_self_closing:
+                self._inert_depth += 1
+            return
+        if self._inert_depth > 0:
+            return
         span = self._tag_span()
         if span is None:
             return
         start, end = span
-        low = tag.lower()
         if low == "meta" and _is_csp_http_equiv(attrs):
             self.remove_spans.append((start, end))
         elif low == "head" and self.first_head_end is None:
@@ -240,10 +249,14 @@ class _CspHtmlScanner(HTMLParser):
             self.first_html_end = end
 
     def handle_starttag(self, tag: str, attrs: List[Tuple[str, Optional[str]]]) -> None:
-        self._record_tag(tag, attrs)
+        self._record_tag(tag, attrs, is_self_closing=False)
 
     def handle_startendtag(self, tag: str, attrs: List[Tuple[str, Optional[str]]]) -> None:
-        self._record_tag(tag, attrs)
+        self._record_tag(tag, attrs, is_self_closing=True)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag.lower() in self._INERT_CONTAINER_ELEMENTS and self._inert_depth > 0:
+            self._inert_depth -= 1
 
     def handle_decl(self, decl: str) -> None:
         if self.first_doctype_end is not None:

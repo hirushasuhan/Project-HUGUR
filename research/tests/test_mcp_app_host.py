@@ -37,15 +37,18 @@ class _ActiveCspMetaCollector(HTMLParser):
         "style",
         "title",
         "textarea",
+        "noscript",
         "xmp",
         "iframe",
         "noembed",
         "noframes",
     )
+    _INERT_CONTAINER_ELEMENTS = frozenset({"template", "svg", "math"})
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=False)
         self._in_head = False
+        self._inert_depth = 0
         self.csp_metas: list[tuple[bool, str, str]] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
@@ -55,11 +58,21 @@ class _ActiveCspMetaCollector(HTMLParser):
         self._visit(tag, attrs, is_self_closing=True)
 
     def handle_endtag(self, tag: str) -> None:
-        if tag.lower() == "head":
+        low = tag.lower()
+        if low in self._INERT_CONTAINER_ELEMENTS and self._inert_depth > 0:
+            self._inert_depth -= 1
+            return
+        if self._inert_depth == 0 and low == "head":
             self._in_head = False
 
     def _visit(self, tag: str, attrs: list[tuple[str, str | None]], *, is_self_closing: bool) -> None:
         low = tag.lower()
+        if low in self._INERT_CONTAINER_ELEMENTS:
+            if not is_self_closing:
+                self._inert_depth += 1
+            return
+        if self._inert_depth > 0:
+            return
         if low == "head" and not is_self_closing:
             self._in_head = True
             return
@@ -236,6 +249,28 @@ class TestMcpAppHostAndSecurity(unittest.TestCase):
             (
                 "attribute value fake head",
                 '<html><div data-x="<head>"></div><head></head><body>hi</body></html>',
+                True,
+            ),
+            (
+                "noscript block fake head",
+                "<html><noscript><head></noscript><head></head><body>hi</body></html>",
+                True,
+            ),
+            (
+                "template inert container fake head",
+                "<html><template><head></template><head></head><body>hi</body></html>",
+                True,
+            ),
+            (
+                "svg foreign container fake head",
+                "<html><svg><head></head></svg><head></head><body>hi</body></html>",
+                True,
+            ),
+            (
+                "crlf multiline comment and attacker csp meta",
+                "<!-- <head>\r\n-->\r\n<!DOCTYPE html>\r\n<html>\r\n<head>\r\n"
+                '<meta http-equiv="Content-Security-Policy" content="default-src *">\r\n'
+                "</head>\r\n<body>ok</body>\r\n</html>",
                 True,
             ),
             (

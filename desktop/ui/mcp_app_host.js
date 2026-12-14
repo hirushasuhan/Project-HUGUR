@@ -170,12 +170,15 @@
         "style",
         "title",
         "textarea",
+        "noscript",
         "xmp",
         "iframe",
         "noembed",
         "noframes",
       ]);
+      const inertContainerTags = new Set(["template", "svg", "math"]);
       const removeSpans = [];
+      let inertDepth = 0;
       let firstHeadEnd = null;
       let firstHtmlEnd = null;
       let firstDoctypeEnd = null;
@@ -223,8 +226,12 @@
           continue;
         }
 
-        // Skip closing tags
+        // Handle closing tags (track inert/foreign container nesting)
         if (htmlStr[i + 1] === "/") {
+          const closeMatch = /^<\/([A-Za-z][A-Za-z0-9:-]*)/.exec(htmlStr.slice(i, i + 64));
+          if (closeMatch && inertContainerTags.has(closeMatch[1].toLowerCase()) && inertDepth > 0) {
+            inertDepth -= 1;
+          }
           const gt = htmlStr.indexOf(">", i + 2);
           i = gt === -1 ? len : gt + 1;
           continue;
@@ -263,8 +270,9 @@
         }
         if (!foundGt) break;
 
+        const selfClosing = htmlStr.slice(attrStart, j - 1).trimEnd().endsWith("/");
+
         if (rawTextTags.has(tagName)) {
-          const selfClosing = htmlStr.slice(attrStart, j - 1).trimEnd().endsWith("/");
           i = j;
           if (!selfClosing) {
             const closeRe = new RegExp("</" + tagName + "(?:[\\s/>])", "i");
@@ -276,6 +284,19 @@
               i = closeGt === -1 ? len : closeGt + 1;
             }
           }
+          continue;
+        }
+
+        if (inertContainerTags.has(tagName)) {
+          if (!selfClosing) {
+            inertDepth += 1;
+          }
+          i = j;
+          continue;
+        }
+
+        if (inertDepth > 0) {
+          i = j;
           continue;
         }
 
