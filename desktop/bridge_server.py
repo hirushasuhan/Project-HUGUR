@@ -10514,6 +10514,7 @@ _OPENAI_HTTP_STATUS_TEXT = {
     404: "404 Not Found",
     409: "409 Conflict",
     413: "413 Payload Too Large",
+    415: "415 Unsupported Media Type",
     500: "500 Internal Server Error",
     502: "502 Bad Gateway",
 }
@@ -10602,6 +10603,49 @@ def _is_valid_openai_host(host_header: str, bound_port: int) -> bool:
     return h in allowed
 
 
+_OPENAI_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+def _parse_http_origin(origin_header: str) -> Optional[Tuple[str, str, Optional[int]]]:
+    """Parse an HTTP(S) Origin header into (scheme, hostname, port) or None if invalid."""
+    raw = (origin_header or "").strip()
+    if not raw or raw == "*" or raw.lower() == "null":
+        return None
+    try:
+        parsed = urllib.parse.urlparse(raw)
+        port = parsed.port
+    except ValueError:
+        return None
+    if parsed.scheme not in ("http", "https"):
+        return None
+    if not parsed.hostname:
+        return None
+    if parsed.username is not None or parsed.password is not None:
+        return None
+    if parsed.path or parsed.params or parsed.query or parsed.fragment:
+        return None
+    return (parsed.scheme, parsed.hostname.lower(), port)
+
+
+def _is_valid_openai_origin(
+    origin_header: str,
+    allowed_origins: Optional[List[str]] = None,
+) -> bool:
+    """Allow only loopback http(s) origins (127.0.0.1, localhost, ::1) or explicit allowlist."""
+    parsed = _parse_http_origin(origin_header)
+    if parsed is None:
+        return False
+    _scheme, hostname, _port = parsed
+    if hostname in _OPENAI_LOOPBACK_HOSTS:
+        return True
+    if allowed_origins:
+        for candidate in allowed_origins:
+            cand_parsed = _parse_http_origin(str(candidate or ""))
+            if cand_parsed is not None and cand_parsed == parsed:
+                return True
+    return False
+
+
 def _find_free_loopback_port(preferred: int) -> int:
     """Find an available loopback port near preferred, falling back to OS ephemeral."""
     start = max(1024, min(65500, preferred + 1))
@@ -10652,7 +10696,9 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
         if not self._owner.cors_enabled:
             return
         origin = (self.headers.get("Origin") or "").strip()
-        self.send_header("Access-Control-Allow-Origin", origin if origin else "*")
+        if not origin or not _is_valid_openai_origin(origin, self._owner.cors_allowed_origins):
+            return
+        self.send_header("Access-Control-Allow-Origin", origin)
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Requested-With")
         self.send_header("Access-Control-Max-Age", "600")
@@ -10730,6 +10776,53 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             return False
         return True
 
+    def _validate_origin(self, started: float, method: str, path: str) -> bool:
+        origin = (self.headers.get("Origin") or "").strip()
+        if not origin:
+            return True
+        if not self._owner.cors_enabled:
+            msg = "CORS is disabled on the HUGUR Local OpenAI Server."
+            self._owner.record_log(
+                method=method,
+                path=path,
+                status=403,
+                latency_ms=(time.perf_counter() - started) * 1000.0,
+                error="CORS disabled",
+                headers=self.headers,
+            )
+            self._send_openai_error(403, msg, err_type="permission_error", code="cors_disabled")
+            return False
+        if not _is_valid_openai_origin(origin, self._owner.cors_allowed_origins):
+            msg = "Forbidden: Origin is not allowed on the HUGUR Local OpenAI Server."
+            self._owner.record_log(
+                method=method,
+                path=path,
+                status=403,
+                latency_ms=(time.perf_counter() - started) * 1000.0,
+                error="Origin not allowed",
+                headers=self.headers,
+            )
+            self._send_openai_error(403, msg, err_type="permission_error", code="origin_not_allowed")
+            return False
+        return True
+
+    def _validate_json_content_type(self, started: float, path: str) -> bool:
+        raw_ct = (self.headers.get("Content-Type") or "").strip().lower()
+        media_type = raw_ct.split(";", 1)[0].strip() if raw_ct else ""
+        if media_type != "application/json":
+            msg = "Unsupported Media Type: Content-Type must be application/json."
+            self._owner.record_log(
+                method="POST",
+                path=path,
+                status=415,
+                latency_ms=(time.perf_counter() - started) * 1000.0,
+                error="Unsupported Content-Type",
+                headers=self.headers,
+            )
+            self._send_openai_error(415, msg, err_type="invalid_request_error", code="unsupported_media_type")
+            return False
+        return True
+
     def do_OPTIONS(self) -> None:
         started = time.perf_counter()
         path = urllib.parse.urlparse(self.path).path
@@ -10759,6 +10852,8 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             )
             self._send_openai_error(403, msg, err_type="permission_error", code="cors_disabled")
             return
+        if not self._validate_origin(started, "OPTIONS", path):
+            return
         self._owner.record_log(
             method="OPTIONS",
             path=path,
@@ -10782,6 +10877,8 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
         if path in ("/v1/models", "/v1/models/"):
             if not self._validate_bearer_auth(started, "GET", path):
                 return
+            if not self._validate_origin(started, "GET", path):
+                return
             models_payload = self._owner.list_openai_models()
             self._owner.record_log(
                 method="GET",
@@ -10794,6 +10891,8 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             return
         if path.startswith("/v1/models/"):
             if not self._validate_bearer_auth(started, "GET", path):
+                return
+            if not self._validate_origin(started, "GET", path):
                 return
             requested_id = urllib.parse.unquote(path[len("/v1/models/"):]).strip()
             models_payload = self._owner.list_openai_models()
@@ -10854,6 +10953,10 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             self._send_openai_error(404, msg, code="not_found")
             return
         if not self._validate_bearer_auth(started, "POST", "/v1/chat/completions"):
+            return
+        if not self._validate_origin(started, "POST", "/v1/chat/completions"):
+            return
+        if not self._validate_json_content_type(started, "/v1/chat/completions"):
             return
 
         try:
@@ -11169,9 +11272,10 @@ class OpenAILocalServer:
 
         self.host: str = HOST  # Strictly 127.0.0.1 (Threat T21)
         self.port: int = _OPENAI_DEFAULT_PORT
-        self.require_auth: bool = False
+        self.require_auth: bool = True
         self.api_key: str = _generate_local_openai_api_key()
         self.cors_enabled: bool = False
+        self.cors_allowed_origins: List[str] = []
         self.auto_start: bool = False
         self._load_config()
 
@@ -11183,11 +11287,18 @@ class OpenAILocalServer:
                     p = int(raw.get("port", _OPENAI_DEFAULT_PORT))
                     if 1024 <= p <= 65535:
                         self.port = p
-                    self.require_auth = bool(raw.get("require_auth", False))
+                    self.require_auth = bool(raw.get("require_auth", True))
                     key = str(raw.get("api_key") or "").strip()
                     if key:
                         self.api_key = key
                     self.cors_enabled = bool(raw.get("cors_enabled", False))
+                    raw_origins = raw.get("cors_allowed_origins")
+                    if isinstance(raw_origins, list):
+                        self.cors_allowed_origins = [
+                            str(o).strip()
+                            for o in raw_origins
+                            if isinstance(o, str) and _parse_http_origin(o) is not None
+                        ]
                     self.auto_start = bool(raw.get("auto_start", False))
         except Exception:
             _log.debug("OpenAILocalServer._load_config fallback to defaults", exc_info=True)
@@ -11200,6 +11311,7 @@ class OpenAILocalServer:
                 "require_auth": self.require_auth,
                 "api_key": self.api_key,
                 "cors_enabled": self.cors_enabled,
+                "cors_allowed_origins": list(self.cors_allowed_origins),
                 "auto_start": self.auto_start,
             }
             tmp_path = self._config_path.with_suffix(".json.tmp")
@@ -11470,6 +11582,12 @@ class OpenAILocalServer:
                 self.require_auth = bool(updates["require_auth"])
             if "cors_enabled" in updates:
                 self.cors_enabled = bool(updates["cors_enabled"])
+            if "cors_allowed_origins" in updates and isinstance(updates["cors_allowed_origins"], list):
+                self.cors_allowed_origins = [
+                    str(o).strip()
+                    for o in updates["cors_allowed_origins"]
+                    if isinstance(o, str) and _parse_http_origin(o) is not None
+                ]
             if "auto_start" in updates:
                 self.auto_start = bool(updates["auto_start"])
             if updates.get("rotate_key"):
