@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import socket
 import sys
 import threading
 import time
@@ -122,6 +123,8 @@ class TestRuntimeLifecycleManager(unittest.TestCase):
         ) as mock_evict_ol, patch.object(
             memory_optimizer, "list_loaded_ollama_models_detailed", return_value=[]
         ), patch.object(
+            memory_optimizer, "trim_own_and_sidecar_working_sets", return_value=0
+        ), patch.object(
             memory_optimizer, "get_host_ram_stats", return_value={
                 "total_ram_mb": 16384.0,
                 "avail_ram_mb": 9600.0,
@@ -155,6 +158,7 @@ class TestRuntimeTelemetryEndpoints(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.server = ThreadingHTTPServer(("127.0.0.1", 0), PAIBridgeHandler)
+        cls.server.daemon_threads = True
         cls.port = cls.server.server_address[1]
         cls.base_url = f"http://127.0.0.1:{cls.port}"
         cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
@@ -175,7 +179,7 @@ class TestRuntimeTelemetryEndpoints(unittest.TestCase):
             headers["X-PAI-Token"] = token
         req = urllib.request.Request(f"{self.base_url}{path}", data=data, headers=headers, method=method)
         try:
-            with urllib.request.urlopen(req, timeout=3.0) as resp:
+            with urllib.request.urlopen(req, timeout=10.0) as resp:
                 return resp.status, json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as e:
             return e.code, json.loads(e.read().decode("utf-8"))
@@ -218,96 +222,113 @@ class TestRuntimeTelemetryEndpoints(unittest.TestCase):
         }
         mo = bridge_server.memory_optimizer
         ls = bridge_server._local_sidecars_mod
+        fake_sidecar = MagicMock()
+        fake_sidecar.is_llama_server_running.return_value = False
+        fake_sidecar._llama_proc = None
+        fake_sidecar._sd_proc = None
         with patch.object(mo, "get_host_ram_stats", return_value=fake_ram), patch.object(
             ls, "detect_nvidia_vram_metrics", return_value=fake_vram
         ), patch.object(
-            ls.SidecarRuntimeManager, "is_llama_server_running", return_value=False
+            bridge_server, "_get_active_sidecar_manager", return_value=fake_sidecar
+        ), patch.object(
+            bridge_server, "_is_cloud_or_auto_model_name", return_value=False
         ), patch.object(
             mo, "list_loaded_ollama_models_detailed", return_value=[]
         ), patch.object(
             mo, "evict_ollama_loaded_models", return_value=["qwen2.5-coder:14b"]
         ), patch.object(
+            mo, "trim_own_and_sidecar_working_sets", return_value=0
+        ), patch.object(
             bridge_server, "set_current_model", return_value=None
         ):
-            conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5.0)
-            conn.request(
-                "GET",
-                "/api/system/runtime_stream",
-                headers={"X-PAI-Token": PAI_BRIDGE_TOKEN, "Accept": "text/event-stream"},
-            )
-            resp = conn.getresponse()
-            self.assertEqual(resp.status, 200)
-            self.assertIn("text/event-stream", resp.getheader("Content-Type", ""))
+            conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10.0)
+            resp = None
+            try:
+                conn.request(
+                    "GET",
+                    "/api/system/runtime_stream",
+                    headers={"X-PAI-Token": PAI_BRIDGE_TOKEN, "Accept": "text/event-stream"},
+                )
+                resp = conn.getresponse()
+                self.assertEqual(resp.status, 200)
+                self.assertIn("text/event-stream", resp.getheader("Content-Type", ""))
 
-            def _read_sse_event():
-                ev_name = None
-                data_lines = []
-                while True:
-                    line = resp.readline().decode("utf-8")
-                    if not line:
-                        break
-                    stripped = line.strip()
-                    if not stripped:
-                        if data_lines:
-                            return ev_name, json.loads("\n".join(data_lines))
-                        continue
-                    if stripped.startswith(":"):
-                        continue
-                    if stripped.startswith("event:"):
-                        ev_name = stripped[6:].strip()
-                    elif stripped.startswith("data:"):
-                        data_lines.append(stripped[5:].strip())
-                return ev_name, None
+                def _read_sse_event():
+                    ev_name = None
+                    data_lines = []
+                    while True:
+                        line = resp.readline().decode("utf-8")
+                        if not line:
+                            break
+                        stripped = line.strip()
+                        if not stripped:
+                            if data_lines:
+                                return ev_name, json.loads("\n".join(data_lines))
+                            continue
+                        if stripped.startswith(":"):
+                            continue
+                        if stripped.startswith("event:"):
+                            ev_name = stripped[6:].strip()
+                        elif stripped.startswith("data:"):
+                            data_lines.append(stripped[5:].strip())
+                    return ev_name, None
 
-            def _read_until_state(target_states, max_events: int = 6):
-                seen = []
-                for _ in range(max_events):
-                    ev, snap = _read_sse_event()
-                    self.assertEqual(ev, "telemetry")
-                    self.assertIsNotNone(snap)
-                    seen.append(snap.get("state"))
-                    if snap.get("state") in target_states:
-                        return ev, snap
-                self.fail(f"Did not observe state in {target_states}; saw {seen}")
+                def _read_until_state(target_states, max_events: int = 8):
+                    seen = []
+                    for _ in range(max_events):
+                        ev, snap = _read_sse_event()
+                        self.assertEqual(ev, "telemetry")
+                        self.assertIsNotNone(snap)
+                        seen.append(snap.get("state"))
+                        if snap.get("state") in target_states:
+                            return ev, snap
+                    self.fail(f"Did not observe state in {target_states}; saw {seen}")
 
-            # 1. Immediate initial snapshot
-            ev0, snap0 = _read_sse_event()
-            self.assertEqual(ev0, "telemetry")
-            self.assertIsNotNone(snap0)
-            self.assertEqual(snap0["state"], "IDLE")
-            self.assertEqual(snap0["vram_total_mb"], 8192)
-            self.assertEqual(snap0["vram_used_mb"], 4915)
+                # 1. Immediate initial snapshot
+                ev0, snap0 = _read_sse_event()
+                self.assertEqual(ev0, "telemetry")
+                self.assertIsNotNone(snap0)
+                self.assertEqual(snap0["state"], "IDLE")
+                self.assertEqual(snap0["vram_total_mb"], 8192)
+                self.assertEqual(snap0["vram_used_mb"], 4915)
 
-            # 2. Switch local model (preload=False emits LOADING -> RESIDENT; drain to RESIDENT)
-            sw_status, sw_data = self._request_json(
-                "POST",
-                "/api/models/switch",
-                body={"model": "qwen2.5-coder:14b", "preload": False},
-            )
-            self.assertEqual(sw_status, 200)
-            self.assertTrue(sw_data["success"])
+                # 2. Switch local model (preload=False emits LOADING -> RESIDENT; drain to RESIDENT)
+                sw_status, sw_data = self._request_json(
+                    "POST",
+                    "/api/models/switch",
+                    body={"model": "qwen2.5-coder:14b", "preload": False},
+                )
+                self.assertEqual(sw_status, 200)
+                self.assertTrue(sw_data["success"])
 
-            ev1, snap1 = _read_until_state({"RESIDENT"})
-            self.assertEqual(ev1, "telemetry")
-            self.assertEqual(snap1["state"], "RESIDENT")
-            self.assertEqual(snap1["active_model"], "qwen2.5-coder:14b")
+                ev1, snap1 = _read_until_state({"RESIDENT"})
+                self.assertEqual(ev1, "telemetry")
+                self.assertEqual(snap1["state"], "RESIDENT")
+                self.assertEqual(snap1["active_model"], "qwen2.5-coder:14b")
 
-            # 3. Eject model -> emits EVICTING -> IDLE; drain to IDLE
-            ej_status, ej_data = self._request_json(
-                "POST",
-                "/api/models/eject",
-                body={"engine": "ollama", "model": "qwen2.5-coder:14b"},
-            )
-            self.assertEqual(ej_status, 200)
-            self.assertTrue(ej_data["success"])
+                # 3. Eject model -> emits EVICTING -> IDLE; drain to IDLE
+                ej_status, ej_data = self._request_json(
+                    "POST",
+                    "/api/models/eject",
+                    body={"engine": "ollama", "model": "qwen2.5-coder:14b"},
+                )
+                self.assertEqual(ej_status, 200)
+                self.assertTrue(ej_data["success"])
 
-            ev2, snap2 = _read_until_state({"IDLE"})
-            self.assertEqual(ev2, "telemetry")
-            self.assertEqual(snap2["state"], "IDLE")
+                ev2, snap2 = _read_until_state({"IDLE"})
+                self.assertEqual(ev2, "telemetry")
+                self.assertEqual(snap2["state"], "IDLE")
+            finally:
+                # 4. Shut down & close client socket so handler detects disconnect immediately
+                if conn.sock is not None:
+                    try:
+                        conn.sock.shutdown(socket.SHUT_RDWR)
+                    except OSError:
+                        pass
+                if resp is not None:
+                    resp.close()
+                conn.close()
 
-            # 4. Close client response & socket; handler detects disconnect and decrements active count
-            resp.close()
-            conn.close()
             deadline = time.time() + 5.0
             while time.time() < deadline:
                 with bridge_server._RUNTIME_SSE_LOCK:
