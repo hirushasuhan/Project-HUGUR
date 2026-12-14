@@ -268,24 +268,27 @@ class TestLauncherAndBridgeReleaseResolution(unittest.TestCase):
             )
             (pai_dir / "state.json").write_text(json.dumps({"highest_seen": "1.5.2"}), encoding="utf-8")
 
-            ok, srv, port, tok = desktop_launcher.start_bridge_server(pai_dir=pai_dir)
-            try:
-                self.assertTrue(ok)
-                self.assertIsNotNone(srv)
-                self.assertGreater(port, 0)
-                self.assertEqual(tok, "good_tok_151")
-                # current.json reverted to 1.5.1
-                cur = json.loads((releases / "current.json").read_text(encoding="utf-8"))
-                self.assertEqual(cur["version"], "1.5.1")
-                # highest_seen remained 1.5.2
-                state = json.loads((pai_dir / "state.json").read_text(encoding="utf-8"))
-                self.assertEqual(state["highest_seen"], "1.5.2")
-                # Old unused slot 1.5.0 pruned
-                self.assertFalse((releases / "1.5.0").exists())
-            finally:
-                if srv is not None:
-                    srv.shutdown()
-                    srv.server_close()
+            orig_sys_path = list(sys.path)
+            with patch.dict(os.environ, {}, clear=False):
+                ok, srv, port, tok = desktop_launcher.start_bridge_server(pai_dir=pai_dir)
+                try:
+                    self.assertTrue(ok)
+                    self.assertIsNotNone(srv)
+                    self.assertGreater(port, 0)
+                    self.assertEqual(tok, "good_tok_151")
+                    # current.json reverted to 1.5.1
+                    cur = json.loads((releases / "current.json").read_text(encoding="utf-8"))
+                    self.assertEqual(cur["version"], "1.5.1")
+                    # highest_seen remained 1.5.2
+                    state = json.loads((pai_dir / "state.json").read_text(encoding="utf-8"))
+                    self.assertEqual(state["highest_seen"], "1.5.2")
+                    # Old unused slot 1.5.0 pruned
+                    self.assertFalse((releases / "1.5.0").exists())
+                finally:
+                    if srv is not None:
+                        srv.shutdown()
+                        srv.server_close()
+                    sys.path[:] = orig_sys_path
 
 
 class TestCrossPlatformTeardownAndSupervisedLifecycle(unittest.TestCase):

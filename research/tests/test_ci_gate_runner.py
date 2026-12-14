@@ -82,6 +82,7 @@ class TestCIGateRunnerValidation(unittest.TestCase):
             skipped=[
                 ("test_apply_and_restart_stops_recorded_pids_and_relaunches_on_posix", "POSIX live process teardown test"),
                 ("test_posix_parent_watchdog_exits_bridge_within_two_seconds_on_sigkill", "POSIX parent-PID watchdog test"),
+                ("test_execute_returns_structured_error_when_bwrap_missing", "Linux sandbox unit tests run only on Linux"),
             ],
         )
         ok, msg = ci_gate_runner.validate_test_result(
