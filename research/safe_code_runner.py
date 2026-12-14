@@ -94,7 +94,29 @@ try:
 except Exception:
     _socket = None
 
-# 1. Defense-in-depth socket interception inside the OS-sandboxed worker
+# 1. Scrub inherited host environment variables (defense in depth for platforms
+#    whose OS sandbox inherits the parent environment block, e.g. Win32 CreateProcessW)
+_work_dir_init = os.path.dirname(os.path.abspath(__file__))
+_safe_env_keys = {
+    "SYSTEMROOT",
+    "SYSTEMDRIVE",
+    "PATH",
+    "TEMP",
+    "TMP",
+    "TMPDIR",
+    "PYTHONIOENCODING",
+    "LANG",
+}
+for _env_key in list(os.environ.keys()):
+    if _env_key.upper() not in _safe_env_keys:
+        os.environ.pop(_env_key, None)
+os.environ["PATH"] = os.path.dirname(sys.executable)
+os.environ["TEMP"] = _work_dir_init
+os.environ["TMP"] = _work_dir_init
+os.environ["TMPDIR"] = _work_dir_init
+os.environ["PYTHONIOENCODING"] = "utf-8"
+
+# 2. Defense-in-depth socket interception inside the OS-sandboxed worker
 def _blocked_socket(*args, **kwargs):
     raise PermissionError("Network access is blocked in sandbox")
 socket.socket = _blocked_socket
@@ -104,7 +126,7 @@ if _socket is not None:
     except Exception:
         pass
 
-# 2. Helper serialization routines (support tuples and infinities)
+# 3. Helper serialization routines (support tuples and infinities)
 def deserialize(val):
     if isinstance(val, dict):
         if "__tuple__" in val and len(val) == 1:

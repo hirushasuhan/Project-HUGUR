@@ -90,6 +90,25 @@ class TestSafeCodeRunner(unittest.TestCase):
                 self.assertTrue(ok, f"Expected Tier-2 worker call to succeed, got: {err}")
                 self.assertTrue(result, "Host environment variables leaked into sandboxed worker")
 
+                # Even if the underlying OS sandbox inherits host env vars (e.g. Win32 CreateProcessW),
+                # WORKER_SCRIPT must scrub them before compiling/executing solution.py.
+                sb = safe_code_runner.get_sandbox(scratch_dir=tmp_dir, timeout_sec=3.0, max_processes=1)
+                sb.setup()
+                try:
+                    res = sb.execute(
+                        os.path.join(tmp_dir, "worker.py"),
+                        extra_env={
+                            "USERPROFILE": "sandbox_user_profile_placeholder",
+                            "HUGUR_TEST_SECRET": "sensitive_value",
+                        },
+                    )
+                finally:
+                    sb.cleanup()
+                parsed = safe_code_runner._parse_worker_json(res.stdout)
+                self.assertIsNotNone(parsed, f"Expected JSON worker output, got stdout={res.stdout!r}, stderr={res.stderr!r}")
+                self.assertEqual(parsed.get("status"), "ok", f"Unexpected worker status: {parsed}")
+                self.assertTrue(parsed.get("result"), "Inherited environment variables leaked past WORKER_SCRIPT scrubbing")
+
     def test_class_circular_buffer(self):
         code = (
             "class CircularBuffer:\n"
