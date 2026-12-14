@@ -4527,6 +4527,18 @@ def _looks_like_image_generation_request(prompt_text: str) -> bool:
 class PAIBridgeHandler(BaseHTTPRequestHandler):
     """Threaded HTTP handler serving desktop frontend requests on 127.0.0.1."""
 
+    # Aligned with desktop/src-tauri/tauri.conf.json for browser-mode parity.
+    BROWSER_UI_CSP = (
+        "default-src 'self' http://127.0.0.1:*; "
+        "script-src 'self'; "
+        "style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data: http://127.0.0.1:*; "
+        "connect-src 'self' http://127.0.0.1:* ws://127.0.0.1:*; "
+        "frame-ancestors 'none'; "
+        "base-uri 'self'; "
+        "object-src 'none'"
+    )
+
     def log_message(self, format: str, *args: Any) -> None:
         """Suppress or safely route HTTP access logs."""
         if sys.stderr is not None:
@@ -4646,6 +4658,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(content)))
+                self.send_header("Content-Security-Policy", self.BROWSER_UI_CSP)
                 self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
                 self.send_header("Pragma", "no-cache")
                 self.send_header("Expires", "0")

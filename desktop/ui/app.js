@@ -13000,7 +13000,7 @@ function openSoftwareUpdateModal() {
     sizeEl.textContent = mb;
   }
   if (notesEl) {
-    let htmlNotes = relNotes
+    let htmlNotes = escapeHtml(relNotes)
       .replace(/### (.*)/g, '<h4 style="font-size: 13px; font-weight: 600; margin: 6px 0; color: var(--text-normal);">$1</h4>')
       .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
       .replace(/^- (.*)/gm, '<li style="margin-left: 18px; margin-bottom: 4px; color: var(--text-dim);">$1</li>');
