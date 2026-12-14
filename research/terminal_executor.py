@@ -278,6 +278,7 @@ _GIT_LOG_SAFE_FLAGS = frozenset({
 })
 
 _PYTHON_INTERPRETER_RE = re.compile(r"^(?:python(?:\d+(?:\.\d+)*)?|py)$")
+_PYTHONW_INTERPRETER_RE = re.compile(r"^(?:pythonw(?:\d+(?:\.\d+)*)?|pyw)$")
 _SAFE_PYTHON_MODULES = frozenset({"pytest", "unittest"})
 _DISALLOWED_SESSION_INTERPRETERS_AND_SHELLS = frozenset({
     "python", "python3", "py",
@@ -387,6 +388,8 @@ def extract_permission_prefix(command: str) -> str:
             head_stem = head_base[: -len(ext)]
             break
     if not head_stem:
+        return ""
+    if _PYTHONW_INTERPRETER_RE.fullmatch(head_stem):
         return ""
     if _PYTHON_INTERPRETER_RE.fullmatch(head_stem):
         if len(parts) >= 3 and parts[1] == "-m" and parts[2].lower() in _SAFE_PYTHON_MODULES:
