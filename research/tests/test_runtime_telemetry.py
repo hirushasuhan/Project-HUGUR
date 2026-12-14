@@ -221,7 +221,7 @@ class TestRuntimeTelemetryEndpoints(unittest.TestCase):
             "vram_used_pct": 60.0,
         }
         mo = bridge_server.memory_optimizer
-        ls = bridge_server._local_sidecars_mod
+        ls = mo.local_sidecars
         fake_sidecar = MagicMock()
         fake_sidecar.is_llama_server_running.return_value = False
         fake_sidecar._llama_proc = None
@@ -320,9 +320,14 @@ class TestRuntimeTelemetryEndpoints(unittest.TestCase):
                 self.assertEqual(snap2["state"], "IDLE")
             finally:
                 # 4. Shut down & close client socket so handler detects disconnect immediately
-                if conn.sock is not None:
+                # Note: HTTPConnection.getresponse() detaches conn.sock on Connection: close,
+                # so also inspect resp.fp.raw._sock to reliably signal EOF/FIN on Windows.
+                raw_sock = conn.sock
+                if raw_sock is None and resp is not None:
+                    raw_sock = getattr(getattr(resp.fp, "raw", None), "_sock", None)
+                if raw_sock is not None:
                     try:
-                        conn.sock.shutdown(socket.SHUT_RDWR)
+                        raw_sock.shutdown(socket.SHUT_RDWR)
                     except OSError:
                         pass
                 if resp is not None:
