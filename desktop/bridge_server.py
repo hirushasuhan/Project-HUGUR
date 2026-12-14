@@ -6909,7 +6909,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         for prov_id, meta in CLOUD_PROVIDERS.items():
             if prov_id == "custom" and not cfg.get("custom_endpoint"):
                 continue
-            keys = get_provider_keys(prov_id)
+            keys = get_provider_keys(prov_id, cfg=cfg)
             has_k = bool(keys) or meta.get("zero_key", False)
             q_status = ledger.get_provider_status(prov_id, keys) if ledger else {"status": "READY", "daily_requests": 0}
 

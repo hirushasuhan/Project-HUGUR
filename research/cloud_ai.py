@@ -29,7 +29,9 @@ import ipaddress
 import json
 import os
 import re
+import stat
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -570,8 +572,22 @@ def _unprotect_stored_secret(raw_val: str, context: str) -> Tuple[Optional[str],
         return None, False
 
 
+_CLOUD_CONFIG_CACHE_LOCK = threading.RLock()
+_CLOUD_CONFIG_CACHE_KEY: Optional[Tuple[str, int, int, int]] = None
+_CLOUD_CONFIG_CACHE_DATA: Optional[Dict[str, Any]] = None
+
+
+def _invalidate_cloud_config_cache() -> None:
+    """Clear the in-process stat-validated cloud configuration cache."""
+    global _CLOUD_CONFIG_CACHE_KEY, _CLOUD_CONFIG_CACHE_DATA
+    with _CLOUD_CONFIG_CACHE_LOCK:
+        _CLOUD_CONFIG_CACHE_KEY = None
+        _CLOUD_CONFIG_CACHE_DATA = None
+
+
 def load_cloud_config() -> Dict[str, Any]:
     """Load cloud AI provider configuration, decrypting keys and migrating legacy plaintext."""
+    global _CLOUD_CONFIG_CACHE_KEY, _CLOUD_CONFIG_CACHE_DATA
     p = get_cloud_credentials_path()
     default_cfg: Dict[str, Any] = {
         "active_provider": "",
@@ -581,55 +597,81 @@ def load_cloud_config() -> Dict[str, Any]:
         "configured_models": [],
         "key_rotation_strategy": "round-robin",
     }
-    if not p.is_file():
-        return default_cfg
-    harden_secret_file(p)
-    try:
-        data = json.loads(p.read_text(encoding="utf-8"))
-        if not isinstance(data, dict):
+    with _CLOUD_CONFIG_CACHE_LOCK:
+        try:
+            st = p.stat()
+        except OSError:
+            _invalidate_cloud_config_cache()
             return default_cfg
-        if "configured_models" not in data or not isinstance(data["configured_models"], list):
-            data["configured_models"] = []
-        if "keys" not in data or not isinstance(data["keys"], dict):
-            data["keys"] = {}
+        if not stat.S_ISREG(st.st_mode):
+            _invalidate_cloud_config_cache()
+            return default_cfg
+        try:
+            resolved_path = str(p.resolve())
+        except OSError:
+            resolved_path = str(p)
+        cache_key = (resolved_path, st.st_mtime_ns, st.st_size, st.st_ino)
+        if _CLOUD_CONFIG_CACHE_KEY == cache_key and _CLOUD_CONFIG_CACHE_DATA is not None:
+            return copy.deepcopy(_CLOUD_CONFIG_CACHE_DATA)
 
-        needs_migration = False
-        decrypted_keys: Dict[str, Any] = {}
-        for prov, val in data["keys"].items():
-            if isinstance(val, list):
-                items: List[str] = []
-                for idx, entry in enumerate(val):
-                    if not entry or not str(entry).strip():
-                        continue
-                    plain, mig = _unprotect_stored_secret(str(entry), f"keys.{prov}[{idx}]")
+        harden_secret_file(p)
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                _invalidate_cloud_config_cache()
+                return default_cfg
+            if "configured_models" not in data or not isinstance(data["configured_models"], list):
+                data["configured_models"] = []
+            if "keys" not in data or not isinstance(data["keys"], dict):
+                data["keys"] = {}
+
+            needs_migration = False
+            decrypted_keys: Dict[str, Any] = {}
+            for prov, val in data["keys"].items():
+                if isinstance(val, list):
+                    items: List[str] = []
+                    for idx, entry in enumerate(val):
+                        if not entry or not str(entry).strip():
+                            continue
+                        plain, mig = _unprotect_stored_secret(str(entry), f"keys.{prov}[{idx}]")
+                        needs_migration = needs_migration or mig
+                        if plain:
+                            items.append(plain)
+                    decrypted_keys[prov] = items
+                elif isinstance(val, str):
+                    if not val.strip():
+                        decrypted_keys[prov] = ""
+                    else:
+                        plain, mig = _unprotect_stored_secret(val, f"keys.{prov}")
+                        needs_migration = needs_migration or mig
+                        if plain:
+                            decrypted_keys[prov] = plain
+            data["keys"] = decrypted_keys
+
+            for idx, cm in enumerate(data["configured_models"]):
+                if not isinstance(cm, dict):
+                    continue
+                raw_k = cm.get("api_key")
+                if raw_k and str(raw_k).strip():
+                    plain, mig = _unprotect_stored_secret(str(raw_k), f"configured_models[{idx}]")
                     needs_migration = needs_migration or mig
-                    if plain:
-                        items.append(plain)
-                decrypted_keys[prov] = items
-            elif isinstance(val, str):
-                if not val.strip():
-                    decrypted_keys[prov] = ""
-                else:
-                    plain, mig = _unprotect_stored_secret(val, f"keys.{prov}")
-                    needs_migration = needs_migration or mig
-                    if plain:
-                        decrypted_keys[prov] = plain
-        data["keys"] = decrypted_keys
+                    cm["api_key"] = plain if plain is not None else ""
 
-        for idx, cm in enumerate(data["configured_models"]):
-            if not isinstance(cm, dict):
-                continue
-            raw_k = cm.get("api_key")
-            if raw_k and str(raw_k).strip():
-                plain, mig = _unprotect_stored_secret(str(raw_k), f"configured_models[{idx}]")
-                needs_migration = needs_migration or mig
-                cm["api_key"] = plain if plain is not None else ""
+            if needs_migration:
+                save_cloud_config(data)
+                try:
+                    st_after = p.stat()
+                    cache_key = (resolved_path, st_after.st_mtime_ns, st_after.st_size, st_after.st_ino)
+                except OSError:
+                    cache_key = None
 
-        if needs_migration:
-            save_cloud_config(data)
-        return data
-    except Exception:
-        return default_cfg
+            if cache_key is not None:
+                _CLOUD_CONFIG_CACHE_KEY = cache_key
+                _CLOUD_CONFIG_CACHE_DATA = copy.deepcopy(data)
+            return data
+        except Exception:
+            _invalidate_cloud_config_cache()
+            return default_cfg
 
 
 def save_cloud_config(cfg: Dict[str, Any]) -> None:
@@ -667,7 +709,9 @@ def save_cloud_config(cfg: Dict[str, Any]) -> None:
                     if raw_k and not is_dpapi_protected(raw_k):
                         cm["api_key"] = protect_secret(raw_k)
 
-        write_secret_file(p, json.dumps(out_cfg, indent=2))
+        with _CLOUD_CONFIG_CACHE_LOCK:
+            write_secret_file(p, json.dumps(out_cfg, indent=2))
+            _invalidate_cloud_config_cache()
     except Exception:
         pass
 
@@ -705,7 +749,7 @@ def mask_cloud_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
     return masked
 
 
-def get_provider_keys(provider: str) -> List[str]:
+def get_provider_keys(provider: str, cfg: Optional[Dict[str, Any]] = None) -> List[str]:
     """Retrieve all API keys registered for a provider (environment + config store)."""
     prov = (provider or "").strip().lower()
     keys: List[str] = []
@@ -723,7 +767,8 @@ def get_provider_keys(provider: str) -> List[str]:
             keys.append(g_env.strip())
 
     # 2. Configured keys in store
-    cfg = load_cloud_config()
+    if cfg is None:
+        cfg = load_cloud_config()
     raw_k = cfg.get("keys", {}).get(prov)
     if isinstance(raw_k, list):
         for k in raw_k:
@@ -903,11 +948,12 @@ def remove_configured_model(model_name: str) -> bool:
     return True
 
 
-def get_active_cloud_provider() -> Optional[str]:
+def get_active_cloud_provider(cfg: Optional[Dict[str, Any]] = None) -> Optional[str]:
     """Determine currently active cloud AI provider."""
-    cfg = load_cloud_config()
+    if cfg is None:
+        cfg = load_cloud_config()
     active = cfg.get("active_provider")
-    if active and active in CLOUD_PROVIDERS and get_provider_keys(active):
+    if active and active in CLOUD_PROVIDERS and get_provider_keys(active, cfg=cfg):
         return active
     for prov in (
         "gemini",
@@ -927,7 +973,7 @@ def get_active_cloud_provider() -> Optional[str]:
         "ovh",
         "pollinations",
     ):
-        if get_provider_keys(prov):
+        if get_provider_keys(prov, cfg=cfg):
             return prov
     return None
 
@@ -938,7 +984,7 @@ def get_active_cloud_model() -> Optional[str]:
     saved = cfg.get("active_model")
     if saved:
         return saved
-    prov = get_active_cloud_provider()
+    prov = get_active_cloud_provider(cfg=cfg)
     if prov:
         entry = CLOUD_PROVIDERS.get(prov)
         if entry:
@@ -1013,12 +1059,14 @@ def is_cloud_model(model_name: str) -> bool:
     return False
 
 
-def has_usable_cloud_keys() -> bool:
+def has_usable_cloud_keys(cfg: Optional[Dict[str, Any]] = None) -> bool:
     """Return True if user has configured at least one commercial/free cloud provider API key."""
+    if cfg is None:
+        cfg = load_cloud_config()
     for prov, meta in CLOUD_PROVIDERS.items():
         if meta.get("zero_key", False):
             continue
-        k_list = get_provider_keys(prov)
+        k_list = get_provider_keys(prov, cfg=cfg)
         if k_list and any(str(k).strip() for k in k_list):
             return True
     return False
@@ -1138,7 +1186,7 @@ def list_available_cloud_models() -> List[Dict[str, Any]]:
     for prov, meta in CLOUD_PROVIDERS.items():
         if prov == "custom":
             continue
-        keys = get_provider_keys(prov)
+        keys = get_provider_keys(prov, cfg=cfg)
         has_k = bool(keys)
         for m in meta.get("models", []):
             if m.lower() in seen_models:
@@ -1537,7 +1585,7 @@ def _resolve_candidate_chain(requested_model: str, requested_prov: Optional[str]
 
         for prov in preferred_provs:
             meta = CLOUD_PROVIDERS.get(prov, {})
-            keys = get_provider_keys(prov)
+            keys = get_provider_keys(prov, cfg=cfg)
             if keys:
                 def_m = meta.get("default_model") or (meta.get("models", [""])[0])
                 for k in keys:
@@ -1562,10 +1610,10 @@ def _resolve_candidate_chain(requested_model: str, requested_prov: Optional[str]
                 target_prov = prov
                 break
     if not target_prov:
-        target_prov = get_active_cloud_provider() or "custom"
+        target_prov = get_active_cloud_provider(cfg=cfg) or "custom"
 
     meta = CLOUD_PROVIDERS.get(target_prov, {})
-    keys = get_provider_keys(target_prov)
+    keys = get_provider_keys(target_prov, cfg=cfg)
     endpoint = meta.get("endpoint") or cfg.get("custom_endpoint") or os.environ.get("PAI_API_BASE", "")
 
     # Add primary candidates only if keys exist or provider supports zero-key access
@@ -1606,7 +1654,7 @@ def _resolve_candidate_chain(requested_model: str, requested_prov: Optional[str]
     for alt_prov in ("gemini", "groq", "cerebras", "nvidia", "openrouter", "kilo", "llm7"):
         if alt_prov != target_prov:
             alt_meta = CLOUD_PROVIDERS.get(alt_prov, {})
-            alt_keys = get_provider_keys(alt_prov)
+            alt_keys = get_provider_keys(alt_prov, cfg=cfg)
             if alt_keys:
                 alt_m = alt_meta.get("default_model") or alt_meta.get("models", [""])[0]
                 for k in alt_keys:
@@ -2133,7 +2181,7 @@ def format_cloud_status() -> str:
     for prov, meta in CLOUD_PROVIDERS.items():
         if prov == "custom" and not cfg.get("custom_endpoint"):
             continue
-        keys = get_provider_keys(prov)
+        keys = get_provider_keys(prov, cfg=cfg)
         key_count = len(keys)
         has_k = key_count > 0 or meta.get("zero_key", False)
 

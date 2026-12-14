@@ -114,9 +114,9 @@ def _has_usable_cloud_models() -> bool:
             from research.cloud_ai import CLOUD_PROVIDERS, has_usable_cloud_keys, load_cloud_config
         except ModuleNotFoundError:
             from cloud_ai import CLOUD_PROVIDERS, has_usable_cloud_keys, load_cloud_config
-        if has_usable_cloud_keys():
-            return True
         cfg = load_cloud_config() or {}
+        if has_usable_cloud_keys(cfg=cfg):
+            return True
         if cfg.get("configured_models"):
             return True
         return any(bool(meta.get("zero_key", False)) for meta in CLOUD_PROVIDERS.values())
