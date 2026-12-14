@@ -216,18 +216,27 @@ class _LoopbackOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
     """Re-validates every HTTP 3xx redirect target against the loopback preview allowlist."""
 
     max_redirections = _MAX_PREVIEW_REDIRECTS
-    max_repeats = 2
+    max_repeats = _MAX_PREVIEW_REDIRECTS + 1
 
     def __init__(self, max_hops: int = _MAX_PREVIEW_REDIRECTS) -> None:
         self._max_hops = max(0, int(max_hops))
         self._hops = 0
 
+    def http_error_302(self, req, fp, code, msg, headers):
+        raw_loc = headers.get("location") or headers.get("uri")
+        if raw_loc is not None:
+            self._hops += 1
+            if self._hops > self._max_hops:
+                raise _LoopbackRedirectBlocked(
+                    f"Preview redirect limit exceeded (max {self._max_hops} hops)."
+                )
+            resolved_url = urllib.parse.urljoin(req.full_url, str(raw_loc).strip())
+            _validate_loopback_preview_url(resolved_url)
+        return super().http_error_302(req, fp, code, msg, headers)
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
+
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        self._hops += 1
-        if self._hops > self._max_hops:
-            raise _LoopbackRedirectBlocked(
-                f"Preview redirect limit exceeded (max {self._max_hops} hops)."
-            )
         resolved_url = urllib.parse.urljoin(req.full_url, str(newurl or "").strip())
         _validate_loopback_preview_url(resolved_url)
         return super().redirect_request(req, fp, code, msg, headers, resolved_url)

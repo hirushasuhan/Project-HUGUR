@@ -649,6 +649,11 @@ class TestVirtualOfficeAndScheduler(unittest.TestCase):
                     self.send_header("Location", "http://169.254.169.254/latest/meta-data/")
                     self.send_header("Content-Length", "0")
                     self.end_headers()
+                elif self.path == "/to-file":
+                    self.send_response(302)
+                    self.send_header("Location", "file:///etc/passwd")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
                 elif self.path == "/loop":
                     self.send_response(302)
                     self.send_header("Location", "/loop")
@@ -689,14 +694,19 @@ class TestVirtualOfficeAndScheduler(unittest.TestCase):
             self.assertTrue(res_canary.get("blocked"))
             self.assertNotEqual(res_canary.get("title"), "CanaryRedirectTarget")
 
-            # 2. Direct inspect_loopback_web_preview blocks 302 -> link-local metadata IP
+            # 2. Direct inspect_loopback_web_preview blocks 302 -> link-local metadata IP and file:// scheme
             res_meta = terminal_executor.inspect_loopback_web_preview(f"http://127.0.0.1:{redir_port}/to-metadata")
             self.assertFalse(res_meta["ok"])
             self.assertTrue(res_meta.get("blocked"))
 
-            # 3. Redirect loops are capped cleanly without leaking tracebacks
+            res_file = terminal_executor.inspect_loopback_web_preview(f"http://127.0.0.1:{redir_port}/to-file")
+            self.assertFalse(res_file["ok"])
+            self.assertTrue(res_file.get("blocked"))
+
+            # 3. Redirect loops are capped cleanly as blocked without leaking tracebacks
             res_loop = terminal_executor.inspect_loopback_web_preview(f"http://127.0.0.1:{redir_port}/loop")
             self.assertFalse(res_loop["ok"])
+            self.assertTrue(res_loop.get("blocked"))
             self.assertNotIn("Traceback", str(res_loop.get("error") or ""))
 
             # 4. Same-host relative loopback redirect continues to work
@@ -718,7 +728,8 @@ class TestVirtualOfficeAndScheduler(unittest.TestCase):
                 },
                 method="POST",
             )
-            with urllib.request.urlopen(req, timeout=5) as resp:
+            no_proxy_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            with no_proxy_opener.open(req, timeout=5) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
             self.assertFalse(data["preview"]["ok"])
             self.assertNotIn("CanaryRedirectTarget", json.dumps(data))

@@ -201,8 +201,9 @@ class TestAutonomousDesktopAndWebVerifiers(unittest.TestCase):
                 },
                 method="POST",
             )
+            no_proxy_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
             with self.assertRaises(urllib.error.HTTPError) as ctx:
-                urllib.request.urlopen(req, timeout=10)
+                no_proxy_opener.open(req, timeout=10)
             self.assertEqual(ctx.exception.code, 400)
             body_data = json.loads(ctx.exception.read().decode("utf-8"))
             self.assertFalse(body_data["success"])
