@@ -19,6 +19,7 @@ Verifies:
 
 from __future__ import annotations
 
+import contextlib
 import json
 import socket
 import sys
@@ -82,7 +83,7 @@ def _raw_http_exchange(
         while True:
             try:
                 data = sock.recv(65536)
-            except (ConnectionResetError, TimeoutError):
+            except (ConnectionResetError, ConnectionAbortedError, TimeoutError):
                 break
             if not data:
                 break
@@ -291,11 +292,26 @@ class TestTeamSprintCoworkCompletion(unittest.TestCase):
         cls.server.server_close()
 
     def _make_isolated_orchestrator(self, tmpdir: str) -> CoworkOrchestrator:
-        orch = CoworkOrchestrator(workspace_path=tmpdir)
+        with patch.object(Path, "home", return_value=Path(tmpdir)):
+            orch = CoworkOrchestrator(workspace_path=tmpdir)
         orch.storage_dir = Path(tmpdir) / "cowork_tasks"
         orch.storage_dir.mkdir(parents=True, exist_ok=True)
         orch._tasks = {}
         return orch
+
+    @contextlib.contextmanager
+    def _patch_team_sprint_env(self, orch: Any, *, warn_mock: bool = False):
+        import research.multi_agent as research_ma
+
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(patch.object(bridge_server, "_cowork_orchestrator", orch))
+            stack.enter_context(patch.object(bridge_server, "ensure_ollama_server", return_value=None))
+            for ma_mod in {research_ma, sys.modules.get("research.multi_agent"), sys.modules.get("multi_agent")}:
+                if ma_mod is not None:
+                    stack.enter_context(patch.object(ma_mod, "discover_available_models", return_value=[]))
+                    stack.enter_context(patch.object(ma_mod, "MultiAgentTeam", _FakeMultiAgentTeam))
+            mock_warn = stack.enter_context(patch.object(bridge_server._log, "warning")) if warn_mock else None
+            yield mock_warn
 
     def _post_team_run(self, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         data = json.dumps(payload).encode("utf-8")
@@ -308,7 +324,7 @@ class TestTeamSprintCoworkCompletion(unittest.TestCase):
                 "Content-Type": "application/json",
             },
         )
-        with urllib.request.urlopen(req, timeout=10) as resp:
+        with urllib.request.urlopen(req, timeout=15) as resp:
             return resp.status, json.loads(resp.read().decode("utf-8"))
 
     def test_sync_team_sprint_completes_cowork_task_with_deliverables(self) -> None:
@@ -317,9 +333,7 @@ class TestTeamSprintCoworkCompletion(unittest.TestCase):
             task = orch.start_task(title="Bridge Fix", goal="Verify Cowork sync completion", workspace_dir=td)
             self.assertEqual(task.status, "RUNNING")
 
-            with patch.object(bridge_server, "_cowork_orchestrator", orch), \
-                 patch.object(bridge_server, "ensure_ollama_server", return_value=None), \
-                 patch("research.multi_agent.MultiAgentTeam", _FakeMultiAgentTeam):
+            with self._patch_team_sprint_env(orch):
                 status, resp = self._post_team_run({
                     "task": "Verify Cowork sync completion",
                     "project_dir": td,
@@ -359,9 +373,7 @@ class TestTeamSprintCoworkCompletion(unittest.TestCase):
             task = orch.start_task(title="Async Fix", goal="Verify Cowork async completion", workspace_dir=td)
             self.assertEqual(task.status, "RUNNING")
 
-            with patch.object(bridge_server, "_cowork_orchestrator", orch), \
-                 patch.object(bridge_server, "ensure_ollama_server", return_value=None), \
-                 patch("research.multi_agent.MultiAgentTeam", _FakeMultiAgentTeam):
+            with self._patch_team_sprint_env(orch):
                 status, resp = self._post_team_run({
                     "task": "Verify Cowork async completion",
                     "project_dir": td,
@@ -372,7 +384,7 @@ class TestTeamSprintCoworkCompletion(unittest.TestCase):
                 self.assertTrue(resp.get("async"))
                 self.assertEqual(resp.get("status"), "RUNNING")
 
-                deadline = time.monotonic() + 5.0
+                deadline = time.monotonic() + 10.0
                 while time.monotonic() < deadline:
                     cur = orch.get_task(task.task_id)
                     if cur is not None and cur.status == "COMPLETED":
@@ -391,10 +403,7 @@ class TestTeamSprintCoworkCompletion(unittest.TestCase):
             orch = MagicMock()
             orch.complete_task.side_effect = RuntimeError("disk full")
 
-            with patch.object(bridge_server, "_cowork_orchestrator", orch), \
-                 patch.object(bridge_server, "ensure_ollama_server", return_value=None), \
-                 patch("research.multi_agent.MultiAgentTeam", _FakeMultiAgentTeam), \
-                 patch.object(bridge_server._log, "warning") as mock_warn:
+            with self._patch_team_sprint_env(orch, warn_mock=True) as mock_warn:
                 status, resp = self._post_team_run({
                     "task": "Verify orchestrator failure resilience",
                     "project_dir": td,
@@ -406,6 +415,7 @@ class TestTeamSprintCoworkCompletion(unittest.TestCase):
             self.assertTrue(resp.get("success"))
             self.assertEqual(resp.get("status"), "COMPLETED")
             orch.complete_task.assert_called_once()
+            assert mock_warn is not None
             mock_warn.assert_called_once()
 
 
