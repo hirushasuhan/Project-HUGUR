@@ -180,12 +180,10 @@ class TestIngestDifferential(unittest.TestCase):
             raise unittest.SkipTest(f"pai-core binary not available: {exc}")
 
     def setUp(self):
-        self.orig_flag = pai_core_bridge.PAI_USE_RUST_CORE
-        pai_core_bridge.PAI_USE_RUST_CORE = True
+        self.enterContext(pai_core_bridge.scoped_bridge_flags(use_rust_core=True))
         self.test_dir = tempfile.mkdtemp(prefix="pai_ingest_diff_")
 
     def tearDown(self):
-        pai_core_bridge.PAI_USE_RUST_CORE = self.orig_flag
         shutil.rmtree(self.test_dir, ignore_errors=True)
 
     def test_single_file_differential_edge_cases(self):
