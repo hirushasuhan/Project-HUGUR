@@ -507,13 +507,18 @@ function initAccessibilityEnhancer() {
     _a11yObserver.disconnect();
   }
 
-  const chatMessagesEl = document.getElementById("chat-messages");
+  const excludedContainers = ["messages-list", "chat-messages"]
+    .map((id) => document.getElementById(id))
+    .filter(Boolean);
+  const isExcludedNode = (node) =>
+    excludedContainers.some((excluded) => node === excluded || excluded.contains(node));
+
   _a11yObserver = new MutationObserver((mutations) => {
     for (const mutation of mutations) {
       if (mutation.type !== "childList" || !mutation.addedNodes.length) continue;
       for (const node of mutation.addedNodes) {
         if (node.nodeType !== 1) continue;
-        if (chatMessagesEl && (node === chatMessagesEl || chatMessagesEl.contains(node))) continue;
+        if (isExcludedNode(node)) continue;
         enhanceControlAccessibility(node);
       }
     }
@@ -525,17 +530,19 @@ function initAccessibilityEnhancer() {
     "chat-attachments-tray",
     "chat-history-list",
     "cloud-providers-hub",
-    "mcp-servers-list",
-    "skills-grid",
+    "mcp-servers-grid",
+    "mcp-verified-registry-grid",
+    "skills-catalog-grid",
+    "ecc-skills-grid",
     "agency-catalog-grid",
-    "team-roster-grid",
+    "team-roster-cards",
   ];
   containerIds.forEach((id) => {
     const el = document.getElementById(id);
-    if (el && el !== chatMessagesEl) observedContainers.add(el);
+    if (el && !isExcludedNode(el)) observedContainers.add(el);
   });
   document.querySelectorAll(".modal-backdrop").forEach((modal) => {
-    if (modal !== chatMessagesEl) observedContainers.add(modal);
+    if (!isExcludedNode(modal)) observedContainers.add(modal);
   });
 
   observedContainers.forEach((container) => {
