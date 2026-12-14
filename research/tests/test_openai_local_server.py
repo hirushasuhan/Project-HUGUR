@@ -544,11 +544,25 @@ class TestOpenAILocalServer(unittest.TestCase):
 
                 get_req = urllib.request.Request(
                     f"http://127.0.0.1:{self.port}/v1/models",
-                    headers={"Origin": loopback_origin},
+                    headers={"Origin": loopback_origin, "Sec-Fetch-Site": "cross-site"},
                 )
                 with urllib.request.urlopen(get_req, timeout=5) as get_resp:
                     self.assertEqual(get_resp.status, 200)
                     self.assertEqual(get_resp.headers.get("Access-Control-Allow-Origin"), loopback_origin)
+
+            # Request with Sec-Fetch-Site: cross-site and no Origin must be rejected even when cors_enabled=True
+            cross_no_origin = urllib.request.Request(
+                f"http://127.0.0.1:{self.port}/v1/models",
+                headers={"Sec-Fetch-Site": "cross-site"},
+            )
+            with self.assertRaises(urllib.error.HTTPError) as ctx_sfs:
+                urllib.request.urlopen(cross_no_origin, timeout=5)
+            self.assertEqual(ctx_sfs.exception.code, 403)
+            self.assertIsNone(ctx_sfs.exception.headers.get("Access-Control-Allow-Origin"))
+            self.assertEqual(
+                json.loads(ctx_sfs.exception.read().decode("utf-8"))["error"]["code"],
+                "origin_not_allowed",
+            )
 
             # Request with no Origin when cors_enabled=True must NOT emit wildcard '*'
             with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/v1/models", timeout=5) as no_origin_resp:

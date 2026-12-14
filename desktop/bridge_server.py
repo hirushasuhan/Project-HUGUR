@@ -10626,9 +10626,7 @@ def _is_loopback_origin(origin: str) -> bool:
         return False
     if parsed.hostname not in ("127.0.0.1", "localhost", "::1"):
         return False
-    if parsed.path or parsed.params or parsed.query or parsed.fragment:
-        return False
-    return True
+    return not (parsed.path or parsed.params or parsed.query or parsed.fragment)
 
 
 def _find_free_loopback_port(preferred: int) -> int:
@@ -10742,8 +10740,11 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
     def _validate_origin(self, started: float, method: str, path: str) -> bool:
         raw_origin = self.headers.get("Origin")
         origin = raw_origin.strip() if raw_origin is not None else ""
+        sec_fetch_site = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
         if self._owner.cors_enabled:
-            if raw_origin is not None and not _is_loopback_origin(origin):
+            bad_origin = raw_origin is not None and not _is_loopback_origin(origin)
+            cross_site_without_origin = raw_origin is None and sec_fetch_site == "cross-site"
+            if bad_origin or cross_site_without_origin:
                 msg = "Forbidden: Origin is not an allowed loopback origin."
                 self._owner.record_log(
                     method=method,
@@ -10763,7 +10764,6 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             f"http://localhost:{bound_port}",
             f"http://[::1]:{bound_port}",
         }
-        sec_fetch_site = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
         origin_rejected = raw_origin is not None and origin.lower() not in allowed_same_origins
         if origin_rejected or sec_fetch_site == "cross-site":
             msg = "CORS is disabled on the HUGUR Local OpenAI Server."
