@@ -13,8 +13,8 @@ from __future__ import annotations
 
 import time
 from dataclasses import asdict, dataclass, field
-from typing import Any, Dict, List, Optional
-from urllib.parse import urlparse
+from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import urljoin, urlparse
 
 if __package__ == "research":
     from research import net_guard, terminal_executor
@@ -24,6 +24,12 @@ else:
 
 
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+_LOCAL_INMEMORY_SCHEMES = frozenset({"data", "blob"})
+_MAX_WEBAPP_REDIRECTS = 3
+
+
+class _LoopbackNavigationBlocked(RuntimeError):
+    """Raised when Playwright navigation or redirect leaves the loopback allowlist."""
 
 
 @dataclass
@@ -97,6 +103,7 @@ def verify_live_webapp(
         console_errs: List[str] = []
         page_errs: List[str] = []
         bad_reqs: List[str] = []
+        blocked_nav_reason: List[str] = []
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True)
             try:
@@ -107,11 +114,78 @@ def verify_live_webapp(
                     "response",
                     lambda r: bad_reqs.append(f"{r.status} {r.url[:120]}") if r.status >= 400 else None,
                 )
-                resp = page.goto(target_url, wait_until="domcontentloaded", timeout=timeout_ms)
+
+                def _abort_route(route: Any, reason: str) -> None:
+                    if route.request.is_navigation_request() and not blocked_nav_reason:
+                        blocked_nav_reason.append(reason)
+                    try:
+                        route.abort("blockedbyclient")
+                    except Exception:
+                        pass
+
+                def _route_guard(route: Any) -> None:
+                    req_url = str(route.request.url or "")
+                    scheme = urlparse(req_url).scheme.lower()
+                    if scheme in _LOCAL_INMEMORY_SCHEMES:
+                        route.continue_()
+                        return
+                    ok_req, req_msg = is_safe_loopback_target(req_url)
+                    if not ok_req:
+                        _abort_route(route, req_msg)
+                        return
+                    current_url = req_url
+                    hops = 0
+                    try:
+                        resp_fetch = route.fetch(max_redirects=0)
+                        while 300 <= resp_fetch.status < 400:
+                            location = resp_fetch.headers.get("location") or resp_fetch.headers.get("Location")
+                            if not location:
+                                break
+                            hops += 1
+                            if hops > _MAX_WEBAPP_REDIRECTS:
+                                _abort_route(
+                                    route,
+                                    f"Redirect limit exceeded (max {_MAX_WEBAPP_REDIRECTS} hops).",
+                                )
+                                return
+                            resolved = urljoin(current_url, str(location).strip())
+                            ok_redir, redir_msg = is_safe_loopback_target(resolved)
+                            if not ok_redir:
+                                _abort_route(route, f"Redirect blocked: {redir_msg}")
+                                return
+                            current_url = resolved
+                            next_method = (
+                                "GET"
+                                if resp_fetch.status in (301, 302, 303)
+                                and str(route.request.method or "GET").upper() != "HEAD"
+                                else route.request.method
+                            )
+                            resp_fetch = route.fetch(url=current_url, method=next_method, max_redirects=0)
+                        route.fulfill(response=resp_fetch)
+                    except Exception:
+                        try:
+                            route.abort("failed")
+                        except Exception:
+                            pass
+
+                page.route("**/*", _route_guard)
+                try:
+                    resp = page.goto(target_url, wait_until="domcontentloaded", timeout=timeout_ms)
+                except Exception as nav_exc:
+                    if blocked_nav_reason:
+                        raise _LoopbackNavigationBlocked(blocked_nav_reason[0]) from nav_exc
+                    raise
+                if blocked_nav_reason:
+                    raise _LoopbackNavigationBlocked(blocked_nav_reason[0])
                 try:
                     page.wait_for_load_state("networkidle", timeout=min(5000, timeout_ms))
                 except Exception:
                     pass
+                if blocked_nav_reason:
+                    raise _LoopbackNavigationBlocked(blocked_nav_reason[0])
+                ok_final, final_msg = is_safe_loopback_target(page.url)
+                if not ok_final:
+                    raise _LoopbackNavigationBlocked(f"Final URL left loopback allowlist: {final_msg}")
                 status = int(resp.status) if resp else 200
                 title = (page.title() or "").strip()
                 dom_stats = page.evaluate(
@@ -128,6 +202,10 @@ def verify_live_webapp(
 
                     shot_b64 = base64.b64encode(page.screenshot(full_page=False)).decode("ascii")
             finally:
+                try:
+                    page.unroute_all(behavior="ignoreErrors")
+                except Exception:
+                    pass
                 browser.close()
 
         healthy = (200 <= status < 400) and not page_errs and len(console_errs) == 0
@@ -150,9 +228,28 @@ def verify_live_webapp(
             ),
             duration_ms=round((time.perf_counter() - t0) * 1000.0, 2),
         )
+    except _LoopbackNavigationBlocked as blk_exc:
+        return WebVerificationReport(
+            ok=False,
+            url=target_url,
+            engine="blocked",
+            error=str(blk_exc),
+            summary=f"Blocked navigation/redirect: {blk_exc}",
+            duration_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+        )
     except Exception:
         # Honest fallback to HTTP/HTML loopback inspection when Playwright/Chromium is unavailable
         fb = terminal_executor.inspect_loopback_web_preview(target_url, timeout=min(4.0, timeout_sec))
+        if fb.get("blocked"):
+            err_msg = str(fb.get("error") or "Blocked by loopback policy.")
+            return WebVerificationReport(
+                ok=False,
+                url=target_url,
+                engine="blocked",
+                error=err_msg,
+                summary=f"Blocked target/redirect: {err_msg}",
+                duration_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+            )
         fb_ok = bool(fb.get("ok"))
         return WebVerificationReport(
             ok=fb_ok,

@@ -25,6 +25,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.parse
 import urllib.request
 import uuid
 from pathlib import Path
@@ -184,19 +185,69 @@ def _detect_descendant_listening_url(root_pid: int, raw_out: str, work_dir: Path
     return ""
 
 
+_LOOPBACK_PREVIEW_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+_MAX_PREVIEW_REDIRECTS = 3
+
+
+class _LoopbackRedirectBlocked(ValueError):
+    """Raised when a loopback preview target or redirect leaves the loopback allowlist."""
+
+
+def _validate_loopback_preview_url(raw_url: str) -> str:
+    """Validate that a preview URL uses http:// on a strictly allowlisted loopback host."""
+    candidate = str(raw_url or "").strip()
+    if not candidate:
+        raise _LoopbackRedirectBlocked("Empty preview URL.")
+    parsed = urllib.parse.urlsplit(candidate)
+    if parsed.scheme.lower() != "http":
+        raise _LoopbackRedirectBlocked(
+            "Web preview inspection is restricted strictly to loopback dev servers."
+        )
+    host = (parsed.hostname or "").lower()
+    if host not in _LOOPBACK_PREVIEW_HOSTS:
+        raise _LoopbackRedirectBlocked(
+            f"Web preview inspection is restricted strictly to loopback dev servers (blocked '{host or 'unknown'}')."
+        )
+    net_guard.validate_url(candidate, allow_private=True)
+    return candidate
+
+
+class _LoopbackOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Re-validates every HTTP 3xx redirect target against the loopback preview allowlist."""
+
+    max_redirections = _MAX_PREVIEW_REDIRECTS
+    max_repeats = 2
+
+    def __init__(self, max_hops: int = _MAX_PREVIEW_REDIRECTS) -> None:
+        self._max_hops = max(0, int(max_hops))
+        self._hops = 0
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        self._hops += 1
+        if self._hops > self._max_hops:
+            raise _LoopbackRedirectBlocked(
+                f"Preview redirect limit exceeded (max {self._max_hops} hops)."
+            )
+        resolved_url = urllib.parse.urljoin(req.full_url, str(newurl or "").strip())
+        _validate_loopback_preview_url(resolved_url)
+        return super().redirect_request(req, fp, code, msg, headers, resolved_url)
+
+
 def inspect_loopback_web_preview(url: str, timeout: float = 2.5) -> Dict[str, Any]:
     """Fetch a loopback URL safely to verify HTTP status, page title, and script/canvas presence."""
     clean_url = _normalize_dev_url(url)
     if not clean_url:
         return {"ok": False, "error": "No URL to inspect."}
-    parsed = clean_url.lower()
-    if not (parsed.startswith("http://127.0.0.1:") or parsed.startswith("http://localhost:")):
-        return {"ok": False, "error": "Web preview inspection is restricted strictly to loopback dev servers."}
     try:
-        net_guard.validate_url(clean_url, allow_private=True)
+        _validate_loopback_preview_url(clean_url)
         req = urllib.request.Request(clean_url, headers={"User-Agent": "HUGUR-WebPreview/1.0"})
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}),
+            _LoopbackOnlyRedirectHandler(),
+        )
         with opener.open(req, timeout=timeout) as resp:
+            final_url = str(getattr(resp, "geturl", lambda: clean_url)() or clean_url)
+            _validate_loopback_preview_url(final_url)
             status = int(getattr(resp, "status", 200) or 200)
             raw_html = resp.read(32768).decode("utf-8", errors="replace")
         m_title = re.search(r"<title[^>]*>([\s\S]*?)</title>", raw_html, re.IGNORECASE)
@@ -212,6 +263,8 @@ def inspect_loopback_web_preview(url: str, timeout: float = 2.5) -> Dict[str, An
             "has_script": has_script,
             "bytes_read": len(raw_html),
         }
+    except (_LoopbackRedirectBlocked, net_guard.UrlRejected) as exc:
+        return {"ok": False, "url": clean_url, "error": str(exc), "blocked": True}
     except Exception as exc:
         return {"ok": False, "url": clean_url, "error": str(exc)}
 
