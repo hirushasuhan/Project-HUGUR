@@ -1068,6 +1068,231 @@ class TestUIAndCSPSecurity(unittest.TestCase):
         self.assertEqual(global_token_re.findall(mcp_host_js), [])
         self.assertIn("const _bridgeAuth = (() => {", app_js)
 
+    def test_bridge_token_injection_scoped_to_api_base_origin(self):
+        import shutil
+        import subprocess
+
+        app_js_path = REPO_ROOT / "desktop" / "ui" / "app.js"
+        app_js = app_js_path.read_text(encoding="utf-8")
+        self.assertIn("url = new Request(reqUrl, resource);", app_js)
+        self.assertNotIn("resource = new Request(reqUrl, resource);", app_js)
+
+        node_bin = shutil.which("node")
+        if not node_bin:
+            return
+
+        js_harness = r"""
+const assert = require("assert");
+const fs = require("fs");
+const http = require("http");
+const vm = require("vm");
+
+const src = fs.readFileSync(process.env.APP_JS, "utf8").replace(/\r\n/g, "\n");
+const blockMatch = src.match(/let API_BASE = "[^"]+";[\s\S]*?const _bridgeAuth = \(\(\) => \{[\s\S]*?\n\}\)\(\);/);
+if (!blockMatch) {
+  throw new Error("Could not extract _bridgeAuth block from desktop/ui/app.js");
+}
+const bridgeAuthBlock = blockMatch[0];
+
+function startRecordingServer() {
+  const received = [];
+  const server = http.createServer((req, res) => {
+    received.push({ url: req.url, headers: { ...req.headers } });
+    res.writeHead(200, { "Content-Type": "application/json", "Connection": "close" });
+    res.end(JSON.stringify({ ok: true }));
+  });
+  server.keepAliveTimeout = 100;
+  return new Promise((resolve, reject) => {
+    server.on("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      resolve({ server, port: server.address().port, received });
+    });
+  });
+}
+
+function closeServer(server) {
+  return new Promise((resolve) => {
+    server.close(() => resolve());
+    if (typeof server.closeAllConnections === "function") {
+      server.closeAllConnections();
+    }
+  });
+}
+
+(async () => {
+  const bridge = await startRecordingServer();
+  const canary = await startRecordingServer();
+  const bridgeOrigin = `http://127.0.0.1:${bridge.port}`;
+  const canaryOrigin = `http://127.0.0.1:${canary.port}`;
+
+  try {
+    // 1. Live loopback HTTP verification against real bridge + canary servers
+    const sandboxWindow = {
+      fetch: globalThis.fetch.bind(globalThis),
+      location: { href: `${bridgeOrigin}/index.html` },
+    };
+    const context = vm.createContext({
+      window: sandboxWindow,
+      URL,
+      Request,
+      Headers,
+    });
+    vm.runInContext(
+      `${bridgeAuthBlock}\nAPI_BASE = ${JSON.stringify(bridgeOrigin)};\n_bridgeAuth.setToken("canary-bridge-token-001");`,
+      context
+    );
+
+    const fetchAndDrain = async (...args) => {
+      const resp = await sandboxWindow.fetch(...args);
+      await resp.text();
+    };
+
+    // Bridge origin (string) -> receives token
+    await fetchAndDrain(`${bridgeOrigin}/api/status`);
+    assert.strictEqual(bridge.received.length, 1);
+    assert.strictEqual(bridge.received[0].url, "/api/status");
+    assert.strictEqual(bridge.received[0].headers["x-pai-token"], "canary-bridge-token-001");
+
+    // Default bridge port (string) -> rewritten to API_BASE and receives token
+    await fetchAndDrain("http://127.0.0.1:8765/api/default-port?x=1");
+    assert.strictEqual(bridge.received.length, 2);
+    assert.strictEqual(bridge.received[1].url, "/api/default-port?x=1");
+    assert.strictEqual(bridge.received[1].headers["x-pai-token"], "canary-bridge-token-001");
+
+    // Default bridge port (Request with existing headers) -> rewritten url passed to fetch, preserves custom header & injects token
+    await fetchAndDrain(
+      new Request("http://127.0.0.1:8765/api/from-request", {
+        headers: { "X-Custom": "keep-me" },
+      })
+    );
+    assert.strictEqual(bridge.received.length, 3);
+    assert.strictEqual(bridge.received[2].url, "/api/from-request");
+    assert.strictEqual(bridge.received[2].headers["x-pai-token"], "canary-bridge-token-001");
+    assert.strictEqual(bridge.received[2].headers["x-custom"], "keep-me");
+
+    // URL instances (both API_BASE and default bridge port) -> receive token
+    await fetchAndDrain(new URL(`${bridgeOrigin}/api/url-instance`));
+    await fetchAndDrain(new URL("http://127.0.0.1:8765/api/url-default"));
+    assert.strictEqual(bridge.received.length, 5);
+    assert.strictEqual(bridge.received[3].headers["x-pai-token"], "canary-bridge-token-001");
+    assert.strictEqual(bridge.received[4].url, "/api/url-default");
+    assert.strictEqual(bridge.received[4].headers["x-pai-token"], "canary-bridge-token-001");
+
+    // Header formats: Headers, header array, plain object (and explicit token preserved)
+    await fetchAndDrain(`${bridgeOrigin}/api/hdr-obj`, { headers: new Headers({ "X-A": "1" }) });
+    await fetchAndDrain(`${bridgeOrigin}/api/hdr-arr`, { headers: [["X-B", "2"]] });
+    const sharedInit = { headers: { "X-C": "3" } };
+    await fetchAndDrain(`${bridgeOrigin}/api/hdr-plain`, sharedInit);
+    await fetchAndDrain(`${bridgeOrigin}/api/hdr-explicit`, { headers: { "x-pai-token": "custom-tok" } });
+    assert.strictEqual(bridge.received[5].headers["x-pai-token"], "canary-bridge-token-001");
+    assert.strictEqual(bridge.received[5].headers["x-a"], "1");
+    assert.strictEqual(bridge.received[6].headers["x-pai-token"], "canary-bridge-token-001");
+    assert.strictEqual(bridge.received[6].headers["x-b"], "2");
+    assert.strictEqual(bridge.received[7].headers["x-pai-token"], "canary-bridge-token-001");
+    assert.strictEqual(bridge.received[7].headers["x-c"], "3");
+    assert.strictEqual(bridge.received[8].headers["x-pai-token"], "custom-tok");
+
+    // Negative control: canary server on another loopback port MUST NOT receive X-PAI-Token
+    await fetchAndDrain(`${canaryOrigin}/probe`);
+    await fetchAndDrain(new URL(`${canaryOrigin}/probe-url`));
+    await fetchAndDrain(
+      new Request(`${canaryOrigin}/probe-req`, { headers: { "X-Keep": "yes" } })
+    );
+    // Reusing sharedInit from earlier bridge call must not leak token to canary
+    await fetchAndDrain(`${canaryOrigin}/probe-reused-init`, sharedInit);
+    assert.strictEqual(canary.received.length, 4);
+    for (const req of canary.received) {
+      assert.strictEqual(req.headers["x-pai-token"], undefined, `Token leaked to canary on ${req.url}`);
+    }
+    assert.strictEqual(canary.received[2].headers["x-keep"], "yes");
+
+    // 2. Mocked fetch verification for relative URLs, external origins, lookalikes, and malformed URLs
+    const calls = [];
+    const mockWindow = {
+      fetch: async (resource, init) => {
+        calls.push({ resource, init });
+        return { ok: true };
+      },
+      location: { href: `${bridgeOrigin}/index.html` },
+    };
+    const mockCtx = vm.createContext({
+      window: mockWindow,
+      URL,
+      Request,
+      Headers,
+    });
+    vm.runInContext(
+      `${bridgeAuthBlock}\nAPI_BASE = ${JSON.stringify(bridgeOrigin)};\n_bridgeAuth.setToken("canary-bridge-token-001");`,
+      mockCtx
+    );
+
+    const hasTokenHeader = (init) => {
+      if (!init || !init.headers) return false;
+      if (init.headers instanceof Headers) return init.headers.has("X-PAI-Token");
+      if (Array.isArray(init.headers)) return init.headers.some(([k]) => String(k).toLowerCase() === "x-pai-token");
+      return Object.keys(init.headers).some((k) => k.toLowerCase() === "x-pai-token");
+    };
+
+    // Relative path when window.location.origin === API_BASE origin -> injects token
+    await mockWindow.fetch("/api/relative");
+    assert.strictEqual(hasTokenHeader(calls[calls.length - 1].init), true);
+
+    // Protocol-relative external URL -> omits token
+    await mockWindow.fetch("//evil.example/probe");
+    assert.strictEqual(hasTokenHeader(calls[calls.length - 1].init), false);
+
+    // External origin -> omits token
+    await mockWindow.fetch("https://example.com/probe");
+    assert.strictEqual(hasTokenHeader(calls[calls.length - 1].init), false);
+
+    // Lookalike port and userinfo spoofing -> not rewritten, omits token
+    await mockWindow.fetch("http://127.0.0.1:87650/probe");
+    assert.strictEqual(calls[calls.length - 1].resource, "http://127.0.0.1:87650/probe");
+    assert.strictEqual(hasTokenHeader(calls[calls.length - 1].init), false);
+
+    await mockWindow.fetch("http://127.0.0.1:8765@evil.example/probe");
+    assert.strictEqual(calls[calls.length - 1].resource, "http://127.0.0.1:8765@evil.example/probe");
+    assert.strictEqual(hasTokenHeader(calls[calls.length - 1].init), false);
+
+    // Malformed URL -> fails closed, omits token
+    await mockWindow.fetch("http://[::1");
+    assert.strictEqual(hasTokenHeader(calls[calls.length - 1].init), false);
+
+    // Relative path when window.location.origin !== API_BASE origin -> omits token
+    mockWindow.location.href = "http://127.0.0.1:5173/index.html";
+    await mockWindow.fetch("/api/relative-other-origin");
+    assert.strictEqual(hasTokenHeader(calls[calls.length - 1].init), false);
+
+    // Unparseable API_BASE -> fails closed, omits token
+    vm.runInContext(`API_BASE = "not-a-valid-url";`, mockCtx);
+    await mockWindow.fetch("http://127.0.0.1:8765/api/status");
+    assert.strictEqual(hasTokenHeader(calls[calls.length - 1].init), false);
+  } finally {
+    await Promise.all([closeServer(bridge.server), closeServer(canary.server)]);
+  }
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+"""
+        env = os.environ.copy()
+        env["APP_JS"] = str(app_js_path)
+        proc = subprocess.run(
+            [node_bin, "-"],
+            input=js_harness,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=60,
+        )
+        self.assertEqual(
+            proc.returncode,
+            0,
+            f"Node _bridgeAuth origin-scoping harness failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}",
+        )
+
     def test_app_js_includes_url_sanitization(self):
         app_js_path = REPO_ROOT / "desktop" / "ui" / "app.js"
         self.assertTrue(app_js_path.is_file())
