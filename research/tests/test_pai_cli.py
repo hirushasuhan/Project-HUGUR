@@ -560,14 +560,10 @@ class TestPaiCLI(unittest.TestCase):
         from pai_core_bridge import CoreBridgeUnavailableError
         import pai_core_bridge
 
-        old_core = os.environ.get("PAI_USE_RUST_CORE")
-        old_fb = os.environ.get("PAI_RUST_FALLBACK_PYTHON")
-        try:
-            os.environ["PAI_USE_RUST_CORE"] = "1"
-            os.environ.pop("PAI_RUST_FALLBACK_PYTHON", None)
-            pai_core_bridge.PAI_USE_RUST_CORE = True
-            pai_core_bridge.PAI_RUST_FALLBACK_PYTHON = False
-
+        with pai_core_bridge.scoped_bridge_flags(
+            use_rust_core=True,
+            fallback_python=False,
+        ):
             with tempfile.TemporaryDirectory() as td:
                 test_doc = os.path.join(td, "doc.md")
                 with open(test_doc, "w") as f:
@@ -599,34 +595,16 @@ class TestPaiCLI(unittest.TestCase):
                     self.assertIn("PAI_RUST_FALLBACK_PYTHON=1", err2)
                     lines2 = [l for l in err2.strip().splitlines() if l.strip()]
                     self.assertEqual(len(lines2), 1)
-        finally:
-            if old_core is not None:
-                os.environ["PAI_USE_RUST_CORE"] = old_core
-                pai_core_bridge.PAI_USE_RUST_CORE = (old_core == "1")
-            else:
-                os.environ.pop("PAI_USE_RUST_CORE", None)
-                pai_core_bridge.PAI_USE_RUST_CORE = False
-
-            if old_fb is not None:
-                os.environ["PAI_RUST_FALLBACK_PYTHON"] = old_fb
-                pai_core_bridge.PAI_RUST_FALLBACK_PYTHON = (old_fb == "1")
-            else:
-                os.environ.pop("PAI_RUST_FALLBACK_PYTHON", None)
-                pai_core_bridge.PAI_RUST_FALLBACK_PYTHON = False
 
     def test_cli_missing_binary_doctor_reports_failed_core_bridge_and_continues(self):
         """Verifies pai doctor turns missing binary into a failed core_bridge check and continues remaining checks."""
         from pai_core_bridge import CoreBridgeUnavailableError
         import pai_core_bridge
 
-        old_core = os.environ.get("PAI_USE_RUST_CORE")
-        old_fb = os.environ.get("PAI_RUST_FALLBACK_PYTHON")
-        try:
-            os.environ["PAI_USE_RUST_CORE"] = "1"
-            os.environ.pop("PAI_RUST_FALLBACK_PYTHON", None)
-            pai_core_bridge.PAI_USE_RUST_CORE = True
-            pai_core_bridge.PAI_RUST_FALLBACK_PYTHON = False
-
+        with pai_core_bridge.scoped_bridge_flags(
+            use_rust_core=True,
+            fallback_python=False,
+        ):
             with patch("pai_core_bridge.find_core_binary", side_effect=CoreBridgeUnavailableError("pai-core binary not found")):
                 # 1. JSON mode
                 f_json = io.StringIO()
@@ -661,20 +639,6 @@ class TestPaiCLI(unittest.TestCase):
                 self.assertIn("[FAIL]", text)
                 self.assertIn("pai-core binary not found", text)
                 self.assertIn("os_telemetry", text)
-        finally:
-            if old_core is not None:
-                os.environ["PAI_USE_RUST_CORE"] = old_core
-                pai_core_bridge.PAI_USE_RUST_CORE = (old_core == "1")
-            else:
-                os.environ.pop("PAI_USE_RUST_CORE", None)
-                pai_core_bridge.PAI_USE_RUST_CORE = False
-
-            if old_fb is not None:
-                os.environ["PAI_RUST_FALLBACK_PYTHON"] = old_fb
-                pai_core_bridge.PAI_RUST_FALLBACK_PYTHON = (old_fb == "1")
-            else:
-                os.environ.pop("PAI_RUST_FALLBACK_PYTHON", None)
-                pai_core_bridge.PAI_RUST_FALLBACK_PYTHON = False
 
     def test_pai_docs_lone_surrogate_filename_rust_mode_rejects_with_exit_1(self):
         """
@@ -683,11 +647,7 @@ class TestPaiCLI(unittest.TestCase):
         falsely reporting pai-core binary not found.
         """
         import pai_core_bridge
-        old_core = os.environ.get("PAI_USE_RUST_CORE")
-        try:
-            os.environ["PAI_USE_RUST_CORE"] = "1"
-            pai_core_bridge.PAI_USE_RUST_CORE = True
-
+        with pai_core_bridge.scoped_bridge_flags(use_rust_core=True):
             with patch("os.path.exists", return_value=True), \
                  patch("os.path.isdir", return_value=False), \
                  patch("pai.enforce_sandbox_boundary"):
@@ -707,13 +667,6 @@ class TestPaiCLI(unittest.TestCase):
                 self.assertEqual(rc_json, 1)
                 parsed = json.loads(f_out.getvalue())
                 self.assertEqual(parsed["error"], "INVALID_FILENAME")
-        finally:
-            if old_core is not None:
-                os.environ["PAI_USE_RUST_CORE"] = old_core
-                pai_core_bridge.PAI_USE_RUST_CORE = (old_core == "1")
-            else:
-                os.environ.pop("PAI_USE_RUST_CORE", None)
-                pai_core_bridge.PAI_USE_RUST_CORE = False
 
     def test_pai_cli_bridge_protocol_error_distinct_message(self):
         """

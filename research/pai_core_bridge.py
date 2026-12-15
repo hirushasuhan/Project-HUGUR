@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import ast
 import atexit
+import contextlib
 import hashlib
 import json
 import logging
@@ -29,7 +30,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
 
 try:
     from research.subprocess_win32 import no_window_kwargs
@@ -97,6 +98,86 @@ HUGUR_SHADOW_COMPARE = PAI_SHADOW_COMPARE
 
 _FALLBACK_WARNING_EMITTED = False
 
+_BRIDGE_ATTR_NAMES: Tuple[str, ...] = (
+    "PAI_USE_RUST_CORE",
+    "PAI_RUST_FALLBACK_PYTHON",
+    "PAI_SHADOW_COMPARE",
+    "HUGUR_USE_RUST_CORE",
+    "HUGUR_RUST_FALLBACK_PYTHON",
+    "HUGUR_SHADOW_COMPARE",
+)
+
+_BRIDGE_ENV_NAMES: Tuple[str, ...] = (
+    "PAI_USE_RUST_CORE",
+    "HUGUR_USE_RUST_CORE",
+    "PAI_RUST_FALLBACK_PYTHON",
+    "HUGUR_RUST_FALLBACK_PYTHON",
+    "PAI_SHADOW_COMPARE",
+    "HUGUR_SHADOW_COMPARE",
+    "PAI_REQUIRE_RUST_CORE",
+    "HUGUR_REQUIRE_RUST_CORE",
+)
+
+
+@contextlib.contextmanager
+def scoped_bridge_flags(
+    *,
+    use_rust_core: Optional[bool] = None,
+    fallback_python: Optional[bool] = None,
+    shadow_compare: Optional[bool] = None,
+    require_rust_core: Optional[bool] = None,
+) -> Iterator[None]:
+    """
+    Context manager that saves and restores bridge module flags
+    (PAI_USE_RUST_CORE, PAI_RUST_FALLBACK_PYTHON, PAI_SHADOW_COMPARE,
+    and their HUGUR_* aliases) along with their corresponding environment
+    variables on exit.
+    """
+    global PAI_USE_RUST_CORE, PAI_RUST_FALLBACK_PYTHON, PAI_SHADOW_COMPARE
+    global HUGUR_USE_RUST_CORE, HUGUR_RUST_FALLBACK_PYTHON, HUGUR_SHADOW_COMPARE
+
+    saved_attrs = {name: globals()[name] for name in _BRIDGE_ATTR_NAMES}
+    saved_env = {name: os.environ.get(name) for name in _BRIDGE_ENV_NAMES}
+    try:
+        if use_rust_core is not None:
+            flag = bool(use_rust_core)
+            PAI_USE_RUST_CORE = flag
+            HUGUR_USE_RUST_CORE = flag
+            os.environ["PAI_USE_RUST_CORE"] = "1" if flag else "0"
+            os.environ.pop("HUGUR_USE_RUST_CORE", None)
+
+        if fallback_python is not None:
+            flag = bool(fallback_python)
+            PAI_RUST_FALLBACK_PYTHON = flag
+            HUGUR_RUST_FALLBACK_PYTHON = flag
+            os.environ["PAI_RUST_FALLBACK_PYTHON"] = "1" if flag else "0"
+            os.environ.pop("HUGUR_RUST_FALLBACK_PYTHON", None)
+
+        if shadow_compare is not None:
+            flag = bool(shadow_compare)
+            PAI_SHADOW_COMPARE = flag
+            HUGUR_SHADOW_COMPARE = flag
+            os.environ["PAI_SHADOW_COMPARE"] = "1" if flag else "0"
+            os.environ.pop("HUGUR_SHADOW_COMPARE", None)
+
+        if require_rust_core is not None:
+            if require_rust_core:
+                os.environ["PAI_REQUIRE_RUST_CORE"] = "1"
+                os.environ.pop("HUGUR_REQUIRE_RUST_CORE", None)
+            else:
+                os.environ.pop("PAI_REQUIRE_RUST_CORE", None)
+                os.environ.pop("HUGUR_REQUIRE_RUST_CORE", None)
+
+        yield
+    finally:
+        for name, val in saved_attrs.items():
+            globals()[name] = val
+        for name, val in saved_env.items():
+            if val is not None:
+                os.environ[name] = val
+            else:
+                os.environ.pop(name, None)
+
 
 def reset_fallback_warning() -> None:
     """Resets the single-warning gate for graceful fallback logging."""
@@ -106,7 +187,7 @@ def reset_fallback_warning() -> None:
 
 def is_python_fallback_forced() -> bool:
     """Returns True if the 1-release fallback to Python is active via kill switch."""
-    if PAI_RUST_FALLBACK_PYTHON:
+    if PAI_RUST_FALLBACK_PYTHON or HUGUR_RUST_FALLBACK_PYTHON:
         return True
     return (_env_first("HUGUR_RUST_FALLBACK_PYTHON", "PAI_RUST_FALLBACK_PYTHON", "0") or "0").lower() in ("1", "true", "yes")
 
@@ -130,16 +211,20 @@ def is_core_binary_available() -> bool:
 
 def get_bridge_mode() -> str:
     """
-    Returns the active bridge operational mode description:
+    Returns the active bridge operational mode description using the same
+    precedence as is_rust_core_enabled():
     - 'forced fallback (kill-switch)': PAI_RUST_FALLBACK_PYTHON active
-    - 'explicitly-disabled': PAI_USE_RUST_CORE explicitly '0'/'false'
-    - 'explicitly-enabled': PAI_USE_RUST_CORE explicitly '1'/'true' in env
+    - 'required (fail-closed)': HUGUR_REQUIRE_RUST_CORE / PAI_REQUIRE_RUST_CORE active
+    - 'explicitly-enabled': PAI_USE_RUST_CORE explicitly '1'/'true'/'yes' in env
+    - 'explicitly-disabled': PAI_USE_RUST_CORE explicitly '0'/'false' in env or module flag False
     - 'default-on': binary exists and handshake succeeds by default
-    - 'required (fail-closed)': HUGUR_REQUIRE_RUST_CORE / PAI_REQUIRE_RUST_CORE active and binary missing
     - 'binary-missing fallback': defaulted to on, but binary missing/invalid
     """
     if is_python_fallback_forced():
         return "forced fallback (kill-switch)"
+
+    if is_rust_core_required():
+        return "required (fail-closed)"
 
     env_val = _env_first("HUGUR_USE_RUST_CORE", "PAI_USE_RUST_CORE")
     if env_val is not None:
@@ -152,38 +237,35 @@ def get_bridge_mode() -> str:
 
     if is_core_binary_available():
         return "default-on"
-    if is_rust_core_required():
-        return "required (fail-closed)"
     return "binary-missing fallback"
 
 
 def is_rust_core_enabled() -> bool:
     """
     Returns True if Rust core should be used for execution.
-    In Release N:
-    - If kill-switch HUGUR_RUST_FALLBACK_PYTHON / PAI_RUST_FALLBACK_PYTHON=1 is set -> False (pure Python).
-    - If PAI_USE_RUST_CORE module flag is False -> False (pure Python).
-    - If binary exists and passes handshake -> True.
-    - If binary is missing or failed handshake:
-        - If HUGUR_REQUIRE_RUST_CORE / PAI_REQUIRE_RUST_CORE is '1'/'true'/'yes' in env -> True (strict mode; fails closed).
-        - If HUGUR_USE_RUST_CORE / PAI_USE_RUST_CORE is explicitly '1'/'true'/'yes' in env -> True (strict mode; fails closed).
-        - Otherwise (default-on): False (graceful fallback to pure Python with warning).
+    Precedence (consistent with get_bridge_mode()):
+    1. If kill-switch HUGUR_RUST_FALLBACK_PYTHON / PAI_RUST_FALLBACK_PYTHON=1 is set -> False (pure Python).
+    2. If HUGUR_REQUIRE_RUST_CORE / PAI_REQUIRE_RUST_CORE is '1'/'true'/'yes' in env -> True (strict fail-closed).
+    3. If HUGUR_USE_RUST_CORE / PAI_USE_RUST_CORE is set in env -> True for '1'/'true'/'yes', else False.
+    4. If PAI_USE_RUST_CORE module flag is False -> False (pure Python).
+    5. If binary exists and passes handshake -> True (default-on).
+    6. Otherwise -> False (graceful fallback to pure Python with single warning).
     """
     global _FALLBACK_WARNING_EMITTED
     if is_python_fallback_forced():
         return False
 
-    if PAI_USE_RUST_CORE is False:
-        return False
-
-    if is_core_binary_available():
-        return True
-
     if is_rust_core_required():
         return True
 
     env_val = _env_first("HUGUR_USE_RUST_CORE", "PAI_USE_RUST_CORE")
-    if env_val is not None and env_val.lower() in ("1", "true", "yes"):
+    if env_val is not None:
+        return env_val.lower() in ("1", "true", "yes")
+
+    if PAI_USE_RUST_CORE is False:
+        return False
+
+    if is_core_binary_available():
         return True
 
     if not _FALLBACK_WARNING_EMITTED:
