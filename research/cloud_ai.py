@@ -48,7 +48,16 @@ try:
         unprotect_secret,
         write_secret_file,
     )
-    from net_guard import UrlRejected, validate_url
+    from net_guard import (
+        GuardedRedirect,
+        NoRedirect as _NoRedirect,
+        OfflineModeRejected,
+        SENSITIVE_REDIRECT_HEADERS as _SENSITIVE_REDIRECT_HEADERS,
+        UrlRejected,
+        guarded_urlopen,
+        read_bounded as _read_bounded,
+        validate_url,
+    )
     from quota_engine import QuotaLedger
 except ImportError:
     from research.credential_store import (
@@ -59,7 +68,16 @@ except ImportError:
         unprotect_secret,
         write_secret_file,
     )
-    from research.net_guard import UrlRejected, validate_url
+    from research.net_guard import (
+        GuardedRedirect,
+        NoRedirect as _NoRedirect,
+        OfflineModeRejected,
+        SENSITIVE_REDIRECT_HEADERS as _SENSITIVE_REDIRECT_HEADERS,
+        UrlRejected,
+        guarded_urlopen,
+        read_bounded as _read_bounded,
+        validate_url,
+    )
     from research.quota_engine import QuotaLedger
 
 try:
@@ -73,50 +91,15 @@ except ImportError:
             return flag not in ("0", "false", "no", "off")
 
 USER_AGENT = "PersonalAgenticAI/1.2 (Universal Cloud LLM Pool; Windows x64)"
-_SENSITIVE_REDIRECT_HEADERS = {"authorization", "cookie", "x-goog-api-key", "x-api-key"}
 _IPV4_THIS_HOST_NET = ipaddress.ip_network("0.0.0.0/8")
 
 
-class _GuardedRedirect(urllib.request.HTTPRedirectHandler):
+class _GuardedRedirect(GuardedRedirect):
     """Validates redirect targets with net_guard and strips credentials cross-origin."""
 
-    max_redirections = 3
-
-    def __init__(self, allow_private: bool = False) -> None:
-        self.allow_private = bool(allow_private)
-
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        validate_url(newurl, allow_private=self.allow_private)
-        new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
-        if new_req is not None:
-            orig_origin = (urlsplit(req.full_url).scheme.lower(), urlsplit(req.full_url).netloc.lower())
-            next_origin = (urlsplit(newurl).scheme.lower(), urlsplit(newurl).netloc.lower())
-            if orig_origin != next_origin:
-                for hdr_name, _ in list(new_req.header_items()):
-                    if hdr_name.lower() in _SENSITIVE_REDIRECT_HEADERS:
-                        new_req.remove_header(hdr_name)
-        return new_req
-
-
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    """Disallows HTTP redirects completely."""
-
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        raise UrlRejected("HTTP redirects are not permitted on this endpoint")
-
-
-def _read_bounded(resp: Any, max_bytes: int) -> Tuple[bytes, bool]:
-    """Read up to max_bytes from resp while supporting zero-arg test mocks."""
-    try:
-        raw = resp.read(max_bytes + 1)
-    except TypeError:
-        raw = resp.read()
-    if isinstance(raw, str):
-        raw = raw.encode("utf-8", errors="replace")
-    elif not isinstance(raw, (bytes, bytearray)):
-        raw = bytes(raw)
-    truncated = len(raw) > max_bytes
-    return bytes(raw[:max_bytes]), truncated
+    def _validate_target(self, url: str) -> None:
+        self._validator = validate_url
+        super()._validate_target(url)
 
 
 def _guarded_urlopen(
@@ -125,19 +108,18 @@ def _guarded_urlopen(
     allow_private: bool = False,
     allow_redirects: bool = True,
     redirect_allow_private: Optional[bool] = None,
+    allow_loopback: bool = False,
 ) -> Any:
-    """Validate URL via net_guard before opening, preserving mocked urllib.request.urlopen."""
-    target_url = req_or_url.full_url if isinstance(req_or_url, urllib.request.Request) else str(req_or_url)
-    validate_url(target_url, allow_private=allow_private)
-    if getattr(urllib.request.urlopen, "__module__", None) != "urllib.request":
-        return urllib.request.urlopen(req_or_url, timeout=timeout)
-    handler = (
-        _GuardedRedirect(allow_private=allow_private if redirect_allow_private is None else redirect_allow_private)
-        if allow_redirects
-        else _NoRedirect()
+    """Validate URL via net_guard and enforce offline air-gap policy before opening."""
+    return guarded_urlopen(
+        req_or_url,
+        timeout=timeout,
+        allow_private=allow_private,
+        allow_redirects=allow_redirects,
+        redirect_allow_private=redirect_allow_private,
+        allow_loopback=allow_loopback,
+        validator=validate_url,
     )
-    opener = urllib.request.build_opener(handler)
-    return opener.open(req_or_url, timeout=timeout)
 
 
 def _is_gemini_endpoint(endpoint: str) -> bool:

@@ -766,7 +766,10 @@ class TestPaiCLI(unittest.TestCase):
                 "PAI_SHADOW_COMPARE": "1",
             }
             output = io.StringIO()
-            with patch.dict(os.environ, env), patch(
+            import pai_core_bridge
+            with patch.dict(os.environ, env), patch.object(
+                pai_core_bridge, "PAI_USE_RUST_CORE", True
+            ), patch(
                 "pai.HardwareTelemetry.get_system_snapshot", return_value=snapshot
             ), redirect_stdout(output):
                 os.environ.pop("PAI_TELEMETRY_DRIVER", None)
