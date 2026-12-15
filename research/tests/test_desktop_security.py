@@ -371,7 +371,7 @@ class TestUpdaterSecurity(unittest.TestCase):
             with patch.dict(os.environ, {"LOCALAPPDATA": td}):
                 self.assertFalse(check_and_apply_pending())
 
-            # 3. Positive control: valid Ed25519-signed release installs & updates VERSION
+            # 3. Positive control: valid Ed25519-signed release installs into releases/<version>/
             signed_zip, manifest_path, sig_path, _, _ = self._make_signed_desktop_release(
                 td,
                 version="1.5.2",
@@ -391,9 +391,14 @@ class TestUpdaterSecurity(unittest.TestCase):
             with patch.dict(os.environ, {"LOCALAPPDATA": td}):
                 os.environ.pop("PAI_REQUIRE_SIGNED_UPDATE", None)
                 self.assertTrue(check_and_apply_pending())
-            self.assertEqual((pai_dir / "VERSION").read_text(encoding="utf-8").strip(), "1.5.2")
-            self.assertEqual((pai_dir / "ui" / "VERSION").read_text(encoding="utf-8").strip(), "1.5.2")
-            self.assertTrue((pai_dir / "research" / "thought_graph.py").is_file())
+            slot_dir = pai_dir / "releases" / "1.5.2"
+            curr_doc = json.loads((pai_dir / "releases" / "current.json").read_text(encoding="utf-8"))
+            self.assertEqual(curr_doc["version"], "1.5.2")
+            self.assertEqual((slot_dir / "VERSION").read_text(encoding="utf-8").strip(), "1.5.2")
+            self.assertEqual((slot_dir / "ui" / "VERSION").read_text(encoding="utf-8").strip(), "1.5.2")
+            self.assertTrue((slot_dir / "research" / "thought_graph.py").is_file())
+            # Legacy flat root VERSION must not be modified in place
+            self.assertEqual((pai_dir / "VERSION").read_text(encoding="utf-8").strip(), "1.5.0")
 
             # 4. Negative control: downgrade rollback rejected fail-closed after install
             (pai_dir / "pending_update.json").write_text(json.dumps({
@@ -507,9 +512,14 @@ class TestUpdaterSecurity(unittest.TestCase):
 
                 applied = check_and_apply_pending()
                 self.assertTrue(applied)
-                self.assertEqual((hugur_dir / "VERSION").read_text(encoding="utf-8").strip(), "1.5.2")
-                self.assertEqual((hugur_dir / "ui" / "VERSION").read_text(encoding="utf-8").strip(), "1.5.2")
-                self.assertTrue((hugur_dir / "desktop" / "ui" / "assets" / "hugur-logo-512.png").is_file())
+                slot_dir = hugur_dir / "releases" / "1.5.2"
+                curr_doc = json.loads((hugur_dir / "releases" / "current.json").read_text(encoding="utf-8"))
+                self.assertEqual(curr_doc["version"], "1.5.2")
+                self.assertEqual((slot_dir / "VERSION").read_text(encoding="utf-8").strip(), "1.5.2")
+                self.assertEqual((slot_dir / "ui" / "VERSION").read_text(encoding="utf-8").strip(), "1.5.2")
+                self.assertTrue((slot_dir / "ui" / "assets" / "hugur-logo-512.png").is_file())
+                # Legacy flat root files remain untouched
+                self.assertEqual((hugur_dir / "VERSION").read_text(encoding="utf-8").strip(), "1.5.1")
 
     def test_apply_pending_update_preserves_root_manifest_over_ui_manifest(self):
         from desktop.apply_pending_update import check_and_apply_pending
@@ -542,10 +552,12 @@ class TestUpdaterSecurity(unittest.TestCase):
             with patch.dict(os.environ, {"LOCALAPPDATA": td}):
                 os.environ.pop("PAI_REQUIRE_SIGNED_UPDATE", None)
                 self.assertTrue(check_and_apply_pending())
-            # ui/manifest.json must stay in ui/, never overwrite root ADR-005 manifest.json
+            # ui/manifest.json stays inside the new release slot ui/, never overwriting root ADR-005 manifest.json
             loaded_root = json.loads((pai_dir / "manifest.json").read_text(encoding="utf-8"))
             self.assertIn("bin/pai-core.exe", loaded_root.get("files", {}))
-            self.assertIn("HUGUR Studio PWA", (pai_dir / "ui" / "manifest.json").read_text(encoding="utf-8"))
+            slot_ui_manifest = pai_dir / "releases" / "1.5.2" / "ui" / "manifest.json"
+            self.assertIn("HUGUR Studio PWA", slot_ui_manifest.read_text(encoding="utf-8"))
+            self.assertNotIn("HUGUR Studio PWA", (pai_dir / "releases" / "1.5.2" / "manifest.json").read_text(encoding="utf-8"))
 
     def test_tauri_main_defers_bridge_spawn_and_passes_host_metadata(self):
         main_rs = (REPO_ROOT / "desktop" / "src-tauri" / "src" / "main.rs").read_text(encoding="utf-8")
@@ -638,8 +650,8 @@ class TestUpdaterSecurity(unittest.TestCase):
 
             def failing_write(src_stream, dst_path: Path, *args, **kwargs):
                 dst_resolved = dst_path.resolve()
-                if not any(part.startswith(".pai_update_tx_") for part in dst_resolved.parts):
-                    if dst_resolved == locked_target:
+                if ".staging-" in str(dst_resolved):
+                    if dst_resolved.name == "app.js":
                         lock_triggered["count"] += 1
                         raise PermissionError("Simulated file lock on app.js")
                     deployed_targets.append(dst_resolved.name)
@@ -656,11 +668,12 @@ class TestUpdaterSecurity(unittest.TestCase):
             self.assertIn("new_feature.js", deployed_targets)
             self.assertEqual(lock_triggered["count"], 1)
 
-            # Previously overwritten file must be restored, newly created file removed, staging cleaned
+            # Active files and release slot must be untouched, staging cleaned
             self.assertEqual((pai_dir / "ui" / "index.html").read_text(encoding="utf-8"), "<html>old-index</html>")
             self.assertEqual((pai_dir / "ui" / "app.js").read_text(encoding="utf-8"), "// old-app")
             self.assertFalse((pai_dir / "ui" / "new_feature.js").exists())
-            self.assertEqual(list(pai_dir.glob(".pai_update_tx_*")), [])
+            self.assertFalse((pai_dir / "releases" / "1.5.2").exists())
+            self.assertEqual(list((pai_dir / "releases").glob(".staging-*")), [])
 
             # Version metadata and retry artifacts must remain intact
             self.assertEqual((pai_dir / "VERSION").read_text(encoding="utf-8").strip(), "1.5.1-beta.1")
@@ -674,10 +687,11 @@ class TestUpdaterSecurity(unittest.TestCase):
             with patch.dict(os.environ, {"LOCALAPPDATA": td, "PAI_ALLOW_UNSIGNED_DEV_UPDATE": "1", "PAI_ENV": "test"}):
                 os.environ.pop("PAI_REQUIRE_SIGNED_UPDATE", None)
                 self.assertTrue(apu.check_and_apply_pending())
-            self.assertEqual((pai_dir / "ui" / "index.html").read_text(encoding="utf-8"), "<html>new-index</html>")
-            self.assertEqual((pai_dir / "ui" / "app.js").read_text(encoding="utf-8"), "// new-app")
-            self.assertTrue((pai_dir / "ui" / "new_feature.js").is_file())
-            self.assertEqual((pai_dir / "VERSION").read_text(encoding="utf-8").strip(), "1.5.2")
+            slot_dir = pai_dir / "releases" / "1.5.2"
+            self.assertEqual((slot_dir / "ui" / "index.html").read_text(encoding="utf-8"), "<html>new-index</html>")
+            self.assertEqual((slot_dir / "ui" / "app.js").read_text(encoding="utf-8"), "// new-app")
+            self.assertTrue((slot_dir / "ui" / "new_feature.js").is_file())
+            self.assertEqual((slot_dir / "VERSION").read_text(encoding="utf-8").strip(), "1.5.2")
             self.assertFalse(pending_path.exists())
 
     def test_apply_and_restart_portable_teardown_windows_and_posix(self):
@@ -953,7 +967,9 @@ class TestUpdaterSecurity(unittest.TestCase):
             with patch.dict(os.environ, {"LOCALAPPDATA": td}):
                 os.environ.pop("PAI_REQUIRE_SIGNED_UPDATE", None)
                 self.assertTrue(check_and_apply_pending())
-            self.assertEqual((hugur_dir / "VERSION").read_text(encoding="utf-8").strip(), "1.5.4")
+            curr_doc = json.loads((hugur_dir / "releases" / "current.json").read_text(encoding="utf-8"))
+            self.assertEqual(curr_doc["version"], "1.5.4")
+            self.assertEqual((hugur_dir / "releases" / "1.5.4" / "VERSION").read_text(encoding="utf-8").strip(), "1.5.4")
 
     def test_update_manager_verify_staged_rejects_spoofed_zip_bomb(self):
         spoofed_zip_bytes = _build_spoofed_zip([
