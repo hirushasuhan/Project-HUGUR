@@ -87,10 +87,18 @@ export async function maybeRunE2ESelfTest(): Promise<void> {
   }
 
   try {
-    // Allow splash window WM_CLOSE to settle and OpenUI bundle to finish loading
+    // Allow splash window WM_CLOSE to settle and lazy-load OpenUI bundle under strict CSP
     await new Promise((r) => setTimeout(r, 250));
-    const waitDeadline = Date.now() + 8000;
     const winObj = window as unknown as Record<string, unknown>;
+    const openuiHost = winObj.HugurOpenUIHost as { ensureLoaded?: () => Promise<unknown> } | undefined;
+    if (openuiHost && typeof openuiHost.ensureLoaded === "function") {
+      try {
+        await openuiHost.ensureLoaded();
+      } catch {
+        // Handled below via openuiParsed / openuiError
+      }
+    }
+    const waitDeadline = Date.now() + 8000;
     while (!winObj.__HugurOpenUI && Date.now() < waitDeadline) {
       await new Promise((r) => setTimeout(r, 100));
     }

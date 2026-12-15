@@ -236,7 +236,14 @@ E2E_VERIFICATION_SCRIPT = r"""
 const done = arguments[arguments.length - 1];
 (async () => {
   try {
-    // Wait briefly for ES module hooks and OpenUI bundle to finish initializing
+    // Wait briefly for ES module hooks and lazy-load OpenUI bundle under strict CSP
+    if (window.HugurOpenUIHost && typeof window.HugurOpenUIHost.ensureLoaded === "function") {
+      try {
+        await window.HugurOpenUIHost.ensureLoaded();
+      } catch (_) {
+        // Handled below via openuiParsed / openuiError
+      }
+    }
     const waitDeadline = Date.now() + 8000;
     while ((!window.__HUGUR_E2E__ || !window.__HugurOpenUI) && Date.now() < waitDeadline) {
       await new Promise((r) => setTimeout(r, 100));

@@ -4,6 +4,8 @@
 
 mod win32;
 
+mod release_slots;
+
 use std::io::{BufRead, BufReader, Read};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
@@ -26,6 +28,7 @@ struct BridgeConfig {
 
 struct AppState {
     bridge_child: Mutex<Option<Child>>,
+    bridge_job: Mutex<Option<win32::BridgeJobObject>>,
     close_to_tray: Mutex<bool>,
     bridge_port: Mutex<u16>,
     bridge_token: Mutex<String>,
@@ -54,6 +57,12 @@ fn generate_token() -> Result<String, String> {
     generate_token_with_rng(getrandom::fill)
 }
 
+fn generate_token_or_panic() -> String {
+    generate_token().unwrap_or_else(|err| {
+        panic!("Fatal: cannot start HUGUR bridge without a cryptographically random token: {err}");
+    })
+}
+
 #[tauri::command]
 fn get_bridge_config(state: tauri::State<AppState>) -> Result<BridgeConfig, String> {
     let port = *state.bridge_port.lock().map_err(|e| e.to_string())?;
@@ -77,21 +86,92 @@ fn set_window_theme(window: tauri::WebviewWindow, dark: bool) {
     win32::apply_native_titlebar_theme(&window, dark);
 }
 
-#[tauri::command]
-fn get_engine_status(state: tauri::State<AppState>) -> Result<serde_json::Value, String> {
-    let mut ver = "1.5.4-beta.1".to_string();
+fn resolve_install_dir() -> Option<PathBuf> {
+    for env_key in ["HUGUR_INSTALL_DIR", "PAI_INSTALL_DIR"] {
+        if let Ok(val) = std::env::var(env_key) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                return Some(PathBuf::from(trimmed));
+            }
+        }
+    }
     if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
-        for prog in ["HUGUR", "PAI"] {
-            let v_file = Path::new(&local_app).join(format!("Programs/{}/VERSION", prog));
-            if let Ok(v) = std::fs::read_to_string(v_file) {
-                let trimmed = v.trim().to_string();
-                if !trimmed.is_empty() {
-                    ver = trimmed;
-                    break;
+        if !local_app.trim().is_empty() {
+            for prog in ["HUGUR", "PAI"] {
+                let cand = Path::new(&local_app).join(format!("Programs/{}", prog));
+                if cand.is_dir() {
+                    return Some(cand);
                 }
             }
         }
     }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            if parent.join("releases").join("current.json").is_file() {
+                return Some(parent.to_path_buf());
+            }
+            if let Some(grand) = parent.parent() {
+                if grand.join("releases").join("current.json").is_file() {
+                    return Some(grand.to_path_buf());
+                }
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(home) = std::env::var("HOME") {
+            let base = Path::new(&home).join("Library/Application Support");
+            for prog in ["HUGUR", "PAI"] {
+                let cand = base.join(prog);
+                if cand.is_dir() {
+                    return Some(cand);
+                }
+            }
+        }
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let xdg_base = std::env::var("XDG_DATA_HOME")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var("HOME")
+                    .ok()
+                    .map(|h| Path::new(&h).join(".local/share"))
+            });
+        if let Some(base) = xdg_base {
+            for prog in ["HUGUR", "PAI"] {
+                let cand = base.join(prog);
+                if cand.is_dir() {
+                    return Some(cand);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn resolve_active_version() -> String {
+    if let Some(install_dir) = resolve_install_dir() {
+        if let Some(v) = release_slots::resolve_version_from_root(&install_dir) {
+            return v;
+        }
+    }
+    if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+        for prog in ["HUGUR", "PAI"] {
+            let root = Path::new(&local_app).join(format!("Programs/{}", prog));
+            if let Some(v) = release_slots::resolve_version_from_root(&root) {
+                return v;
+            }
+        }
+    }
+    "1.5.4-beta.1".to_string()
+}
+
+#[tauri::command]
+fn get_engine_status(state: tauri::State<AppState>) -> Result<serde_json::Value, String> {
+    let ver = resolve_active_version();
     let port = *state.bridge_port.lock().map_err(|e| e.to_string())?;
     Ok(serde_json::json!({
         "status": "ready",
@@ -286,28 +366,41 @@ fn resolve_python_path() -> PathBuf {
     })
 }
 
-fn resolve_bridge_script() -> Option<PathBuf> {
+fn resolve_bridge_script() -> Option<(PathBuf, Option<PathBuf>)> {
+    // 1. Prefer active immutable release slot listed in releases/current.json
+    if let Some(install_dir) = resolve_install_dir() {
+        if let Some((script, from_slot)) =
+            release_slots::resolve_bridge_script_from_root(&install_dir)
+        {
+            if from_slot {
+                let slot_dir = release_slots::resolve_active_release_dir(&install_dir);
+                return Some((script, slot_dir));
+            }
+        }
+    }
+
+    // 2. Fallback to legacy flat install paths
     if let Ok(exe) = std::env::current_exe() {
         if let Some(parent) = exe.parent() {
             let p0 = parent.join("bridge_server.py");
             if p0.is_file() {
-                return Some(p0);
+                return Some((p0, None));
             }
             let p1 = parent.join("desktop/bridge_server.py");
             if p1.is_file() {
-                return Some(p1);
+                return Some((p1, None));
             }
             let p2 = parent.join("../../../desktop/bridge_server.py");
             if p2.is_file() {
-                return Some(p2);
+                return Some((p2, None));
             }
             let p3 = parent.join("../../../../desktop/bridge_server.py");
             if p3.is_file() {
-                return Some(p3);
+                return Some((p3, None));
             }
             let p4 = parent.join("../../desktop/bridge_server.py");
             if p4.is_file() {
-                return Some(p4);
+                return Some((p4, None));
             }
         }
     }
@@ -320,39 +413,40 @@ fn resolve_bridge_script() -> Option<PathBuf> {
     for c in &candidates {
         let p = Path::new(c);
         if p.is_file() {
-            return Some(p.to_path_buf());
+            return Some((p.to_path_buf(), None));
         }
     }
     let local_app = std::env::var("LOCALAPPDATA").unwrap_or_default();
     if !local_app.is_empty() {
         for prog in ["HUGUR", "PAI"] {
-            let installed_root =
-                Path::new(&local_app).join(format!("Programs/{}/bridge_server.py", prog));
-            if installed_root.is_file() {
-                return Some(installed_root);
-            }
-            let installed_p =
-                Path::new(&local_app).join(format!("Programs/{}/desktop/bridge_server.py", prog));
-            if installed_p.is_file() {
-                return Some(installed_p);
+            let root = Path::new(&local_app).join(format!("Programs/{}", prog));
+            if let Some((script, from_slot)) = release_slots::resolve_bridge_script_from_root(&root)
+            {
+                let slot_dir = if from_slot {
+                    release_slots::resolve_active_release_dir(&root)
+                } else {
+                    None
+                };
+                return Some((script, slot_dir));
             }
         }
     }
     None
 }
 
-fn spawn_bridge_daemon() -> (Option<Child>, u16, String) {
-    let token = generate_token().unwrap_or_else(|err| {
-        panic!("Fatal: cannot start HUGUR bridge without a cryptographically random token: {err}");
-    });
+fn spawn_bridge_once(
+    script: &Path,
+    active_release_dir: Option<&Path>,
+) -> (
+    Option<Child>,
+    Option<win32::BridgeJobObject>,
+    u16,
+    String,
+    bool,
+) {
+    let token = generate_token_or_panic();
     let py_bin = resolve_python_path();
-    let script = match resolve_bridge_script() {
-        Some(s) => s,
-        None => {
-            e2e_diag("resolve_bridge_script returned None");
-            return (None, 8765, token);
-        }
-    };
+    let host_pid = std::process::id().to_string();
     e2e_diag(&format!(
         "spawning bridge_server: py={} script={}",
         py_bin.display(),
@@ -360,12 +454,26 @@ fn spawn_bridge_daemon() -> (Option<Child>, u16, String) {
     ));
 
     let mut cmd = Command::new(&py_bin);
-    cmd.arg(&script);
+    cmd.arg(script);
     cmd.arg("--port");
     cmd.arg("0");
+    cmd.arg("--parent-pid");
+    cmd.arg(&host_pid);
     cmd.env("PAI_BRIDGE_TOKEN", &token);
     cmd.env("PYTHONUNBUFFERED", "1");
     cmd.env("PYTHONIOENCODING", "utf-8");
+    cmd.env("HUGUR_APP_PID", std::process::id().to_string());
+    cmd.env("PAI_PARENT_PID", &host_pid);
+    cmd.env("PAI_APP_PID", &host_pid);
+    if let Ok(exe) = std::env::current_exe() {
+        cmd.env("PAI_LAUNCH_EXE", &exe);
+        cmd.env("HUGUR_APP_EXE", exe);
+    }
+    if let Some(rel_dir) = active_release_dir {
+        cmd.env("PAI_ACTIVE_RELEASE_DIR", rel_dir);
+    } else {
+        cmd.env_remove("PAI_ACTIVE_RELEASE_DIR");
+    }
 
     if let Some(script_dir) = script.parent() {
         cmd.current_dir(script_dir);
@@ -377,10 +485,12 @@ fn spawn_bridge_daemon() -> (Option<Child>, u16, String) {
 
     let mut child = match cmd.spawn() {
         Ok(c) => c,
-        Err(_) => return (None, 8765, token),
+        Err(_) => return (None, None, 8765, token, false),
     };
 
+    let job_guard = win32::attach_child_to_kill_on_close_job(&child);
     let mut actual_port = 8765u16;
+    let mut ready = false;
 
     if let Some(stdout) = child.stdout.take() {
         let (tx, rx) = std::sync::mpsc::channel::<u16>();
@@ -419,6 +529,7 @@ fn spawn_bridge_daemon() -> (Option<Child>, u16, String) {
         match rx.recv_timeout(Duration::from_secs(10)) {
             Ok(p) => {
                 actual_port = p;
+                ready = true;
                 e2e_diag(&format!("bridge_server ready on port {}", actual_port));
             }
             Err(err) => {
@@ -430,17 +541,50 @@ fn spawn_bridge_daemon() -> (Option<Child>, u16, String) {
         }
     }
 
-    (Some(child), actual_port, token)
+    if !ready {
+        let _ = child.kill();
+        return (None, None, 8765, token, false);
+    }
+
+    (Some(child), job_guard, actual_port, token, true)
+}
+
+fn spawn_bridge_daemon() -> (Option<Child>, Option<win32::BridgeJobObject>, u16, String) {
+    let install_dir = resolve_install_dir();
+
+    for attempt in 0..2 {
+        let (script, active_rel) = match resolve_bridge_script() {
+            Some(pair) => pair,
+            None => return (None, None, 8765, generate_token_or_panic()),
+        };
+
+        let (child, job, port, token, ready) = spawn_bridge_once(&script, active_rel.as_deref());
+        if ready {
+            if let Some(ref root) = install_dir {
+                let _ = release_slots::prune_old_releases(root);
+            }
+            return (child, job, port, token);
+        }
+
+        // Automatic rollback if a newly activated release slot failed readiness check
+        if attempt == 0 && active_rel.is_some() {
+            if let Some(ref root) = install_dir {
+                if let Some(prev) = release_slots::rollback_current_release(root) {
+                    eprintln!(
+                        "[Tauri] Bridge readiness failed; rolled back active release to v{prev}."
+                    );
+                    continue;
+                }
+            }
+        }
+        break;
+    }
+
+    (None, None, 8765, generate_token_or_panic())
 }
 
 fn main() {
     e2e_diag("main() starting");
-    let (bridge_proc, port, token) = spawn_bridge_daemon();
-    e2e_diag(&format!(
-        "building tauri app (bridge_spawned={}, port={})",
-        bridge_proc.is_some(),
-        port
-    ));
 
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -459,10 +603,11 @@ fn main() {
             }
         }))
         .manage(AppState {
-            bridge_child: Mutex::new(bridge_proc),
+            bridge_child: Mutex::new(None),
+            bridge_job: Mutex::new(None),
             close_to_tray: Mutex::new(true),
-            bridge_port: Mutex::new(port),
-            bridge_token: Mutex::new(token),
+            bridge_port: Mutex::new(0),
+            bridge_token: Mutex::new(String::new()),
             main_revealed: AtomicBool::new(false),
         });
 
@@ -505,6 +650,28 @@ fn main() {
                 app.get_webview_window("main").is_some(),
                 app.get_webview_window("splash").is_some()
             ));
+            // Spawn bridge strictly inside .setup() so secondary single-instance launches exit without creating a child process
+            let (bridge_proc, bridge_job, port, token) = spawn_bridge_daemon();
+            e2e_diag(&format!(
+                "setup() bridge spawned (bridge_spawned={}, port={})",
+                bridge_proc.is_some(),
+                port
+            ));
+            {
+                let state = app.state::<AppState>();
+                if let Ok(mut lock) = state.bridge_child.lock() {
+                    *lock = bridge_proc;
+                }
+                if let Ok(mut lock) = state.bridge_job.lock() {
+                    *lock = bridge_job;
+                }
+                if let Ok(mut lock) = state.bridge_port.lock() {
+                    *lock = port;
+                }
+                if let Ok(mut lock) = state.bridge_token.lock() {
+                    *lock = token;
+                }
+            }
             if let Some(window) = app.get_webview_window("main") {
                 win32::apply_native_titlebar_theme(&window, true);
             }
@@ -517,10 +684,13 @@ fn main() {
                     reveal_main_and_close_splash(&watchdog_handle);
                 }
             });
-            let status_i =
-                MenuItemBuilder::with_id("status", "HUGUR Studio v1.5.4-beta.1 (Active)")
-                    .enabled(false)
-                    .build(app)?;
+            let active_ver = resolve_active_version();
+            let status_i = MenuItemBuilder::with_id(
+                "status",
+                format!("HUGUR Studio v{} (Active)", active_ver),
+            )
+            .enabled(false)
+            .build(app)?;
             let show_i = MenuItemBuilder::with_id("show", "Open HUGUR Studio").build(app)?;
             let quit_i = MenuItemBuilder::with_id("quit", "Quit HUGUR Studio").build(app)?;
 
@@ -715,6 +885,7 @@ mod tests {
     fn test_app_state_defaults_and_close_behavior_toggle() {
         let state = AppState {
             bridge_child: Mutex::new(None),
+            bridge_job: Mutex::new(None),
             close_to_tray: Mutex::new(true),
             bridge_port: Mutex::new(8765),
             bridge_token: Mutex::new("tok_test".to_string()),
