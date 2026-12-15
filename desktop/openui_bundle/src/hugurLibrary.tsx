@@ -13,9 +13,10 @@ import { ImageBlock as OpenUIImageBlock } from "@openuidev/react-ui/ImageBlock";
 /**
  * Sanitize link hrefs emitted inside OpenUI MarkDownRenderer.
  * Blocks javascript:, vbscript:, data:, file:, and unknown schemes.
+ * Returns "" when the URL is blocked or invalid so callers render inert text instead of active anchors.
  */
 export function hugurSanitizeHref(rawUrl: unknown): string {
-  if (!rawUrl || typeof rawUrl !== "string") return "#";
+  if (!rawUrl || typeof rawUrl !== "string") return "";
   const trimmed = rawUrl.trim();
   const lower = trimmed.toLowerCase();
   if (
@@ -24,12 +25,12 @@ export function hugurSanitizeHref(rawUrl: unknown): string {
     lower.startsWith("data:") ||
     lower.startsWith("file:")
   ) {
-    return "#";
+    return "";
   }
   if (/^(https?:|mailto:|\/|\.\/|#)/i.test(trimmed)) {
     return trimmed;
   }
-  return "#";
+  return "";
 }
 
 /**
@@ -70,11 +71,20 @@ const SafeMarkDownRenderer = defineComponent({
         components: {
           a({ href, children, ...rest }: any) {
             const safeHref = hugurSanitizeHref(href);
+            if (!safeHref) {
+              return (
+                <span className="hugur-openui-link-blocked" data-blocked-link="true">
+                  {children}
+                  <span className="hugur-openui-link-blocked-note"> (blocked link)</span>
+                </span>
+              );
+            }
+            const isHashAnchor = safeHref.startsWith("#");
             return (
               <a
                 href={safeHref}
-                target="_blank"
-                rel="noopener noreferrer"
+                target={isHashAnchor ? undefined : "_blank"}
+                rel={isHashAnchor ? undefined : "noopener noreferrer"}
                 className="openui-markdown-renderer-link"
                 {...rest}
               >
@@ -118,7 +128,7 @@ const SafeImageBlock = defineComponent({
         </div>
       );
     }
-    return <OpenUIImageBlock src={safeSrc} alt={props.alt ? String(props.alt) : undefined} />;
+    return <OpenUIImageBlock src={safeSrc} alt={String(props.alt ?? "")} />;
   },
 });
 
@@ -129,15 +139,67 @@ const SafeImageGallery = defineComponent({
   description: origComps.ImageGallery.description,
   component: (renderProps) => {
     const rawImages = Array.isArray(renderProps.props?.images) ? renderProps.props.images : [];
-    const safeImages = rawImages
-      .map((im: any) => ({ ...im, src: hugurSanitizeImageSrc(im?.src) }))
-      .filter((im: any) => !!im.src);
+    const safeImages: any[] = [];
+    const blockedAlts: string[] = [];
+    let blockedCount = 0;
+
+    for (const im of rawImages) {
+      const safeSrc = hugurSanitizeImageSrc(im?.src);
+      const desc = String(im?.alt ?? im?.details ?? "").trim();
+      if (safeSrc) {
+        safeImages.push({
+          ...im,
+          src: safeSrc,
+          alt: im?.alt != null ? String(im.alt) : desc,
+        });
+      } else {
+        blockedCount += 1;
+        if (desc) blockedAlts.push(desc);
+      }
+    }
+
     if (!safeImages.length) {
-      return <div className="hugur-openui-img-blocked">Images blocked or unavailable offline.</div>;
+      return (
+        <div className="hugur-openui-img-blocked">
+          Images blocked or unavailable offline
+          {blockedAlts.length ? `: ${blockedAlts.join(", ")}` : "."}
+        </div>
+      );
+    }
+    if (blockedCount > 0) {
+      return (
+        <div className="hugur-openui-gallery-wrap">
+          <OrigImageGalleryComp {...renderProps} props={{ ...renderProps.props, images: safeImages }} />
+          <div className="hugur-openui-img-blocked">
+            Blocked or unavailable images:{" "}
+            {blockedAlts.length ? blockedAlts.join(", ") : `${blockedCount} image(s)`}
+          </div>
+        </div>
+      );
     }
     return <OrigImageGalleryComp {...renderProps} props={{ ...renderProps.props, images: safeImages }} />;
   },
 });
+
+function renderBlockedImageTextFallback(props: any, large: boolean) {
+  const title = props?.title != null ? String(props.title).trim() : "";
+  const subtitle = props?.subtitle != null ? String(props.subtitle).trim() : "";
+  const altLabel = String(props?.alt || title || "image");
+  return (
+    <div
+      className={
+        "hugur-openui-img-blocked hugur-openui-img-text-fallback" +
+        (large ? " hugur-openui-img-text-fallback--large" : "")
+      }
+    >
+      <div className="hugur-openui-img-blocked-note">
+        Image blocked or unavailable offline: {altLabel}
+      </div>
+      {title ? <div className="hugur-openui-img-text-title">{title}</div> : null}
+      {subtitle ? <div className="hugur-openui-img-text-subtitle">{subtitle}</div> : null}
+    </div>
+  );
+}
 
 const OrigImageTextComp = origComps.ImageText.component;
 const SafeImageText = defineComponent({
@@ -146,7 +208,11 @@ const SafeImageText = defineComponent({
   description: origComps.ImageText.description,
   component: (renderProps) => {
     const safeSrc = hugurSanitizeImageSrc(renderProps.props?.src);
-    return <OrigImageTextComp {...renderProps} props={{ ...renderProps.props, src: safeSrc }} />;
+    if (!safeSrc) {
+      return renderBlockedImageTextFallback(renderProps.props, false);
+    }
+    const alt = String(renderProps.props?.alt ?? renderProps.props?.title ?? "");
+    return <OrigImageTextComp {...renderProps} props={{ ...renderProps.props, src: safeSrc, alt }} />;
   },
 });
 
@@ -157,7 +223,11 @@ const SafeImageTextLarge = defineComponent({
   description: origComps.ImageTextLarge.description,
   component: (renderProps) => {
     const safeSrc = hugurSanitizeImageSrc(renderProps.props?.src);
-    return <OrigImageTextLargeComp {...renderProps} props={{ ...renderProps.props, src: safeSrc }} />;
+    if (!safeSrc) {
+      return renderBlockedImageTextFallback(renderProps.props, true);
+    }
+    const alt = String(renderProps.props?.alt ?? renderProps.props?.title ?? "");
+    return <OrigImageTextLargeComp {...renderProps} props={{ ...renderProps.props, src: safeSrc, alt }} />;
   },
 });
 
@@ -184,7 +254,7 @@ const SafeCard = defineComponent({
   component: ({ props, renderNode }) => {
     const rawSources = Array.isArray(props.sources) ? props.sources : [];
     const safeSources = rawSources.map((s: any) => {
-      const cleaned = s?.url ? hugurSanitizeHref(s.url) : "#";
+      const cleaned = s?.url ? hugurSanitizeHref(s.url) : "";
       const titleStr = String(s?.title ?? "").trim();
       const sourceStr = String(s?.sourceName ?? "").trim();
       const hasRawHttp = Boolean(s?.url && typeof s.url === "string" && /^https?:\/\//i.test(s.url.trim()));
