@@ -18,22 +18,22 @@ RESEARCH_DIR = Path(__file__).resolve().parents[1]
 if str(RESEARCH_DIR) not in sys.path:
     sys.path.insert(0, str(RESEARCH_DIR))
 
-from thinking_engine import compute_adaptive_context_budget
-from thought_graph import SubconsciousBlackboard, ThoughtGraph
+from crash_reasoning_mcp import (
+    CRASH_SERVER_INFO,
+    MCP_PROTOCOL_VERSION,
+    CrashMCPServer,
+    CRASHTracker,
+    run_stdio_server,
+)
+from mcp_stdio_server import DEFAULT_MCP_PROTOCOL_VERSION, run_jsonrpc_stdio_loop
 from reasoning_engine import (
     InferenceScaler,
     RadialExplorer,
     ThinkToolsPipeline,
     TreeOfThoughtsEngine,
 )
-from crash_reasoning_mcp import (
-    CRASH_SERVER_INFO,
-    MCP_PROTOCOL_VERSION,
-    CRASHTracker,
-    CrashMCPServer,
-    run_stdio_server,
-)
-from mcp_stdio_server import DEFAULT_MCP_PROTOCOL_VERSION, run_jsonrpc_stdio_loop
+from thinking_engine import compute_adaptive_context_budget
+from thought_graph import SubconsciousBlackboard, ThoughtGraph
 
 
 class TestThoughtGraphAndContextBudget(unittest.TestCase):

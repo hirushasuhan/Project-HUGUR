@@ -14,8 +14,8 @@ if str(RESEARCH_DIR) not in sys.path:
     sys.path.insert(0, str(RESEARCH_DIR))
 
 import desktop_control as dc_mod
-from mcp_stdio_server import DEFAULT_MCP_PROTOCOL_VERSION, run_jsonrpc_stdio_loop
 import windows_mcp_server as wmcp
+from mcp_stdio_server import DEFAULT_MCP_PROTOCOL_VERSION, run_jsonrpc_stdio_loop
 
 
 class TestWindowsMCPServer(unittest.TestCase):
@@ -135,14 +135,16 @@ class TestWindowsMCPServer(unittest.TestCase):
         self.assertEqual(duck_resp["result"]["content"][0]["text"], "Error: dual-import denial")
 
         # Unexpected exception must still propagate
-        with patch.object(srv, "_call_tool", side_effect=RuntimeError("unexpected failure")):
-            with self.assertRaises(RuntimeError):
-                srv.handle_request({
-                    "jsonrpc": "2.0",
-                    "id": 24,
-                    "method": "tools/call",
-                    "params": {"name": "State-Tool", "arguments": {}},
-                })
+        with (
+            patch.object(srv, "_call_tool", side_effect=RuntimeError("unexpected failure")),
+            self.assertRaises(RuntimeError),
+        ):
+            srv.handle_request({
+                "jsonrpc": "2.0",
+                "id": 24,
+                "method": "tools/call",
+                "params": {"name": "State-Tool", "arguments": {}},
+            })
 
     def test_serve_stdio_parse_error_blank_lines_and_notifications(self) -> None:
         srv = wmcp.WindowsMCPServer(confirm=None)
