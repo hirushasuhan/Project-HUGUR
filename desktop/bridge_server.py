@@ -5056,20 +5056,45 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
             pass
 
-    def _read_json_body(self) -> Dict[str, Any]:
-        """Read and parse JSON body with FINDING-12 body size cap."""
+    def _read_json_body(self) -> Optional[Dict[str, Any]]:
+        """Read and parse JSON object body with FINDING-12 body size cap.
+
+        Returns ``{}`` when ``Content-Length`` is missing or ``0``.
+        Sends an HTTP 413/400 error response and returns ``None`` on rejected
+        or malformed payloads so callers stop route dispatch immediately.
+        """
+        raw_len = self.headers.get("Content-Length")
+        if raw_len is None:
+            return {}
         try:
-            length = int(self.headers.get("Content-Length", 0))
-            if length > _MAX_REQUEST_BODY:
-                self._send_error_response(413, "Payload Too Large")
-                return {}
-            if length > 0:
-                self._body_drained = True
-                raw = self.rfile.read(length).decode("utf-8")
-                return json.loads(raw)
-        except Exception:
-            _log.debug('PAIBridgeHandler._read_json_body (line 4344) suppressed exception', exc_info=True)
-        return {}
+            length = int(raw_len)
+        except (TypeError, ValueError):
+            self._send_error_response(400, "Invalid Content-Length")
+            return None
+        if length < 0:
+            self._send_error_response(400, "Invalid Content-Length")
+            return None
+        if length > _MAX_REQUEST_BODY:
+            self._send_error_response(413, "Payload Too Large")
+            return None
+        if length == 0:
+            return {}
+        try:
+            self._body_drained = True
+            raw = self.rfile.read(length).decode("utf-8")
+            parsed = json.loads(raw)
+        except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+            _log.debug("PAIBridgeHandler._read_json_body invalid JSON payload: %s", exc)
+            self._send_error_response(400, "Invalid JSON payload")
+            return None
+        except OSError as exc:
+            _log.debug("PAIBridgeHandler._read_json_body failed to read body: %s", exc)
+            self._send_error_response(400, "Failed to read request body")
+            return None
+        if not isinstance(parsed, dict):
+            self._send_error_response(400, "JSON body must be an object")
+            return None
+        return parsed
 
     def do_GET(self) -> None:
         if not self._validate_request():
@@ -5598,6 +5623,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             if not self._validate_api_token():
                 return
         body = self._read_json_body()
+        if body is None:
+            return
         if path.startswith("/api/sessions/") and "/turns/" in path:
             self._handle_session_turn_patch(path, body)
         else:
@@ -5759,6 +5786,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             if not self._validate_api_token():
                 return
         body = self._read_json_body()
+        if body is None:
+            return
 
         # 1. Chat Completion & Grounding
         if path == "/api/chat":
@@ -8335,19 +8364,52 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             }
             _store_team_run_snapshot(run_id, payload)
             if cowork_task_id:
-                artifacts = list((res.get("code_updates") or {}).keys())
-                if ok_sprint:
-                    _cowork_orchestrator.complete_task(
+                try:
+                    code_updates = res.get("code_updates")
+                    artifacts = list(code_updates.keys()) if isinstance(code_updates, dict) else []
+                    if ok_sprint:
+                        deliverables: List[Dict[str, str]] = [
+                            {
+                                "name": os.path.basename(str(art).replace("\\", "/")) or str(art),
+                                "path": str(art),
+                                "type": "file",
+                            }
+                            for art in artifacts
+                        ]
+                        qa_verdict_raw = str(res.get("qa_verdict") or "").strip()
+                        qa_first_line = next(
+                            (line.strip() for line in qa_verdict_raw.splitlines() if line.strip()),
+                            "",
+                        )
+                        if len(qa_first_line) > 160:
+                            qa_first_line = qa_first_line[:157] + "..."
+                        qa_status = (qa_first_line or "QA verification completed").rstrip(".")
+                        summary = (
+                            f"Sprint completed with {len(artifacts)} file artifact(s). "
+                            f"QA status: {qa_status}."
+                        )
+                        _cowork_orchestrator.complete_task(
+                            cowork_task_id,
+                            summary=summary,
+                            deliverables=deliverables,
+                        )
+                    else:
+                        _cowork_orchestrator.update_task_progress(
+                            cowork_task_id,
+                            message=f"Sprint ended with status {payload['status']}: {res.get('error') or 'aborted'}",
+                            sender="Project Manager",
+                        )
+                except Exception as exc:
+                    _log.warning(
+                        "[TeamSprint:%s] Post-sprint Cowork update failed for task %s: %s",
+                        run_id,
                         cowork_task_id,
-                        artifacts=artifacts if artifacts else ["Deliverables WBS Plan", "QA Verdict"],
-                        verified=["QA Architecture Review & Code Verification"],
-                        handoff_notes=f"Sprint completed with {len(artifacts)} file artifact(s).",
+                        exc,
+                        exc_info=True,
                     )
-                else:
-                    _cowork_orchestrator.update_task_progress(
-                        cowork_task_id,
-                        message=f"Sprint ended with status {payload['status']}: {res.get('error') or 'aborted'}",
-                        sender="Project Manager",
+                    append_log(
+                        f"[TeamSprint:{run_id}] Post-sprint Cowork update failed for task {cowork_task_id}: "
+                        f"{type(exc).__name__}: {exc}"
                     )
             return payload
 
