@@ -115,6 +115,26 @@ class TestBridgeTokenAuthAndNetworkSecurity(unittest.TestCase):
             content = resp.read().decode("utf-8")
             self.assertIn("HUGUR Studio", content)
 
+    def test_served_html_includes_strict_csp_header(self):
+        for route in ("/", "/index.html"):
+            req = urllib.request.Request(f"{self.base_url}{route}")
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                csp = resp.headers.get("Content-Security-Policy")
+                self.assertIsNotNone(csp, f"Missing Content-Security-Policy header on {route}")
+                directives = {}
+                for part in csp.split(";"):
+                    tokens = part.strip().split()
+                    if tokens:
+                        directives[tokens[0].lower()] = tokens[1:]
+                self.assertEqual(directives.get("script-src"), ["'self'"])
+                self.assertNotIn("'unsafe-inline'", directives.get("script-src", []))
+                self.assertNotIn("'unsafe-eval'", directives.get("script-src", []))
+                self.assertIn("'self'", directives.get("default-src", []))
+                self.assertIn("'unsafe-inline'", directives.get("style-src", []))
+                self.assertIn("http://127.0.0.1:*", directives.get("connect-src", []))
+                self.assertIn("ws://127.0.0.1:*", directives.get("connect-src", []))
+
     def test_mismatched_host_header_rejected_with_403(self):
         req = urllib.request.Request(
             f"{self.base_url}/api/models/recommended",
@@ -1543,6 +1563,88 @@ process.stdout.write(cards[0].innerHTML);
         self.assertNotIn('data-canary="1"', rendered_html)
         self.assertNotIn("function toString", rendered_html)
         self.assertNotIn("<img src=x", rendered_html)
+
+    def test_open_software_update_modal_escapes_release_notes_html(self):
+        import shutil
+        import subprocess
+
+        app_js = (REPO_ROOT / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
+        self.assertIn("let htmlNotes = escapeHtml(relNotes)", app_js)
+        self.assertNotIn("let htmlNotes = relNotes\n", app_js)
+
+        node_bin = shutil.which("node")
+        if not node_bin:
+            return
+
+        js_harness = r"""
+const fs = require('fs');
+const vm = require('vm');
+const src = fs.readFileSync(process.argv[1], 'utf8');
+const escMatch = src.match(/function escapeHtml\(text\)\s*\{[\s\S]*?\n\}/);
+const modalMatch = src.match(/function openSoftwareUpdateModal\(\)\s*\{[\s\S]*?\n\}/);
+if (!escMatch || !modalMatch) {
+  throw new Error('Could not extract escapeHtml or openSoftwareUpdateModal');
+}
+const elements = {};
+function mkEl() {
+  return {
+    textContent: '',
+    innerHTML: '',
+    title: '',
+    disabled: false,
+    classList: { add() {}, remove() {} },
+  };
+}
+const ids = [
+  'update-modal',
+  'modal-curr-ver',
+  'modal-target-ver',
+  'modal-rel-name',
+  'modal-rel-date',
+  'modal-rel-size',
+  'modal-release-notes-content',
+  'update-modal-title-text',
+  'btn-modal-download',
+  'btn-modal-restart',
+  'modal-download-progress-box',
+];
+for (const id of ids) elements[id] = mkEl();
+const canary = '<div data-canary="release-notes-html-injection">marker</div>';
+const sandbox = {
+  document: { getElementById: (id) => elements[id] || null },
+  window: { __pai_active_version: '1.5.4-beta.1' },
+  applyUpdateVerificationUI: () => {},
+  currentCachedUpdate: {
+    latest_version: '1.6.0',
+    current_version: '1.5.4-beta.1',
+    release_name: 'HUGUR AI v1.6.0',
+    release_notes: `### What's New & Fixed\n- Upgrade **v1.5 -> v1.6** safely\n- ${canary}`,
+  },
+  updatePollingTimer: null,
+};
+vm.runInNewContext(`${escMatch[0]}\n${modalMatch[0]}\nopenSoftwareUpdateModal();`, sandbox);
+process.stdout.write(elements['modal-release-notes-content'].innerHTML);
+"""
+        proc = subprocess.run(
+            [node_bin, "-e", js_harness, str(REPO_ROOT / "desktop" / "ui" / "app.js")],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=True,
+        )
+        rendered_html = proc.stdout
+        # Canary tag must be HTML-escaped (no raw injection)
+        self.assertNotIn('<div data-canary="release-notes-html-injection">', rendered_html)
+        self.assertIn(
+            "&lt;div data-canary=&quot;release-notes-html-injection&quot;&gt;marker&lt;/div&gt;",
+            rendered_html,
+        )
+        # Markdown formatting must still work without double-escaping entities
+        self.assertIn("<h4 ", rendered_html)
+        self.assertIn("What&#039;s New &amp; Fixed</h4>", rendered_html)
+        self.assertIn("<strong>v1.5 -&gt; v1.6</strong>", rendered_html)
+        self.assertNotIn("&amp;amp;", rendered_html)
+        self.assertNotIn("&amp;gt;", rendered_html)
 
 
 class TestOllamaLifecycleDelegation(unittest.TestCase):
