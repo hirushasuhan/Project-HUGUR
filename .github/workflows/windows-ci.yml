@@ -9,6 +9,7 @@ on:
 jobs:
   python-research:
     runs-on: windows-latest
+    timeout-minutes: 30
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -44,6 +45,7 @@ jobs:
           python tools/ci_gate_runner.py sandbox-suite
 
       - name: Execute M2a Adversarial Containment Matrix on Windows CI
+        timeout-minutes: 10
         working-directory: research
         run: |
           python run_m2a_matrix.py
@@ -140,12 +142,14 @@ jobs:
 
       - name: Verify Ingestion & Raw Transport (live network - informational, must not block merges)
         continue-on-error: true
+        timeout-minutes: 2
         working-directory: research
         run: |
           python main.py --ask "Summarize" --topic "Rust (programming language)" --transport raw
 
   rust-core:
     runs-on: windows-latest
+    timeout-minutes: 35
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -241,6 +245,7 @@ jobs:
 
   linux-portability:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -278,6 +283,7 @@ jobs:
           python tools/ci_gate_runner.py sandbox-suite
 
       - name: Execute M2a Adversarial Containment Matrix on Linux CI
+        timeout-minutes: 10
         working-directory: research
         run: |
           python run_m2a_matrix.py || { echo '=== M2A MATRIX EXECUTION LOG ON FAILURE ==='; cat ../docs/evidence/m2a_sandbox_raw.log 2>/dev/null || true; exit 1; }
@@ -388,6 +394,7 @@ jobs:
 
   packaging-ci:
     runs-on: windows-latest
+    timeout-minutes: 30
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -415,14 +422,16 @@ jobs:
           cargo build --release --bin pai-core --bin hugur-core --bin pai-launcher
 
       - name: Ensure Inno Setup Compiler
+        timeout-minutes: 5
         run: |
           if (-not (Get-Command ISCC.exe -ErrorAction SilentlyContinue) -and -not (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) {
-            choco install innosetup -y --no-progress
+            choco install innosetup -y --no-progress --execution-timeout=300
           } else {
             Write-Host "Inno Setup compiler already installed."
           }
 
       - name: Download and Verify Pinned Embeddable Python Zip
+        timeout-minutes: 5
         run: |
           python -c "
           import hashlib, json, os, tempfile, urllib.request
@@ -433,7 +442,13 @@ jobs:
           expected_sha = pins['sha256'].lower()
           dest = Path(tempfile.gettempdir()) / f'python-{version}-embed-amd64.zip'
           print(f'Downloading {url} -> {dest}')
-          urllib.request.urlretrieve(url, dest)
+          try:
+              with urllib.request.urlopen(url, timeout=60) as resp, open(dest, 'wb') as out:
+                  while chunk := resp.read(65536):
+                      out.write(chunk)
+          except Exception:
+              dest.unlink(missing_ok=True)
+              raise
           h = hashlib.sha256()
           with open(dest, 'rb') as f:
               while chunk := f.read(65536):
@@ -446,10 +461,19 @@ jobs:
           "
 
       - name: Build Rust Standalone Launcher (dist/bin/pai.exe)
+        timeout-minutes: 10
         run: |
           python -c "
           import subprocess, sys
-          proc = subprocess.run([sys.executable, 'packaging/build_launcher.py', '--out', 'dist/bin/pai.exe'], capture_output=True, text=True)
+          try:
+              proc = subprocess.run([sys.executable, 'packaging/build_launcher.py', '--out', 'dist/bin/pai.exe'], capture_output=True, text=True, timeout=600)
+          except subprocess.TimeoutExpired as exc:
+              if exc.stdout:
+                  print(exc.stdout if isinstance(exc.stdout, str) else exc.stdout.decode('utf-8', errors='replace'), end='')
+              if exc.stderr:
+                  print(exc.stderr if isinstance(exc.stderr, str) else exc.stderr.decode('utf-8', errors='replace'), end='', file=sys.stderr)
+              print('::error title=build_launcher timed out::packaging/build_launcher.py exceeded 600s timeout')
+              sys.exit(124)
           if proc.stdout:
               print(proc.stdout, end='')
           if proc.stderr:
