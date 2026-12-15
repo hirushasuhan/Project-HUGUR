@@ -1256,6 +1256,24 @@ def generate_image_cloud(
         msg = re.sub(r"(?:[A-Za-z]:)?(?:\\\\|/)?(?:Users|home)(?:\\\\|/)[^\\\\/\s]+", "<user>", msg)
         return msg[:180]
 
+    def _decode_and_reencode_image_b64(raw_b64: Any) -> Tuple[bytes, str]:
+        if not isinstance(raw_b64, str):
+            raise ValueError("Image base64 payload must be a string")
+        cleaned = re.sub(r"[ \t\r\n]+", "", raw_b64)
+        if not cleaned:
+            raise ValueError("Empty image base64 payload")
+        img_bytes = base64.b64decode(cleaned, validate=True)
+        if img_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+            mime = "image/png"
+        elif img_bytes.startswith(b"\xff\xd8\xff"):
+            mime = "image/jpeg"
+        elif len(img_bytes) >= 12 and img_bytes.startswith(b"RIFF") and img_bytes[8:12] == b"WEBP":
+            mime = "image/webp"
+        else:
+            raise ValueError("Decoded payload does not match PNG, JPEG, or WebP magic bytes")
+        canonical_b64 = base64.b64encode(img_bytes).decode("ascii")
+        return img_bytes, f"data:{mime};base64,{canonical_b64}"
+
     # 1. Try Gemini Imagen
     if key and endpoint and _is_gemini_endpoint(endpoint):
         try:
@@ -1281,10 +1299,8 @@ def generate_image_cloud(
                     data = json.loads(raw_resp.decode("utf-8"))
                     preds = data.get("predictions", [])
                     if preds and "bytesBase64Encoded" in preds[0]:
-                        b64_data = preds[0]["bytesBase64Encoded"]
-                        img_bytes = base64.b64decode(b64_data)
+                        img_bytes, data_uri = _decode_and_reencode_image_b64(preds[0]["bytesBase64Encoded"])
                         out_file.write_bytes(img_bytes)
-                        data_uri = f"data:image/png;base64,{b64_data}"
                         return True, data_uri, str(out_file), filename
         except Exception as exc:
             backend_errors.append(f"Gemini Imagen: {_sanitize_err_msg(exc)}")
@@ -1316,10 +1332,8 @@ def generate_image_cloud(
                 if items:
                     first = items[0]
                     if "b64_json" in first:
-                        b64_data = first["b64_json"]
-                        img_bytes = base64.b64decode(b64_data)
+                        img_bytes, data_uri = _decode_and_reencode_image_b64(first["b64_json"])
                         out_file.write_bytes(img_bytes)
-                        data_uri = f"data:image/png;base64,{b64_data}"
                         return True, data_uri, str(out_file), filename
                     elif "url" in first:
                         img_url = str(first["url"]).strip()
@@ -1387,9 +1401,9 @@ def generate_image_cloud(
                     cf_json = json.loads(raw_cf.decode("utf-8", errors="replace"))
                     b64_cf = (cf_json.get("result") or {}).get("image")
                     if b64_cf:
-                        img_bytes = base64.b64decode(b64_cf)
+                        img_bytes, data_uri = _decode_and_reencode_image_b64(b64_cf)
                         out_file.write_bytes(img_bytes)
-                        return True, f"data:image/png;base64,{b64_cf}", str(out_file), filename
+                        return True, data_uri, str(out_file), filename
         except Exception as exc:
             backend_errors.append(f"Cloudflare: {_sanitize_err_msg(exc)}")
 
@@ -1481,8 +1495,9 @@ def generate_image_cloud(
                                     with _guarded_urlopen(img_dl_req, timeout=25.0, allow_private=False) as img_r:
                                         img_bytes, img_trunc = _read_bounded(img_r, 16 * 1024 * 1024)
                                 else:
-                                    img_bytes = base64.b64decode(img_ref)
-                                    img_trunc = False
+                                    img_bytes, data_uri = _decode_and_reencode_image_b64(img_ref)
+                                    out_file.write_bytes(img_bytes)
+                                    return True, data_uri, str(out_file), filename
                                 if not img_trunc and (
                                     img_bytes.startswith(b"\x89PNG\r\n\x1a\n")
                                     or img_bytes.startswith(b"\xff\xd8\xff")
@@ -1507,10 +1522,8 @@ def generate_image_cloud(
                     continue
                 sd_data = json.loads(raw_sd.decode("utf-8"))
                 if "images" in sd_data and sd_data["images"]:
-                    b64_data = sd_data["images"][0]
-                    img_bytes = base64.b64decode(b64_data)
+                    img_bytes, data_uri = _decode_and_reencode_image_b64(sd_data["images"][0])
                     out_file.write_bytes(img_bytes)
-                    data_uri = f"data:image/png;base64,{b64_data}"
                     return True, data_uri, str(out_file), filename
         except Exception:
             pass
