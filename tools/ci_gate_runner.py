@@ -64,6 +64,8 @@ FULL_SUITE_ALLOWED_SKIPS: Dict[str, Tuple[str, ...]] = {
         "POSIX symlink test runs on Linux/POSIX",
         "POSIX process-group teardown test requires POSIX",
         "Linux root drive check",
+        "POSIX live process teardown test",
+        "POSIX parent-PID watchdog test",
     ),
     "linux": (
         "Win32 sandbox tests run only on Windows",

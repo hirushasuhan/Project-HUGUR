@@ -400,10 +400,13 @@ def solve_optimal_runtime_profile(
     primary_gpu = gpus[0] if gpus else None
 
     raw_phys_avail = mem.get("avail_phys_mb")
-    phys_avail_mb = float(raw_phys_avail) if raw_phys_avail is not None else 4096.0
+    phys_avail_mb = max(0.0, float(raw_phys_avail)) if raw_phys_avail is not None else 0.0
     commit_total_mb = mem.get("commit_total_mb")
     commit_limit_mb = mem.get("commit_limit_mb")
-    commit_free_mb = float(commit_limit_mb - commit_total_mb) if (commit_limit_mb and commit_total_mb is not None) else phys_avail_mb * 1.25
+    if commit_limit_mb is not None and commit_total_mb is not None:
+        commit_free_mb = max(0.0, float(commit_limit_mb) - float(commit_total_mb))
+    else:
+        commit_free_mb = phys_avail_mb * 1.25
     effective_ram_mb = max(0.0, min(phys_avail_mb, commit_free_mb))
 
     vram_free_mb = 0.0
