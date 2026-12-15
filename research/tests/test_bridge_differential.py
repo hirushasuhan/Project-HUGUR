@@ -1205,6 +1205,58 @@ class TestBridgeDifferential(unittest.TestCase):
             pai_core_bridge.PAI_USE_RUST_CORE = False
             pai_core_bridge.reset_shadow_discrepancies()
 
+    def test_bridge_multiline_ndjson_and_pretty_printed_json(self):
+        """Verifies pai-core --bridge handles multi-line NDJSON batches, blank lines, per-line errors, and pretty-printed JSON."""
+        binary = find_core_binary()
+
+        # 1. Multi-line NDJSON batch with blank lines and one malformed record
+        ndjson_payload = (
+            '{"op": "handshake"}\n'
+            '\n'
+            '{malformed json\n'
+            '{"op": "is_secret_file", "path": ".env"}\n'
+        ).encode("utf-8")
+        proc = subprocess.run(
+            [binary, "--bridge"],
+            input=ndjson_payload,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
+            timeout=10,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", errors="replace"))
+        out_lines = [line for line in proc.stdout.decode("utf-8").splitlines() if line.strip()]
+        self.assertEqual(len(out_lines), 3, f"Expected 3 NDJSON responses, got: {out_lines}")
+
+        r0 = json.loads(out_lines[0])
+        self.assertEqual(r0["status"], "ok")
+        self.assertEqual(r0["result"]["protocol_version"], 1)
+
+        r1 = json.loads(out_lines[1])
+        self.assertEqual(r1["status"], "error")
+        self.assertEqual(r1["error_type"], "JsonParseError")
+
+        r2 = json.loads(out_lines[2])
+        self.assertEqual(r2["status"], "ok")
+        self.assertIs(r2["result"], True)
+
+        # 2. Single pretty-printed JSON object
+        pretty_payload = json.dumps({"op": "is_secret_file", "path": ".env"}, indent=2).encode("utf-8")
+        proc_pretty = subprocess.run(
+            [binary, "--bridge"],
+            input=pretty_payload,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
+            timeout=10,
+        )
+        self.assertEqual(proc_pretty.returncode, 0, proc_pretty.stderr.decode("utf-8", errors="replace"))
+        pretty_lines = [line for line in proc_pretty.stdout.decode("utf-8").splitlines() if line.strip()]
+        self.assertEqual(len(pretty_lines), 1, f"Expected 1 response, got: {pretty_lines}")
+        rp = json.loads(pretty_lines[0])
+        self.assertEqual(rp["status"], "ok")
+        self.assertIs(rp["result"], True)
+
 
 if __name__ == "__main__":
     unittest.main()
