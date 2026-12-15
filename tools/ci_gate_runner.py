@@ -51,6 +51,7 @@ DEFAULT_MIN_TESTS: Dict[str, Dict[str, int]] = {
 FULL_SUITE_ALLOWED_SKIPS: Dict[str, Tuple[str, ...]] = {
     "win32": (
         "Linux sandbox tests run only on Linux",
+        "Linux sandbox unit tests run only on Linux",
         "symlinks need privileges on Windows",
         "symlink creation needs privileges on Windows",
         "Symlinks require privilege on Windows",
@@ -60,6 +61,8 @@ FULL_SUITE_ALLOWED_SKIPS: Dict[str, Tuple[str, ...]] = {
         "needs a non-root POSIX user",
         "mklink /J not permitted in current environment",
         "mklink /J failed",
+        "POSIX live process teardown test",
+        "POSIX parent-PID watchdog test",
     ),
     "linux": (
         "Win32 sandbox tests run only on Windows",
