@@ -22,6 +22,12 @@ from typing import Any, Dict, List, Optional, Tuple
 
 
 _MAX_UNCOMPRESSED_ZIP_BYTES = 250 * 1024 * 1024  # 250 MiB zip-bomb cap
+_STRICT_SEMVER_RE = re.compile(r"\A[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?\Z")
+
+
+def _is_valid_semver(v: Any) -> bool:
+    """Return True only for strict SemVer strings without path traversal or injection characters."""
+    return isinstance(v, str) and ".." not in v and bool(_STRICT_SEMVER_RE.fullmatch(v))
 
 
 def _log_update(msg: str) -> None:
@@ -371,7 +377,15 @@ def check_and_apply_pending() -> bool:
             pass
         return False
 
-    target_version = str(data.get("target_version", "1.5.0-beta.3")).strip()
+    raw_target = data.get("target_version")
+    if not _is_valid_semver(raw_target):
+        _log_update(f"[REJECTED] Invalid target_version in pending_update.json: {raw_target!r}")
+        try:
+            pending_file.unlink()
+        except Exception:
+            pass
+        return False
+    target_version = raw_target
     staged_path = data.get("staged_path")
     manifest_path = data.get("manifest_path")
     signature_path = data.get("signature_path")
@@ -388,7 +402,14 @@ def check_and_apply_pending() -> bool:
             pass
         return False
 
-    require_signed = os.environ.get("PAI_REQUIRE_SIGNED_UPDATE", "").strip() == "1"
+    # Mandatory Ed25519 signature verification by default.
+    # Unsigned fallback is only permitted under an explicit non-production developer override.
+    allow_unsigned_dev = (
+        os.environ.get("PAI_REQUIRE_SIGNED_UPDATE", "").strip() != "1"
+        and os.environ.get("PAI_ALLOW_UNSIGNED_DEV_UPDATE", "").strip() == "1"
+        and os.environ.get("PAI_ENV", "").strip().lower() in ("dev", "development", "test")
+    )
+    require_signed = not allow_unsigned_dev
     trust_root = _find_trust_root(pai_dir)
 
     # Reject missing staged zips unless this is explicitly a simulated developer flow
@@ -409,9 +430,8 @@ def check_and_apply_pending() -> bool:
         return True
 
     # Cryptographic verification:
-    # - Always run full Ed25519 + Constitution check if manifest.sig exists (in staged package or signature_path)
-    #   or if PAI_REQUIRE_SIGNED_UPDATE=1.
-    # - For CI-built GitHub release archives without manifest.sig, enforce SHA-256 + manifest size + archive safety.
+    # - Always enforce full Ed25519 + Constitution check via Updater.verify_release by default.
+    # - Unsigned zip fallback is disabled unless an explicit non-production developer override is active.
     has_signature = bool(signature_path and os.path.isfile(str(signature_path)))
     if is_dir and (Path(staged_path) / "manifest.sig").is_file():
         has_signature = True
@@ -461,8 +481,8 @@ def check_and_apply_pending() -> bool:
             except Exception:
                 pass
             return False
-    elif is_zip:
-        # GitHub CI release archive verification: require SHA-256 and/or manifest.json match
+    elif is_zip and allow_unsigned_dev:
+        # Explicit non-production developer override: require SHA-256 and/or manifest.json match
         if not expected_sha256 and not (manifest_path and os.path.isfile(str(manifest_path))):
             _log_update("[REJECTED] Update archive lacks both SHA-256 digest and Ed25519 signature.")
             try:
@@ -602,6 +622,8 @@ def _finalize_version_metadata(
     staged_path: Optional[str],
 ) -> None:
     """Updates VERSION files, PAI_CURRENT_VERSION constants, releases/current.json, and temp artifacts."""
+    if not _is_valid_semver(clean_v):
+        raise ValueError(f"Invalid target version: {clean_v!r}")
     for v_dir in [pai_dir / "ui", pai_dir]:
         if v_dir == pai_dir or v_dir.is_dir():
             try:

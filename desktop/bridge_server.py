@@ -3678,6 +3678,42 @@ def get_pai_version() -> str:
     return PAI_CURRENT_VERSION
 
 
+_STRICT_SEMVER_RE = re.compile(r"\A[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?\Z")
+_TRUSTED_UPDATE_RELEASE_HOSTS = frozenset({
+    "github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+})
+_MAX_UPDATE_ZIP_BYTES = 250 * 1024 * 1024
+
+
+def _validate_strict_semver(version: Any) -> str:
+    """Validate that a release version string strictly matches SemVer without path/injection characters."""
+    if not isinstance(version, str) or ".." in version or not _STRICT_SEMVER_RE.fullmatch(version):
+        raise ValueError(f"Invalid target_version: {version!r}")
+    return version
+
+
+class _PinnedReleaseRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """HTTP redirect handler that enforces trusted HTTPS release host checks on every redirect hop."""
+
+    def __init__(self, validator):
+        super().__init__()
+        self._validator = validator
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved = urllib.parse.urljoin(req.full_url, newurl)
+        self._validator(resolved, label="update redirect URL")
+        new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new_req is not None:
+            orig_parsed = urllib.parse.urlparse(req.full_url)
+            new_parsed = urllib.parse.urlparse(resolved)
+            if (orig_parsed.scheme.lower(), orig_parsed.netloc.lower()) != (new_parsed.scheme.lower(), new_parsed.netloc.lower()):
+                for hdr in ("Authorization", "Proxy-Authorization", "Cookie"):
+                    new_req.remove_header(hdr)
+        return new_req
+
+
 class PAIUpdateManager:
     """Manages update discovery, background downloads, cryptographic staging, and rollback."""
 
@@ -3733,6 +3769,115 @@ class PAIUpdateManager:
         except ImportError:
             from net_guard import build_safe_opener as _ng_build_safe_opener
         return _ng_build_safe_opener(allow_private=False)
+
+    def _validate_trusted_release_url(self, target_url: str, label: str = "update URL") -> urllib.parse.ParseResult:
+        """Require HTTPS on an allowlisted release host and pass net_guard SSRF validation."""
+        if not isinstance(target_url, str) or not target_url.strip():
+            raise ValueError(f"Missing {label}")
+        parsed = urllib.parse.urlparse(target_url)
+        if parsed.scheme.lower() != "https":
+            raise ValueError(f"Non-HTTPS {label} rejected: {parsed.scheme or 'missing'}")
+        if parsed.username is not None or parsed.password is not None:
+            raise ValueError(f"Credentials in {label} rejected")
+        if parsed.port not in (None, 443):
+            raise ValueError(f"Non-standard port in {label} rejected: {parsed.port}")
+        host = (parsed.hostname or "").lower().rstrip(".")
+        if host not in _TRUSTED_UPDATE_RELEASE_HOSTS:
+            raise ValueError(f"Untrusted {label} host rejected: {host or 'missing'}")
+        self._validate_update_url(target_url)
+        return parsed
+
+    def _open_trusted_release_url(self, req: urllib.request.Request, timeout: float = 10.0):
+        """Open a release URL while enforcing HTTPS host pinning on initial URL and all redirect hops."""
+        self._validate_trusted_release_url(req.full_url)
+        opener = urllib.request.build_opener(
+            _PinnedReleaseRedirectHandler(self._validate_trusted_release_url)
+        )
+        return opener.open(req, timeout=timeout)
+
+    def _resolve_install_dir(self) -> Path:
+        local_app = os.environ.get("LOCALAPPDATA", "")
+        if local_app:
+            hugur_prog = Path(local_app) / "Programs" / "HUGUR"
+            pai_prog = Path(local_app) / "Programs" / "PAI"
+            if hugur_prog.is_dir():
+                return hugur_prog
+            if pai_prog.is_dir():
+                return pai_prog
+            return hugur_prog
+        return Path(__file__).resolve().parent.parent
+
+    def _find_trust_root(self, pai_dir: Path) -> Optional[Path]:
+        candidates = [
+            pai_dir / "research",
+            pai_dir,
+            Path(__file__).resolve().parent.parent / "research",
+            Path(__file__).resolve().parent.parent,
+        ]
+        for cand in candidates:
+            if (cand / "trust.json").is_file():
+                return cand
+        return None
+
+    def _validate_zip_safety(self, zf) -> None:
+        import stat as _stat
+        total_size = 0
+        for member in zf.namelist():
+            norm = member.replace("\\", "/")
+            if ".." in norm.split("/") or norm.startswith("/") or re.match(r"^[A-Za-z]:", norm):
+                raise ValueError(f"Illegal traversal entry in update archive: {member}")
+            info = zf.getinfo(member)
+            if (info.external_attr >> 16) & _stat.S_IFLNK == _stat.S_IFLNK:
+                raise ValueError(f"Symlink rejected in update archive: {member}")
+            total_size += max(0, int(info.file_size))
+            if total_size > _MAX_UPDATE_ZIP_BYTES:
+                raise ValueError(f"Update archive exceeds uncompressed size cap ({total_size} > {_MAX_UPDATE_ZIP_BYTES})")
+
+    def _verify_staged_release_signature(
+        self,
+        pkg_path: str,
+        manifest_local_path: Optional[str],
+        sig_local_path: Optional[str],
+    ) -> None:
+        """Require manifest.json + manifest.sig (external or embedded) and verify Ed25519 against trust.json."""
+        import zipfile as _zipfile
+
+        with _zipfile.ZipFile(pkg_path, "r") as zf_probe:
+            self._validate_zip_safety(zf_probe)
+            members = set(zf_probe.namelist())
+
+        has_sig = bool(sig_local_path and os.path.isfile(sig_local_path)) or ("manifest.sig" in members)
+        has_manifest = bool(manifest_local_path and os.path.isfile(manifest_local_path)) or ("manifest.json" in members)
+        if not has_manifest:
+            raise ValueError("Update rejected: missing manifest.json")
+        if not has_sig:
+            raise ValueError("Update rejected: missing manifest.sig Ed25519 signature")
+
+        pai_dir = self._resolve_install_dir()
+        trust_root = self._find_trust_root(pai_dir)
+        if not trust_root:
+            raise ValueError("Update rejected: trust.json trust root not found")
+
+        try:
+            from research.updater import Updater as _Updater
+        except ImportError:
+            from updater import Updater as _Updater
+
+        try:
+            from desktop.apply_pending_update import _extract_zip_bounded as _extract_update_zip_bounded
+        except ImportError:
+            from apply_pending_update import _extract_zip_bounded as _extract_update_zip_bounded
+
+        updater = _Updater(str(trust_root), str(pai_dir), product="pai-desktop")
+        with tempfile.TemporaryDirectory(prefix="pai_verify_") as verify_tmp:
+            with _zipfile.ZipFile(pkg_path, "r") as zf:
+                self._validate_zip_safety(zf)
+                _extract_update_zip_bounded(zf, Path(verify_tmp), max_bytes=_MAX_UPDATE_ZIP_BYTES)
+            if sig_local_path and os.path.isfile(sig_local_path) and not (Path(verify_tmp) / "manifest.sig").is_file():
+                shutil.copy2(sig_local_path, Path(verify_tmp) / "manifest.sig")
+            if manifest_local_path and os.path.isfile(manifest_local_path) and not (Path(verify_tmp) / "manifest.json").is_file():
+                shutil.copy2(manifest_local_path, Path(verify_tmp) / "manifest.json")
+            updater.verify_release(verify_tmp, check_rollback=True)
 
     def _fetch_github_releases_atom_fallback(self, channel: str, max_bytes: int = 2 * 1024 * 1024) -> List[Dict[str, Any]]:
         """Rate-limit-free fallback reading public GitHub Atom feed & expanded_assets HTML (T28 hardened)."""
@@ -4157,7 +4302,13 @@ class PAIUpdateManager:
                 if self.cached_update_info.get("is_simulated"):
                     is_simulated = True
 
-            target_version = target_version or "1.3.0"
+            if target_version is None:
+                target_version = "1.3.0"
+            try:
+                target_version = _validate_strict_semver(target_version)
+            except ValueError as ver_err:
+                return {"success": False, "error": str(ver_err), "status": "error"}
+
             total_b = 68420112 if is_simulated else (self.cached_update_info.get("size_bytes", 2300998) if self.cached_update_info else 2300998)
 
             self.download_state.update({
@@ -4212,22 +4363,17 @@ class PAIUpdateManager:
                         self.download_state["staged_path"] = f"%LOCALAPPDATA%\\Programs\\PAI\\releases\\v{target_version}"
                     append_log(f"[Updater] Simulated update package v{target_version} staged.")
                 else:
-                    # Validate download, manifest, and signature URLs before any outbound connection
-                    parsed_dl = urllib.parse.urlparse(download_url)
-                    if parsed_dl.scheme.lower() not in ("https", "http"):
-                        raise ValueError(f"Unsupported update URL scheme: {parsed_dl.scheme}")
+                    # Validate download, manifest, and signature URLs against HTTPS trusted release host allowlist
                     try:
-                        self._validate_update_url(download_url)
-                        if manifest_url:
-                            self._validate_update_url(str(manifest_url))
-                        if signature_url:
-                            self._validate_update_url(str(signature_url))
+                        parsed_dl = self._validate_trusted_release_url(download_url, label="download URL")
+                        if manifest_url is not None and str(manifest_url).strip() != "":
+                            self._validate_trusted_release_url(str(manifest_url), label="manifest URL")
+                        if signature_url is not None and str(signature_url).strip() != "":
+                            self._validate_trusted_release_url(str(signature_url), label="signature URL")
                     except Exception as url_err:
                         raise ValueError(f"Blocked unsafe update URL: {url_err}") from url_err
 
-                    safe_opener = self._build_update_opener()
-
-                    # Real network stream download with resilient pause, cancel, and SHA-256 verification
+                    # Real network stream download with resilient pause, cancel, SHA-256, and Ed25519 verification
                     temp_dir = tempfile.mkdtemp(prefix="pai_update_")
                     pkg_path = os.path.join(temp_dir, f"payload-{target_version}.zip")
                     manifest_local_path = None
@@ -4236,62 +4382,60 @@ class PAIUpdateManager:
                     expected_size = None
                     self._active_pkg_path = pkg_path
 
-                    # Fetch optional manifest.json and manifest.sig first for integrity verification
-                    if manifest_url:
-                        m_req = urllib.request.Request(
-                            manifest_url,
-                            headers={"User-Agent": f"HUGUR-Studio-Updater/{self.current_version}", "Accept": "application/json"},
-                        )
-                        with safe_opener.open(m_req, timeout=10.0) as m_resp:
-                            m_bytes = m_resp.read(1024 * 1024 + 1)
-                            if len(m_bytes) > 1024 * 1024:
-                                raise ValueError("Update manifest exceeds 1 MiB limit")
-                            manifest_local_path = os.path.join(temp_dir, "manifest.json")
-                            Path(manifest_local_path).write_bytes(m_bytes)
-                            m_doc = json.loads(m_bytes.decode("utf-8"))
-                            files_map = m_doc.get("files") if isinstance(m_doc, dict) else None
-                            if isinstance(files_map, dict):
-                                dl_basename = os.path.basename(parsed_dl.path)
-                                f_meta = files_map.get(dl_basename)
-                                if not isinstance(f_meta, dict):
-                                    # Fallback to matching payload/desktop zip entry in manifest
-                                    for k_name, v_meta in files_map.items():
-                                        if str(k_name).endswith(".zip") and isinstance(v_meta, dict):
-                                            f_meta = v_meta
-                                            break
-                                if isinstance(f_meta, dict):
-                                    expected_sha256 = str(f_meta.get("sha256", "")).lower().strip() or None
-                                    if isinstance(f_meta.get("size"), int) and f_meta["size"] > 0:
-                                        expected_size = int(f_meta["size"])
+                    try:
+                        # Fetch manifest.json and manifest.sig over pinned HTTPS release hosts when provided
+                        if manifest_url and str(manifest_url).strip():
+                            m_req = urllib.request.Request(
+                                str(manifest_url),
+                                headers={"User-Agent": f"HUGUR-Studio-Updater/{self.current_version}", "Accept": "application/json"},
+                            )
+                            with self._open_trusted_release_url(m_req, timeout=10.0) as m_resp:
+                                m_bytes = m_resp.read(1024 * 1024 + 1)
+                                if len(m_bytes) > 1024 * 1024:
+                                    raise ValueError("Update manifest exceeds 1 MiB limit")
+                                manifest_local_path = os.path.join(temp_dir, "manifest.json")
+                                Path(manifest_local_path).write_bytes(m_bytes)
+                                m_doc = json.loads(m_bytes.decode("utf-8"))
+                                files_map = m_doc.get("files") if isinstance(m_doc, dict) else None
+                                if isinstance(files_map, dict):
+                                    dl_basename = os.path.basename(parsed_dl.path)
+                                    f_meta = files_map.get(dl_basename)
+                                    if not isinstance(f_meta, dict):
+                                        # Fallback to matching payload/desktop zip entry in manifest
+                                        for k_name, v_meta in files_map.items():
+                                            if str(k_name).endswith(".zip") and isinstance(v_meta, dict):
+                                                f_meta = v_meta
+                                                break
+                                    if isinstance(f_meta, dict):
+                                        expected_sha256 = str(f_meta.get("sha256", "")).lower().strip() or None
+                                        if isinstance(f_meta.get("size"), int) and f_meta["size"] > 0:
+                                            expected_size = int(f_meta["size"])
 
-                    if signature_url:
-                        try:
+                        if signature_url and str(signature_url).strip():
                             s_req = urllib.request.Request(
-                                signature_url,
+                                str(signature_url),
                                 headers={"User-Agent": f"HUGUR-Studio-Updater/{self.current_version}"},
                             )
-                            with safe_opener.open(s_req, timeout=10.0) as s_resp:
-                                s_bytes = s_resp.read(8192)
-                                if s_bytes:
-                                    sig_local_path = os.path.join(temp_dir, "manifest.sig")
-                                    Path(sig_local_path).write_bytes(s_bytes)
-                        except Exception as sig_err:
-                            append_log(f"[Updater] Could not fetch optional manifest.sig: {sig_err}")
+                            with self._open_trusted_release_url(s_req, timeout=10.0) as s_resp:
+                                s_bytes = s_resp.read(8192 + 1)
+                                if not s_bytes or len(s_bytes) > 8192:
+                                    raise ValueError("Invalid manifest.sig payload size")
+                                sig_local_path = os.path.join(temp_dir, "manifest.sig")
+                                Path(sig_local_path).write_bytes(s_bytes)
 
-                    req = urllib.request.Request(
-                        download_url,
-                        headers={
-                            "User-Agent": f"HUGUR-Studio-Updater/{self.current_version}",
-                            "Accept": "*/*",
-                        }
-                    )
-                    try:
+                        req = urllib.request.Request(
+                            download_url,
+                            headers={
+                                "User-Agent": f"HUGUR-Studio-Updater/{self.current_version}",
+                                "Accept": "*/*",
+                            }
+                        )
                         import hashlib as _hashlib
                         import zipfile as _zipfile
-                        max_zip_bytes = 250 * 1024 * 1024
+                        max_zip_bytes = _MAX_UPDATE_ZIP_BYTES
                         sha_h = _hashlib.sha256()
 
-                        with safe_opener.open(req, timeout=20.0) as resp, open(pkg_path, "wb") as out_f:
+                        with self._open_trusted_release_url(req, timeout=20.0) as resp, open(pkg_path, "wb") as out_f:
                             content_len = resp.headers.get("Content-Length")
                             t_bytes = int(content_len) if content_len and content_len.isdigit() and int(content_len) > 0 else (total_b if total_b > 0 else 2300998)
                             with self.lock:
@@ -4328,11 +4472,7 @@ class PAIUpdateManager:
                                 time.sleep(0.02)
 
                         if self._cancel_flag.is_set():
-                            if os.path.isfile(pkg_path):
-                                try:
-                                    os.remove(pkg_path)
-                                except Exception:
-                                    _log.debug('PAIUpdateManager.start_download._worker (line 4012) suppressed exception', exc_info=True)
+                            shutil.rmtree(temp_dir, ignore_errors=True)
                             with self.lock:
                                 self.download_state["status"] = "idle"
                                 self.download_state["percentage"] = 0
@@ -4351,19 +4491,19 @@ class PAIUpdateManager:
                         if not _zipfile.is_zipfile(pkg_path):
                             raise ValueError("Downloaded update payload is not a valid zip archive")
 
+                        # Enforce Ed25519 signature + Constitution verification against trust.json before staging
+                        self._verify_staged_release_signature(pkg_path, manifest_local_path, sig_local_path)
+
                         with self.lock:
                             self.download_state["status"] = "ready"
                             self.download_state["staged_path"] = pkg_path
                             self.download_state["manifest_path"] = manifest_local_path
                             self.download_state["signature_path"] = sig_local_path
-                            self.download_state["expected_sha256"] = actual_sha256
-                        append_log(f"[Updater] Update package v{target_version} downloaded & verified (sha256={actual_sha256[:12]}...).")
+                            # Only record manifest-supplied digest; never self-bless actual_sha256
+                            self.download_state["expected_sha256"] = expected_sha256
+                        append_log(f"[Updater] Update package v{target_version} downloaded & Ed25519-verified (sha256={actual_sha256[:12]}...).")
                     except Exception as net_err:
-                        if os.path.isfile(pkg_path):
-                            try:
-                                os.remove(pkg_path)
-                            except Exception:
-                                _log.debug('PAIUpdateManager.start_download._worker (line 4043) suppressed exception', exc_info=True)
+                        shutil.rmtree(temp_dir, ignore_errors=True)
                         append_log(f"[Updater] Upstream asset download/verification failed: {net_err}")
                         with self.lock:
                             self.download_state["status"] = "error"
@@ -4390,20 +4530,14 @@ class PAIUpdateManager:
             exp_sha = self.download_state.get("expected_sha256")
             is_sim = bool(self.download_state.get("is_simulated", False))
 
+        try:
+            target_v = _validate_strict_semver(target_v)
+        except ValueError as ver_err:
+            return {"success": False, "error": str(ver_err)}
+
         append_log(f"[Updater] Applying update to version {target_v}. Staging atomic swap.")
         try:
-            local_app = os.environ.get("LOCALAPPDATA", "")
-            if local_app:
-                hugur_prog = Path(local_app) / "Programs" / "HUGUR"
-                pai_prog = Path(local_app) / "Programs" / "PAI"
-                if hugur_prog.is_dir():
-                    pai_dir = hugur_prog
-                elif pai_prog.is_dir():
-                    pai_dir = pai_prog
-                else:
-                    pai_dir = hugur_prog
-            else:
-                pai_dir = Path(__file__).resolve().parent.parent
+            pai_dir = self._resolve_install_dir()
             pai_dir.mkdir(parents=True, exist_ok=True)
             swap_file = pai_dir / "pending_update.json"
             app_pid: Optional[int] = None
