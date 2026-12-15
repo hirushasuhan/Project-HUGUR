@@ -383,7 +383,7 @@ class TestVirtualOfficeAndScheduler(unittest.TestCase):
         import urllib.request
         import webbrowser
         from http.server import ThreadingHTTPServer
-        from unittest.mock import patch
+        from unittest.mock import MagicMock, patch
         from desktop import bridge_server
 
         with tempfile.TemporaryDirectory() as td:
@@ -394,32 +394,33 @@ class TestVirtualOfficeAndScheduler(unittest.TestCase):
             unregistered.mkdir()
             (unregistered / "index.html").write_text("<html><body>Unregistered</body></html>", encoding="utf-8")
 
-            projects_cfg = base_td / "projects.json"
-            projects_cfg.write_text(
-                json.dumps({"active_project": str(root), "projects": [{"name": "PreviewTest", "path": str(root)}]}),
-                encoding="utf-8",
-            )
+            fake_projects = {"active_project": str(root), "projects": [{"name": "PreviewTest", "path": str(root)}]}
+            fake_cf = MagicMock()
+            fake_cf.list_folders.return_value = []
             preview_key = os.path.normcase(str(root.resolve()))
 
-            with patch.object(bridge_server, "get_projects_config_path", return_value=projects_cfg):
+            with patch.object(bridge_server, "load_projects_data", return_value=fake_projects), \
+                 patch.object(bridge_server, "_connected_folders_mgr", fake_cf):
                 try:
                     # 0. Negative control: unregistered directory is rejected with 403
                     unreg_res = bridge_server._start_or_reuse_static_preview(str(unregistered))
                     self.assertFalse(unreg_res["success"])
                     self.assertEqual(unreg_res.get("status"), 403)
+                    self.assertEqual(unreg_res.get("status_code"), 403)
 
                     # 1. Negative control: empty/non-web registered directory returns explicit helpful error
                     no_html = bridge_server._start_or_reuse_static_preview(str(root))
                     self.assertFalse(no_html["success"])
                     self.assertIn("No HTML entry page", no_html["error"])
 
-                    # 2. Nested public/index.html + secret file guard + preview auth controls
+                    # 2. Nested public/index.html + relative CSS asset + secret file guard + preview auth controls
                     pub = root / "public"
                     pub.mkdir()
                     (pub / "index.html").write_text(
-                        "<!doctype html><html><head><title>Preview App</title></head><body><h1>Hi</h1></body></html>",
+                        "<!doctype html><html><head><title>Preview App</title><link rel='stylesheet' href='styles.css'></head><body><h1>Hi</h1></body></html>",
                         encoding="utf-8",
                     )
+                    (pub / "styles.css").write_text("body { color: #222; }\n", encoding="utf-8")
                     (root / ".env").write_text("SECRET_KEY=topsecret\n", encoding="utf-8")
 
                     res = bridge_server._start_or_reuse_static_preview(str(root))
@@ -440,7 +441,28 @@ class TestVirtualOfficeAndScheduler(unittest.TestCase):
                     self.assertEqual(ctx_unauth.exception.code, 403)
                     ctx_unauth.exception.close()
 
-                    # 2b. Invalid Host header rejected with 403 even with valid bridge token
+                    # 2b. Bootstrap token exchanges for HttpOnly SameSite=Strict cookie and loads relative CSS
+                    parsed_boot = urllib.parse.urlparse(res["url"])
+                    conn_boot = http.client.HTTPConnection("127.0.0.1", preview_port, timeout=5)
+                    conn_boot.request("GET", f"{parsed_boot.path}?{parsed_boot.query}")
+                    resp_boot = conn_boot.getresponse()
+                    resp_boot.read()
+                    set_cookie = resp_boot.getheader("Set-Cookie") or ""
+                    conn_boot.close()
+                    self.assertEqual(resp_boot.status, 302)
+                    self.assertIn("HttpOnly", set_cookie)
+                    self.assertIn("SameSite=Strict", set_cookie)
+                    cookie_pair = set_cookie.split(";", 1)[0]
+
+                    req_css = urllib.request.Request(
+                        urllib.parse.urljoin(res["entry_url"], "styles.css"),
+                        headers={"Cookie": cookie_pair},
+                    )
+                    with urllib.request.urlopen(req_css, timeout=5) as css_resp:
+                        self.assertEqual(css_resp.status, 200)
+                        self.assertIn("color: #222", css_resp.read().decode("utf-8"))
+
+                    # 2c. Invalid Host header rejected with 403 even with valid bridge token
                     conn_host = http.client.HTTPConnection("127.0.0.1", preview_port, timeout=5)
                     conn_host.request(
                         "GET",
@@ -455,7 +477,7 @@ class TestVirtualOfficeAndScheduler(unittest.TestCase):
                     conn_host.close()
                     self.assertEqual(resp_host.status, 403)
 
-                    # 2c. Invalid Origin header rejected with 403 even with valid bridge token
+                    # 2d. Invalid Origin header rejected with 403 even with valid bridge token
                     conn_orig = http.client.HTTPConnection("127.0.0.1", preview_port, timeout=5)
                     conn_orig.request(
                         "GET",
@@ -470,7 +492,7 @@ class TestVirtualOfficeAndScheduler(unittest.TestCase):
                     conn_orig.close()
                     self.assertEqual(resp_orig.status, 403)
 
-                    # 2d. Secret file blocked even when authenticated
+                    # 2e. Secret file blocked even when authenticated
                     req_env = urllib.request.Request(
                         f"{base_url}.env",
                         headers={"X-HUGUR-Token": bridge_server.PAI_BRIDGE_TOKEN},
