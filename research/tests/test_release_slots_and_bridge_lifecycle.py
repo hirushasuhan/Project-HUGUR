@@ -361,8 +361,15 @@ class TestCrossPlatformTeardownAndSupervisedLifecycle(unittest.TestCase):
                     "launch_exe": str(fake_exe),
                 }), encoding="utf-8")
 
-                with patch.dict(os.environ, {"HUGUR_INSTALL_DIR": str(pai_dir)}), \
-                     patch.object(apu.subprocess, "Popen") as mock_popen:
+                with patch.dict(
+                    os.environ,
+                    {
+                        "HUGUR_INSTALL_DIR": str(pai_dir),
+                        "PAI_ALLOW_UNSIGNED_DEV_UPDATE": "1",
+                        "PAI_ENV": "test",
+                    },
+                ), patch.object(apu.subprocess, "Popen") as mock_popen:
+                    os.environ.pop("PAI_REQUIRE_SIGNED_UPDATE", None)
                     applied = apu.apply_and_restart(grace_seconds=0)
 
                 self.assertTrue(applied)
