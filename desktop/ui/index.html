@@ -11,7 +11,6 @@
   <link rel="manifest" href="/manifest.json" />
   <link rel="icon" type="image/x-icon" href="/favicon.ico" />
   <link rel="icon" type="image/png" sizes="32x32" href="/assets/hugur-logo-512.png" />
-  <link rel="stylesheet" href="assets/openui/openui-styles.css?v=20261210" />
   <link rel="stylesheet" href="style.css?v=20261206" />
   <link rel="stylesheet" href="openui_theme.css?v=20261210" />
   <!-- FINDING-09: Removed external Google Fonts links; using system font stack in CSS -->
@@ -426,6 +425,7 @@
                   <button type="button" class="cid-close-btn" id="cid-dismiss-btn" title="Dismiss (Esc)">&times;</button>
                 </div>
                 <div class="cid-subtitle hidden" id="cid-subtitle"></div>
+                <div class="cid-safety-banner hidden" id="cid-safety" role="alert"></div>
                 <pre class="cid-command-preview font-mono-target hidden" id="cid-command-preview"></pre>
                 <div class="cid-options-list" id="cid-options-list"></div>
                 <form id="cid-custom-form" class="cid-custom-row">
@@ -1650,7 +1650,7 @@
                   <div class="progress-bar-fill" id="update-progress-bar" style="width: 0%;"></div>
                 </div>
                 <div class="flex-between">
-                  <span class="text-xs text-muted" id="update-progress-sub">Streaming release package and running cryptographic verification...</span>
+                  <span class="text-xs text-muted" id="update-progress-sub">Streaming release payload from GitHub Releases...</span>
                   <div class="flex-center-gap">
                     <button type="button" class="btn btn-secondary btn-xs flex-center-gap" id="btn-panel-pause-update" title="Pause or Resume download">
                       <span id="btn-panel-pause-icon">⏸</span>
@@ -1677,7 +1677,7 @@
                     </svg>
                     <div>
                       <strong class="text-success" id="update-ready-title">Update Ready to Install!</strong>
-                      <p class="text-xs text-muted mb-0" id="update-ready-sub">Update package staged. Review verification checklist before restarting.</p>
+                      <p class="text-xs text-muted mb-0" id="update-ready-desc">Update package staged. Review verification checklist before restarting.</p>
                     </div>
                   </div>
                   <button type="button" class="btn btn-success btn-sm flex-center-gap" id="btn-restart-for-update">
@@ -3018,7 +3018,7 @@
           <div class="meta-item"><span class="meta-label">Release:</span> <span id="modal-rel-name">Loading...</span></div>
           <div class="meta-item"><span class="meta-label">Published:</span> <span id="modal-rel-date">-</span></div>
           <div class="meta-item"><span class="meta-label">Payload Size:</span> <span id="modal-rel-size">~2.3 MB</span></div>
-          <div class="meta-item"><span class="meta-label">Security:</span> <span id="modal-update-security-badge" class="badge badge-info text-xs">Pending Verification</span></div>
+          <div class="meta-item"><span class="meta-label">Security:</span> <span id="modal-security-badge" class="badge badge-warn text-xs">Unverified Release</span></div>
         </div>
 
         <div class="sd-verif-card mb-3" id="modal-update-verification-checklist">
@@ -3206,7 +3206,6 @@
     </div>
   </div>
 
-  <script src="assets/openui/openui-bundle.min.js?v=20261210"></script>
   <script src="openui_host.js?v=20261210"></script>
   <script src="mcp_app_host.js?v=20261209b"></script>
   <script src="app.js?v=20261209b"></script>

@@ -192,9 +192,15 @@ class TestSharedUpdateVerification(unittest.TestCase):
             t = threading.Thread(target=srv.serve_forever, daemon=True)
             t.start()
             try:
+                import urllib.parse
+                import urllib.request
+
                 mgr = bridge_server.PAIUpdateManager(current_version="1.5.4-beta.1")
                 with mock.patch.object(bridge_server, "is_internet_enabled", return_value=True), \
-                     mock.patch.object(apply_pending_update, "get_pai_install_dir", return_value=bad_bundle["pai_dir"]):
+                     mock.patch.object(apply_pending_update, "get_pai_install_dir", return_value=bad_bundle["pai_dir"]), \
+                     mock.patch.object(mgr, "_resolve_install_dir", return_value=bad_bundle["pai_dir"]), \
+                     mock.patch.object(mgr, "_validate_trusted_release_url", side_effect=lambda u, label="": urllib.parse.urlparse(u)), \
+                     mock.patch.object(mgr, "_open_trusted_release_url", side_effect=lambda req, timeout=10.0: urllib.request.urlopen(req, timeout=timeout)):
                     mgr.start_download(
                         target_version="9.9.3",
                         download_url=f"http://127.0.0.1:{port}/payload-9.9.3.zip",
@@ -300,7 +306,8 @@ class TestSecurityStatusAndHitlResolution(unittest.TestCase):
             })
             self.assertEqual(st_again, 200)
             self.assertTrue(d_again.get("already_resolved"))
-            self.assertEqual(d_again["status"], "cancelled")
+            self.assertEqual(d_again["status"], "already_resolved")
+            self.assertEqual(d_again["previous_status"], "cancelled")
 
             # 5. GET /api/security/status now exposes action in resolved_actions and removes from pending_actions
             st_after, sec_after = self._req("GET", "/api/security/status")
@@ -364,7 +371,7 @@ class TestSecurityDrawerStaticInvariants(unittest.TestCase):
         self.assertIn('id="security-verification-drawer"', index_html)
         self.assertIn('id="security-drawer-toggle"', index_html)
         self.assertIn('id="sd-mcp-matrix-body"', index_html)
-        self.assertIn('id="modal-update-security-badge"', index_html)
+        self.assertIn('id="modal-security-badge"', index_html)
         self.assertIn("options.safety || options.safetyNote", app_js)
         self.assertIn("const TrustStateStore =", app_js)
         self.assertIn("/api/security/status", app_js)
