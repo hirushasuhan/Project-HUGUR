@@ -6,6 +6,7 @@ Flags:
 - HUGUR_USE_RUST_CORE / PAI_USE_RUST_CORE: os.environ flag ("1" by default, "0" to disable).
 - HUGUR_REQUIRE_RUST_CORE / PAI_REQUIRE_RUST_CORE: os.environ flag ("0" by default, "1" to fail closed when the binary is missing or fails handshake).
 - HUGUR_RUST_FALLBACK_PYTHON / PAI_RUST_FALLBACK_PYTHON: os.environ kill-switch ("0" by default, "1" to force pure Python reference mode).
+- HUGUR_SHADOW_COMPARE / PAI_SHADOW_COMPARE: shadow differential comparison flag ("1" by default).
 When disabled (or in default-on mode when the binary is missing and strict flags are unset),
 pure Python reference implementations are used.
 When enabled, calls Rust hugur-core / pai-core --bridge via JSON-in/JSON-out over stdin/stdout,
