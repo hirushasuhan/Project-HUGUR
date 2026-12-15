@@ -222,7 +222,22 @@
       const data = await resp.json();
       if (resp.status === 403 && data && data.hitl_required) {
         if (typeof onConfirmMutation === "function") {
-          const ok = await onConfirmMutation(toolName, args, data);
+          const prevActive =
+            typeof document !== "undefined" &&
+            typeof HTMLElement !== "undefined" &&
+            document.activeElement instanceof HTMLElement
+              ? document.activeElement
+              : null;
+          let ok = false;
+          try {
+            ok = await onConfirmMutation(toolName, args, data);
+          } finally {
+            if (prevActive && prevActive.isConnected && typeof prevActive.focus === "function") {
+              try {
+                prevActive.focus();
+              } catch (_) {}
+            }
+          }
           if (ok) {
             return callTool(toolName, args, true);
           }
@@ -291,7 +306,7 @@
   function _createOpenUIElement(opts, record, normalizedResponse, themeMode) {
     const OUI = global.__HugurOpenUI;
     if (!OUI) return null;
-    const { React, Renderer, ThemeProvider, hugurFullLibrary } = OUI;
+    const { React, Renderer, ErrorBoundary, ThemeProvider, hugurFullLibrary } = OUI;
     const {
       response,
       isStreaming,
@@ -315,23 +330,29 @@
       : stripScriptsMarker(response);
     const mode = themeMode || _currentThemeMode();
 
+    const rendererEl = React.createElement(Renderer, {
+      response: cleanResponse,
+      library: hugurFullLibrary,
+      isStreaming: !!isStreaming,
+      initialState: initialState || undefined,
+      onStateUpdate: onStateUpdate || undefined,
+      onAction: handleAction,
+      toolProvider,
+      onError: onError || undefined,
+    });
+
+    const contentEl = ErrorBoundary
+      ? React.createElement(
+          ErrorBoundary,
+          { resetKey: cleanResponse, onError: onError || undefined },
+          rendererEl
+        )
+      : rendererEl;
+
     return React.createElement(
       ThemeProvider,
       { mode },
-      React.createElement(
-        "div",
-        { className: "hugur-openui-root" },
-        React.createElement(Renderer, {
-          response: cleanResponse,
-          library: hugurFullLibrary,
-          isStreaming: !!isStreaming,
-          initialState: initialState || undefined,
-          onStateUpdate: onStateUpdate || undefined,
-          onAction: handleAction,
-          toolProvider,
-          onError: onError || undefined,
-        })
-      )
+      React.createElement("div", { className: "hugur-openui-root" }, contentEl)
     );
   }
 
@@ -546,6 +567,36 @@
 
     unmountContainer(containerEl) {
       if (!containerEl) return;
+      const activeEl = typeof document !== "undefined" ? document.activeElement : null;
+      const hadFocus = !!(
+        activeEl &&
+        activeEl !== document.body &&
+        typeof containerEl.contains === "function" &&
+        containerEl.contains(activeEl)
+      );
+
+      let fallbackTarget = null;
+      if (hadFocus) {
+        if (containerEl.parentElement && typeof containerEl.parentElement.closest === "function") {
+          const ancestorMsg = containerEl.parentElement.closest(
+            ".msg, .message, [role='article'], [data-msg-id]"
+          );
+          if (ancestorMsg && ancestorMsg.isConnected && ancestorMsg !== containerEl) {
+            fallbackTarget = ancestorMsg;
+          }
+        }
+        if (!fallbackTarget && typeof document !== "undefined") {
+          const chatInput = document.getElementById("chat-input");
+          if (
+            chatInput &&
+            chatInput.isConnected &&
+            (typeof containerEl.contains !== "function" || !containerEl.contains(chatInput))
+          ) {
+            fallbackTarget = chatInput;
+          }
+        }
+      }
+
       const slots = containerEl.querySelectorAll
         ? [containerEl, ...containerEl.querySelectorAll(".hugur-openui-slot")]
         : [containerEl];
@@ -561,6 +612,18 @@
         if (node && "_hugurFallbackResponse" in node) {
           delete node._hugurFallbackResponse;
         }
+      }
+
+      if (hadFocus && fallbackTarget && fallbackTarget.isConnected && typeof fallbackTarget.focus === "function") {
+        if (
+          fallbackTarget.tabIndex < 0 &&
+          !/^(INPUT|TEXTAREA|SELECT|BUTTON|A)$/.test(fallbackTarget.tagName)
+        ) {
+          fallbackTarget.setAttribute("tabindex", "-1");
+        }
+        try {
+          fallbackTarget.focus();
+        } catch (_) {}
       }
     },
 
