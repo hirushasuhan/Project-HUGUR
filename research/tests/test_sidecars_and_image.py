@@ -927,6 +927,265 @@ class TestTernaryBonsaiAndImageGeneration(unittest.TestCase):
         self.assertIn("flux_1_schnell_q4", summary["hardware_fit"])
         self.assertEqual(summary["hardware_fit"]["flux_1_schnell_q4"]["fit_mode"], "GPU_FULL")
 
+    def test_sidecar_status_summary_bound_and_returns_expected_keys(self) -> None:
+        mgr = local_sidecars.SidecarRuntimeManager()
+        self.assertTrue(hasattr(mgr, "sidecar_status_summary"))
+        with tempfile.TemporaryDirectory() as td, patch.dict(os.environ, {"PAI_CONFIG_DIR": td}):
+            with patch.object(mgr, "is_llama_server_running", return_value=False):
+                summary = mgr.sidecar_status_summary()
+            expected_keys = {
+                "llama_cpp_available",
+                "llama_cpp_running",
+                "sd_cpp_available",
+                "installed_gguf",
+                "installed_local_image",
+                "hardware_fit",
+            }
+            self.assertTrue(expected_keys.issubset(summary.keys()))
+            self.assertIn("ternary_bonsai_2_5", summary["hardware_fit"])
+            self.assertIn("flux_1_schnell_q4", summary["hardware_fit"])
+
+    def test_ensure_llama_server_stops_process_on_readiness_timeout_and_clears_handle(self) -> None:
+        from unittest.mock import MagicMock
+        import memory_optimizer
+
+        with tempfile.TemporaryDirectory() as td, patch.dict(os.environ, {"PAI_CONFIG_DIR": td}):
+            gguf_file = Path(td) / "Ternary-Bonsai-2.5-27B-Q2_0.gguf"
+            gguf_file.write_bytes(b"GGUF_MOCK")
+            fake_bin = Path(td) / ("llama-server.exe" if sys.platform == "win32" else "llama-server")
+            fake_bin.write_bytes(b"MZ")
+
+            mgr = local_sidecars.SidecarRuntimeManager()
+            mock_proc = MagicMock()
+            mock_proc.poll.return_value = None
+
+            # Simulate readiness timeout with a strictly advancing clock
+            tick_val = [100.0]
+            def _advancing_time() -> float:
+                tick_val[0] += 10.0
+                return tick_val[0]
+
+            fake_adm = {
+                "allowed": True,
+                "recommended_ctx_size": 4096,
+                "recommended_gpu_layers": 0,
+                "fit_mode": "CPU_RAM_ONLY",
+                "kv_dtype": "q8_0",
+                "n_threads": 2,
+            }
+            with patch.object(mgr, "is_llama_server_running", return_value=False), \
+                 patch.object(local_sidecars, "find_llama_server_binary", return_value=fake_bin), \
+                 patch.object(local_sidecars, "check_runtime_admission", return_value=fake_adm), \
+                 patch.object(memory_optimizer, "prepare_memory_for_engine", return_value={"actions": []}), \
+                 patch.object(local_sidecars.subprocess, "Popen", return_value=mock_proc), \
+                 patch.object(mgr, "_start_idle_reaper", return_value=None), \
+                 patch.object(mgr, "stop_llama_server", wraps=mgr.stop_llama_server) as mock_stop, \
+                 patch.object(local_sidecars.time, "time", side_effect=_advancing_time), \
+                 patch.object(local_sidecars.time, "sleep", return_value=None):
+                ok, msg = mgr.ensure_llama_server(model_path=gguf_file, timeout=5.0)
+                self.assertFalse(ok)
+                self.assertIn("Timed out", msg)
+                mock_stop.assert_called_once()
+                mock_proc.terminate.assert_called_once()
+                self.assertIsNone(mgr._llama_proc)
+
+            # Early exit during startup must also clear _llama_proc
+            exited_proc = MagicMock()
+            exited_proc.poll.return_value = 1
+            exit_ticks = [100.0]
+            def _exit_time() -> float:
+                exit_ticks[0] += 1.0
+                return exit_ticks[0]
+
+            with patch.object(mgr, "is_llama_server_running", return_value=False), \
+                 patch.object(local_sidecars, "find_llama_server_binary", return_value=fake_bin), \
+                 patch.object(local_sidecars, "check_runtime_admission", return_value=fake_adm), \
+                 patch.object(memory_optimizer, "prepare_memory_for_engine", return_value={"actions": []}), \
+                 patch.object(local_sidecars.subprocess, "Popen", return_value=exited_proc), \
+                 patch.object(mgr, "_start_idle_reaper", return_value=None), \
+                 patch.object(local_sidecars.time, "time", side_effect=_exit_time), \
+                 patch.object(local_sidecars.time, "sleep", return_value=None):
+                ok_e, msg_e = mgr.ensure_llama_server(model_path=gguf_file, timeout=5.0)
+                self.assertFalse(ok_e)
+                self.assertIn("exited during startup", msg_e)
+                self.assertIsNone(mgr._llama_proc)
+
+            # Warm-up timeout stops the stale warming process before respawning
+            stale_proc = MagicMock()
+            stale_proc.poll.return_value = None
+            mgr._llama_proc = stale_proc
+            fresh_proc = MagicMock()
+            fresh_proc.poll.return_value = None
+            warmup_ticks = [100.0]
+            def _warmup_time() -> float:
+                warmup_ticks[0] += 10.0
+                return warmup_ticks[0]
+
+            with patch.object(mgr, "is_llama_server_running", side_effect=[False, False, True]), \
+                 patch.object(local_sidecars, "find_llama_server_binary", return_value=fake_bin), \
+                 patch.object(local_sidecars, "check_runtime_admission", return_value=fake_adm), \
+                 patch.object(memory_optimizer, "prepare_memory_for_engine", return_value={"actions": []}), \
+                 patch.object(local_sidecars.subprocess, "Popen", return_value=fresh_proc), \
+                 patch.object(mgr, "_start_idle_reaper", return_value=None), \
+                 patch.object(local_sidecars.time, "time", side_effect=_warmup_time), \
+                 patch.object(local_sidecars.time, "sleep", return_value=None):
+                # Warm-up loop times out -> stops stale_proc -> respawns fresh_proc
+                # Use a clock that allows fresh_proc loop to check readiness once
+                ok_w, msg_w = mgr.ensure_llama_server(model_path=gguf_file, timeout=5.0)
+                stale_proc.terminate.assert_called_once()
+                self.assertFalse(ok_w)
+                self.assertIsNone(mgr._llama_proc)
+
+    def test_query_llama_cpp_handles_empty_choices_streaming_and_non_streaming(self) -> None:
+        import json
+
+        mgr = local_sidecars.SidecarRuntimeManager()
+
+        # 1. Non-streaming JSON response with empty choices
+        class _JsonOpener:
+            def __init__(self, payload: bytes) -> None:
+                self._payload = payload
+            def open(self, req, timeout=45):
+                return _FakeHTTPResp(self._payload, headers={"Content-Type": "application/json"})
+
+        for bad_payload in (
+            json.dumps({"choices": []}).encode("utf-8"),
+            json.dumps({"choices": None}).encode("utf-8"),
+            json.dumps({"choices": [None]}).encode("utf-8"),
+        ):
+            with patch.object(mgr, "is_llama_server_running", return_value=True), \
+                 patch.object(local_sidecars.urllib.request, "build_opener", return_value=_JsonOpener(bad_payload)):
+                ok, msg = mgr.query_llama_cpp("Hello")
+                self.assertFalse(ok)
+                self.assertIn("Empty response", msg)
+
+        # 2. Streaming SSE response with empty choices and single JSON line with empty choices
+        class _StreamResp:
+            def __init__(self, raw: bytes) -> None:
+                self._lines = raw.splitlines(keepends=True)
+                self._idx = 0
+                self.headers = {"Content-Type": "text/event-stream"}
+            def readline(self) -> bytes:
+                if self._idx >= len(self._lines):
+                    return b""
+                ln = self._lines[self._idx]
+                self._idx += 1
+                return ln
+            def __enter__(self): return self
+            def __exit__(self, *a): return None
+
+        class _StreamOpener:
+            def __init__(self, raw: bytes) -> None:
+                self._raw = raw
+            def open(self, req, timeout=45):
+                return _StreamResp(self._raw)
+
+        sse_empty = b'data: {"choices":[]}\n\ndata: [DONE]\n\n'
+        with patch.object(mgr, "is_llama_server_running", return_value=True), \
+             patch.object(local_sidecars.urllib.request, "build_opener", return_value=_StreamOpener(sse_empty)):
+            ok_se, msg_se = mgr.query_llama_cpp("Hello")
+            self.assertFalse(ok_se)
+            self.assertIn("Empty response", msg_se)
+
+        sse_json_line_empty = b'{"choices":[]}\n'
+        with patch.object(mgr, "is_llama_server_running", return_value=True), \
+             patch.object(local_sidecars.urllib.request, "build_opener", return_value=_StreamOpener(sse_json_line_empty)):
+            ok_jl, msg_jl = mgr.query_llama_cpp("Hello")
+            self.assertFalse(ok_jl)
+            self.assertIn("Empty response", msg_jl)
+
+        # 3. Buffered SSE response (no readline) with empty choices
+        buffered_sse_empty = b'data: {"choices":[]}\n\ndata: [DONE]\n\n'
+        with patch.object(mgr, "is_llama_server_running", return_value=True), \
+             patch.object(local_sidecars.urllib.request, "build_opener", return_value=_JsonOpener(buffered_sse_empty)):
+            ok_bs, msg_bs = mgr.query_llama_cpp("Hello")
+            self.assertFalse(ok_bs)
+            self.assertIn("Empty response", msg_bs)
+
+    def test_verify_binary_runnable_fails_closed_and_cuda_to_vulkan_fallback_overwrites(self) -> None:
+        import subprocess
+        import zipfile as _zf
+
+        with tempfile.TemporaryDirectory() as td, patch.dict(os.environ, {"PAI_CONFIG_DIR": td}):
+            # 1. Negative control: corrupt/unlaunchable binary fails closed (returns False)
+            corrupt_bin = Path(td) / "corrupt_llama.bin"
+            corrupt_bin.write_bytes(b"\x00\xffNOT_AN_EXECUTABLE")
+            self.assertFalse(sidecar_installer._verify_binary_runnable(corrupt_bin))
+
+            with patch.object(sidecar_installer.subprocess, "run", side_effect=OSError("Exec format error")):
+                self.assertFalse(sidecar_installer._verify_binary_runnable(corrupt_bin))
+            with patch.object(sidecar_installer.subprocess, "run", side_effect=subprocess.TimeoutExpired(cmd=["x"], timeout=5)):
+                self.assertFalse(sidecar_installer._verify_binary_runnable(corrupt_bin))
+
+            # 2. _safe_extract_zip(overwrite=True) replaces existing flattened .exe and .dll files
+            extract_dir = Path(td) / "extract_overwrite"
+            extract_dir.mkdir(parents=True)
+            (extract_dir / "llama-server.exe").write_bytes(b"OLD_CUDA_EXE")
+            (extract_dir / "ggml.dll").write_bytes(b"OLD_CUDA_DLL")
+            vk_nested_zip = Path(td) / "vk_nested.zip"
+            with _zf.ZipFile(vk_nested_zip, "w") as z:
+                z.writestr("build/bin/llama-server.exe", b"NEW_VULKAN_EXE")
+                z.writestr("build/bin/ggml.dll", b"NEW_VULKAN_DLL")
+            sidecar_installer._safe_extract_zip(vk_nested_zip, extract_dir, overwrite=True)
+            self.assertEqual((extract_dir / "llama-server.exe").read_bytes(), b"NEW_VULKAN_EXE")
+            self.assertEqual((extract_dir / "ggml.dll").read_bytes(), b"NEW_VULKAN_DLL")
+
+            # 3. End-to-end CUDA-to-Vulkan fallback in ensure_sidecar_binary() overwrites broken CUDA binary
+            exe_name = "llama-server.exe" if sys.platform == "win32" else "llama-server"
+            cuda_zip_bytes_path = Path(td) / "cuda_src.zip"
+            with _zf.ZipFile(cuda_zip_bytes_path, "w") as z:
+                z.writestr(exe_name, b"BROKEN_CUDA_BIN")
+                z.writestr("ggml-cuda.dll", b"BROKEN_CUDA_DLL")
+                z.writestr("cublas64_12.dll", b"STALE_CUBLAS")
+            vk_zip_bytes_path = Path(td) / "vk_src.zip"
+            with _zf.ZipFile(vk_zip_bytes_path, "w") as z:
+                z.writestr(exe_name, b"GOOD_VULKAN_BIN")
+                z.writestr("ggml-vulkan.dll", b"GOOD_VULKAN_DLL")
+
+            rel_data = {
+                "tag_name": "b12780",
+                "assets": [
+                    {
+                        "name": "llama-b12780-bin-win-cuda-12.4-x64.zip",
+                        "browser_download_url": "https://github.com/ggml-org/llama.cpp/releases/download/b12780/cuda.zip",
+                        "size": 1000,
+                    },
+                    {
+                        "name": "llama-b12780-bin-win-vulkan-x64.zip",
+                        "browser_download_url": "https://github.com/ggml-org/llama.cpp/releases/download/b12780/vulkan.zip",
+                        "size": 1000,
+                    },
+                ],
+            }
+            cuda_asset = {
+                "name": "llama-b12780-bin-win-cuda-12.4-x64.zip",
+                "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12780/cuda.zip",
+                "size": 1000,
+                "sha256": "",
+            }
+
+            def _fake_download(url, dest_file, **_kw):
+                dest_file.parent.mkdir(parents=True, exist_ok=True)
+                src = cuda_zip_bytes_path if "cuda.zip" in url else vk_zip_bytes_path
+                dest_file.write_bytes(src.read_bytes())
+                return dest_file
+
+            def _fake_verify(p: Path) -> bool:
+                return p.is_file() and p.read_bytes() == b"GOOD_VULKAN_BIN"
+
+            with patch.object(sidecar_installer.local_sidecars, "detect_gpu_backend", return_value={"backend": "cuda"}), \
+                 patch.object(sidecar_installer, "_find_latest_binary_release", return_value=(rel_data, cuda_asset, None)), \
+                 patch.object(sidecar_installer, "_stream_download_resumable", side_effect=_fake_download), \
+                 patch.object(sidecar_installer, "_verify_binary_runnable", side_effect=_fake_verify):
+                ok_fb, msg_fb = sidecar_installer.ensure_sidecar_binary("llama.cpp")
+                self.assertTrue(ok_fb, msg_fb)
+                self.assertIn("VULKAN", msg_fb)
+                dest_dir = Path(td) / "bin" / "llama.cpp"
+                self.assertEqual((dest_dir / exe_name).read_bytes(), b"GOOD_VULKAN_BIN")
+                self.assertFalse((dest_dir / "ggml-cuda.dll").exists())
+                self.assertFalse((dest_dir / "cublas64_12.dll").exists())
+                self.assertTrue((dest_dir / "ggml-vulkan.dll").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

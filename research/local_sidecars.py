@@ -880,8 +880,13 @@ class SidecarRuntimeManager:
                 if self.is_llama_server_running(timeout=0.6):
                     return True, f"Started llama-server on 127.0.0.1:{port}."
                 if self._llama_proc.poll() is not None:
+                    self._llama_proc = None
                     break
                 time.sleep(0.5)
+            else:
+                self.stop_llama_server()
+        elif self._llama_proc is not None:
+            self._llama_proc = None
 
         target_gguf = model_path
         if target_gguf is None:
@@ -950,6 +955,7 @@ class SidecarRuntimeManager:
             self._last_llama_used_ts = time.time()
             self._start_idle_reaper()
         except Exception as exc:
+            self._llama_proc = None
             return False, f"Failed to launch llama-server: {exc}"
 
         deadline = time.time() + max(5.0, timeout)
@@ -958,9 +964,22 @@ class SidecarRuntimeManager:
                 self._last_llama_used_ts = time.time()
                 return True, f"Started llama-server on 127.0.0.1:{port} ({adm['fit_mode']}, ngl={adm['recommended_gpu_layers']}, ctx={adm['recommended_ctx_size']})."
             if self._llama_proc.poll() is not None:
+                self._llama_proc = None
                 return False, "llama-server exited during startup (check model compatibility / RAM)."
             time.sleep(0.5)
+        self.stop_llama_server()
         return False, "Timed out waiting for llama-server loopback readiness."
+
+    @staticmethod
+    def _extract_first_choice(payload: Any) -> Dict[str, Any]:
+        """Safely extracts the first choice dict from an OpenAI-compatible payload."""
+        if not isinstance(payload, dict):
+            return {}
+        choices = payload.get("choices")
+        if not isinstance(choices, list) or not choices:
+            return {}
+        first = choices[0]
+        return first if isinstance(first, dict) else {}
 
     @staticmethod
     def _clamp_prompt_for_ctx(prompt: str, max_chars: int = 9200) -> str:
@@ -1035,7 +1054,8 @@ class SidecarRuntimeManager:
                                 continue
                             if line.startswith("{"):
                                 obj = json.loads(line)
-                                msg_obj = obj.get("choices", [{}])[0].get("message", {})
+                                ch0 = self._extract_first_choice(obj)
+                                msg_obj = ch0.get("message") if isinstance(ch0.get("message"), dict) else {}
                                 full_c = msg_obj.get("content") or ""
                                 full_r = msg_obj.get("reasoning_content") or ""
                                 if full_c:
@@ -1050,8 +1070,8 @@ class SidecarRuntimeManager:
                                 break
                             try:
                                 ev = json.loads(data_str)
-                                ch0 = ev.get("choices", [{}])[0]
-                                delta = ch0.get("delta", {})
+                                ch0 = self._extract_first_choice(ev)
+                                delta = ch0.get("delta") if isinstance(ch0.get("delta"), dict) else {}
                                 tok = delta.get("content") or ""
                                 rtok = delta.get("reasoning_content") or ""
                                 if tok:
@@ -1068,7 +1088,8 @@ class SidecarRuntimeManager:
                                             on_reasoning(rtok)
                                         except Exception:
                                             pass
-                                msg_full = ch0.get("message", {}).get("content") or ""
+                                msg_obj = ch0.get("message") if isinstance(ch0.get("message"), dict) else {}
+                                msg_full = msg_obj.get("content") or ""
                                 if msg_full and not pieces:
                                     pieces.append(msg_full)
                                     if callable(on_token):
@@ -1090,7 +1111,8 @@ class SidecarRuntimeManager:
                                     break
                                 try:
                                     ev = json.loads(data_str)
-                                    delta = ev.get("choices", [{}])[0].get("delta", {})
+                                    ch0 = self._extract_first_choice(ev)
+                                    delta = ch0.get("delta") if isinstance(ch0.get("delta"), dict) else {}
                                     tok = delta.get("content") or ""
                                     rtok = delta.get("reasoning_content") or ""
                                     if tok:
@@ -1101,7 +1123,8 @@ class SidecarRuntimeManager:
                                     pass
                         elif raw_txt:
                             obj = json.loads(raw_txt)
-                            msg_obj = obj.get("choices", [{}])[0].get("message", {})
+                            ch0 = self._extract_first_choice(obj)
+                            msg_obj = ch0.get("message") if isinstance(ch0.get("message"), dict) else {}
                             full_c = msg_obj.get("content") or ""
                             full_r = msg_obj.get("reasoning_content") or ""
                             if full_c:
@@ -1264,7 +1287,6 @@ class SidecarRuntimeManager:
             return True, f"data:{mime};base64,{b64}", str(out_path), fname
         except Exception as exc:
             return False, f"Local image generation error: {re.sub(r'[A-Za-z]:\\\\Users\\\\[^\\\\\\s]+', '<user>', str(exc))}", None, None
-
 
     def sidecar_status_summary(self) -> Dict[str, Any]:
         """Returns clean hardware fit + installed binary + model summary for UI & Router."""
