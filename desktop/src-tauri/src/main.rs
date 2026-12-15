@@ -118,7 +118,7 @@ fn attach_child_to_kill_on_close_job(child: &Child) -> Option<BridgeJobObject> {
             let _ = CloseHandle(job);
             return None;
         }
-        let proc_handle = child.as_raw_handle() as *mut std::ffi::c_void;
+        let proc_handle = child.as_raw_handle();
         let ok_assign = AssignProcessToJobObject(job, proc_handle);
         if ok_assign == 0 {
             let _ = CloseHandle(job);
