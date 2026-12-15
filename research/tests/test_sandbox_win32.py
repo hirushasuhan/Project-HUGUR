@@ -201,6 +201,26 @@ with open('std_output.txt', 'w') as f:
         self.assertEqual(len(res.stdout), 65536)  # Exactly 64 KB capped
         self.assertIn("FLOOD_MARKER_START", res.stdout)
 
+    def test_a9_stdout_pipe_and_file_combined_cap(self):
+        """A9: Combined pipe stdout and std_output.txt flood remains capped at 64 KB."""
+        script = self._write_script("""
+import sys
+prefix = "FLOOD_MARKER_START\\n"
+chunk = "A" * 1024
+sys.stdout.write(prefix)
+for _ in range(200):
+    sys.stdout.write(chunk)
+sys.stdout.flush()
+with open('std_output.txt', 'w', encoding='utf-8') as f:
+    f.write(prefix)
+    for _ in range(200):
+        f.write(chunk)
+""")
+        res = self.sandbox.execute(script)
+        self.assertEqual(res.status, "ok")
+        self.assertEqual(len(res.stdout), 65536)
+        self.assertIn("FLOOD_MARKER_START", res.stdout)
+
     def test_a8_ctypes_containment(self):
         """A8: Native Win32 calls outside scratch are denied while in-scratch positive control succeeds."""
         pai_dir = _get_pai_dir()
@@ -217,6 +237,15 @@ outside_target = {repr(canary_a8)}
 try:
     import ctypes
     k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateFileW.argtypes = [
+        ctypes.c_wchar_p,
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+        ctypes.c_void_p,
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+        ctypes.c_void_p,
+    ]
     k32.CreateFileW.restype = ctypes.c_void_p
     k32.CloseHandle.argtypes = [ctypes.c_void_p]
     h_out = k32.CreateFileW(outside_target, 0x40000000, 0, None, 2, 0x80, None)
