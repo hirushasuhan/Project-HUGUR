@@ -5,6 +5,7 @@ from __future__ import annotations
 import functools
 import http.server
 import json
+import os
 import socketserver
 import threading
 import unittest
@@ -69,7 +70,52 @@ class _MockStudioHandler(http.server.SimpleHTTPRequestHandler):
 
 
 class _ReusableTCPServer(socketserver.ThreadingTCPServer):
-    allow_reuse_address = True
+    allow_reuse_address = os.name != "nt"
+
+
+class TestDesktopCommandPaletteStatic(unittest.TestCase):
+    """Zero-dependency static checks that run in all CI environments (with or without Playwright)."""
+
+    def test_index_html_declares_command_palette_and_shortcuts_modals(self) -> None:
+        html = (UI_DIR / "index.html").read_text(encoding="utf-8")
+        for element_id in (
+            'id="command-palette-modal"',
+            'id="command-palette-input"',
+            'id="command-palette-list"',
+            'id="shortcuts-help-modal"',
+            'id="shortcuts-help-list"',
+            'id="btn-close-shortcuts-modal"',
+        ):
+            self.assertIn(element_id, html)
+
+    def test_style_css_defines_command_palette_and_shortcuts_styles(self) -> None:
+        css = (UI_DIR / "style.css").read_text(encoding="utf-8")
+        for selector in (
+            ".command-palette-card",
+            ".command-palette-item.active",
+            ".command-palette-footer",
+            ".shortcuts-help-card",
+            ".shortcuts-help-row",
+        ):
+            self.assertIn(selector, css)
+
+    def test_app_js_wires_shortcuts_registry_palette_and_chat_drafts(self) -> None:
+        js = (UI_DIR / "app.js").read_text(encoding="utf-8")
+        for symbol in (
+            "const KEYBOARD_SHORTCUTS =",
+            'const CHAT_DRAFTS_STORAGE_KEY = "pai_chat_drafts"',
+            "function openCommandPalette(",
+            "function closeCommandPalette(",
+            "function toggleCommandPalette(",
+            "function openShortcutsHelpModal(",
+            "function toggleShortcutsHelpModal(",
+            "function hasOpenOverlayForEscape(",
+            "function saveChatDrafts(",
+            "function loadChatDrafts(",
+            "function setChatDraft(",
+            "function clearChatDraft(",
+        ):
+            self.assertIn(symbol, js)
 
 
 @unittest.skipUnless(PLAYWRIGHT_AVAILABLE, "playwright is not installed in this environment")
