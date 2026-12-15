@@ -758,13 +758,13 @@ class TestBridgeDifferential(unittest.TestCase):
             # Run 1
             env_1 = env_base.copy()
             env_1["PAI_SHADOW_LOG"] = str(shadow_log_1)
-            cmd = [sys.executable, "pai.py", "analyze", str(folder), "--json"]
-            subprocess.run(cmd, cwd=str(repo_root), capture_output=True, text=True, env=env_1)
+            cmd = [sys.executable, "pai.py", "analyze", str(folder), "--json", "--model-timeout", "2"]
+            subprocess.run(cmd, cwd=str(repo_root), capture_output=True, text=True, env=env_1, timeout=20)
 
             # Run 2
             env_2 = env_base.copy()
             env_2["PAI_SHADOW_LOG"] = str(shadow_log_2)
-            subprocess.run(cmd, cwd=str(repo_root), capture_output=True, text=True, env=env_2)
+            subprocess.run(cmd, cwd=str(repo_root), capture_output=True, text=True, env=env_2, timeout=20)
 
             self.assertTrue(shadow_log_1.exists(), "Expected shadow log 1 to be created")
             self.assertTrue(shadow_log_2.exists(), "Expected shadow log 2 to be created")
