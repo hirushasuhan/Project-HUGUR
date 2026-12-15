@@ -374,50 +374,88 @@ class TestVirtualOfficeAndScheduler(unittest.TestCase):
             self.assertFalse(ok_bad)
 
     def test_static_preview_entry_discovery_security_and_negative_controls(self):
-        import io
+        import http.client
         import json
+        import threading
         import urllib.error
+        import urllib.parse
         import urllib.request
         import webbrowser
-        from unittest.mock import patch
+        from http.server import ThreadingHTTPServer
+        from unittest.mock import MagicMock, patch
         from desktop import bridge_server
 
-        with tempfile.TemporaryDirectory() as td:
+        with tempfile.TemporaryDirectory() as td, tempfile.TemporaryDirectory() as td_unreg:
             root = Path(td)
-            reg_projects = {"active_project": str(root), "projects": [{"name": "preview-test", "path": str(root)}]}
-            with patch.object(bridge_server, "load_projects_data", return_value=reg_projects):
-                # 1. Negative control: empty/non-web directory returns explicit helpful error (no blind 404 server)
+            unreg = Path(td_unreg)
+            (unreg / "index.html").write_text("<html><body>Unregistered</body></html>", encoding="utf-8")
+
+            fake_projects = {"active_project": str(root), "projects": [{"name": "PreviewApp", "path": str(root)}]}
+            fake_cf = MagicMock()
+            fake_cf.list_folders.return_value = []
+
+            with patch.object(bridge_server, "load_projects_data", return_value=fake_projects), \
+                 patch.object(bridge_server, "_connected_folders_mgr", fake_cf):
+                # 0. Negative control: unregistered workspace rejected with 403
+                unreg_res = bridge_server._start_or_reuse_static_preview(str(unreg))
+                self.assertFalse(unreg_res["success"])
+                self.assertEqual(unreg_res.get("status_code"), 403)
+
+                # 1. Negative control: registered empty/non-web directory returns explicit helpful error
                 no_html = bridge_server._start_or_reuse_static_preview(str(root))
                 self.assertFalse(no_html["success"])
                 self.assertIn("No HTML entry page", no_html["error"])
 
-                # 2. Nested public/index.html + secret file guard
+                # 2. Nested public/index.html + relative CSS asset + secret file guard
                 pub = root / "public"
                 pub.mkdir()
                 (pub / "index.html").write_text(
-                    "<!doctype html><html><head><title>Preview App</title></head><body><h1>Hi</h1></body></html>",
+                    "<!doctype html><html><head><title>Preview App</title><link rel='stylesheet' href='styles.css'></head><body><h1>Hi</h1></body></html>",
                     encoding="utf-8",
                 )
+                (pub / "styles.css").write_text("body { color: #222; }\n", encoding="utf-8")
                 (root / ".env").write_text("SECRET_KEY=topsecret\n", encoding="utf-8")
 
                 res = bridge_server._start_or_reuse_static_preview(str(root))
                 self.assertTrue(res["success"], res)
                 self.assertEqual(res["entry_file"], "public/index.html")
+                self.assertIn("/_preview/", res["url"])
                 self.assertTrue(res["url"].endswith("/public/index.html"))
                 self.assertTrue(res["preview"]["ok"])
                 self.assertEqual(res["preview"]["title"], "Preview App")
 
+                # Relative CSS asset resolves cleanly under the capability-scoped preview URL
+                css_url = urllib.parse.urljoin(res["url"], "styles.css")
+                with urllib.request.urlopen(css_url, timeout=5) as css_resp:
+                    self.assertEqual(css_resp.status, 200)
+                    self.assertIn("color: #222", css_resp.read().decode("utf-8"))
+
+                # Secret file blocked even with valid capability token
                 base_url = res["url"].rsplit("public/index.html", 1)[0]
                 with self.assertRaises(urllib.error.HTTPError) as ctx:
                     urllib.request.urlopen(f"{base_url}.env", timeout=5)
                 self.assertEqual(ctx.exception.code, 404)
                 ctx.exception.close()
 
-                # 3. /api/desktop/open_preview rejects external SSRF URL & uses Win32 loopback startfile fallback cleanly
-                from http.server import ThreadingHTTPServer
-                import http.client
-                import threading
+                # Direct preview listener negative controls: missing token, wrong token, bad Host, bad Origin -> 403
+                parsed_prev = urllib.parse.urlparse(res["url"])
+                prev_port = parsed_prev.port
+                assert prev_port is not None
 
+                def raw_preview_get(req_path: str, hdrs: dict | None = None) -> int:
+                    conn = http.client.HTTPConnection("127.0.0.1", prev_port, timeout=5)
+                    conn.request("GET", req_path, headers=hdrs or {})
+                    resp = conn.getresponse()
+                    resp.read()
+                    conn.close()
+                    return resp.status
+
+                self.assertEqual(raw_preview_get("/public/index.html"), 403)
+                self.assertEqual(raw_preview_get("/_preview/invalid-token/public/index.html"), 403)
+                self.assertEqual(raw_preview_get(parsed_prev.path, {"Host": "evil.example.com"}), 403)
+                self.assertEqual(raw_preview_get(parsed_prev.path, {"Origin": "http://evil.example.com"}), 403)
+
+                # 3. /api/desktop/open_preview rejects external SSRF URL & unregistered project_dir with 403
                 srv = ThreadingHTTPServer(("127.0.0.1", 0), bridge_server.PAIBridgeHandler)
                 port = srv.server_address[1]
                 th = threading.Thread(target=srv.serve_forever, daemon=True)
@@ -440,6 +478,9 @@ class TestVirtualOfficeAndScheduler(unittest.TestCase):
                     self.assertEqual(st_evil, 403)
                     self.assertFalse(d_evil["success"])
 
+                    st_unreg, d_unreg = post_preview({"project_dir": str(unreg), "open_browser": False, "inspect": False})
+                    self.assertEqual(st_unreg, 403)
+                    self.assertFalse(d_unreg["success"])
                     started_urls = []
                     with patch.object(webbrowser, "open", return_value=False), \
                          patch.object(bridge_server.sys, "platform", "win32"), \
