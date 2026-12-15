@@ -154,6 +154,33 @@ class TestBridgeTokenAuthAndNetworkSecurity(unittest.TestCase):
             urllib.request.urlopen(req, timeout=5)
         self.assertEqual(ctx.exception.code, 403)
 
+    def test_skills_api_sanitizes_malicious_workspace_skill_id(self):
+        import urllib.parse
+
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td)
+            skill_dir = ws / ".hugur" / "skills" / "canary-skill"
+            skill_dir.mkdir(parents=True)
+            (skill_dir / "pai-plugin.json").write_text(
+                json.dumps({"id": 'demo" data-canary="1', "name": "Canary Skill", "enabled": True}),
+                encoding="utf-8",
+            )
+            qs = urllib.parse.urlencode({"project_path": str(ws), "scan_external": "0"})
+            req = urllib.request.Request(
+                f"{self.base_url}/api/skills?{qs}",
+                headers={"X-PAI-Token": PAI_BRIDGE_TOKEN},
+            )
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                data = json.loads(resp.read().decode("utf-8"))
+            self.assertTrue(data.get("success"))
+            canary_skills = [s for s in data.get("skills", []) if s.get("name") == "Canary Skill"]
+            self.assertEqual(len(canary_skills), 1)
+            skill_id = canary_skills[0]["id"]
+            self.assertRegex(skill_id, r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$")
+            self.assertNotIn("data-canary", skill_id)
+            self.assertNotIn('"', skill_id)
+
 
 class TestNativeRegistryHardening(unittest.TestCase):
     """FINDING-02: Native winreg usage and rejection of control characters."""
@@ -400,13 +427,14 @@ class TestUpdaterSecurity(unittest.TestCase):
             t.start()
             try:
                 mgr = bridge_server.PAIUpdateManager(current_version="1.5.1-beta.2")
-                res = mgr.start_download(
-                    target_version="1.5.2",
-                    download_url=f"http://127.0.0.1:{port}/pai-payload-1.5.2-win-x64.zip",
-                    manifest_url=f"http://127.0.0.1:{port}/manifest.json",
-                )
-                self.assertTrue(res["success"])
-                mgr._download_thread.join(timeout=5.0)
+                with patch.object(mgr, "_validate_update_url", return_value=None):
+                    res = mgr.start_download(
+                        target_version="1.5.2",
+                        download_url=f"http://127.0.0.1:{port}/pai-payload-1.5.2-win-x64.zip",
+                        manifest_url=f"http://127.0.0.1:{port}/manifest.json",
+                    )
+                    self.assertTrue(res["success"])
+                    mgr._download_thread.join(timeout=5.0)
                 self.assertEqual(mgr.download_state["status"], "ready")
                 self.assertEqual(mgr.download_state["expected_sha256"], pkg_sha)
 
@@ -457,6 +485,269 @@ class TestUpdaterSecurity(unittest.TestCase):
             self.assertIn("bin/pai-core.exe", loaded_root.get("files", {}))
             self.assertIn("HUGUR Studio PWA", (pai_dir / "ui" / "manifest.json").read_text(encoding="utf-8"))
 
+    def test_tauri_main_defers_bridge_spawn_and_passes_host_metadata(self):
+        main_rs = (REPO_ROOT / "desktop" / "src-tauri" / "src" / "main.rs").read_text(encoding="utf-8")
+        self.assertIn('cmd.env("HUGUR_APP_PID", std::process::id().to_string())', main_rs)
+        self.assertIn('cmd.env("HUGUR_APP_EXE", exe)', main_rs)
+
+        main_fn_idx = main_rs.index("fn main()")
+        main_body = main_rs[main_fn_idx:]
+        single_inst_idx = main_body.index("tauri_plugin_single_instance::init(")
+        setup_idx = main_body.index(".setup(|app|")
+        spawn_call_idx = main_body.index("spawn_bridge_daemon()")
+
+        self.assertGreater(spawn_call_idx, single_inst_idx)
+        self.assertGreater(spawn_call_idx, setup_idx)
+        self.assertIn("bridge_child: Mutex::new(None)", main_body)
+        self.assertIn("bridge_port: Mutex::new(0)", main_body)
+        self.assertIn("bridge_token: Mutex::new(String::new())", main_body)
+
+    def test_update_manager_apply_update_records_process_metadata(self):
+        with tempfile.TemporaryDirectory() as td:
+            hugur_dir = Path(td) / "Programs" / "HUGUR"
+            hugur_dir.mkdir(parents=True, exist_ok=True)
+
+            mgr = bridge_server.PAIUpdateManager(current_version="1.5.3")
+            mgr.download_state.update({
+                "status": "ready",
+                "target_version": "1.5.4",
+                "staged_path": str(Path(td) / "pkg.zip"),
+                "manifest_path": None,
+                "signature_path": None,
+                "expected_sha256": "a" * 64,
+                "is_simulated": False,
+            })
+            fake_exe = str(hugur_dir / "hugur-desktop")
+            with patch.dict(
+                os.environ,
+                {
+                    "LOCALAPPDATA": td,
+                    "HUGUR_APP_PID": "42424",
+                    "HUGUR_APP_EXE": fake_exe,
+                },
+            ), patch.object(bridge_server, "PORT", 51234), patch.object(
+                bridge_server.subprocess, "Popen"
+            ) as mock_popen:
+                res = mgr.apply_update()
+
+            self.assertTrue(res["success"])
+            self.assertTrue(mock_popen.called)
+            payload = json.loads((hugur_dir / "pending_update.json").read_text(encoding="utf-8"))
+            self.assertEqual(payload["app_pid"], 42424)
+            self.assertEqual(payload["bridge_pid"], os.getpid())
+            self.assertEqual(payload["bridge_port"], 51234)
+            self.assertEqual(payload["launch_exe"], fake_exe)
+
+    def test_apply_pending_update_rolls_back_on_locked_file_permission_error(self):
+        import hashlib
+        import zipfile
+        import desktop.apply_pending_update as apu
+
+        with tempfile.TemporaryDirectory() as td:
+            pai_dir = Path(td) / "Programs" / "HUGUR"
+            (pai_dir / "ui").mkdir(parents=True, exist_ok=True)
+            (pai_dir / "releases").mkdir(parents=True, exist_ok=True)
+            (pai_dir / "VERSION").write_text("1.5.1-beta.1", encoding="utf-8")
+            (pai_dir / "ui" / "VERSION").write_text("1.5.1-beta.1", encoding="utf-8")
+            (pai_dir / "releases" / "current.json").write_text(
+                json.dumps({"version": "1.5.1-beta.1"}), encoding="utf-8"
+            )
+            (pai_dir / "ui" / "index.html").write_text("<html>old-index</html>", encoding="utf-8")
+            (pai_dir / "ui" / "app.js").write_text("// old-app", encoding="utf-8")
+
+            good_zip = Path(td) / "pai-payload-1.5.2-win-x64.zip"
+            with zipfile.ZipFile(good_zip, "w", zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr("ui/index.html", "<html>new-index</html>")
+                zf.writestr("ui/new_feature.js", "// brand-new-file")
+                zf.writestr("ui/app.js", "// new-app")
+            good_sha = hashlib.sha256(good_zip.read_bytes()).hexdigest()
+
+            pending_path = pai_dir / "pending_update.json"
+            pending_path.write_text(json.dumps({
+                "target_version": "1.5.2",
+                "staged_path": str(good_zip),
+                "expected_sha256": good_sha,
+            }), encoding="utf-8")
+
+            real_write = apu._write_with_lock_retry
+            deployed_targets = []
+            lock_triggered = {"count": 0}
+            locked_target = (pai_dir / "ui" / "app.js").resolve()
+
+            def failing_write(src_stream, dst_path: Path, *args, **kwargs):
+                dst_resolved = dst_path.resolve()
+                if not any(part.startswith(".pai_update_tx_") for part in dst_resolved.parts):
+                    if dst_resolved == locked_target:
+                        lock_triggered["count"] += 1
+                        raise PermissionError("Simulated file lock on app.js")
+                    deployed_targets.append(dst_resolved.name)
+                return real_write(src_stream, dst_path, *args, **kwargs)
+
+            with patch.dict(os.environ, {"LOCALAPPDATA": td}), patch.object(
+                apu, "_write_with_lock_retry", side_effect=failing_write
+            ):
+                self.assertFalse(apu.check_and_apply_pending())
+
+            # Confirm deployment actually wrote earlier files and hit the simulated lock on app.js
+            self.assertIn("index.html", deployed_targets)
+            self.assertIn("new_feature.js", deployed_targets)
+            self.assertEqual(lock_triggered["count"], 1)
+
+            # Previously overwritten file must be restored, newly created file removed, staging cleaned
+            self.assertEqual((pai_dir / "ui" / "index.html").read_text(encoding="utf-8"), "<html>old-index</html>")
+            self.assertEqual((pai_dir / "ui" / "app.js").read_text(encoding="utf-8"), "// old-app")
+            self.assertFalse((pai_dir / "ui" / "new_feature.js").exists())
+            self.assertEqual(list(pai_dir.glob(".pai_update_tx_*")), [])
+
+            # Version metadata and retry artifacts must remain intact
+            self.assertEqual((pai_dir / "VERSION").read_text(encoding="utf-8").strip(), "1.5.1-beta.1")
+            self.assertEqual((pai_dir / "ui" / "VERSION").read_text(encoding="utf-8").strip(), "1.5.1-beta.1")
+            curr_meta = json.loads((pai_dir / "releases" / "current.json").read_text(encoding="utf-8"))
+            self.assertEqual(curr_meta["version"], "1.5.1-beta.1")
+            self.assertTrue(pending_path.is_file())
+            self.assertTrue(good_zip.is_file())
+
+            # Retry succeeds once the file lock is cleared
+            with patch.dict(os.environ, {"LOCALAPPDATA": td}):
+                self.assertTrue(apu.check_and_apply_pending())
+            self.assertEqual((pai_dir / "ui" / "index.html").read_text(encoding="utf-8"), "<html>new-index</html>")
+            self.assertEqual((pai_dir / "ui" / "app.js").read_text(encoding="utf-8"), "// new-app")
+            self.assertTrue((pai_dir / "ui" / "new_feature.js").is_file())
+            self.assertEqual((pai_dir / "VERSION").read_text(encoding="utf-8").strip(), "1.5.2")
+            self.assertFalse(pending_path.exists())
+
+    def test_apply_and_restart_portable_teardown_windows_and_posix(self):
+        import signal
+        import desktop.apply_pending_update as apu
+
+        # 1. Windows teardown uses recorded app_pid, bridge_pid, and ephemeral bridge_port (not hardcoded :8765)
+        fake_netstat = (
+            "  TCP    127.0.0.1:8765         0.0.0.0:0              LISTENING       9999\n"
+            "  TCP    127.0.0.1:54321        0.0.0.0:0              LISTENING       7777\n"
+        )
+        with patch.object(apu.sys, "platform", "win32"), \
+             patch.object(apu.subprocess, "run") as mock_run, \
+             patch.object(apu.subprocess, "check_output", return_value=fake_netstat), \
+             patch.object(apu.time, "sleep"):
+            apu._terminate_processes(app_pid=1111, bridge_pid=2222, bridge_port=54321)
+
+        cmds = [call.args[0] for call in mock_run.call_args_list]
+        self.assertIn(["taskkill", "/F", "/PID", "1111"], cmds)
+        self.assertIn(["taskkill", "/F", "/PID", "2222"], cmds)
+        self.assertIn(["taskkill", "/F", "/PID", "7777"], cmds)
+        self.assertNotIn(["taskkill", "/F", "/PID", "9999"], cmds)
+
+        # 2. POSIX teardown sends SIGTERM and falls back to SIGKILL if process stays alive
+        kill_calls = []
+
+        def fake_kill_clean(pid, sig):
+            kill_calls.append((pid, sig))
+            if sig == 0:
+                raise ProcessLookupError()
+
+        with patch.object(apu.sys, "platform", "linux"), \
+             patch.object(apu.os, "kill", side_effect=fake_kill_clean), \
+             patch.object(apu.os, "waitpid", side_effect=ChildProcessError()), \
+             patch.object(apu.time, "sleep"):
+            apu._terminate_processes(app_pid=3333, bridge_pid=4444, bridge_port=54321)
+
+        self.assertIn((3333, signal.SIGTERM), kill_calls)
+        self.assertIn((4444, signal.SIGTERM), kill_calls)
+        sigkill = getattr(signal, "SIGKILL", signal.SIGTERM)
+        if sigkill != signal.SIGTERM:
+            self.assertNotIn((3333, sigkill), kill_calls)
+            self.assertNotIn((4444, sigkill), kill_calls)
+
+        # Stuck POSIX process triggers SIGKILL fallback after wait expires
+        stuck_calls = []
+        monotonic_vals = iter([0.0, 0.5, 5.0])
+
+        def fake_kill_stuck(pid, sig):
+            stuck_calls.append((pid, sig))
+            return None
+
+        with patch.object(apu.os, "kill", side_effect=fake_kill_stuck), \
+             patch.object(apu.os, "waitpid", side_effect=ChildProcessError()), \
+             patch.object(apu.time, "monotonic", side_effect=lambda: next(monotonic_vals, 10.0)), \
+             patch.object(apu.time, "sleep"):
+            apu._terminate_posix_pid(5555, wait_seconds=1.0)
+
+        self.assertIn((5555, signal.SIGTERM), stuck_calls)
+        self.assertIn((5555, sigkill), stuck_calls)
+
+        # Missing os.WNOHANG (e.g. Windows test runners) must not raise AttributeError
+        import types
+
+        no_wnohang_calls = []
+
+        def fake_kill_no_wnohang(pid, sig):
+            no_wnohang_calls.append((pid, sig))
+            if sig == 0:
+                raise ProcessLookupError()
+
+        fake_os_no_wnohang = types.SimpleNamespace(
+            getpid=os.getpid,
+            kill=fake_kill_no_wnohang,
+            waitpid=MagicMock(side_effect=AssertionError("waitpid should not be called without WNOHANG")),
+        )
+        with patch.object(apu, "os", fake_os_no_wnohang), \
+             patch.object(apu.time, "sleep"):
+            apu._terminate_posix_pid(6666, wait_seconds=1.0)
+        self.assertIn((6666, signal.SIGTERM), no_wnohang_calls)
+        self.assertIn((6666, 0), no_wnohang_calls)
+
+    def test_apply_and_restart_portable_relaunch_priorities(self):
+        import desktop.apply_pending_update as apu
+
+        with tempfile.TemporaryDirectory() as td:
+            pai_dir = Path(td)
+            custom_exe = pai_dir / "custom-hugur-bin"
+            custom_exe.write_text("#!/bin/sh\n", encoding="utf-8")
+
+            # 1. Recorded launch_exe takes priority
+            with patch.object(apu.sys, "platform", "linux"), \
+                 patch.object(apu.subprocess, "Popen") as mock_popen:
+                self.assertTrue(apu._relaunch_application(pai_dir, str(custom_exe)))
+                self.assertEqual(mock_popen.call_args.args[0], [str(custom_exe)])
+                self.assertTrue(mock_popen.call_args.kwargs.get("start_new_session"))
+
+            # 2. macOS .app bundle fallback
+            app_bundle = pai_dir / "HUGUR Studio.app"
+            app_bundle.mkdir()
+            with patch.object(apu.sys, "platform", "darwin"), \
+                 patch.object(apu.subprocess, "Popen") as mock_popen:
+                self.assertTrue(apu._relaunch_application(pai_dir, None))
+                self.assertEqual(mock_popen.call_args.args[0], ["open", str(app_bundle)])
+
+            # 3. Linux hugur-desktop binary fallback
+            linux_bin = pai_dir / "hugur-desktop"
+            linux_bin.write_text("#!/bin/sh\n", encoding="utf-8")
+            with patch.object(apu.sys, "platform", "linux"), \
+                 patch.object(apu.subprocess, "Popen") as mock_popen:
+                self.assertTrue(apu._relaunch_application(pai_dir, None))
+                self.assertEqual(mock_popen.call_args.args[0], [str(linux_bin)])
+
+            # 4. Python desktop_launcher fallback when no native binary exists
+            linux_bin.unlink()
+            (pai_dir / "desktop").mkdir()
+            (pai_dir / "desktop" / "desktop_launcher.py").write_text("# launcher\n", encoding="utf-8")
+            with patch.object(apu.sys, "platform", "linux"), \
+                 patch.object(apu.subprocess, "Popen") as mock_popen:
+                self.assertTrue(apu._relaunch_application(pai_dir, None))
+                self.assertEqual(
+                    mock_popen.call_args.args[0],
+                    [sys.executable, "-m", "desktop.desktop_launcher"],
+                )
+
+            # 5. Windows .exe fallback
+            win_exe = pai_dir / "hugur-desktop.exe"
+            win_exe.write_bytes(b"MZ")
+            with patch.object(apu.sys, "platform", "win32"), \
+                 patch.object(apu.subprocess, "Popen") as mock_popen:
+                self.assertTrue(apu._relaunch_application(pai_dir, None))
+                self.assertEqual(mock_popen.call_args.args[0], [str(win_exe)])
+                self.assertEqual(mock_popen.call_args.kwargs.get("creationflags"), 0x08000000 | 0x00000200)
+
 
 class TestUIAndCSPSecurity(unittest.TestCase):
     """FINDING-09: Tauri CSP and URL sanitization."""
@@ -473,6 +764,63 @@ class TestUIAndCSPSecurity(unittest.TestCase):
         # Verify remote origin wildcard is blocked
         self.assertNotIn("connect-src *", csp)
         self.assertNotIn("default-src *", csp)
+
+        # Parse directives and enforce strict script-src 'self' without unsafe-inline or unsafe-eval
+        directives = {}
+        for part in csp.split(";"):
+            tokens = part.strip().split()
+            if tokens:
+                directives[tokens[0].lower()] = tokens[1:]
+        self.assertIn("script-src", directives)
+        script_src = directives["script-src"]
+        self.assertEqual(script_src, ["'self'"])
+        self.assertNotIn("'unsafe-inline'", script_src)
+        self.assertNotIn("'unsafe-eval'", script_src)
+
+    def test_no_inline_scripts_or_event_handlers_in_desktop_ui(self):
+        ui_dir = REPO_ROOT / "desktop" / "ui"
+        splash_html = (ui_dir / "splash.html").read_text(encoding="utf-8")
+        splash_js_path = ui_dir / "splash.js"
+        index_html = (ui_dir / "index.html").read_text(encoding="utf-8")
+        app_js = (ui_dir / "app.js").read_text(encoding="utf-8")
+
+        self.assertTrue(splash_js_path.is_file(), "desktop/ui/splash.js must exist")
+        self.assertIn('<script src="splash.js"></script>', splash_html)
+
+        inline_script_re = re.compile(r"<script(?![^>]*\bsrc\s*=)[^>]*>", re.IGNORECASE)
+        inline_handler_re = re.compile(
+            r"""\bon(?:click|dblclick|mousedown|mouseup|mouseover|mouseout|error|load|change|input|submit|keydown|keyup|focus|blur|contextmenu)\s*=\s*["']""",
+            re.IGNORECASE,
+        )
+
+        # Negative controls: regexes must catch inline scripts and inline on* attributes
+        self.assertIsNotNone(inline_script_re.search("<script>alert(1)</script>"))
+        self.assertIsNone(inline_script_re.search('<script src="splash.js"></script>'))
+        self.assertIsNotNone(inline_handler_re.search('<img src="x" onerror="this.style.display=\'none\'" />'))
+        self.assertIsNotNone(inline_handler_re.search('<button onclick="copyCodeBlock(this)">Copy</button>'))
+        self.assertIsNone(inline_handler_re.search('<button data-action="copy-code-block">Copy</button>'))
+
+        self.assertEqual(inline_script_re.findall(splash_html), [])
+        self.assertEqual(inline_script_re.findall(index_html), [])
+        self.assertEqual(inline_handler_re.findall(splash_html), [])
+        self.assertEqual(inline_handler_re.findall(index_html), [])
+        self.assertEqual(inline_handler_re.findall(app_js), [])
+
+    def test_bridge_token_not_exposed_on_window_global(self):
+        ui_dir = REPO_ROOT / "desktop" / "ui"
+        app_js = (ui_dir / "app.js").read_text(encoding="utf-8")
+        mcp_host_js = (ui_dir / "mcp_app_host.js").read_text(encoding="utf-8")
+
+        global_token_re = re.compile(
+            r"\b(?:window|global|globalThis)\.(?:PAI_BRIDGE_TOKEN|__HUGUR_BRIDGE_TOKEN__)\b"
+        )
+        # Negative control: regex must catch global token exposure
+        self.assertIsNotNone(global_token_re.search("window.PAI_BRIDGE_TOKEN = tok;"))
+        self.assertIsNotNone(global_token_re.search("global.__HUGUR_BRIDGE_TOKEN__"))
+
+        self.assertEqual(global_token_re.findall(app_js), [])
+        self.assertEqual(global_token_re.findall(mcp_host_js), [])
+        self.assertIn("const _bridgeAuth = (() => {", app_js)
 
     def test_app_js_includes_url_sanitization(self):
         app_js_path = REPO_ROOT / "desktop" / "ui" / "app.js"
@@ -506,6 +854,224 @@ class TestUIAndCSPSecurity(unittest.TestCase):
             self.assertIn(modal_id, index_html)
         self.assertIn("#pai-dialog-modal", style_css)
         self.assertIn("body.light-theme .slash-cmd-pill", style_css)
+
+    def test_image_data_url_sanitization_and_model_download_escaping(self):
+        import shutil
+        import subprocess
+
+        app_js = (REPO_ROOT / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
+
+        # Static checks (run on every platform even without Node)
+        self.assertIn("function sanitizeImageDataUrl", app_js)
+
+        img_fn_match = re.search(
+            r"function updateAssistantMessageImage\s*\([^)]*\)\s*\{.*?\n\}",
+            app_js,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(img_fn_match)
+        img_fn_src = img_fn_match.group(0)
+        self.assertIn("sanitizeImageDataUrl(", img_fn_src)
+        self.assertNotIn("onclick=", img_fn_src)
+        self.assertNotIn('src="${dataUrl}"', img_fn_src)
+        self.assertIn('addEventListener("click"', img_fn_src)
+
+        dl_fn_match = re.search(
+            r"function startModelDownload\s*\([^)]*\)\s*\{.*?\n  if \(latestRecommendedModels",
+            app_js,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(dl_fn_match)
+        dl_fn_src = dl_fn_match.group(0)
+        self.assertIn("escapeHtml(modelName)", dl_fn_src)
+        self.assertNotIn("Downloading ${modelName}...", dl_fn_src)
+
+        # Dynamic JS execution check when Node is available
+        node_bin = shutil.which("node")
+        if node_bin:
+            js_test = r"""
+const fs = require("fs");
+const vm = require("vm");
+const assert = require("assert");
+
+const src = fs.readFileSync(process.argv[1], "utf8");
+
+function extractFn(name) {
+  const start = src.indexOf(`\nfunction ${name}(`);
+  if (start === -1) throw new Error(`Missing function ${name}`);
+  const end = src.indexOf("\n}", start);
+  if (end === -1) throw new Error(`Unclosed function ${name}`);
+  return src.slice(start + 1, end + 2);
+}
+
+const bundle = [
+  extractFn("escapeHtml"),
+  extractFn("sanitizeImageDataUrl"),
+  extractFn("updateAssistantMessageImage"),
+  extractFn("startModelDownload"),
+].join("\n\n");
+
+let openedUrls = [];
+let imgEl = null;
+let saveBtn = null;
+let regenBtn = null;
+let bodyEl = {
+  classList: { remove() {} },
+  _html: "",
+  set innerHTML(v) {
+    this._html = String(v);
+    imgEl = {
+      src: "",
+      alt: "",
+      _listeners: {},
+      addEventListener(ev, fn) { this._listeners[ev] = fn; },
+      click() { if (this._listeners.click) this._listeners.click(); },
+    };
+    saveBtn = { disabled: false, _listeners: {}, addEventListener(ev, fn) { this._listeners[ev] = fn; } };
+    regenBtn = { _listeners: {}, addEventListener(ev, fn) { this._listeners[ev] = fn; } };
+  },
+  get innerHTML() { return this._html; },
+  querySelector(sel) {
+    if (sel === ".generated-chat-image") return imgEl;
+    if (sel === ".btn-download-image") return saveBtn;
+    if (sel === ".btn-regenerate-msg") return regenBtn;
+    return null;
+  },
+};
+const btnPullModel = { disabled: false, innerHTML: "" };
+
+const ctx = {
+  SVG_ICONS: { image: "<svg></svg>" },
+  messagesList: { scrollTop: 0, scrollHeight: 100 },
+  btnPullModel,
+  latestRecommendedModels: [],
+  API_BASE: "http://127.0.0.1:8765",
+  AbortController,
+  syncDownloadUI() {},
+  renderRecommendedModels() {},
+  saveGeneratedImageAs() {},
+  regeneratePrompt() {},
+  fetch: () => new Promise(() => {}),
+  window: { open(u, t) { openedUrls.push([u, t]); } },
+  document: {
+    getElementById(id) {
+      if (id === "msg-1") return { querySelector(s) { return s === ".msg-body" ? bodyEl : null; } };
+      return null;
+    },
+  },
+};
+
+vm.runInNewContext(bundle, ctx);
+
+// 1. sanitizeImageDataUrl positive and negative controls
+const validPng = "data:image/png;base64,iVBORw0KGgo=";
+assert.strictEqual(ctx.sanitizeImageDataUrl(validPng), validPng);
+assert.strictEqual(ctx.sanitizeImageDataUrl("data:image/jpeg;base64,/9j/4AAQ"), "data:image/jpeg;base64,/9j/4AAQ");
+assert.strictEqual(ctx.sanitizeImageDataUrl("data:image/webp;base64,UklGRhAA"), "data:image/webp;base64,UklGRhAA");
+assert.strictEqual(ctx.sanitizeImageDataUrl("/generated_images/pai_image_1.png"), "/generated_images/pai_image_1.png");
+assert.strictEqual(ctx.sanitizeImageDataUrl(validPng + '" data-canary="1'), "");
+assert.strictEqual(ctx.sanitizeImageDataUrl("data:image/svg+xml;base64,PHN2Zz4="), "");
+assert.strictEqual(ctx.sanitizeImageDataUrl("javascript:alert(1)"), "");
+assert.strictEqual(ctx.sanitizeImageDataUrl("/generated_images/../secret.png"), "");
+
+// 2. updateAssistantMessageImage blocks attribute injection & removes inline onclick
+ctx.updateAssistantMessageImage("msg-1", validPng + '" data-canary="1', "a cat", "dall-e-3", "pai_image_1.png");
+assert.ok(!bodyEl.innerHTML.includes("data-canary"), "data-canary leaked into innerHTML");
+assert.ok(!bodyEl.innerHTML.includes("onclick="), "inline onclick present in innerHTML");
+assert.strictEqual(imgEl.src, "");
+assert.strictEqual(saveBtn.disabled, true);
+
+// 3. updateAssistantMessageImage works for valid data URL and binds click handler
+ctx.updateAssistantMessageImage("msg-1", validPng, "a cat", "dall-e-3", "pai_image_1.png");
+assert.ok(!bodyEl.innerHTML.includes("onclick="), "inline onclick present for valid image");
+assert.strictEqual(imgEl.src, validPng);
+assert.strictEqual(imgEl.alt, "a cat");
+imgEl.click();
+assert.deepStrictEqual(openedUrls, [[validPng, "_blank"]]);
+
+// 4. startModelDownload escapes modelName HTML tags
+ctx.startModelDownload({ tag: 'llama3<span data-model-canary="1"></span>' }, "");
+assert.ok(!btnPullModel.innerHTML.includes('<span data-model-canary="1">'), "raw span injected in btnPullModel");
+assert.ok(btnPullModel.innerHTML.includes("&lt;span data-model-canary=&quot;1&quot;&gt;&lt;/span&gt;"));
+"""
+            proc = subprocess.run(
+                [node_bin, "-e", js_test, str(REPO_ROOT / "desktop" / "ui" / "app.js")],
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            self.assertEqual(proc.returncode, 0, f"Node JS security check failed:\n{proc.stdout}\n{proc.stderr}")
+
+    def test_render_skills_list_escapes_skill_id_and_blocks_attribute_injection(self):
+        import shutil
+        import subprocess
+
+        app_js = (REPO_ROOT / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
+        self.assertIn(
+            '<input type="checkbox" class="skill-toggle-input" data-id="${escapeHtml(skill.id)}"',
+            app_js,
+        )
+        self.assertNotIn('class="skill-toggle-input" data-id="${skill.id}"', app_js)
+
+        node_bin = shutil.which("node")
+        if not node_bin:
+            return
+
+        # Extract escapeHtml and renderSkillsList from app.js and verify rendered HTML directly in Node
+        js_harness = r"""
+const fs = require('fs');
+const src = fs.readFileSync(process.argv[1], 'utf8');
+const escMatch = src.match(/function escapeHtml\(text\)\s*\{[\s\S]*?\n\}/);
+const renderMatch = src.match(/function renderSkillsList\(skills\)\s*\{[\s\S]*?\n\}/);
+if (!escMatch || !renderMatch) {
+  throw new Error('Could not extract escapeHtml or renderSkillsList');
+}
+const cards = [];
+const skillsCatalogGrid = { innerHTML: '', appendChild(el) { cards.push(el); } };
+const document = {
+  getElementById() { return null; },
+  createElement() {
+    return {
+      className: '',
+      innerHTML: '',
+      querySelector() { return { addEventListener() {} }; },
+    };
+  },
+};
+const SVG_ICONS = { zap: '<svg></svg>', shield: '<svg></svg>' };
+const fn = new Function(
+  'skillsCatalogGrid', 'document', 'SVG_ICONS',
+  escMatch[0] + '\n' + renderMatch[0] + '\nreturn renderSkillsList;'
+);
+const renderSkillsList = fn(skillsCatalogGrid, document, SVG_ICONS);
+renderSkillsList([{
+  id: 'demo" data-canary="1',
+  name: 'Canary <img src=x onerror=alert(1)>',
+  category: 'Workspace "Cat"',
+  description: 'Desc <b>x</b>',
+  icon: 'toString',
+  enabled: true,
+  scope: 'project',
+  workspace_source: '.hugur/skills" onclick="evil()',
+  slash_command: '/canary" onmouseover="x',
+  trust_badge: 'VERIFIED" data-x="1',
+  trust_score: 100,
+}]);
+process.stdout.write(cards[0].innerHTML);
+"""
+        proc = subprocess.run(
+            [node_bin, "-e", js_harness, str(REPO_ROOT / "desktop" / "ui" / "app.js")],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=True,
+        )
+        rendered_html = proc.stdout
+        self.assertIn('data-id="demo&quot; data-canary=&quot;1"', rendered_html)
+        self.assertNotIn('data-id="demo" data-canary="1"', rendered_html)
+        self.assertNotIn('data-canary="1"', rendered_html)
+        self.assertNotIn("function toString", rendered_html)
+        self.assertNotIn("<img src=x", rendered_html)
 
 
 class TestOllamaLifecycleDelegation(unittest.TestCase):
@@ -628,12 +1194,19 @@ class TestUpdaterAtomFallbackAndSemver(unittest.TestCase):
                 return _FakeResp(assets_html)
             raise AssertionError(f"Unexpected URL: {url}")
 
+        class _StubOpener:
+            def __init__(self, fn):
+                self._fn = fn
+
+            def open(self, req, timeout=8.0):
+                return self._fn(req, timeout=timeout)
+
         mgr = bridge_server.PAIUpdateManager(current_version="1.5.3-beta.2")
         with (
             patch.object(bridge_server, "get_pai_version", return_value="1.5.3-beta.2"),
             patch.object(bridge_server, "is_internet_enabled", return_value=True),
             patch.object(mgr, "_validate_update_url", return_value=None),
-            patch("urllib.request.urlopen", side_effect=fake_urlopen),
+            patch.object(mgr, "_build_update_opener", return_value=_StubOpener(fake_urlopen)),
         ):
             res = mgr.check_for_updates(channel="beta")
 
@@ -659,12 +1232,639 @@ class TestUpdaterAtomFallbackAndSemver(unittest.TestCase):
             patch.object(bridge_server, "get_pai_version", return_value="1.5.3-beta.2"),
             patch.object(bridge_server, "is_internet_enabled", return_value=True),
             patch.object(mgr, "_validate_update_url", return_value=None),
-            patch("urllib.request.urlopen", side_effect=fake_urlopen_xxe),
+            patch.object(mgr, "_build_update_opener", return_value=_StubOpener(fake_urlopen_xxe)),
         ):
             xxe_res = mgr.check_for_updates(channel="beta")
         self.assertFalse(xxe_res["success"])
         self.assertFalse(xxe_res["update_available"])
         self.assertTrue(xxe_res["rate_limited"])
+
+    def test_start_download_blocks_loopback_and_private_urls_with_zero_canary_hits(self):
+        from http.server import BaseHTTPRequestHandler
+
+        canary_hits = []
+
+        class _CanaryHandler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                canary_hits.append(self.path)
+                if self.path == "/dl":
+                    self.send_response(302)
+                    self.send_header("Location", "/second")
+                    self.end_headers()
+                else:
+                    self.send_response(200)
+                    self.end_headers()
+                    self.wfile.write(b"canary")
+
+            def log_message(self, format, *args):
+                pass
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), _CanaryHandler)
+        port = srv.server_address[1]
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            # 1. Loopback download_url, manifest_url, and signature_url all rejected before socket connect
+            mgr = bridge_server.PAIUpdateManager(current_version="1.5.3-beta.2")
+            with patch.object(bridge_server, "is_internet_enabled", return_value=True):
+                res = mgr.start_download(
+                    target_version="1.5.4",
+                    download_url=f"http://127.0.0.1:{port}/dl",
+                    manifest_url=f"http://127.0.0.1:{port}/manifest.json",
+                    signature_url=f"http://127.0.0.1:{port}/manifest.sig",
+                )
+                self.assertTrue(res["success"])
+                mgr._download_thread.join(timeout=3.0)
+            self.assertEqual(mgr.download_state["status"], "error")
+            self.assertIn("Blocked unsafe update URL", mgr.download_state["error_message"])
+            self.assertEqual(canary_hits, [])
+
+            # 2. Valid public-looking download_url with private manifest_url fails before any fetch
+            mgr2 = bridge_server.PAIUpdateManager(current_version="1.5.3-beta.2")
+            with (
+                patch.object(bridge_server, "is_internet_enabled", return_value=True),
+                patch("socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 443))]),
+            ):
+                res2 = mgr2.start_download(
+                    target_version="1.5.4",
+                    download_url="https://example.com/release.zip",
+                    manifest_url=f"http://127.0.0.1:{port}/manifest.json",
+                )
+                self.assertTrue(res2["success"])
+                mgr2._download_thread.join(timeout=3.0)
+            self.assertEqual(mgr2.download_state["status"], "error")
+            self.assertIn("Blocked unsafe update URL", mgr2.download_state["error_message"])
+            self.assertEqual(canary_hits, [])
+
+            # 3. Valid public-looking download_url with private signature_url fails before any fetch
+            mgr3 = bridge_server.PAIUpdateManager(current_version="1.5.3-beta.2")
+            with (
+                patch.object(bridge_server, "is_internet_enabled", return_value=True),
+                patch("socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 443))]),
+            ):
+                res3 = mgr3.start_download(
+                    target_version="1.5.4",
+                    download_url="https://example.com/release.zip",
+                    signature_url="http://169.254.169.254/latest/meta-data/sig",
+                )
+                self.assertTrue(res3["success"])
+                mgr3._download_thread.join(timeout=3.0)
+            self.assertEqual(mgr3.download_state["status"], "error")
+            self.assertIn("Blocked unsafe update URL", mgr3.download_state["error_message"])
+            self.assertEqual(canary_hits, [])
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+
+class TestProjectFileWorkspaceBoundsAndSecretFiltering(unittest.TestCase):
+    """T30 / B3: Enforce registered project bounds and secret/symlink filtering on project file endpoints."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), PAIBridgeHandler)
+        cls.port = cls.server.server_address[1]
+        cls.base_url = f"http://127.0.0.1:{cls.port}"
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    def setUp(self):
+        self._td = tempfile.TemporaryDirectory()
+        self.root = Path(self._td.name).resolve()
+        self.reg_dir = self.root / "registered_project"
+        self.reg_sub = self.reg_dir / "sub"
+        self.unreg_dir = self.root / "unregistered_dir"
+        self.reg_sub.mkdir(parents=True)
+        self.unreg_dir.mkdir(parents=True)
+
+        # Dynamically construct synthetic secret token at runtime so repo stays clean at rest
+        self.fake_secret_token = "".join(["sk", "-proj-", "AbCdEfGhIjKlMnOpQrStUvWxYz012345"])
+
+        (self.reg_dir / "hello.txt").write_text("hello world\n", encoding="utf-8")
+        (self.reg_sub / "nested.py").write_text("x = 1 + 1\n", encoding="utf-8")
+        (self.reg_dir / ".env").write_text("APP_MODE=dev\n", encoding="utf-8")
+        (self.reg_dir / "secret_notes.txt").write_text(
+            f"API_KEY = \"{self.fake_secret_token}\"\n",
+            encoding="utf-8",
+        )
+
+        (self.unreg_dir / "canary.txt").write_text("UNREGISTERED_CANARY\n", encoding="utf-8")
+        (self.unreg_dir / ".env").write_text("UNREG_SECRET=1\n", encoding="utf-8")
+
+        self.projects_cfg = self.root / "projects.json"
+        self._write_projects_cfg(active_project=str(self.reg_dir))
+        self._cfg_patcher = patch.object(
+            bridge_server,
+            "get_projects_config_path",
+            return_value=self.projects_cfg,
+        )
+        self._cfg_patcher.start()
+
+    def tearDown(self):
+        self._cfg_patcher.stop()
+        self._td.cleanup()
+
+    def _write_projects_cfg(self, active_project: str) -> None:
+        self.projects_cfg.write_text(
+            json.dumps(
+                {
+                    "active_project": active_project,
+                    "projects": [
+                        {
+                            "name": "RegProject",
+                            "path": str(self.reg_dir),
+                            "description": "Registered test project",
+                        }
+                    ],
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+
+    def _get(self, path_and_query: str):
+        req = urllib.request.Request(
+            f"{self.base_url}{path_and_query}",
+            headers={"X-PAI-Token": PAI_BRIDGE_TOKEN},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                return resp.status, json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            body = exc.read().decode("utf-8", errors="replace")
+            try:
+                parsed = json.loads(body)
+            except Exception:
+                parsed = {"raw": body}
+            return exc.code, parsed
+
+    def _post(self, route: str, payload: dict):
+        data = json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(
+            f"{self.base_url}{route}",
+            data=data,
+            headers={
+                "X-PAI-Token": PAI_BRIDGE_TOKEN,
+                "Content-Type": "application/json",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                return resp.status, json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            body = exc.read().decode("utf-8", errors="replace")
+            try:
+                parsed = json.loads(body)
+            except Exception:
+                parsed = {"raw": body}
+            return exc.code, parsed
+
+    def test_registered_project_list_read_and_save_succeed_and_omit_secrets(self):
+        import urllib.parse
+
+        q_reg = urllib.parse.quote(str(self.reg_dir), safe="")
+        status, data = self._get(f"/api/projects/files?path={q_reg}")
+        self.assertEqual(status, 200)
+        self.assertTrue(data.get("success"))
+        rel_paths = {f["relative_path"] for f in data.get("files", [])}
+        self.assertIn("hello.txt", rel_paths)
+        self.assertIn("sub/nested.py", rel_paths)
+        self.assertNotIn(".env", rel_paths)
+
+        # Registered subdirectory listing works
+        q_sub = urllib.parse.quote(str(self.reg_sub), safe="")
+        status_sub, data_sub = self._get(f"/api/projects/files?path={q_sub}")
+        self.assertEqual(status_sub, 200)
+        self.assertIn("nested.py", {f["relative_path"] for f in data_sub.get("files", [])})
+
+        # Active project fallback with empty path works for both path and name
+        status_act_path, data_act_path = self._get("/api/projects/files")
+        self.assertEqual(status_act_path, 200)
+        self.assertIn("hello.txt", {f["relative_path"] for f in data_act_path.get("files", [])})
+
+        self._write_projects_cfg(active_project="RegProject")
+        status_act_name, data_act_name = self._get("/api/projects/files")
+        self.assertEqual(status_act_name, 200)
+        self.assertIn("hello.txt", {f["relative_path"] for f in data_act_name.get("files", [])})
+
+        # Normal non-secret read succeeds
+        status_r, data_r = self._get(f"/api/projects/file/content?path={q_reg}&file=hello.txt")
+        self.assertEqual(status_r, 200)
+        self.assertTrue(data_r.get("success"))
+        self.assertEqual(data_r.get("content"), "hello world\n")
+
+        # Normal non-secret save succeeds
+        status_w, data_w = self._post(
+            "/api/projects/file/save",
+            {"path": str(self.reg_dir), "file": "notes/saved.txt", "content": "clean content\n"},
+        )
+        self.assertEqual(status_w, 200)
+        self.assertTrue(data_w.get("success"))
+        self.assertEqual((self.reg_dir / "notes" / "saved.txt").read_text(encoding="utf-8"), "clean content\n")
+
+    def test_unregistered_directory_rejected_with_403_across_all_endpoints(self):
+        import urllib.parse
+
+        q_unreg = urllib.parse.quote(str(self.unreg_dir), safe="")
+
+        # 1. GET /api/projects/files?path=<unreg_dir> must return 403 and not expose canary.txt
+        status_list, data_list = self._get(f"/api/projects/files?path={q_unreg}")
+        self.assertEqual(status_list, 403)
+        self.assertEqual(data_list.get("files"), [])
+        self.assertNotIn("canary.txt", json.dumps(data_list))
+
+        # 2. GET /api/projects/file/content?path=<unreg_dir>&file=.env and canary.txt must return 403
+        status_env, _ = self._get(f"/api/projects/file/content?path={q_unreg}&file=.env")
+        self.assertEqual(status_env, 403)
+        status_canary, data_canary = self._get(f"/api/projects/file/content?path={q_unreg}&file=canary.txt")
+        self.assertEqual(status_canary, 403)
+        self.assertNotIn("UNREGISTERED_CANARY", json.dumps(data_canary))
+
+        # 3. POST /api/projects/file/save targeting unregistered dir must return 403 and not write
+        status_save, _ = self._post(
+            "/api/projects/file/save",
+            {
+                "path": str(self.unreg_dir),
+                "file": "new_subdir/written_canary.txt",
+                "content": "INERT_CANARY_WRITE_MARKER\n",
+            },
+        )
+        self.assertEqual(status_save, 403)
+        self.assertFalse((self.unreg_dir / "new_subdir" / "written_canary.txt").exists())
+        self.assertFalse((self.unreg_dir / "new_subdir").exists())
+
+    def test_secret_files_and_secret_content_rejected_with_403(self):
+        import urllib.parse
+
+        q_reg = urllib.parse.quote(str(self.reg_dir), safe="")
+
+        # Reading .env inside registered project returns 403
+        status_env, data_env = self._get(f"/api/projects/file/content?path={q_reg}&file=.env")
+        self.assertEqual(status_env, 403)
+        self.assertNotIn("APP_MODE", json.dumps(data_env))
+
+        # Reading a non-.env file containing embedded secret returns 403
+        status_sec, data_sec = self._get(f"/api/projects/file/content?path={q_reg}&file=secret_notes.txt")
+        self.assertEqual(status_sec, 403)
+        self.assertNotIn(self.fake_secret_token, json.dumps(data_sec))
+
+        # Overwriting .env or private.key inside registered project returns 403
+        status_save_env, _ = self._post(
+            "/api/projects/file/save",
+            {"path": str(self.reg_dir), "file": ".env", "content": "OVERWRITTEN=1\n"},
+        )
+        self.assertEqual(status_save_env, 403)
+        self.assertEqual((self.reg_dir / ".env").read_text(encoding="utf-8"), "APP_MODE=dev\n")
+
+        status_save_key, _ = self._post(
+            "/api/projects/file/save",
+            {"path": str(self.reg_dir), "file": "private.key", "content": "plain text\n"},
+        )
+        self.assertEqual(status_save_key, 403)
+        self.assertFalse((self.reg_dir / "private.key").exists())
+
+        # Saving secret-bearing content into a normal filename returns 403
+        status_save_sec, _ = self._post(
+            "/api/projects/file/save",
+            {
+                "path": str(self.reg_dir),
+                "file": "leaked.txt",
+                "content": f"token = \"{self.fake_secret_token}\"\n",
+            },
+        )
+        self.assertEqual(status_save_sec, 403)
+        self.assertFalse((self.reg_dir / "leaked.txt").exists())
+
+        # Traversal out of registered project returns 403
+        status_trav, _ = self._get(
+            f"/api/projects/file/content?path={q_reg}&file=../unregistered_dir/canary.txt"
+        )
+        self.assertEqual(status_trav, 403)
+
+    def test_symlink_entries_skipped_in_listing_and_blocked_on_read_and_save(self):
+        import urllib.parse
+
+        link_file = self.reg_dir / "linked_hello.txt"
+        try:
+            os.symlink(self.reg_dir / "hello.txt", link_file)
+        except (OSError, NotImplementedError):
+            self.skipTest("Symlinks not supported on this user/platform")
+
+        q_reg = urllib.parse.quote(str(self.reg_dir), safe="")
+        status_list, data_list = self._get(f"/api/projects/files?path={q_reg}")
+        self.assertEqual(status_list, 200)
+        rel_paths = {f["relative_path"] for f in data_list.get("files", [])}
+        self.assertNotIn("linked_hello.txt", rel_paths)
+
+        status_read, _ = self._get(f"/api/projects/file/content?path={q_reg}&file=linked_hello.txt")
+        self.assertEqual(status_read, 403)
+
+        status_save, _ = self._post(
+            "/api/projects/file/save",
+            {"path": str(self.reg_dir), "file": "linked_hello.txt", "content": "tampered\n"},
+        )
+        self.assertEqual(status_save, 403)
+        self.assertEqual((self.reg_dir / "hello.txt").read_text(encoding="utf-8"), "hello world\n")
+
+
+def _build_spoofed_zip(entries: list[tuple[str, bytes, int | None]]) -> bytes:
+    """Create a ZIP archive and optionally spoof local + central file_size headers for entries."""
+    import struct
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+        for name, data, _ in entries:
+            zf.writestr(name, data)
+    raw = bytearray(buf.getvalue())
+
+    # Patch local file headers (PK\x03\x04) and central directory headers (PK\x01\x02)
+    spoof_map = {name.encode("utf-8"): size for name, _, size in entries if size is not None}
+    pos = 0
+    while True:
+        idx = raw.find(b"PK\x03\x04", pos)
+        if idx < 0:
+            break
+        fname_len = struct.unpack_from("<H", raw, idx + 26)[0]
+        fname = bytes(raw[idx + 30 : idx + 30 + fname_len])
+        if fname in spoof_map:
+            struct.pack_into("<I", raw, idx + 22, spoof_map[fname])
+        pos = idx + 4
+
+    pos = 0
+    while True:
+        idx = raw.find(b"PK\x01\x02", pos)
+        if idx < 0:
+            break
+        fname_len = struct.unpack_from("<H", raw, idx + 28)[0]
+        fname = bytes(raw[idx + 46 : idx + 46 + fname_len])
+        if fname in spoof_map:
+            struct.pack_into("<I", raw, idx + 24, spoof_map[fname])
+        pos = idx + 4
+
+    return bytes(raw)
+
+
+class TestZipStreamingByteCaps(unittest.TestCase):
+    """Regression tests for streaming ZIP decompression byte caps against spoofed headers."""
+
+    def test_read_zip_member_bounded_accepts_valid_and_rejects_spoofed_header(self):
+        valid_zip = _build_spoofed_zip([("word/document.xml", b"hello world", None)])
+        with zipfile.ZipFile(io.BytesIO(valid_zip), "r") as zf:
+            self.assertEqual(
+                bridge_server._read_zip_member_bounded(zf, "word/document.xml", 1024),
+                b"hello world",
+            )
+
+        spoofed_zip = _build_spoofed_zip([("word/document.xml", b"A" * (512 * 1024), 100)])
+        with zipfile.ZipFile(io.BytesIO(spoofed_zip), "r") as zf:
+            self.assertEqual(zf.getinfo("word/document.xml").file_size, 100)
+            with self.assertRaises((ValueError, zipfile.BadZipFile)):
+                bridge_server._read_zip_member_bounded(zf, "word/document.xml", 128 * 1024)
+
+        # Explicitly verify streaming ValueError when actual stream exceeds max_bytes without CRC abort
+        class _FakeZip:
+            def getinfo(self, name):
+                info = zipfile.ZipInfo(name)
+                info.file_size = 100
+                return info
+
+            def open(self, name, mode="r"):
+                return io.BytesIO(b"A" * (256 * 1024))
+
+        with self.assertRaises(ValueError):
+            bridge_server._read_zip_member_bounded(_FakeZip(), "word/document.xml", 128 * 1024)
+
+    def test_valid_docx_and_xlsx_under_cap_parse_cleanly(self):
+        docx_xml = (
+            b'<?xml version="1.0" encoding="UTF-8"?>'
+            b'<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+            b'<w:body><w:p><w:r><w:t>Quarterly Revenue Summary</w:t></w:r></w:p></w:body>'
+            b'</w:document>'
+        )
+        docx_bytes = _build_spoofed_zip([("word/document.xml", docx_xml, None)])
+        docx_res = parse_uploaded_file_content("report.docx", docx_bytes)
+        self.assertTrue(docx_res["success"])
+        self.assertIn("Quarterly Revenue Summary", docx_res["content"])
+
+        shared_strings = (
+            b'<?xml version="1.0" encoding="UTF-8"?>'
+            b'<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+            b'<si><t>Product</t></si><si><t>Widget</t></si>'
+            b'</sst>'
+        )
+        sheet1 = (
+            b'<?xml version="1.0" encoding="UTF-8"?>'
+            b'<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+            b'<sheetData>'
+            b'<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c><c r="C1"><v>42</v></c></row>'
+            b'</sheetData>'
+            b'</worksheet>'
+        )
+        xlsx_bytes = _build_spoofed_zip(
+            [
+                ("xl/sharedStrings.xml", shared_strings, None),
+                ("xl/worksheets/sheet1.xml", sheet1, None),
+            ]
+        )
+        xlsx_res = parse_uploaded_file_content("budget.xlsx", xlsx_bytes)
+        self.assertTrue(xlsx_res["success"])
+        self.assertIn("Product | Widget | 42", xlsx_res["content"])
+
+    def test_docx_spoofed_header_60mib_stream_bounded_over_parse_file_endpoint(self):
+        import base64
+
+        payload = b"A" * (60 * 1024 * 1024)
+        spoofed_docx = _build_spoofed_zip([("word/document.xml", payload, 100)])
+        self.assertLess(len(spoofed_docx), 100 * 1024)
+
+        # Direct call returns safe fallback without raising or decoding 60 MiB of 'A's
+        direct_res = parse_uploaded_file_content("spoofed_header_test.docx", spoofed_docx)
+        self.assertTrue(direct_res["success"])
+        self.assertNotIn("A" * 1000, direct_res["content"])
+
+        # Live HTTP /api/chat/parse_file check
+        server = ThreadingHTTPServer(("127.0.0.1", 0), PAIBridgeHandler)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            req_body = json.dumps(
+                {
+                    "name": "spoofed_header_test.docx",
+                    "base64": base64.b64encode(spoofed_docx).decode("ascii"),
+                }
+            ).encode("utf-8")
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/chat/parse_file",
+                data=req_body,
+                headers={
+                    "Content-Type": "application/json",
+                    "X-PAI-Token": PAI_BRIDGE_TOKEN,
+                    "Host": f"127.0.0.1:{port}",
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                self.assertEqual(resp.status, 200)
+                parsed = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(parsed.get("success"))
+                self.assertNotIn("A" * 1000, parsed.get("content", ""))
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_xlsx_spoofed_header_and_cumulative_cap_enforced(self):
+        # 1. Spoofed sharedStrings.xml (> 10 MiB actual, file_size=100)
+        spoofed_ss = _build_spoofed_zip(
+            [
+                ("xl/sharedStrings.xml", b"S" * (12 * 1024 * 1024), 100),
+                ("xl/worksheets/sheet1.xml", b"<worksheet/>", None),
+            ]
+        )
+        res_ss = parse_uploaded_file_content("spoofed_ss.xlsx", spoofed_ss)
+        self.assertTrue(res_ss["success"])
+        self.assertNotIn("S" * 1000, res_ss["content"])
+
+        # 2. Spoofed worksheet (> 10 MiB actual, file_size=100)
+        spoofed_sheet = _build_spoofed_zip(
+            [
+                ("xl/sharedStrings.xml", b"<sst/>", None),
+                ("xl/worksheets/sheet1.xml", b"W" * (12 * 1024 * 1024), 100),
+            ]
+        )
+        res_sheet = parse_uploaded_file_content("spoofed_sheet.xlsx", spoofed_sheet)
+        self.assertTrue(res_sheet["success"])
+        self.assertNotIn("W" * 1000, res_sheet["content"])
+
+        # 3. Cumulative cap across multiple members (each 4 MiB < 10 MiB, total 12 MiB > 10 MiB)
+        pad = b" " * (4 * 1024 * 1024)
+        ss_xml = b"<sst><si><t>HDR</t></si>" + pad + b"</sst>"
+        s1_xml = b"<worksheet><sheetData><row><c><v>101</v></c></row></sheetData>" + pad + b"</worksheet>"
+        s2_xml = b"<worksheet><sheetData><row><c><v>SHOULD_NOT_PARSE_999</v></c></row></sheetData>" + pad + b"</worksheet>"
+        cum_xlsx = _build_spoofed_zip(
+            [
+                ("xl/sharedStrings.xml", ss_xml, None),
+                ("xl/worksheets/sheet1.xml", s1_xml, None),
+                ("xl/worksheets/sheet2.xml", s2_xml, None),
+            ]
+        )
+        res_cum = parse_uploaded_file_content("cumulative.xlsx", cum_xlsx)
+        self.assertTrue(res_cum["success"])
+        self.assertNotIn("SHOULD_NOT_PARSE_999", res_cum["content"])
+
+    def test_apply_pending_update_lock_retry_resets_only_member_count_and_enforces_cap(self):
+        from desktop import apply_pending_update
+
+        with tempfile.TemporaryDirectory() as td:
+            dst_ok = Path(td) / "ok.bin"
+            payload = b"X" * 40
+            src = io.BytesIO(payload)
+
+            real_open = open
+            attempts = {"count": 0}
+
+            def flaky_open(path, mode="r", *args, **kwargs):
+                if Path(path) == dst_ok and "w" in mode:
+                    attempts["count"] += 1
+                    if attempts["count"] == 1:
+                        class _FailingWriter:
+                            def __enter__(self):
+                                return self
+                            def __exit__(self, *a):
+                                return False
+                            def write(self, _data):
+                                raise PermissionError("Simulated Windows lock")
+                            def close(self):
+                                pass
+                        return _FailingWriter()
+                return real_open(path, mode, *args, **kwargs)
+
+            with patch("builtins.open", side_effect=flaky_open), patch.object(apply_pending_update.time, "sleep"):
+                written = apply_pending_update._write_with_lock_retry(
+                    src,
+                    dst_ok,
+                    max_bytes=100,
+                    already_extracted=50,
+                    chunk_size=16,
+                )
+            self.assertEqual(written, 40)
+            self.assertEqual(attempts["count"], 2)
+            self.assertEqual(dst_ok.read_bytes(), payload)
+
+            # Overflow against already_extracted + member_bytes must fail and clean up partial file
+            dst_over = Path(td) / "over.bin"
+            with self.assertRaises(ValueError):
+                apply_pending_update._write_with_lock_retry(
+                    io.BytesIO(b"Y" * 60),
+                    dst_over,
+                    max_bytes=100,
+                    already_extracted=50,
+                    chunk_size=16,
+                )
+            self.assertFalse(dst_over.exists())
+
+    def test_apply_pending_update_rejects_spoofed_zip_in_verify_and_deploy_paths(self):
+        import hashlib
+        from desktop import apply_pending_update
+
+        spoofed_payload = b"Z" * (512 * 1024)
+        spoofed_zip_bytes = _build_spoofed_zip([("ui/app.js", spoofed_payload, 100)])
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            zip_path = root / "spoofed_update.zip"
+            zip_path.write_bytes(spoofed_zip_bytes)
+
+            # 1. Direct _extract_zip_bounded rejects spoofed header stream
+            verify_dir = root / "verify_out"
+            with zipfile.ZipFile(zip_path, "r") as zf:
+                self.assertEqual(zf.getinfo("ui/app.js").file_size, 100)
+                with self.assertRaises((ValueError, zipfile.BadZipFile)):
+                    apply_pending_update._extract_zip_bounded(zf, verify_dir, max_bytes=128 * 1024)
+            self.assertFalse((verify_dir / "ui" / "app.js").exists())
+
+            # 1b. Cumulative multi-member archive exceeding max_bytes raises ValueError
+            cum_zip_path = root / "cum_update.zip"
+            cum_zip_path.write_bytes(
+                _build_spoofed_zip(
+                    [
+                        ("ui/a.bin", b"A" * (80 * 1024), None),
+                        ("ui/b.bin", b"B" * (80 * 1024), None),
+                    ]
+                )
+            )
+            cum_out = root / "cum_out"
+            with zipfile.ZipFile(cum_zip_path, "r") as zf:
+                with self.assertRaises(ValueError):
+                    apply_pending_update._extract_zip_bounded(zf, cum_out, max_bytes=128 * 1024)
+            self.assertFalse((cum_out / "ui" / "b.bin").exists())
+
+            # 2. Deployment path in check_and_apply_pending fails closed on spoofed stream
+            sha = hashlib.sha256(spoofed_zip_bytes).hexdigest()
+            pending = root / "pending_update.json"
+            pending.write_text(
+                json.dumps(
+                    {
+                        "target_version": "9.9.9",
+                        "staged_path": str(zip_path),
+                        "expected_sha256": sha,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with (
+                patch.object(apply_pending_update, "get_pai_install_dir", return_value=root),
+                patch.object(apply_pending_update, "_MAX_UNCOMPRESSED_ZIP_BYTES", 128 * 1024),
+            ):
+                ok = apply_pending_update.check_and_apply_pending()
+            self.assertFalse(ok)
+            self.assertFalse((root / "ui" / "app.js").exists())
 
 
 if __name__ == "__main__":
