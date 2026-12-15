@@ -25,6 +25,10 @@ if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from desktop.asset_manifest import DESKTOP_BACKEND_FILES, RESEARCH_DATA_FILES
 
 
 def sha256_file(filepath: Path) -> str:
@@ -124,8 +128,8 @@ def package_release(version: str, channel: str, output_dir: Path) -> None:
     if assets_src.is_dir():
         shutil.copytree(assets_src, staging_dir / "assets", dirs_exist_ok=True)
 
-    # 5. Copy bridge_server.py & root files
-    for fname in ["bridge_server.py", "apply_pending_update.py", "launch_desktop.bat", "desktop_launcher.py"]:
+    # 5. Copy bridge_server.py, asset_manifest.py & root files
+    for fname in DESKTOP_BACKEND_FILES:
         src_f = REPO_ROOT / "desktop" / fname
         if src_f.is_file():
             shutil.copy2(src_f, staging_dir / fname)
@@ -144,8 +148,6 @@ def package_release(version: str, channel: str, output_dir: Path) -> None:
     if hugur_core_bin:
         shutil.copy2(hugur_core_bin, bin_dir / "hugur-core.exe")
 
-    if str(REPO_ROOT) not in sys.path:
-        sys.path.insert(0, str(REPO_ROOT))
     from packaging.build_launcher import build_launcher
 
     built_pai_exe = build_launcher(bin_dir / "pai.exe")
@@ -165,14 +167,7 @@ def package_release(version: str, channel: str, output_dir: Path) -> None:
         for item in sorted(research_src.iterdir()):
             if item.is_file() and (
                 item.suffix == ".py"
-                or item.name in {
-                    "trust.json",
-                    "model_profiles.json",
-                    "catalog.json",
-                    "agency_agents_catalog.json",
-                    "ecc_skills_catalog.json",
-                    "ecc_commands_catalog.json",
-                }
+                or item.name in RESEARCH_DATA_FILES
             ):
                 shutil.copy2(item, research_dst / item.name)
     const_src = REPO_ROOT / "docs" / "CONSTITUTION.md"

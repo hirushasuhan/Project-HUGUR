@@ -19,6 +19,23 @@ import zipfile
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
+try:
+    from desktop.asset_manifest import (
+        DESKTOP_BACKEND_FILES,
+        RESEARCH_DATA_FILES,
+        RESEARCH_FLAT_ROOT_EXCLUDED_SHIMS,
+        UI_FILES,
+        UI_ROOT_PROTECTED_FILES,
+    )
+except ImportError:
+    from asset_manifest import (
+        DESKTOP_BACKEND_FILES,
+        RESEARCH_DATA_FILES,
+        RESEARCH_FLAT_ROOT_EXCLUDED_SHIMS,
+        UI_FILES,
+        UI_ROOT_PROTECTED_FILES,
+    )
+
 
 _MAX_UNCOMPRESSED_ZIP_BYTES = 250 * 1024 * 1024  # 250 MiB zip-bomb cap
 
@@ -415,26 +432,15 @@ def check_and_apply_pending() -> bool:
                         _log_update(f"[WARN] Could not overwrite {member}: {locked_err}")
 
             # Sync extracted UI files to canonical UI directories (never overwrite root release manifest.json with PWA manifest.json)
-            for fname in [
-                "index.html",
-                "splash.html",
-                "splash.js",
-                "style.css",
-                "app.js",
-                "manifest.json",
-                "mcp_app_host.js",
-                "openui_host.js",
-                "openui_theme.css",
-                "VERSION",
-            ]:
+            for fname in UI_FILES:
                 src_f = pai_dir / "ui" / fname
-                if fname != "manifest.json" and not src_f.is_file():
+                if fname not in UI_ROOT_PROTECTED_FILES and not src_f.is_file():
                     src_f = pai_dir / fname
                 if src_f.is_file():
                     ui_targets = [pai_dir / "ui"]
                     if (pai_dir / "desktop").is_dir():
                         ui_targets.append(pai_dir / "desktop" / "ui")
-                    if fname != "manifest.json" and ((pai_dir / "index.html").is_file() or (pai_dir / "app.js").is_file()):
+                    if fname not in UI_ROOT_PROTECTED_FILES and ((pai_dir / "index.html").is_file() or (pai_dir / "app.js").is_file()):
                         ui_targets.append(pai_dir)
                     for d in ui_targets:
                         _copy_if_different(src_f, d / fname)
@@ -445,24 +451,18 @@ def check_and_apply_pending() -> bool:
                 if (pai_dir / "assets").is_dir():
                     shutil.copytree(ui_assets_src, pai_dir / "assets", dirs_exist_ok=True)
 
-            # Sync backend launcher, bridge, and applicator to desktop/ if present
+            # Sync backend launcher, bridge, manifest, and applicator to desktop/ if present
             if (pai_dir / "desktop").is_dir():
-                for bf in ["bridge_server.py", "desktop_launcher.py", "apply_pending_update.py"]:
+                for bf in DESKTOP_BACKEND_FILES:
                     _copy_if_different(pai_dir / bf, pai_dir / "desktop" / bf)
 
             # Sync updated research/*.py and data files into flat top-level install dir if present
+            # (never let research/ forwarding shims overwrite canonical root modules)
             if (pai_dir / "research").is_dir() and (pai_dir / "agent_core.py").is_file():
                 for py_f in (pai_dir / "research").glob("*.py"):
-                    _copy_if_different(py_f, pai_dir / py_f.name)
-                for data_name in (
-                    "model_profiles.json",
-                    "catalog.json",
-                    "trust.json",
-                    "openui_spec.json",
-                    "agency_agents_catalog.json",
-                    "ecc_skills_catalog.json",
-                    "ecc_commands_catalog.json",
-                ):
+                    if py_f.name not in RESEARCH_FLAT_ROOT_EXCLUDED_SHIMS:
+                        _copy_if_different(py_f, pai_dir / py_f.name)
+                for data_name in RESEARCH_DATA_FILES:
                     src_data = pai_dir / "research" / data_name
                     if src_data.is_file():
                         _copy_if_different(src_data, pai_dir / data_name)

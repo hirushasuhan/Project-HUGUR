@@ -5,6 +5,18 @@ import shutil
 import sys
 from pathlib import Path
 
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from desktop.asset_manifest import (
+    DESKTOP_BACKEND_FILES,
+    RESEARCH_DATA_FILES,
+    RESEARCH_FLAT_ROOT_EXCLUDED_SHIMS,
+    UI_FILES,
+    UI_ROOT_PROTECTED_FILES,
+)
+
 _log = logging.getLogger(__name__)
 
 
@@ -88,18 +100,8 @@ def update_pai_installation():
 
     for dest in ui_destinations:
         dest.mkdir(parents=True, exist_ok=True)
-        for fname in [
-            "index.html",
-            "splash.html",
-            "splash.js",
-            "style.css",
-            "app.js",
-            "manifest.json",
-            "mcp_app_host.js",
-            "openui_host.js",
-            "openui_theme.css",
-        ]:
-            if fname == "manifest.json" and dest == target_pai:
+        for fname in UI_FILES:
+            if fname in UI_ROOT_PROTECTED_FILES and dest == target_pai:
                 # Preserve root release/launcher manifest.json (never overwrite with PWA web manifest)
                 continue
             src_f = ui_src / fname
@@ -112,46 +114,31 @@ def update_pai_installation():
             shutil.copytree(ui_assets, dest / "assets", dirs_exist_ok=True)
             shutil.copytree(ui_assets, target_pai / "assets", dirs_exist_ok=True)
 
-    # 2.1 Sync VERSION file across targets
+    # 2.1 Sync VERSION file to install root if not already covered by ui_destinations
     v_src = ui_src / "VERSION"
-    if v_src.is_file():
-        for dest in [target_pai, target_pai / "ui", target_pai / "desktop" / "ui"]:
-            dest.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(v_src, dest / "VERSION")
-            _log.info("Synced VERSION -> %s", dest / "VERSION")
+    if v_src.is_file() and target_pai not in ui_destinations:
+        shutil.copy2(v_src, target_pai / "VERSION")
+        _log.info("Synced VERSION -> %s", target_pai / "VERSION")
 
     # 3. Update backend python files across canonical locations
-    backend_files = [
-        ("desktop/bridge_server.py", target_pai / "bridge_server.py"),
-        ("desktop/bridge_server.py", target_pai / "desktop" / "bridge_server.py"),
-        ("desktop/desktop_launcher.py", target_pai / "desktop_launcher.py"),
-        ("desktop/desktop_launcher.py", target_pai / "desktop" / "desktop_launcher.py"),
-        ("desktop/apply_pending_update.py", target_pai / "apply_pending_update.py"),
-        ("desktop/apply_pending_update.py", target_pai / "desktop" / "apply_pending_update.py"),
+    backend_files = []
+    for fname in DESKTOP_BACKEND_FILES:
+        backend_files.append((f"desktop/{fname}", target_pai / fname))
+        backend_files.append((f"desktop/{fname}", target_pai / "desktop" / fname))
+    backend_files.extend([
         ("desktop/bin/pai_folder_picker.exe", target_pai / "bin" / "pai_folder_picker.exe"),
         ("desktop/bin/pai_folder_picker.exe", target_pai / "desktop" / "bin" / "pai_folder_picker.exe"),
-    ]
+    ])
 
     # Also sync core research modules & data files (do not let research/ shims overwrite canonical root files)
     for py_file in (repo_root / "research").glob("*.py"):
-        if py_file.name not in {"desktop_launcher.py", "apply_pending_update.py"}:
+        if py_file.name not in RESEARCH_FLAT_ROOT_EXCLUDED_SHIMS:
             backend_files.append((f"research/{py_file.name}", target_pai / py_file.name))
         backend_files.append((f"research/{py_file.name}", target_pai / "research" / py_file.name))
-    for data_name in (
-        "model_profiles.json",
-        "catalog.json",
-        "trust.json",
-        "openui_spec.json",
-        "agency_agents_catalog.json",
-        "ecc_skills_catalog.json",
-        "ecc_commands_catalog.json",
-    ):
+    for data_name in RESEARCH_DATA_FILES:
         if (repo_root / "research" / data_name).is_file():
             backend_files.append((f"research/{data_name}", target_pai / "research" / data_name))
             backend_files.append((f"research/{data_name}", target_pai / data_name))
-            backend_files.append((f"research/{data_name}", target_pai / data_name))
-            if (target_pai / "router.py").is_file():
-                backend_files.append((f"research/{data_name}", target_pai / data_name))
 
     for src_rel, dest_path in backend_files:
         src_path = repo_root / src_rel
