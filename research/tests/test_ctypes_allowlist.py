@@ -13,7 +13,7 @@ Approved production modules:
 5. shell.py               (Win32 console mode query and Virtual Terminal Processing enablement/restoration per Finding EY, ADR-014)
 6. credential_store.py    (Win32 DPAPI CryptProtectData/CryptUnprotectData + LocalFree per FINDING-11, ADR-011)
 7. hardware_deep_probe.py (System32-pinned Win32 kernel32/psapi & NVML GPU telemetry per T53, ADR-011)
-8. pai_core_ext.py        (SHA-256-pinned in-process Rust core C-ABI shared library loader per T57, ADR-009 Amendment)
+8. pai_core_ext.py        (SHA-256-pinned in-process Rust core C-ABI shared library loader per T59, ADR-009 Amendment)
 """
 
 import ast
@@ -197,7 +197,7 @@ class TestCtypesAllowlist(unittest.TestCase):
         )
 
     def test_pai_core_ext_ctypes_usage_restricted_to_pinned_apis(self):
-        """T57 / ADR-009 Amendment: Ensures pai_core_ext.py uses only reviewed ctypes.CDLL and C-ABI primitives."""
+        """T59 / ADR-009 Amendment: Ensures pai_core_ext.py uses only reviewed ctypes.CDLL and C-ABI primitives."""
         ext_path = os.path.join(ROOT_DIR, "pai_core_ext.py")
         self.assertTrue(os.path.isfile(ext_path), "pai_core_ext.py must exist in research root")
 

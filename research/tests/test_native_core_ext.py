@@ -2,7 +2,7 @@
 Unit, parity, zero-subprocess, and security negative-control tests for the
 in-process native Rust extension (`core/pai_core_ext` + `research/pai_core_ext.py`).
 
-Covers Threat T57 (SHA-256 pinning, handshake validation, kill-switch fallback),
+Covers Threat T59 (SHA-256 pinning, handshake validation, kill-switch fallback),
 zero OS subprocess spawning across bridged operations, telemetry `.probe_write`
 caching, and `rust_item.sha256` reuse.
 """
@@ -77,7 +77,8 @@ class TestNativeCoreExt(unittest.TestCase):
         def _forbid_subprocess(*args, **kwargs):
             raise AssertionError(f"Unexpected OS subprocess spawned: {args!r}")
 
-        with mock.patch("subprocess.run", side_effect=_forbid_subprocess):
+        with mock.patch("subprocess.run", side_effect=_forbid_subprocess), \
+                mock.patch("subprocess.Popen", side_effect=_forbid_subprocess):
             # 1. handshake & get_ingest_limits
             hs = pai_core_bridge.call_core_bridge("handshake")
             self.assertEqual(hs["protocol_version"], 1)
@@ -171,7 +172,7 @@ class TestNativeCoreExt(unittest.TestCase):
             )
 
     def test_negative_control_tampered_sha256_pin_fails_closed(self):
-        """Threat T57: Mismatched PAI_CORE_EXT_SHA256 must fail closed before loading."""
+        """Threat T59: Mismatched PAI_CORE_EXT_SHA256 must fail closed before loading."""
         pai_core_bridge.reset_core_binary_cache()
         os.environ["PAI_CORE_EXT_SHA256"] = "0" * 64
         with self.assertRaises(pai_core_bridge.CoreBridgeUnavailableError) as ctx:
@@ -179,33 +180,34 @@ class TestNativeCoreExt(unittest.TestCase):
         self.assertIn("pinned SHA-256", str(ctx.exception))
 
     def test_negative_control_valid_sha256_pin_succeeds(self):
-        """Threat T57: Matching PAI_CORE_EXT_SHA256 verifies cleanly and executes in-process."""
+        """Threat T59: Matching PAI_CORE_EXT_SHA256 verifies cleanly and executes in-process."""
         real_sha = hashlib.sha256(Path(self.ext.lib_path).read_bytes()).hexdigest()
         pai_core_bridge.reset_core_binary_cache()
         os.environ["PAI_CORE_EXT_SHA256"] = real_sha
         self.assertTrue(pai_core_bridge.is_secret_file(".env"))
 
     def test_negative_control_missing_explicit_ext_fails_closed(self):
-        """Threat T57: Explicit non-existent PAI_CORE_EXT fails closed."""
+        """Threat T59: Explicit non-existent PAI_CORE_EXT fails closed."""
         pai_core_bridge.reset_core_binary_cache()
         os.environ["PAI_CORE_EXT"] = "/nonexistent/path/to/libpai_core_ext.so"
         with self.assertRaises(pai_core_bridge.CoreBridgeUnavailableError):
             pai_core_bridge.call_core_bridge("is_secret_file", path=".env")
 
     def test_negative_control_outdated_vectors_hash_rejected(self):
-        """Threat T57: Handshake fails closed if conformance_vectors_hash does not match."""
+        """Threat T59: Handshake fails closed if conformance_vectors_hash does not match."""
         with self.assertRaises(pai_core_ext.NativeExtensionError) as ctx:
             self.ext.handshake(expected_vectors_hash="f" * 64)
         self.assertIn("outdated vector set", str(ctx.exception))
 
     def test_negative_control_disable_kill_switch_falls_back_to_subprocess(self):
-        """Setting PAI_DISABLE_NATIVE_EXT=1 forces fallback to `--bridge` subprocess."""
+        """Setting PAI_DISABLE_NATIVE_EXT=1 forces fallback to `--bridge-stream` subprocess worker."""
         pai_core_bridge.reset_core_binary_cache()
         os.environ["PAI_DISABLE_NATIVE_EXT"] = "1"
         pai_core_bridge.find_core_binary()
-        with mock.patch("subprocess.run", wraps=subprocess.run) as spy:
+        with mock.patch("subprocess.Popen", wraps=subprocess.Popen) as spy:
             self.assertTrue(pai_core_bridge.is_secret_file(".env"))
             self.assertGreaterEqual(spy.call_count, 1)
+            self.assertIsNotNone(pai_core_bridge.get_bridge_worker_pid())
 
     def test_strict_schema_errors_preserved_in_process(self):
         """Verifies unknown fields and out-of-range parameters fail closed identically in-process."""

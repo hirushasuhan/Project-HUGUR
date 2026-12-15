@@ -382,10 +382,12 @@ class OllamaServiceManager:
         Starts local Ollama daemon ('ollama.exe serve') after verifying Authenticode.
         Tracks child process and PID. Waits until loopback endpoint is ready.
         """
-        # Step 1: If already running, leave it running; do NOT track PID (external service)
+        # Step 1: If already running, preserve any live HUGUR-owned child handle;
+        # only clear handles when no live HUGUR-owned child exists (external service).
         if self.is_running(timeout=1.0):
-            self.child_process = None
-            self.child_pid = None
+            if self.child_process is None or self.child_process.poll() is not None:
+                self.child_process = None
+                self.child_pid = None
             return True
 
         # Step 2: Locate executable without searching PATH

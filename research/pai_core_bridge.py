@@ -6,6 +6,7 @@ Flags:
 - HUGUR_USE_RUST_CORE / PAI_USE_RUST_CORE: os.environ flag ("1" by default, "0" to disable).
 - HUGUR_REQUIRE_RUST_CORE / PAI_REQUIRE_RUST_CORE: os.environ flag ("0" by default, "1" to fail closed when the binary is missing or fails handshake).
 - HUGUR_RUST_FALLBACK_PYTHON / PAI_RUST_FALLBACK_PYTHON: os.environ kill-switch ("0" by default, "1" to force pure Python reference mode).
+- HUGUR_SHADOW_COMPARE / PAI_SHADOW_COMPARE: shadow differential comparison flag ("1" by default).
 When disabled (or in default-on mode when the binary is missing and strict flags are unset),
 pure Python reference implementations are used.
 When enabled, calls Rust hugur-core / pai-core --bridge via JSON-in/JSON-out over stdin/stdout,
@@ -16,13 +17,17 @@ and runs in shadow mode comparing with Python reference to refuse on differentia
 from __future__ import annotations
 
 import ast
+import atexit
 import hashlib
 import json
 import logging
 import os
+import queue
 import shutil
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
@@ -70,15 +75,6 @@ from verify_loop import (
     extract_example_assertions as py_extract_example_assertions,
     verify_verdict_frame as py_verify_verdict_frame,
 )
-
-import time
-from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
-
-try:
-    from research.subprocess_win32 import no_window_kwargs
-except ImportError:
-    from subprocess_win32 import no_window_kwargs
 
 logger = logging.getLogger("pai.core_bridge")
 
@@ -221,38 +217,52 @@ except ImportError:
         _pai_core_ext = None
 
 _CORE_BIN_CACHE: Optional[str] = None
-_CORE_BIN_HASH_CACHE: Optional[Tuple[str, float, str]] = None
-_PINNED_BIN_VERIFIED_CACHE: Optional[Tuple[str, float, str]] = None
+_CORE_BIN_HASH_CACHE: Optional[Tuple[str, int, int, str]] = None
 _CORE_BIN_NOT_FOUND: bool = False
-_DISCREPANCY_LOG_PATH_CACHE: Optional[Tuple[Optional[str], Optional[str], str, Path]] = None
+_DISCREPANCY_LOG_PATH_CACHE: Dict[Tuple[Optional[str], Optional[str], str], Path] = {}
+
+
+def _invalidate_discrepancy_log_path_cache() -> None:
+    """Clears the cached shadow discrepancy log path resolution."""
+    _DISCREPANCY_LOG_PATH_CACHE.clear()
+
+
+def _get_or_compute_binary_hash(bin_path: str) -> str:
+    """Computes and caches the lowercase SHA-256 digest of bin_path validated by (path, size, mtime_ns)."""
+    global _CORE_BIN_HASH_CACHE
+    st = os.stat(bin_path)
+    cached = _CORE_BIN_HASH_CACHE
+    if (
+        cached is not None
+        and cached[0] == bin_path
+        and cached[1] == st.st_size
+        and cached[2] == st.st_mtime_ns
+    ):
+        return cached[3]
+    with open(bin_path, "rb") as bf:
+        h = hashlib.sha256(bf.read()).hexdigest().lower()
+    _CORE_BIN_HASH_CACHE = (bin_path, st.st_size, st.st_mtime_ns, h)
+    return h
 
 
 def reset_core_binary_cache() -> None:
-    """Resets the core binary location cache, hash cache, native extension cache, and negative lookup cache."""
-    global _CORE_BIN_CACHE, _CORE_BIN_HASH_CACHE, _PINNED_BIN_VERIFIED_CACHE, _CORE_BIN_NOT_FOUND, _DISCREPANCY_LOG_PATH_CACHE
+    """Resets the core binary location cache, hash cache, native extension cache, negative lookup cache, and persistent worker."""
+    global _CORE_BIN_CACHE, _CORE_BIN_HASH_CACHE, _CORE_BIN_NOT_FOUND
     _CORE_BIN_CACHE = None
     _CORE_BIN_HASH_CACHE = None
-    _PINNED_BIN_VERIFIED_CACHE = None
     _CORE_BIN_NOT_FOUND = False
-    _DISCREPANCY_LOG_PATH_CACHE = None
+    _invalidate_discrepancy_log_path_cache()
+    _shutdown_bridge_worker()
     if _pai_core_ext is not None:
         _pai_core_ext.reset_native_ext_cache()
 
 
 def get_core_binary_hash() -> Optional[str]:
     """Computes and caches the SHA-256 digest of the active pai-core binary (Finding AX)."""
-    global _CORE_BIN_HASH_CACHE
     try:
         bin_path = find_core_binary()
         if bin_path and os.path.isfile(bin_path):
-            mtime = os.path.getmtime(bin_path)
-            if _CORE_BIN_HASH_CACHE and _CORE_BIN_HASH_CACHE[0] == bin_path and _CORE_BIN_HASH_CACHE[1] == mtime:
-                return _CORE_BIN_HASH_CACHE[2]
-            import hashlib
-            with open(bin_path, "rb") as bf:
-                h = hashlib.sha256(bf.read()).hexdigest()
-            _CORE_BIN_HASH_CACHE = (bin_path, mtime, h)
-            return h
+            return _get_or_compute_binary_hash(bin_path)
     except Exception:
         pass
     return None
@@ -308,37 +318,35 @@ def is_telemetry_driver() -> bool:
 
 
 def _get_discrepancy_log_path() -> Path:
-    global _DISCREPANCY_LOG_PATH_CACHE
     override = os.environ.get("PAI_SHADOW_LOG")
-    if override:
-        return Path(override)
     pai_dir_env = os.environ.get("PAI_DIR")
-    if pai_dir_env:
-        return Path(pai_dir_env) / "shadow_discrepancies.jsonl"
     home_dir = Path.home()
-    home_str = str(home_dir)
-    if (
-        _DISCREPANCY_LOG_PATH_CACHE is not None
-        and _DISCREPANCY_LOG_PATH_CACHE[0] == override
-        and _DISCREPANCY_LOG_PATH_CACHE[1] == pai_dir_env
-        and _DISCREPANCY_LOG_PATH_CACHE[2] == home_str
-    ):
-        return _DISCREPANCY_LOG_PATH_CACHE[3]
-    pai_dir = home_dir / ".pai"
-    try:
-        pai_dir.mkdir(parents=True, exist_ok=True)
-        probe = pai_dir / ".probe_write"
-        with open(probe, "w", encoding="utf-8") as f:
-            f.write("ok")
-        if probe.exists():
-            probe.unlink()
-        resolved = pai_dir / "shadow_discrepancies.jsonl"
-    except OSError:
-        import tempfile
-        temp_pai = Path(tempfile.gettempdir()) / "pai"
-        temp_pai.mkdir(parents=True, exist_ok=True)
-        resolved = temp_pai / "shadow_discrepancies.jsonl"
-    _DISCREPANCY_LOG_PATH_CACHE = (override, pai_dir_env, home_str, resolved)
+    cache_key = (override, pai_dir_env, str(home_dir))
+    cached = _DISCREPANCY_LOG_PATH_CACHE.get(cache_key)
+    if cached is not None and (override or pai_dir_env or cached.parent.is_dir()):
+        return cached
+
+    if override:
+        resolved = Path(override)
+    elif pai_dir_env:
+        resolved = Path(pai_dir_env) / "shadow_discrepancies.jsonl"
+    else:
+        pai_dir = home_dir / ".pai"
+        try:
+            pai_dir.mkdir(parents=True, exist_ok=True)
+            probe = pai_dir / ".probe_write"
+            with open(probe, "w", encoding="utf-8") as f:
+                f.write("ok")
+            if probe.exists():
+                probe.unlink()
+            resolved = pai_dir / "shadow_discrepancies.jsonl"
+        except OSError:
+            import tempfile
+            temp_pai = Path(tempfile.gettempdir()) / "pai"
+            temp_pai.mkdir(parents=True, exist_ok=True)
+            resolved = temp_pai / "shadow_discrepancies.jsonl"
+
+    _DISCREPANCY_LOG_PATH_CACHE[cache_key] = resolved
     return resolved
 
 
@@ -465,6 +473,10 @@ def record_shadow_comparison(op: str, **extra: Any) -> None:
         log_file = _get_discrepancy_log_path()
         with open(log_file, "a", encoding="utf-8") as f:
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except OSError as e:
+        _invalidate_discrepancy_log_path_cache()
+        _record_durable_write_failure(op, "comparison", e, source=src)
+        logger.warning("Failed to persist shadow comparison to file: %s", e)
     except Exception as e:
         _record_durable_write_failure(op, "comparison", e, source=src)
         logger.warning("Failed to persist shadow comparison to file: %s", e)
@@ -508,6 +520,10 @@ def record_shadow_discrepancy(op: str, detail: str, **extra: Any) -> None:
         log_file = _get_discrepancy_log_path()
         with open(log_file, "a", encoding="utf-8") as f:
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except OSError as e:
+        _invalidate_discrepancy_log_path_cache()
+        _record_durable_write_failure(op, "discrepancy", e, source=src)
+        logger.warning("Failed to persist shadow discrepancy to file: %s", e)
     except Exception as e:
         _record_durable_write_failure(op, "discrepancy", e, source=src)
         logger.warning("Failed to persist shadow discrepancy to file: %s", e)
@@ -857,6 +873,7 @@ def archive_shadow_log() -> Optional[Path]:
     _SHADOW_COMPARISONS_COUNT = 0
     _LOG_WRITE_FAILURES_COUNT = 0
     _SHADOW_DISCREPANCIES.clear()
+    _invalidate_discrepancy_log_path_cache()
 
     # Remove all durable write failure markers (Finding AL)
     for marker_path in _get_write_failure_marker_paths():
@@ -989,9 +1006,7 @@ def check_handshake(binary_path: str) -> Dict[str, Any]:
     # Attach verified binary SHA-256 digest to handshake result (Finding AX)
     try:
         if os.path.isfile(binary_path):
-            import hashlib
-            with open(binary_path, "rb") as bf:
-                result["binary_hash"] = hashlib.sha256(bf.read()).hexdigest()
+            result["binary_hash"] = _get_or_compute_binary_hash(binary_path)
     except Exception:
         pass
 
@@ -999,30 +1014,21 @@ def check_handshake(binary_path: str) -> Dict[str, Any]:
 
 
 def _verify_pinned_binary_hash(bin_path: str) -> None:
-    """Verifies binary SHA-256 matches HUGUR_CORE_SHA256 or PAI_CORE_SHA256 env var if set (cached by path/mtime/pin)."""
-    global _PINNED_BIN_VERIFIED_CACHE
+    """Verifies binary SHA-256 matches HUGUR_CORE_SHA256 or PAI_CORE_SHA256 env var if set (stat-validated cache)."""
     pinned = _env_first("HUGUR_CORE_SHA256", "PAI_CORE_SHA256")
     if pinned:
         pinned = pinned.strip().lower()
         try:
-            mtime = os.path.getmtime(bin_path)
-        except OSError:
-            mtime = -1.0
-        if (
-            _PINNED_BIN_VERIFIED_CACHE is not None
-            and _PINNED_BIN_VERIFIED_CACHE[0] == bin_path
-            and _PINNED_BIN_VERIFIED_CACHE[1] == mtime
-            and _PINNED_BIN_VERIFIED_CACHE[2] == pinned
-        ):
-            return
-        with open(bin_path, "rb") as f:
-            actual = hashlib.sha256(f.read()).hexdigest().lower()
+            actual = _get_or_compute_binary_hash(bin_path)
+        except OSError as exc:
+            raise CoreBridgeUnavailableError(
+                f"hugur-core/pai-core binary at '{bin_path}' could not be hashed: {exc}"
+            ) from exc
         if actual != pinned:
             raise CoreBridgeUnavailableError(
                 f"hugur-core/pai-core binary at '{bin_path}' failed pinned SHA-256 check: "
                 f"expected {pinned}, got {actual}"
             )
-        _PINNED_BIN_VERIFIED_CACHE = (bin_path, mtime, pinned)
 
 
 def find_core_binary() -> str:
@@ -1223,13 +1229,260 @@ def _try_native_fast_path(ext: Any, op: str, kwargs: Dict[str, Any]) -> Tuple[bo
     return False, None
 
 
+class _BridgeWorker:
+    """
+    Thread-safe persistent NDJSON stdio worker for `hugur-core --bridge-stream`.
+    Reuses one child process per Python process, enforces a per-call timeout budget,
+    and terminates/reaps the child fail-closed on timeout, crash, or framing errors.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._proc: Optional[subprocess.Popen] = None
+        self._binary: Optional[str] = None
+        self._resp_queue: Optional[queue.Queue[Tuple[Optional[bytes], Optional[Exception]]]] = None
+        self._reader_thread: Optional[threading.Thread] = None
+
+    @property
+    def pid(self) -> Optional[int]:
+        with self._lock:
+            if self._proc is not None and self._proc.poll() is None:
+                return self._proc.pid
+            return None
+
+    @staticmethod
+    def _reader_loop(
+        stdout_pipe: Any,
+        resp_queue: "queue.Queue[Tuple[Optional[bytes], Optional[Exception]]]",
+    ) -> None:
+        buf = bytearray()
+        try:
+            while True:
+                chunk = stdout_pipe.read(65536)
+                if not chunk:
+                    if buf:
+                        resp_queue.put((bytes(buf), None))
+                        buf.clear()
+                    resp_queue.put((b"", None))
+                    return
+                buf.extend(chunk)
+                while True:
+                    nl = buf.find(b"\n")
+                    if nl == -1:
+                        break
+                    line = bytes(buf[:nl])
+                    del buf[: nl + 1]
+                    resp_queue.put((line, None))
+        except Exception as exc:
+            resp_queue.put((None, exc))
+
+    def _collect_stderr_locked(self, proc: subprocess.Popen) -> str:
+        if proc.stderr is None or proc.poll() is None:
+            return ""
+        try:
+            data = proc.stderr.read(4096)
+            if isinstance(data, bytes):
+                return data.decode("utf-8", errors="replace").strip()
+            return str(data).strip()
+        except Exception:
+            return ""
+
+    def _close_locked(self, force_kill: bool = False) -> str:
+        proc = self._proc
+        reader_thread = self._reader_thread
+        self._proc = None
+        self._binary = None
+        self._resp_queue = None
+        self._reader_thread = None
+        if proc is None:
+            return ""
+
+        if proc.stdin is not None:
+            try:
+                proc.stdin.close()
+            except Exception:
+                pass
+
+        if force_kill:
+            if proc.poll() is None:
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
+                try:
+                    proc.wait(timeout=0.5)
+                except Exception:
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
+                    try:
+                        proc.wait(timeout=1.0)
+                    except Exception:
+                        pass
+        else:
+            if proc.poll() is None:
+                try:
+                    proc.wait(timeout=1.0)
+                except Exception:
+                    try:
+                        proc.terminate()
+                    except Exception:
+                        pass
+                    try:
+                        proc.wait(timeout=0.5)
+                    except Exception:
+                        try:
+                            proc.kill()
+                        except Exception:
+                            pass
+                        try:
+                            proc.wait(timeout=1.0)
+                        except Exception:
+                            pass
+
+        err_msg = ""
+        if proc.poll() is not None:
+            err_msg = self._collect_stderr_locked(proc)
+
+        if reader_thread is not None and reader_thread is not threading.current_thread():
+            try:
+                reader_thread.join(timeout=1.0)
+            except Exception:
+                pass
+
+        for pipe in (proc.stdout, proc.stderr):
+            if pipe is not None:
+                try:
+                    pipe.close()
+                except Exception:
+                    pass
+        return err_msg
+
+    def close(self) -> None:
+        with self._lock:
+            self._close_locked(force_kill=False)
+
+    def _spawn_locked(self, binary: str) -> None:
+        try:
+            proc = subprocess.Popen(
+                [binary, "--bridge-stream"],
+                **no_window_kwargs(
+                    {
+                        "stdin": subprocess.PIPE,
+                        "stdout": subprocess.PIPE,
+                        "stderr": subprocess.PIPE,
+                        "bufsize": 0,
+                    }
+                ),
+            )
+        except Exception as exc:
+            raise BridgeProtocolError(f"pai-core bridge failed to spawn worker: {exc}") from exc
+
+        resp_queue: queue.Queue[Tuple[Optional[bytes], Optional[Exception]]] = queue.Queue()
+        reader_thread = threading.Thread(
+            target=self._reader_loop,
+            args=(proc.stdout, resp_queue),
+            name="pai-core-bridge-reader",
+            daemon=True,
+        )
+        reader_thread.start()
+        self._proc = proc
+        self._binary = binary
+        self._resp_queue = resp_queue
+        self._reader_thread = reader_thread
+
+    def request(self, binary: str, req_bytes: bytes, op: str, timeout: float = 10.0) -> bytes:
+        with self._lock:
+            if self._proc is not None:
+                if self._binary != binary:
+                    self._close_locked(force_kill=False)
+                else:
+                    rc = self._proc.poll()
+                    if rc is not None:
+                        err_msg = self._collect_stderr_locked(self._proc)
+                        self._close_locked(force_kill=True)
+                        raise BridgeProtocolError(
+                            f"pai-core bridge worker exited unexpectedly (exit code {rc}): {err_msg}"
+                        )
+
+            if self._proc is None:
+                self._spawn_locked(binary)
+
+            proc = self._proc
+            resp_queue = self._resp_queue
+            assert proc is not None and proc.stdin is not None and resp_queue is not None
+
+            frame = req_bytes + b"\n"
+            try:
+                view = memoryview(frame)
+                written_total = 0
+                while written_total < len(view):
+                    n = proc.stdin.write(view[written_total:])
+                    if not n:
+                        raise BrokenPipeError("Short write to pai-core bridge worker stdin")
+                    written_total += n
+                proc.stdin.flush()
+            except Exception as exc:
+                err_msg = self._close_locked(force_kill=True)
+                detail = f" ({err_msg})" if err_msg else ""
+                raise BridgeProtocolError(
+                    f"pai-core bridge write failed for op '{op}': {exc}{detail}"
+                ) from exc
+
+            try:
+                line_bytes, read_exc = resp_queue.get(timeout=timeout)
+            except queue.Empty as exc:
+                self._close_locked(force_kill=True)
+                raise TimeoutError(f"pai-core bridge timed out for op '{op}'") from exc
+
+            if read_exc is not None:
+                err_msg = self._close_locked(force_kill=True)
+                detail = f" ({err_msg})" if err_msg else ""
+                raise BridgeProtocolError(
+                    f"pai-core bridge read failed for op '{op}': {read_exc}{detail}"
+                ) from read_exc
+
+            if not line_bytes:
+                rc = proc.poll()
+                if rc is None:
+                    try:
+                        rc = proc.wait(timeout=0.5)
+                    except Exception:
+                        rc = None
+                err_msg = self._close_locked(force_kill=True)
+                if rc is not None and rc != 0:
+                    raise BridgeProtocolError(
+                        f"pai-core bridge failed (exit code {rc}): {err_msg}"
+                    )
+                raise BridgeProtocolError(f"pai-core bridge returned empty output for op '{op}'")
+
+            return line_bytes
+
+
+_BRIDGE_WORKER = _BridgeWorker()
+
+
+def _shutdown_bridge_worker() -> None:
+    """Cleanly shuts down and reaps the persistent bridge worker process."""
+    _BRIDGE_WORKER.close()
+
+
+def get_bridge_worker_pid() -> Optional[int]:
+    """Returns the active persistent bridge worker PID, or None if not running."""
+    return _BRIDGE_WORKER.pid
+
+
+atexit.register(_shutdown_bridge_worker)
+
+
 def call_core_bridge(op: str, **kwargs: Any) -> Any:
     """
     Executes a single Rust policy request.
     Prefers the verified in-process native extension (`pai_core_ext`) to avoid OS subprocess
-    spawning and JSON IPC overhead, falling back to `pai-core --bridge` subprocess when the
-    native extension is unavailable or explicitly disabled.
-    Enforces 16 MiB payload size cap, strict shape validation, and error propagation.
+    spawning and JSON IPC overhead, falling back to the persistent `hugur-core --bridge-stream`
+    worker when the native extension is unavailable or explicitly disabled.
+    Enforces 16 MiB payload size cap, strict shape validation, and fail-closed error propagation.
     """
     binary = find_core_binary()
 
@@ -1275,35 +1528,15 @@ def call_core_bridge(op: str, **kwargs: Any) -> Any:
     if len(req_bytes) > MAX_REQUEST_BYTES:
         raise ValueError(f"Request payload size ({len(req_bytes)} bytes) exceeds maximum limit of 16 MiB")
 
-    try:
-        proc = subprocess.run(
-            [binary, "--bridge"],
-            **no_window_kwargs(
-                {
-                    "input": req_bytes,
-                    "stdout": subprocess.PIPE,
-                    "stderr": subprocess.PIPE,
-                    "check": False,
-                    "timeout": 10,
-                }
-            ),
-        )
-    except subprocess.TimeoutExpired as exc:
-        raise TimeoutError(f"pai-core bridge timed out for op '{op}'") from exc
-    except Exception as exc:
-        raise BridgeProtocolError(f"Failed to spawn pai-core bridge: {exc}") from exc
-
-    if proc.returncode != 0:
-        err_msg = proc.stderr.decode("utf-8", errors="replace").strip()
-        raise BridgeProtocolError(f"pai-core bridge failed (exit code {proc.returncode}): {err_msg}")
-
-    stdout_str = proc.stdout.decode("utf-8", errors="replace").strip()
+    raw_line = _BRIDGE_WORKER.request(binary, req_bytes, op=op, timeout=10.0)
+    stdout_str = raw_line.decode("utf-8", errors="replace").strip()
     if not stdout_str:
         raise BridgeProtocolError(f"pai-core bridge returned empty output for op '{op}'")
 
     try:
         resp = json.loads(stdout_str)
     except Exception as exc:
+        _shutdown_bridge_worker()
         raise BridgeProtocolError(f"pai-core bridge returned invalid JSON: {stdout_str[:200]}") from exc
 
     return _parse_bridge_response(resp)
@@ -1822,7 +2055,7 @@ def ingest_file(
 
     if is_shadow_compare_enabled():
         content_digest: Optional[str] = None
-        if rust_item is not None and rust_item.sha256:
+        if rust_item is not None and isinstance(rust_item.sha256, str) and rust_item.sha256:
             content_digest = rust_item.sha256
         else:
             try:
