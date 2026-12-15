@@ -78,26 +78,27 @@ class TestOpenAILocalServer(unittest.TestCase):
         res = self.srv.start(port=self.port)
         self.assertTrue(res["success"])
         self.assertTrue(res["running"])
+        self.assertTrue(res["require_auth"])
         self.assertEqual(res["port"], self.port)
         self.assertEqual(res["base_url"], f"http://127.0.0.1:{self.port}/v1")
 
-        cfg_res = self.srv.update_config({"cors_enabled": True, "auto_start": True, "require_auth": True})
+        cfg_res = self.srv.update_config({"cors_enabled": True, "auto_start": True, "require_auth": False})
         self.assertTrue(cfg_res["success"])
         self.assertTrue(cfg_res["cors_enabled"])
         self.assertTrue(cfg_res["auto_start"])
-        self.assertTrue(cfg_res["require_auth"])
+        self.assertFalse(cfg_res["require_auth"])
         saved_key = cfg_res["api_key"]
         self.assertNotEqual(saved_key, PAI_BRIDGE_TOKEN)
 
         stop_res = self.srv.stop()
         self.assertFalse(stop_res["running"])
 
-        # Reload from persisted config file
+        # Reload from persisted config file retains explicit require_auth=False opt-out
         reloaded = OpenAILocalServer(config_path=self.cfg_path)
         self.assertEqual(reloaded.port, self.port)
         self.assertTrue(reloaded.cors_enabled)
         self.assertTrue(reloaded.auto_start)
-        self.assertTrue(reloaded.require_auth)
+        self.assertFalse(reloaded.require_auth)
         self.assertEqual(reloaded.api_key, saved_key)
 
     def test_port_conflict_reports_clear_error_and_alternate_port(self):
@@ -165,7 +166,11 @@ class TestOpenAILocalServer(unittest.TestCase):
 
         with patch.object(bridge_server, "get_all_installed_local_models", return_value=(fake_ollama, True)), \
              patch.object(bridge_server, "_get_active_sidecar_manager", return_value=mock_sc):
-            with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/v1/models", timeout=5) as resp:
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{self.port}/v1/models",
+                headers={"Authorization": f"Bearer {self.srv.api_key}"},
+            )
+            with urllib.request.urlopen(req, timeout=5) as resp:
                 self.assertEqual(resp.status, 200)
                 data = json.loads(resp.read().decode("utf-8"))
 
@@ -195,7 +200,10 @@ class TestOpenAILocalServer(unittest.TestCase):
             req = urllib.request.Request(
                 f"http://127.0.0.1:{self.port}/v1/chat/completions",
                 data=req_body,
-                headers={"Content-Type": "application/json"},
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {self.srv.api_key}",
+                },
                 method="POST",
             )
             with urllib.request.urlopen(req, timeout=5) as resp:
@@ -217,7 +225,10 @@ class TestOpenAILocalServer(unittest.TestCase):
             sreq = urllib.request.Request(
                 f"http://127.0.0.1:{self.port}/v1/chat/completions",
                 data=stream_body,
-                headers={"Content-Type": "application/json"},
+                headers={
+                    "Content-Type": "application/json; charset=utf-8",
+                    "Authorization": f"Bearer {self.srv.api_key}",
+                },
                 method="POST",
             )
             with urllib.request.urlopen(sreq, timeout=5) as resp:
@@ -242,8 +253,9 @@ class TestOpenAILocalServer(unittest.TestCase):
         self.assertTrue(saw_stop)
 
     def test_bearer_auth_negative_control_and_key_rotation(self):
+        # Default config enforces Bearer auth without calling update_config
+        self.assertTrue(self.srv.require_auth)
         self.srv.start(port=self.port)
-        self.srv.update_config({"require_auth": True})
         valid_key = self.srv.api_key
 
         # Missing Authorization header -> 401 OpenAI error JSON
@@ -371,7 +383,8 @@ class TestOpenAILocalServer(unittest.TestCase):
     def test_cors_disabled_blocks_cross_origin_get_post_null_and_sec_fetch_site(self):
         self.srv.start(port=self.port)
         self.assertFalse(self.srv.cors_enabled)
-        self.assertFalse(self.srv.require_auth)
+        self.assertTrue(self.srv.require_auth)
+        self.srv.update_config({"require_auth": False})
 
         # 1. Cross-origin GET /v1/models -> 403 cors_disabled, no ACAO header
         secret_hdr = "".join(["test", "-", "secret", "-", "tok"])
@@ -455,6 +468,7 @@ class TestOpenAILocalServer(unittest.TestCase):
 
     def test_post_enforces_json_content_type_415_before_inference(self):
         self.srv.start(port=self.port)
+        self.srv.update_config({"require_auth": False})
         secret_hdr = "".join(["ct", "-", "secret", "-", "tok"])
         body = json.dumps({
             "model": "qwen2.5-coder:7b",
@@ -518,7 +532,7 @@ class TestOpenAILocalServer(unittest.TestCase):
 
     def test_cors_enabled_allows_only_loopback_origins_and_rejects_external(self):
         self.srv.start(port=self.port)
-        self.srv.update_config({"cors_enabled": True})
+        self.srv.update_config({"cors_enabled": True, "require_auth": False})
         body = json.dumps({
             "model": "qwen2.5-coder:7b",
             "messages": [{"role": "user", "content": "hi"}],
@@ -584,6 +598,172 @@ class TestOpenAILocalServer(unittest.TestCase):
             with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/v1/models", timeout=5) as no_origin_resp:
                 self.assertEqual(no_origin_resp.status, 200)
                 self.assertIsNone(no_origin_resp.headers.get("Access-Control-Allow-Origin"))
+
+    def test_loopback_only_cors_rejects_untrusted_origins_and_never_emits_wildcard(self):
+        self.srv.start(port=self.port)
+        auth_hdr = f"Bearer {self.srv.api_key}"
+
+        # Default config (require_auth=True, cors_enabled=False):
+        # Unauthenticated GET with untrusted Origin -> 401 without ACAO
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        try:
+            conn.request("GET", "/v1/models", headers={"Origin": "https://untrusted.example"})
+            resp = conn.getresponse()
+            resp.read()
+            self.assertEqual(resp.status, 401)
+            self.assertIsNone(resp.getheader("Access-Control-Allow-Origin"))
+        finally:
+            conn.close()
+
+        # Authenticated GET with loopback Origin while cors_enabled=False -> 403 without ACAO
+        req_disabled = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}/v1/models",
+            headers={"Authorization": auth_hdr, "Origin": "http://localhost:3000"},
+        )
+        with self.assertRaises(urllib.error.HTTPError) as ctx_dis:
+            urllib.request.urlopen(req_disabled, timeout=5)
+        self.assertEqual(ctx_dis.exception.code, 403)
+        self.assertIsNone(ctx_dis.exception.headers.get("Access-Control-Allow-Origin"))
+        ctx_dis.exception.close()
+
+        # Enable CORS -> untrusted origins MUST still be rejected with 403 and no ACAO
+        self.srv.update_config({"cors_enabled": True})
+        for bad_origin in (
+            "https://untrusted.example",
+            "http://localhost.evil.com",
+            "http://127.0.0.1.evil.com",
+            "http://localhost@evil.com",
+            "null",
+            "*",
+        ):
+            opt_bad = urllib.request.Request(
+                f"http://127.0.0.1:{self.port}/v1/chat/completions",
+                headers={"Origin": bad_origin},
+                method="OPTIONS",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as octx:
+                urllib.request.urlopen(opt_bad, timeout=5)
+            self.assertEqual(octx.exception.code, 403, f"OPTIONS should reject {bad_origin}")
+            self.assertIsNone(octx.exception.headers.get("Access-Control-Allow-Origin"))
+            octx.exception.close()
+
+            get_bad = urllib.request.Request(
+                f"http://127.0.0.1:{self.port}/v1/models",
+                headers={"Authorization": auth_hdr, "Origin": bad_origin},
+            )
+            with self.assertRaises(urllib.error.HTTPError) as gctx:
+                urllib.request.urlopen(get_bad, timeout=5)
+            self.assertEqual(gctx.exception.code, 403, f"GET should reject {bad_origin}")
+            self.assertIsNone(gctx.exception.headers.get("Access-Control-Allow-Origin"))
+            gctx.exception.close()
+
+        # Loopback origins (localhost, 127.0.0.1, [::1]) are reflected when cors_enabled=True
+        for good_origin in (
+            "http://localhost:3000",
+            "http://127.0.0.1:5173",
+            "http://[::1]:8080",
+        ):
+            opt_ok = urllib.request.Request(
+                f"http://127.0.0.1:{self.port}/v1/chat/completions",
+                headers={"Origin": good_origin},
+                method="OPTIONS",
+            )
+            with urllib.request.urlopen(opt_ok, timeout=5) as resp:
+                self.assertEqual(resp.status, 204)
+                self.assertEqual(resp.headers.get("Access-Control-Allow-Origin"), good_origin)
+
+        # Requests without Origin header never receive Access-Control-Allow-Origin: *
+        req_no_origin = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}/v1/models",
+            headers={"Authorization": auth_hdr},
+        )
+        with (
+            patch.object(bridge_server, "get_all_installed_local_models", return_value=([], False)),
+            urllib.request.urlopen(req_no_origin, timeout=5) as resp,
+        ):
+            self.assertEqual(resp.status, 200)
+            self.assertIsNone(resp.headers.get("Access-Control-Allow-Origin"))
+
+        # Explicit cors_allowed_origins filters invalid/wildcard entries, persists, and allows configured origin
+        self.srv.update_config({
+            "cors_allowed_origins": [
+                "https://studio.internal.example",
+                "*",
+                "null",
+                "http://localhost:3000\r\nX-Injected: 1",
+            ]
+        })
+        self.assertEqual(self.srv.cors_allowed_origins, ["https://studio.internal.example"])
+        reloaded = OpenAILocalServer(config_path=self.cfg_path)
+        self.assertEqual(reloaded.cors_allowed_origins, ["https://studio.internal.example"])
+
+        opt_explicit = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}/v1/chat/completions",
+            headers={"Origin": "https://studio.internal.example"},
+            method="OPTIONS",
+        )
+        with urllib.request.urlopen(opt_explicit, timeout=5) as resp:
+            self.assertEqual(resp.status, 204)
+            self.assertEqual(resp.headers.get("Access-Control-Allow-Origin"), "https://studio.internal.example")
+
+        # Control-character / CRLF injection in Origin parser is rejected
+        self.assertIsNone(bridge_server._parse_http_origin("http://localhost:3000\r\nX-Injected: 1"))
+        self.assertIsNone(bridge_server._parse_http_origin("http://127.0.0.1:3000\x00"))
+
+    def test_post_chat_completions_rejects_non_json_and_cross_origin_simple_post(self):
+        self.srv.start(port=self.port)
+        payload = json.dumps({
+            "model": "qwen2.5-coder:7b",
+            "messages": [{"role": "user", "content": "hi"}],
+        }).encode("utf-8")
+
+        # Cross-origin text/plain POST without auth -> 401
+        req_unauth = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}/v1/chat/completions",
+            data=payload,
+            headers={"Origin": "https://untrusted.example", "Content-Type": "text/plain"},
+            method="POST",
+        )
+        with self.assertRaises(urllib.error.HTTPError) as ctx1:
+            urllib.request.urlopen(req_unauth, timeout=5)
+        self.assertEqual(ctx1.exception.code, 401)
+        self.assertIsNone(ctx1.exception.headers.get("Access-Control-Allow-Origin"))
+        ctx1.exception.close()
+
+        # Cross-origin text/plain POST with auth -> 403 (Origin rejected)
+        req_cross = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}/v1/chat/completions",
+            data=payload,
+            headers={
+                "Authorization": f"Bearer {self.srv.api_key}",
+                "Origin": "https://untrusted.example",
+                "Content-Type": "text/plain",
+            },
+            method="POST",
+        )
+        with self.assertRaises(urllib.error.HTTPError) as ctx2:
+            urllib.request.urlopen(req_cross, timeout=5)
+        self.assertEqual(ctx2.exception.code, 403)
+        self.assertIsNone(ctx2.exception.headers.get("Access-Control-Allow-Origin"))
+        ctx2.exception.close()
+
+        # Same-host non-JSON POST (text/plain or missing Content-Type) with auth -> 415
+        for bad_headers in (
+            {"Authorization": f"Bearer {self.srv.api_key}", "Content-Type": "text/plain"},
+            {"Authorization": f"Bearer {self.srv.api_key}"},
+        ):
+            req_ct = urllib.request.Request(
+                f"http://127.0.0.1:{self.port}/v1/chat/completions",
+                data=payload,
+                headers=bad_headers,
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as ctx3:
+                urllib.request.urlopen(req_ct, timeout=5)
+            self.assertEqual(ctx3.exception.code, 415)
+            err_json = json.loads(ctx3.exception.read().decode("utf-8"))
+            ctx3.exception.close()
+            self.assertEqual(err_json["error"]["code"], "unsupported_media_type")
 
     def test_route_isolation_and_host_rebinding_guard(self):
         self.srv.start(port=self.port)
@@ -664,9 +844,13 @@ class TestBridgeLocalServerControlEndpoints(unittest.TestCase):
                 self.assertTrue(start_data["running"])
                 self.assertEqual(start_data["port"], free_port)
 
-                # Hit /v1/models on the dedicated port
+                # Hit /v1/models on the dedicated port using configured Bearer key
                 with patch.object(bridge_server, "get_all_installed_local_models", return_value=([], False)):
-                    with urllib.request.urlopen(f"http://127.0.0.1:{free_port}/v1/models", timeout=5) as mresp:
+                    mreq = urllib.request.Request(
+                        f"http://127.0.0.1:{free_port}/v1/models",
+                        headers={"Authorization": f"Bearer {start_data['api_key']}"},
+                    )
+                    with urllib.request.urlopen(mreq, timeout=5) as mresp:
                         self.assertEqual(mresp.status, 200)
 
                 # Read logs via internal bridge
