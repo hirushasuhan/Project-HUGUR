@@ -24,7 +24,14 @@ from typing import Any, Callable, FrozenSet, List, Optional, Tuple, Union
 
 ALLOWED_SCHEMES = {"http", "https"}
 ALLOWED_PORTS = {80, 443}
-SENSITIVE_REDIRECT_HEADERS = {"authorization", "cookie", "x-goog-api-key", "x-api-key"}
+SENSITIVE_REDIRECT_HEADERS = frozenset({
+    "authorization",
+    "proxy-authorization",
+    "cookie",
+    "mcp-session-id",
+    "x-goog-api-key",
+    "x-api-key",
+})
 
 # Canonical Blocked CIDR Table (docs/NET_POLICY.md)
 BLOCKED_IPV4_NETWORKS = [
@@ -274,13 +281,7 @@ def validate_url(
     return parts, validated_ips
 
 
-_SENSITIVE_REDIRECT_HEADERS: FrozenSet[str] = frozenset({
-    "authorization",
-    "cookie",
-    "mcp-session-id",
-    "x-goog-api-key",
-    "x-api-key",
-})
+_SENSITIVE_REDIRECT_HEADERS: FrozenSet[str] = SENSITIVE_REDIRECT_HEADERS
 
 
 def _origin_tuple(url: str) -> Tuple[str, str, int]:
