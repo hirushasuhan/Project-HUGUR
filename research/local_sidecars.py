@@ -605,11 +605,35 @@ class HardwareFitAssessment:
         return asdict(self)
 
 
-def assess_model_hardware_fit(model_name: str, size_gb: float) -> HardwareFitAssessment:
-    """Computes VRAM + RAM fit & accurate layer offload using real model block count."""
-    snap = hardware_telemetry.HardwareTelemetry().get_system_snapshot()
+_UNSET: Any = object()
+
+
+def probe_hardware_fit_inputs() -> Tuple[float, Optional[int]]:
+    """Probes host available RAM (MB) and NVIDIA VRAM (MB) once without CPU sleep."""
+    snap = hardware_telemetry.HardwareTelemetry(cpu_sample_ms=0).get_system_snapshot()
     avail_ram_mb = float(snap.get("avail_ram_mb") or 0.0)
     vram_mb = _detect_nvidia_vram_mb()
+    return avail_ram_mb, vram_mb
+
+
+def assess_model_hardware_fit(
+    model_name: str,
+    size_gb: float,
+    *,
+    avail_ram_mb: Any = _UNSET,
+    vram_mb: Any = _UNSET,
+) -> HardwareFitAssessment:
+    """Computes VRAM + RAM fit & accurate layer offload using real model block count."""
+    if avail_ram_mb is _UNSET and vram_mb is _UNSET:
+        avail_ram_mb, vram_mb = probe_hardware_fit_inputs()
+    else:
+        if avail_ram_mb is _UNSET:
+            snap = hardware_telemetry.HardwareTelemetry(cpu_sample_ms=0).get_system_snapshot()
+            avail_ram_mb = float(snap.get("avail_ram_mb") or 0.0)
+        else:
+            avail_ram_mb = float(avail_ram_mb or 0.0)
+        if vram_mb is _UNSET:
+            vram_mb = _detect_nvidia_vram_mb()
     needed_mb = float(size_gb) * 1024.0 + 768.0
     total_layers = _estimate_model_layers(model_name)
 
@@ -859,8 +883,13 @@ class SidecarRuntimeManager:
                 if self.is_llama_server_running(timeout=0.6):
                     return True, f"Started llama-server on 127.0.0.1:{port}."
                 if self._llama_proc.poll() is not None:
+                    self._llama_proc = None
                     break
                 time.sleep(0.5)
+            else:
+                self.stop_llama_server()
+        elif self._llama_proc is not None:
+            self._llama_proc = None
 
         target_gguf = model_path
         if target_gguf is None:
@@ -929,6 +958,7 @@ class SidecarRuntimeManager:
             self._last_llama_used_ts = time.time()
             self._start_idle_reaper()
         except Exception as exc:
+            self._llama_proc = None
             return False, f"Failed to launch llama-server: {exc}"
 
         deadline = time.time() + max(5.0, timeout)
@@ -937,9 +967,22 @@ class SidecarRuntimeManager:
                 self._last_llama_used_ts = time.time()
                 return True, f"Started llama-server on 127.0.0.1:{port} ({adm['fit_mode']}, ngl={adm['recommended_gpu_layers']}, ctx={adm['recommended_ctx_size']})."
             if self._llama_proc.poll() is not None:
+                self._llama_proc = None
                 return False, "llama-server exited during startup (check model compatibility / RAM)."
             time.sleep(0.5)
+        self.stop_llama_server()
         return False, "Timed out waiting for llama-server loopback readiness."
+
+    @staticmethod
+    def _extract_first_choice(payload: Any) -> Dict[str, Any]:
+        """Safely extracts the first choice dict from an OpenAI-compatible payload."""
+        if not isinstance(payload, dict):
+            return {}
+        choices = payload.get("choices")
+        if not isinstance(choices, list) or not choices:
+            return {}
+        first = choices[0]
+        return first if isinstance(first, dict) else {}
 
     @staticmethod
     def _clamp_prompt_for_ctx(prompt: str, max_chars: int = 9200) -> str:
@@ -1022,12 +1065,13 @@ class SidecarRuntimeManager:
                                 continue
                             if line.startswith("{"):
                                 obj = json.loads(line)
-                                if isinstance(obj.get("timings"), dict):
-                                    captured_timings = obj["timings"]
-                                if isinstance(obj.get("usage"), dict):
-                                    captured_usage = obj["usage"]
-                                choices = obj.get("choices") or []
-                                msg_obj = (choices[0].get("message") or {}) if choices and isinstance(choices[0], dict) else {}
+                                if isinstance(obj, dict):
+                                    if isinstance(obj.get("timings"), dict):
+                                        captured_timings = obj["timings"]
+                                    if isinstance(obj.get("usage"), dict):
+                                        captured_usage = obj["usage"]
+                                ch0 = self._extract_first_choice(obj)
+                                msg_obj = ch0.get("message") if isinstance(ch0.get("message"), dict) else {}
                                 full_c = msg_obj.get("content") or ""
                                 full_r = msg_obj.get("reasoning_content") or ""
                                 if full_c:
@@ -1046,13 +1090,13 @@ class SidecarRuntimeManager:
                                 break
                             try:
                                 ev = json.loads(data_str)
-                                if isinstance(ev.get("timings"), dict):
-                                    captured_timings = ev["timings"]
-                                if isinstance(ev.get("usage"), dict):
-                                    captured_usage = ev["usage"]
-                                choices = ev.get("choices") or []
-                                ch0 = choices[0] if choices and isinstance(choices[0], dict) else {}
-                                delta = ch0.get("delta") or {}
+                                if isinstance(ev, dict):
+                                    if isinstance(ev.get("timings"), dict):
+                                        captured_timings = ev["timings"]
+                                    if isinstance(ev.get("usage"), dict):
+                                        captured_usage = ev["usage"]
+                                ch0 = self._extract_first_choice(ev)
+                                delta = ch0.get("delta") if isinstance(ch0.get("delta"), dict) else {}
                                 tok = delta.get("content") or ""
                                 rtok = delta.get("reasoning_content") or ""
                                 if tok:
@@ -1073,7 +1117,8 @@ class SidecarRuntimeManager:
                                             on_reasoning(rtok)
                                         except Exception:
                                             _log.debug("query_llama_cpp on_reasoning callback error", exc_info=True)
-                                msg_full = (ch0.get("message") or {}).get("content") or ""
+                                msg_obj = ch0.get("message") if isinstance(ch0.get("message"), dict) else {}
+                                msg_full = msg_obj.get("content") or ""
                                 if msg_full and not pieces:
                                     if first_token_ts is None:
                                         first_token_ts = time.monotonic()
@@ -1097,13 +1142,13 @@ class SidecarRuntimeManager:
                                     break
                                 try:
                                     ev = json.loads(data_str)
-                                    if isinstance(ev.get("timings"), dict):
-                                        captured_timings = ev["timings"]
-                                    if isinstance(ev.get("usage"), dict):
-                                        captured_usage = ev["usage"]
-                                    choices = ev.get("choices") or []
-                                    ch0 = choices[0] if choices and isinstance(choices[0], dict) else {}
-                                    delta = ch0.get("delta") or {}
+                                    if isinstance(ev, dict):
+                                        if isinstance(ev.get("timings"), dict):
+                                            captured_timings = ev["timings"]
+                                        if isinstance(ev.get("usage"), dict):
+                                            captured_usage = ev["usage"]
+                                    ch0 = self._extract_first_choice(ev)
+                                    delta = ch0.get("delta") if isinstance(ch0.get("delta"), dict) else {}
                                     tok = delta.get("content") or ""
                                     rtok = delta.get("reasoning_content") or ""
                                     if tok:
@@ -1118,12 +1163,13 @@ class SidecarRuntimeManager:
                                     _log.debug("query_llama_cpp buffered SSE chunk parse error", exc_info=True)
                         elif raw_txt:
                             obj = json.loads(raw_txt)
-                            if isinstance(obj.get("timings"), dict):
-                                captured_timings = obj["timings"]
-                            if isinstance(obj.get("usage"), dict):
-                                captured_usage = obj["usage"]
-                            choices = obj.get("choices") or []
-                            msg_obj = (choices[0].get("message") or {}) if choices and isinstance(choices[0], dict) else {}
+                            if isinstance(obj, dict):
+                                if isinstance(obj.get("timings"), dict):
+                                    captured_timings = obj["timings"]
+                                if isinstance(obj.get("usage"), dict):
+                                    captured_usage = obj["usage"]
+                            ch0 = self._extract_first_choice(obj)
+                            msg_obj = ch0.get("message") if isinstance(ch0.get("message"), dict) else {}
                             full_c = msg_obj.get("content") or ""
                             full_r = msg_obj.get("reasoning_content") or ""
                             if full_c:
@@ -1303,6 +1349,37 @@ class SidecarRuntimeManager:
         except Exception as exc:
             return False, f"Local image generation error: {re.sub(r'[A-Za-z]:\\\\Users\\\\[^\\\\\\s]+', '<user>', str(exc))}", None, None
 
+    def sidecar_status_summary(self) -> Dict[str, Any]:
+        """Returns clean hardware fit + installed binary + model summary for UI & Router."""
+        llama_bin = find_llama_server_binary()
+        sd_bin = find_sd_cpp_binary()
+        ggufs = self.list_installed_gguf_models()
+        img_models = self.list_installed_local_image_models()
+        avail_ram_mb, vram_mb = probe_hardware_fit_inputs()
+        bonsai_fit = assess_model_hardware_fit(
+            "ternary-bonsai-2.5-27b-q2_0",
+            7.67,
+            avail_ram_mb=avail_ram_mb,
+            vram_mb=vram_mb,
+        ).to_dict()
+        flux_fit = assess_model_hardware_fit(
+            "flux-1-schnell-q4",
+            6.8,
+            avail_ram_mb=avail_ram_mb,
+            vram_mb=vram_mb,
+        ).to_dict()
+        return {
+            "llama_cpp_available": llama_bin is not None,
+            "llama_cpp_running": self.is_llama_server_running(timeout=0.3),
+            "sd_cpp_available": sd_bin is not None,
+            "installed_gguf": ggufs,
+            "installed_local_image": img_models,
+            "hardware_fit": {
+                "ternary_bonsai_2_5": bonsai_fit,
+                "flux_1_schnell_q4": flux_fit,
+            },
+        }
+
 
 def _format_sdcpp_friendly_error(raw_log: str, model_tag: str = "") -> str:
     """Extracts user-friendly actionable error from sd-cli output without exposing raw CUDA/DLL paths."""
@@ -1325,23 +1402,3 @@ def _format_sdcpp_friendly_error(raw_log: str, model_tag: str = "") -> str:
     cleaned_line = re.sub(r"\s*---\s*[A-Za-z0-9_.-]+\.(?:cpp|hpp):\d+$", "", cleaned_line)
     cleaned_line = re.sub(r"(?:[A-Za-z]:)?(?:\\\\|/)?(?:Users|home)(?:\\\\|/)[^\\\\/\s]+", "<user>", cleaned_line)
     return f"Could not generate image with '{model_tag or 'local engine'}': {cleaned_line[:180]}"
-
-    def sidecar_status_summary(self) -> Dict[str, Any]:
-        """Returns clean hardware fit + installed binary + model summary for UI & Router."""
-        llama_bin = find_llama_server_binary()
-        sd_bin = find_sd_cpp_binary()
-        ggufs = self.list_installed_gguf_models()
-        img_models = self.list_installed_local_image_models()
-        bonsai_fit = assess_model_hardware_fit("ternary-bonsai-2.5-27b-q2_0", 7.67).to_dict()
-        flux_fit = assess_model_hardware_fit("flux-1-schnell-q4", 6.8).to_dict()
-        return {
-            "llama_cpp_available": llama_bin is not None,
-            "llama_cpp_running": self.is_llama_server_running(timeout=0.3),
-            "sd_cpp_available": sd_bin is not None,
-            "installed_gguf": ggufs,
-            "installed_local_image": img_models,
-            "hardware_fit": {
-                "ternary_bonsai_2_5": bonsai_fit,
-                "flux_1_schnell_q4": flux_fit,
-            },
-        }
