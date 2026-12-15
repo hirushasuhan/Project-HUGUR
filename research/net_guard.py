@@ -18,7 +18,8 @@ from __future__ import annotations
 import ipaddress
 import socket
 import urllib.parse
-from typing import List, Tuple, Union
+import urllib.request
+from typing import FrozenSet, List, Tuple, Union
 
 ALLOWED_SCHEMES = {"http", "https"}
 ALLOWED_PORTS = {80, 443}
@@ -197,3 +198,78 @@ def validate_url(url: str, allow_private: bool = False) -> Tuple[urllib.parse.Sp
     raw_ips: List[str] = [info[4][0].split("%")[0] for info in infos]
     validated_ips = validate_resolved_ips(raw_ips, allow_private=allow_private)
     return parts, validated_ips
+
+
+_SENSITIVE_REDIRECT_HEADERS: FrozenSet[str] = frozenset({
+    "authorization",
+    "cookie",
+    "mcp-session-id",
+    "x-goog-api-key",
+    "x-api-key",
+})
+
+
+def _origin_tuple(url: str) -> Tuple[str, str, int]:
+    """Return normalized (scheme, host, port) origin tuple for a URL."""
+    parts = urllib.parse.urlsplit(url)
+    scheme = parts.scheme.lower()
+    host = (parts.hostname or "").lower()
+    try:
+        port = parts.port
+    except ValueError:
+        port = None
+    if port is None:
+        port = 443 if scheme == "https" else 80
+    return (scheme, host, port)
+
+
+class GuardedRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Redirect handler that re-validates every hop with net_guard and protects credentials."""
+
+    max_redirections = 3
+
+    def __init__(
+        self,
+        allow_private: bool = False,
+        max_redirections: int = 3,
+        strip_auth_on_cross_origin: bool = True,
+        allow_cross_origin: bool = True,
+    ) -> None:
+        self.allow_private = bool(allow_private)
+        self.max_redirections = max(0, int(max_redirections))
+        self.strip_auth_on_cross_origin = bool(strip_auth_on_cross_origin)
+        self.allow_cross_origin = bool(allow_cross_origin)
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        validate_url(newurl, allow_private=self.allow_private)
+        orig_origin = _origin_tuple(req.full_url)
+        next_origin = _origin_tuple(newurl)
+        cross_origin = orig_origin != next_origin
+        if cross_origin and not self.allow_cross_origin:
+            raise UrlRejected(
+                f"cross-origin redirect from {orig_origin[0]}://{orig_origin[1]}:{orig_origin[2]} "
+                f"to {next_origin[0]}://{next_origin[1]}:{next_origin[2]} is blocked by policy"
+            )
+        new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new_req is not None and cross_origin and self.strip_auth_on_cross_origin:
+            for hdr_name, _ in list(new_req.header_items()):
+                if hdr_name.lower() in _SENSITIVE_REDIRECT_HEADERS:
+                    new_req.remove_header(hdr_name)
+        return new_req
+
+
+def build_safe_opener(
+    allow_private: bool = False,
+    max_redirections: int = 3,
+    strip_auth_on_cross_origin: bool = True,
+    allow_cross_origin: bool = True,
+) -> urllib.request.OpenerDirector:
+    """Build a urllib OpenerDirector with GuardedRedirectHandler enforcing net_guard on every hop."""
+    return urllib.request.build_opener(
+        GuardedRedirectHandler(
+            allow_private=allow_private,
+            max_redirections=max_redirections,
+            strip_auth_on_cross_origin=strip_auth_on_cross_origin,
+            allow_cross_origin=allow_cross_origin,
+        )
+    )

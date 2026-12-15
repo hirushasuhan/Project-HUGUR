@@ -188,7 +188,8 @@ def _github_api_request(
 
     req = urllib.request.Request(url, data=body_bytes, headers=headers, method=method.upper())
     try:
-        with urllib.request.urlopen(req, timeout=15) as resp:
+        opener = net_guard.build_safe_opener(allow_private=False)
+        with opener.open(req, timeout=15) as resp:
             raw = resp.read(2 * 1024 * 1024).decode("utf-8", errors="replace")
             return True, (json.loads(raw) if raw else {}), ""
     except urllib.error.HTTPError as he:
