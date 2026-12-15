@@ -100,6 +100,12 @@ def _import_research_module(module_name: str) -> Any:
         return importlib.import_module(module_name)
 
 
+try:
+    from desktop import workspace_guard
+except ImportError:
+    import workspace_guard  # type: ignore[no-redef]
+
+
 _cloud_ai_mod = _import_research_module("cloud_ai")
 _service_manager_mod = _import_research_module("service_manager")
 OLLAMA_LOOPBACK_ENDPOINT = _service_manager_mod.OLLAMA_LOOPBACK_ENDPOINT
@@ -540,11 +546,20 @@ def _resolve_static_preview_entry(root: Path) -> Optional[Path]:
 
 
 def _start_or_reuse_static_preview(project_dir: str) -> Dict[str, Any]:
-    """Start a strictly contained localhost static preview server for a web workspace."""
+    """Start a strictly contained, capability-authenticated localhost static preview server."""
     p_raw = (project_dir or "").strip()
-    if not p_raw or not Path(p_raw).is_dir() or ingest._is_symlink_or_reparse(p_raw):
-        return {"success": False, "error": "Valid project workspace directory is required."}
-    root = Path(p_raw).resolve()
+    root, ws_status, ws_err = workspace_guard.resolve_registered_workspace(
+        p_raw,
+        load_projects_fn=load_projects_data,
+        connected_folders_mgr=_connected_folders_mgr,
+        require_existing_dir=True,
+    )
+    if root is None:
+        return {
+            "success": False,
+            "error": ws_err or "Valid registered project workspace directory is required.",
+            "status_code": ws_status,
+        }
     entry = _resolve_static_preview_entry(root)
     if entry is None:
         return {
@@ -553,28 +568,130 @@ def _start_or_reuse_static_preview(project_dir: str) -> Dict[str, Any]:
                 "No HTML entry page (index.html, dist/index.html, public/index.html, or *.html) "
                 "was found in this workspace. Start a dev server or generate a web page first."
             ),
+            "status_code": 400,
         }
     rel_entry = entry.relative_to(root).as_posix().lstrip("/")
     key = str(root).lower()
     with _STATIC_PREVIEW_LOCK:
         existing = _STATIC_PREVIEW_SERVERS.get(key)
-        if existing and existing.get("port"):
-            reused_url = f"http://127.0.0.1:{int(existing['port'])}/{rel_entry}"
+        if existing and existing.get("port") and existing.get("token"):
+            reused_token = str(existing["token"])
+            reused_url = f"http://127.0.0.1:{int(existing['port'])}/_preview/{reused_token}/{rel_entry}"
             prev = terminal_executor.inspect_loopback_web_preview(reused_url)
-            return {"success": True, "url": reused_url, "entry_file": rel_entry, "preview": prev, "reused": True}
+            return {
+                "success": True,
+                "url": reused_url,
+                "entry_file": rel_entry,
+                "preview": prev,
+                "reused": True,
+            }
+
+    preview_token = secrets.token_urlsafe(24)
 
     class _SafeWorkspaceHandler(SimpleHTTPRequestHandler):
+        def _send_forbidden_json(self, message: str) -> None:
+            try:
+                raw = json.dumps({"error": message}).encode("utf-8")
+                self.send_response(403)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(raw)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(raw)
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+                pass
+
+        def _extract_cookie_token(self) -> str:
+            cookie_hdr = self.headers.get("Cookie", "")
+            if not cookie_hdr:
+                return ""
+            for part in cookie_hdr.split(";"):
+                k, sep, v = part.strip().partition("=")
+                if sep and k.strip() == "hugur_preview_token":
+                    return v.strip()
+            return ""
+
+        def _authenticate_preview_request(self) -> bool:
+            self._set_preview_cookie = False
+            bound_port = int(self.server.server_address[1])
+            host_hdr = self.headers.get("Host", "")
+            if not _is_valid_host(host_hdr, bound_port):
+                self._send_forbidden_json("Forbidden: invalid Host header")
+                return False
+            origin_hdr = self.headers.get("Origin", "")
+            if origin_hdr and not _is_valid_origin(origin_hdr, bound_port):
+                self._send_forbidden_json("Forbidden: invalid Origin")
+                return False
+
+            parsed = urllib.parse.urlsplit(self.path)
+            raw_path = parsed.path or "/"
+            if raw_path.startswith("/_preview/"):
+                rest = raw_path[len("/_preview/"):]
+                seg_token, _, remainder = rest.partition("/")
+                if not seg_token or not hmac.compare_digest(seg_token, preview_token):
+                    self._send_forbidden_json("Forbidden: invalid preview capability token")
+                    return False
+                new_path = "/" + remainder
+                if parsed.query:
+                    new_path = f"{new_path}?{parsed.query}"
+                self.path = new_path
+                self._set_preview_cookie = True
+                return True
+
+            hdr_token = self.headers.get("X-Preview-Token", "").strip()
+            if hdr_token and hmac.compare_digest(hdr_token, preview_token):
+                return True
+
+            cookie_token = self._extract_cookie_token()
+            if cookie_token and hmac.compare_digest(cookie_token, preview_token):
+                return True
+
+            self._send_forbidden_json("Forbidden: missing or invalid preview capability token")
+            return False
+
+        def end_headers(self) -> None:
+            if getattr(self, "_set_preview_cookie", False):
+                self.send_header(
+                    "Set-Cookie",
+                    f"hugur_preview_token={preview_token}; Path=/; HttpOnly; SameSite=Strict",
+                )
+            self.send_header("Cache-Control", "no-store")
+            super().end_headers()
+
+        def do_GET(self) -> None:
+            if not self._authenticate_preview_request():
+                return
+            super().do_GET()
+
+        def do_HEAD(self) -> None:
+            if not self._authenticate_preview_request():
+                return
+            super().do_HEAD()
+
+        def do_OPTIONS(self) -> None:
+            if not self._authenticate_preview_request():
+                return
+            self.send_response(204)
+            self.end_headers()
+
         def translate_path(self, req_path: str) -> str:
             rel = urllib.parse.unquote(req_path.split("?", 1)[0].split("#", 1)[0]).lstrip("/")
             parts = [pt for pt in Path(rel).parts if pt not in ("", ".")]
             if any(pt == ".." or pt.startswith(".") for pt in parts):
                 return str(root / "__forbidden__")
+            if rel and ingest.is_secret_file(rel):
+                return str(root / "__forbidden__")
             cand = root.joinpath(*parts) if parts else entry
             try:
+                if workspace_guard.has_symlink_component(cand, root=root):
+                    return str(root / "__forbidden__")
                 cand_res = cand.resolve()
                 if not cand_res.is_relative_to(root) or ingest._is_symlink_or_reparse(str(cand)):
                     return str(root / "__forbidden__")
-                if cand_res.is_file() and ingest.is_secret_file(cand_res.name):
+                if cand_res.is_file() and (
+                    ingest.is_secret_file(cand_res.name)
+                    or ingest.is_secret_file(cand_res.relative_to(root).as_posix())
+                ):
                     return str(root / "__forbidden__")
                 return str(cand_res)
             except Exception:
@@ -588,7 +705,7 @@ def _start_or_reuse_static_preview(project_dir: str) -> Dict[str, Any]:
     port = srv.server_address[1]
     t = threading.Thread(target=srv.serve_forever, name=f"HUGURPreview-{port}", daemon=True)
     t.start()
-    url = f"http://127.0.0.1:{port}/{rel_entry}"
+    url = f"http://127.0.0.1:{port}/_preview/{preview_token}/{rel_entry}"
     with _STATIC_PREVIEW_LOCK:
         if len(_STATIC_PREVIEW_SERVERS) >= 4:
             old_k = next(iter(_STATIC_PREVIEW_SERVERS))
@@ -599,7 +716,13 @@ def _start_or_reuse_static_preview(project_dir: str) -> Dict[str, Any]:
                     old_srv["server"].server_close()
                 except Exception:
                     _log.debug("Old static preview server shutdown error", exc_info=True)
-        _STATIC_PREVIEW_SERVERS[key] = {"server": srv, "port": port, "url": f"http://127.0.0.1:{port}/", "root": str(root)}
+        _STATIC_PREVIEW_SERVERS[key] = {
+            "server": srv,
+            "port": port,
+            "token": preview_token,
+            "url": f"http://127.0.0.1:{port}/_preview/{preview_token}/",
+            "root": str(root),
+        }
     prev = terminal_executor.inspect_loopback_web_preview(url)
     return {"success": True, "url": url, "entry_file": rel_entry, "preview": prev, "reused": False}
 
@@ -5584,29 +5707,63 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 ensure_ollama_server(custom_models_path=custom_p)
                 st = get_disk_free_for_path(custom_p)
                 self._send_json({"success": ok_set, "path": get_model_storage_path(), "storage": st})
-        # 2e. Validate or Create Project Directory Path
+        # 2e. Validate or Create Project Directory Path (fail-closed workspace guard; no implicit makedirs)
         elif path == "/api/projects/validate_path":
-            target_p = body.get("path", "").strip()
-            if not target_p:
-                self._send_json({"success": False, "error": "Folder path cannot be empty."}, status=400)
-            elif any(ord(c) < 32 for c in target_p):
-                self._send_json({"success": False, "error": "Control characters rejected in folder path."}, status=400)
+            target_p = str(body.get("path") or "").strip()
+            syntax_err = workspace_guard.validate_path_syntax(target_p)
+            if syntax_err is not None:
+                self._send_json({"success": False, "error": syntax_err}, status=400)
             else:
-                try:
-                    from research import ingest
-                except ImportError:
-                    import ingest
-                if ingest.has_ads_colon(target_p) or ingest.is_reserved_device_name(Path(target_p).name):
-                    self._send_json({"success": False, "error": "Reserved device or alternate data stream path rejected."}, status=400)
-                elif ingest._is_symlink_or_reparse(target_p):
-                    self._send_json({"success": False, "error": "Symlink or junction folder path rejected."}, status=400)
+                resolved, ws_status, ws_err = workspace_guard.resolve_registered_workspace(
+                    target_p,
+                    load_projects_fn=load_projects_data,
+                    connected_folders_mgr=_connected_folders_mgr,
+                    require_existing_dir=False,
+                )
+                if resolved is None:
+                    self._send_json(
+                        {"success": False, "error": ws_err or "Folder path is outside registered workspaces."},
+                        status=ws_status,
+                    )
                 else:
-                    try:
-                        norm = os.path.normpath(target_p)
-                        os.makedirs(norm, exist_ok=True)
-                        self._send_json({"success": True, "path": norm, "name": Path(norm).name or "Workspace"})
-                    except Exception as exc:
-                        self._send_json({"success": False, "error": f"Invalid path: {exc}"}, status=400)
+                    want_create = body.get("create") is True
+                    confirm_create = (body.get("confirm_create") is True) or (
+                        want_create and body.get("confirm") is True
+                    )
+                    if want_create and not confirm_create:
+                        self._send_json(
+                            {"success": False, "error": "Explicit creation confirmation required (confirm: true)."},
+                            status=403,
+                        )
+                    elif resolved.is_dir():
+                        self._send_json({
+                            "success": True,
+                            "path": str(resolved),
+                            "name": resolved.name or "Workspace",
+                            "exists": True,
+                            "created": False,
+                        })
+                    elif confirm_create:
+                        try:
+                            os.makedirs(resolved, exist_ok=True)
+                            self._send_json({
+                                "success": True,
+                                "path": str(resolved),
+                                "name": resolved.name or "Workspace",
+                                "exists": True,
+                                "created": True,
+                            })
+                        except OSError:
+                            _log.debug("validate_path makedirs failed", exc_info=True)
+                            self._send_json({"success": False, "error": "Failed to create directory."}, status=400)
+                    else:
+                        self._send_json({
+                            "success": True,
+                            "path": str(resolved),
+                            "name": resolved.name or "Workspace",
+                            "exists": False,
+                            "created": False,
+                        })
         # 3. Model Switch
         elif path == "/api/models/switch":
             m = body.get("model", "").strip()
@@ -6057,7 +6214,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             elif proj_dir:
                 st_res = _start_or_reuse_static_preview(proj_dir)
                 if not st_res.get("success"):
-                    self._send_json(st_res, status=400)
+                    err_status = int(st_res.get("status_code") or 400)
+                    self._send_json(
+                        {"success": False, "error": str(st_res.get("error") or "Preview unavailable.")},
+                        status=err_status,
+                    )
                     return
                 target_url = st_res["url"]
                 entry_file = str(st_res.get("entry_file") or "")
@@ -7328,23 +7489,20 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._send_json({"files": [], "error": "Folder not found"}, status=404)
             return
 
-        base = _resolve_registered_project_dir(p_str)
+        base, ws_status, ws_err = workspace_guard.resolve_registered_workspace(
+            p_str,
+            load_projects_fn=load_projects_data,
+            connected_folders_mgr=_connected_folders_mgr,
+            require_existing_dir=True,
+        )
         if base is None:
-            self._send_json(
-                {"files": [], "error": "Access denied: path is outside registered project workspaces."},
-                status=403,
-            )
-            return
-
-        if not base.is_dir():
-            self._send_json({"files": [], "error": "Folder not found"}, status=404)
+            self._send_json({"files": [], "error": ws_err or "Workspace access denied"}, status=ws_status)
             return
 
         try:
             from research import ingest
         except ImportError:
             import ingest
-
         files = []
         max_files = 350
         excluded_dirs = {
@@ -7362,14 +7520,17 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         }
 
         try:
-            for root, dirs, fnames in os.walk(base):
-                # Filter out heavy/build, hidden, and symlink/reparse directories in place
-                dirs[:] = [
-                    d for d in dirs
-                    if d.lower() not in excluded_dirs
-                    and not d.startswith(".")
-                    and not ingest._is_symlink_or_reparse(str(Path(root) / d))
-                ]
+            for root, dirs, fnames in os.walk(base, followlinks=False):
+                # Filter out heavy/build, dot, and symlink/reparse directories in place
+                safe_dirs = []
+                for d in dirs:
+                    if d.lower() in excluded_dirs or d.startswith("."):
+                        continue
+                    d_path = Path(root) / d
+                    if ingest._is_symlink_or_reparse(str(d_path)):
+                        continue
+                    safe_dirs.append(d)
+                dirs[:] = safe_dirs
                 for fname in sorted(fnames):
                     f_path = Path(root) / fname
                     if ingest._is_symlink_or_reparse(str(f_path)) or ingest.is_secret_file(str(f_path)):
@@ -7378,8 +7539,15 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     if ext in binary_exts:
                         continue
                     try:
-                        rel = str(f_path.relative_to(base)).replace("\\", "/")
-                        stat = f_path.stat()
+                        if ingest._is_symlink_or_reparse(str(f_path)):
+                            continue
+                        f_res = f_path.resolve()
+                        if not workspace_guard.is_path_within_root(f_res, base):
+                            continue
+                        rel = f_res.relative_to(base).as_posix()
+                        if ingest.is_secret_file(rel) or ingest.is_secret_file(fname):
+                            continue
+                        stat = f_res.stat()
                         # Skip huge files (> 1.5MB) to prevent browser editor crashes
                         if stat.st_size > 1536 * 1024:
                             continue
@@ -7393,11 +7561,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         if len(files) >= max_files:
                             break
                     except Exception:
-                        _log.debug('PAIBridgeHandler._handle_project_files (line 6626) suppressed exception', exc_info=True)
+                        _log.debug('PAIBridgeHandler._handle_project_files suppressed exception', exc_info=True)
                 if len(files) >= max_files:
                     break
-        except Exception as exc:
-            _log.debug('PAIBridgeHandler._handle_project_files (line 6630) suppressed exception', exc_info=True)
+        except Exception:
+            _log.debug('PAIBridgeHandler._handle_project_files walk exception', exc_info=True)
 
         self._send_json({"success": True, "path": str(base), "files": files, "count": len(files)})
 
@@ -7408,29 +7576,21 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._send_json({"error": "Path and file parameters required"}, status=400)
             return
 
-        base = _resolve_registered_project_dir(p_str)
-        if base is None:
-            self._send_json(
-                {"error": "Access denied: path is outside registered project workspaces."},
-                status=403,
-            )
+        base, target, ws_status, ws_err = workspace_guard.resolve_workspace_file(
+            p_str,
+            f_str,
+            load_projects_fn=load_projects_data,
+            connected_folders_mgr=_connected_folders_mgr,
+            must_exist=True,
+        )
+        if target is None:
+            self._send_json({"error": ws_err or "File access denied"}, status=ws_status)
             return
-
         raw_target = base / f_str
-        target = raw_target.resolve()
-        if not target.is_relative_to(base):
-            self._send_json({"error": "Path traversal detected; access denied."}, status=403)
-            return
-
         try:
             from research import ingest
         except ImportError:
             import ingest
-
-        # Reject symlinks/reparse points on the target or any intermediate component within base
-        if ingest._is_symlink_or_reparse(str(target)) or ingest._is_symlink_or_reparse(str(target.parent)):
-            self._send_json({"error": "Symlink file access denied"}, status=403)
-            return
         cur = raw_target
         while cur != base and cur.parent != cur:
             if ingest._is_symlink_or_reparse(str(cur)):
@@ -7474,30 +7634,32 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 )
                 return
             self._send_json({"success": True, "file": f_str, "content": content})
-        except Exception as exc:
-            self._send_json({"error": f"Failed to read file: {exc}"}, status=500)
+        except Exception:
+            _log.debug("PAIBridgeHandler._handle_project_file_content failed", exc_info=True)
+            self._send_json({"error": "Failed to read file."}, status=500)
 
     def _handle_project_file_save(self, body: Dict[str, Any]) -> None:
         p_str = str(body.get("path") or "").strip()
         f_str = str(body.get("file") or "").strip()
         content = body.get("content", "")
+        if not isinstance(content, str):
+            self._send_json({"error": "File content must be a string."}, status=400)
+            return
         if not p_str or not f_str:
             self._send_json({"error": "Path and file are required."}, status=400)
             return
 
-        base = _resolve_registered_project_dir(p_str)
-        if base is None:
-            self._send_json(
-                {"error": "Access denied: path is outside registered project workspaces."},
-                status=403,
-            )
+        base, target, ws_status, ws_err = workspace_guard.resolve_workspace_file(
+            p_str,
+            f_str,
+            load_projects_fn=load_projects_data,
+            connected_folders_mgr=_connected_folders_mgr,
+            must_exist=False,
+        )
+        if target is None:
+            self._send_json({"error": ws_err or "File save denied."}, status=ws_status)
             return
-
         raw_target = base / f_str
-        target = raw_target.resolve()
-        if not target.is_relative_to(base):
-            self._send_json({"error": "Path traversal detected; access denied."}, status=403)
-            return
 
         try:
             from research import ast_guard, ingest
@@ -7536,8 +7698,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(content, encoding="utf-8")
             self._send_json({"success": True, "file": f_str, "size": len(content)})
-        except Exception as exc:
-            self._send_json({"error": f"Failed to save file: {exc}"}, status=500)
+        except Exception:
+            _log.debug("PAIBridgeHandler._handle_project_file_save failed", exc_info=True)
+            self._send_json({"error": "Failed to save file."}, status=500)
 
     def _handle_team_roster(self) -> None:
         try:
@@ -10778,8 +10941,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
 
     def _handle_antigravity_run(self, body: Dict[str, Any]) -> None:
         """Run Antigravity continuous agent task supervisor in background with AI Team support."""
-        task_prompt = body.get("task", "").strip()
-        project_path = body.get("project_path", "").strip()
+        task_prompt = str(body.get("task") or "").strip()
+        project_path = str(body.get("project_path") or "").strip()
         use_team = bool(body.get("use_team", True))
         if not task_prompt:
             self._send_json({"error": "Task prompt required"}, status=400)
@@ -10788,9 +10951,22 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._send_json({"error": "Explicit user confirmation required (confirm: true)"}, status=403)
             return
 
-        ensure_ollama_server()
+        p_dir: Optional[Path] = None
+        if project_path:
+            p_dir, ws_status, ws_err = workspace_guard.resolve_registered_workspace(
+                project_path,
+                load_projects_fn=load_projects_data,
+                connected_folders_mgr=_connected_folders_mgr,
+                require_existing_dir=True,
+            )
+            if p_dir is None:
+                self._send_json(
+                    {"error": ws_err or "Project workspace must be registered before running autonomous tasks."},
+                    status=ws_status,
+                )
+                return
 
-        p_dir = Path(project_path).resolve() if project_path and Path(project_path).is_dir() else None
+        ensure_ollama_server()
 
         def _bg_run():
             if use_team:

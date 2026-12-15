@@ -11059,10 +11059,13 @@ function setupAntigravity() {
 
     const useTeam = toggleAgTeamMode ? toggleAgTeamMode.checked : true;
     const ok = await showPaiConfirm({
-      title: "Start Autonomous Antigravity Supervisor",
-      badge: "Antigravity",
-      message: `Start autonomous execution for "${task}"?`,
-      confirmText: "Start Supervisor",
+      title: "Start Autonomous Agent Run",
+      badge: "Autonomous",
+      message: `Start autonomous supervisor for: "${task}"?`,
+      safety: activeProjectPath
+        ? `Scoped to registered workspace: ${activeProjectPath}`
+        : "Runs autonomous agent steps in the background.",
+      confirmText: "Start Run",
       cancelText: "Cancel",
     });
     if (!ok) return;
