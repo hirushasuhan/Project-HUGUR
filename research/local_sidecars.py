@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import math
 import os
 import re
@@ -42,6 +43,8 @@ except ModuleNotFoundError:
     import model_resource_manager
     import net_guard
 
+
+_log = logging.getLogger(__name__)
 
 LLAMA_SIDECAR_ENDPOINT = "http://127.0.0.1:11435"
 SD_SIDECAR_DEFAULT_PORT = 7860
@@ -432,11 +435,32 @@ def check_runtime_admission(
                 "vram_mb": solved["vram_free_mb"] or _detect_nvidia_vram_mb(),
                 "reason": solved["advisory"],
             }
-        except Exception:
-            pass
+        except Exception as exc:
+            _log.warning(
+                "KV-physics runtime admission failed for '%s'; failing closed: %s",
+                model_name,
+                exc,
+                exc_info=True,
+            )
+            raw_avail = snap.get("avail_ram_mb")
+            avail_ram_fallback = round(max(0.0, float(raw_avail)), 1) if raw_avail is not None else 0.0
+            return {
+                "allowed": False,
+                "tier": tier,
+                "fit_mode": "LOW_HEADROOM_WARN",
+                "recommended_gpu_layers": 0,
+                "recommended_ctx_size": 2048,
+                "kv_on_gpu": False,
+                "avail_ram_mb": avail_ram_fallback,
+                "vram_mb": _detect_nvidia_vram_mb(),
+                "reason": (
+                    f"Admission blocked (fail-closed): hardware probe/solver error for '{model_name}': {exc}"
+                ),
+            }
 
     hw_fit = assess_model_hardware_fit(model_name, est_gb)
-    avail_ram = float(snap.get("avail_ram_mb") or hw_fit.avail_ram_mb)
+    raw_avail_ram = snap.get("avail_ram_mb")
+    avail_ram = float(raw_avail_ram) if raw_avail_ram is not None else float(hw_fit.avail_ram_mb)
 
     if avail_ram >= 9500.0:
         safe_ctx = 16384
