@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import math
 import os
 import re
@@ -42,6 +43,8 @@ except ModuleNotFoundError:
     import model_resource_manager
     import net_guard
 
+
+_log = logging.getLogger(__name__)
 
 LLAMA_SIDECAR_ENDPOINT = "http://127.0.0.1:11435"
 SD_SIDECAR_DEFAULT_PORT = 7860
@@ -432,11 +435,32 @@ def check_runtime_admission(
                 "vram_mb": solved["vram_free_mb"] or _detect_nvidia_vram_mb(),
                 "reason": solved["advisory"],
             }
-        except Exception:
-            pass
+        except Exception as exc:
+            _log.warning(
+                "KV-physics runtime admission failed for '%s'; failing closed: %s",
+                model_name,
+                exc,
+                exc_info=True,
+            )
+            raw_avail = snap.get("avail_ram_mb")
+            avail_ram_fallback = round(max(0.0, float(raw_avail)), 1) if raw_avail is not None else 0.0
+            return {
+                "allowed": False,
+                "tier": tier,
+                "fit_mode": "LOW_HEADROOM_WARN",
+                "recommended_gpu_layers": 0,
+                "recommended_ctx_size": 2048,
+                "kv_on_gpu": False,
+                "avail_ram_mb": avail_ram_fallback,
+                "vram_mb": _detect_nvidia_vram_mb(),
+                "reason": (
+                    f"Admission blocked (fail-closed): hardware probe/solver error for '{model_name}': {exc}"
+                ),
+            }
 
     hw_fit = assess_model_hardware_fit(model_name, est_gb)
-    avail_ram = float(snap.get("avail_ram_mb") or hw_fit.avail_ram_mb)
+    raw_avail_ram = snap.get("avail_ram_mb")
+    avail_ram = float(raw_avail_ram) if raw_avail_ram is not None else float(hw_fit.avail_ram_mb)
 
     if avail_ram >= 9500.0:
         safe_ctx = 16384
@@ -602,11 +626,35 @@ class HardwareFitAssessment:
         return asdict(self)
 
 
-def assess_model_hardware_fit(model_name: str, size_gb: float) -> HardwareFitAssessment:
-    """Computes VRAM + RAM fit & accurate layer offload using real model block count."""
-    snap = hardware_telemetry.HardwareTelemetry().get_system_snapshot()
+_UNSET: Any = object()
+
+
+def probe_hardware_fit_inputs() -> Tuple[float, Optional[int]]:
+    """Probes host available RAM (MB) and NVIDIA VRAM (MB) once without CPU sleep."""
+    snap = hardware_telemetry.HardwareTelemetry(cpu_sample_ms=0).get_system_snapshot()
     avail_ram_mb = float(snap.get("avail_ram_mb") or 0.0)
     vram_mb = _detect_nvidia_vram_mb()
+    return avail_ram_mb, vram_mb
+
+
+def assess_model_hardware_fit(
+    model_name: str,
+    size_gb: float,
+    *,
+    avail_ram_mb: Any = _UNSET,
+    vram_mb: Any = _UNSET,
+) -> HardwareFitAssessment:
+    """Computes VRAM + RAM fit & accurate layer offload using real model block count."""
+    if avail_ram_mb is _UNSET and vram_mb is _UNSET:
+        avail_ram_mb, vram_mb = probe_hardware_fit_inputs()
+    else:
+        if avail_ram_mb is _UNSET:
+            snap = hardware_telemetry.HardwareTelemetry(cpu_sample_ms=0).get_system_snapshot()
+            avail_ram_mb = float(snap.get("avail_ram_mb") or 0.0)
+        else:
+            avail_ram_mb = float(avail_ram_mb or 0.0)
+        if vram_mb is _UNSET:
+            vram_mb = _detect_nvidia_vram_mb()
     needed_mb = float(size_gb) * 1024.0 + 768.0
     total_layers = _estimate_model_layers(model_name)
 
@@ -856,8 +904,13 @@ class SidecarRuntimeManager:
                 if self.is_llama_server_running(timeout=0.6):
                     return True, f"Started llama-server on 127.0.0.1:{port}."
                 if self._llama_proc.poll() is not None:
+                    self._llama_proc = None
                     break
                 time.sleep(0.5)
+            else:
+                self.stop_llama_server()
+        elif self._llama_proc is not None:
+            self._llama_proc = None
 
         target_gguf = model_path
         if target_gguf is None:
@@ -926,6 +979,7 @@ class SidecarRuntimeManager:
             self._last_llama_used_ts = time.time()
             self._start_idle_reaper()
         except Exception as exc:
+            self._llama_proc = None
             return False, f"Failed to launch llama-server: {exc}"
 
         deadline = time.time() + max(5.0, timeout)
@@ -934,9 +988,22 @@ class SidecarRuntimeManager:
                 self._last_llama_used_ts = time.time()
                 return True, f"Started llama-server on 127.0.0.1:{port} ({adm['fit_mode']}, ngl={adm['recommended_gpu_layers']}, ctx={adm['recommended_ctx_size']})."
             if self._llama_proc.poll() is not None:
+                self._llama_proc = None
                 return False, "llama-server exited during startup (check model compatibility / RAM)."
             time.sleep(0.5)
+        self.stop_llama_server()
         return False, "Timed out waiting for llama-server loopback readiness."
+
+    @staticmethod
+    def _extract_first_choice(payload: Any) -> Dict[str, Any]:
+        """Safely extracts the first choice dict from an OpenAI-compatible payload."""
+        if not isinstance(payload, dict):
+            return {}
+        choices = payload.get("choices")
+        if not isinstance(choices, list) or not choices:
+            return {}
+        first = choices[0]
+        return first if isinstance(first, dict) else {}
 
     @staticmethod
     def _clamp_prompt_for_ctx(prompt: str, max_chars: int = 9200) -> str:
@@ -1011,7 +1078,8 @@ class SidecarRuntimeManager:
                                 continue
                             if line.startswith("{"):
                                 obj = json.loads(line)
-                                msg_obj = obj.get("choices", [{}])[0].get("message", {})
+                                ch0 = self._extract_first_choice(obj)
+                                msg_obj = ch0.get("message") if isinstance(ch0.get("message"), dict) else {}
                                 full_c = msg_obj.get("content") or ""
                                 full_r = msg_obj.get("reasoning_content") or ""
                                 if full_c:
@@ -1026,8 +1094,8 @@ class SidecarRuntimeManager:
                                 break
                             try:
                                 ev = json.loads(data_str)
-                                ch0 = ev.get("choices", [{}])[0]
-                                delta = ch0.get("delta", {})
+                                ch0 = self._extract_first_choice(ev)
+                                delta = ch0.get("delta") if isinstance(ch0.get("delta"), dict) else {}
                                 tok = delta.get("content") or ""
                                 rtok = delta.get("reasoning_content") or ""
                                 if tok:
@@ -1044,7 +1112,8 @@ class SidecarRuntimeManager:
                                             on_reasoning(rtok)
                                         except Exception:
                                             pass
-                                msg_full = ch0.get("message", {}).get("content") or ""
+                                msg_obj = ch0.get("message") if isinstance(ch0.get("message"), dict) else {}
+                                msg_full = msg_obj.get("content") or ""
                                 if msg_full and not pieces:
                                     pieces.append(msg_full)
                                     if callable(on_token):
@@ -1066,7 +1135,8 @@ class SidecarRuntimeManager:
                                     break
                                 try:
                                     ev = json.loads(data_str)
-                                    delta = ev.get("choices", [{}])[0].get("delta", {})
+                                    ch0 = self._extract_first_choice(ev)
+                                    delta = ch0.get("delta") if isinstance(ch0.get("delta"), dict) else {}
                                     tok = delta.get("content") or ""
                                     rtok = delta.get("reasoning_content") or ""
                                     if tok:
@@ -1077,7 +1147,8 @@ class SidecarRuntimeManager:
                                     pass
                         elif raw_txt:
                             obj = json.loads(raw_txt)
-                            msg_obj = obj.get("choices", [{}])[0].get("message", {})
+                            ch0 = self._extract_first_choice(obj)
+                            msg_obj = ch0.get("message") if isinstance(ch0.get("message"), dict) else {}
                             full_c = msg_obj.get("content") or ""
                             full_r = msg_obj.get("reasoning_content") or ""
                             if full_c:
@@ -1247,8 +1318,19 @@ class SidecarRuntimeManager:
         sd_bin = find_sd_cpp_binary()
         ggufs = self.list_installed_gguf_models()
         img_models = self.list_installed_local_image_models()
-        bonsai_fit = assess_model_hardware_fit("ternary-bonsai-2.5-27b-q2_0", 7.67).to_dict()
-        flux_fit = assess_model_hardware_fit("flux-1-schnell-q4", 6.8).to_dict()
+        avail_ram_mb, vram_mb = probe_hardware_fit_inputs()
+        bonsai_fit = assess_model_hardware_fit(
+            "ternary-bonsai-2.5-27b-q2_0",
+            7.67,
+            avail_ram_mb=avail_ram_mb,
+            vram_mb=vram_mb,
+        ).to_dict()
+        flux_fit = assess_model_hardware_fit(
+            "flux-1-schnell-q4",
+            6.8,
+            avail_ram_mb=avail_ram_mb,
+            vram_mb=vram_mb,
+        ).to_dict()
         return {
             "llama_cpp_available": llama_bin is not None,
             "llama_cpp_running": self.is_llama_server_running(timeout=0.3),
