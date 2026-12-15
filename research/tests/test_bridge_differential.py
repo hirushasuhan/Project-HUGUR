@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 
 import _bootstrap  # noqa: F401
@@ -1257,6 +1258,164 @@ class TestBridgeDifferential(unittest.TestCase):
         rp = json.loads(pretty_lines[0])
         self.assertEqual(rp["status"], "ok")
         self.assertIs(rp["result"], True)
+
+    def test_persistent_worker_reuses_single_pid(self):
+        """Verifies multiple bridged calls reuse a single persistent --bridge-stream worker PID."""
+        pai_core_bridge.reset_core_binary_cache()
+        self.assertIsNone(pai_core_bridge.get_bridge_worker_pid())
+
+        res1 = call_core_bridge("is_secret_file", path=".env")
+        pid1 = pai_core_bridge.get_bridge_worker_pid()
+        self.assertTrue(res1)
+        self.assertIsNotNone(pid1)
+
+        for path in ("README.md", "src/main.py", "secrets.env", "docs/guide.md"):
+            call_core_bridge("is_secret_file", path=path)
+            self.assertEqual(pai_core_bridge.get_bridge_worker_pid(), pid1)
+
+        res_hdr = call_core_bridge("sanitize_header", header="docs/guide.md")
+        self.assertEqual(res_hdr, "docs/guide.md")
+        self.assertEqual(pai_core_bridge.get_bridge_worker_pid(), pid1)
+
+    def test_reset_core_binary_cache_terminates_worker(self):
+        """Verifies reset_core_binary_cache() terminates and reaps the persistent worker."""
+        pai_core_bridge.reset_core_binary_cache()
+        self.assertTrue(call_core_bridge("is_secret_file", path=".env"))
+        pid1 = pai_core_bridge.get_bridge_worker_pid()
+        self.assertIsNotNone(pid1)
+        proc1 = pai_core_bridge._BRIDGE_WORKER._proc
+        self.assertIsNotNone(proc1)
+
+        pai_core_bridge.reset_core_binary_cache()
+        self.assertIsNone(pai_core_bridge.get_bridge_worker_pid())
+        self.assertIsNotNone(proc1.poll(), "Worker process must be terminated and reaped on cache reset")
+
+        # Subsequent call spawns a fresh worker
+        self.assertFalse(call_core_bridge("is_secret_file", path="README.md"))
+        pid2 = pai_core_bridge.get_bridge_worker_pid()
+        self.assertIsNotNone(pid2)
+
+    def test_worker_crash_and_timeout_fail_closed_and_recover(self):
+        """Verifies simulated worker crash and timeout fail closed and recover cleanly on next call."""
+        from unittest import mock
+
+        pai_core_bridge.reset_core_binary_cache()
+        self.assertTrue(call_core_bridge("is_secret_file", path=".env"))
+        proc1 = pai_core_bridge._BRIDGE_WORKER._proc
+        self.assertIsNotNone(proc1)
+
+        # 1. Simulated worker crash: kill child externally -> next call fails closed with BridgeProtocolError
+        proc1.kill()
+        proc1.wait(timeout=5)
+        with self.assertRaises(pai_core_bridge.BridgeProtocolError):
+            call_core_bridge("is_secret_file", path=".env")
+        self.assertIsNone(pai_core_bridge.get_bridge_worker_pid())
+
+        # Subsequent call recovers cleanly with a fresh worker
+        self.assertTrue(call_core_bridge("is_secret_file", path=".env"))
+        proc2 = pai_core_bridge._BRIDGE_WORKER._proc
+        self.assertIsNotNone(proc2)
+
+        # 2. Simulated timeout: force queue.Empty -> fails closed with TimeoutError and terminates worker
+        import queue as _queue
+
+        with mock.patch.object(
+            pai_core_bridge._BRIDGE_WORKER._resp_queue,
+            "get",
+            side_effect=_queue.Empty,
+        ):
+            with self.assertRaises(TimeoutError):
+                call_core_bridge("is_secret_file", path=".env")
+
+        self.assertIsNone(pai_core_bridge.get_bridge_worker_pid())
+        self.assertIsNotNone(proc2.poll(), "Timed-out worker process must be terminated and reaped")
+
+        # Subsequent call recovers cleanly
+        self.assertFalse(call_core_bridge("is_secret_file", path="README.md"))
+        self.assertIsNotNone(pai_core_bridge.get_bridge_worker_pid())
+
+    def test_pinned_binary_hash_cache_and_on_disk_change_fails_closed(self):
+        """Verifies pinned HUGUR_CORE_SHA256 caches stat-validated hash and fails closed if binary changes on disk."""
+        import hashlib
+
+        orig_bin = find_core_binary()
+        with tempfile.TemporaryDirectory(prefix="pai_pin_cache_test_") as tmp_dir:
+            bin_copy = os.path.join(tmp_dir, os.path.basename(orig_bin))
+            shutil.copy2(orig_bin, bin_copy)
+            os.chmod(bin_copy, 0o755)
+            with open(bin_copy, "rb") as f:
+                orig_sha = hashlib.sha256(f.read()).hexdigest()
+
+            old_env = {
+                k: os.environ.get(k)
+                for k in ("HUGUR_CORE_BIN", "PAI_CORE_BIN", "HUGUR_CORE_SHA256", "PAI_CORE_SHA256")
+            }
+            try:
+                os.environ["HUGUR_CORE_BIN"] = bin_copy
+                os.environ["HUGUR_CORE_SHA256"] = orig_sha
+                os.environ.pop("PAI_CORE_BIN", None)
+                os.environ.pop("PAI_CORE_SHA256", None)
+                pai_core_bridge.reset_core_binary_cache()
+
+                # Initial call succeeds and populates stat-validated hash cache
+                self.assertTrue(call_core_bridge("is_secret_file", path=".env"))
+                self.assertIsNotNone(pai_core_bridge._CORE_BIN_HASH_CACHE)
+                self.assertEqual(pai_core_bridge._CORE_BIN_HASH_CACHE[3], orig_sha)
+
+                # Modify binary bytes on disk (size changes -> stat invalidates cache immediately)
+                pai_core_bridge._shutdown_bridge_worker()
+                for attempt in range(10):
+                    try:
+                        with open(bin_copy, "ab") as f:
+                            f.write(b"\x00tampered")
+                        break
+                    except PermissionError:
+                        if attempt == 9:
+                            raise
+                        time.sleep(0.05)
+
+                with self.assertRaises(pai_core_bridge.CoreBridgeUnavailableError) as ctx:
+                    pai_core_bridge.find_core_binary()
+                self.assertIn("failed pinned SHA-256 check", str(ctx.exception))
+            finally:
+                for k, v in old_env.items():
+                    if v is None:
+                        os.environ.pop(k, None)
+                    else:
+                        os.environ[k] = v
+                pai_core_bridge.reset_core_binary_cache()
+
+    def test_shadow_log_path_cache_bounds_probe_write_cycles(self):
+        """Verifies 100 record_shadow_comparison calls trigger at most 1 .probe_write cycle."""
+        from pathlib import Path
+        from unittest import mock
+
+        old_shadow_log = os.environ.pop("PAI_SHADOW_LOG", None)
+        old_pai_dir = os.environ.pop("PAI_DIR", None)
+        probe_opens = 0
+        orig_open = open
+
+        def counting_open(file, *args, **kwargs):
+            nonlocal probe_opens
+            if ".probe_write" in str(file):
+                probe_opens += 1
+            return orig_open(file, *args, **kwargs)
+
+        try:
+            with tempfile.TemporaryDirectory(prefix="pai_probe_cache_test_") as tmp_home:
+                pai_core_bridge._invalidate_discrepancy_log_path_cache()
+                with mock.patch.object(Path, "home", return_value=Path(tmp_home)):
+                    with mock.patch("builtins.open", side_effect=counting_open):
+                        for _ in range(100):
+                            pai_core_bridge.record_shadow_comparison("test_probe_cache_op")
+                self.assertLessEqual(probe_opens, 1)
+                self.assertEqual(probe_opens, 1)
+        finally:
+            pai_core_bridge._invalidate_discrepancy_log_path_cache()
+            if old_shadow_log is not None:
+                os.environ["PAI_SHADOW_LOG"] = old_shadow_log
+            if old_pai_dir is not None:
+                os.environ["PAI_DIR"] = old_pai_dir
 
 
 if __name__ == "__main__":
