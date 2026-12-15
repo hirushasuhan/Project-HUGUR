@@ -1169,7 +1169,7 @@ def _run_cowork_step_llm(
                 return True, rep_loc
     except Exception:
         _log.debug('_run_cowork_step_llm (line 1039) suppressed exception', exc_info=True)
-    if use_cloud or (is_internet_enabled() and has_usable_cloud_keys()):
+    if is_internet_enabled() and (use_cloud or has_usable_cloud_keys()):
         try:
             ok_c, reply_c, _, _ = _call_cloud_chat_with_fallback(
                 active_m, step_prompt, history=[], system_prompt=sys_prompt
@@ -6865,7 +6865,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     return True, rep_loc
             except Exception:
                 _log.debug('PAIBridgeHandler._run_humanizer_llm (line 6158) suppressed exception', exc_info=True)
-        if use_cloud or (is_internet_enabled() and has_usable_cloud_keys()):
+        if is_internet_enabled() and (use_cloud or has_usable_cloud_keys()):
             try:
                 ok_c, reply_c, _, _ = _call_cloud_chat_with_fallback(
                     active_m, user_prompt, history=[], system_prompt=sys_prompt
@@ -8385,6 +8385,12 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
 
         # 3. Standard Ollama pull with Gate 1 disk check
         _begin_sse()
+        if not is_internet_enabled():
+            _emit_sse({
+                "status": "error",
+                "error": "Internet access is disabled (Offline Mode active). Enable Internet to pull Ollama models.",
+            })
+            return
         _emit_sse({"status": f"Connecting to Ollama & checking {clean_model}...", "completed": 0, "total": 100})
         if not ensure_ollama_server(custom_models_path=target_storage):
             _emit_sse({"status": "error", "error": "Ollama service is offline and could not be started. Please start Ollama."})

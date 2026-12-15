@@ -16,13 +16,15 @@ Rules enforced before ANY connection:
 from __future__ import annotations
 
 import ipaddress
+import os
 import socket
 import urllib.parse
 import urllib.request
-from typing import FrozenSet, List, Tuple, Union
+from typing import Any, Callable, FrozenSet, List, Optional, Tuple, Union
 
 ALLOWED_SCHEMES = {"http", "https"}
 ALLOWED_PORTS = {80, 443}
+SENSITIVE_REDIRECT_HEADERS = {"authorization", "cookie", "x-goog-api-key", "x-api-key"}
 
 # Canonical Blocked CIDR Table (docs/NET_POLICY.md)
 BLOCKED_IPV4_NETWORKS = [
@@ -66,6 +68,73 @@ class UrlRejected(ValueError):
     """Raised when a URL violates the outbound policy."""
 
 
+class OfflineModeRejected(UrlRejected):
+    """Raised when offline air-gap mode (PAI_INTERNET_ENABLED=0) blocks an outbound URL or redirect."""
+
+
+def is_internet_enabled() -> bool:
+    """Check if internet access is permitted by user/environment (PAI_INTERNET_ENABLED)."""
+    flag = os.environ.get("PAI_INTERNET_ENABLED", "1").strip().lower()
+    return flag not in ("0", "false", "no", "off")
+
+
+def _is_loopback_ip(ip: Union[ipaddress.IPv4Address, ipaddress.IPv6Address]) -> bool:
+    """Return True if an IP literal is a canonical loopback address."""
+    if ip.version == 6 and ip.ipv4_mapped is not None:
+        return ip.ipv4_mapped.is_loopback
+    return bool(ip.is_loopback)
+
+
+def _parse_literal_ip(
+    host_str: str, is_ipv6: bool
+) -> Union[ipaddress.IPv4Address, ipaddress.IPv6Address, None]:
+    """Parse canonical IPv4/IPv6 literal or raise UrlRejected on malformed/non-canonical forms."""
+    if is_ipv6:
+        try:
+            return ipaddress.IPv6Address(host_str)
+        except ValueError as e:
+            raise UrlRejected(f"invalid IPv6 literal: {e}")
+    octets = host_str.split(".")
+    if len(octets) == 4 and all(o.isdigit() for o in octets):
+        if any(len(o) > 1 and o.startswith("0") for o in octets):
+            raise UrlRejected("non-canonical IPv4: octal leading zero not permitted")
+        if any(int(o) > 255 for o in octets):
+            raise UrlRejected("IPv4 octet exceeds 255")
+        return ipaddress.IPv4Address(host_str)
+    if any(c.isdigit() for c in host_str) and (
+        "." in host_str or host_str.isdigit() or host_str.lower().startswith("0x")
+    ):
+        raise UrlRejected(f"non-canonical IPv4 format '{host_str}' not allowed")
+    return None
+
+
+def is_loopback_url(url: str) -> bool:
+    """Return True if URL targets canonical local loopback without performing DNS resolution."""
+    if not isinstance(url, str) or "://" not in url:
+        return False
+    authority = url.split("://", 1)[1].split("/", 1)[0].split("?", 1)[0].split("#", 1)[0]
+    if not authority or "@" in authority:
+        return False
+    if authority.startswith("["):
+        closing = authority.find("]")
+        if closing == -1:
+            return False
+        host_str = authority[1:closing]
+        is_ipv6 = True
+    else:
+        host_str = authority.split(":", 1)[0]
+        is_ipv6 = False
+    if not host_str:
+        return False
+    if not is_ipv6 and host_str.lower() == "localhost":
+        return True
+    try:
+        literal_ip = _parse_literal_ip(host_str, is_ipv6)
+    except UrlRejected:
+        return False
+    return literal_ip is not None and _is_loopback_ip(literal_ip)
+
+
 def is_ip_blocked(ip: Union[ipaddress.IPv4Address, ipaddress.IPv6Address]) -> bool:
     """Checks whether an IP address belongs to any blocked CIDR range."""
     if ip.version == 6:
@@ -94,8 +163,13 @@ def validate_resolved_ips(ips: List[Union[str, ipaddress.IPv4Address, ipaddress.
     return out
 
 
-def validate_url(url: str, allow_private: bool = False) -> Tuple[urllib.parse.SplitResult, List[str]]:
-    """Returns (parsed_url, validated_ips) or raises UrlRejected."""
+def validate_url(
+    url: str,
+    allow_private: bool = False,
+    *,
+    allow_loopback: bool = False,
+) -> Tuple[urllib.parse.SplitResult, List[str]]:
+    """Returns (parsed_url, validated_ips) or raises UrlRejected / OfflineModeRejected."""
     if not isinstance(url, str) or not url:
         raise UrlRejected("empty URL")
 
@@ -156,36 +230,33 @@ def validate_url(url: str, allow_private: bool = False) -> Tuple[urllib.parse.Sp
         port = int(port_str)
         if port < 1 or port > 65535:
             raise UrlRejected(f"port {port} out of range")
-        if not allow_private and port not in ALLOWED_PORTS:
-            raise UrlRejected(f"port {port} not allowed")
     else:
         port = 443 if scheme == "https" else 80
 
-    # Host validation: IP literal or DNS name
-    literal_ip: Union[ipaddress.IPv4Address, ipaddress.IPv6Address, None] = None
-    if is_ipv6:
-        try:
-            literal_ip = ipaddress.IPv6Address(host_str)
-        except ValueError as e:
-            raise UrlRejected(f"invalid IPv6 literal: {e}")
-    else:
-        # Check canonical dotted-decimal IPv4
-        octets = host_str.split(".")
-        if len(octets) == 4 and all(o.isdigit() for o in octets):
-            if any(len(o) > 1 and o.startswith("0") for o in octets):
-                raise UrlRejected("non-canonical IPv4: octal leading zero not permitted")
-            if any(int(o) > 255 for o in octets):
-                raise UrlRejected("IPv4 octet exceeds 255")
-            literal_ip = ipaddress.IPv4Address(host_str)
-        elif any(c.isdigit() for c in host_str) and (
-            "." in host_str or host_str.isdigit() or host_str.lower().startswith("0x")
-        ):
-            # Hex, octal, dword integer (e.g., 2130706433), or partial dotted (127.1)
-            raise UrlRejected(f"non-canonical IPv4 format '{host_str}' not allowed")
+    # Host validation: IP literal or DNS name (no network/DNS I/O)
+    literal_ip = _parse_literal_ip(host_str, is_ipv6)
+    is_loopback_target = (
+        (literal_ip is not None and _is_loopback_ip(literal_ip))
+        or (literal_ip is None and not is_ipv6 and host_str.lower() == "localhost")
+    )
+
+    if port_str is not None:
+        if not allow_private and not (allow_loopback and is_loopback_target) and port not in ALLOWED_PORTS:
+            raise UrlRejected(f"port {port} not allowed")
+
+    # Offline air-gap gate: fail closed BEFORE any non-loopback connection or DNS resolution
+    if not is_internet_enabled():
+        if not (allow_loopback and is_loopback_target):
+            raise OfflineModeRejected(
+                "Internet access is disabled (offline mode): outbound request blocked"
+            )
+        if literal_ip is not None:
+            return parts, [str(literal_ip)]
+        return parts, ["127.0.0.1"]
 
     # If it is an IP literal, validate directly without network/DNS call
     if literal_ip is not None:
-        if not allow_private and is_ip_blocked(literal_ip):
+        if not allow_private and not (allow_loopback and is_loopback_target) and is_ip_blocked(literal_ip):
             raise UrlRejected(f"{host_str} resolves to non-public address {literal_ip}")
         return parts, [str(literal_ip)]
 
@@ -196,7 +267,10 @@ def validate_url(url: str, allow_private: bool = False) -> Tuple[urllib.parse.Sp
         raise UrlRejected(f"DNS resolution failed: {e}")
 
     raw_ips: List[str] = [info[4][0].split("%")[0] for info in infos]
-    validated_ips = validate_resolved_ips(raw_ips, allow_private=allow_private)
+    validated_ips = validate_resolved_ips(
+        raw_ips,
+        allow_private=allow_private or (allow_loopback and is_loopback_target),
+    )
     return parts, validated_ips
 
 
@@ -241,6 +315,10 @@ class GuardedRedirectHandler(urllib.request.HTTPRedirectHandler):
         self.allow_cross_origin = bool(allow_cross_origin)
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not is_internet_enabled():
+            raise OfflineModeRejected(
+                "Internet access is disabled (offline mode): outbound redirect blocked"
+            )
         validate_url(newurl, allow_private=self.allow_private)
         orig_origin = _origin_tuple(req.full_url)
         next_origin = _origin_tuple(newurl)
@@ -273,3 +351,123 @@ def build_safe_opener(
             allow_cross_origin=allow_cross_origin,
         )
     )
+
+
+def _call_validator(
+    validator: Callable[..., Any],
+    url: str,
+    allow_private: bool = False,
+    allow_loopback: bool = False,
+) -> Any:
+    """Invoke URL validator while preserving compatibility with 2-arg test mocks."""
+    if allow_loopback:
+        return validator(url, allow_private=allow_private, allow_loopback=True)
+    return validator(url, allow_private=allow_private)
+
+
+class GuardedRedirect(urllib.request.HTTPRedirectHandler):
+    """Validates every redirect target against offline policy + net_guard and strips auth cross-origin."""
+
+    max_redirections = 3
+
+    def __init__(
+        self,
+        allow_private: bool = False,
+        allow_loopback: bool = False,
+        validator: Optional[Callable[..., Any]] = None,
+    ) -> None:
+        self.allow_private = bool(allow_private)
+        self.allow_loopback = bool(allow_loopback)
+        self._validator = validator
+
+    def _resolve_validator(self) -> Callable[..., Any]:
+        return self._validator or validate_url
+
+    def _validate_target(self, url: str) -> None:
+        if not is_internet_enabled() and not (self.allow_loopback and is_loopback_url(url)):
+            raise OfflineModeRejected(
+                "Internet access is disabled (offline mode): outbound redirect blocked"
+            )
+        _call_validator(
+            self._resolve_validator(),
+            url,
+            allow_private=self.allow_private,
+            allow_loopback=self.allow_loopback,
+        )
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        self._validate_target(newurl)
+        new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new_req is not None:
+            orig_origin = (
+                urllib.parse.urlsplit(req.full_url).scheme.lower(),
+                urllib.parse.urlsplit(req.full_url).netloc.lower(),
+            )
+            next_origin = (
+                urllib.parse.urlsplit(newurl).scheme.lower(),
+                urllib.parse.urlsplit(newurl).netloc.lower(),
+            )
+            if orig_origin != next_origin:
+                for hdr_name, _ in list(new_req.header_items()):
+                    if hdr_name.lower() in SENSITIVE_REDIRECT_HEADERS:
+                        new_req.remove_header(hdr_name)
+        return new_req
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Disallows HTTP redirects completely."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise UrlRejected("HTTP redirects are not permitted on this endpoint")
+
+
+def read_bounded(resp: Any, max_bytes: int) -> Tuple[bytes, bool]:
+    """Read up to max_bytes from resp while remaining compatible with zero-arg test mocks."""
+    try:
+        raw = resp.read(max_bytes + 1)
+    except TypeError:
+        raw = resp.read()
+    if isinstance(raw, str):
+        raw = raw.encode("utf-8", errors="replace")
+    elif not isinstance(raw, (bytes, bytearray)):
+        raw = bytes(raw)
+    truncated = len(raw) > max_bytes
+    return bytes(raw[:max_bytes]), truncated
+
+
+def guarded_urlopen(
+    req_or_url: Any,
+    timeout: float = 15.0,
+    allow_private: bool = False,
+    allow_redirects: bool = True,
+    redirect_allow_private: Optional[bool] = None,
+    allow_loopback: bool = False,
+    validator: Optional[Callable[..., Any]] = None,
+    opener: Optional[urllib.request.OpenerDirector] = None,
+) -> Any:
+    """Enforce offline air-gap + net_guard validation before opening, preserving mocked urlopen."""
+    target_url = req_or_url.full_url if isinstance(req_or_url, urllib.request.Request) else str(req_or_url)
+    if not is_internet_enabled() and not (allow_loopback and is_loopback_url(target_url)):
+        raise OfflineModeRejected(
+            "Internet access is disabled (offline mode): outbound network request blocked"
+        )
+    _call_validator(
+        validator or validate_url,
+        target_url,
+        allow_private=allow_private,
+        allow_loopback=allow_loopback,
+    )
+    if getattr(urllib.request.urlopen, "__module__", None) != "urllib.request":
+        return urllib.request.urlopen(req_or_url, timeout=timeout)
+    if opener is None:
+        handler = (
+            GuardedRedirect(
+                allow_private=allow_private if redirect_allow_private is None else redirect_allow_private,
+                allow_loopback=allow_loopback,
+                validator=validator,
+            )
+            if allow_redirects
+            else NoRedirect()
+        )
+        opener = urllib.request.build_opener(handler)
+    return opener.open(req_or_url, timeout=timeout)
