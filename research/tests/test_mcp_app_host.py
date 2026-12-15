@@ -149,6 +149,103 @@ class TestMcpAppHostAndSecurity(unittest.TestCase):
         self.assertIn('ev.key === "Escape"', host_js)
         self.assertIn("_viewCache", host_js)
 
+    def test_negative_control_t50_blocks_csp_injection_schemes_and_invalid_ports(self) -> None:
+        host = mcp_apps_host.McpAppsHostManager()
+        malicious_domains = [
+            "http://127.0.0.1 https://evil.example.com",
+            "http://127.0.0.1;script-src https://evil.example.com",
+            "http://127.0.0.1;default-src",
+            "http://127.0.0.1,https://evil.example.com",
+            'http://127.0.0.1"https://evil.example.com',
+            "http://127.0.0.1'https://evil.example.com",
+            "http://127.0.0.1*",
+            "javascript://127.0.0.1/%0aalert(1)",
+            "javascript:alert(1)",
+            "data://127.0.0.1",
+            "ws://127.0.0.1:8765",
+            "ftp://localhost:21",
+            "http://127.0.0.1/api",
+            "http://127.0.0.1/",
+            "http://127.0.0.1?x=1",
+            "http://127.0.0.1?",
+            "http://127.0.0.1#frag",
+            "http://127.0.0.1#",
+            "http://user:pass@127.0.0.1:8765",
+            "http://127.0.0.1:",
+            "127.0.0.1:",
+            "http://127.0.0.1:0",
+            "http://127.0.0.1:99999",
+            "http://127.0.0.1:abc",
+            "http://127.0.0.1:08765",
+            "http://127.0.0.1\r\nX-Injected: 1",
+            "http://127.0.0.1\x00",
+            " http://127.0.0.1:8765",
+            "http://127.0.0.1:8765 ",
+            "",
+            "   ",
+        ]
+        for dom in malicious_domains:
+            with self.subTest(domain=dom):
+                for field_name in ("connect_domains", "resource_domains"):
+                    csp_cfg = mcp_apps_host.McpAppCspConfig(**{field_name: [dom]})
+                    res = mcp_apps_host.McpUiResource(
+                        uri="ui://hugur/injection-test",
+                        title="Injection Test",
+                        entrypoint="aux_pane",
+                        html_content="<html><body>x</body></html>",
+                        csp=csp_cfg,
+                    )
+                    ok, reason = mcp_apps_host.validate_ui_resource(res)
+                    self.assertFalse(ok, f"Expected rejection for {field_name}={dom!r}")
+                    self.assertTrue(reason)
+                    with self.assertRaises(ValueError):
+                        host.register_resource(res)
+                    with self.assertRaises(ValueError):
+                        mcp_apps_host.build_csp_header(csp_cfg)
+
+        # Direct build_csp_header call must also reject non-empty frame_domains
+        with self.assertRaises(ValueError):
+            mcp_apps_host.build_csp_header(
+                mcp_apps_host.McpAppCspConfig(frame_domains=["https://127.0.0.1:8080"])
+            )
+
+        # Direct inject_csp_meta call must reject ASCII control characters
+        for bad_hdr in (
+            "default-src 'none';\r\nX-Injected: 1",
+            "default-src 'none';\nscript-src *",
+            "default-src 'none';\x00",
+            "default-src 'none';\x7f",
+        ):
+            with self.subTest(csp_header=bad_hdr), self.assertRaises(ValueError):
+                mcp_apps_host.inject_csp_meta("<html><head></head><body>ok</body></html>", bad_hdr)
+
+    def test_valid_loopback_origins_canonicalized_in_csp_header_and_meta(self) -> None:
+        host = mcp_apps_host.McpAppsHostManager()
+        csp_cfg = mcp_apps_host.McpAppCspConfig(
+            connect_domains=["127.0.0.1:8765", "HTTP://LOCALHOST:8080"],
+            resource_domains=["localhost", "HTTPS://127.0.0.1:9443"],
+        )
+        res = mcp_apps_host.McpUiResource(
+            uri="ui://external/canonical-loopback",
+            title="Canonical Loopback",
+            entrypoint="aux_pane",
+            html_content="<!DOCTYPE html><html><head></head><body>ok</body></html>",
+            csp=csp_cfg,
+        )
+        ok, reason = mcp_apps_host.validate_ui_resource(res)
+        self.assertTrue(ok, reason)
+
+        header = mcp_apps_host.build_csp_header(csp_cfg)
+        self.assertIn("connect-src https://127.0.0.1:8765 http://localhost:8080;", header)
+        self.assertIn("img-src 'self' data: https://localhost https://127.0.0.1:9443;", header)
+        self.assertIn("frame-src 'none';", header)
+
+        host.register_resource(res)
+        payload = host.get_resource_payload("ui://external/canonical-loopback")
+        self.assertIsNotNone(payload)
+        self.assertEqual(payload["csp_header"], header)
+        self.assertIn(f'<meta http-equiv="Content-Security-Policy" content="{header}" />', payload["html"])
+
     def test_mcp_app_host_js_enforces_confirmation_modal_and_csp_meta_guards(self) -> None:
         js_text = (REPO_ROOT / "desktop" / "ui" / "mcp_app_host.js").read_text(encoding="utf-8")
         # Must never forward untrusted msg.params.confirm directly
