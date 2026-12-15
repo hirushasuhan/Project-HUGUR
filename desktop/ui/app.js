@@ -3441,6 +3441,31 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
         "assistant",
         data.user_turn_id || null
       );
+      const assistantMsgRecord = {
+        role: "assistant",
+        text: data.response || (data.is_image ? `[Generated Image: ${data.prompt}]` : `[Action Completed]`),
+        factcheck: data.factcheck,
+        grounding: data.grounding,
+        is_image: !!data.is_image,
+        image_url: data.image_url,
+        model: data.model,
+        filename: data.filename,
+        is_team: !!data.is_team,
+        teamData: data.is_team ? data : null,
+        visual_data: data.visual_data || null,
+        pending_confirmation: data.pending_confirmation || null,
+        applied_skills: data.applied_skills || [],
+        summoned_agents: data.summoned_agents || [],
+        learned_skill: data.learned_skill || null,
+        workflow_worthy: !!data.workflow_worthy,
+        userPrompt: promptToSend,
+        turn_id: data.assistant_turn_id || undefined,
+        parent_turn_id: data.user_turn_id || undefined,
+        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+      };
+      if (data.user_turn_id && userMsgRecord) {
+        userMsgRecord.turn_id = data.user_turn_id;
+      }
       if (data.is_image) {
         updateAssistantMessageImage(botMsgId, data.image_url, data.prompt, data.model, data.filename, {
           turnMeta: assistantTurnMeta,
@@ -3462,7 +3487,7 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
           learned_skill: data.learned_skill,
           workflow_worthy: data.workflow_worthy,
           council_result: data.council_result,
-          pending_confirmation: data.pending_confirmation,
+          pending_confirmation: assistantMsgRecord.pending_confirmation,
           pending_mcp_confirmation: data.pending_mcp_confirmation,
           pending_question: data.pending_question,
           desktop_steps: data.desktop_steps,
@@ -3474,35 +3499,11 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
           context_telemetry: data.context_telemetry,
           visual_data: data.visual_data || null,
           turnMeta: assistantTurnMeta,
+          sessionMsgRef: assistantMsgRecord,
         });
       }
       chatHistory.push({ role: "user", content: promptToSend });
       chatHistory.push({ role: "assistant", content: data.response || `[Action Completed]` });
-
-      const assistantMsgRecord = {
-        role: "assistant",
-        text: data.response || (data.is_image ? `[Generated Image: ${data.prompt}]` : `[Action Completed]`),
-        factcheck: data.factcheck,
-        grounding: data.grounding,
-        is_image: !!data.is_image,
-        image_url: data.image_url,
-        model: data.model,
-        filename: data.filename,
-        is_team: !!data.is_team,
-        teamData: data.is_team ? data : null,
-        visual_data: data.visual_data || null,
-        applied_skills: data.applied_skills || [],
-        summoned_agents: data.summoned_agents || [],
-        learned_skill: data.learned_skill || null,
-        workflow_worthy: !!data.workflow_worthy,
-        userPrompt: promptToSend,
-        turn_id: data.assistant_turn_id || undefined,
-        parent_turn_id: data.user_turn_id || undefined,
-        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-      };
-      if (data.user_turn_id && userMsgRecord) {
-        userMsgRecord.turn_id = data.user_turn_id;
-      }
       const willSyncDag = Array.isArray(data.dag_active_path) && data.dag_active_path.length > 0 && activeSessionId === targetSessionId && !isSessionGenerating(targetSessionId);
       saveTurnToSessionById(targetSessionId, userMsgRecord, assistantMsgRecord, { skipSave: willSyncDag });
       if (Array.isArray(data.dag_active_path) && data.dag_active_path.length > 0) {
@@ -3750,7 +3751,7 @@ function renderHybridContentIntoContainer(containerEl, text, opts = {}) {
       badge: "ToolBroker",
       badgeTone: "warn",
       message: `Execute "${toolName}" from interactive card?`,
-      safetyNote: (hitlInfo && hitlInfo.reason) || "Mutating action requires explicit confirmation.",
+      safety: (hitlInfo && hitlInfo.reason) || "Mutating action requires explicit confirmation.",
       code: JSON.stringify(args || {}, null, 2),
       confirmText: "Approve & Execute",
       cancelText: "Decline",
@@ -3897,6 +3898,7 @@ function finalizeCompletedChatJob(taskId, jobInfo, result) {
     userPrompt: jobInfo.promptToSend,
     thinking: res.thinking,
     visual_data: res.visual_data || null,
+    pending_confirmation: res.pending_confirmation || null,
     applied_skills: res.applied_skills || [],
     summoned_agents: res.summoned_agents || [],
     learned_skill: res.learned_skill || null,
@@ -4559,6 +4561,7 @@ function showChatQuestionDock(questionObj) {
   const badge = document.getElementById("cid-badge");
   const title = document.getElementById("cid-title");
   const sub = document.getElementById("cid-subtitle");
+  const safetyBanner = document.getElementById("cid-safety");
   const cmdPre = document.getElementById("cid-command-preview");
   const optList = document.getElementById("cid-options-list");
   const input = document.getElementById("cid-custom-input");
@@ -4571,6 +4574,10 @@ function showChatQuestionDock(questionObj) {
   if (sub) {
     sub.textContent = "Select one of the suggested answers below or type a custom response.";
     sub.classList.remove("hidden");
+  }
+  if (safetyBanner) {
+    safetyBanner.textContent = "";
+    safetyBanner.classList.add("hidden");
   }
   cmdPre?.classList.add("hidden");
   if (input) {
@@ -4697,6 +4704,7 @@ function showChatPermissionDock(pending, onSubmitDecision) {
   const badge = document.getElementById("cid-badge");
   const title = document.getElementById("cid-title");
   const sub = document.getElementById("cid-subtitle");
+  const safetyBanner = document.getElementById("cid-safety");
   const cmdPre = document.getElementById("cid-command-preview");
   const optList = document.getElementById("cid-options-list");
   const input = document.getElementById("cid-custom-input");
@@ -4707,6 +4715,14 @@ function showChatPermissionDock(pending, onSubmitDecision) {
   const cmd = spec.command || pending.step_description || "";
   const cwd = spec.cwd || activeProjectPath || "Current Workspace";
   const prefix = spec.prefix || cmd.split(/\s+/)[0] || "command";
+  const safetyWarning =
+    pending.safety ||
+    pending.safetyNote ||
+    spec.safety ||
+    spec.safety_warning ||
+    (spec.is_dev_server
+      ? "Safety Warning: Starting a local dev server executes workspace scripts with your user privileges."
+      : "Safety Warning: Executing a terminal command runs with your OS user privileges and can modify workspace files.");
 
   dock.classList.add("permission-mode");
   if (badge) badge.textContent = spec.is_dev_server ? "Dev Server Permission" : "Terminal Permission";
@@ -4716,6 +4732,10 @@ function showChatPermissionDock(pending, onSubmitDecision) {
       ? "Starts dev server in background and captures its local URL without blocking chat."
       : "Review the command below, allow once or for this project session, or enter a custom command.";
     sub.classList.remove("hidden");
+  }
+  if (safetyBanner) {
+    safetyBanner.textContent = safetyWarning;
+    safetyBanner.classList.remove("hidden");
   }
   if (cmdPre) {
     cmdPre.textContent = cmd;
@@ -5054,20 +5074,58 @@ function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "",
   const promptForRetry = userPrompt || lastSentPrompt;
   const pending = extra && extra.pending_confirmation;
   if (pending && pending.action_id) {
-    html += `
-      <div class="hitl-confirm-card" data-action-id="${escapeHtml(pending.action_id)}">
-        <div class="hitl-confirm-header">
-          <span>Human-in-the-Loop Confirmation Required</span>
-          <span>${escapeHtml(pending.app || "Desktop Action")}</span>
+    const isTerminalPending = pending.kind === "terminal_command";
+    const isResolved = !!pending.resolved;
+    const resStatus = String(pending.resolution_status || "");
+    const resSummary = String(pending.resolution_summary || "");
+    if (isTerminalPending) {
+      const termCmd = (pending.spec && pending.spec.command) || pending.step_description || "";
+      const dotClass = isResolved
+        ? (resStatus === "cancelled" ? "dot-cancelled" : (resStatus === "failed" ? "dot-failed" : "dot-resolved"))
+        : "";
+      const statusLabel = isResolved
+        ? (resStatus === "cancelled"
+            ? "Declined · Terminal Command"
+            : (resStatus === "failed" ? "Failed · Terminal Command" : "Approved · Terminal Command"))
+        : "Pending Approval in Dock · Terminal Command";
+      html += `
+        <div class="hitl-confirm-card hitl-terminal-card${isResolved ? " hitl-resolved" : ""}" data-action-id="${escapeHtml(pending.action_id)}" data-hitl-kind="terminal_command">
+          <div class="hitl-status-row">
+            <span class="hitl-status-dot ${dotClass}"></span>
+            <span class="hitl-status-label">${escapeHtml(statusLabel)}</span>
+          </div>
+          <pre class="hitl-cmd-preview">${escapeHtml(termCmd)}</pre>
+          ${isResolved ? "" : `<p class="hitl-helper-text">Approve or decline in the permission bar below.</p>`}
+          <div class="hitl-status-note">${isResolved && resSummary ? escapeHtml(resSummary) : ""}</div>
         </div>
-        <div class="hitl-confirm-desc">${escapeHtml(pending.step_description || "Review and approve before continuing.")}</div>
-        <div class="hitl-confirm-actions">
-          <button type="button" class="btn-hitl-approve">${pending.kind === "github_action" || pending.kind === "terminal_command" ? "Approve &amp; Execute" : "Approve &amp; Send"}</button>
-          <button type="button" class="btn-hitl-cancel">Cancel</button>
+      `;
+    } else if (isResolved) {
+      html += `
+        <div class="hitl-confirm-card hitl-resolved" data-action-id="${escapeHtml(pending.action_id)}">
+          <div class="hitl-confirm-header">
+            <span>Human-in-the-Loop Confirmation (${escapeHtml(resStatus || "Resolved")})</span>
+            <span>${escapeHtml(pending.app || "Desktop Action")}</span>
+          </div>
+          <div class="hitl-confirm-desc">${escapeHtml(pending.step_description || "Action resolved.")}</div>
+          <div class="hitl-status-note">${escapeHtml(resSummary || "Resolved.")}</div>
         </div>
-        <div class="hitl-status-note"></div>
-      </div>
-    `;
+      `;
+    } else {
+      html += `
+        <div class="hitl-confirm-card" data-action-id="${escapeHtml(pending.action_id)}">
+          <div class="hitl-confirm-header">
+            <span>Human-in-the-Loop Confirmation Required</span>
+            <span>${escapeHtml(pending.app || "Desktop Action")}</span>
+          </div>
+          <div class="hitl-confirm-desc">${escapeHtml(pending.step_description || "Review and approve before continuing.")}</div>
+          <div class="hitl-confirm-actions">
+            <button type="button" class="btn-hitl-approve">${pending.kind === "github_action" ? "Approve &amp; Execute" : "Approve &amp; Send"}</button>
+            <button type="button" class="btn-hitl-cancel">Cancel</button>
+          </div>
+          <div class="hitl-status-note"></div>
+        </div>
+      `;
+    }
   } else if (extra && extra.requires_pc_control && promptForRetry) {
     html += `
       <div class="hitl-confirm-card">
@@ -5168,7 +5226,7 @@ function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "",
         badge: "ToolFirewall",
         badgeTone: "warn",
         message: `Execute "${pm.server}:${pm.tool}"?`,
-        safetyNote: pm.reason || "Side-effect or tainted tool requires explicit confirmation.",
+        safety: pm.reason || "Side-effect or tainted tool requires explicit confirmation.",
         code: JSON.stringify(pm.arguments || {}, null, 2),
         confirmText: "Approve & Execute",
         cancelText: "Decline",
@@ -5198,13 +5256,51 @@ function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "",
   }
 
   const hitlCard = body.querySelector(".hitl-confirm-card[data-action-id]");
-  if (hitlCard) {
+  if (hitlCard && pending && !pending.resolved) {
     const actionId = hitlCard.getAttribute("data-action-id");
     const btnApprove = hitlCard.querySelector(".btn-hitl-approve");
     const btnCancel = hitlCard.querySelector(".btn-hitl-cancel");
     const statusNote = hitlCard.querySelector(".hitl-status-note");
+    const statusDot = hitlCard.querySelector(".hitl-status-dot");
+    const statusLabelEl = hitlCard.querySelector(".hitl-status-label");
+    const helperTextEl = hitlCard.querySelector(".hitl-helper-text");
+    const actionsRowEl = hitlCard.querySelector(".hitl-confirm-actions");
+    let decisionInFlight = false;
+
+    const markInlineResolved = (resolutionStatus, summaryText) => {
+      hitlCard.classList.add("hitl-resolved");
+      if (actionsRowEl) actionsRowEl.classList.add("hidden");
+      if (helperTextEl) helperTextEl.classList.add("hidden");
+      if (statusDot) {
+        statusDot.classList.remove("dot-resolved", "dot-cancelled", "dot-failed");
+        if (resolutionStatus === "cancelled") statusDot.classList.add("dot-cancelled");
+        else if (resolutionStatus === "failed") statusDot.classList.add("dot-failed");
+        else statusDot.classList.add("dot-resolved");
+      }
+      if (statusLabelEl) {
+        statusLabelEl.textContent =
+          resolutionStatus === "cancelled"
+            ? "Declined · Terminal Command"
+            : (resolutionStatus === "failed" ? "Failed · Terminal Command" : "Approved · Terminal Command");
+      }
+      pending.resolved = true;
+      pending.resolution_status = resolutionStatus;
+      pending.resolution_summary = summaryText;
+      if (extra && extra.sessionMsgRef) {
+        extra.sessionMsgRef.pending_confirmation = {
+          ...pending,
+          resolved: true,
+          resolution_status: resolutionStatus,
+          resolution_summary: summaryText,
+        };
+        saveChatSessions();
+      }
+    };
 
     const submitDecision = async (approved, decisionOpts = {}) => {
+      if (decisionInFlight || pending.resolved) return;
+      decisionInFlight = true;
+      hideChatInteractiveDock();
       if (btnApprove) btnApprove.disabled = true;
       if (btnCancel) btnCancel.disabled = true;
       if (statusNote) statusNote.textContent = approved ? "Executing approved action..." : "Cancelling...";
@@ -5224,6 +5320,12 @@ function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "",
         if (resp.session_allowed_prefix) {
           showToast(`Allowed "${resp.session_allowed_prefix}" for this project session.`, "success", "Session Permission");
         }
+        const resolvedStatus = resp.already_resolved
+          ? (resp.previous_status || "resolved")
+          : (!approved ? "cancelled" : (resp.success ? "completed" : "failed"));
+        const resolvedSummary = resp.summary || (resp.already_resolved ? "Action already resolved." : (resp.success ? "Completed." : (resp.error || "Failed.")));
+        markInlineResolved(resolvedStatus, resolvedSummary);
+
         if (statusNote) {
           if (resp.visual_data) {
             statusNote.innerHTML = renderRichVisualCard(resp.visual_data);
@@ -5247,17 +5349,18 @@ function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "",
           } else if (resp.markdown) {
             statusNote.innerHTML = formatMarkdown(resp.markdown);
           } else {
-            statusNote.textContent = resp.summary || (resp.success ? "Completed." : (resp.error || "Failed."));
+            statusNote.textContent = resolvedSummary;
           }
         }
       } catch (err) {
         if (statusNote) statusNote.textContent = `Error: ${err.message}`;
+        decisionInFlight = false;
       }
     };
     if (btnApprove) btnApprove.addEventListener("click", () => submitDecision(true));
     if (btnCancel) btnCancel.addEventListener("click", () => submitDecision(false));
 
-    if (pending && pending.kind === "terminal_command") {
+    if (pending.kind === "terminal_command") {
       showChatPermissionDock(pending, submitDecision);
     }
   }
@@ -5976,8 +6079,9 @@ function showPaiModal(options = {}) {
   }
 
   if (safetyEl) {
-    if (options.safety) {
-      safetyEl.textContent = options.safety;
+    const safetyText = options.safety || options.safetyNote || "";
+    if (safetyText) {
+      safetyEl.textContent = safetyText;
       safetyEl.classList.remove("hidden");
     } else {
       safetyEl.textContent = "";
@@ -7915,7 +8019,7 @@ function renderMcpVerifiedRegistry() {
           badge: item.trust_tier || "Verified",
           badgeTone: "info",
           message: `Register "${item.title}" (${item.source}) into HUGUR's capability firewall?`,
-          safetyNote: `Command: ${item.command}${item.supports_lockdown ? " [Lockdown Guard Active]" : ""}`,
+          safety: `Command: ${item.command}${item.supports_lockdown ? " [Lockdown Guard Active]" : ""}`,
           confirmText: "Approve & Add",
           cancelText: "Cancel",
         });
@@ -8033,8 +8137,6 @@ function renderMcpServers(servers) {
       : `<span class="transport-badge stdio">STDIO</span>`;
     const policyBadges = [
       srv.live_connected ? `<span class="mcp-policy-pill live">LIVE (${Number(srv.tools_count || 0)} tools)</span>` : "",
-      srv.read_only ? `<span class="mcp-policy-pill readonly">READ-ONLY</span>` : "",
-      srv.lockdown_mode ? `<span class="mcp-policy-pill lockdown">LOCKDOWN</span>` : "",
       srv.has_vault_secret ? `<span class="mcp-policy-pill vault">DPAPI VAULT</span>` : "",
     ].filter(Boolean).join(" ");
 
@@ -8050,7 +8152,7 @@ function renderMcpServers(servers) {
         </div>
         <div class="mcp-actions">
           <button type="button" class="btn btn-secondary btn-xs btn-connect-mcp" data-name="${escapeHtml(srv.name)}" title="Connect Live">${srv.live_connected ? "Refresh" : "Connect"}</button>
-          <label class="switch">
+          <label class="switch" title="Enable or disable MCP server">
             <input type="checkbox" class="mcp-toggle-input" data-name="${escapeHtml(srv.name)}" ${srv.enabled ? "checked" : ""} />
             <span class="slider"></span>
           </label>
@@ -8061,6 +8163,16 @@ function renderMcpServers(servers) {
       </div>
       <div class="mcp-desc">${escapeHtml(srv.description || "Custom MCP Tool Server")}</div>
       <div class="mcp-cmd-box font-mono-target">${escapeHtml(srv.command)}</div>
+      <div class="mcp-policy-controls">
+        <label class="mcp-policy-toggle-label readonly-toggle${srv.read_only ? " is-active" : ""}" title="Restrict this MCP server to read-only operations">
+          <input type="checkbox" class="mcp-policy-toggle-input mcp-readonly-toggle" data-name="${escapeHtml(srv.name)}" ${srv.read_only ? "checked" : ""} />
+          <span>READ-ONLY</span>
+        </label>
+        <label class="mcp-policy-toggle-label lockdown-toggle${srv.lockdown_mode ? " is-active" : ""}" title="Enable strict lockdown mode for this MCP server">
+          <input type="checkbox" class="mcp-policy-toggle-input mcp-lockdown-toggle" data-name="${escapeHtml(srv.name)}" ${srv.lockdown_mode ? "checked" : ""} />
+          <span>LOCKDOWN</span>
+        </label>
+      </div>
     `;
 
     const btnConn = card.querySelector(".btn-connect-mcp");
@@ -8071,7 +8183,7 @@ function renderMcpServers(servers) {
           badge: "MCP",
           badgeTone: "info",
           message: `Start and discover live tools/resources/prompts from "${srv.name}"?`,
-          safetyNote: "Child environment variables are scrubbed to strict allowlists; any vaulted token stays encrypted in DPAPI.",
+          safety: "Child environment variables are scrubbed to strict allowlists; any vaulted token stays encrypted in DPAPI.",
           confirmText: "Connect Live",
           cancelText: "Cancel",
         });
@@ -8097,39 +8209,107 @@ function renderMcpServers(servers) {
     }
 
     const toggle = card.querySelector(".mcp-toggle-input");
-    toggle.addEventListener("change", async (e) => {
-      const val = e.target.checked;
-      const ok = await showPaiConfirm({
-        title: val ? "Enable MCP Server" : "Disable MCP Server",
-        badge: "MCP",
-        badgeTone: val ? "warn" : "info",
-        message: `${val ? "Enable" : "Disable"} MCP capability server "${srv.name}"?`,
-        confirmText: val ? "Enable" : "Disable",
-        cancelText: "Cancel",
-      });
+    const readOnlyToggle = card.querySelector(".mcp-readonly-toggle");
+    const lockdownToggle = card.querySelector(".mcp-lockdown-toggle");
+
+    const submitMcpPolicyToggle = async (inputEl, prevVal, nextFlags, modalOpts, successMsg) => {
+      const ok = await showPaiConfirm(modalOpts);
       if (!ok) {
-        toggle.checked = !val;
+        inputEl.checked = prevVal;
         return;
       }
       try {
         const res = await fetch(`${API_BASE}/api/mcp/toggle`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ name: srv.name, enabled: val, confirm: true }),
+          body: JSON.stringify({
+            name: srv.name,
+            enabled: nextFlags.enabled,
+            read_only: nextFlags.read_only,
+            lockdown_mode: nextFlags.lockdown_mode,
+            confirm: true,
+          }),
         });
         const d = await res.json();
         if (d.success) {
-          showToast(`MCP Server "${srv.name}" ${val ? "enabled" : "disabled"}`, "info");
+          showToast(successMsg, "info");
           loadMcpServers();
         } else {
-          toggle.checked = !val;
-          showToast(`Failed to toggle MCP server: ${d.error || "Forbidden"}`, "error");
+          inputEl.checked = prevVal;
+          showToast(`Failed to update MCP policy: ${d.error || "Forbidden"}`, "error");
         }
       } catch (err) {
-        toggle.checked = !val;
-        showToast(`Failed to toggle MCP server: ${err.message}`, "error");
+        inputEl.checked = prevVal;
+        showToast(`Failed to update MCP policy: ${err.message}`, "error");
       }
+    };
+
+    toggle.addEventListener("change", async (e) => {
+      const val = e.target.checked;
+      await submitMcpPolicyToggle(
+        toggle,
+        !val,
+        { enabled: val, read_only: !!srv.read_only, lockdown_mode: !!srv.lockdown_mode },
+        {
+          title: val ? "Enable MCP Server" : "Disable MCP Server",
+          badge: "MCP",
+          badgeTone: val ? "warn" : "info",
+          message: `${val ? "Enable" : "Disable"} MCP capability server "${srv.name}"?`,
+          safety: val
+            ? "Enabling an MCP server exposes its tools through HUGUR's capability firewall under current read-only and lockdown settings."
+            : "Disabling this MCP server disconnects its active session and blocks further tool invocations.",
+          confirmText: val ? "Enable" : "Disable",
+          cancelText: "Cancel",
+        },
+        `MCP Server "${srv.name}" ${val ? "enabled" : "disabled"}`
+      );
     });
+
+    if (readOnlyToggle) {
+      readOnlyToggle.addEventListener("change", async (e) => {
+        const val = e.target.checked;
+        await submitMcpPolicyToggle(
+          readOnlyToggle,
+          !val,
+          { enabled: !!srv.enabled, read_only: val, lockdown_mode: !!srv.lockdown_mode },
+          {
+            title: val ? "Enable MCP Read-Only Mode" : "Disable MCP Read-Only Mode",
+            badge: "MCP Policy",
+            badgeTone: val ? "info" : "warn",
+            message: `${val ? "Enable" : "Disable"} read-only policy for "${srv.name}"?`,
+            safety: val
+              ? "Read-only mode blocks mutating tool calls on this MCP server."
+              : "Disabling read-only mode permits mutating tool calls from this MCP server (subject to ToolFirewall confirmation).",
+            confirmText: val ? "Enable Read-Only" : "Allow Mutations",
+            cancelText: "Cancel",
+          },
+          `MCP Server "${srv.name}" read-only mode ${val ? "enabled" : "disabled"}`
+        );
+      });
+    }
+
+    if (lockdownToggle) {
+      lockdownToggle.addEventListener("change", async (e) => {
+        const val = e.target.checked;
+        await submitMcpPolicyToggle(
+          lockdownToggle,
+          !val,
+          { enabled: !!srv.enabled, read_only: !!srv.read_only, lockdown_mode: val },
+          {
+            title: val ? "Enable MCP Lockdown Mode" : "Disable MCP Lockdown Mode",
+            badge: "MCP Policy",
+            badgeTone: "warn",
+            message: `${val ? "Enable" : "Disable"} lockdown mode for "${srv.name}"?`,
+            safety: val
+              ? "Lockdown mode restricts this MCP server to tightly audited, low-privilege operations."
+              : "Disabling lockdown mode relaxes strict containment guards for this MCP server.",
+            confirmText: val ? "Enable Lockdown" : "Disable Lockdown",
+            cancelText: "Cancel",
+          },
+          `MCP Server "${srv.name}" lockdown mode ${val ? "enabled" : "disabled"}`
+        );
+      });
+    }
 
     const btnDel = card.querySelector(".btn-delete-mcp");
     btnDel.addEventListener("click", async () => {
@@ -8187,7 +8367,7 @@ function setupMcpForm() {
       badge: "MCP",
       badgeTone: "warn",
       message: `Register "${name}" (${transport.toUpperCase()}) with HUGUR's capability firewall?`,
-      safetyNote: `Command/Endpoint: ${command}${readOnly ? " [Read-Only]" : ""}${lockdownMode ? " [Lockdown]" : ""}`,
+      safety: `Command/Endpoint: ${command}${readOnly ? " [Read-Only]" : ""}${lockdownMode ? " [Lockdown]" : ""}`,
       confirmText: "Approve & Save",
       cancelText: "Cancel",
     });
@@ -8793,7 +8973,7 @@ function setupFineTuneLab() {
       badge: "Fine-Tune Lab",
       badgeTone: "warn",
       message: "Start Unsloth QLoRA training inside isolated '~/.pai/finetune_venv'?",
-      safetyNote: "Executes only the curated, generated script in isolated venv with local GPU headroom.",
+      safety: "Executes only the curated, generated script in isolated venv with local GPU headroom.",
       confirmText: "Approve & Train",
       cancelText: "Cancel",
     });
@@ -11413,10 +11593,13 @@ function setupAntigravity() {
 
     const useTeam = toggleAgTeamMode ? toggleAgTeamMode.checked : true;
     const ok = await showPaiConfirm({
-      title: "Start Autonomous Antigravity Supervisor",
-      badge: "Antigravity",
-      message: `Start autonomous execution for "${task}"?`,
-      confirmText: "Start Supervisor",
+      title: "Start Autonomous Agent Run",
+      badge: "Autonomous",
+      message: `Start autonomous supervisor for: "${task}"?`,
+      safety: activeProjectPath
+        ? `Scoped to registered workspace: ${activeProjectPath}`
+        : "Runs autonomous agent steps in the background.",
+      confirmText: "Start Run",
       cancelText: "Cancel",
     });
     if (!ok) return;
@@ -13350,6 +13533,74 @@ async function checkSoftwareUpdates(interactive = false) {
   }
 }
 
+function getUpdateVerificationMeta(mode) {
+  switch (mode) {
+    case "ed25519_verified":
+      return {
+        label: "ADR-005 Ed25519 Verified",
+        detail: "Payload signature verified against trust.json (ADR-005). Restart HUGUR Studio to apply.",
+        floatingReady: "ADR-005 Ed25519 Verified • Restart to finish",
+        badgeClass: "badge-success",
+        pillToneClass: "tone-verified",
+        accentColor: "#10b981",
+      };
+    case "sha256_only":
+      return {
+        label: "SHA-256 Verified (Unsigned)",
+        detail: "Payload SHA-256 digest verified (no Ed25519 signature was checked). Restart HUGUR Studio to apply.",
+        floatingReady: "SHA-256 Verified (Unsigned) • Restart to finish",
+        badgeClass: "badge-warn",
+        pillToneClass: "tone-warn",
+        accentColor: "#f59e0b",
+      };
+    case "simulated":
+      return {
+        label: "Simulated Test Update",
+        detail: "Simulated developer test update (no real archive or signature verified). Restart to test flow.",
+        floatingReady: "Simulated Test Update • Restart to finish",
+        badgeClass: "badge-info",
+        pillToneClass: "tone-simulated",
+        accentColor: "#94a3b8",
+      };
+    default:
+      return {
+        label: "Unverified Release",
+        detail: "Cryptographic signature has not been verified for this release.",
+        floatingReady: "Unverified Release • Restart to finish",
+        badgeClass: "badge-warn",
+        pillToneClass: "tone-warn",
+        accentColor: "#f59e0b",
+      };
+  }
+}
+
+function applyUpdateVerificationUI(mode, targetVer = "", isReady = false) {
+  const meta = getUpdateVerificationMeta(mode);
+  const modalBadge = document.getElementById("modal-security-badge");
+  if (modalBadge) {
+    modalBadge.textContent = meta.label;
+    modalBadge.classList.remove("badge-success", "badge-warn", "badge-info");
+    modalBadge.classList.add(meta.badgeClass);
+  }
+  const readyDesc = document.getElementById("update-ready-desc");
+  if (readyDesc) {
+    readyDesc.textContent = meta.detail;
+  }
+  const headerPill = document.getElementById("header-update-pill");
+  const headerText = document.getElementById("header-update-text");
+  if (headerPill && isReady) {
+    headerPill.classList.remove("hidden", "tone-verified", "tone-warn", "tone-simulated");
+    headerPill.style.background = "";
+    headerPill.style.borderColor = "";
+    headerPill.classList.add(meta.pillToneClass);
+    if (headerText) {
+      const vPrefix = targetVer ? (String(targetVer).startsWith("v") ? targetVer : `v${targetVer}`) : "";
+      headerText.textContent = vPrefix ? `Update ${vPrefix} · ${meta.label}` : meta.label;
+    }
+  }
+  return meta;
+}
+
 function openSoftwareUpdateModal() {
   const modal = document.getElementById("update-modal");
   if (!modal) return;
@@ -13358,7 +13609,9 @@ function openSoftwareUpdateModal() {
   const targetVer = data.latest_version || data.target_version || "1.4.3";
   const currVer = data.current_version || window.__pai_active_version || "1.5.0-beta.4";
   const relName = data.release_name || `HUGUR AI v${targetVer}`;
-  const relNotes = data.release_notes || `### What's New in HUGUR AI v${targetVer}\n\n- Tauri 2.0 Native Auto-Updater & background atomic swap\n- Memory-safe stateless reasoning engine\n- ADR-005 Ed25519 cryptographic security verification\n- Real-time hardware telemetry and background download progress strip`;
+  const relNotes = data.release_notes || `### What's New in HUGUR AI v${targetVer}\n\n- Tauri 2.0 Native Auto-Updater & background atomic swap\n- Memory-safe stateless reasoning engine\n- Real-time hardware telemetry and background download progress strip`;
+  const verifMode = data.verification_mode || (data.is_simulated ? "simulated" : "unverified");
+  applyUpdateVerificationUI(verifMode, targetVer, false);
 
   const currEl = document.getElementById("modal-curr-ver");
   const targetEl = document.getElementById("modal-target-ver");
@@ -13741,8 +13994,8 @@ async function pollSoftwareUpdateProgress() {
     }
 
     if (state.status === "verifying") {
-      if (progressLabel) progressLabel.textContent = "Verifying cryptographic signatures (ADR-005)...";
-      if (modalProgressLabel) modalProgressLabel.textContent = "Verifying ADR-005 signatures...";
+      if (progressLabel) progressLabel.textContent = "Verifying update payload integrity...";
+      if (modalProgressLabel) modalProgressLabel.textContent = "Verifying update integrity...";
       if (floatingTitle) floatingTitle.textContent = `Verifying HUGUR v${targetVer}...`;
       if (headerText) headerText.textContent = "Verifying...";
     }
@@ -13751,6 +14004,12 @@ async function pollSoftwareUpdateProgress() {
       clearInterval(updatePollingTimer);
       updatePollingTimer = null;
       isSoftwareUpdatePaused = false;
+
+      const verifMode = state.verification_mode || (state.is_simulated ? "simulated" : "unverified");
+      if (currentCachedUpdate && typeof currentCachedUpdate === "object") {
+        currentCachedUpdate.verification_mode = verifMode;
+      }
+      const verifMeta = applyUpdateVerificationUI(verifMode, targetVer, true);
 
       // Update UI to Ready state
       const downloadingPanel = document.getElementById("update-downloading-panel");
@@ -13775,28 +14034,20 @@ async function pollSoftwareUpdateProgress() {
       if (floatingTitle) floatingTitle.textContent = `HUGUR v${targetVer} Ready to Install`;
       if (floatingBar) {
         floatingBar.style.width = "100%";
-        floatingBar.style.background = "#10b981";
+        floatingBar.style.background = verifMeta.accentColor;
       }
       if (floatingPct) {
         floatingPct.textContent = "100%";
-        floatingPct.style.color = "#10b981";
+        floatingPct.style.color = verifMeta.accentColor;
       }
-      if (floatingBytes) floatingBytes.textContent = "Verified ADR-005 • Restart to finish";
+      if (floatingBytes) floatingBytes.textContent = verifMeta.floatingReady;
       if (floatingRestartBtn) floatingRestartBtn.classList.remove("hidden");
       if (floatingPulse) {
-        floatingPulse.style.background = "#10b981";
+        floatingPulse.style.background = verifMeta.accentColor;
         floatingPulse.style.animation = "none";
       }
 
-      // Header pill -> Ready
-      if (headerPill) {
-        headerPill.classList.remove("hidden");
-        headerPill.style.background = "rgba(16, 185, 129, 0.2)";
-        headerPill.style.borderColor = "#10b981";
-      }
-      if (headerText) headerText.textContent = `HUGUR v${targetVer} Ready (Restart)`;
-
-      showToast(`HUGUR Studio update v${targetVer} is verified and ready! Restart to apply.`, "success", "Update Ready", 8000);
+      showToast(`HUGUR Studio update v${targetVer} ready (${verifMeta.label}). Restart to apply.`, "success", "Update Ready", 8000);
     } else if (state.status === "error") {
       clearInterval(updatePollingTimer);
       updatePollingTimer = null;
