@@ -87,6 +87,13 @@ python tools/check_secrets.py                        # Tracked-file secret leak 
 python tools/check_pins.py                           # Core/research tree & binary pin audit
 python tools/test_shadow_ba_gate.py                  # Shadow BA/BB gate tests
 python tools/windows_parity_run.py                   # Windows real-tree parity regression gate
+python -m unittest tools/test_docs_supported_exts.py -v
+python -m unittest tools/test_make_catalog_input.py -v
+python -m unittest tools/test_save_unit_test_evidence.py -v
+python -m unittest tools/test_sign_catalog.py -v
+python -m unittest tools/test_check_pins.py -v
+python -m unittest tools/test_check_n_plus_1.py -v
+python -m unittest tests/e2e_security/test_harness_smoke.py -v
 ```
 
 ### Differential Rust-vs-Python Integration Suites (from `research/`)
