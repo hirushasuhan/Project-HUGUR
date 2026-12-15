@@ -591,6 +591,153 @@ class TestUIAndCSPSecurity(unittest.TestCase):
         self.assertIn("#pai-dialog-modal", style_css)
         self.assertIn("body.light-theme .slash-cmd-pill", style_css)
 
+    def test_image_data_url_sanitization_and_model_download_escaping(self):
+        import shutil
+        import subprocess
+
+        app_js = (REPO_ROOT / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
+
+        # Static checks (run on every platform even without Node)
+        self.assertIn("function sanitizeImageDataUrl", app_js)
+
+        img_fn_match = re.search(
+            r"function updateAssistantMessageImage\s*\([^)]*\)\s*\{.*?\n\}",
+            app_js,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(img_fn_match)
+        img_fn_src = img_fn_match.group(0)
+        self.assertIn("sanitizeImageDataUrl(", img_fn_src)
+        self.assertNotIn("onclick=", img_fn_src)
+        self.assertNotIn('src="${dataUrl}"', img_fn_src)
+        self.assertIn('addEventListener("click"', img_fn_src)
+
+        dl_fn_match = re.search(
+            r"function startModelDownload\s*\([^)]*\)\s*\{.*?\n  if \(latestRecommendedModels",
+            app_js,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(dl_fn_match)
+        dl_fn_src = dl_fn_match.group(0)
+        self.assertIn("escapeHtml(modelName)", dl_fn_src)
+        self.assertNotIn("Downloading ${modelName}...", dl_fn_src)
+
+        # Dynamic JS execution check when Node is available
+        node_bin = shutil.which("node")
+        if node_bin:
+            js_test = r"""
+const fs = require("fs");
+const vm = require("vm");
+const assert = require("assert");
+
+const src = fs.readFileSync(process.argv[1], "utf8");
+
+function extractFn(name) {
+  const start = src.indexOf(`\nfunction ${name}(`);
+  if (start === -1) throw new Error(`Missing function ${name}`);
+  const end = src.indexOf("\n}", start);
+  if (end === -1) throw new Error(`Unclosed function ${name}`);
+  return src.slice(start + 1, end + 2);
+}
+
+const bundle = [
+  extractFn("escapeHtml"),
+  extractFn("sanitizeImageDataUrl"),
+  extractFn("updateAssistantMessageImage"),
+  extractFn("startModelDownload"),
+].join("\n\n");
+
+let openedUrls = [];
+let imgEl = null;
+let saveBtn = null;
+let regenBtn = null;
+let bodyEl = {
+  classList: { remove() {} },
+  _html: "",
+  set innerHTML(v) {
+    this._html = String(v);
+    imgEl = {
+      src: "",
+      alt: "",
+      _listeners: {},
+      addEventListener(ev, fn) { this._listeners[ev] = fn; },
+      click() { if (this._listeners.click) this._listeners.click(); },
+    };
+    saveBtn = { disabled: false, _listeners: {}, addEventListener(ev, fn) { this._listeners[ev] = fn; } };
+    regenBtn = { _listeners: {}, addEventListener(ev, fn) { this._listeners[ev] = fn; } };
+  },
+  get innerHTML() { return this._html; },
+  querySelector(sel) {
+    if (sel === ".generated-chat-image") return imgEl;
+    if (sel === ".btn-download-image") return saveBtn;
+    if (sel === ".btn-regenerate-msg") return regenBtn;
+    return null;
+  },
+};
+const btnPullModel = { disabled: false, innerHTML: "" };
+
+const ctx = {
+  SVG_ICONS: { image: "<svg></svg>" },
+  messagesList: { scrollTop: 0, scrollHeight: 100 },
+  btnPullModel,
+  latestRecommendedModels: [],
+  API_BASE: "http://127.0.0.1:8765",
+  AbortController,
+  syncDownloadUI() {},
+  renderRecommendedModels() {},
+  saveGeneratedImageAs() {},
+  regeneratePrompt() {},
+  fetch: () => new Promise(() => {}),
+  window: { open(u, t) { openedUrls.push([u, t]); } },
+  document: {
+    getElementById(id) {
+      if (id === "msg-1") return { querySelector(s) { return s === ".msg-body" ? bodyEl : null; } };
+      return null;
+    },
+  },
+};
+
+vm.runInNewContext(bundle, ctx);
+
+// 1. sanitizeImageDataUrl positive and negative controls
+const validPng = "data:image/png;base64,iVBORw0KGgo=";
+assert.strictEqual(ctx.sanitizeImageDataUrl(validPng), validPng);
+assert.strictEqual(ctx.sanitizeImageDataUrl("data:image/jpeg;base64,/9j/4AAQ"), "data:image/jpeg;base64,/9j/4AAQ");
+assert.strictEqual(ctx.sanitizeImageDataUrl("data:image/webp;base64,UklGRhAA"), "data:image/webp;base64,UklGRhAA");
+assert.strictEqual(ctx.sanitizeImageDataUrl("/generated_images/pai_image_1.png"), "/generated_images/pai_image_1.png");
+assert.strictEqual(ctx.sanitizeImageDataUrl(validPng + '" data-canary="1'), "");
+assert.strictEqual(ctx.sanitizeImageDataUrl("data:image/svg+xml;base64,PHN2Zz4="), "");
+assert.strictEqual(ctx.sanitizeImageDataUrl("javascript:alert(1)"), "");
+assert.strictEqual(ctx.sanitizeImageDataUrl("/generated_images/../secret.png"), "");
+
+// 2. updateAssistantMessageImage blocks attribute injection & removes inline onclick
+ctx.updateAssistantMessageImage("msg-1", validPng + '" data-canary="1', "a cat", "dall-e-3", "pai_image_1.png");
+assert.ok(!bodyEl.innerHTML.includes("data-canary"), "data-canary leaked into innerHTML");
+assert.ok(!bodyEl.innerHTML.includes("onclick="), "inline onclick present in innerHTML");
+assert.strictEqual(imgEl.src, "");
+assert.strictEqual(saveBtn.disabled, true);
+
+// 3. updateAssistantMessageImage works for valid data URL and binds click handler
+ctx.updateAssistantMessageImage("msg-1", validPng, "a cat", "dall-e-3", "pai_image_1.png");
+assert.ok(!bodyEl.innerHTML.includes("onclick="), "inline onclick present for valid image");
+assert.strictEqual(imgEl.src, validPng);
+assert.strictEqual(imgEl.alt, "a cat");
+imgEl.click();
+assert.deepStrictEqual(openedUrls, [[validPng, "_blank"]]);
+
+// 4. startModelDownload escapes modelName HTML tags
+ctx.startModelDownload({ tag: 'llama3<span data-model-canary="1"></span>' }, "");
+assert.ok(!btnPullModel.innerHTML.includes('<span data-model-canary="1">'), "raw span injected in btnPullModel");
+assert.ok(btnPullModel.innerHTML.includes("&lt;span data-model-canary=&quot;1&quot;&gt;&lt;/span&gt;"));
+"""
+            proc = subprocess.run(
+                [node_bin, "-e", js_test, str(REPO_ROOT / "desktop" / "ui" / "app.js")],
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            self.assertEqual(proc.returncode, 0, f"Node JS security check failed:\n{proc.stdout}\n{proc.stderr}")
+
     def test_render_skills_list_escapes_skill_id_and_blocks_attribute_injection(self):
         import shutil
         import subprocess

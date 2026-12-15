@@ -727,6 +727,108 @@ class TestTernaryBonsaiAndImageGeneration(unittest.TestCase):
             for tag in ("ternary-bonsai-2.5-27b-q2_0", "ternary-bonsai-2.5-27b-ptq1_0", "sdxl-turbo", "sd-turbo"):
                 self.assertTrue(by_tag[tag]["is_installed"], f"Expected {tag} to show installed")
 
+    def test_generate_image_cloud_reencodes_base64_and_rejects_injected_payloads(self) -> None:
+        import base64
+        import json
+
+        png_1x1 = (
+            b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+            b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc`\x00\x00\x00\x02\x00\x01"
+            b"\xe2!\xbc3\x00\x00\x00\x00IEND\xaeB`\x82"
+        )
+        png_1x1_b64 = base64.b64encode(png_1x1).decode("ascii")
+        inert_b64_json = png_1x1_b64 + '" data-canary="1'
+        jpeg_bytes = b"\xff\xd8\xff\xe0" + (b"\x00" * 16)
+        jpeg_b64 = base64.b64encode(jpeg_bytes).decode("ascii")
+        webp_bytes = b"RIFF\x10\x00\x00\x00WEBP" + (b"\x00" * 8)
+        webp_b64 = base64.b64encode(webp_bytes).decode("ascii")
+        svg_b64 = base64.b64encode(b"<svg onload=alert(1)></svg>").decode("ascii")
+
+        def _make_urlopen(url_substring: str, payload: dict):
+            def _fake(req_or_url, timeout=30.0, allow_private=False, allow_redirects=True):
+                u = req_or_url.full_url if hasattr(req_or_url, "full_url") else str(req_or_url)
+                if url_substring in u:
+                    return _FakeHTTPResp(json.dumps(payload).encode("utf-8"))
+                raise OSError(f"Simulated failure for fallback endpoint {u}")
+            return _fake
+
+        # 1. OpenAI DALL-E: injected non-base64 attribute payload fails closed
+        with tempfile.TemporaryDirectory() as td, \
+             patch("pathlib.Path.home", return_value=Path(td)), \
+             patch.object(cloud_ai, "is_internet_enabled", return_value=True), \
+             patch.object(cloud_ai, "load_cloud_config", return_value={"configured_models": []}), \
+             patch.object(cloud_ai, "get_provider_key", side_effect=lambda p: "sk-test-key" if p == "openai" else None), \
+             patch.object(cloud_ai, "_validate_cloud_endpoint_url", side_effect=lambda u, allow_private=False: u), \
+             patch.object(cloud_ai, "_guarded_urlopen", side_effect=_make_urlopen("/images/generations", {"data": [{"b64_json": inert_b64_json}]})):
+            ok, uri_or_err, out_path, _ = cloud_ai.generate_image_cloud("a cat", model="dall-e-3")
+            self.assertFalse(ok)
+            self.assertIsNone(out_path)
+            self.assertNotIn("data-canary", uri_or_err)
+            self.assertNotIn('"', uri_or_err)
+
+        # 2. OpenAI DALL-E: valid line-wrapped base64 is stripped, decoded, and canonically re-encoded
+        wrapped_png_b64 = png_1x1_b64[:16] + "\r\n" + png_1x1_b64[16:32] + "\n" + png_1x1_b64[32:]
+        with tempfile.TemporaryDirectory() as td, \
+             patch("pathlib.Path.home", return_value=Path(td)), \
+             patch.object(cloud_ai, "is_internet_enabled", return_value=True), \
+             patch.object(cloud_ai, "load_cloud_config", return_value={"configured_models": []}), \
+             patch.object(cloud_ai, "get_provider_key", side_effect=lambda p: "sk-test-key" if p == "openai" else None), \
+             patch.object(cloud_ai, "_validate_cloud_endpoint_url", side_effect=lambda u, allow_private=False: u), \
+             patch.object(cloud_ai, "_guarded_urlopen", side_effect=_make_urlopen("/images/generations", {"data": [{"b64_json": wrapped_png_b64}]})):
+            ok, data_uri, out_path, _ = cloud_ai.generate_image_cloud("a cat", model="dall-e-3")
+            self.assertTrue(ok)
+            self.assertEqual(data_uri, f"data:image/png;base64,{png_1x1_b64}")
+            self.assertEqual(Path(out_path).read_bytes(), png_1x1)
+
+        # 3. Gemini Imagen: rejects injected base64 & non-image SVG, accepts valid JPEG
+        with tempfile.TemporaryDirectory() as td, \
+             patch("pathlib.Path.home", return_value=Path(td)), \
+             patch.object(cloud_ai, "is_internet_enabled", return_value=True), \
+             patch.object(cloud_ai, "load_cloud_config", return_value={"configured_models": []}), \
+             patch.object(cloud_ai, "get_provider_key", side_effect=lambda p: "gem-test-key" if p == "gemini" else None):
+            with patch.object(cloud_ai, "_guarded_urlopen", side_effect=_make_urlopen(":predict", {"predictions": [{"bytesBase64Encoded": inert_b64_json}]})):
+                ok_bad, _, out_bad, _ = cloud_ai.generate_image_cloud("a cat", model="imagen-3.0-generate-002")
+                self.assertFalse(ok_bad)
+                self.assertIsNone(out_bad)
+            with patch.object(cloud_ai, "_guarded_urlopen", side_effect=_make_urlopen(":predict", {"predictions": [{"bytesBase64Encoded": svg_b64}]})):
+                ok_svg, _, out_svg, _ = cloud_ai.generate_image_cloud("a cat", model="imagen-3.0-generate-002")
+                self.assertFalse(ok_svg)
+                self.assertIsNone(out_svg)
+            with patch.object(cloud_ai, "_guarded_urlopen", side_effect=_make_urlopen(":predict", {"predictions": [{"bytesBase64Encoded": jpeg_b64}]})):
+                ok_jpg, uri_jpg, _, _ = cloud_ai.generate_image_cloud("a cat", model="imagen-3.0-generate-002")
+                self.assertTrue(ok_jpg)
+                self.assertEqual(uri_jpg, f"data:image/jpeg;base64,{jpeg_b64}")
+
+        # 4. Cloudflare Workers AI: rejects injected base64, accepts valid WebP
+        with tempfile.TemporaryDirectory() as td, \
+             patch.dict(os.environ, {"CLOUDFLARE_ACCOUNT_ID": "abcdef12345678"}), \
+             patch("pathlib.Path.home", return_value=Path(td)), \
+             patch.object(cloud_ai, "is_internet_enabled", return_value=True), \
+             patch.object(cloud_ai, "load_cloud_config", return_value={"configured_models": []}), \
+             patch.object(cloud_ai, "get_provider_key", side_effect=lambda p: "cf-test-key" if p == "cloudflare" else None), \
+             patch.object(cloud_ai, "_validate_cloud_endpoint_url", side_effect=lambda u, allow_private=False: u):
+            with patch.object(cloud_ai, "_guarded_urlopen", side_effect=_make_urlopen("api.cloudflare.com", {"result": {"image": inert_b64_json}})):
+                ok_cf_bad, _, _, _ = cloud_ai.generate_image_cloud("a cat", model="cloudflare-flux-schnell")
+                self.assertFalse(ok_cf_bad)
+            with patch.object(cloud_ai, "_guarded_urlopen", side_effect=_make_urlopen("api.cloudflare.com", {"result": {"image": webp_b64}})):
+                ok_cf_ok, uri_cf, _, _ = cloud_ai.generate_image_cloud("a cat", model="cloudflare-flux-schnell")
+                self.assertTrue(ok_cf_ok)
+                self.assertEqual(uri_cf, f"data:image/webp;base64,{webp_b64}")
+
+        # 5. Local loopback diffusion fallback: rejects injected base64, accepts valid PNG
+        with tempfile.TemporaryDirectory() as td, \
+             patch("pathlib.Path.home", return_value=Path(td)), \
+             patch.object(cloud_ai, "is_internet_enabled", return_value=True), \
+             patch.object(cloud_ai, "load_cloud_config", return_value={"configured_models": []}), \
+             patch.object(cloud_ai, "get_provider_key", return_value=None):
+            with patch.object(cloud_ai, "_guarded_urlopen", side_effect=_make_urlopen("/sdapi/v1/txt2img", {"images": [inert_b64_json]})):
+                ok_sd_bad, _, _, _ = cloud_ai.generate_image_cloud("a cat", model="sd-local")
+                self.assertFalse(ok_sd_bad)
+            with patch.object(cloud_ai, "_guarded_urlopen", side_effect=_make_urlopen("/sdapi/v1/txt2img", {"images": [png_1x1_b64]})):
+                ok_sd_ok, uri_sd, _, _ = cloud_ai.generate_image_cloud("a cat", model="sd-local")
+                self.assertTrue(ok_sd_ok)
+                self.assertEqual(uri_sd, f"data:image/png;base64,{png_1x1_b64}")
+
     def test_admission_preserves_kv_on_gpu_and_llama_server_passes_no_kv_offload(self) -> None:
         # 1. Primary path preserves kv_on_gpu=False from solve_optimal_runtime_profile
         cpu_only_deep = {
