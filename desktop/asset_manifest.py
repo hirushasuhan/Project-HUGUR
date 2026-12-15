@@ -3,7 +3,6 @@
 Pure stdlib-only constants module shared across:
 - ``tools/package_release.py``
 - ``tools/update_installed_desktop_pai.py``
-- ``desktop/apply_pending_update.py`` (via ``desktop.asset_manifest`` or flat-root ``asset_manifest``)
 """
 
 from __future__ import annotations
@@ -51,5 +50,6 @@ DESKTOP_BACKEND_FILES: tuple[str, ...] = (
     "bridge_server.py",
     "desktop_launcher.py",
     "apply_pending_update.py",
+    "workspace_guard.py",
     "launch_desktop.bat",
 )

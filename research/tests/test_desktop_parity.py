@@ -447,6 +447,7 @@ class TestAssetManifestParity(unittest.TestCase):
         self.assertIn("apply_pending_update.py", asset_manifest.DESKTOP_BACKEND_FILES)
         self.assertIn("bridge_server.py", asset_manifest.DESKTOP_BACKEND_FILES)
         self.assertIn("desktop_launcher.py", asset_manifest.DESKTOP_BACKEND_FILES)
+        self.assertIn("workspace_guard.py", asset_manifest.DESKTOP_BACKEND_FILES)
         for fname in asset_manifest.DESKTOP_BACKEND_FILES:
             self.assertTrue(
                 (REPO_ROOT / "desktop" / fname).is_file(),
@@ -506,7 +507,7 @@ class TestAssetManifestParity(unittest.TestCase):
             # Negative control: non-runtime sandbox_results.json must not enter release staging
             self.assertFalse((staging_dir / "research" / "sandbox_results.json").exists())
 
-    def test_check_and_apply_pending_flat_install_preserves_shims_and_root_manifest(self):
+    def test_check_and_apply_pending_release_slot_preserves_root_files_and_manifest(self):
         import hashlib
         import json
         import zipfile
@@ -517,7 +518,7 @@ class TestAssetManifestParity(unittest.TestCase):
             (pai_dir / "ui").mkdir(parents=True, exist_ok=True)
             (pai_dir / "research").mkdir(parents=True, exist_ok=True)
 
-            # Seed existing flat install with canonical root modules and ADR-005 root manifest.json
+            # Seed existing install with canonical root modules and ADR-005 root manifest.json
             (pai_dir / "VERSION").write_text("1.5.3", encoding="utf-8")
             (pai_dir / "index.html").write_text("<html>old flat</html>", encoding="utf-8")
             (pai_dir / "agent_core.py").write_text("# old agent_core\n", encoding="utf-8")
@@ -546,22 +547,27 @@ class TestAssetManifestParity(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            with patch.dict(os.environ, {"LOCALAPPDATA": tmp}), \
-                 patch.object(Path, "home", return_value=Path(tmp)):
+            with patch.dict(
+                os.environ,
+                {
+                    "LOCALAPPDATA": tmp,
+                    "PAI_ALLOW_UNSIGNED_DEV_UPDATE": "1",
+                    "PAI_ENV": "test",
+                },
+            ), patch.object(Path, "home", return_value=Path(tmp)):
                 self.assertTrue(check_and_apply_pending())
 
-            # UI files and runtime research modules/data updated in flat root
-            self.assertEqual((pai_dir / "index.html").read_text(encoding="utf-8"), "<html>new ui</html>")
-            self.assertEqual((pai_dir / "openui_host.js").read_text(encoding="utf-8"), "// new openui host\n")
-            self.assertEqual((pai_dir / "agent_core.py").read_text(encoding="utf-8"), "# updated agent_core\n")
-            self.assertEqual((pai_dir / "openui_spec.json").read_text(encoding="utf-8"), '{"version": "new-spec"}')
+            # Update activated into immutable release slot releases/1.5.4/
+            slot_dir = pai_dir / "releases" / "1.5.4"
+            self.assertEqual((slot_dir / "ui" / "index.html").read_text(encoding="utf-8"), "<html>new ui</html>")
+            self.assertEqual((slot_dir / "ui" / "openui_host.js").read_text(encoding="utf-8"), "// new openui host\n")
+            self.assertEqual((slot_dir / "research" / "agent_core.py").read_text(encoding="utf-8"), "# updated agent_core\n")
+            self.assertEqual((slot_dir / "research" / "openui_spec.json").read_text(encoding="utf-8"), '{"version": "new-spec"}')
+            self.assertIn("HUGUR Studio PWA", (slot_dir / "ui" / "manifest.json").read_text(encoding="utf-8"))
 
-            # ADR-005 root manifest.json preserved
+            # ADR-005 root manifest.json and canonical root modules remain untouched
             loaded_root = json.loads((pai_dir / "manifest.json").read_text(encoding="utf-8"))
             self.assertIn("bin/pai-core.exe", loaded_root.get("files", {}))
-            self.assertIn("HUGUR Studio PWA", (pai_dir / "ui" / "manifest.json").read_text(encoding="utf-8"))
-
-            # Canonical root modules must NOT be overwritten by research/ forwarding shims
             self.assertEqual(
                 (pai_dir / "desktop_launcher.py").read_text(encoding="utf-8"),
                 "# CANONICAL_ROOT_DESKTOP_LAUNCHER\n",
@@ -569,11 +575,6 @@ class TestAssetManifestParity(unittest.TestCase):
             self.assertEqual(
                 (pai_dir / "apply_pending_update.py").read_text(encoding="utf-8"),
                 "# CANONICAL_ROOT_APPLY_PENDING_UPDATE\n",
-            )
-            # The shims still remain intact inside research/
-            self.assertIn(
-                "FORWARDING_SHIM",
-                (pai_dir / "research" / "desktop_launcher.py").read_text(encoding="utf-8"),
             )
 
     def test_apply_pending_update_standalone_flat_root_import(self):
@@ -584,30 +585,14 @@ class TestAssetManifestParity(unittest.TestCase):
             env = os.environ.copy()
             env.pop("PYTHONPATH", None)
 
-            # Negative control: without asset_manifest.py in flat root, import fails
-            neg = subprocess.run(
-                [sys.executable, "-c", "import apply_pending_update"],
-                cwd=str(flat_root),
-                env=env,
-                capture_output=True,
-                text=True,
-                timeout=15,
-            )
-            self.assertNotEqual(neg.returncode, 0)
-
-            # Positive control: with asset_manifest.py in flat root (no desktop/ pkg), import succeeds
-            shutil.copy2(REPO_ROOT / "desktop" / "asset_manifest.py", flat_root / "asset_manifest.py")
             pos = subprocess.run(
                 [
                     sys.executable,
                     "-c",
                     (
                         "import apply_pending_update as apu\n"
-                        "assert len(apu.UI_FILES) == 10\n"
-                        "assert 'openui_spec.json' in apu.RESEARCH_DATA_FILES\n"
-                        "assert 'desktop_launcher.py' in apu.RESEARCH_FLAT_ROOT_EXCLUDED_SHIMS\n"
-                        "assert 'asset_manifest.py' in apu.DESKTOP_BACKEND_FILES\n"
-                        "assert 'manifest.json' in apu.UI_ROOT_PROTECTED_FILES\n"
+                        "assert callable(apu.check_and_apply_pending)\n"
+                        "assert callable(apu.resolve_active_release_dir)\n"
                         "print('FLAT_IMPORT_OK')\n"
                     ),
                 ],
@@ -656,9 +641,11 @@ class TestAssetManifestParity(unittest.TestCase):
 
             self.assertTrue(ok)
 
-            # asset_manifest.py synced alongside apply_pending_update.py in both root and desktop/
+            # asset_manifest.py and workspace_guard.py synced alongside apply_pending_update.py in both root and desktop/
             self.assertTrue((target_pai / "asset_manifest.py").is_file())
             self.assertTrue((target_pai / "desktop" / "asset_manifest.py").is_file())
+            self.assertTrue((target_pai / "workspace_guard.py").is_file())
+            self.assertTrue((target_pai / "desktop" / "workspace_guard.py").is_file())
             self.assertTrue((target_pai / "apply_pending_update.py").is_file())
             self.assertTrue((target_pai / "desktop" / "apply_pending_update.py").is_file())
 
