@@ -20,6 +20,7 @@ import ed25519_ref
 import pai_core_bridge
 from updater import (
     MANIFEST,
+    MAX_SIGNATURE_BYTES,
     SIGNATURE,
     UpdateRejected,
     Updater,
@@ -861,6 +862,74 @@ class TestUpdaterDifferential(unittest.TestCase):
         finally:
             pai_core_bridge.PAI_USE_RUST_CORE = orig_core
             pai_core_bridge.PAI_RUST_FALLBACK_PYTHON = orig_fallback
+
+    def test_oversized_signature_rejected_both(self):
+        """Negative control: manifest.sig exceeding MAX_SIGNATURE_BYTES is rejected by both Python and Rust."""
+        rel_dir = make_test_release(self.src_dir, version="0.3.0")
+        with open(os.path.join(rel_dir, SIGNATURE), "wb") as f:
+            f.write(b"a" * (MAX_SIGNATURE_BYTES + 1))
+
+        u = Updater(self.trust_dir, self.install_dir)
+        with self.assertRaises(UpdateRejected) as cm_py:
+            u._verify_release_py(rel_dir, check_rollback=False)
+        self.assertIn("signature too large", str(cm_py.exception).lower())
+
+        with self.assertRaises(Exception) as cm_rust:
+            pai_core_bridge.call_core_bridge(
+                "verify_release",
+                release_dir=rel_dir,
+                trust_root_json=json.dumps(self.trust_cfg),
+                expected_product="pai-core",
+                check_rollback=False,
+            )
+        self.assertIn("signature too large", str(cm_rust.exception).lower())
+
+    def test_symlinked_manifest_and_signature_rejected_both(self):
+        """Negative control: symlinked manifest.json and manifest.sig are rejected before reading in Python and Rust."""
+        rel_manifest = make_test_release(self.src_dir, version="0.3.0")
+        rel_sig = make_test_release(self.src_dir, version="0.3.1")
+
+        outside_manifest = os.path.join(self.tmp, "outside_manifest.json")
+        outside_sig = os.path.join(self.tmp, "outside_manifest.sig")
+        shutil.move(os.path.join(rel_manifest, MANIFEST), outside_manifest)
+        shutil.move(os.path.join(rel_sig, SIGNATURE), outside_sig)
+
+        try:
+            os.symlink(outside_manifest, os.path.join(rel_manifest, MANIFEST))
+            os.symlink(outside_sig, os.path.join(rel_sig, SIGNATURE))
+        except (OSError, NotImplementedError):
+            self.skipTest("Symlinks not supported on this user/platform")
+
+        u = Updater(self.trust_dir, self.install_dir)
+        for rel_dir in (rel_manifest, rel_sig):
+            with self.assertRaises(UpdateRejected) as cm_py:
+                u._verify_release_py(rel_dir, check_rollback=False)
+            self.assertIn("symlink", str(cm_py.exception).lower())
+
+            with self.assertRaises(Exception) as cm_rust:
+                pai_core_bridge.call_core_bridge(
+                    "verify_release",
+                    release_dir=rel_dir,
+                    trust_root_json=json.dumps(self.trust_cfg),
+                    expected_product="pai-core",
+                    check_rollback=False,
+                )
+            self.assertIn("symlink", str(cm_rust.exception).lower())
+
+        # Also verify shadow compare mode handles symlinked manifest.json cleanly without discrepancies
+        orig_core = pai_core_bridge.PAI_USE_RUST_CORE
+        orig_shadow = pai_core_bridge.PAI_SHADOW_COMPARE
+        pai_core_bridge.reset_shadow_discrepancies()
+        pai_core_bridge.PAI_USE_RUST_CORE = True
+        pai_core_bridge.PAI_SHADOW_COMPARE = True
+        try:
+            with self.assertRaises(UpdateRejected):
+                u.verify_release(rel_manifest, check_rollback=False)
+            self.assertEqual(pai_core_bridge.get_shadow_discrepancy_count(), 0)
+        finally:
+            pai_core_bridge.PAI_USE_RUST_CORE = orig_core
+            pai_core_bridge.PAI_SHADOW_COMPARE = orig_shadow
+            pai_core_bridge.reset_shadow_discrepancies()
 
 
 if __name__ == "__main__":
