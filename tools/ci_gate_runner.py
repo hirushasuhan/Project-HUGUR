@@ -1,0 +1,482 @@
+#!/usr/bin/env python3
+"""
+Unified CI Gate Runner for Project HUGUR (PAI).
+
+Centralizes Windows and Linux CI test gates into one stdlib-only runner with
+structured pass (0) and fail (1) exit codes across four gate modes:
+
+- sandbox-probe: Verifies live OS containment boundaries (Win32 AppContainer /
+  Linux Bubblewrap) and fails closed if host isolation is broken.
+- sandbox-suite: Executes platform sandbox adversarial test suite
+  (`tests.test_sandbox_win32` on Windows, `tests.test_sandbox_linux` on Linux)
+  and requires zero skips and a non-zero test count.
+- full-suite: Runs the full `research/tests` unittest discovery with per-platform
+  minimum test floors and narrowly scoped OS-specific skip allowlists.
+- differential: Runs Rust-vs-Python differential suites under both
+  `PAI_USE_RUST_CORE=0` and `PAI_USE_RUST_CORE=1` with minimum test floors
+  (`>= 45`) and explicit skip allowlists.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+import unittest
+from pathlib import Path
+from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+RESEARCH_DIR = REPO_ROOT / "research"
+TESTS_DIR = RESEARCH_DIR / "tests"
+
+# Default minimum test floors per gate mode and platform.
+DEFAULT_MIN_TESTS: Dict[str, Dict[str, int]] = {
+    "sandbox-suite": {
+        "win32": 1,
+        "linux": 1,
+    },
+    "full-suite": {
+        "win32": 900,
+        "linux": 900,
+    },
+    "differential": {
+        "win32": 45,
+        "linux": 45,
+    },
+}
+
+# Narrowly scoped OS-specific skip allowlists for full-suite mode.
+# Any skip reason not matching an allowlisted substring fails the build.
+FULL_SUITE_ALLOWED_SKIPS: Dict[str, Tuple[str, ...]] = {
+    "win32": (
+        "Linux sandbox tests run only on Linux",
+        "Linux sandbox unit tests run only on Linux",
+        "symlinks need privileges on Windows",
+        "symlink creation needs privileges on Windows",
+        "Symlinks require privilege on Windows",
+        "Symlink creation requires administrative privilege on Windows",
+        "Symlinks not supported on this user/platform",
+        "OS lacks symlink creation privileges",
+        "needs a non-root POSIX user",
+        "mklink /J not permitted in current environment",
+        "mklink /J failed",
+    ),
+    "linux": (
+        "Win32 sandbox tests run only on Windows",
+        "Windows DPAPI roundtrip requires Win32 host",
+        "Directory junctions are Windows-specific",
+        "Hardware survey is Windows-only (ADR-012)",
+        "Real hardware telemetry survey requires Windows",
+        "Win32 telemetry parity is Windows-specific",
+        "Windows %LOCALAPPDATA% official path check requires Windows",
+        "Process tree kill test requires Windows taskkill",
+    ),
+}
+
+# Narrowly scoped skip allowlists for differential mode.
+DIFFERENTIAL_ALLOWED_SKIPS: Dict[str, Tuple[str, ...]] = {
+    "win32": (
+        "Directory junctions are Windows-specific",
+        "Symlinks require privilege on Windows",
+        "Symlinks not supported on this user/platform",
+        "mklink /J not permitted in current environment",
+        "mklink /J failed",
+    ),
+    "linux": (
+        "Directory junctions are Windows-specific",
+    ),
+}
+
+DIFFERENTIAL_MODULES: Tuple[str, ...] = (
+    "test_bridge_differential",
+    "test_ingest_differential",
+    "test_updater_differential",
+)
+
+
+def normalize_platform(platform_name: Optional[str] = None) -> str:
+    """Normalizes sys.platform or explicit platform argument to 'win32', 'linux', or raw value."""
+    raw = (platform_name or sys.platform).lower()
+    if raw == "auto":
+        raw = sys.platform.lower()
+    if raw == "win32" or raw.startswith("win"):
+        return "win32"
+    if raw.startswith("linux"):
+        return "linux"
+    return raw
+
+
+def ensure_research_paths() -> None:
+    """Ensures research/ and research/tests/ are on sys.path for consistent imports."""
+    for p in (str(TESTS_DIR), str(RESEARCH_DIR)):
+        if p not in sys.path:
+            sys.path.insert(0, p)
+
+
+def validate_test_result(
+    result: unittest.TestResult,
+    *,
+    gate_label: str,
+    min_tests: int,
+    allowed_skips: Optional[Sequence[str]] = None,
+    allow_any_skips: bool = True,
+) -> Tuple[bool, str]:
+    """
+    Validates a unittest.TestResult against failure/error, test floor, and skip policies.
+    Returns (passed, summary_message).
+    """
+    if not result.wasSuccessful():
+        return (
+            False,
+            f"FATAL: {gate_label} failed "
+            f"(failures={len(result.failures)}, errors={len(result.errors)}, ran={result.testsRun})",
+        )
+
+    if result.testsRun == 0 or result.testsRun < min_tests:
+        return (
+            False,
+            f"FATAL: {gate_label} executed {result.testsRun} test(s), "
+            f"below required minimum floor of {min_tests}",
+        )
+
+    skipped = list(getattr(result, "skipped", []))
+    if not allow_any_skips:
+        if skipped:
+            details = "; ".join(f"{tc}: {str(reason).strip()}" for tc, reason in skipped)
+            return (
+                False,
+                f"FATAL: {gate_label} recorded {len(skipped)} skipped test(s), "
+                f"but zero skips are allowed: {details}",
+            )
+    else:
+        allowlist = tuple(allowed_skips or ())
+        unauthorized: List[str] = []
+        for test_case, reason in skipped:
+            reason_str = str(reason).strip()
+            if not any(allowed in reason_str for allowed in allowlist):
+                unauthorized.append(f"{test_case} -> {reason_str!r}")
+        if unauthorized:
+            return (
+                False,
+                f"FATAL: {gate_label} recorded {len(unauthorized)} unauthorized skip(s): "
+                + "; ".join(unauthorized),
+            )
+
+    return (
+        True,
+        f"SUCCESS: {gate_label} passed ({result.testsRun} tests run, {len(skipped)} allowed skips).",
+    )
+
+
+def run_sandbox_probe(platform_name: Optional[str] = None) -> int:
+    """Runs the live OS containment boundary probe and fails closed on any error."""
+    plat = normalize_platform(platform_name)
+    ensure_research_paths()
+
+    if plat == "win32":
+        try:
+            from sandbox_win32 import probe_win32_boundary
+        except Exception as exc:
+            print(f"FATAL: Failed to import probe_win32_boundary on Windows: {exc}", file=sys.stderr)
+            return 1
+
+        try:
+            ok, msg = probe_win32_boundary()
+        except Exception as exc:
+            print(f"FATAL: probe_win32_boundary() raised exception: {exc}", file=sys.stderr)
+            return 1
+
+        if not ok:
+            print(f"FATAL: probe_win32_boundary() failed on Windows CI: {msg}", file=sys.stderr)
+            return 1
+
+        print(f"SUCCESS: Win32 AppContainer boundary probe verified: {msg}")
+        return 0
+
+    if plat == "linux":
+        try:
+            from sandbox_linux import (
+                is_bwrap_available,
+                is_bwrap_functional,
+                probe_linux_boundary,
+            )
+        except Exception as exc:
+            print(f"FATAL: Failed to import Linux sandbox probe functions: {exc}", file=sys.stderr)
+            return 1
+
+        try:
+            if not is_bwrap_available():
+                print("FATAL: bwrap executable not found in PATH on Linux CI", file=sys.stderr)
+                return 1
+            if not is_bwrap_functional():
+                print(
+                    "FATAL: is_bwrap_functional() returned False on Linux CI "
+                    "(unprivileged namespaces restricted or mount resolution failed)",
+                    file=sys.stderr,
+                )
+                return 1
+            ok, msg = probe_linux_boundary()
+        except Exception as exc:
+            print(f"FATAL: Linux boundary probe raised exception: {exc}", file=sys.stderr)
+            return 1
+
+        if not ok:
+            print(f"FATAL: probe_linux_boundary() failed on Linux CI: {msg}", file=sys.stderr)
+            return 1
+
+        print(f"SUCCESS: Bubblewrap sandbox and behavioural probe verified: {msg}")
+        return 0
+
+    print(f"FATAL: sandbox-probe is not supported on platform '{plat}'", file=sys.stderr)
+    return 1
+
+
+def _run_suite_in_research_dir(
+    suite: unittest.TestSuite,
+    verbosity: int = 2,
+) -> unittest.TestResult:
+    """Runs a unittest.TestSuite with cwd set to research/ and restores cwd afterwards."""
+    orig_cwd = os.getcwd()
+    try:
+        os.chdir(str(RESEARCH_DIR))
+        runner = unittest.TextTestRunner(verbosity=verbosity)
+        return runner.run(suite)
+    finally:
+        os.chdir(orig_cwd)
+
+
+def run_sandbox_suite(
+    platform_name: Optional[str] = None,
+    *,
+    min_tests: Optional[int] = None,
+    verbosity: int = 2,
+) -> int:
+    """Runs the platform sandbox adversarial suite enforcing zero skips and non-zero test count."""
+    plat = normalize_platform(platform_name)
+    ensure_research_paths()
+
+    if plat == "win32":
+        module_name = "tests.test_sandbox_win32"
+        label = "Win32 sandbox suite"
+    elif plat == "linux":
+        module_name = "tests.test_sandbox_linux"
+        label = "Linux sandbox suite"
+    else:
+        print(f"FATAL: sandbox-suite is not supported on platform '{plat}'", file=sys.stderr)
+        return 1
+
+    floor = min_tests if min_tests is not None else DEFAULT_MIN_TESTS["sandbox-suite"][plat]
+    orig_cwd = os.getcwd()
+    try:
+        os.chdir(str(RESEARCH_DIR))
+        loader = unittest.TestLoader()
+        suite = loader.loadTestsFromName(module_name)
+        runner = unittest.TextTestRunner(verbosity=verbosity)
+        result = runner.run(suite)
+    except Exception as exc:
+        print(f"FATAL: Failed to load or execute {module_name}: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        os.chdir(orig_cwd)
+
+    passed, msg = validate_test_result(
+        result,
+        gate_label=label,
+        min_tests=max(1, floor),
+        allow_any_skips=False,
+    )
+    print(msg, file=sys.stdout if passed else sys.stderr)
+    return 0 if passed else 1
+
+
+def run_full_suite(
+    platform_name: Optional[str] = None,
+    *,
+    min_tests: Optional[int] = None,
+    extra_allowed_skips: Optional[Sequence[str]] = None,
+    verbosity: int = 2,
+) -> int:
+    """Runs full research/tests unittest discovery with minimum test floor and skip allowlist."""
+    plat = normalize_platform(platform_name)
+    if plat not in FULL_SUITE_ALLOWED_SKIPS:
+        print(f"FATAL: full-suite has no configured policy for platform '{plat}'", file=sys.stderr)
+        return 1
+
+    ensure_research_paths()
+    floor = min_tests if min_tests is not None else DEFAULT_MIN_TESTS["full-suite"][plat]
+    allowlist = list(FULL_SUITE_ALLOWED_SKIPS[plat])
+    if extra_allowed_skips:
+        allowlist.extend(extra_allowed_skips)
+
+    orig_cwd = os.getcwd()
+    try:
+        os.chdir(str(RESEARCH_DIR))
+        loader = unittest.TestLoader()
+        suite = loader.discover("tests")
+        runner = unittest.TextTestRunner(verbosity=verbosity)
+        result = runner.run(suite)
+    except Exception as exc:
+        print(f"FATAL: Failed to discover or execute full test suite: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        os.chdir(orig_cwd)
+
+    passed, msg = validate_test_result(
+        result,
+        gate_label=f"Full test suite ({plat})",
+        min_tests=floor,
+        allowed_skips=allowlist,
+        allow_any_skips=True,
+    )
+    print(msg, file=sys.stdout if passed else sys.stderr)
+    return 0 if passed else 1
+
+
+def run_differential(
+    platform_name: Optional[str] = None,
+    *,
+    min_tests: Optional[int] = None,
+    extra_allowed_skips: Optional[Sequence[str]] = None,
+    verbosity: int = 2,
+) -> int:
+    """Runs differential Rust-vs-Python suites for PAI_USE_RUST_CORE=0 and PAI_USE_RUST_CORE=1."""
+    plat = normalize_platform(platform_name)
+    if plat not in DIFFERENTIAL_ALLOWED_SKIPS:
+        print(f"FATAL: differential has no configured policy for platform '{plat}'", file=sys.stderr)
+        return 1
+
+    ensure_research_paths()
+    floor = min_tests if min_tests is not None else DEFAULT_MIN_TESTS["differential"][plat]
+    allowlist = list(DIFFERENTIAL_ALLOWED_SKIPS[plat])
+    if extra_allowed_skips:
+        allowlist.extend(extra_allowed_skips)
+
+    orig_cwd = os.getcwd()
+    orig_use = os.environ.get("PAI_USE_RUST_CORE")
+    orig_req = os.environ.get("PAI_REQUIRE_RUST_CORE")
+    orig_hugur_req = os.environ.get("HUGUR_REQUIRE_RUST_CORE")
+    try:
+        os.chdir(str(RESEARCH_DIR))
+        for flag_val in ("0", "1"):
+            os.environ["PAI_USE_RUST_CORE"] = flag_val
+            if flag_val == "0":
+                os.environ.pop("PAI_REQUIRE_RUST_CORE", None)
+                os.environ.pop("HUGUR_REQUIRE_RUST_CORE", None)
+            else:
+                if orig_req is not None:
+                    os.environ["PAI_REQUIRE_RUST_CORE"] = orig_req
+                if orig_hugur_req is not None:
+                    os.environ["HUGUR_REQUIRE_RUST_CORE"] = orig_hugur_req
+
+            if "pai_core_bridge" in sys.modules:
+                sys.modules["pai_core_bridge"].PAI_USE_RUST_CORE = (flag_val == "1")
+
+            print(
+                f"=== RUNNING DIFFERENTIAL SUITES ({plat}) WITH PAI_USE_RUST_CORE={flag_val} ==="
+            )
+            loader = unittest.TestLoader()
+            suites = [loader.loadTestsFromName(mod) for mod in DIFFERENTIAL_MODULES]
+            all_suite = unittest.TestSuite(suites)
+            runner = unittest.TextTestRunner(verbosity=verbosity)
+            result = runner.run(all_suite)
+
+            passed, msg = validate_test_result(
+                result,
+                gate_label=f"Differential suite ({plat}, PAI_USE_RUST_CORE={flag_val})",
+                min_tests=floor,
+                allowed_skips=allowlist,
+                allow_any_skips=True,
+            )
+            print(msg, file=sys.stdout if passed else sys.stderr)
+            if not passed:
+                return 1
+        return 0
+    except Exception as exc:
+        print(f"FATAL: Failed to execute differential suites: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        os.chdir(orig_cwd)
+        if orig_use is not None:
+            os.environ["PAI_USE_RUST_CORE"] = orig_use
+        else:
+            os.environ.pop("PAI_USE_RUST_CORE", None)
+        if orig_req is not None:
+            os.environ["PAI_REQUIRE_RUST_CORE"] = orig_req
+        else:
+            os.environ.pop("PAI_REQUIRE_RUST_CORE", None)
+        if orig_hugur_req is not None:
+            os.environ["HUGUR_REQUIRE_RUST_CORE"] = orig_hugur_req
+        else:
+            os.environ.pop("HUGUR_REQUIRE_RUST_CORE", None)
+
+
+def build_arg_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Unified CI gate runner for Project HUGUR (sandbox-probe, sandbox-suite, full-suite, differential)."
+    )
+    parser.add_argument(
+        "mode",
+        choices=("sandbox-probe", "sandbox-suite", "full-suite", "differential"),
+        help="CI gate mode to execute.",
+    )
+    parser.add_argument(
+        "--platform",
+        default="auto",
+        choices=("auto", "win32", "linux"),
+        help="Target platform policy (default: auto-detected from sys.platform).",
+    )
+    parser.add_argument(
+        "--min-tests",
+        type=int,
+        default=None,
+        help="Optional override for minimum required test count floor.",
+    )
+    parser.add_argument(
+        "--allow-skip",
+        action="append",
+        default=[],
+        help="Additional allowed skip reason substring (may be repeated).",
+    )
+    parser.add_argument(
+        "--verbosity",
+        type=int,
+        default=2,
+        help="unittest runner verbosity (default: 2).",
+    )
+    return parser
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    parser = build_arg_parser()
+    args = parser.parse_args(argv)
+
+    if args.mode == "sandbox-probe":
+        return run_sandbox_probe(platform_name=args.platform)
+    if args.mode == "sandbox-suite":
+        return run_sandbox_suite(
+            platform_name=args.platform,
+            min_tests=args.min_tests,
+            verbosity=args.verbosity,
+        )
+    if args.mode == "full-suite":
+        return run_full_suite(
+            platform_name=args.platform,
+            min_tests=args.min_tests,
+            extra_allowed_skips=args.allow_skip,
+            verbosity=args.verbosity,
+        )
+    if args.mode == "differential":
+        return run_differential(
+            platform_name=args.platform,
+            min_tests=args.min_tests,
+            extra_allowed_skips=args.allow_skip,
+            verbosity=args.verbosity,
+        )
+
+    print(f"FATAL: Unknown gate mode: {args.mode}", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

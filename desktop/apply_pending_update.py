@@ -10,6 +10,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -17,7 +18,7 @@ import tempfile
 import time
 import zipfile
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 
 _MAX_UNCOMPRESSED_ZIP_BYTES = 250 * 1024 * 1024  # 250 MiB zip-bomb cap
@@ -177,20 +178,180 @@ def _copy_if_different(src: Path, dst: Path) -> None:
     shutil.copy2(src, dst)
 
 
-def _write_with_lock_retry(src_stream, dst_path: Path) -> None:
-    """Writes an extracted archive entry with backoff if Windows file handles are releasing."""
+def _write_with_lock_retry(
+    src_stream,
+    dst_path: Path,
+    *,
+    max_bytes: int = _MAX_UNCOMPRESSED_ZIP_BYTES,
+    already_extracted: int = 0,
+    chunk_size: int = 65536,
+) -> int:
+    """Writes an extracted archive entry in bounded chunks with backoff if Windows file handles are releasing."""
+    if already_extracted > max_bytes:
+        raise ValueError(
+            f"Update archive decompressed stream exceeds {max_bytes} byte cap"
+        )
     last_err: Optional[Exception] = None
     for delay in (0.3, 0.7, 1.2):
+        member_bytes = 0
         try:
             with open(dst_path, "wb") as dst:
-                shutil.copyfileobj(src_stream, dst)
-            return
+                try:
+                    while True:
+                        chunk = src_stream.read(chunk_size)
+                        if not chunk:
+                            break
+                        member_bytes += len(chunk)
+                        if already_extracted + member_bytes > max_bytes:
+                            raise ValueError(
+                                f"Update archive decompressed stream exceeds {max_bytes} byte cap"
+                            )
+                        dst.write(chunk)
+                except (ValueError, zipfile.BadZipFile):
+                    dst.close()
+                    try:
+                        dst_path.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                    raise
+            return member_bytes
         except PermissionError as exc:
             last_err = exc
             src_stream.seek(0)
             time.sleep(delay)
     if last_err:
         raise last_err
+    return 0
+
+
+def _extract_zip_bounded(
+    zf: zipfile.ZipFile,
+    dest_dir: Path,
+    *,
+    max_bytes: int = _MAX_UNCOMPRESSED_ZIP_BYTES,
+    chunk_size: int = 65536,
+) -> int:
+    """Extracts a ZIP archive into dest_dir using per-member path checks and a cumulative streaming byte cap."""
+    _validate_zip_safety(zf)
+    dest_resolved = dest_dir.resolve()
+    dest_resolved.mkdir(parents=True, exist_ok=True)
+    total_extracted = 0
+    for info in zf.infolist():
+        member = info.filename
+        raw_target = dest_resolved / member
+        if raw_target.is_symlink():
+            raise ValueError(f"Symlink target blocked during update extraction: {member}")
+        target_file = raw_target.resolve()
+        if not target_file.is_relative_to(dest_resolved):
+            raise ValueError(f"Extraction escape blocked in update archive: {member}")
+        if info.is_dir() or member.endswith("/"):
+            target_file.mkdir(parents=True, exist_ok=True)
+            continue
+        target_file.parent.mkdir(parents=True, exist_ok=True)
+        with zf.open(info, "r") as src:
+            total_extracted += _write_with_lock_retry(
+                src,
+                target_file,
+                max_bytes=max_bytes,
+                already_extracted=total_extracted,
+                chunk_size=chunk_size,
+            )
+    return total_extracted
+
+
+class _UpdateTransaction:
+    """Tracks backups and newly created files so any extraction/sync failure rolls back cleanly."""
+
+    def __init__(self, pai_dir: Path) -> None:
+        self.pai_dir = pai_dir
+        self.tx_dir = Path(tempfile.mkdtemp(prefix=".pai_update_tx_", dir=str(pai_dir)))
+        self.stage_dir = self.tx_dir / "stage"
+        self.backup_dir = self.tx_dir / "backup"
+        self.stage_dir.mkdir(parents=True, exist_ok=True)
+        self.backup_dir.mkdir(parents=True, exist_ok=True)
+        self.backups: Dict[str, Tuple[Path, Path]] = {}
+        self.created_files: List[Path] = []
+        self._created_keys: set[str] = set()
+        self.created_dirs: List[Path] = []
+        self._created_dir_keys: set[str] = set()
+
+    @staticmethod
+    def _path_key(path: Path) -> str:
+        return os.path.normcase(os.path.abspath(str(path)))
+
+    def _ensure_parent_dirs(self, dst_path: Path) -> None:
+        missing: List[Path] = []
+        cur = dst_path.parent
+        while not cur.exists() and cur != cur.parent:
+            missing.append(cur)
+            cur = cur.parent
+        for d in reversed(missing):
+            d.mkdir(exist_ok=True)
+            d_key = self._path_key(d)
+            if d_key not in self._created_dir_keys:
+                self._created_dir_keys.add(d_key)
+                self.created_dirs.append(d)
+
+    def copy_file(self, src_path: Path, dst_path: Path) -> None:
+        if not src_path.is_file() or dst_path.is_symlink():
+            return
+        if dst_path.exists():
+            try:
+                if src_path.resolve() == dst_path.resolve():
+                    return
+            except Exception:
+                pass
+
+        dst_key = self._path_key(dst_path)
+        if dst_key not in self.backups and dst_key not in self._created_keys:
+            if dst_path.exists():
+                backup_path = self.backup_dir / f"{len(self.backups):06d}_{dst_path.name}"
+                shutil.copy2(dst_path, backup_path)
+                self.backups[dst_key] = (dst_path, backup_path)
+            else:
+                self._ensure_parent_dirs(dst_path)
+                self._created_keys.add(dst_key)
+                self.created_files.append(dst_path)
+
+        with open(src_path, "rb") as src_stream:
+            _write_with_lock_retry(src_stream, dst_path)
+        try:
+            shutil.copystat(src_path, dst_path)
+        except OSError:
+            pass
+
+    def copy_tree(self, src_dir: Path, dst_dir: Path) -> None:
+        if not src_dir.is_dir():
+            return
+        for item in sorted(src_dir.rglob("*")):
+            if item.is_file():
+                rel = item.relative_to(src_dir)
+                self.copy_file(item, dst_dir / rel)
+
+    def rollback(self) -> None:
+        for dst_path, backup_path in self.backups.values():
+            try:
+                dst_path.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(backup_path, dst_path)
+            except Exception as rb_err:
+                _log_update(f"[WARN] Rollback could not restore {dst_path}: {rb_err}")
+
+        for new_file in reversed(self.created_files):
+            try:
+                if new_file.exists() or new_file.is_symlink():
+                    new_file.unlink()
+            except Exception as rb_err:
+                _log_update(f"[WARN] Rollback could not remove created file {new_file}: {rb_err}")
+
+        for new_dir in reversed(self.created_dirs):
+            try:
+                if new_dir.is_dir():
+                    new_dir.rmdir()
+            except OSError:
+                pass
+
+    def cleanup(self) -> None:
+        shutil.rmtree(self.tx_dir, ignore_errors=True)
 
 
 def check_and_apply_pending() -> bool:
@@ -287,8 +448,7 @@ def check_and_apply_pending() -> bool:
             else:
                 with tempfile.TemporaryDirectory() as verify_tmp:
                     with zipfile.ZipFile(staged_path, "r") as zf:
-                        _validate_zip_safety(zf)
-                        zf.extractall(verify_tmp)
+                        _extract_zip_bounded(zf, Path(verify_tmp), max_bytes=_MAX_UNCOMPRESSED_ZIP_BYTES)
                     if signature_path and os.path.isfile(str(signature_path)) and not (Path(verify_tmp) / "manifest.sig").is_file():
                         shutil.copy2(signature_path, Path(verify_tmp) / "manifest.sig")
                     if manifest_path and os.path.isfile(str(manifest_path)) and not (Path(verify_tmp) / "manifest.json").is_file():
@@ -322,26 +482,49 @@ def check_and_apply_pending() -> bool:
 
     success = False
     if is_zip:
+        tx: Optional[_UpdateTransaction] = None
         try:
+            tx = _UpdateTransaction(pai_dir)
+            extracted_rel_paths: List[Path] = []
             with zipfile.ZipFile(staged_path, "r") as zf:
                 _validate_zip_safety(zf)
+                pai_resolved = pai_dir.resolve()
+                stage_resolved = tx.stage_dir.resolve()
+                total_extracted = 0
                 for member in zf.namelist():
                     if member.endswith("/"):
                         continue
-                    target_file = pai_dir / member
-                    if target_file.is_symlink():
+                    parts = [p for p in member.replace("\\", "/").split("/") if p and p != "."]
+                    if not parts:
                         continue
-                    target_file.parent.mkdir(parents=True, exist_ok=True)
-                    try:
-                        with zf.open(member) as src:
-                            _write_with_lock_retry(src, target_file)
-                    except Exception as locked_err:
-                        _log_update(f"[WARN] Could not overwrite {member}: {locked_err}")
+                    rel_path = Path(*parts)
+                    raw_target = pai_resolved / rel_path
+                    if raw_target.is_symlink():
+                        continue
+                    target_file = raw_target.resolve()
+                    if not target_file.is_relative_to(pai_resolved):
+                        raise ValueError(f"Extraction escape blocked in update archive: {member}")
+                    stage_file = (stage_resolved / rel_path).resolve()
+                    if not stage_file.is_relative_to(stage_resolved):
+                        raise ValueError(f"Extraction escape blocked in update archive: {member}")
+                    stage_file.parent.mkdir(parents=True, exist_ok=True)
+                    with zf.open(member) as src:
+                        total_extracted += _write_with_lock_retry(
+                            src,
+                            stage_file,
+                            max_bytes=_MAX_UNCOMPRESSED_ZIP_BYTES,
+                            already_extracted=total_extracted,
+                        )
+                    extracted_rel_paths.append(rel_path)
+
+            for rel_path in extracted_rel_paths:
+                tx.copy_file(tx.stage_dir / rel_path, pai_dir / rel_path)
 
             # Sync extracted UI files to canonical UI directories (never overwrite root release manifest.json with PWA manifest.json)
             for fname in [
                 "index.html",
                 "splash.html",
+                "splash.js",
                 "style.css",
                 "app.js",
                 "modal_controller.js",
@@ -361,23 +544,23 @@ def check_and_apply_pending() -> bool:
                     if fname != "manifest.json" and ((pai_dir / "index.html").is_file() or (pai_dir / "app.js").is_file()):
                         ui_targets.append(pai_dir)
                     for d in ui_targets:
-                        _copy_if_different(src_f, d / fname)
+                        tx.copy_file(src_f, d / fname)
             ui_assets_src = pai_dir / "ui" / "assets"
             if ui_assets_src.is_dir():
                 if (pai_dir / "desktop" / "ui").is_dir():
-                    shutil.copytree(ui_assets_src, pai_dir / "desktop" / "ui" / "assets", dirs_exist_ok=True)
+                    tx.copy_tree(ui_assets_src, pai_dir / "desktop" / "ui" / "assets")
                 if (pai_dir / "assets").is_dir():
-                    shutil.copytree(ui_assets_src, pai_dir / "assets", dirs_exist_ok=True)
+                    tx.copy_tree(ui_assets_src, pai_dir / "assets")
 
             # Sync backend launcher, bridge, and applicator to desktop/ if present
             if (pai_dir / "desktop").is_dir():
                 for bf in ["bridge_server.py", "desktop_launcher.py", "apply_pending_update.py"]:
-                    _copy_if_different(pai_dir / bf, pai_dir / "desktop" / bf)
+                    tx.copy_file(pai_dir / bf, pai_dir / "desktop" / bf)
 
             # Sync updated research/*.py and data files into flat top-level install dir if present
             if (pai_dir / "research").is_dir() and (pai_dir / "agent_core.py").is_file():
-                for py_f in (pai_dir / "research").glob("*.py"):
-                    _copy_if_different(py_f, pai_dir / py_f.name)
+                for py_f in sorted((pai_dir / "research").glob("*.py")):
+                    tx.copy_file(py_f, pai_dir / py_f.name)
                 for data_name in (
                     "model_profiles.json",
                     "catalog.json",
@@ -389,12 +572,18 @@ def check_and_apply_pending() -> bool:
                 ):
                     src_data = pai_dir / "research" / data_name
                     if src_data.is_file():
-                        _copy_if_different(src_data, pai_dir / data_name)
+                        tx.copy_file(src_data, pai_dir / data_name)
 
             success = True
             _log_update(f"[OK] Successfully extracted and deployed v{target_version} update files.")
         except Exception as exc:
-            _log_update(f"[ERROR] Failed extracting update zip: {exc}")
+            _log_update(f"[ERROR] Failed extracting/deploying update zip, rolling back: {exc}")
+            if tx is not None:
+                tx.rollback()
+            return False
+        finally:
+            if tx is not None:
+                tx.cleanup()
     elif is_dir:
         success = True
 
@@ -460,63 +649,192 @@ def _finalize_version_metadata(
             pass
 
 
-def apply_and_restart() -> None:
-    """Waits for previous app process to exit, applies update cleanly, and relaunches HUGUR Studio."""
-    pai_dir = get_pai_install_dir()
-    bridge_pid = None
-    pending_file = pai_dir / "pending_update.json"
-    if pending_file.is_file():
-        try:
-            bridge_pid = json.loads(pending_file.read_text(encoding="utf-8")).get("bridge_pid")
-        except Exception:
-            bridge_pid = None
+def _parse_positive_int(value: Any) -> Optional[int]:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if value > 0 else None
+    if isinstance(value, str) and value.strip().isdigit():
+        parsed = int(value.strip())
+        return parsed if parsed > 0 else None
+    return None
 
-    # Allow UI ~1.5s to invoke app_window_exit cleanly, then terminate lingering handles
-    time.sleep(1.8)
+
+def _terminate_posix_pid(pid: int, wait_seconds: float = 3.0) -> None:
+    """Terminates a POSIX process with SIGTERM, waits for exit, and falls back to SIGKILL."""
+    if pid <= 0 or pid == os.getpid():
+        return
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    except PermissionError as exc:
+        _log_update(f"[WARN] Permission denied sending SIGTERM to PID {pid}: {exc}")
+        return
+
+    wnohang = getattr(os, "WNOHANG", None)
+    deadline = time.monotonic() + max(0.0, wait_seconds)
+    while time.monotonic() < deadline:
+        if wnohang is not None:
+            try:
+                waited_pid, _ = os.waitpid(pid, wnohang)
+                if waited_pid == pid:
+                    return
+            except ChildProcessError:
+                pass
+            except OSError:
+                pass
+
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return
+        except PermissionError:
+            return
+        time.sleep(0.1)
+
+    sigkill = getattr(signal, "SIGKILL", signal.SIGTERM)
+    try:
+        os.kill(pid, sigkill)
+    except (ProcessLookupError, PermissionError):
+        return
+
+
+def _terminate_processes(
+    app_pid: Optional[int],
+    bridge_pid: Optional[int],
+    bridge_port: Optional[int],
+) -> None:
+    """Stops recorded app and bridge processes across Windows and POSIX platforms."""
+    self_pid = os.getpid()
+    pids: List[int] = []
+    for candidate in (app_pid, bridge_pid):
+        if isinstance(candidate, int) and candidate > 0 and candidate != self_pid and candidate not in pids:
+            pids.append(candidate)
 
     if sys.platform == "win32":
         try:
             flags = 0x08000000  # CREATE_NO_WINDOW
+            for pid in pids:
+                subprocess.run(["taskkill", "/F", "/PID", str(pid)], creationflags=flags, capture_output=True)
             subprocess.run(["taskkill", "/F", "/IM", "hugur-desktop.exe"], creationflags=flags, capture_output=True)
             subprocess.run(["taskkill", "/F", "/IM", "pai-desktop.exe"], creationflags=flags, capture_output=True)
-            if isinstance(bridge_pid, int) and bridge_pid > 0 and bridge_pid != os.getpid():
-                subprocess.run(["taskkill", "/F", "/PID", str(bridge_pid)], creationflags=flags, capture_output=True)
+
+            target_port = bridge_port if isinstance(bridge_port, int) and bridge_port > 0 else 8765
+            port_suffix = f":{target_port}"
             out = subprocess.check_output(["netstat", "-ano", "-p", "tcp"], creationflags=flags, text=True)
             for line in out.splitlines():
                 parts = line.strip().split()
-                if len(parts) >= 5 and ":8765" in parts[1] and parts[3] == "LISTENING":
+                if len(parts) >= 5 and parts[1].endswith(port_suffix) and parts[3] == "LISTENING":
                     try:
                         pid = int(parts[4])
-                        if pid > 0 and pid != os.getpid():
+                        if pid > 0 and pid != self_pid:
                             subprocess.run(["taskkill", "/F", "/PID", str(pid)], creationflags=flags, capture_output=True)
                     except ValueError:
                         pass
             time.sleep(0.6)
+        except Exception as exc:
+            _log_update(f"[WARN] Windows process teardown encountered error: {exc}")
+    else:
+        for pid in pids:
+            _terminate_posix_pid(pid)
+
+
+def _spawn_detached(cmd: List[str], cwd: Path) -> None:
+    kwargs: Dict[str, Any] = {"cwd": str(cwd)}
+    if sys.platform == "win32":
+        kwargs["creationflags"] = 0x08000000 | 0x00000200
+    else:
+        kwargs["start_new_session"] = True
+    subprocess.Popen(cmd, **kwargs)
+
+
+def _relaunch_application(pai_dir: Path, launch_exe: Optional[str]) -> bool:
+    """Relaunches HUGUR Studio using launch_exe first, then platform binary and Python fallbacks."""
+    if launch_exe:
+        launch_path = Path(launch_exe)
+        if sys.platform == "darwin" and launch_path.suffix == ".app" and launch_path.is_dir():
+            _spawn_detached(["open", str(launch_path)], cwd=pai_dir)
+            return True
+        if launch_path.is_file():
+            _spawn_detached([str(launch_path)], cwd=pai_dir)
+            return True
+
+    if sys.platform == "win32":
+        for exe_name in ("hugur-desktop.exe", "pai-desktop.exe"):
+            exe_target = pai_dir / exe_name
+            if exe_target.is_file():
+                _spawn_detached([str(exe_target)], cwd=pai_dir)
+                return True
+    elif sys.platform == "darwin":
+        for app_bundle in (
+            pai_dir / "HUGUR Studio.app",
+            Path("/Applications/HUGUR Studio.app"),
+            Path.home() / "Applications" / "HUGUR Studio.app",
+        ):
+            if app_bundle.is_dir():
+                _spawn_detached(["open", str(app_bundle)], cwd=pai_dir)
+                return True
+        for bin_cand in (pai_dir / "hugur-desktop", pai_dir / "pai-desktop", pai_dir / "bin" / "hugur-desktop"):
+            if bin_cand.is_file():
+                _spawn_detached([str(bin_cand)], cwd=pai_dir)
+                return True
+    else:
+        for bin_cand in (pai_dir / "hugur-desktop", pai_dir / "pai-desktop", pai_dir / "bin" / "hugur-desktop"):
+            if bin_cand.is_file():
+                _spawn_detached([str(bin_cand)], cwd=pai_dir)
+                return True
+
+    py_target = pai_dir / "python" / "pythonw.exe" if sys.platform == "win32" else Path(sys.executable)
+    if not py_target.is_file():
+        py_target = Path(sys.executable)
+
+    desktop_launcher = pai_dir / "desktop" / "desktop_launcher.py"
+    flat_launcher = pai_dir / "desktop_launcher.py"
+    shim_launcher = pai_dir / "research" / "desktop_launcher.py"
+
+    if desktop_launcher.is_file():
+        _spawn_detached([str(py_target), "-m", "desktop.desktop_launcher"], cwd=pai_dir)
+        return True
+    if flat_launcher.is_file():
+        _spawn_detached([str(py_target), str(flat_launcher)], cwd=pai_dir)
+        return True
+    if shim_launcher.is_file():
+        _spawn_detached([str(py_target), "-m", "research.desktop_launcher"], cwd=pai_dir)
+        return True
+
+    _log_update("[WARN] No relaunch binary or desktop_launcher.py found after update.")
+    return False
+
+
+def apply_and_restart() -> None:
+    """Waits for previous app process to exit, applies update cleanly, and relaunches HUGUR Studio."""
+    pai_dir = get_pai_install_dir()
+    pending_meta: Dict[str, Any] = {}
+    pending_file = pai_dir / "pending_update.json"
+    if pending_file.is_file():
+        try:
+            loaded = json.loads(pending_file.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                pending_meta = loaded
         except Exception:
-            pass
+            pending_meta = {}
+
+    app_pid = _parse_positive_int(pending_meta.get("app_pid"))
+    bridge_pid = _parse_positive_int(pending_meta.get("bridge_pid"))
+    bridge_port = _parse_positive_int(pending_meta.get("bridge_port"))
+    launch_exe = str(pending_meta.get("launch_exe") or "").strip() or None
+
+    # Allow UI ~1.5s to invoke app_window_exit cleanly, then terminate lingering handles
+    time.sleep(1.8)
+
+    _terminate_processes(app_pid=app_pid, bridge_pid=bridge_pid, bridge_port=bridge_port)
 
     check_and_apply_pending()
 
     # Launch HUGUR Studio cleanly after file swap finishes
     time.sleep(0.4)
-    exe_target = pai_dir / "hugur-desktop.exe"
-    if not exe_target.is_file():
-        exe_target = pai_dir / "pai-desktop.exe"
-    pyw_target = pai_dir / "python" / "pythonw.exe"
-    desktop_launcher = pai_dir / "desktop" / "desktop_launcher.py"
-    flat_launcher = pai_dir / "desktop_launcher.py"
-    shim_launcher = pai_dir / "research" / "desktop_launcher.py"
-    win_flags = 0x08000000 | 0x00000200 if sys.platform == "win32" else 0
-
-    if exe_target.is_file():
-        subprocess.Popen([str(exe_target)], cwd=str(pai_dir), creationflags=win_flags)
-    elif pyw_target.is_file():
-        if desktop_launcher.is_file():
-            subprocess.Popen([str(pyw_target), "-m", "desktop.desktop_launcher"], cwd=str(pai_dir), creationflags=win_flags)
-        elif flat_launcher.is_file():
-            subprocess.Popen([str(pyw_target), str(flat_launcher)], cwd=str(pai_dir), creationflags=win_flags)
-        elif shim_launcher.is_file():
-            subprocess.Popen([str(pyw_target), "-m", "research.desktop_launcher"], cwd=str(pai_dir), creationflags=win_flags)
+    _relaunch_application(pai_dir, launch_exe)
 
 
 if __name__ == "__main__":

@@ -257,6 +257,7 @@ LOCAL_IMAGE_MODEL_CATALOG = _local_sidecars_mod.LOCAL_IMAGE_MODEL_CATALOG
 SidecarRuntimeManager = _local_sidecars_mod.SidecarRuntimeManager
 assess_install_and_run_readiness = _local_sidecars_mod.assess_install_and_run_readiness
 assess_model_hardware_fit = _local_sidecars_mod.assess_model_hardware_fit
+probe_hardware_fit_inputs = _local_sidecars_mod.probe_hardware_fit_inputs
 check_runtime_admission = _local_sidecars_mod.check_runtime_admission
 find_sd_cpp_binary = _local_sidecars_mod.find_sd_cpp_binary
 get_gguf_models_dir = _local_sidecars_mod.get_gguf_models_dir
@@ -328,6 +329,65 @@ def _can_route_model_via_cloud(model_name: str) -> bool:
     if m_low in ("auto", "auto:fast", "auto:smart", "fusion"):
         return bool(has_usable_cloud_keys())
     return bool(is_cloud_model(model_name))
+
+
+def _call_cloud_chat_with_fallback(
+    model_name: str,
+    prompt: str,
+    history: Optional[List[Dict[str, Any]]] = None,
+    system_prompt: str = "",
+    temperature: float = 0.3,
+    max_tokens: int = 2048,
+    timeout: float = 45.0,
+) -> Tuple[bool, str, str, str]:
+    """Delegate a cloud chat fallback request to query_cloud_ai with policy checks.
+
+    Returns a 4-tuple ``(ok, reply_text, used_model, error_message)``.
+    """
+    req_model = (model_name or "").strip()
+    if not is_internet_enabled():
+        return False, "", req_model, "Internet access is disabled."
+    if not has_usable_cloud_keys():
+        return False, "", req_model, "No usable cloud API keys configured."
+
+    if req_model and (
+        is_cloud_model(req_model)
+        or req_model.lower() in ("auto", "auto:fast", "auto:smart", "fusion")
+    ):
+        target_model = req_model
+    else:
+        target_model = (get_active_cloud_model() or "").strip() or "auto"
+
+    effective_prompt = str(prompt or "")
+    if history:
+        turns: List[str] = []
+        for item in history:
+            if not isinstance(item, dict):
+                continue
+            role = str(item.get("role") or "user").strip().capitalize()
+            content = str(item.get("content") or "").strip()
+            if content:
+                turns.append(f"{role}: {content}")
+        if turns:
+            effective_prompt = "\n".join(turns) + f"\nUser: {effective_prompt}"
+
+    sys_p = (
+        system_prompt
+        if system_prompt
+        else "You are a helpful, accurate engineering AI assistant. Answer the user's request directly."
+    )
+    ok, reply = query_cloud_ai(
+        prompt=effective_prompt,
+        system_prompt=sys_p,
+        model=target_model,
+        temperature=temperature,
+        max_tokens=max_tokens,
+        timeout=timeout,
+    )
+    reply_str = str(reply or "")
+    if ok and reply_str.strip():
+        return True, reply_str, target_model, ""
+    return False, "", target_model, reply_str or "Cloud AI fallback failed."
 
 
 def _build_desktop_model_callbacks(active_model: str):
@@ -550,13 +610,15 @@ def _build_idle_office_state(registry: Optional[Any] = None) -> Dict[str, Any]:
     budget_snap: Dict[str, Any] = {}
     ctrl_snap: Dict[str, Any] = {}
     try:
-        org_roster = _office_control.load_org_roster()
-        b_cfg = _office_control.load_budget_config()
+        ctrl_snap = _office_control.snapshot()
+        raw_roster = ctrl_snap.get("org_chart") if isinstance(ctrl_snap, dict) else {}
+        org_roster = raw_roster if isinstance(raw_roster, dict) else {}
+        raw_b_cfg = ctrl_snap.get("budget_config") if isinstance(ctrl_snap, dict) else {}
+        b_cfg = raw_b_cfg if isinstance(raw_b_cfg, dict) else {}
         budget_snap = BudgetPolicy(
             calls_limit=int(b_cfg.get("calls_limit", 28)),
             token_budget=int(b_cfg.get("token_budget", 120_000)),
         ).snapshot()
-        ctrl_snap = _office_control.snapshot()
     except Exception:
         _log.warning("Office state load failed; using defaults", exc_info=True)
         org_roster = {}
@@ -1474,6 +1536,19 @@ def _spawn_ollama_daemon(models_path: str, timeout: float = 8.0) -> bool:
         return False
 
 
+def is_ollama_running(timeout: float = 0.8) -> bool:
+    """Fast, read-only loopback probe to check whether Ollama is listening on 127.0.0.1:11434."""
+    for endpoint in ("http://127.0.0.1:11434/api/version", "http://127.0.0.1:11434/api/tags"):
+        try:
+            req = urllib.request.Request(endpoint, headers={"User-Agent": "HUGUR-Desktop/1.5"})
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                if resp.status == 200:
+                    return True
+        except Exception:
+            _log.debug("is_ollama_running probe failed for %s", endpoint, exc_info=True)
+    return False
+
+
 def ensure_ollama_server(timeout: float = 8.0, custom_models_path: Optional[str] = None) -> bool:
     """Ensure Ollama daemon is running on 127.0.0.1:11434 pointing to desired models path."""
     global _CURRENT_ACTIVE_OLLAMA_PATH
@@ -1537,6 +1612,40 @@ def load_projects_data() -> Dict[str, Any]:
 def save_projects_data(data: Dict[str, Any]) -> None:
     cfg = get_projects_config_path()
     cfg.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+def _resolve_registered_project_dir(p_str: str) -> Optional[Path]:
+    """Resolve p_str and verify it equals or is contained within a registered project root."""
+    raw = (p_str or "").strip()
+    if not raw:
+        return None
+    try:
+        candidate = Path(os.path.expanduser(raw)).resolve()
+    except (OSError, ValueError):
+        return None
+
+    data = load_projects_data()
+    for entry in data.get("projects", []):
+        if not isinstance(entry, dict):
+            continue
+        reg_str = str(entry.get("path") or "").strip()
+        if not reg_str:
+            continue
+        try:
+            reg_root = Path(os.path.expanduser(reg_str)).resolve()
+        except (OSError, ValueError):
+            continue
+        if candidate == reg_root or candidate.is_relative_to(reg_root):
+            return candidate
+    return None
+
+
+def get_current_project_path() -> str:
+    """Return the active project workspace path from projects.json, or an empty string."""
+    data = load_projects_data()
+    if isinstance(data, dict):
+        return str(data.get("active_project") or "").strip()
+    return ""
 
 
 def get_project_codebase_context(folder_path: Path, max_chars: int = 12000, query: str = "") -> str:
@@ -1664,6 +1773,7 @@ def set_installed_image_model(model_tag: str, is_installed: bool = True) -> None
         cur = [m for m in cur if m.get("tag", "").lower() != clean_tag]
     try:
         p.write_text(json.dumps(cur, indent=2), encoding="utf-8")
+        invalidate_local_models_cache()
     except Exception:
         _log.debug('set_installed_image_model (line 1597) suppressed exception', exc_info=True)
 
@@ -1678,7 +1788,31 @@ def is_vision_model_installed() -> bool:
     return False
 
 
-def get_all_installed_local_models() -> Tuple[List[Dict[str, Any]], bool]:
+_LOCAL_MODELS_CACHE_LOCK = threading.Lock()
+_LOCAL_MODELS_CACHE: Optional[Tuple[List[Dict[str, Any]], bool]] = None
+_LOCAL_MODELS_CACHE_TS: float = 0.0
+_LOCAL_MODELS_CACHE_TTL: float = 10.0
+_LOCAL_MODELS_NEGATIVE_TTL: float = 3.0
+_LOCAL_MODELS_INFLIGHT: Optional[threading.Event] = None
+_LOCAL_MODELS_GENERATION: int = 0
+
+
+def invalidate_local_models_cache() -> None:
+    """Invalidate cached local model discovery results so the next read rescans."""
+    global _LOCAL_MODELS_CACHE, _LOCAL_MODELS_CACHE_TS, _LOCAL_MODELS_GENERATION
+    with _LOCAL_MODELS_CACHE_LOCK:
+        _LOCAL_MODELS_CACHE = None
+        _LOCAL_MODELS_CACHE_TS = 0.0
+        _LOCAL_MODELS_GENERATION += 1
+
+
+def _materialize_local_models(models: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Return fresh shallow copies of cached model dicts with up-to-date is_active flags."""
+    current = get_current_model()
+    return [{**m, "is_active": m.get("name", "") == current} for m in models]
+
+
+def _scan_installed_local_models() -> Tuple[List[Dict[str, Any]], bool]:
     """Scan local models from Ollama /api/tags, disk manifests (~/.ollama/models/manifests), and local image models."""
     models_dict: Dict[str, Dict[str, Any]] = {}
     ollama_online = False
@@ -1699,15 +1833,17 @@ def get_all_installed_local_models() -> Tuple[List[Dict[str, Any]], bool]:
                 "name": name,
                 "size_gb": size_gb,
                 "modified_at": m.get("modified_at", ""),
-                "is_active": name == get_current_model(),
+                "is_active": False,
             }
         ollama_online = True
     except Exception:
         _log.debug('get_all_installed_local_models (line 1633) suppressed exception', exc_info=True)
 
     # 2. Disk manifest scanning across active configured directory + known persistent roots
-    manifest_dirs = [Path(get_model_storage_path()) / "manifests"]
-    for extra_r in get_known_storage_roots():
+    storage_path = get_model_storage_path()
+    known_roots = get_known_storage_roots()
+    manifest_dirs = [Path(storage_path) / "manifests"]
+    for extra_r in known_roots:
         manifest_dirs.append(Path(extra_r) / "manifests")
     manifest_dirs.append(Path.home() / ".ollama" / "models" / "manifests")
     seen_dirs = set()
@@ -1751,7 +1887,7 @@ def get_all_installed_local_models() -> Tuple[List[Dict[str, Any]], bool]:
                                 "name": full_name,
                                 "size_gb": size_gb,
                                 "modified_at": m_time,
-                                "is_active": full_name == get_current_model(),
+                                "is_active": False,
                             }
                     except Exception:
                         _log.debug('get_all_installed_local_models (line 1684) suppressed exception', exc_info=True)
@@ -1759,7 +1895,7 @@ def get_all_installed_local_models() -> Tuple[List[Dict[str, Any]], bool]:
             _log.debug('get_all_installed_local_models (line 1686) suppressed exception', exc_info=True)
 
     # 3. Merge locally installed image synthesis models (stable-diffusion.cpp GGUF/safetensors + free presets)
-    active_sc = SidecarRuntimeManager(storage_root=get_model_storage_path(), extra_roots=get_known_storage_roots())
+    active_sc = SidecarRuntimeManager(storage_root=storage_path, extra_roots=known_roots)
     disk_img_models = active_sc.list_installed_local_image_models()
     disk_img_tags = {im.get("tag", "").lower() for im in disk_img_models if im.get("tag")}
     local_catalog_img_tags = {m["name"].lower() for m in LOCAL_IMAGE_MODEL_CATALOG}
@@ -1774,7 +1910,7 @@ def get_all_installed_local_models() -> Tuple[List[Dict[str, Any]], bool]:
                 "name": tag,
                 "size_gb": im.get("size_gb", 0.0 if "pollinations" in tag.lower() or "hf-flux" in tag.lower() or "cloudflare" in tag.lower() else 2.3),
                 "modified_at": "",
-                "is_active": tag == get_current_model(),
+                "is_active": False,
                 "model_type": "image",
                 "runtime": im.get("runtime", "stable-diffusion.cpp"),
                 "category": im.get("category", "Image Synthesis (Local)"),
@@ -1788,7 +1924,7 @@ def get_all_installed_local_models() -> Tuple[List[Dict[str, Any]], bool]:
                 "name": gname,
                 "size_gb": gm.get("size_gb", 7.67),
                 "modified_at": "",
-                "is_active": gname == get_current_model(),
+                "is_active": False,
                 "model_type": "text",
                 "runtime": gm.get("runtime", "llama.cpp"),
                 "category": gm.get("category", "Coding & Agentic Reasoning (Ternary 27B)"),
@@ -1796,6 +1932,50 @@ def get_all_installed_local_models() -> Tuple[List[Dict[str, Any]], bool]:
 
     model_list = sorted(list(models_dict.values()), key=lambda x: x["name"])
     return model_list, ollama_online
+
+
+def get_all_installed_local_models(force_refresh: bool = False) -> Tuple[List[Dict[str, Any]], bool]:
+    """Return locally installed models and Ollama online status with TTL caching and single-flight coalescing."""
+    global _LOCAL_MODELS_CACHE, _LOCAL_MODELS_CACHE_TS, _LOCAL_MODELS_INFLIGHT
+
+    while True:
+        wait_event: Optional[threading.Event] = None
+        cached_hit: Optional[Tuple[List[Dict[str, Any]], bool]] = None
+        with _LOCAL_MODELS_CACHE_LOCK:
+            if not force_refresh and _LOCAL_MODELS_CACHE is not None:
+                cached_models, cached_online = _LOCAL_MODELS_CACHE
+                ttl = _LOCAL_MODELS_CACHE_TTL if cached_online else _LOCAL_MODELS_NEGATIVE_TTL
+                if (time.monotonic() - _LOCAL_MODELS_CACHE_TS) < ttl:
+                    cached_hit = (cached_models, cached_online)
+            if cached_hit is None:
+                if _LOCAL_MODELS_INFLIGHT is not None:
+                    wait_event = _LOCAL_MODELS_INFLIGHT
+                else:
+                    inflight_event = threading.Event()
+                    _LOCAL_MODELS_INFLIGHT = inflight_event
+                    scan_gen = _LOCAL_MODELS_GENERATION
+                    break
+        if cached_hit is not None:
+            return _materialize_local_models(cached_hit[0]), cached_hit[1]
+        if wait_event is not None:
+            wait_event.wait()
+
+    model_list: List[Dict[str, Any]] = []
+    ollama_online = False
+    scan_ok = False
+    try:
+        model_list, ollama_online = _scan_installed_local_models()
+        scan_ok = True
+    finally:
+        with _LOCAL_MODELS_CACHE_LOCK:
+            if scan_ok and _LOCAL_MODELS_GENERATION == scan_gen:
+                _LOCAL_MODELS_CACHE = (model_list, ollama_online)
+                _LOCAL_MODELS_CACHE_TS = time.monotonic()
+            if _LOCAL_MODELS_INFLIGHT is inflight_event:
+                _LOCAL_MODELS_INFLIGHT = None
+            inflight_event.set()
+
+    return _materialize_local_models(model_list), ollama_online
 
 
 def delete_local_model(model_name: str) -> Tuple[bool, str]:
@@ -1976,6 +2156,8 @@ def delete_local_model(model_name: str) -> Tuple[bool, str]:
     if clean_target in ("sd-turbo", "stable-diffusion-v1-5", "sdxl-turbo", "flux-1-schnell-q4", "pollinations-flux", "cloudflare-flux-schnell", "hf-flux-schnell"):
         set_installed_image_model(clean_target, is_installed=False)
 
+    invalidate_local_models_cache()
+
     # 6. Active model fallback if the uninstalled model was active
     cur_m = get_current_model()
     if cur_m and (cur_m.lower() == clean_target or cur_m.lower() == pure_model):
@@ -2105,13 +2287,32 @@ def load_recommended_catalog(installed_names: Optional[set] = None) -> List[Dict
         local_models, _ = get_all_installed_local_models()
         installed_names = {m["name"].lower() for m in local_models}
 
+    sidecar_runtimes = ("llama.cpp", "llama.cpp-ternary", "stable-diffusion.cpp")
+    needs_hw_fit = False
+    for cat_item in catalog_list:
+        if cat_item.get("runtime") in sidecar_runtimes and cat_item.get("size_gb"):
+            needs_hw_fit = True
+            break
+    probed_hw: Optional[tuple] = None
+    if needs_hw_fit:
+        try:
+            probed_hw = probe_hardware_fit_inputs()
+        except Exception:
+            _log.debug('load_recommended_catalog hardware probe suppressed exception', exc_info=True)
+
     results = []
     for item in catalog_list:
         entry = dict(item)
         entry["is_installed"] = entry.get("tag", "").lower() in installed_names
-        if entry.get("runtime") in ("llama.cpp", "llama.cpp-ternary", "stable-diffusion.cpp") and entry.get("size_gb"):
+        if entry.get("runtime") in sidecar_runtimes and entry.get("size_gb") and probed_hw is not None:
             try:
-                entry["vram_fit"] = assess_model_hardware_fit(entry["name"], float(entry["size_gb"])).to_dict()
+                avail_ram_mb, vram_mb = probed_hw
+                entry["vram_fit"] = assess_model_hardware_fit(
+                    entry["name"],
+                    float(entry["size_gb"]),
+                    avail_ram_mb=avail_ram_mb,
+                    vram_mb=vram_mb,
+                ).to_dict()
             except Exception:
                 _log.debug('load_recommended_catalog (line 2043) suppressed exception', exc_info=True)
         results.append(entry)
@@ -2143,6 +2344,7 @@ def refresh_recommended_catalog() -> List[Dict[str, Any]]:
     except Exception:
         _log.debug('refresh_recommended_catalog (line 2071) suppressed exception', exc_info=True)
 
+    invalidate_local_models_cache()
     return load_recommended_catalog()
 
 
@@ -2355,6 +2557,7 @@ def set_model_storage_path(new_path: str) -> bool:
                 known.insert(0, str(p_dir))
             data["known_storage_roots"] = known[:8]
         cfg_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        invalidate_local_models_cache()
         if sys.platform == "win32" and os.environ.get("PAI_DISABLE_WINREG") != "1":
             try:
                 import winreg
@@ -2675,6 +2878,20 @@ def detect_system_hardware() -> Dict[str, Any]:
     return hw
 
 
+def get_system_hardware_info() -> Dict[str, Any]:
+    """Return normalized system hardware info with keys expected by pc_diagnostics."""
+    raw = detect_system_hardware()
+    info: Dict[str, Any] = dict(raw) if isinstance(raw, dict) else {}
+    if info.get("cpu_cores") is None:
+        info["cpu_cores"] = info.get("cores", "-")
+    if info.get("cpu_threads") is None:
+        info["cpu_threads"] = info.get("threads", "-")
+    if info.get("ram_available_gb") is None:
+        avail = info.get("ram_avail_gb")
+        info["ram_available_gb"] = avail if avail is not None else "-"
+    return info
+
+
 def _get_or_compile_windows_folder_picker() -> Optional[str]:
     """Return precompiled Win32 GUI folder picker binary (FINDING-14: no on-demand csc.exe compilation)."""
     if sys.platform != "win32":
@@ -2852,6 +3069,35 @@ if ($res -eq [System.Windows.Forms.DialogResult]::OK -and $f.SelectedPath) {
     return None
 
 
+def _read_zip_member_bounded(
+    z,
+    member_name: str,
+    max_bytes: int,
+    chunk_size: int = 65536,
+) -> bytes:
+    """Read a ZIP member via bounded chunked streaming so spoofed file_size headers cannot bypass caps."""
+    if max_bytes < 0:
+        raise ValueError(f"Uncompressed ZIP budget exhausted before reading '{member_name}'")
+    info = z.getinfo(member_name)
+    if info.file_size > max_bytes:
+        raise ValueError(f"Uncompressed ZIP entry '{member_name}' exceeds {max_bytes} byte cap")
+
+    chunks = []
+    total = 0
+    with z.open(member_name, "r") as src:
+        while True:
+            chunk = src.read(chunk_size)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise ValueError(
+                    f"Decompressed ZIP entry '{member_name}' exceeds {max_bytes} byte cap"
+                )
+            chunks.append(chunk)
+    return b"".join(chunks)
+
+
 def parse_uploaded_file_content(filename: str, raw_bytes: bytes, max_chars: int = 40000) -> Dict[str, Any]:
     """Extract readable text from txt, md, pdf, docx, xlsx, csv, and code files."""
     import io
@@ -2876,10 +3122,7 @@ def parse_uploaded_file_content(filename: str, raw_bytes: bytes, max_chars: int 
                 _MAX_DECOMP = 10 * 1024 * 1024
                 with zipfile.ZipFile(io.BytesIO(raw_bytes)) as z:
                     if "word/document.xml" in z.namelist():
-                        info = z.getinfo("word/document.xml")
-                        if info.file_size > _MAX_DECOMP:
-                            raise ValueError("Uncompressed docx entry exceeds 10 MiB cap")
-                        xml_bytes = z.read("word/document.xml")
+                        xml_bytes = _read_zip_member_bounded(z, "word/document.xml", _MAX_DECOMP)
                         tree = ET.fromstring(xml_bytes)
                         paras = []
                         for p in tree.iter():
@@ -2896,13 +3139,13 @@ def parse_uploaded_file_content(filename: str, raw_bytes: bytes, max_chars: int 
         elif ext in ("xlsx", "xls"):
             try:
                 _MAX_DECOMP = 10 * 1024 * 1024
+                remaining_budget = _MAX_DECOMP
                 with zipfile.ZipFile(io.BytesIO(raw_bytes)) as z:
                     shared_strings = []
                     if "xl/sharedStrings.xml" in z.namelist():
-                        info = z.getinfo("xl/sharedStrings.xml")
-                        if info.file_size > _MAX_DECOMP:
-                            raise ValueError("Uncompressed xlsx sharedStrings exceeds 10 MiB cap")
-                        stree = ET.fromstring(z.read("xl/sharedStrings.xml"))
+                        ss_bytes = _read_zip_member_bounded(z, "xl/sharedStrings.xml", remaining_budget)
+                        remaining_budget -= len(ss_bytes)
+                        stree = ET.fromstring(ss_bytes)
                         for si in stree.iter():
                             if si.tag.endswith("si"):
                                 item_text = "".join(t.text for t in si.iter() if t.tag.endswith("t") and t.text)
@@ -2911,10 +3154,9 @@ def parse_uploaded_file_content(filename: str, raw_bytes: bytes, max_chars: int 
                     sheets = [n for n in z.namelist() if n.startswith("xl/worksheets/sheet") and n.endswith(".xml")]
                     sheet_rows = []
                     for sheet_name in sheets[:3]:  # read up to 3 sheets
-                        info = z.getinfo(sheet_name)
-                        if info.file_size > _MAX_DECOMP:
-                            continue
-                        stree = ET.fromstring(z.read(sheet_name))
+                        sheet_bytes = _read_zip_member_bounded(z, sheet_name, remaining_budget)
+                        remaining_budget -= len(sheet_bytes)
+                        stree = ET.fromstring(sheet_bytes)
                         for row in stree.iter():
                             if row.tag.endswith("row"):
                                 cols = []
@@ -3485,6 +3727,13 @@ class PAIUpdateManager:
             from net_guard import validate_url as _ng_validate_url
         _ng_validate_url(target_url)
 
+    def _build_update_opener(self) -> urllib.request.OpenerDirector:
+        try:
+            from research.net_guard import build_safe_opener as _ng_build_safe_opener
+        except ImportError:
+            from net_guard import build_safe_opener as _ng_build_safe_opener
+        return _ng_build_safe_opener(allow_private=False)
+
     def _fetch_github_releases_atom_fallback(self, channel: str, max_bytes: int = 2 * 1024 * 1024) -> List[Dict[str, Any]]:
         """Rate-limit-free fallback reading public GitHub Atom feed & expanded_assets HTML (T28 hardened)."""
         import xml.etree.ElementTree as ET
@@ -3496,7 +3745,7 @@ class PAIUpdateManager:
             "Accept": "application/atom+xml,application/xml,text/xml",
         }
         req = urllib.request.Request(atom_url, headers=headers)
-        with urllib.request.urlopen(req, timeout=8.0) as resp:
+        with self._build_update_opener().open(req, timeout=8.0) as resp:
             raw_xml = resp.read(max_bytes + 1)
         if len(raw_xml) > max_bytes:
             raise ValueError("GitHub Atom release feed exceeded 2 MiB safety limit.")
@@ -3557,7 +3806,7 @@ class PAIUpdateManager:
                     assets_url,
                     headers={"User-Agent": f"HUGUR-Studio-Updater/{self.current_version}"},
                 )
-                with urllib.request.urlopen(areq, timeout=8.0) as aresp:
+                with self._build_update_opener().open(areq, timeout=8.0) as aresp:
                     raw_html = aresp.read(max_bytes + 1)
                 if len(raw_html) <= max_bytes:
                     html_txt = raw_html.decode("utf-8", errors="replace")
@@ -3639,7 +3888,7 @@ class PAIUpdateManager:
 
         try:
             req = urllib.request.Request(url, headers=headers)
-            with urllib.request.urlopen(req, timeout=6.0) as resp:
+            with self._build_update_opener().open(req, timeout=6.0) as resp:
                 parsed_json = json.loads(resp.read(2 * 1024 * 1024).decode("utf-8"))
                 if isinstance(parsed_json, list):
                     data = parsed_json
@@ -3963,19 +4212,20 @@ class PAIUpdateManager:
                         self.download_state["staged_path"] = f"%LOCALAPPDATA%\\Programs\\PAI\\releases\\v{target_version}"
                     append_log(f"[Updater] Simulated update package v{target_version} staged.")
                 else:
-                    # Validate download URL cleanly before fetching
+                    # Validate download, manifest, and signature URLs before any outbound connection
                     parsed_dl = urllib.parse.urlparse(download_url)
                     if parsed_dl.scheme.lower() not in ("https", "http"):
                         raise ValueError(f"Unsupported update URL scheme: {parsed_dl.scheme}")
                     try:
-                        try:
-                            from research.net_guard import validate_url as _ng_validate_url
-                        except ImportError:
-                            from net_guard import validate_url as _ng_validate_url
-                        if parsed_dl.hostname not in ("127.0.0.1", "localhost", "::1"):
-                            _ng_validate_url(download_url)
+                        self._validate_update_url(download_url)
+                        if manifest_url:
+                            self._validate_update_url(str(manifest_url))
+                        if signature_url:
+                            self._validate_update_url(str(signature_url))
                     except Exception as url_err:
                         raise ValueError(f"Blocked unsafe update URL: {url_err}") from url_err
+
+                    safe_opener = self._build_update_opener()
 
                     # Real network stream download with resilient pause, cancel, and SHA-256 verification
                     temp_dir = tempfile.mkdtemp(prefix="pai_update_")
@@ -3987,12 +4237,12 @@ class PAIUpdateManager:
                     self._active_pkg_path = pkg_path
 
                     # Fetch optional manifest.json and manifest.sig first for integrity verification
-                    if manifest_url and str(manifest_url).startswith(("https://", "http://")):
+                    if manifest_url:
                         m_req = urllib.request.Request(
                             manifest_url,
                             headers={"User-Agent": f"HUGUR-Studio-Updater/{self.current_version}", "Accept": "application/json"},
                         )
-                        with urllib.request.urlopen(m_req, timeout=10.0) as m_resp:
+                        with safe_opener.open(m_req, timeout=10.0) as m_resp:
                             m_bytes = m_resp.read(1024 * 1024 + 1)
                             if len(m_bytes) > 1024 * 1024:
                                 raise ValueError("Update manifest exceeds 1 MiB limit")
@@ -4014,13 +4264,13 @@ class PAIUpdateManager:
                                     if isinstance(f_meta.get("size"), int) and f_meta["size"] > 0:
                                         expected_size = int(f_meta["size"])
 
-                    if signature_url and str(signature_url).startswith(("https://", "http://")):
+                    if signature_url:
                         try:
                             s_req = urllib.request.Request(
                                 signature_url,
                                 headers={"User-Agent": f"HUGUR-Studio-Updater/{self.current_version}"},
                             )
-                            with urllib.request.urlopen(s_req, timeout=10.0) as s_resp:
+                            with safe_opener.open(s_req, timeout=10.0) as s_resp:
                                 s_bytes = s_resp.read(8192)
                                 if s_bytes:
                                     sig_local_path = os.path.join(temp_dir, "manifest.sig")
@@ -4041,7 +4291,7 @@ class PAIUpdateManager:
                         max_zip_bytes = 250 * 1024 * 1024
                         sha_h = _hashlib.sha256()
 
-                        with urllib.request.urlopen(req, timeout=20.0) as resp, open(pkg_path, "wb") as out_f:
+                        with safe_opener.open(req, timeout=20.0) as resp, open(pkg_path, "wb") as out_f:
                             content_len = resp.headers.get("Content-Length")
                             t_bytes = int(content_len) if content_len and content_len.isdigit() and int(content_len) > 0 else (total_b if total_b > 0 else 2300998)
                             with self.lock:
@@ -4156,6 +4406,18 @@ class PAIUpdateManager:
                 pai_dir = Path(__file__).resolve().parent.parent
             pai_dir.mkdir(parents=True, exist_ok=True)
             swap_file = pai_dir / "pending_update.json"
+            app_pid: Optional[int] = None
+            raw_app_pid = os.environ.get("HUGUR_APP_PID", "").strip()
+            if raw_app_pid:
+                try:
+                    parsed_pid = int(raw_app_pid)
+                    if parsed_pid > 0:
+                        app_pid = parsed_pid
+                except ValueError:
+                    app_pid = None
+            launch_exe = os.environ.get("HUGUR_APP_EXE", "").strip() or None
+            bridge_port = int(PORT) if isinstance(PORT, int) and PORT > 0 else None
+
             swap_file.write_text(
                 json.dumps({
                     "target_version": target_v,
@@ -4165,7 +4427,10 @@ class PAIUpdateManager:
                     "signature_path": sig_p,
                     "expected_sha256": exp_sha,
                     "is_simulated": is_sim,
+                    "app_pid": app_pid,
                     "bridge_pid": os.getpid(),
+                    "bridge_port": bridge_port,
+                    "launch_exe": launch_exe,
                     "ready": True,
                 }, indent=2),
                 encoding="utf-8",
@@ -4180,8 +4445,12 @@ class PAIUpdateManager:
             if not applicator.is_file():
                 applicator = Path(__file__).resolve().parent / "apply_pending_update.py"
 
-            flags = 0x08000000 | 0x00000200 if sys.platform == "win32" else 0
-            subprocess.Popen([str(py_bin), str(applicator), "--restart"], cwd=str(pai_dir), creationflags=flags)
+            popen_kwargs: Dict[str, Any] = {"cwd": str(pai_dir)}
+            if sys.platform == "win32":
+                popen_kwargs["creationflags"] = 0x08000000 | 0x00000200
+            else:
+                popen_kwargs["start_new_session"] = True
+            subprocess.Popen([str(py_bin), str(applicator), "--restart"], **popen_kwargs)
             append_log(f"[Updater] Launched background applicator for v{target_v}.")
         except Exception as exc:
             append_log(f"[Updater] Error launching update applicator: {exc}")
@@ -5922,7 +6191,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._send_json(finetune_studio.build_group_safe_splits(extra_pairs=extra_pairs, max_examples=max_ex))
         elif path == "/api/finetune/generate":
             rid = str(body.get("recipe_id") or "gemma3-270m").strip()
-            ds_path = str(body.get("dataset_path") or "").strip()
+            ds_path = "" if body.get("dataset_path") is None else str(body.get("dataset_path"))
             out_name = str(body.get("output_name") or "hugur-custom-lora").strip()
             steps = int(body.get("max_steps") or 60)
             lora_r = int(body.get("lora_r") or 16)
@@ -6877,17 +7146,54 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         p_str = query_params.get("path", [""])[0].strip()
         if not p_str:
             data = load_projects_data()
-            act = data.get("active_project", "")
-            for p in data.get("projects", []):
-                if p.get("name", "").lower() == act.lower():
-                    p_str = p.get("path", "")
-                    break
+            act = str(data.get("active_project") or "").strip()
+            if act:
+                act_norm = os.path.normcase(os.path.normpath(act))
+                try:
+                    act_resolved = Path(os.path.expanduser(act)).resolve()
+                except (OSError, ValueError):
+                    act_resolved = None
+                for p in data.get("projects", []):
+                    if not isinstance(p, dict):
+                        continue
+                    proj_name = str(p.get("name") or "").strip()
+                    proj_path = str(p.get("path") or "").strip()
+                    if not proj_path:
+                        continue
+                    proj_norm = os.path.normcase(os.path.normpath(proj_path))
+                    try:
+                        proj_resolved = Path(os.path.expanduser(proj_path)).resolve()
+                    except (OSError, ValueError):
+                        proj_resolved = None
+                    if (
+                        proj_name.lower() == act.lower()
+                        or proj_norm == act_norm
+                        or (act_resolved is not None and proj_resolved is not None and proj_resolved == act_resolved)
+                    ):
+                        p_str = proj_path
+                        break
 
-        if not p_str or not Path(p_str).is_dir():
+        if not p_str:
             self._send_json({"files": [], "error": "Folder not found"}, status=404)
             return
 
-        base = Path(p_str).resolve()
+        base = _resolve_registered_project_dir(p_str)
+        if base is None:
+            self._send_json(
+                {"files": [], "error": "Access denied: path is outside registered project workspaces."},
+                status=403,
+            )
+            return
+
+        if not base.is_dir():
+            self._send_json({"files": [], "error": "Folder not found"}, status=404)
+            return
+
+        try:
+            from research import ingest
+        except ImportError:
+            import ingest
+
         files = []
         max_files = 350
         excluded_dirs = {
@@ -6906,10 +7212,17 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
 
         try:
             for root, dirs, fnames in os.walk(base):
-                # Filter out heavy/build directories in place
-                dirs[:] = [d for d in dirs if d.lower() not in excluded_dirs and not d.startswith(".")]
+                # Filter out heavy/build, hidden, and symlink/reparse directories in place
+                dirs[:] = [
+                    d for d in dirs
+                    if d.lower() not in excluded_dirs
+                    and not d.startswith(".")
+                    and not ingest._is_symlink_or_reparse(str(Path(root) / d))
+                ]
                 for fname in sorted(fnames):
                     f_path = Path(root) / fname
+                    if ingest._is_symlink_or_reparse(str(f_path)) or ingest.is_secret_file(str(f_path)):
+                        continue
                     ext = f_path.suffix.lower()
                     if ext in binary_exts:
                         continue
@@ -6944,18 +7257,42 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._send_json({"error": "Path and file parameters required"}, status=400)
             return
 
-        base = Path(p_str).resolve()
-        target = (base / f_str).resolve()
-        if not target.is_relative_to(base) or not target.is_file():
-            self._send_json({"error": "File not found or access denied"}, status=404)
+        base = _resolve_registered_project_dir(p_str)
+        if base is None:
+            self._send_json(
+                {"error": "Access denied: path is outside registered project workspaces."},
+                status=403,
+            )
+            return
+
+        raw_target = base / f_str
+        target = raw_target.resolve()
+        if not target.is_relative_to(base):
+            self._send_json({"error": "Path traversal detected; access denied."}, status=403)
             return
 
         try:
             from research import ingest
         except ImportError:
             import ingest
+
+        # Reject symlinks/reparse points on the target or any intermediate component within base
         if ingest._is_symlink_or_reparse(str(target)) or ingest._is_symlink_or_reparse(str(target.parent)):
             self._send_json({"error": "Symlink file access denied"}, status=403)
+            return
+        cur = raw_target
+        while cur != base and cur.parent != cur:
+            if ingest._is_symlink_or_reparse(str(cur)):
+                self._send_json({"error": "Symlink file access denied"}, status=403)
+                return
+            cur = cur.parent
+
+        if ingest.is_secret_file(str(target)) or ingest.is_secret_file(f_str):
+            self._send_json({"error": "Access denied: secret file cannot be opened in editor."}, status=403)
+            return
+
+        if not target.is_file():
+            self._send_json({"error": "File not found or access denied"}, status=404)
             return
 
         # Safeguard: prevent loading files > 1.5 MB into the in-app textarea
@@ -6978,20 +7315,35 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     return
 
             content = target.read_text(encoding="utf-8", errors="replace")
+            sec = ingest.scan_secret_content(content, file_path=f_str)
+            if sec is not None:
+                self._send_json(
+                    {"error": f"Access denied: embedded secret detected ({sec})"},
+                    status=403,
+                )
+                return
             self._send_json({"success": True, "file": f_str, "content": content})
         except Exception as exc:
             self._send_json({"error": f"Failed to read file: {exc}"}, status=500)
 
     def _handle_project_file_save(self, body: Dict[str, Any]) -> None:
-        p_str = body.get("path", "").strip()
-        f_str = body.get("file", "").strip()
+        p_str = str(body.get("path") or "").strip()
+        f_str = str(body.get("file") or "").strip()
         content = body.get("content", "")
         if not p_str or not f_str:
             self._send_json({"error": "Path and file are required."}, status=400)
             return
 
-        base = Path(p_str).resolve()
-        target = (base / f_str).resolve()
+        base = _resolve_registered_project_dir(p_str)
+        if base is None:
+            self._send_json(
+                {"error": "Access denied: path is outside registered project workspaces."},
+                status=403,
+            )
+            return
+
+        raw_target = base / f_str
+        target = raw_target.resolve()
         if not target.is_relative_to(base):
             self._send_json({"error": "Path traversal detected; access denied."}, status=403)
             return
@@ -7006,6 +7358,18 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         if ingest._is_symlink_or_reparse(str(target)) or ingest._is_symlink_or_reparse(str(target.parent)):
             self._send_json({"error": "Symlink file target rejected."}, status=403)
             return
+        cur = raw_target
+        while cur != base and cur.parent != cur:
+            if ingest._is_symlink_or_reparse(str(cur)):
+                self._send_json({"error": "Symlink file target rejected."}, status=403)
+                return
+            cur = cur.parent
+        if ingest.is_secret_file(str(target)) or ingest.is_secret_file(f_str):
+            self._send_json(
+                {"error": "File save rejected: secret or sensitive file target is not allowed."},
+                status=403,
+            )
+            return
         if target.suffix.lower() == ".py":
             rep = ast_guard.check_source(content)
             if not rep.ok:
@@ -7014,7 +7378,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 return
         sec = ingest.scan_secret_content(content, file_path=f_str)
         if sec is not None:
-            self._send_json({"error": f"File save rejected: embedded secret detected ({sec})"}, status=400)
+            self._send_json({"error": f"File save rejected: embedded secret detected ({sec})"}, status=403)
             return
 
         try:
@@ -7108,18 +7472,24 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         run_id = (qp.get("run_id", [""])[0] or "").strip()
         task_id = (qp.get("task_id", [""])[0] or "").strip()
         lookup_id = run_id or (f"cowork_{task_id}" if task_id else "")
+        snap: Optional[Dict[str, Any]] = None
         with _TEAM_RUNS_LOCK:
             if lookup_id and lookup_id in _TEAM_RUNS:
                 raw_snap = _TEAM_RUNS[lookup_id]
+                snap = {k: v for k, v in raw_snap.items() if not str(k).startswith("_")}
             elif not lookup_id and _TEAM_LATEST_RUN_ID and _TEAM_LATEST_RUN_ID in _TEAM_RUNS:
                 raw_snap = _TEAM_RUNS[_TEAM_LATEST_RUN_ID]
-            else:
-                raw_snap = _build_idle_office_state()
+                snap = {k: v for k, v in raw_snap.items() if not str(k).startswith("_")}
+        built_idle = snap is None
+        if built_idle:
+            raw_snap = _build_idle_office_state()
             snap = {k: v for k, v in raw_snap.items() if not str(k).startswith("_")}
         if not snap.get("tickets") or not (snap.get("tickets") or {}).get("tickets"):
             snap["tickets"] = _backlog_ticket_board.snapshot()
-        snap.setdefault("org_chart", _office_control.load_org_roster())
-        snap["office_control"] = _office_control.snapshot()
+        if "org_chart" not in snap:
+            snap["org_chart"] = _office_control.load_org_roster()
+        if not built_idle or "office_control" not in snap:
+            snap["office_control"] = _office_control.snapshot()
         self._send_json({"success": True, **snap})
 
     def _handle_team_office_control(self, query_params: Optional[Dict[str, List[str]]] = None) -> None:
@@ -7822,6 +8192,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 return
             set_installed_image_model(clean_model, is_installed=True)
             create_physical_model_folder(target_storage, clean_model, model_type="image")
+            invalidate_local_models_cache()
             has_hf = bool(get_provider_key("huggingface"))
             has_cf = bool(get_provider_key("cloudflare") and os.environ.get("CLOUDFLARE_ACCOUNT_ID", "").strip())
             if clean_model == "hf-flux-schnell" and not has_hf:
@@ -7872,6 +8243,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 create_physical_model_folder(target_storage, clean_model, model_type=m_type)
                 if m_type == "image":
                     set_installed_image_model(clean_model, is_installed=True)
+                invalidate_local_models_cache()
                 _emit_sse({"status": "success", "message": msg_prov})
             elif not dl_abort.is_set():
                 _emit_sse({"status": "error", "error": msg_prov})
@@ -7919,6 +8291,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                             self.wfile.flush()
             if has_succeeded:
                 create_physical_model_folder(target_storage, model_name, model_type="text")
+                invalidate_local_models_cache()
             else:
                 err_data = json.dumps({"status": "error", "error": "Download stream ended before Ollama confirmed completion."})
                 self.wfile.write(f"data: {err_data}\n\n".encode("utf-8"))
@@ -9890,16 +10263,6 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     f"  Notes: Deterministically verified by HUGUR Truth Arbiter against live web ground truth."
                 )
 
-        def _safe_asdict(val: Any) -> Any:
-            if val is None:
-                return None
-            try:
-                if is_dataclass(val):
-                    return asdict(val)
-            except Exception:
-                _log.debug('PAIBridgeHandler._execute_chat_pipeline_sync._safe_asdict (line 9549) suppressed exception', exc_info=True)
-            return None
-
         # 4b. Post-LLM Safeguards: recover leaked `generate_image` JSON, proposed terminal permissions, & interactive questions
         pending_question = None
         pending_confirmation_out = None
@@ -11320,6 +11683,7 @@ def run_bridge_server():
         return
 
     actual_port = server.server_address[1]
+    PORT = actual_port
     # FINDING-01: Readiness marker for Tauri/desktop_launcher port discovery (no token in stdout)
     print(f'PAI_BRIDGE_READY {{"port": {actual_port}}}', flush=True)
     threading.Thread(target=ensure_hugur_cli_on_path, daemon=True).start()

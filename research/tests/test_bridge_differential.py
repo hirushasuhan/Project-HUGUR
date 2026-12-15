@@ -566,8 +566,15 @@ class TestBridgeDifferential(unittest.TestCase):
         """Verifies that in default mode (no env var), binary present means default-on."""
         from unittest import mock
 
-        old_env = os.environ.pop("PAI_USE_RUST_CORE", None)
-        old_fb = os.environ.pop("PAI_RUST_FALLBACK_PYTHON", None)
+        cleared_keys = (
+            "PAI_USE_RUST_CORE",
+            "HUGUR_USE_RUST_CORE",
+            "PAI_RUST_FALLBACK_PYTHON",
+            "HUGUR_RUST_FALLBACK_PYTHON",
+            "PAI_REQUIRE_RUST_CORE",
+            "HUGUR_REQUIRE_RUST_CORE",
+        )
+        saved = {k: os.environ.pop(k, None) for k in cleared_keys}
         old_flag = pai_core_bridge.PAI_USE_RUST_CORE
         pai_core_bridge.PAI_USE_RUST_CORE = True
         try:
@@ -575,18 +582,24 @@ class TestBridgeDifferential(unittest.TestCase):
                 self.assertTrue(pai_core_bridge.is_rust_core_enabled())
                 self.assertEqual(pai_core_bridge.get_bridge_mode(), "default-on")
         finally:
-            if old_env is not None:
-                os.environ["PAI_USE_RUST_CORE"] = old_env
-            if old_fb is not None:
-                os.environ["PAI_RUST_FALLBACK_PYTHON"] = old_fb
+            for k, v in saved.items():
+                if v is not None:
+                    os.environ[k] = v
             pai_core_bridge.PAI_USE_RUST_CORE = old_flag
 
     def test_default_on_graceful_fallback_when_binary_missing(self):
         """Verifies that in default mode without explicit env var, missing binary gracefully falls back to Python."""
         from unittest import mock
 
-        old_env = os.environ.pop("PAI_USE_RUST_CORE", None)
-        old_fb = os.environ.pop("PAI_RUST_FALLBACK_PYTHON", None)
+        cleared_keys = (
+            "PAI_USE_RUST_CORE",
+            "HUGUR_USE_RUST_CORE",
+            "PAI_RUST_FALLBACK_PYTHON",
+            "HUGUR_RUST_FALLBACK_PYTHON",
+            "PAI_REQUIRE_RUST_CORE",
+            "HUGUR_REQUIRE_RUST_CORE",
+        )
+        saved = {k: os.environ.pop(k, None) for k in cleared_keys}
         old_flag = pai_core_bridge.PAI_USE_RUST_CORE
         pai_core_bridge.PAI_USE_RUST_CORE = True
         pai_core_bridge.reset_fallback_warning()
@@ -599,11 +612,48 @@ class TestBridgeDifferential(unittest.TestCase):
                 stmts = extract_example_assertions(prompt, entry_point="solve")
                 self.assertEqual(stmts, ["assert solve(1) == 2"])
         finally:
-            if old_env is not None:
-                os.environ["PAI_USE_RUST_CORE"] = old_env
-            if old_fb is not None:
-                os.environ["PAI_RUST_FALLBACK_PYTHON"] = old_fb
+            for k, v in saved.items():
+                if v is not None:
+                    os.environ[k] = v
             pai_core_bridge.PAI_USE_RUST_CORE = old_flag
+
+    def test_require_rust_core_env_fails_closed_when_binary_missing(self):
+        """Verifies that PAI_REQUIRE_RUST_CORE=1 and HUGUR_REQUIRE_RUST_CORE=1 fail closed when binary is missing."""
+        from unittest import mock
+
+        cleared_keys = (
+            "PAI_USE_RUST_CORE",
+            "HUGUR_USE_RUST_CORE",
+            "PAI_RUST_FALLBACK_PYTHON",
+            "HUGUR_RUST_FALLBACK_PYTHON",
+            "PAI_REQUIRE_RUST_CORE",
+            "HUGUR_REQUIRE_RUST_CORE",
+        )
+        for strict_var in ("PAI_REQUIRE_RUST_CORE", "HUGUR_REQUIRE_RUST_CORE"):
+            with self.subTest(strict_var=strict_var):
+                saved = {k: os.environ.pop(k, None) for k in cleared_keys}
+                old_flag = pai_core_bridge.PAI_USE_RUST_CORE
+                pai_core_bridge.PAI_USE_RUST_CORE = True
+                os.environ[strict_var] = "1"
+                try:
+                    with mock.patch(
+                        "pai_core_bridge.find_core_binary",
+                        side_effect=pai_core_bridge.CoreBridgeUnavailableError("missing"),
+                    ):
+                        self.assertTrue(pai_core_bridge.is_rust_core_required())
+                        self.assertTrue(pai_core_bridge.is_rust_core_enabled())
+                        self.assertEqual(pai_core_bridge.get_bridge_mode(), "required (fail-closed)")
+                        with self.assertRaises(pai_core_bridge.CoreBridgeUnavailableError):
+                            extract_example_assertions(
+                                "Write `solve(x)`.\nExample:\n  solve(1) -> 2\n",
+                                entry_point="solve",
+                            )
+                finally:
+                    os.environ.pop(strict_var, None)
+                    for k, v in saved.items():
+                        if v is not None:
+                            os.environ[k] = v
+                    pai_core_bridge.PAI_USE_RUST_CORE = old_flag
 
     def test_kill_switch_forces_pure_python(self):
         """Verifies that PAI_RUST_FALLBACK_PYTHON=1 forces pure Python mode regardless of binary."""
@@ -660,13 +710,14 @@ class TestBridgeDifferential(unittest.TestCase):
             env.pop("PAI_TELEMETRY_SOURCE", None)
 
             # Invoke pai docs via clean subprocess without any driver shim
-            cmd = [sys.executable, "pai.py", "docs", str(doc_file), "--json"]
+            cmd = [sys.executable, "pai.py", "docs", str(doc_file), "--json", "--model-timeout", "2"]
             subprocess.run(
                 cmd,
                 cwd=str(repo_root),
                 capture_output=True,
                 text=True,
                 env=env,
+                timeout=20,
             )
 
             self.assertTrue(shadow_log.exists(), "Expected shadow log to be created by standalone pai docs")
@@ -708,13 +759,13 @@ class TestBridgeDifferential(unittest.TestCase):
             # Run 1
             env_1 = env_base.copy()
             env_1["PAI_SHADOW_LOG"] = str(shadow_log_1)
-            cmd = [sys.executable, "pai.py", "analyze", str(folder), "--json"]
-            subprocess.run(cmd, cwd=str(repo_root), capture_output=True, text=True, env=env_1)
+            cmd = [sys.executable, "pai.py", "analyze", str(folder), "--json", "--model-timeout", "2"]
+            subprocess.run(cmd, cwd=str(repo_root), capture_output=True, text=True, env=env_1, timeout=20)
 
             # Run 2
             env_2 = env_base.copy()
             env_2["PAI_SHADOW_LOG"] = str(shadow_log_2)
-            subprocess.run(cmd, cwd=str(repo_root), capture_output=True, text=True, env=env_2)
+            subprocess.run(cmd, cwd=str(repo_root), capture_output=True, text=True, env=env_2, timeout=20)
 
             self.assertTrue(shadow_log_1.exists(), "Expected shadow log 1 to be created")
             self.assertTrue(shadow_log_2.exists(), "Expected shadow log 2 to be created")
@@ -1154,6 +1205,58 @@ class TestBridgeDifferential(unittest.TestCase):
         finally:
             pai_core_bridge.PAI_USE_RUST_CORE = False
             pai_core_bridge.reset_shadow_discrepancies()
+
+    def test_bridge_multiline_ndjson_and_pretty_printed_json(self):
+        """Verifies pai-core --bridge handles multi-line NDJSON batches, blank lines, per-line errors, and pretty-printed JSON."""
+        binary = find_core_binary()
+
+        # 1. Multi-line NDJSON batch with blank lines and one malformed record
+        ndjson_payload = (
+            '{"op": "handshake"}\n'
+            '\n'
+            '{malformed json\n'
+            '{"op": "is_secret_file", "path": ".env"}\n'
+        ).encode("utf-8")
+        proc = subprocess.run(
+            [binary, "--bridge"],
+            input=ndjson_payload,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
+            timeout=10,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", errors="replace"))
+        out_lines = [line for line in proc.stdout.decode("utf-8").splitlines() if line.strip()]
+        self.assertEqual(len(out_lines), 3, f"Expected 3 NDJSON responses, got: {out_lines}")
+
+        r0 = json.loads(out_lines[0])
+        self.assertEqual(r0["status"], "ok")
+        self.assertEqual(r0["result"]["protocol_version"], 1)
+
+        r1 = json.loads(out_lines[1])
+        self.assertEqual(r1["status"], "error")
+        self.assertEqual(r1["error_type"], "JsonParseError")
+
+        r2 = json.loads(out_lines[2])
+        self.assertEqual(r2["status"], "ok")
+        self.assertIs(r2["result"], True)
+
+        # 2. Single pretty-printed JSON object
+        pretty_payload = json.dumps({"op": "is_secret_file", "path": ".env"}, indent=2).encode("utf-8")
+        proc_pretty = subprocess.run(
+            [binary, "--bridge"],
+            input=pretty_payload,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
+            timeout=10,
+        )
+        self.assertEqual(proc_pretty.returncode, 0, proc_pretty.stderr.decode("utf-8", errors="replace"))
+        pretty_lines = [line for line in proc_pretty.stdout.decode("utf-8").splitlines() if line.strip()]
+        self.assertEqual(len(pretty_lines), 1, f"Expected 1 response, got: {pretty_lines}")
+        rp = json.loads(pretty_lines[0])
+        self.assertEqual(rp["status"], "ok")
+        self.assertIs(rp["result"], True)
 
 
 if __name__ == "__main__":
