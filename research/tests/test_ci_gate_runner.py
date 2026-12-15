@@ -76,7 +76,7 @@ class TestCIGateRunnerValidation(unittest.TestCase):
         self.assertTrue(ok, msg)
         self.assertIn("SUCCESS", msg)
 
-    def test_win32_allows_linux_sandbox_unit_test_skip(self):
+    def test_allowed_linux_sandbox_unit_skip_passes_on_win32(self):
         res = _make_result(
             tests_run=950,
             skipped=[
