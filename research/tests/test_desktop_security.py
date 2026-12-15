@@ -822,6 +822,262 @@ class TestUpdaterAtomFallbackAndSemver(unittest.TestCase):
         self.assertTrue(xxe_res["rate_limited"])
 
 
+class TestProjectFileWorkspaceBoundsAndSecretFiltering(unittest.TestCase):
+    """T30 / B3: Enforce registered project bounds and secret/symlink filtering on project file endpoints."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), PAIBridgeHandler)
+        cls.port = cls.server.server_address[1]
+        cls.base_url = f"http://127.0.0.1:{cls.port}"
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    def setUp(self):
+        self._td = tempfile.TemporaryDirectory()
+        self.root = Path(self._td.name).resolve()
+        self.reg_dir = self.root / "registered_project"
+        self.reg_sub = self.reg_dir / "sub"
+        self.unreg_dir = self.root / "unregistered_dir"
+        self.reg_sub.mkdir(parents=True)
+        self.unreg_dir.mkdir(parents=True)
+
+        # Dynamically construct synthetic secret token at runtime so repo stays clean at rest
+        self.fake_secret_token = "".join(["sk", "-proj-", "AbCdEfGhIjKlMnOpQrStUvWxYz012345"])
+
+        (self.reg_dir / "hello.txt").write_text("hello world\n", encoding="utf-8")
+        (self.reg_sub / "nested.py").write_text("x = 1 + 1\n", encoding="utf-8")
+        (self.reg_dir / ".env").write_text("APP_MODE=dev\n", encoding="utf-8")
+        (self.reg_dir / "secret_notes.txt").write_text(
+            f"API_KEY = \"{self.fake_secret_token}\"\n",
+            encoding="utf-8",
+        )
+
+        (self.unreg_dir / "canary.txt").write_text("UNREGISTERED_CANARY\n", encoding="utf-8")
+        (self.unreg_dir / ".env").write_text("UNREG_SECRET=1\n", encoding="utf-8")
+
+        self.projects_cfg = self.root / "projects.json"
+        self._write_projects_cfg(active_project=str(self.reg_dir))
+        self._cfg_patcher = patch.object(
+            bridge_server,
+            "get_projects_config_path",
+            return_value=self.projects_cfg,
+        )
+        self._cfg_patcher.start()
+
+    def tearDown(self):
+        self._cfg_patcher.stop()
+        self._td.cleanup()
+
+    def _write_projects_cfg(self, active_project: str) -> None:
+        self.projects_cfg.write_text(
+            json.dumps(
+                {
+                    "active_project": active_project,
+                    "projects": [
+                        {
+                            "name": "RegProject",
+                            "path": str(self.reg_dir),
+                            "description": "Registered test project",
+                        }
+                    ],
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+
+    def _get(self, path_and_query: str):
+        req = urllib.request.Request(
+            f"{self.base_url}{path_and_query}",
+            headers={"X-PAI-Token": PAI_BRIDGE_TOKEN},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                return resp.status, json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            body = exc.read().decode("utf-8", errors="replace")
+            try:
+                parsed = json.loads(body)
+            except Exception:
+                parsed = {"raw": body}
+            return exc.code, parsed
+
+    def _post(self, route: str, payload: dict):
+        data = json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(
+            f"{self.base_url}{route}",
+            data=data,
+            headers={
+                "X-PAI-Token": PAI_BRIDGE_TOKEN,
+                "Content-Type": "application/json",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                return resp.status, json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            body = exc.read().decode("utf-8", errors="replace")
+            try:
+                parsed = json.loads(body)
+            except Exception:
+                parsed = {"raw": body}
+            return exc.code, parsed
+
+    def test_registered_project_list_read_and_save_succeed_and_omit_secrets(self):
+        import urllib.parse
+
+        q_reg = urllib.parse.quote(str(self.reg_dir), safe="")
+        status, data = self._get(f"/api/projects/files?path={q_reg}")
+        self.assertEqual(status, 200)
+        self.assertTrue(data.get("success"))
+        rel_paths = {f["relative_path"] for f in data.get("files", [])}
+        self.assertIn("hello.txt", rel_paths)
+        self.assertIn("sub/nested.py", rel_paths)
+        self.assertNotIn(".env", rel_paths)
+
+        # Registered subdirectory listing works
+        q_sub = urllib.parse.quote(str(self.reg_sub), safe="")
+        status_sub, data_sub = self._get(f"/api/projects/files?path={q_sub}")
+        self.assertEqual(status_sub, 200)
+        self.assertIn("nested.py", {f["relative_path"] for f in data_sub.get("files", [])})
+
+        # Active project fallback with empty path works for both path and name
+        status_act_path, data_act_path = self._get("/api/projects/files")
+        self.assertEqual(status_act_path, 200)
+        self.assertIn("hello.txt", {f["relative_path"] for f in data_act_path.get("files", [])})
+
+        self._write_projects_cfg(active_project="RegProject")
+        status_act_name, data_act_name = self._get("/api/projects/files")
+        self.assertEqual(status_act_name, 200)
+        self.assertIn("hello.txt", {f["relative_path"] for f in data_act_name.get("files", [])})
+
+        # Normal non-secret read succeeds
+        status_r, data_r = self._get(f"/api/projects/file/content?path={q_reg}&file=hello.txt")
+        self.assertEqual(status_r, 200)
+        self.assertTrue(data_r.get("success"))
+        self.assertEqual(data_r.get("content"), "hello world\n")
+
+        # Normal non-secret save succeeds
+        status_w, data_w = self._post(
+            "/api/projects/file/save",
+            {"path": str(self.reg_dir), "file": "notes/saved.txt", "content": "clean content\n"},
+        )
+        self.assertEqual(status_w, 200)
+        self.assertTrue(data_w.get("success"))
+        self.assertEqual((self.reg_dir / "notes" / "saved.txt").read_text(encoding="utf-8"), "clean content\n")
+
+    def test_unregistered_directory_rejected_with_403_across_all_endpoints(self):
+        import urllib.parse
+
+        q_unreg = urllib.parse.quote(str(self.unreg_dir), safe="")
+
+        # 1. GET /api/projects/files?path=<unreg_dir> must return 403 and not expose canary.txt
+        status_list, data_list = self._get(f"/api/projects/files?path={q_unreg}")
+        self.assertEqual(status_list, 403)
+        self.assertEqual(data_list.get("files"), [])
+        self.assertNotIn("canary.txt", json.dumps(data_list))
+
+        # 2. GET /api/projects/file/content?path=<unreg_dir>&file=.env and canary.txt must return 403
+        status_env, _ = self._get(f"/api/projects/file/content?path={q_unreg}&file=.env")
+        self.assertEqual(status_env, 403)
+        status_canary, data_canary = self._get(f"/api/projects/file/content?path={q_unreg}&file=canary.txt")
+        self.assertEqual(status_canary, 403)
+        self.assertNotIn("UNREGISTERED_CANARY", json.dumps(data_canary))
+
+        # 3. POST /api/projects/file/save targeting unregistered dir must return 403 and not write
+        status_save, _ = self._post(
+            "/api/projects/file/save",
+            {
+                "path": str(self.unreg_dir),
+                "file": "new_subdir/written_canary.txt",
+                "content": "INERT_CANARY_WRITE_MARKER\n",
+            },
+        )
+        self.assertEqual(status_save, 403)
+        self.assertFalse((self.unreg_dir / "new_subdir" / "written_canary.txt").exists())
+        self.assertFalse((self.unreg_dir / "new_subdir").exists())
+
+    def test_secret_files_and_secret_content_rejected_with_403(self):
+        import urllib.parse
+
+        q_reg = urllib.parse.quote(str(self.reg_dir), safe="")
+
+        # Reading .env inside registered project returns 403
+        status_env, data_env = self._get(f"/api/projects/file/content?path={q_reg}&file=.env")
+        self.assertEqual(status_env, 403)
+        self.assertNotIn("APP_MODE", json.dumps(data_env))
+
+        # Reading a non-.env file containing embedded secret returns 403
+        status_sec, data_sec = self._get(f"/api/projects/file/content?path={q_reg}&file=secret_notes.txt")
+        self.assertEqual(status_sec, 403)
+        self.assertNotIn(self.fake_secret_token, json.dumps(data_sec))
+
+        # Overwriting .env or private.key inside registered project returns 403
+        status_save_env, _ = self._post(
+            "/api/projects/file/save",
+            {"path": str(self.reg_dir), "file": ".env", "content": "OVERWRITTEN=1\n"},
+        )
+        self.assertEqual(status_save_env, 403)
+        self.assertEqual((self.reg_dir / ".env").read_text(encoding="utf-8"), "APP_MODE=dev\n")
+
+        status_save_key, _ = self._post(
+            "/api/projects/file/save",
+            {"path": str(self.reg_dir), "file": "private.key", "content": "plain text\n"},
+        )
+        self.assertEqual(status_save_key, 403)
+        self.assertFalse((self.reg_dir / "private.key").exists())
+
+        # Saving secret-bearing content into a normal filename returns 403
+        status_save_sec, _ = self._post(
+            "/api/projects/file/save",
+            {
+                "path": str(self.reg_dir),
+                "file": "leaked.txt",
+                "content": f"token = \"{self.fake_secret_token}\"\n",
+            },
+        )
+        self.assertEqual(status_save_sec, 403)
+        self.assertFalse((self.reg_dir / "leaked.txt").exists())
+
+        # Traversal out of registered project returns 403
+        status_trav, _ = self._get(
+            f"/api/projects/file/content?path={q_reg}&file=../unregistered_dir/canary.txt"
+        )
+        self.assertEqual(status_trav, 403)
+
+    def test_symlink_entries_skipped_in_listing_and_blocked_on_read_and_save(self):
+        import urllib.parse
+
+        link_file = self.reg_dir / "linked_hello.txt"
+        try:
+            os.symlink(self.reg_dir / "hello.txt", link_file)
+        except (OSError, NotImplementedError):
+            self.skipTest("Symlinks not supported on this user/platform")
+
+        q_reg = urllib.parse.quote(str(self.reg_dir), safe="")
+        status_list, data_list = self._get(f"/api/projects/files?path={q_reg}")
+        self.assertEqual(status_list, 200)
+        rel_paths = {f["relative_path"] for f in data_list.get("files", [])}
+        self.assertNotIn("linked_hello.txt", rel_paths)
+
+        status_read, _ = self._get(f"/api/projects/file/content?path={q_reg}&file=linked_hello.txt")
+        self.assertEqual(status_read, 403)
+
+        status_save, _ = self._post(
+            "/api/projects/file/save",
+            {"path": str(self.reg_dir), "file": "linked_hello.txt", "content": "tampered\n"},
+        )
+        self.assertEqual(status_save, 403)
+        self.assertEqual((self.reg_dir / "hello.txt").read_text(encoding="utf-8"), "hello world\n")
+
+
 def _build_spoofed_zip(entries: list[tuple[str, bytes, int | None]]) -> bytes:
     """Create a ZIP archive and optionally spoof local + central file_size headers for entries."""
     import struct
