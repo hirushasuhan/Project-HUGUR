@@ -257,6 +257,7 @@ LOCAL_IMAGE_MODEL_CATALOG = _local_sidecars_mod.LOCAL_IMAGE_MODEL_CATALOG
 SidecarRuntimeManager = _local_sidecars_mod.SidecarRuntimeManager
 assess_install_and_run_readiness = _local_sidecars_mod.assess_install_and_run_readiness
 assess_model_hardware_fit = _local_sidecars_mod.assess_model_hardware_fit
+probe_hardware_fit_inputs = _local_sidecars_mod.probe_hardware_fit_inputs
 check_runtime_admission = _local_sidecars_mod.check_runtime_admission
 find_sd_cpp_binary = _local_sidecars_mod.find_sd_cpp_binary
 get_gguf_models_dir = _local_sidecars_mod.get_gguf_models_dir
@@ -1613,6 +1614,32 @@ def save_projects_data(data: Dict[str, Any]) -> None:
     cfg.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
+def _resolve_registered_project_dir(p_str: str) -> Optional[Path]:
+    """Resolve p_str and verify it equals or is contained within a registered project root."""
+    raw = (p_str or "").strip()
+    if not raw:
+        return None
+    try:
+        candidate = Path(os.path.expanduser(raw)).resolve()
+    except (OSError, ValueError):
+        return None
+
+    data = load_projects_data()
+    for entry in data.get("projects", []):
+        if not isinstance(entry, dict):
+            continue
+        reg_str = str(entry.get("path") or "").strip()
+        if not reg_str:
+            continue
+        try:
+            reg_root = Path(os.path.expanduser(reg_str)).resolve()
+        except (OSError, ValueError):
+            continue
+        if candidate == reg_root or candidate.is_relative_to(reg_root):
+            return candidate
+    return None
+
+
 def get_current_project_path() -> str:
     """Return the active project workspace path from projects.json, or an empty string."""
     data = load_projects_data()
@@ -2260,13 +2287,32 @@ def load_recommended_catalog(installed_names: Optional[set] = None) -> List[Dict
         local_models, _ = get_all_installed_local_models()
         installed_names = {m["name"].lower() for m in local_models}
 
+    sidecar_runtimes = ("llama.cpp", "llama.cpp-ternary", "stable-diffusion.cpp")
+    needs_hw_fit = False
+    for cat_item in catalog_list:
+        if cat_item.get("runtime") in sidecar_runtimes and cat_item.get("size_gb"):
+            needs_hw_fit = True
+            break
+    probed_hw: Optional[tuple] = None
+    if needs_hw_fit:
+        try:
+            probed_hw = probe_hardware_fit_inputs()
+        except Exception:
+            _log.debug('load_recommended_catalog hardware probe suppressed exception', exc_info=True)
+
     results = []
     for item in catalog_list:
         entry = dict(item)
         entry["is_installed"] = entry.get("tag", "").lower() in installed_names
-        if entry.get("runtime") in ("llama.cpp", "llama.cpp-ternary", "stable-diffusion.cpp") and entry.get("size_gb"):
+        if entry.get("runtime") in sidecar_runtimes and entry.get("size_gb") and probed_hw is not None:
             try:
-                entry["vram_fit"] = assess_model_hardware_fit(entry["name"], float(entry["size_gb"])).to_dict()
+                avail_ram_mb, vram_mb = probed_hw
+                entry["vram_fit"] = assess_model_hardware_fit(
+                    entry["name"],
+                    float(entry["size_gb"]),
+                    avail_ram_mb=avail_ram_mb,
+                    vram_mb=vram_mb,
+                ).to_dict()
             except Exception:
                 _log.debug('load_recommended_catalog (line 2043) suppressed exception', exc_info=True)
         results.append(entry)
@@ -3681,6 +3727,13 @@ class PAIUpdateManager:
             from net_guard import validate_url as _ng_validate_url
         _ng_validate_url(target_url)
 
+    def _build_update_opener(self) -> urllib.request.OpenerDirector:
+        try:
+            from research.net_guard import build_safe_opener as _ng_build_safe_opener
+        except ImportError:
+            from net_guard import build_safe_opener as _ng_build_safe_opener
+        return _ng_build_safe_opener(allow_private=False)
+
     def _fetch_github_releases_atom_fallback(self, channel: str, max_bytes: int = 2 * 1024 * 1024) -> List[Dict[str, Any]]:
         """Rate-limit-free fallback reading public GitHub Atom feed & expanded_assets HTML (T28 hardened)."""
         import xml.etree.ElementTree as ET
@@ -3692,7 +3745,7 @@ class PAIUpdateManager:
             "Accept": "application/atom+xml,application/xml,text/xml",
         }
         req = urllib.request.Request(atom_url, headers=headers)
-        with urllib.request.urlopen(req, timeout=8.0) as resp:
+        with self._build_update_opener().open(req, timeout=8.0) as resp:
             raw_xml = resp.read(max_bytes + 1)
         if len(raw_xml) > max_bytes:
             raise ValueError("GitHub Atom release feed exceeded 2 MiB safety limit.")
@@ -3753,7 +3806,7 @@ class PAIUpdateManager:
                     assets_url,
                     headers={"User-Agent": f"HUGUR-Studio-Updater/{self.current_version}"},
                 )
-                with urllib.request.urlopen(areq, timeout=8.0) as aresp:
+                with self._build_update_opener().open(areq, timeout=8.0) as aresp:
                     raw_html = aresp.read(max_bytes + 1)
                 if len(raw_html) <= max_bytes:
                     html_txt = raw_html.decode("utf-8", errors="replace")
@@ -3835,7 +3888,7 @@ class PAIUpdateManager:
 
         try:
             req = urllib.request.Request(url, headers=headers)
-            with urllib.request.urlopen(req, timeout=6.0) as resp:
+            with self._build_update_opener().open(req, timeout=6.0) as resp:
                 parsed_json = json.loads(resp.read(2 * 1024 * 1024).decode("utf-8"))
                 if isinstance(parsed_json, list):
                     data = parsed_json
@@ -4159,19 +4212,20 @@ class PAIUpdateManager:
                         self.download_state["staged_path"] = f"%LOCALAPPDATA%\\Programs\\PAI\\releases\\v{target_version}"
                     append_log(f"[Updater] Simulated update package v{target_version} staged.")
                 else:
-                    # Validate download URL cleanly before fetching
+                    # Validate download, manifest, and signature URLs before any outbound connection
                     parsed_dl = urllib.parse.urlparse(download_url)
                     if parsed_dl.scheme.lower() not in ("https", "http"):
                         raise ValueError(f"Unsupported update URL scheme: {parsed_dl.scheme}")
                     try:
-                        try:
-                            from research.net_guard import validate_url as _ng_validate_url
-                        except ImportError:
-                            from net_guard import validate_url as _ng_validate_url
-                        if parsed_dl.hostname not in ("127.0.0.1", "localhost", "::1"):
-                            _ng_validate_url(download_url)
+                        self._validate_update_url(download_url)
+                        if manifest_url:
+                            self._validate_update_url(str(manifest_url))
+                        if signature_url:
+                            self._validate_update_url(str(signature_url))
                     except Exception as url_err:
                         raise ValueError(f"Blocked unsafe update URL: {url_err}") from url_err
+
+                    safe_opener = self._build_update_opener()
 
                     # Real network stream download with resilient pause, cancel, and SHA-256 verification
                     temp_dir = tempfile.mkdtemp(prefix="pai_update_")
@@ -4183,12 +4237,12 @@ class PAIUpdateManager:
                     self._active_pkg_path = pkg_path
 
                     # Fetch optional manifest.json and manifest.sig first for integrity verification
-                    if manifest_url and str(manifest_url).startswith(("https://", "http://")):
+                    if manifest_url:
                         m_req = urllib.request.Request(
                             manifest_url,
                             headers={"User-Agent": f"HUGUR-Studio-Updater/{self.current_version}", "Accept": "application/json"},
                         )
-                        with urllib.request.urlopen(m_req, timeout=10.0) as m_resp:
+                        with safe_opener.open(m_req, timeout=10.0) as m_resp:
                             m_bytes = m_resp.read(1024 * 1024 + 1)
                             if len(m_bytes) > 1024 * 1024:
                                 raise ValueError("Update manifest exceeds 1 MiB limit")
@@ -4210,13 +4264,13 @@ class PAIUpdateManager:
                                     if isinstance(f_meta.get("size"), int) and f_meta["size"] > 0:
                                         expected_size = int(f_meta["size"])
 
-                    if signature_url and str(signature_url).startswith(("https://", "http://")):
+                    if signature_url:
                         try:
                             s_req = urllib.request.Request(
                                 signature_url,
                                 headers={"User-Agent": f"HUGUR-Studio-Updater/{self.current_version}"},
                             )
-                            with urllib.request.urlopen(s_req, timeout=10.0) as s_resp:
+                            with safe_opener.open(s_req, timeout=10.0) as s_resp:
                                 s_bytes = s_resp.read(8192)
                                 if s_bytes:
                                     sig_local_path = os.path.join(temp_dir, "manifest.sig")
@@ -4237,7 +4291,7 @@ class PAIUpdateManager:
                         max_zip_bytes = 250 * 1024 * 1024
                         sha_h = _hashlib.sha256()
 
-                        with urllib.request.urlopen(req, timeout=20.0) as resp, open(pkg_path, "wb") as out_f:
+                        with safe_opener.open(req, timeout=20.0) as resp, open(pkg_path, "wb") as out_f:
                             content_len = resp.headers.get("Content-Length")
                             t_bytes = int(content_len) if content_len and content_len.isdigit() and int(content_len) > 0 else (total_b if total_b > 0 else 2300998)
                             with self.lock:
@@ -7073,17 +7127,54 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         p_str = query_params.get("path", [""])[0].strip()
         if not p_str:
             data = load_projects_data()
-            act = data.get("active_project", "")
-            for p in data.get("projects", []):
-                if p.get("name", "").lower() == act.lower():
-                    p_str = p.get("path", "")
-                    break
+            act = str(data.get("active_project") or "").strip()
+            if act:
+                act_norm = os.path.normcase(os.path.normpath(act))
+                try:
+                    act_resolved = Path(os.path.expanduser(act)).resolve()
+                except (OSError, ValueError):
+                    act_resolved = None
+                for p in data.get("projects", []):
+                    if not isinstance(p, dict):
+                        continue
+                    proj_name = str(p.get("name") or "").strip()
+                    proj_path = str(p.get("path") or "").strip()
+                    if not proj_path:
+                        continue
+                    proj_norm = os.path.normcase(os.path.normpath(proj_path))
+                    try:
+                        proj_resolved = Path(os.path.expanduser(proj_path)).resolve()
+                    except (OSError, ValueError):
+                        proj_resolved = None
+                    if (
+                        proj_name.lower() == act.lower()
+                        or proj_norm == act_norm
+                        or (act_resolved is not None and proj_resolved is not None and proj_resolved == act_resolved)
+                    ):
+                        p_str = proj_path
+                        break
 
-        if not p_str or not Path(p_str).is_dir():
+        if not p_str:
             self._send_json({"files": [], "error": "Folder not found"}, status=404)
             return
 
-        base = Path(p_str).resolve()
+        base = _resolve_registered_project_dir(p_str)
+        if base is None:
+            self._send_json(
+                {"files": [], "error": "Access denied: path is outside registered project workspaces."},
+                status=403,
+            )
+            return
+
+        if not base.is_dir():
+            self._send_json({"files": [], "error": "Folder not found"}, status=404)
+            return
+
+        try:
+            from research import ingest
+        except ImportError:
+            import ingest
+
         files = []
         max_files = 350
         excluded_dirs = {
@@ -7102,10 +7193,17 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
 
         try:
             for root, dirs, fnames in os.walk(base):
-                # Filter out heavy/build directories in place
-                dirs[:] = [d for d in dirs if d.lower() not in excluded_dirs and not d.startswith(".")]
+                # Filter out heavy/build, hidden, and symlink/reparse directories in place
+                dirs[:] = [
+                    d for d in dirs
+                    if d.lower() not in excluded_dirs
+                    and not d.startswith(".")
+                    and not ingest._is_symlink_or_reparse(str(Path(root) / d))
+                ]
                 for fname in sorted(fnames):
                     f_path = Path(root) / fname
+                    if ingest._is_symlink_or_reparse(str(f_path)) or ingest.is_secret_file(str(f_path)):
+                        continue
                     ext = f_path.suffix.lower()
                     if ext in binary_exts:
                         continue
@@ -7140,18 +7238,42 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._send_json({"error": "Path and file parameters required"}, status=400)
             return
 
-        base = Path(p_str).resolve()
-        target = (base / f_str).resolve()
-        if not target.is_relative_to(base) or not target.is_file():
-            self._send_json({"error": "File not found or access denied"}, status=404)
+        base = _resolve_registered_project_dir(p_str)
+        if base is None:
+            self._send_json(
+                {"error": "Access denied: path is outside registered project workspaces."},
+                status=403,
+            )
+            return
+
+        raw_target = base / f_str
+        target = raw_target.resolve()
+        if not target.is_relative_to(base):
+            self._send_json({"error": "Path traversal detected; access denied."}, status=403)
             return
 
         try:
             from research import ingest
         except ImportError:
             import ingest
+
+        # Reject symlinks/reparse points on the target or any intermediate component within base
         if ingest._is_symlink_or_reparse(str(target)) or ingest._is_symlink_or_reparse(str(target.parent)):
             self._send_json({"error": "Symlink file access denied"}, status=403)
+            return
+        cur = raw_target
+        while cur != base and cur.parent != cur:
+            if ingest._is_symlink_or_reparse(str(cur)):
+                self._send_json({"error": "Symlink file access denied"}, status=403)
+                return
+            cur = cur.parent
+
+        if ingest.is_secret_file(str(target)) or ingest.is_secret_file(f_str):
+            self._send_json({"error": "Access denied: secret file cannot be opened in editor."}, status=403)
+            return
+
+        if not target.is_file():
+            self._send_json({"error": "File not found or access denied"}, status=404)
             return
 
         # Safeguard: prevent loading files > 1.5 MB into the in-app textarea
@@ -7174,20 +7296,35 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     return
 
             content = target.read_text(encoding="utf-8", errors="replace")
+            sec = ingest.scan_secret_content(content, file_path=f_str)
+            if sec is not None:
+                self._send_json(
+                    {"error": f"Access denied: embedded secret detected ({sec})"},
+                    status=403,
+                )
+                return
             self._send_json({"success": True, "file": f_str, "content": content})
         except Exception as exc:
             self._send_json({"error": f"Failed to read file: {exc}"}, status=500)
 
     def _handle_project_file_save(self, body: Dict[str, Any]) -> None:
-        p_str = body.get("path", "").strip()
-        f_str = body.get("file", "").strip()
+        p_str = str(body.get("path") or "").strip()
+        f_str = str(body.get("file") or "").strip()
         content = body.get("content", "")
         if not p_str or not f_str:
             self._send_json({"error": "Path and file are required."}, status=400)
             return
 
-        base = Path(p_str).resolve()
-        target = (base / f_str).resolve()
+        base = _resolve_registered_project_dir(p_str)
+        if base is None:
+            self._send_json(
+                {"error": "Access denied: path is outside registered project workspaces."},
+                status=403,
+            )
+            return
+
+        raw_target = base / f_str
+        target = raw_target.resolve()
         if not target.is_relative_to(base):
             self._send_json({"error": "Path traversal detected; access denied."}, status=403)
             return
@@ -7202,6 +7339,18 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         if ingest._is_symlink_or_reparse(str(target)) or ingest._is_symlink_or_reparse(str(target.parent)):
             self._send_json({"error": "Symlink file target rejected."}, status=403)
             return
+        cur = raw_target
+        while cur != base and cur.parent != cur:
+            if ingest._is_symlink_or_reparse(str(cur)):
+                self._send_json({"error": "Symlink file target rejected."}, status=403)
+                return
+            cur = cur.parent
+        if ingest.is_secret_file(str(target)) or ingest.is_secret_file(f_str):
+            self._send_json(
+                {"error": "File save rejected: secret or sensitive file target is not allowed."},
+                status=403,
+            )
+            return
         if target.suffix.lower() == ".py":
             rep = ast_guard.check_source(content)
             if not rep.ok:
@@ -7210,7 +7359,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 return
         sec = ingest.scan_secret_content(content, file_path=f_str)
         if sec is not None:
-            self._send_json({"error": f"File save rejected: embedded secret detected ({sec})"}, status=400)
+            self._send_json({"error": f"File save rejected: embedded secret detected ({sec})"}, status=403)
             return
 
         try:
