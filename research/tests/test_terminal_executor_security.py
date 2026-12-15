@@ -174,7 +174,6 @@ class TestPermissionPrefixAndDevServerPolicy(unittest.TestCase):
             ("cargo test --release", "cargo test"),
             ("git status -s", "git status"),
             ("python -m pytest -q", "python -m pytest"),
-            ("python3 -m http.server 8000", "python3 -m http.server"),
             ("py -m unittest discover -s tests", "py -m unittest"),
             ("pytest -q", "pytest"),
         ]

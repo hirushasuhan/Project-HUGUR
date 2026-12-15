@@ -10,6 +10,7 @@ import logging
 import logging.handlers
 import os
 import random
+import subprocess
 import sys
 import tempfile
 import threading
@@ -570,7 +571,14 @@ class TestTerminalCommandClassifierHardening(unittest.TestCase):
         safe_cmds = [
             ("cmd", "git status"),
             ("cmd", "git status --short"),
+            ("cmd", "git status -sb"),
+            ("cmd", "git branch"),
+            ("cmd", "git branch --list"),
+            ("cmd", "git branch -av"),
+            ("cmd", "git branch --show-current"),
+            ("cmd", "git remote -v"),
             ("cmd", "git log -n 5 --oneline"),
+            ("cmd", "git log -n5 --oneline --stat"),
             ("cmd", "whoami"),
             ("cmd", "ipconfig /all"),
             ("powershell", "git status"),
@@ -621,6 +629,139 @@ class TestTerminalCommandClassifierHardening(unittest.TestCase):
                     f"Expected allow_prefix_for_session to return None for {cmd!r}",
                 )
 
+    def test_git_mutating_and_file_writing_flags_require_confirmation(self) -> None:
+        unsafe_git_cmds = [
+            "git log -n 1 --output=/tmp/out.txt",
+            "git log -n 1 --output /tmp/out.txt",
+            "git log -n 1 --ext-diff",
+            "git log -n 0 --oneline",
+            "git branch -D canary-branch",
+            "git branch -d canary-branch",
+            "git branch -vD canary-branch",
+            "git branch -f canary-branch",
+            "git branch -m old new",
+            "git branch -M old new",
+            "git branch -c old new",
+            "git branch -C old new",
+            "git branch --delete canary-branch",
+            "git branch --force canary-branch",
+            "git branch --move old new",
+            "git branch --copy old new",
+            "git branch new-branch",
+            "git branch --list -D canary-branch",
+            "git status --output=/tmp/out.txt",
+            "git remote -v add origin https://example.invalid/repo.git",
+        ]
+        for cmd in unsafe_git_cmds:
+            tier, _ = self.te.assess_terminal_command("cmd", cmd)
+            self.assertEqual(tier, "confirm_required", f"Expected confirm_required for {cmd!r}")
+
+    def test_git_log_output_and_branch_delete_blocked_end_to_end_in_repo(self) -> None:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+            repo_dir = Path(td)
+            subprocess.run(["git", "init"], cwd=str(repo_dir), check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=str(repo_dir), check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=str(repo_dir), check=True, capture_output=True)
+            (repo_dir / "README.md").write_text("hello\n", encoding="utf-8")
+            subprocess.run(["git", "add", "README.md"], cwd=str(repo_dir), check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=str(repo_dir), check=True, capture_output=True)
+            subprocess.run(["git", "branch", "canary-branch"], cwd=str(repo_dir), check=True, capture_output=True)
+
+            canary_out = repo_dir / "canary_log.txt"
+            tier_write, _ = self.te.assess_terminal_command("cmd", f"git log -n 1 --output={canary_out}", cwd=str(repo_dir))
+            res_write = self.te.run_terminal_task(
+                f"git log -n 1 --output={canary_out}",
+                shell_kind="cmd",
+                cwd=str(repo_dir),
+                approved=False,
+            )
+            self.assertEqual(tier_write, "confirm_required")
+            self.assertTrue(res_write.get("needs_confirmation"))
+            self.assertFalse(canary_out.exists())
+
+            tier_del, _ = self.te.assess_terminal_command("cmd", "git branch -D canary-branch", cwd=str(repo_dir))
+            res_del = self.te.run_terminal_task(
+                "git branch -D canary-branch",
+                shell_kind="cmd",
+                cwd=str(repo_dir),
+                approved=False,
+            )
+            self.assertEqual(tier_del, "confirm_required")
+            self.assertTrue(res_del.get("needs_confirmation"))
+
+            branches = subprocess.run(
+                ["git", "branch", "--list", "canary-branch"],
+                cwd=str(repo_dir),
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout
+            self.assertIn("canary-branch", branches)
+
+    def test_powershell_fs_and_network_probes_require_confirmation(self) -> None:
+        probe_cmds = [
+            "Get-ChildItem",
+            "Get-ChildItem C:\\",
+            "Get-ChildItem | Select-Object -First 5",
+            "Test-Connection 127.0.0.1",
+            "Test-NetConnection 127.0.0.1 -Port 80",
+            "Resolve-DnsName example.invalid",
+        ]
+        for cmd in probe_cmds:
+            tier, _ = self.te.assess_terminal_command("powershell", cmd)
+            self.assertEqual(tier, "confirm_required", f"Expected confirm_required for probe {cmd!r}")
+
+    def test_interpreter_and_shell_session_prefixes_restricted(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            disallowed_cmds = [
+                "python script.py",
+                "python3 benign_script.py",
+                "py script.py",
+                "python.exe benign_script.py",
+                "python.bat script.py",
+                "pythonw script.py",
+                "pythonw.exe script.py",
+                "pythonw3.12 script.py",
+                "pyw script.py",
+                "pyw.exe -m pytest",
+                "PYTHON.EXE -c print(1)",
+                "C:\\Python312\\python.exe script.py",
+                '"C:\\Program Files\\Python312\\python.exe" script.py',
+                '"C:\\Program Files\\Python312\\python.exe" -c print(1)',
+                '"C:\\Program Files\\PowerShell\\7\\pwsh.exe" -Command Get-Date',
+                '"C:\\Program Files\\nodejs\\node.exe" app.js',
+                '"C:\\Program Files\\Python312\\python.exe script.py',
+                "python.exe. script.py",
+                "/usr/bin/python3 script.py",
+                "python3.12 script.py",
+                "python3 -m http.server 8000",
+                "python -m pip install foo",
+                "node app.js",
+                "node.exe -e 1",
+                "node.cmd app.js",
+                "bash -c id",
+                "sh script.sh",
+                "cmd /c dir",
+                "cmd.exe /c dir",
+                "cmd.bat /c dir",
+                "powershell -Command Get-Date",
+                "PowerShell.EXE -NoProfile -Command Get-Date",
+                "pwsh -Command Get-Date",
+                "pwsh.exe -Command Get-Date",
+                "wsl -e id",
+                "wsl.exe -- ls",
+            ]
+            for cmd in disallowed_cmds:
+                self.assertEqual(
+                    self.te.extract_permission_prefix(cmd),
+                    "",
+                    f"Expected empty prefix for {cmd!r}",
+                )
+                self.assertIsNone(
+                    self.te.allow_prefix_for_session(td, cmd),
+                    f"Expected allow_prefix_for_session to return None for {cmd!r}",
+                )
+
             # Approving a bare interpreter script must never auto-approve another script
             self.assertFalse(self.te.is_session_allowed("powershell", "python evil.py", cwd=td))
             tier_py, _ = self.te.assess_terminal_command("powershell", "python evil.py", cwd=td)
@@ -648,7 +789,6 @@ class TestTerminalCommandClassifierHardening(unittest.TestCase):
             ("vite --port 5173", "vite"),
             ("python -m unittest", "python -m unittest"),
             ("python3 -m pytest -q", "python3 -m pytest"),
-            ("py -m http.server 8000", "py -m http.server"),
             ("python.exe -m venv .venv", "python -m venv"),
         ]
         with tempfile.TemporaryDirectory() as td:
@@ -679,6 +819,20 @@ class TestTerminalCommandClassifierHardening(unittest.TestCase):
                 pref = self.te.allow_prefix_for_session(td, "pytest -q", shell_kind="cmd")
             self.assertEqual(pref, "pytest")
             mock_assess.assert_called_once_with("cmd", "pytest -q", cwd=td)
+
+            with tempfile.TemporaryDirectory() as td2:
+                allowed_python_subcommands = [
+                    ("python -m pytest -q", "python -m pytest"),
+                    ("python3 -m unittest discover -s tests", "python3 -m unittest"),
+                    ("python.exe -m pytest tests/", "python -m pytest"),
+                    ('"C:\\Program Files\\Python312\\python.exe" -m pytest -q', "python -m pytest"),
+                    ("PY.EXE -m unittest", "py -m unittest"),
+                ]
+                for cmd, expected_pref in allowed_python_subcommands:
+                    self.assertEqual(self.te.extract_permission_prefix(cmd), expected_pref)
+                    self.assertEqual(self.te.allow_prefix_for_session(td2, cmd), expected_pref)
+                    tier, _ = self.te.assess_terminal_command("powershell", cmd, cwd=td2)
+                    self.assertEqual(tier, "session_allowed")
 
 
 if __name__ == "__main__":

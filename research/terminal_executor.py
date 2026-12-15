@@ -22,6 +22,7 @@ import json
 import logging
 import os
 import re
+import shlex
 import signal
 import socket
 import subprocess
@@ -301,7 +302,6 @@ _CATASTROPHIC_PATTERNS = (
 _SAFE_PS_PREFIXES = (
     "get-process", "get-service", "get-netadapter", "get-netipaddress",
     "get-netipconfiguration", "get-volume", "get-disk", "get-computerinfo",
-    "get-childitem", "test-connection", "test-netconnection", "resolve-dnsname",
     "get-ciminstance", "get-date", "get-location", "get-uptime",
 )
 
@@ -310,8 +310,116 @@ _SAFE_CMD_EXACT_PREFIXES = (
     "netstat -ano", "netstat -an", "arp -a", "route print", "getmac",
     "python --version", "pip list", "node -v", "npm -v", "cargo --version",
     "rustc --version", "ollama list", "ollama ps", "git --version",
-    "git status", "git branch", "git remote -v", "git log -n",
 )
+
+_GIT_STATUS_SAFE_SHORT_FLAGS = frozenset({"s", "b", "v", "z"})
+_GIT_STATUS_SAFE_LONG_FLAGS = frozenset({
+    "--short", "--long", "--porcelain", "--porcelain=v1", "--porcelain=v2",
+    "--porcelain=1", "--porcelain=2", "--branch", "--no-branch",
+    "--show-stash", "--ahead-behind", "--no-ahead-behind",
+    "--renames", "--no-renames", "--ignored", "--ignored=traditional",
+    "--ignored=no", "--ignored=matching", "--untracked-files",
+    "--untracked-files=no", "--untracked-files=normal", "--untracked-files=all",
+    "--verbose", "--column", "--no-column",
+})
+_GIT_STATUS_UNTRACKED_SHORT_FLAGS = frozenset({"-u", "-uno", "-unormal", "-uall"})
+
+_GIT_BRANCH_SAFE_SHORT_FLAGS = frozenset({"a", "r", "v", "i"})
+_GIT_BRANCH_SAFE_LONG_FLAGS = frozenset({
+    "--list", "--all", "--remotes", "--verbose", "--show-current",
+    "--merged", "--no-merged", "--abbrev", "--no-abbrev",
+    "--color", "--no-color", "--color=never", "--color=always", "--color=auto",
+    "--ignore-case",
+})
+_GIT_ABBREV_FLAG_RE = re.compile(r"^--abbrev=\d+$")
+
+_GIT_LOG_SAFE_FLAGS = frozenset({
+    "--oneline", "--stat", "--shortstat", "--numstat",
+    "--name-only", "--name-status", "--graph",
+    "--decorate", "--no-decorate", "--decorate=short", "--decorate=full",
+    "--decorate=auto", "--decorate=no",
+    "--abbrev-commit", "--no-abbrev-commit",
+    "--all", "--merges", "--no-merges", "--first-parent", "--reverse",
+    "--no-patch", "-s",
+    "--color=never", "--color=always", "--color=auto", "--no-color",
+    "--date=short", "--date=iso", "--date=iso-strict", "--date=relative",
+    "--date=local", "--date=unix", "--date=raw",
+    "--pretty=oneline", "--pretty=short", "--pretty=medium",
+    "--pretty=full", "--pretty=fuller", "--pretty=reference",
+    "--format=oneline", "--format=short", "--format=medium",
+    "--format=full", "--format=fuller", "--format=reference",
+})
+
+_PYTHON_INTERPRETER_RE = re.compile(r"^(?:python(?:\d+(?:\.\d+)*)?|py)$")
+_PYTHONW_INTERPRETER_RE = re.compile(r"^(?:pythonw(?:\d+(?:\.\d+)*)?|pyw)$")
+_SAFE_PYTHON_MODULES = frozenset({"pytest", "unittest"})
+_DISALLOWED_SESSION_INTERPRETERS_AND_SHELLS = frozenset({
+    "python", "python3", "py",
+    "node", "nodejs", "deno", "bun",
+    "bash", "sh", "zsh", "dash", "ksh", "csh", "tcsh", "fish",
+    "cmd", "powershell", "pwsh", "wsl",
+    "perl", "ruby", "php", "lua", "wscript", "cscript", "mshta",
+})
+
+
+def _is_valid_short_flag_cluster(token: str, allowed_chars: frozenset[str]) -> bool:
+    """Validates a single-dash short flag or combined cluster (e.g. '-av') against allowed flag chars."""
+    if not token.startswith("-") or token.startswith("--") or len(token) < 2:
+        return False
+    return all(ch in allowed_chars for ch in token[1:])
+
+
+def _is_safe_git_readonly_command(cmd: str) -> bool:
+    """Validates read-only git diagnostics against per-subcommand flag allowlists."""
+    if not cmd or not _SAFE_CMD_ARGS_RE.fullmatch(cmd):
+        return False
+    parts = cmd.split()
+    if len(parts) < 2:
+        return False
+    exe = parts[0].lower()
+    if exe not in ("git", "git.exe"):
+        return False
+    sub = parts[1].lower()
+    args = parts[2:]
+
+    if sub == "status":
+        for tok in args:
+            if tok in _GIT_STATUS_SAFE_LONG_FLAGS or tok in _GIT_STATUS_UNTRACKED_SHORT_FLAGS:
+                continue
+            if _is_valid_short_flag_cluster(tok, _GIT_STATUS_SAFE_SHORT_FLAGS):
+                continue
+            return False
+        return True
+
+    if sub == "branch":
+        has_list_flag = "--list" in args
+        for tok in args:
+            if tok in _GIT_BRANCH_SAFE_LONG_FLAGS or _GIT_ABBREV_FLAG_RE.fullmatch(tok):
+                continue
+            if _is_valid_short_flag_cluster(tok, _GIT_BRANCH_SAFE_SHORT_FLAGS):
+                continue
+            if has_list_flag and not tok.startswith("-"):
+                continue
+            return False
+        return True
+
+    if sub == "remote":
+        return len(args) == 1 and args[0] in ("-v", "--verbose")
+
+    if sub == "log":
+        if not args:
+            return False
+        if args[0] == "-n":
+            if len(args) < 2 or not args[1].isdigit() or int(args[1]) <= 0:
+                return False
+            rest = args[2:]
+        elif args[0].startswith("-n") and args[0][2:].isdigit() and int(args[0][2:]) > 0:
+            rest = args[1:]
+        else:
+            return False
+        return all(tok in _GIT_LOG_SAFE_FLAGS for tok in rest)
+
+    return False
 
 
 def _sanitize_output(text: str, max_chars: int = 6000) -> str:
@@ -409,7 +517,6 @@ _ALLOWLISTED_SAFE_GIT_SUBCOMMANDS = frozenset({
 _ALLOWLISTED_PYTHON_MODULES = frozenset({
     "unittest",
     "pytest",
-    "http.server",
     "venv",
 })
 _SAFE_SCRIPT_TOKEN_RE = re.compile(r"^[a-z0-9][a-z0-9:._-]*$")
@@ -421,8 +528,10 @@ def _normalize_executable_name(token: str) -> str:
     if not cleaned:
         return ""
     base = re.split(r"[/\\]", cleaned)[-1].lower()
-    if base.endswith(".exe"):
-        base = base[:-4]
+    for ext in (".exe", ".cmd", ".bat", ".com", ".ps1"):
+        if base.endswith(ext):
+            base = base[: -len(ext)].rstrip(".")
+            break
     return base
 
 
@@ -550,6 +659,8 @@ def assess_terminal_command(shell_kind: str, command: str, cwd: Optional[str] = 
             )
         ):
             return "readonly", "Allowlisted read-only diagnostic command."
+        if _is_safe_git_readonly_command(raw_cmd):
+            return "readonly", "Allowlisted read-only git diagnostic command."
         if is_ps and not has_quotes and _is_safe_ps_readonly_stage(stage0, is_first=True):
             return "readonly", "Read-only PowerShell Get-* cmdlet."
         if is_session_allowed(shell_kind, raw_cmd, cwd=cwd):
