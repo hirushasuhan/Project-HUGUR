@@ -3527,7 +3527,7 @@ function _getOpenUIActionCallbacks() {
         badge: "ToolBroker",
         badgeTone: "warn",
         message: `Execute "${toolName}" from interactive card?`,
-        safetyNote: (hitlInfo && hitlInfo.reason) || "Mutating action requires explicit confirmation.",
+        safety: (hitlInfo && hitlInfo.reason) || "Mutating action requires explicit confirmation.",
         code: JSON.stringify(args || {}, null, 2),
         confirmText: "Approve & Execute",
         cancelText: "Decline",
