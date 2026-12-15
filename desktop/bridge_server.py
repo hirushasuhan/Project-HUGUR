@@ -7001,11 +7001,51 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 spec = pending.get("spec") or {}
                 staged_cmd = str(spec.get("command") or "").strip()
                 custom_cmd = str(body.get("custom_command") or "").strip()
-                cmd_to_run = custom_cmd or staged_cmd
                 sh_kind = str(spec.get("shell") or "powershell")
                 cwd_val = spec.get("cwd") or None
-                custom_differs = bool(custom_cmd and custom_cmd != staged_cmd)
-                session_allow = bool(body.get("session_allow", False)) and not custom_differs
+                session_allow = bool(body.get("session_allow", False))
+                if custom_cmd and custom_cmd != staged_cmd:
+                    tier, reason = terminal_executor.assess_terminal_command(
+                        sh_kind,
+                        custom_cmd,
+                        cwd=cwd_val,
+                    )
+                    if tier == "blocked":
+                        self._send_json(
+                            {
+                                "success": False,
+                                "status": "blocked",
+                                "blocked": True,
+                                "error": reason or "Blocked unsafe terminal command.",
+                                "summary": reason or "Blocked unsafe terminal command.",
+                            },
+                            status=403,
+                        )
+                        return
+                    new_action_id = f"term_{int(time.time() * 1000)}_{uuid.uuid4().hex[:8]}"
+                    restaged_pending = {
+                        "action_id": new_action_id,
+                        "kind": "terminal_command",
+                        "app": pending.get("app") or f"{sh_kind.upper()} Terminal",
+                        "step_description": f"Run `{custom_cmd}` in `{cwd_val or Path.cwd()}`",
+                        "spec": {
+                            "command": custom_cmd,
+                            "shell": sh_kind,
+                            "cwd": str(cwd_val or ""),
+                            "prefix": terminal_executor.extract_permission_prefix(custom_cmd),
+                            "is_dev_server": terminal_executor.is_dev_server_command(custom_cmd),
+                        },
+                    }
+                    _store_pending_hitl(restaged_pending)
+                    self._send_json({
+                        "success": True,
+                        "status": "restaged",
+                        "summary": f"Re-staged custom command for review: `{custom_cmd}`",
+                        "session_allowed_prefix": "",
+                        "pending_confirmation": restaged_pending,
+                    })
+                    return
+                cmd_to_run = str(spec.get("command") or "")
                 tier, reason = terminal_executor.assess_terminal_command(sh_kind, cmd_to_run, cwd=cwd_val)
                 if tier == "blocked":
                     self._send_json(
@@ -7028,8 +7068,15 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     approved=True,
                 )
                 allowed_prefix = ""
-                if term_res.get("success") and session_allow and not custom_differs and not term_res.get("blocked"):
-                    allowed_prefix = terminal_executor.allow_prefix_for_session(cwd_val, cmd_to_run) or ""
+                if term_res.get("success") and session_allow and not term_res.get("blocked"):
+                    allowed_prefix = (
+                        terminal_executor.allow_prefix_for_session(
+                            cwd_val,
+                            cmd_to_run,
+                            shell_kind=sh_kind,
+                        )
+                        or ""
+                    )
                 term_payload = {
                     "success": bool(term_res.get("success", False)),
                     "status": "completed" if term_res.get("success") else "failed",

@@ -4386,7 +4386,7 @@ function showChatPermissionDock(pending, onSubmitDecision) {
   const spec = pending.spec || {};
   const cmd = spec.command || pending.step_description || "";
   const cwd = spec.cwd || activeProjectPath || "Current Workspace";
-  const prefix = spec.prefix || cmd.split(/\s+/)[0] || "command";
+  const prefix = typeof spec.prefix === "string" ? spec.prefix.trim() : "";
   const safetyWarning =
     pending.safety ||
     pending.safetyNote ||
@@ -4402,7 +4402,9 @@ function showChatPermissionDock(pending, onSubmitDecision) {
   if (sub) {
     sub.textContent = spec.is_dev_server
       ? "Starts dev server in background and captures its local URL without blocking chat."
-      : "Review the command below, allow once or for this project session, or enter a custom command.";
+      : (prefix
+          ? "Review the command below, allow once or for this project session, or enter a custom command."
+          : "Review the command below, allow once, or enter a custom command to re-stage for review.");
     sub.classList.remove("hidden");
   }
   if (safetyBanner) {
@@ -4415,9 +4417,9 @@ function showChatPermissionDock(pending, onSubmitDecision) {
   }
   if (input) {
     input.value = "";
-    input.placeholder = "Custom command to run instead (e.g. npm run dev -- --port 4000)...";
+    input.placeholder = "Custom command to stage instead (e.g. npm run dev -- --port 4000)...";
   }
-  if (submitBtn) submitBtn.textContent = "Run Custom";
+  if (submitBtn) submitBtn.textContent = "Stage Custom";
 
   _interactiveDockSubmitFn = async (customCmd) => {
     hideChatInteractiveDock();
@@ -4427,9 +4429,15 @@ function showChatPermissionDock(pending, onSubmitDecision) {
   optList.innerHTML = "";
   const actions = [
     { label: "Allow Once (Run)", tone: "tone-allow", handler: async () => { hideChatInteractiveDock(); await onSubmitDecision(true, {}); } },
-    { label: `Allow "${prefix}" for Project`, tone: "tone-session", handler: async () => { hideChatInteractiveDock(); await onSubmitDecision(true, { session_allow: true }); } },
-    { label: "Decline", tone: "tone-decline", handler: async () => { hideChatInteractiveDock(); await onSubmitDecision(false, {}); } },
   ];
+  if (prefix) {
+    actions.push({
+      label: `Allow "${prefix}" for Project`,
+      tone: "tone-session",
+      handler: async () => { hideChatInteractiveDock(); await onSubmitDecision(true, { session_allow: true }); },
+    });
+  }
+  actions.push({ label: "Decline", tone: "tone-decline", handler: async () => { hideChatInteractiveDock(); await onSubmitDecision(false, {}); } });
   actions.forEach((act, idx) => {
     const btn = document.createElement("button");
     btn.type = "button";
@@ -4981,7 +4989,7 @@ function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "",
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            action_id: actionId,
+            action_id: currentActionId,
             approved: approved,
             confirm: approved,
             session_allow: !!decisionOpts.session_allow,
@@ -4989,6 +4997,16 @@ function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "",
           }),
         });
         const resp = await res.json();
+        if (resp.status === "restaged" && resp.pending_confirmation && resp.pending_confirmation.action_id) {
+          const restaged = resp.pending_confirmation;
+          currentActionId = restaged.action_id;
+          hitlCard.setAttribute("data-action-id", currentActionId);
+          if (btnApprove) btnApprove.disabled = false;
+          if (btnCancel) btnCancel.disabled = false;
+          if (statusNote) statusNote.textContent = resp.summary || "Re-staged custom command for review.";
+          showChatPermissionDock(restaged, submitDecision);
+          return;
+        }
         if (resp.session_allowed_prefix) {
           showToast(`Allowed "${resp.session_allowed_prefix}" for this project session.`, "success", "Session Permission");
         }
