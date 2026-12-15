@@ -427,13 +427,14 @@ class TestUpdaterSecurity(unittest.TestCase):
             t.start()
             try:
                 mgr = bridge_server.PAIUpdateManager(current_version="1.5.1-beta.2")
-                res = mgr.start_download(
-                    target_version="1.5.2",
-                    download_url=f"http://127.0.0.1:{port}/pai-payload-1.5.2-win-x64.zip",
-                    manifest_url=f"http://127.0.0.1:{port}/manifest.json",
-                )
-                self.assertTrue(res["success"])
-                mgr._download_thread.join(timeout=5.0)
+                with patch.object(mgr, "_validate_update_url", return_value=None):
+                    res = mgr.start_download(
+                        target_version="1.5.2",
+                        download_url=f"http://127.0.0.1:{port}/pai-payload-1.5.2-win-x64.zip",
+                        manifest_url=f"http://127.0.0.1:{port}/manifest.json",
+                    )
+                    self.assertTrue(res["success"])
+                    mgr._download_thread.join(timeout=5.0)
                 self.assertEqual(mgr.download_state["status"], "ready")
                 self.assertEqual(mgr.download_state["expected_sha256"], pkg_sha)
 
@@ -590,6 +591,153 @@ class TestUIAndCSPSecurity(unittest.TestCase):
             self.assertIn(modal_id, index_html)
         self.assertIn("#pai-dialog-modal", style_css)
         self.assertIn("body.light-theme .slash-cmd-pill", style_css)
+
+    def test_image_data_url_sanitization_and_model_download_escaping(self):
+        import shutil
+        import subprocess
+
+        app_js = (REPO_ROOT / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
+
+        # Static checks (run on every platform even without Node)
+        self.assertIn("function sanitizeImageDataUrl", app_js)
+
+        img_fn_match = re.search(
+            r"function updateAssistantMessageImage\s*\([^)]*\)\s*\{.*?\n\}",
+            app_js,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(img_fn_match)
+        img_fn_src = img_fn_match.group(0)
+        self.assertIn("sanitizeImageDataUrl(", img_fn_src)
+        self.assertNotIn("onclick=", img_fn_src)
+        self.assertNotIn('src="${dataUrl}"', img_fn_src)
+        self.assertIn('addEventListener("click"', img_fn_src)
+
+        dl_fn_match = re.search(
+            r"function startModelDownload\s*\([^)]*\)\s*\{.*?\n  if \(latestRecommendedModels",
+            app_js,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(dl_fn_match)
+        dl_fn_src = dl_fn_match.group(0)
+        self.assertIn("escapeHtml(modelName)", dl_fn_src)
+        self.assertNotIn("Downloading ${modelName}...", dl_fn_src)
+
+        # Dynamic JS execution check when Node is available
+        node_bin = shutil.which("node")
+        if node_bin:
+            js_test = r"""
+const fs = require("fs");
+const vm = require("vm");
+const assert = require("assert");
+
+const src = fs.readFileSync(process.argv[1], "utf8");
+
+function extractFn(name) {
+  const start = src.indexOf(`\nfunction ${name}(`);
+  if (start === -1) throw new Error(`Missing function ${name}`);
+  const end = src.indexOf("\n}", start);
+  if (end === -1) throw new Error(`Unclosed function ${name}`);
+  return src.slice(start + 1, end + 2);
+}
+
+const bundle = [
+  extractFn("escapeHtml"),
+  extractFn("sanitizeImageDataUrl"),
+  extractFn("updateAssistantMessageImage"),
+  extractFn("startModelDownload"),
+].join("\n\n");
+
+let openedUrls = [];
+let imgEl = null;
+let saveBtn = null;
+let regenBtn = null;
+let bodyEl = {
+  classList: { remove() {} },
+  _html: "",
+  set innerHTML(v) {
+    this._html = String(v);
+    imgEl = {
+      src: "",
+      alt: "",
+      _listeners: {},
+      addEventListener(ev, fn) { this._listeners[ev] = fn; },
+      click() { if (this._listeners.click) this._listeners.click(); },
+    };
+    saveBtn = { disabled: false, _listeners: {}, addEventListener(ev, fn) { this._listeners[ev] = fn; } };
+    regenBtn = { _listeners: {}, addEventListener(ev, fn) { this._listeners[ev] = fn; } };
+  },
+  get innerHTML() { return this._html; },
+  querySelector(sel) {
+    if (sel === ".generated-chat-image") return imgEl;
+    if (sel === ".btn-download-image") return saveBtn;
+    if (sel === ".btn-regenerate-msg") return regenBtn;
+    return null;
+  },
+};
+const btnPullModel = { disabled: false, innerHTML: "" };
+
+const ctx = {
+  SVG_ICONS: { image: "<svg></svg>" },
+  messagesList: { scrollTop: 0, scrollHeight: 100 },
+  btnPullModel,
+  latestRecommendedModels: [],
+  API_BASE: "http://127.0.0.1:8765",
+  AbortController,
+  syncDownloadUI() {},
+  renderRecommendedModels() {},
+  saveGeneratedImageAs() {},
+  regeneratePrompt() {},
+  fetch: () => new Promise(() => {}),
+  window: { open(u, t) { openedUrls.push([u, t]); } },
+  document: {
+    getElementById(id) {
+      if (id === "msg-1") return { querySelector(s) { return s === ".msg-body" ? bodyEl : null; } };
+      return null;
+    },
+  },
+};
+
+vm.runInNewContext(bundle, ctx);
+
+// 1. sanitizeImageDataUrl positive and negative controls
+const validPng = "data:image/png;base64,iVBORw0KGgo=";
+assert.strictEqual(ctx.sanitizeImageDataUrl(validPng), validPng);
+assert.strictEqual(ctx.sanitizeImageDataUrl("data:image/jpeg;base64,/9j/4AAQ"), "data:image/jpeg;base64,/9j/4AAQ");
+assert.strictEqual(ctx.sanitizeImageDataUrl("data:image/webp;base64,UklGRhAA"), "data:image/webp;base64,UklGRhAA");
+assert.strictEqual(ctx.sanitizeImageDataUrl("/generated_images/pai_image_1.png"), "/generated_images/pai_image_1.png");
+assert.strictEqual(ctx.sanitizeImageDataUrl(validPng + '" data-canary="1'), "");
+assert.strictEqual(ctx.sanitizeImageDataUrl("data:image/svg+xml;base64,PHN2Zz4="), "");
+assert.strictEqual(ctx.sanitizeImageDataUrl("javascript:alert(1)"), "");
+assert.strictEqual(ctx.sanitizeImageDataUrl("/generated_images/../secret.png"), "");
+
+// 2. updateAssistantMessageImage blocks attribute injection & removes inline onclick
+ctx.updateAssistantMessageImage("msg-1", validPng + '" data-canary="1', "a cat", "dall-e-3", "pai_image_1.png");
+assert.ok(!bodyEl.innerHTML.includes("data-canary"), "data-canary leaked into innerHTML");
+assert.ok(!bodyEl.innerHTML.includes("onclick="), "inline onclick present in innerHTML");
+assert.strictEqual(imgEl.src, "");
+assert.strictEqual(saveBtn.disabled, true);
+
+// 3. updateAssistantMessageImage works for valid data URL and binds click handler
+ctx.updateAssistantMessageImage("msg-1", validPng, "a cat", "dall-e-3", "pai_image_1.png");
+assert.ok(!bodyEl.innerHTML.includes("onclick="), "inline onclick present for valid image");
+assert.strictEqual(imgEl.src, validPng);
+assert.strictEqual(imgEl.alt, "a cat");
+imgEl.click();
+assert.deepStrictEqual(openedUrls, [[validPng, "_blank"]]);
+
+// 4. startModelDownload escapes modelName HTML tags
+ctx.startModelDownload({ tag: 'llama3<span data-model-canary="1"></span>' }, "");
+assert.ok(!btnPullModel.innerHTML.includes('<span data-model-canary="1">'), "raw span injected in btnPullModel");
+assert.ok(btnPullModel.innerHTML.includes("&lt;span data-model-canary=&quot;1&quot;&gt;&lt;/span&gt;"));
+"""
+            proc = subprocess.run(
+                [node_bin, "-e", js_test, str(REPO_ROOT / "desktop" / "ui" / "app.js")],
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            self.assertEqual(proc.returncode, 0, f"Node JS security check failed:\n{proc.stdout}\n{proc.stderr}")
 
     def test_render_skills_list_escapes_skill_id_and_blocks_attribute_injection(self):
         import shutil
@@ -783,12 +931,19 @@ class TestUpdaterAtomFallbackAndSemver(unittest.TestCase):
                 return _FakeResp(assets_html)
             raise AssertionError(f"Unexpected URL: {url}")
 
+        class _StubOpener:
+            def __init__(self, fn):
+                self._fn = fn
+
+            def open(self, req, timeout=8.0):
+                return self._fn(req, timeout=timeout)
+
         mgr = bridge_server.PAIUpdateManager(current_version="1.5.3-beta.2")
         with (
             patch.object(bridge_server, "get_pai_version", return_value="1.5.3-beta.2"),
             patch.object(bridge_server, "is_internet_enabled", return_value=True),
             patch.object(mgr, "_validate_update_url", return_value=None),
-            patch("urllib.request.urlopen", side_effect=fake_urlopen),
+            patch.object(mgr, "_build_update_opener", return_value=_StubOpener(fake_urlopen)),
         ):
             res = mgr.check_for_updates(channel="beta")
 
@@ -814,12 +969,345 @@ class TestUpdaterAtomFallbackAndSemver(unittest.TestCase):
             patch.object(bridge_server, "get_pai_version", return_value="1.5.3-beta.2"),
             patch.object(bridge_server, "is_internet_enabled", return_value=True),
             patch.object(mgr, "_validate_update_url", return_value=None),
-            patch("urllib.request.urlopen", side_effect=fake_urlopen_xxe),
+            patch.object(mgr, "_build_update_opener", return_value=_StubOpener(fake_urlopen_xxe)),
         ):
             xxe_res = mgr.check_for_updates(channel="beta")
         self.assertFalse(xxe_res["success"])
         self.assertFalse(xxe_res["update_available"])
         self.assertTrue(xxe_res["rate_limited"])
+
+    def test_start_download_blocks_loopback_and_private_urls_with_zero_canary_hits(self):
+        from http.server import BaseHTTPRequestHandler
+
+        canary_hits = []
+
+        class _CanaryHandler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                canary_hits.append(self.path)
+                if self.path == "/dl":
+                    self.send_response(302)
+                    self.send_header("Location", "/second")
+                    self.end_headers()
+                else:
+                    self.send_response(200)
+                    self.end_headers()
+                    self.wfile.write(b"canary")
+
+            def log_message(self, format, *args):
+                pass
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), _CanaryHandler)
+        port = srv.server_address[1]
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            # 1. Loopback download_url, manifest_url, and signature_url all rejected before socket connect
+            mgr = bridge_server.PAIUpdateManager(current_version="1.5.3-beta.2")
+            with patch.object(bridge_server, "is_internet_enabled", return_value=True):
+                res = mgr.start_download(
+                    target_version="1.5.4",
+                    download_url=f"http://127.0.0.1:{port}/dl",
+                    manifest_url=f"http://127.0.0.1:{port}/manifest.json",
+                    signature_url=f"http://127.0.0.1:{port}/manifest.sig",
+                )
+                self.assertTrue(res["success"])
+                mgr._download_thread.join(timeout=3.0)
+            self.assertEqual(mgr.download_state["status"], "error")
+            self.assertIn("Blocked unsafe update URL", mgr.download_state["error_message"])
+            self.assertEqual(canary_hits, [])
+
+            # 2. Valid public-looking download_url with private manifest_url fails before any fetch
+            mgr2 = bridge_server.PAIUpdateManager(current_version="1.5.3-beta.2")
+            with (
+                patch.object(bridge_server, "is_internet_enabled", return_value=True),
+                patch("socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 443))]),
+            ):
+                res2 = mgr2.start_download(
+                    target_version="1.5.4",
+                    download_url="https://example.com/release.zip",
+                    manifest_url=f"http://127.0.0.1:{port}/manifest.json",
+                )
+                self.assertTrue(res2["success"])
+                mgr2._download_thread.join(timeout=3.0)
+            self.assertEqual(mgr2.download_state["status"], "error")
+            self.assertIn("Blocked unsafe update URL", mgr2.download_state["error_message"])
+            self.assertEqual(canary_hits, [])
+
+            # 3. Valid public-looking download_url with private signature_url fails before any fetch
+            mgr3 = bridge_server.PAIUpdateManager(current_version="1.5.3-beta.2")
+            with (
+                patch.object(bridge_server, "is_internet_enabled", return_value=True),
+                patch("socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 443))]),
+            ):
+                res3 = mgr3.start_download(
+                    target_version="1.5.4",
+                    download_url="https://example.com/release.zip",
+                    signature_url="http://169.254.169.254/latest/meta-data/sig",
+                )
+                self.assertTrue(res3["success"])
+                mgr3._download_thread.join(timeout=3.0)
+            self.assertEqual(mgr3.download_state["status"], "error")
+            self.assertIn("Blocked unsafe update URL", mgr3.download_state["error_message"])
+            self.assertEqual(canary_hits, [])
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+
+class TestProjectFileWorkspaceBoundsAndSecretFiltering(unittest.TestCase):
+    """T30 / B3: Enforce registered project bounds and secret/symlink filtering on project file endpoints."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), PAIBridgeHandler)
+        cls.port = cls.server.server_address[1]
+        cls.base_url = f"http://127.0.0.1:{cls.port}"
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    def setUp(self):
+        self._td = tempfile.TemporaryDirectory()
+        self.root = Path(self._td.name).resolve()
+        self.reg_dir = self.root / "registered_project"
+        self.reg_sub = self.reg_dir / "sub"
+        self.unreg_dir = self.root / "unregistered_dir"
+        self.reg_sub.mkdir(parents=True)
+        self.unreg_dir.mkdir(parents=True)
+
+        # Dynamically construct synthetic secret token at runtime so repo stays clean at rest
+        self.fake_secret_token = "".join(["sk", "-proj-", "AbCdEfGhIjKlMnOpQrStUvWxYz012345"])
+
+        (self.reg_dir / "hello.txt").write_text("hello world\n", encoding="utf-8")
+        (self.reg_sub / "nested.py").write_text("x = 1 + 1\n", encoding="utf-8")
+        (self.reg_dir / ".env").write_text("APP_MODE=dev\n", encoding="utf-8")
+        (self.reg_dir / "secret_notes.txt").write_text(
+            f"API_KEY = \"{self.fake_secret_token}\"\n",
+            encoding="utf-8",
+        )
+
+        (self.unreg_dir / "canary.txt").write_text("UNREGISTERED_CANARY\n", encoding="utf-8")
+        (self.unreg_dir / ".env").write_text("UNREG_SECRET=1\n", encoding="utf-8")
+
+        self.projects_cfg = self.root / "projects.json"
+        self._write_projects_cfg(active_project=str(self.reg_dir))
+        self._cfg_patcher = patch.object(
+            bridge_server,
+            "get_projects_config_path",
+            return_value=self.projects_cfg,
+        )
+        self._cfg_patcher.start()
+
+    def tearDown(self):
+        self._cfg_patcher.stop()
+        self._td.cleanup()
+
+    def _write_projects_cfg(self, active_project: str) -> None:
+        self.projects_cfg.write_text(
+            json.dumps(
+                {
+                    "active_project": active_project,
+                    "projects": [
+                        {
+                            "name": "RegProject",
+                            "path": str(self.reg_dir),
+                            "description": "Registered test project",
+                        }
+                    ],
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+
+    def _get(self, path_and_query: str):
+        req = urllib.request.Request(
+            f"{self.base_url}{path_and_query}",
+            headers={"X-PAI-Token": PAI_BRIDGE_TOKEN},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                return resp.status, json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            body = exc.read().decode("utf-8", errors="replace")
+            try:
+                parsed = json.loads(body)
+            except Exception:
+                parsed = {"raw": body}
+            return exc.code, parsed
+
+    def _post(self, route: str, payload: dict):
+        data = json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(
+            f"{self.base_url}{route}",
+            data=data,
+            headers={
+                "X-PAI-Token": PAI_BRIDGE_TOKEN,
+                "Content-Type": "application/json",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                return resp.status, json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            body = exc.read().decode("utf-8", errors="replace")
+            try:
+                parsed = json.loads(body)
+            except Exception:
+                parsed = {"raw": body}
+            return exc.code, parsed
+
+    def test_registered_project_list_read_and_save_succeed_and_omit_secrets(self):
+        import urllib.parse
+
+        q_reg = urllib.parse.quote(str(self.reg_dir), safe="")
+        status, data = self._get(f"/api/projects/files?path={q_reg}")
+        self.assertEqual(status, 200)
+        self.assertTrue(data.get("success"))
+        rel_paths = {f["relative_path"] for f in data.get("files", [])}
+        self.assertIn("hello.txt", rel_paths)
+        self.assertIn("sub/nested.py", rel_paths)
+        self.assertNotIn(".env", rel_paths)
+
+        # Registered subdirectory listing works
+        q_sub = urllib.parse.quote(str(self.reg_sub), safe="")
+        status_sub, data_sub = self._get(f"/api/projects/files?path={q_sub}")
+        self.assertEqual(status_sub, 200)
+        self.assertIn("nested.py", {f["relative_path"] for f in data_sub.get("files", [])})
+
+        # Active project fallback with empty path works for both path and name
+        status_act_path, data_act_path = self._get("/api/projects/files")
+        self.assertEqual(status_act_path, 200)
+        self.assertIn("hello.txt", {f["relative_path"] for f in data_act_path.get("files", [])})
+
+        self._write_projects_cfg(active_project="RegProject")
+        status_act_name, data_act_name = self._get("/api/projects/files")
+        self.assertEqual(status_act_name, 200)
+        self.assertIn("hello.txt", {f["relative_path"] for f in data_act_name.get("files", [])})
+
+        # Normal non-secret read succeeds
+        status_r, data_r = self._get(f"/api/projects/file/content?path={q_reg}&file=hello.txt")
+        self.assertEqual(status_r, 200)
+        self.assertTrue(data_r.get("success"))
+        self.assertEqual(data_r.get("content"), "hello world\n")
+
+        # Normal non-secret save succeeds
+        status_w, data_w = self._post(
+            "/api/projects/file/save",
+            {"path": str(self.reg_dir), "file": "notes/saved.txt", "content": "clean content\n"},
+        )
+        self.assertEqual(status_w, 200)
+        self.assertTrue(data_w.get("success"))
+        self.assertEqual((self.reg_dir / "notes" / "saved.txt").read_text(encoding="utf-8"), "clean content\n")
+
+    def test_unregistered_directory_rejected_with_403_across_all_endpoints(self):
+        import urllib.parse
+
+        q_unreg = urllib.parse.quote(str(self.unreg_dir), safe="")
+
+        # 1. GET /api/projects/files?path=<unreg_dir> must return 403 and not expose canary.txt
+        status_list, data_list = self._get(f"/api/projects/files?path={q_unreg}")
+        self.assertEqual(status_list, 403)
+        self.assertEqual(data_list.get("files"), [])
+        self.assertNotIn("canary.txt", json.dumps(data_list))
+
+        # 2. GET /api/projects/file/content?path=<unreg_dir>&file=.env and canary.txt must return 403
+        status_env, _ = self._get(f"/api/projects/file/content?path={q_unreg}&file=.env")
+        self.assertEqual(status_env, 403)
+        status_canary, data_canary = self._get(f"/api/projects/file/content?path={q_unreg}&file=canary.txt")
+        self.assertEqual(status_canary, 403)
+        self.assertNotIn("UNREGISTERED_CANARY", json.dumps(data_canary))
+
+        # 3. POST /api/projects/file/save targeting unregistered dir must return 403 and not write
+        status_save, _ = self._post(
+            "/api/projects/file/save",
+            {
+                "path": str(self.unreg_dir),
+                "file": "new_subdir/written_canary.txt",
+                "content": "INERT_CANARY_WRITE_MARKER\n",
+            },
+        )
+        self.assertEqual(status_save, 403)
+        self.assertFalse((self.unreg_dir / "new_subdir" / "written_canary.txt").exists())
+        self.assertFalse((self.unreg_dir / "new_subdir").exists())
+
+    def test_secret_files_and_secret_content_rejected_with_403(self):
+        import urllib.parse
+
+        q_reg = urllib.parse.quote(str(self.reg_dir), safe="")
+
+        # Reading .env inside registered project returns 403
+        status_env, data_env = self._get(f"/api/projects/file/content?path={q_reg}&file=.env")
+        self.assertEqual(status_env, 403)
+        self.assertNotIn("APP_MODE", json.dumps(data_env))
+
+        # Reading a non-.env file containing embedded secret returns 403
+        status_sec, data_sec = self._get(f"/api/projects/file/content?path={q_reg}&file=secret_notes.txt")
+        self.assertEqual(status_sec, 403)
+        self.assertNotIn(self.fake_secret_token, json.dumps(data_sec))
+
+        # Overwriting .env or private.key inside registered project returns 403
+        status_save_env, _ = self._post(
+            "/api/projects/file/save",
+            {"path": str(self.reg_dir), "file": ".env", "content": "OVERWRITTEN=1\n"},
+        )
+        self.assertEqual(status_save_env, 403)
+        self.assertEqual((self.reg_dir / ".env").read_text(encoding="utf-8"), "APP_MODE=dev\n")
+
+        status_save_key, _ = self._post(
+            "/api/projects/file/save",
+            {"path": str(self.reg_dir), "file": "private.key", "content": "plain text\n"},
+        )
+        self.assertEqual(status_save_key, 403)
+        self.assertFalse((self.reg_dir / "private.key").exists())
+
+        # Saving secret-bearing content into a normal filename returns 403
+        status_save_sec, _ = self._post(
+            "/api/projects/file/save",
+            {
+                "path": str(self.reg_dir),
+                "file": "leaked.txt",
+                "content": f"token = \"{self.fake_secret_token}\"\n",
+            },
+        )
+        self.assertEqual(status_save_sec, 403)
+        self.assertFalse((self.reg_dir / "leaked.txt").exists())
+
+        # Traversal out of registered project returns 403
+        status_trav, _ = self._get(
+            f"/api/projects/file/content?path={q_reg}&file=../unregistered_dir/canary.txt"
+        )
+        self.assertEqual(status_trav, 403)
+
+    def test_symlink_entries_skipped_in_listing_and_blocked_on_read_and_save(self):
+        import urllib.parse
+
+        link_file = self.reg_dir / "linked_hello.txt"
+        try:
+            os.symlink(self.reg_dir / "hello.txt", link_file)
+        except (OSError, NotImplementedError):
+            self.skipTest("Symlinks not supported on this user/platform")
+
+        q_reg = urllib.parse.quote(str(self.reg_dir), safe="")
+        status_list, data_list = self._get(f"/api/projects/files?path={q_reg}")
+        self.assertEqual(status_list, 200)
+        rel_paths = {f["relative_path"] for f in data_list.get("files", [])}
+        self.assertNotIn("linked_hello.txt", rel_paths)
+
+        status_read, _ = self._get(f"/api/projects/file/content?path={q_reg}&file=linked_hello.txt")
+        self.assertEqual(status_read, 403)
+
+        status_save, _ = self._post(
+            "/api/projects/file/save",
+            {"path": str(self.reg_dir), "file": "linked_hello.txt", "content": "tampered\n"},
+        )
+        self.assertEqual(status_save, 403)
+        self.assertEqual((self.reg_dir / "hello.txt").read_text(encoding="utf-8"), "hello world\n")
 
 
 def _build_spoofed_zip(entries: list[tuple[str, bytes, int | None]]) -> bytes:
