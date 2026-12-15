@@ -335,9 +335,139 @@
     );
   }
 
+  const _OPENUI_STYLE_HREF = "assets/openui/openui-styles.css?v=20261210";
+  const _OPENUI_BUNDLE_SRC = "assets/openui/openui-bundle.min.js?v=20261210";
+
+  let _loadPromise = null;
+  let _stylesLoaded = false;
+  let _pendingFlushAttached = false;
+  const _pendingMounts = new Map();
+
+  function _renderFallback(containerEl, opts) {
+    if (!containerEl) return;
+    containerEl.innerHTML = `<pre class="hugur-openui-source-pre"></pre>`;
+    const pre = containerEl.querySelector("pre");
+    if (pre) pre.textContent = stripScriptsMarker((opts && opts.response) || "");
+  }
+
+  function _loadOpenUIStylesheet() {
+    if (_stylesLoaded) return Promise.resolve(true);
+    if (typeof document === "undefined" || !document.head) {
+      return Promise.reject(new Error("Document head unavailable for OpenUI styles"));
+    }
+
+    const existing = document.head.querySelector('link[rel="stylesheet"][data-hugur-openui-styles="1"], link[rel="stylesheet"][href*="openui-styles.css"]');
+    if (existing) {
+      if (existing.sheet) {
+        _stylesLoaded = true;
+        return Promise.resolve(true);
+      }
+      return new Promise((resolve, reject) => {
+        existing.addEventListener("load", () => {
+          _stylesLoaded = true;
+          resolve(true);
+        }, { once: true });
+        existing.addEventListener("error", () => {
+          try { existing.remove(); } catch (_) {}
+          reject(new Error(`Failed to load OpenUI stylesheet: ${_OPENUI_STYLE_HREF}`));
+        }, { once: true });
+      });
+    }
+
+    return new Promise((resolve, reject) => {
+      const link = document.createElement("link");
+      link.rel = "stylesheet";
+      link.href = _OPENUI_STYLE_HREF;
+      link.setAttribute("data-hugur-openui-styles", "1");
+      link.addEventListener("load", () => {
+        _stylesLoaded = true;
+        resolve(true);
+      }, { once: true });
+      link.addEventListener("error", () => {
+        try { link.remove(); } catch (_) {}
+        reject(new Error(`Failed to load OpenUI stylesheet: ${_OPENUI_STYLE_HREF}`));
+      }, { once: true });
+
+      const styleCssLink = document.head.querySelector('link[rel="stylesheet"][href*="style.css"]');
+      if (styleCssLink && styleCssLink.parentNode === document.head) {
+        document.head.insertBefore(link, styleCssLink);
+      } else if (document.head.firstChild) {
+        document.head.insertBefore(link, document.head.firstChild);
+      } else {
+        document.head.appendChild(link);
+      }
+    });
+  }
+
+  function _loadOpenUIBundleScript() {
+    if (Host.isAvailable()) return Promise.resolve(true);
+    if (typeof document === "undefined" || !document.head) {
+      return Promise.reject(new Error("Document head unavailable for OpenUI bundle"));
+    }
+
+    return new Promise((resolve, reject) => {
+      const existing = document.querySelector('script[data-hugur-openui-bundle="1"]');
+      if (existing) {
+        try { existing.remove(); } catch (_) {}
+      }
+      const script = document.createElement("script");
+      script.src = _OPENUI_BUNDLE_SRC;
+      script.async = true;
+      script.setAttribute("data-hugur-openui-bundle", "1");
+      script.addEventListener("load", () => {
+        if (Host.isAvailable()) {
+          resolve(true);
+        } else {
+          try { script.remove(); } catch (_) {}
+          reject(new Error("OpenUI bundle loaded without initializing window.__HugurOpenUI"));
+        }
+      }, { once: true });
+      script.addEventListener("error", () => {
+        try { script.remove(); } catch (_) {}
+        reject(new Error(`Failed to load OpenUI bundle: ${_OPENUI_BUNDLE_SRC}`));
+      }, { once: true });
+      document.head.appendChild(script);
+    });
+  }
+
+  function _flushPendingMounts() {
+    const entries = Array.from(_pendingMounts.entries());
+    _pendingMounts.clear();
+    for (const [containerEl, latestOpts] of entries) {
+      if (!containerEl || containerEl.isConnected === false) continue;
+      Host.mountOrUpdate(containerEl, latestOpts);
+    }
+  }
+
+  function _renderPendingFallbacks() {
+    const entries = Array.from(_pendingMounts.entries());
+    _pendingMounts.clear();
+    for (const [containerEl, latestOpts] of entries) {
+      if (!containerEl || containerEl.isConnected === false) continue;
+      _renderFallback(containerEl, latestOpts);
+    }
+  }
+
   const Host = {
     isAvailable() {
       return !!(global.__HugurOpenUI && global.__HugurOpenUI.Renderer && global.__HugurOpenUI.createRoot);
+    },
+
+    ensureLoaded() {
+      if (this.isAvailable() && _stylesLoaded) {
+        return Promise.resolve(true);
+      }
+      if (_loadPromise) {
+        return _loadPromise;
+      }
+      _loadPromise = Promise.all([_loadOpenUIStylesheet(), _loadOpenUIBundleScript()]).then(
+        () => true,
+        (err) => {
+          _loadPromise = null;
+          throw err;
+        }
+      );
+      return _loadPromise;
     },
 
     parseHybridSegments,
@@ -345,20 +475,28 @@
 
     mountOrUpdate(containerEl, opts) {
       if (!containerEl) return false;
-      const OUI = global.__HugurOpenUI;
-      const normalizedResponse = stripScriptsMarker((opts && opts.response) || "");
-      if (!this.isAvailable()) {
-        // Fallback when bundle failed to load: render preformatted openui-lang source cleanly
-        if (containerEl._hugurFallbackResponse === normalizedResponse && containerEl.querySelector("pre.hugur-openui-source-pre")) {
-          return false;
+      if (!this.isAvailable() || (_loadPromise && !_stylesLoaded)) {
+        containerEl.classList.add("hugur-openui-slot");
+        _pendingMounts.set(containerEl, opts);
+        if (!_pendingFlushAttached) {
+          _pendingFlushAttached = true;
+          this.ensureLoaded().then(
+            () => {
+              _pendingFlushAttached = false;
+              _flushPendingMounts();
+            },
+            () => {
+              _pendingFlushAttached = false;
+              _renderPendingFallbacks();
+            }
+          );
         }
-        containerEl.innerHTML = `<pre class="hugur-openui-source-pre"></pre>`;
-        const pre = containerEl.querySelector("pre");
-        if (pre) pre.textContent = normalizedResponse;
-        containerEl._hugurFallbackResponse = normalizedResponse;
         return false;
       }
 
+      _pendingMounts.delete(containerEl);
+      const OUI = global.__HugurOpenUI;
+      const normalizedResponse = stripScriptsMarker((opts && opts.response) || "");
       const streamingFlag = !!(opts && opts.isStreaming);
       const themeMode = _currentThemeMode();
       let record = _mountedRoots.get(containerEl);
@@ -412,6 +550,7 @@
         ? [containerEl, ...containerEl.querySelectorAll(".hugur-openui-slot")]
         : [containerEl];
       for (const node of slots) {
+        _pendingMounts.delete(node);
         const record = _mountedRoots.get(node);
         if (record && record.reactRoot) {
           try {
