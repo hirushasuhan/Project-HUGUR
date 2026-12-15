@@ -262,6 +262,63 @@ class TestUpdaterSecurity(unittest.TestCase):
                 applied = check_and_apply_pending()
                 self.assertFalse(applied)
 
+    def _make_signed_desktop_release(
+        self,
+        td: str,
+        version: str,
+        files: dict,
+        trust_dir: Path,
+        zip_name: str = None,
+        embed_manifest: bool = True,
+    ):
+        """Helper: create a test Ed25519 trust.json + signed desktop release zip/manifest/sig."""
+        import hashlib
+        import zipfile
+        import ed25519_ref
+        from updater import MANIFEST, SIGNATURE, build_manifest
+
+        seed = bytes(range(32))  # TEST-ONLY key
+        pub = ed25519_ref.secret_to_public(seed)
+        const_sha = hashlib.sha256(b"test-constitution\n").hexdigest()
+        trust_dir.mkdir(parents=True, exist_ok=True)
+        (trust_dir / "trust.json").write_text(
+            json.dumps({
+                "keys": [{"id": "rel-test-1", "public_hex": pub.hex(), "revoked": False}],
+                "constitution_sha256": const_sha,
+            }),
+            encoding="utf-8",
+        )
+
+        stage = Path(td) / f"stage_{version}_{zip_name or 'pkg'}"
+        if stage.exists():
+            shutil.rmtree(stage)
+        stage.mkdir(parents=True, exist_ok=True)
+        encoded_files = {
+            rel: (content if isinstance(content, bytes) else content.encode("utf-8"))
+            for rel, content in files.items()
+        }
+        for rel, raw in encoded_files.items():
+            dst = stage / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_bytes(raw)
+
+        manifest_bytes = build_manifest(str(stage), "pai-desktop", version, const_sha)
+        sig_bytes = ed25519_ref.sign(seed, manifest_bytes)
+
+        manifest_path = Path(td) / f"manifest_{version}.json"
+        sig_path = Path(td) / f"manifest_{version}.sig"
+        manifest_path.write_bytes(manifest_bytes)
+        sig_path.write_bytes(sig_bytes)
+
+        zip_path = Path(td) / (zip_name or f"pai-payload-{version}-win-x64.zip")
+        with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
+            for rel, raw in encoded_files.items():
+                zf.writestr(rel, raw)
+            if embed_manifest:
+                zf.writestr(MANIFEST, manifest_bytes)
+                zf.writestr(SIGNATURE, sig_bytes)
+        return zip_path, manifest_path, sig_path, manifest_bytes, sig_bytes
+
     def test_apply_pending_update_ci_manifest_sha256_and_negative_controls(self):
         import hashlib
         import zipfile
@@ -270,78 +327,85 @@ class TestUpdaterSecurity(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             pai_dir = Path(td) / "Programs" / "PAI"
             (pai_dir / "ui").mkdir(parents=True, exist_ok=True)
-            (pai_dir / "ui" / "VERSION").write_text("1.5.0-beta.1", encoding="utf-8")
-            (pai_dir / "VERSION").write_text("1.5.0-beta.1", encoding="utf-8")
+            (pai_dir / "ui" / "VERSION").write_text("1.5.0", encoding="utf-8")
+            (pai_dir / "VERSION").write_text("1.5.0", encoding="utf-8")
 
-            good_zip = Path(td) / "pai-payload-1.5.0-beta.4-win-x64.zip"
-            with zipfile.ZipFile(good_zip, "w", zipfile.ZIP_DEFLATED) as zf:
-                zf.writestr("ui/index.html", "<html>updated</html>")
-                zf.writestr("research/thought_graph.py", "# updated research module\n")
-                zf.writestr("bridge_server.py", 'PAI_CURRENT_VERSION = "1.5.0-beta.4"\n')
-
-            good_sha = hashlib.sha256(good_zip.read_bytes()).hexdigest()
-            manifest_path = Path(td) / "manifest.json"
-            manifest_path.write_text(json.dumps({
+            unsigned_zip = Path(td) / "pai-payload-1.5.2-win-x64.zip"
+            with zipfile.ZipFile(unsigned_zip, "w", zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr("ui/index.html", "<html>unsigned</html>")
+            unsigned_sha = hashlib.sha256(unsigned_zip.read_bytes()).hexdigest()
+            unsigned_manifest = Path(td) / "unsigned_manifest.json"
+            unsigned_manifest.write_text(json.dumps({
                 "format": 1,
                 "product": "pai-desktop",
-                "version": "1.5.0-beta.4",
+                "version": "1.5.2",
                 "files": {
-                    good_zip.name: {"sha256": good_sha, "size": good_zip.stat().st_size}
+                    unsigned_zip.name: {"sha256": unsigned_sha, "size": unsigned_zip.stat().st_size}
                 },
             }), encoding="utf-8")
 
-            # 1. Negative control: wrong SHA-256 rejected fail-closed
+            # 1. Negative control: unsigned zip is REJECTED by default (PAI_REQUIRE_SIGNED_UPDATE unset)
             (pai_dir / "pending_update.json").write_text(json.dumps({
-                "target_version": "1.5.0-beta.4",
-                "staged_path": str(good_zip),
-                "manifest_path": str(manifest_path),
-                "expected_sha256": "0" * 64,
+                "target_version": "1.5.2",
+                "staged_path": str(unsigned_zip),
+                "manifest_path": str(unsigned_manifest),
+                "expected_sha256": unsigned_sha,
             }), encoding="utf-8")
-            with patch.dict(os.environ, {"LOCALAPPDATA": td}):
+            clean_env = {"LOCALAPPDATA": td}
+            with patch.dict(os.environ, clean_env, clear=False):
+                os.environ.pop("PAI_REQUIRE_SIGNED_UPDATE", None)
+                os.environ.pop("PAI_ALLOW_UNSIGNED_DEV_UPDATE", None)
                 self.assertFalse(check_and_apply_pending())
-            self.assertEqual((pai_dir / "VERSION").read_text(encoding="utf-8").strip(), "1.5.0-beta.1")
+            self.assertEqual((pai_dir / "VERSION").read_text(encoding="utf-8").strip(), "1.5.0")
 
-            # 2. Negative control: strict PAI_REQUIRE_SIGNED_UPDATE=1 rejects unsigned zip
-            (pai_dir / "pending_update.json").write_text(json.dumps({
-                "target_version": "1.5.0-beta.4",
-                "staged_path": str(good_zip),
-                "manifest_path": str(manifest_path),
-                "expected_sha256": good_sha,
-            }), encoding="utf-8")
-            with patch.dict(os.environ, {"LOCALAPPDATA": td, "PAI_REQUIRE_SIGNED_UPDATE": "1"}):
-                self.assertFalse(check_and_apply_pending())
-
-            # 3. Negative control: zip with '..' traversal rejected fail-closed
+            # 2. Negative control: zip with '..' traversal rejected fail-closed
             evil_zip = Path(td) / "evil.zip"
             with zipfile.ZipFile(evil_zip, "w", zipfile.ZIP_DEFLATED) as zf:
                 zf.writestr("../escape.txt", "pwn")
             evil_sha = hashlib.sha256(evil_zip.read_bytes()).hexdigest()
             (pai_dir / "pending_update.json").write_text(json.dumps({
-                "target_version": "1.5.0-beta.4",
+                "target_version": "1.5.2",
                 "staged_path": str(evil_zip),
                 "expected_sha256": evil_sha,
             }), encoding="utf-8")
             with patch.dict(os.environ, {"LOCALAPPDATA": td}):
                 self.assertFalse(check_and_apply_pending())
 
-            # 4. Positive control: valid CI archive + matching manifest SHA-256 installs & updates VERSION
+            # 3. Positive control: valid Ed25519-signed release installs into releases/<version>/
+            signed_zip, manifest_path, sig_path, _, _ = self._make_signed_desktop_release(
+                td,
+                version="1.5.2",
+                files={
+                    "ui/index.html": "<html>updated</html>",
+                    "research/thought_graph.py": "# updated research module\n",
+                    "bridge_server.py": 'PAI_CURRENT_VERSION = "1.5.2"\n',
+                },
+                trust_dir=pai_dir / "research",
+            )
             (pai_dir / "pending_update.json").write_text(json.dumps({
-                "target_version": "1.5.0-beta.4",
-                "staged_path": str(good_zip),
+                "target_version": "1.5.2",
+                "staged_path": str(signed_zip),
                 "manifest_path": str(manifest_path),
-                "expected_sha256": good_sha,
+                "signature_path": str(sig_path),
             }), encoding="utf-8")
             with patch.dict(os.environ, {"LOCALAPPDATA": td}):
+                os.environ.pop("PAI_REQUIRE_SIGNED_UPDATE", None)
                 self.assertTrue(check_and_apply_pending())
-            self.assertEqual((pai_dir / "VERSION").read_text(encoding="utf-8").strip(), "1.5.0-beta.4")
-            self.assertEqual((pai_dir / "ui" / "VERSION").read_text(encoding="utf-8").strip(), "1.5.0-beta.4")
-            self.assertTrue((pai_dir / "research" / "thought_graph.py").is_file())
+            slot_dir = pai_dir / "releases" / "1.5.2"
+            curr_doc = json.loads((pai_dir / "releases" / "current.json").read_text(encoding="utf-8"))
+            self.assertEqual(curr_doc["version"], "1.5.2")
+            self.assertEqual((slot_dir / "VERSION").read_text(encoding="utf-8").strip(), "1.5.2")
+            self.assertEqual((slot_dir / "ui" / "VERSION").read_text(encoding="utf-8").strip(), "1.5.2")
+            self.assertTrue((slot_dir / "research" / "thought_graph.py").is_file())
+            # Legacy flat root VERSION must not be modified in place
+            self.assertEqual((pai_dir / "VERSION").read_text(encoding="utf-8").strip(), "1.5.0")
 
-            # 5. Negative control: downgrade rollback rejected fail-closed after install
+            # 4. Negative control: downgrade rollback rejected fail-closed after install
             (pai_dir / "pending_update.json").write_text(json.dumps({
-                "target_version": "1.5.0-beta.1",
-                "staged_path": str(good_zip),
-                "expected_sha256": good_sha,
+                "target_version": "1.5.0",
+                "staged_path": str(signed_zip),
+                "manifest_path": str(manifest_path),
+                "signature_path": str(sig_path),
             }), encoding="utf-8")
             with patch.dict(os.environ, {"LOCALAPPDATA": td}):
                 self.assertFalse(check_and_apply_pending())
@@ -359,7 +423,7 @@ class TestUpdaterSecurity(unittest.TestCase):
         self.assertFalse(res["success"])
         self.assertIn("Blocked invalid GitHub repository", res["error"])
 
-        # Negative control 2: SSRF download URL (cloud metadata IP) fails closed via net_guard
+        # Negative control 2: SSRF download URL (cloud metadata IP) fails closed via trusted host / net_guard
         ssrf_mgr = bridge_server.PAIUpdateManager()
         dl_res = ssrf_mgr.start_download(
             target_version="9.9.9",
@@ -371,119 +435,129 @@ class TestUpdaterSecurity(unittest.TestCase):
         self.assertIn("Blocked unsafe update URL", ssrf_mgr.download_state["error_message"])
 
     def test_update_flow_download_stage_and_apply_to_hugur_dir(self):
-        import hashlib
-        import zipfile
-        from http.server import BaseHTTPRequestHandler
+        import io
         from desktop.apply_pending_update import check_and_apply_pending
 
         with tempfile.TemporaryDirectory() as td:
             hugur_dir = Path(td) / "Programs" / "HUGUR"
             (hugur_dir / "ui").mkdir(parents=True, exist_ok=True)
             (hugur_dir / "desktop" / "ui").mkdir(parents=True, exist_ok=True)
-            (hugur_dir / "ui" / "VERSION").write_text("1.5.1-beta.2", encoding="utf-8")
-            (hugur_dir / "VERSION").write_text("1.5.1-beta.2", encoding="utf-8")
+            (hugur_dir / "ui" / "VERSION").write_text("1.5.1", encoding="utf-8")
+            (hugur_dir / "VERSION").write_text("1.5.1", encoding="utf-8")
 
-            pkg_bytes_path = Path(td) / "pai-payload-1.5.2-win-x64.zip"
-            with zipfile.ZipFile(pkg_bytes_path, "w", zipfile.ZIP_DEFLATED) as zf:
-                zf.writestr("ui/index.html", "<html>HUGUR Studio v1.5.2</html>")
-                zf.writestr("ui/VERSION", "1.5.2")
-                zf.writestr("ui/assets/hugur-logo-512.png", b"\x89PNG\r\n\x1a\nfake")
-            pkg_bytes = pkg_bytes_path.read_bytes()
-            pkg_sha = hashlib.sha256(pkg_bytes).hexdigest()
-
-            manifest_bytes = json.dumps({
-                "format": 1,
-                "product": "pai-desktop",
-                "version": "1.5.2",
-                "files": {
-                    "pai-payload-1.5.2-win-x64.zip": {"sha256": pkg_sha, "size": len(pkg_bytes)}
+            pkg_path, _, _, manifest_bytes, sig_bytes = self._make_signed_desktop_release(
+                td,
+                version="1.5.2",
+                files={
+                    "ui/index.html": "<html>HUGUR Studio v1.5.2</html>",
+                    "ui/VERSION": "1.5.2",
+                    "ui/assets/hugur-logo-512.png": b"\x89PNG\r\n\x1a\nfake",
                 },
-            }).encode("utf-8")
+                trust_dir=hugur_dir / "research",
+                embed_manifest=False,
+            )
+            pkg_bytes = pkg_path.read_bytes()
 
-            class _MockUpdateHandler(BaseHTTPRequestHandler):
-                def do_GET(self):
-                    if self.path == "/manifest.json":
-                        self.send_response(200)
-                        self.send_header("Content-Type", "application/json")
-                        self.send_header("Content-Length", str(len(manifest_bytes)))
-                        self.end_headers()
-                        self.wfile.write(manifest_bytes)
-                    elif self.path == "/pai-payload-1.5.2-win-x64.zip":
-                        self.send_response(200)
-                        self.send_header("Content-Type", "application/zip")
-                        self.send_header("Content-Length", str(len(pkg_bytes)))
-                        self.end_headers()
-                        self.wfile.write(pkg_bytes)
-                    else:
-                        self.send_response(404)
-                        self.end_headers()
+            class _FakeResp:
+                def __init__(self, payload: bytes):
+                    self._bio = io.BytesIO(payload)
+                    self.headers = {"Content-Length": str(len(payload))}
 
-                def log_message(self, format, *args):
-                    pass
+                def read(self, n=-1):
+                    return self._bio.read(n)
 
-            srv = ThreadingHTTPServer(("127.0.0.1", 0), _MockUpdateHandler)
-            port = srv.server_address[1]
-            t = threading.Thread(target=srv.serve_forever, daemon=True)
-            t.start()
-            try:
-                mgr = bridge_server.PAIUpdateManager(current_version="1.5.1-beta.2")
-                with patch.object(mgr, "_validate_update_url", return_value=None):
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *args):
+                    return False
+
+            dl_url = "https://github.com/hirushasuhan/Project-HUGUR/releases/download/v1.5.2/pai-payload-1.5.2-win-x64.zip"
+            m_url = "https://github.com/hirushasuhan/Project-HUGUR/releases/download/v1.5.2/manifest.json"
+            s_url = "https://github.com/hirushasuhan/Project-HUGUR/releases/download/v1.5.2/manifest.sig"
+
+            def _fake_open(req, timeout=10.0):
+                u = req.full_url
+                if u == m_url:
+                    return _FakeResp(manifest_bytes)
+                if u == s_url:
+                    return _FakeResp(sig_bytes)
+                if u == dl_url:
+                    return _FakeResp(pkg_bytes)
+                raise AssertionError(f"Unexpected URL opened: {u}")
+
+            with patch.dict(os.environ, {"LOCALAPPDATA": td}):
+                os.environ.pop("PAI_REQUIRE_SIGNED_UPDATE", None)
+                mgr = bridge_server.PAIUpdateManager(current_version="1.5.1")
+                with patch.object(mgr, "_validate_update_url", return_value=None), \
+                     patch.object(mgr, "_open_trusted_release_url", side_effect=_fake_open):
                     res = mgr.start_download(
                         target_version="1.5.2",
-                        download_url=f"http://127.0.0.1:{port}/pai-payload-1.5.2-win-x64.zip",
-                        manifest_url=f"http://127.0.0.1:{port}/manifest.json",
+                        download_url=dl_url,
+                        manifest_url=m_url,
+                        signature_url=s_url,
                     )
                     self.assertTrue(res["success"])
                     mgr._download_thread.join(timeout=5.0)
-                self.assertEqual(mgr.download_state["status"], "ready")
-                self.assertEqual(mgr.download_state["expected_sha256"], pkg_sha)
+                    self.assertEqual(mgr.download_state["status"], "ready", mgr.download_state.get("error_message"))
+                    # manifest.json lists extracted files, not the zip itself, so expected_sha256 must NOT be self-blessed
+                    self.assertIsNone(mgr.download_state["expected_sha256"])
 
-                with patch.dict(os.environ, {"LOCALAPPDATA": td}), \
-                     patch.object(bridge_server.subprocess, "Popen") as mock_popen:
+                with patch.object(bridge_server.subprocess, "Popen") as mock_popen:
                     apply_res = mgr.apply_update()
                     self.assertTrue(apply_res["success"])
                     self.assertIn("HUGUR Studio", apply_res["message"])
                     self.assertTrue((hugur_dir / "pending_update.json").is_file())
                     self.assertTrue(mock_popen.called)
 
-                    applied = check_and_apply_pending()
-                    self.assertTrue(applied)
-                    self.assertEqual((hugur_dir / "VERSION").read_text(encoding="utf-8").strip(), "1.5.2")
-                    self.assertEqual((hugur_dir / "ui" / "VERSION").read_text(encoding="utf-8").strip(), "1.5.2")
-                    self.assertTrue((hugur_dir / "desktop" / "ui" / "assets" / "hugur-logo-512.png").is_file())
-            finally:
-                srv.shutdown()
-                srv.server_close()
+                applied = check_and_apply_pending()
+                self.assertTrue(applied)
+                slot_dir = hugur_dir / "releases" / "1.5.2"
+                curr_doc = json.loads((hugur_dir / "releases" / "current.json").read_text(encoding="utf-8"))
+                self.assertEqual(curr_doc["version"], "1.5.2")
+                self.assertEqual((slot_dir / "VERSION").read_text(encoding="utf-8").strip(), "1.5.2")
+                self.assertEqual((slot_dir / "ui" / "VERSION").read_text(encoding="utf-8").strip(), "1.5.2")
+                self.assertTrue((slot_dir / "ui" / "assets" / "hugur-logo-512.png").is_file())
+                # Legacy flat root files remain untouched
+                self.assertEqual((hugur_dir / "VERSION").read_text(encoding="utf-8").strip(), "1.5.1")
 
     def test_apply_pending_update_preserves_root_manifest_over_ui_manifest(self):
-        import hashlib
-        import zipfile
         from desktop.apply_pending_update import check_and_apply_pending
 
         with tempfile.TemporaryDirectory() as td:
             pai_dir = Path(td) / "Programs" / "PAI"
             (pai_dir / "ui").mkdir(parents=True, exist_ok=True)
-            (pai_dir / "VERSION").write_text("1.5.1-beta.1", encoding="utf-8")
+            (pai_dir / "VERSION").write_text("1.5.1", encoding="utf-8")
             (pai_dir / "index.html").write_text("<html>old flat</html>", encoding="utf-8")
             root_manifest = {"format": 1, "files": {"bin/pai-core.exe": {"sha256": "a" * 64, "size": 12}}}
             (pai_dir / "manifest.json").write_text(json.dumps(root_manifest), encoding="utf-8")
 
-            good_zip = Path(td) / "pai-desktop-1.5.2-win-x64.zip"
-            with zipfile.ZipFile(good_zip, "w", zipfile.ZIP_DEFLATED) as zf:
-                zf.writestr("ui/index.html", "<html>new</html>")
-                zf.writestr("ui/manifest.json", '{"name": "HUGUR Studio PWA"}')
-            good_sha = hashlib.sha256(good_zip.read_bytes()).hexdigest()
+            good_zip, manifest_path, sig_path, _, _ = self._make_signed_desktop_release(
+                td,
+                version="1.5.2",
+                files={
+                    "ui/index.html": "<html>new</html>",
+                    "ui/manifest.json": '{"name": "HUGUR Studio PWA"}',
+                },
+                trust_dir=pai_dir / "research",
+                zip_name="pai-desktop-1.5.2-win-x64.zip",
+                embed_manifest=False,
+            )
             (pai_dir / "pending_update.json").write_text(json.dumps({
                 "target_version": "1.5.2",
                 "staged_path": str(good_zip),
-                "expected_sha256": good_sha,
+                "manifest_path": str(manifest_path),
+                "signature_path": str(sig_path),
             }), encoding="utf-8")
             with patch.dict(os.environ, {"LOCALAPPDATA": td}):
+                os.environ.pop("PAI_REQUIRE_SIGNED_UPDATE", None)
                 self.assertTrue(check_and_apply_pending())
-            # ui/manifest.json must stay in ui/, never overwrite root ADR-005 manifest.json
+            # ui/manifest.json stays inside the new release slot ui/, never overwriting root ADR-005 manifest.json
             loaded_root = json.loads((pai_dir / "manifest.json").read_text(encoding="utf-8"))
             self.assertIn("bin/pai-core.exe", loaded_root.get("files", {}))
-            self.assertIn("HUGUR Studio PWA", (pai_dir / "ui" / "manifest.json").read_text(encoding="utf-8"))
+            slot_ui_manifest = pai_dir / "releases" / "1.5.2" / "ui" / "manifest.json"
+            self.assertIn("HUGUR Studio PWA", slot_ui_manifest.read_text(encoding="utf-8"))
+            self.assertNotIn("HUGUR Studio PWA", (pai_dir / "releases" / "1.5.2" / "manifest.json").read_text(encoding="utf-8"))
 
     def test_tauri_main_defers_bridge_spawn_and_passes_host_metadata(self):
         main_rs = (REPO_ROOT / "desktop" / "src-tauri" / "src" / "main.rs").read_text(encoding="utf-8")
@@ -576,16 +650,17 @@ class TestUpdaterSecurity(unittest.TestCase):
 
             def failing_write(src_stream, dst_path: Path, *args, **kwargs):
                 dst_resolved = dst_path.resolve()
-                if not any(part.startswith(".pai_update_tx_") for part in dst_resolved.parts):
-                    if dst_resolved == locked_target:
+                if ".staging-" in str(dst_resolved):
+                    if dst_resolved.name == "app.js":
                         lock_triggered["count"] += 1
                         raise PermissionError("Simulated file lock on app.js")
                     deployed_targets.append(dst_resolved.name)
                 return real_write(src_stream, dst_path, *args, **kwargs)
 
-            with patch.dict(os.environ, {"LOCALAPPDATA": td}), patch.object(
+            with patch.dict(os.environ, {"LOCALAPPDATA": td, "PAI_ALLOW_UNSIGNED_DEV_UPDATE": "1", "PAI_ENV": "test"}), patch.object(
                 apu, "_write_with_lock_retry", side_effect=failing_write
             ):
+                os.environ.pop("PAI_REQUIRE_SIGNED_UPDATE", None)
                 self.assertFalse(apu.check_and_apply_pending())
 
             # Confirm deployment actually wrote earlier files and hit the simulated lock on app.js
@@ -593,11 +668,12 @@ class TestUpdaterSecurity(unittest.TestCase):
             self.assertIn("new_feature.js", deployed_targets)
             self.assertEqual(lock_triggered["count"], 1)
 
-            # Previously overwritten file must be restored, newly created file removed, staging cleaned
+            # Active files and release slot must be untouched, staging cleaned
             self.assertEqual((pai_dir / "ui" / "index.html").read_text(encoding="utf-8"), "<html>old-index</html>")
             self.assertEqual((pai_dir / "ui" / "app.js").read_text(encoding="utf-8"), "// old-app")
             self.assertFalse((pai_dir / "ui" / "new_feature.js").exists())
-            self.assertEqual(list(pai_dir.glob(".pai_update_tx_*")), [])
+            self.assertFalse((pai_dir / "releases" / "1.5.2").exists())
+            self.assertEqual(list((pai_dir / "releases").glob(".staging-*")), [])
 
             # Version metadata and retry artifacts must remain intact
             self.assertEqual((pai_dir / "VERSION").read_text(encoding="utf-8").strip(), "1.5.1-beta.1")
@@ -608,12 +684,14 @@ class TestUpdaterSecurity(unittest.TestCase):
             self.assertTrue(good_zip.is_file())
 
             # Retry succeeds once the file lock is cleared
-            with patch.dict(os.environ, {"LOCALAPPDATA": td}):
+            with patch.dict(os.environ, {"LOCALAPPDATA": td, "PAI_ALLOW_UNSIGNED_DEV_UPDATE": "1", "PAI_ENV": "test"}):
+                os.environ.pop("PAI_REQUIRE_SIGNED_UPDATE", None)
                 self.assertTrue(apu.check_and_apply_pending())
-            self.assertEqual((pai_dir / "ui" / "index.html").read_text(encoding="utf-8"), "<html>new-index</html>")
-            self.assertEqual((pai_dir / "ui" / "app.js").read_text(encoding="utf-8"), "// new-app")
-            self.assertTrue((pai_dir / "ui" / "new_feature.js").is_file())
-            self.assertEqual((pai_dir / "VERSION").read_text(encoding="utf-8").strip(), "1.5.2")
+            slot_dir = pai_dir / "releases" / "1.5.2"
+            self.assertEqual((slot_dir / "ui" / "index.html").read_text(encoding="utf-8"), "<html>new-index</html>")
+            self.assertEqual((slot_dir / "ui" / "app.js").read_text(encoding="utf-8"), "// new-app")
+            self.assertTrue((slot_dir / "ui" / "new_feature.js").is_file())
+            self.assertEqual((slot_dir / "VERSION").read_text(encoding="utf-8").strip(), "1.5.2")
             self.assertFalse(pending_path.exists())
 
     def test_apply_and_restart_portable_teardown_windows_and_posix(self):
@@ -747,6 +825,174 @@ class TestUpdaterSecurity(unittest.TestCase):
                 self.assertTrue(apu._relaunch_application(pai_dir, None))
                 self.assertEqual(mock_popen.call_args.args[0], [str(win_exe)])
                 self.assertEqual(mock_popen.call_args.kwargs.get("creationflags"), 0x08000000 | 0x00000200)
+
+    def test_update_manager_rejects_unpinned_http_and_untrusted_hosts(self):
+        cases = [
+            ("http://127.0.0.1:8080/unsigned-update.zip", None, None),
+            ("http://localhost:8080/unsigned-update.zip", None, None),
+            ("http://github.com/hirushasuhan/Project-HUGUR/releases/download/v1.5.2/pkg.zip", None, None),
+            ("https://evil.example.com/pkg.zip", None, None),
+            (
+                "https://github.com/hirushasuhan/Project-HUGUR/releases/download/v1.5.2/pkg.zip",
+                "https://evil.example.com/manifest.json",
+                "https://github.com/hirushasuhan/Project-HUGUR/releases/download/v1.5.2/manifest.sig",
+            ),
+            (
+                "https://github.com/hirushasuhan/Project-HUGUR/releases/download/v1.5.2/pkg.zip",
+                "https://github.com/hirushasuhan/Project-HUGUR/releases/download/v1.5.2/manifest.json",
+                "http://127.0.0.1:8080/manifest.sig",
+            ),
+        ]
+        for dl_url, m_url, s_url in cases:
+            mgr = bridge_server.PAIUpdateManager()
+            with patch.object(mgr, "_validate_update_url", return_value=None):
+                res = mgr.start_download(
+                    target_version="9.9.9",
+                    download_url=dl_url,
+                    manifest_url=m_url,
+                    signature_url=s_url,
+                )
+                self.assertTrue(res["success"])
+                mgr._download_thread.join(timeout=3.0)
+                self.assertEqual(mgr.download_state["status"], "error", f"Expected error for {dl_url}")
+                self.assertIn("Blocked unsafe update URL", mgr.download_state["error_message"])
+
+    def test_update_manager_redirect_host_pinning(self):
+        mgr = bridge_server.PAIUpdateManager()
+        handler = bridge_server._PinnedReleaseRedirectHandler(mgr._validate_trusted_release_url)
+        orig_req = urllib.request.Request(
+            "https://github.com/hirushasuhan/Project-HUGUR/releases/download/v1.5.2/pkg.zip"
+        )
+        with patch.object(mgr, "_validate_update_url", return_value=None):
+            # Allowed GitHub CDN redirect targets
+            for good_target in (
+                "https://objects.githubusercontent.com/github-production-release-asset/123",
+                "https://release-assets.githubusercontent.com/github-production-release-asset/456",
+            ):
+                new_req = handler.redirect_request(orig_req, None, 302, "Found", {}, good_target)
+                self.assertEqual(new_req.full_url, good_target)
+
+            # Disallowed redirect targets (untrusted host, HTTP downgrade, loopback)
+            for bad_target in (
+                "https://evil.example.com/malicious.zip",
+                "http://objects.githubusercontent.com/downgrade.zip",
+                "http://127.0.0.1:8080/unsigned.zip",
+            ):
+                with self.assertRaises(ValueError):
+                    handler.redirect_request(orig_req, None, 302, "Found", {}, bad_target)
+
+    def test_update_manager_rejects_missing_manifest_sig_and_never_self_blesses_sha256(self):
+        import io
+        import zipfile
+
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("canary_update.txt", "unsigned payload")
+        unsigned_zip_bytes = buf.getvalue()
+
+        class _FakeResp:
+            def __init__(self, payload: bytes):
+                self._bio = io.BytesIO(payload)
+                self.headers = {"Content-Length": str(len(payload))}
+
+            def read(self, n=-1):
+                return self._bio.read(n)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        dl_url = "https://github.com/hirushasuhan/Project-HUGUR/releases/download/v9.9.9/unsigned.zip"
+        with tempfile.TemporaryDirectory() as td:
+            with patch.dict(os.environ, {"LOCALAPPDATA": td}):
+                mgr = bridge_server.PAIUpdateManager()
+                with patch.object(mgr, "_validate_update_url", return_value=None), \
+                     patch.object(mgr, "_open_trusted_release_url", return_value=_FakeResp(unsigned_zip_bytes)):
+                    res = mgr.start_download(target_version="9.9.9", download_url=dl_url)
+                    self.assertTrue(res["success"])
+                    mgr._download_thread.join(timeout=5.0)
+                self.assertEqual(mgr.download_state["status"], "error")
+                self.assertIsNone(mgr.download_state["expected_sha256"])
+                self.assertIsNone(mgr.download_state["staged_path"])
+                self.assertIn("missing manifest", mgr.download_state["error_message"].lower())
+
+    def test_update_manager_and_applicator_reject_invalid_target_version(self):
+        from desktop.apply_pending_update import check_and_apply_pending
+
+        bad_versions = [
+            "../evil",
+            "1.2.3\nINJECTED",
+            '1.2.3"; os.system("calc")',
+            "v1.2.3",
+            "",
+            "1.2.3-..",
+        ]
+        for bad_v in bad_versions:
+            mgr = bridge_server.PAIUpdateManager()
+            res = mgr.start_download(
+                target_version=bad_v,
+                download_url="https://github.com/hirushasuhan/Project-HUGUR/releases/download/v1.5.2/pkg.zip",
+            )
+            self.assertFalse(res["success"], f"Expected start_download to reject {bad_v!r}")
+            self.assertEqual(mgr.download_state["status"], "idle")
+            self.assertIsNone(mgr.download_state["target_version"])
+
+            with tempfile.TemporaryDirectory() as td:
+                pai_dir = Path(td) / "Programs" / "HUGUR"
+                pai_dir.mkdir(parents=True, exist_ok=True)
+                (pai_dir / "VERSION").write_text("1.5.1", encoding="utf-8")
+                (pai_dir / "pending_update.json").write_text(json.dumps({
+                    "target_version": bad_v,
+                    "is_simulated": True,
+                }), encoding="utf-8")
+                with patch.dict(os.environ, {"LOCALAPPDATA": td}):
+                    self.assertFalse(check_and_apply_pending(), f"Expected applicator to reject {bad_v!r}")
+                self.assertEqual((pai_dir / "VERSION").read_text(encoding="utf-8").strip(), "1.5.1")
+                self.assertFalse((pai_dir / "pending_update.json").exists())
+
+    def test_simulated_update_still_succeeds_with_valid_semver(self):
+        from desktop.apply_pending_update import check_and_apply_pending
+
+        with tempfile.TemporaryDirectory() as td:
+            hugur_dir = Path(td) / "Programs" / "HUGUR"
+            (hugur_dir / "ui").mkdir(parents=True, exist_ok=True)
+            (hugur_dir / "VERSION").write_text("1.5.1", encoding="utf-8")
+            (hugur_dir / "pending_update.json").write_text(json.dumps({
+                "target_version": "1.5.4",
+                "staged_path": str(hugur_dir / "releases" / "v1.5.4"),
+                "is_simulated": True,
+            }), encoding="utf-8")
+            with patch.dict(os.environ, {"LOCALAPPDATA": td}):
+                os.environ.pop("PAI_REQUIRE_SIGNED_UPDATE", None)
+                self.assertTrue(check_and_apply_pending())
+            curr_doc = json.loads((hugur_dir / "releases" / "current.json").read_text(encoding="utf-8"))
+            self.assertEqual(curr_doc["version"], "1.5.4")
+            self.assertEqual((hugur_dir / "releases" / "1.5.4" / "VERSION").read_text(encoding="utf-8").strip(), "1.5.4")
+
+    def test_update_manager_verify_staged_rejects_spoofed_zip_bomb(self):
+        spoofed_zip_bytes = _build_spoofed_zip([
+            ("manifest.json", b'{"format":1,"version":"9.9.9","files":{}}', None),
+            ("manifest.sig", b"A" * 64, None),
+            ("ui/app.js", b"Z" * (512 * 1024), 100),
+        ])
+        with tempfile.TemporaryDirectory() as td:
+            hugur_dir = Path(td) / "Programs" / "HUGUR"
+            trust_dir = hugur_dir / "research"
+            trust_dir.mkdir(parents=True, exist_ok=True)
+            (trust_dir / "trust.json").write_text(
+                json.dumps({"keys": [], "constitution_sha256": "0" * 64}),
+                encoding="utf-8",
+            )
+            pkg_path = Path(td) / "spoofed_staged.zip"
+            pkg_path.write_bytes(spoofed_zip_bytes)
+
+            with patch.dict(os.environ, {"LOCALAPPDATA": td}), \
+                 patch.object(bridge_server, "_MAX_UPDATE_ZIP_BYTES", 128 * 1024):
+                mgr = bridge_server.PAIUpdateManager(current_version="1.5.1")
+                with self.assertRaises((ValueError, zipfile.BadZipFile)):
+                    mgr._verify_staged_release_signature(str(pkg_path), None, None)
 
 
 class TestUIAndCSPSecurity(unittest.TestCase):
@@ -1571,6 +1817,406 @@ class TestProjectFileWorkspaceBoundsAndSecretFiltering(unittest.TestCase):
         )
         self.assertEqual(status_save, 403)
         self.assertEqual((self.reg_dir / "hello.txt").read_text(encoding="utf-8"), "hello world\n")
+
+
+class TestWorkspaceGuardsAndSensitiveRoutes(unittest.TestCase):
+    """Centralized workspace allowlist, secret filtering, validate_path, and antigravity confirm guards."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), PAIBridgeHandler)
+        cls.port = cls.server.server_address[1]
+        cls.base_url = f"http://127.0.0.1:{cls.port}"
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    def _request_json(self, method: str, path: str, body: dict | None = None, headers: dict | None = None):
+        hdrs = {"X-PAI-Token": PAI_BRIDGE_TOKEN}
+        data = None
+        if body is not None:
+            hdrs["Content-Type"] = "application/json"
+            data = json.dumps(body).encode("utf-8")
+        if headers:
+            hdrs.update(headers)
+        req = urllib.request.Request(f"{self.base_url}{path}", data=data, headers=hdrs, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                return resp.status, json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as err:
+            raw = err.read().decode("utf-8", errors="replace")
+            try:
+                parsed = json.loads(raw)
+            except Exception:
+                parsed = {"raw": raw}
+            return err.code, parsed
+
+    def test_project_files_blocks_unregistered_and_hides_secrets(self):
+        with tempfile.TemporaryDirectory() as td_reg, tempfile.TemporaryDirectory() as td_unreg:
+            reg = Path(td_reg)
+            unreg = Path(td_unreg)
+            (reg / "main.py").write_text("print('hello')\n", encoding="utf-8")
+            (reg / ".env").write_text("APP_MODE=dev\n", encoding="utf-8")
+            (reg / "credentials.json").write_text("{}\n", encoding="utf-8")
+            (unreg / "secret_host.txt").write_text("host data\n", encoding="utf-8")
+
+            fake_projects = {"active_project": str(reg), "projects": [{"name": "RegApp", "path": str(reg)}]}
+            fake_cf = MagicMock()
+            fake_cf.list_folders.return_value = []
+
+            with patch.object(bridge_server, "load_projects_data", return_value=fake_projects), \
+                 patch.object(bridge_server, "_connected_folders_mgr", fake_cf):
+                # Negative control: unregistered host path returns 403
+                st_unreg, d_unreg = self._request_json(
+                    "GET", f"/api/projects/files?path={urllib.parse.quote(str(unreg))}"
+                )
+                self.assertEqual(st_unreg, 403)
+                self.assertEqual(d_unreg.get("files"), [])
+
+                # Positive control: registered project lists clean files and hides secret files
+                st_reg, d_reg = self._request_json(
+                    "GET", f"/api/projects/files?path={urllib.parse.quote(str(reg))}"
+                )
+                self.assertEqual(st_reg, 200)
+                names = [f["name"] for f in d_reg.get("files", [])]
+                self.assertIn("main.py", names)
+                self.assertNotIn(".env", names)
+                self.assertNotIn("credentials.json", names)
+
+    def test_project_file_content_blocks_unregistered_secrets_and_reads_valid(self):
+        # Construct secret dynamically at runtime so repo secret scanner stays clean
+        fake_gh_token = "ghp_" + ("A1b2C3d4E5f6" * 3)
+        with tempfile.TemporaryDirectory() as td_reg, tempfile.TemporaryDirectory() as td_unreg:
+            reg = Path(td_reg)
+            unreg = Path(td_unreg)
+            (reg / "app.py").write_text("x = 1 + 1\n", encoding="utf-8")
+            (reg / ".env").write_text("ENV_VAL=1\n", encoding="utf-8")
+            (reg / "leaked.txt").write_text(f"token={fake_gh_token}\n", encoding="utf-8")
+            (unreg / "outside.txt").write_text("outside\n", encoding="utf-8")
+
+            fake_projects = {"active_project": str(reg), "projects": [{"name": "RegApp", "path": str(reg)}]}
+            fake_cf = MagicMock()
+            fake_cf.list_folders.return_value = []
+
+            with patch.object(bridge_server, "load_projects_data", return_value=fake_projects), \
+                 patch.object(bridge_server, "_connected_folders_mgr", fake_cf):
+                # Unregistered workspace -> 403
+                st1, _ = self._request_json(
+                    "GET",
+                    f"/api/projects/file/content?path={urllib.parse.quote(str(unreg))}&file=outside.txt",
+                )
+                self.assertEqual(st1, 403)
+
+                # Secret filename (.env) -> 403
+                st2, _ = self._request_json(
+                    "GET",
+                    f"/api/projects/file/content?path={urllib.parse.quote(str(reg))}&file=.env",
+                )
+                self.assertEqual(st2, 403)
+
+                # Embedded secret content -> 403 and never returns raw secret value
+                st3, d3 = self._request_json(
+                    "GET",
+                    f"/api/projects/file/content?path={urllib.parse.quote(str(reg))}&file=leaked.txt",
+                )
+                self.assertEqual(st3, 403)
+                self.assertNotIn(fake_gh_token, json.dumps(d3))
+
+                # Path traversal -> 403
+                st4, _ = self._request_json(
+                    "GET",
+                    f"/api/projects/file/content?path={urllib.parse.quote(str(reg))}&file=../outside.txt",
+                )
+                self.assertEqual(st4, 403)
+
+                # Valid file in registered workspace -> 200
+                st_ok, d_ok = self._request_json(
+                    "GET",
+                    f"/api/projects/file/content?path={urllib.parse.quote(str(reg))}&file=app.py",
+                )
+                self.assertEqual(st_ok, 200)
+                self.assertEqual(d_ok.get("content"), "x = 1 + 1\n")
+
+    def test_project_file_save_blocks_unregistered_secrets_and_writes_valid(self):
+        fake_gh_token = "ghp_" + ("Z9y8X7w6V5u4" * 3)
+        with tempfile.TemporaryDirectory() as td_reg, tempfile.TemporaryDirectory() as td_unreg:
+            reg = Path(td_reg)
+            unreg = Path(td_unreg)
+
+            fake_projects = {"active_project": str(reg), "projects": [{"name": "RegApp", "path": str(reg)}]}
+            fake_cf = MagicMock()
+            fake_cf.list_folders.return_value = []
+
+            with patch.object(bridge_server, "load_projects_data", return_value=fake_projects), \
+                 patch.object(bridge_server, "_connected_folders_mgr", fake_cf):
+                # Unregistered workspace -> 403 and no write on disk
+                st1, _ = self._request_json(
+                    "POST",
+                    "/api/projects/file/save",
+                    {"path": str(unreg), "file": "pwn.txt", "content": "nope"},
+                )
+                self.assertEqual(st1, 403)
+                self.assertFalse((unreg / "pwn.txt").exists())
+
+                # Secret filename -> 403 and no write on disk
+                st2, _ = self._request_json(
+                    "POST",
+                    "/api/projects/file/save",
+                    {"path": str(reg), "file": ".env", "content": "FOO=bar\n"},
+                )
+                self.assertEqual(st2, 403)
+                self.assertFalse((reg / ".env").exists())
+
+                # Embedded secret content -> 403 and no write on disk
+                st3, d3 = self._request_json(
+                    "POST",
+                    "/api/projects/file/save",
+                    {"path": str(reg), "file": "notes.txt", "content": f"key = {fake_gh_token}\n"},
+                )
+                self.assertEqual(st3, 403)
+                self.assertFalse((reg / "notes.txt").exists())
+                self.assertNotIn(fake_gh_token, json.dumps(d3))
+
+                # Valid edit in registered workspace -> 200 and persisted
+                st_ok, d_ok = self._request_json(
+                    "POST",
+                    "/api/projects/file/save",
+                    {"path": str(reg), "file": "src/hello.py", "content": "def greet():\n    return 'hi'\n"},
+                )
+                self.assertEqual(st_ok, 200)
+                self.assertTrue(d_ok.get("success"))
+                self.assertEqual((reg / "src" / "hello.py").read_text(encoding="utf-8"), "def greet():\n    return 'hi'\n")
+
+    def test_validate_path_blocks_unregistered_and_requires_explicit_create_confirm(self):
+        with tempfile.TemporaryDirectory() as td_reg, tempfile.TemporaryDirectory() as td_unreg:
+            reg = Path(td_reg)
+            unreg_new = Path(td_unreg) / "should_not_exist"
+            reg_sub = reg / "new_subdir"
+
+            fake_projects = {"active_project": str(reg), "projects": [{"name": "RegApp", "path": str(reg)}]}
+            fake_cf = MagicMock()
+            fake_cf.list_folders.return_value = []
+
+            with patch.object(bridge_server, "load_projects_data", return_value=fake_projects), \
+                 patch.object(bridge_server, "_connected_folders_mgr", fake_cf):
+                # Unregistered path -> 403 and does NOT create directory
+                st1, d1 = self._request_json(
+                    "POST",
+                    "/api/projects/validate_path",
+                    {"path": str(unreg_new), "create": True, "confirm": True},
+                )
+                self.assertEqual(st1, 403)
+                self.assertFalse(d1.get("success"))
+                self.assertFalse(unreg_new.exists())
+
+                # Registered workspace non-existent subdir without creation -> validates without makedirs
+                st2, d2 = self._request_json(
+                    "POST",
+                    "/api/projects/validate_path",
+                    {"path": str(reg_sub)},
+                )
+                self.assertEqual(st2, 200)
+                self.assertTrue(d2.get("success"))
+                self.assertFalse(d2.get("exists"))
+                self.assertFalse(d2.get("created"))
+                self.assertFalse(reg_sub.exists())
+
+                # create=True without confirm=True -> 403 and no directory created
+                st3, _ = self._request_json(
+                    "POST",
+                    "/api/projects/validate_path",
+                    {"path": str(reg_sub), "create": True},
+                )
+                self.assertEqual(st3, 403)
+                self.assertFalse(reg_sub.exists())
+
+                # Explicit create=True + confirm=True under registered root -> 200 and creates directory
+                st4, d4 = self._request_json(
+                    "POST",
+                    "/api/projects/validate_path",
+                    {"path": str(reg_sub), "create": True, "confirm": True},
+                )
+                self.assertEqual(st4, 200)
+                self.assertTrue(d4.get("success"))
+                self.assertTrue(d4.get("created"))
+                self.assertTrue(reg_sub.is_dir())
+
+    def test_antigravity_run_fails_closed_without_confirm_and_enforces_workspace_scope(self):
+        with tempfile.TemporaryDirectory() as td_reg, tempfile.TemporaryDirectory() as td_unreg:
+            reg = Path(td_reg)
+            unreg = Path(td_unreg)
+            fake_projects = {"active_project": str(reg), "projects": [{"name": "RegApp", "path": str(reg)}]}
+            fake_cf = MagicMock()
+            fake_cf.list_folders.return_value = []
+
+            with patch.object(bridge_server, "load_projects_data", return_value=fake_projects), \
+                 patch.object(bridge_server, "_connected_folders_mgr", fake_cf), \
+                 patch.object(bridge_server, "ensure_ollama_server", return_value=True), \
+                 patch.object(bridge_server._agent_executor, "submit") as mock_submit:
+                # Omitted confirm, False, string "true", and integer 1 must all fail closed with 403
+                for bad_payload in (
+                    {"task": "Refactor module", "project_path": str(reg)},
+                    {"task": "Refactor module", "project_path": str(reg), "confirm": False},
+                    {"task": "Refactor module", "project_path": str(reg), "confirm": "true"},
+                    {"task": "Refactor module", "project_path": str(reg), "confirm": 1},
+                ):
+                    st, _ = self._request_json("POST", "/api/antigravity/run", bad_payload)
+                    self.assertEqual(st, 403, f"Expected 403 for payload {bad_payload}")
+                mock_submit.assert_not_called()
+
+                # Unregistered project_path with confirm=True must fail closed with 403
+                st_unreg, _ = self._request_json(
+                    "POST",
+                    "/api/antigravity/run",
+                    {"task": "Refactor module", "project_path": str(unreg), "confirm": True},
+                )
+                self.assertEqual(st_unreg, 403)
+                mock_submit.assert_not_called()
+
+                # Confirmed run with registered project_path succeeds and submits background job
+                st_ok, d_ok = self._request_json(
+                    "POST",
+                    "/api/antigravity/run",
+                    {"task": "Refactor module", "project_path": str(reg), "confirm": True},
+                )
+                self.assertEqual(st_ok, 200)
+                self.assertTrue(d_ok.get("success"))
+                mock_submit.assert_called_once()
+
+    def test_app_js_antigravity_prompts_confirm_and_sends_confirm_true(self):
+        app_js = (REPO_ROOT / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
+        m = re.search(r"function setupAntigravity\(\)\s*\{[\s\S]*?\n\}", app_js)
+        self.assertIsNotNone(m, "setupAntigravity() not found in desktop/ui/app.js")
+        fn_body = m.group(0)
+        self.assertIn("showPaiConfirm", fn_body)
+        self.assertIn("confirm: true", fn_body)
+
+    def test_connected_folder_membership_and_symlink_rejection(self):
+        with tempfile.TemporaryDirectory() as td_cf, tempfile.TemporaryDirectory() as td_outside:
+            cf_dir = Path(td_cf)
+            out_dir = Path(td_outside)
+            (cf_dir / "readme.txt").write_text("connected folder ok\n", encoding="utf-8")
+            (out_dir / "secret.txt").write_text("outside data\n", encoding="utf-8")
+
+            fake_projects = {"active_project": "", "projects": []}
+            fake_folder = MagicMock()
+            fake_folder.host_path = str(cf_dir)
+            fake_cf = MagicMock()
+            fake_cf.list_folders.return_value = [fake_folder]
+
+            with patch.object(bridge_server, "load_projects_data", return_value=fake_projects), \
+                 patch.object(bridge_server, "_connected_folders_mgr", fake_cf):
+                # Positive control: connected folder is recognized by workspace_guard
+                st_ok, d_ok = self._request_json(
+                    "GET",
+                    f"/api/projects/file/content?path={urllib.parse.quote(str(cf_dir))}&file=readme.txt",
+                )
+                self.assertEqual(st_ok, 200)
+                self.assertEqual(d_ok.get("content"), "connected folder ok\n")
+
+                # Negative control: symlink inside connected folder pointing outside is rejected with 403
+                link_path = cf_dir / "escape.txt"
+                try:
+                    os.symlink(str(out_dir / "secret.txt"), str(link_path))
+                except (OSError, NotImplementedError):
+                    self.skipTest("Symlinks not supported on this user/platform")
+
+                st_list, d_list = self._request_json(
+                    "GET",
+                    f"/api/projects/files?path={urllib.parse.quote(str(cf_dir))}",
+                )
+                self.assertEqual(st_list, 200)
+                self.assertNotIn("escape.txt", [f["name"] for f in d_list.get("files", [])])
+
+                st_read, _ = self._request_json(
+                    "GET",
+                    f"/api/projects/file/content?path={urllib.parse.quote(str(cf_dir))}&file=escape.txt",
+                )
+                self.assertEqual(st_read, 403)
+
+                st_save, _ = self._request_json(
+                    "POST",
+                    "/api/projects/file/save",
+                    {"path": str(cf_dir), "file": "escape.txt", "content": "overwrite"},
+                )
+                self.assertEqual(st_save, 403)
+                self.assertEqual((out_dir / "secret.txt").read_text(encoding="utf-8"), "outside data\n")
+
+
+class TestBridgeRouteSecurityAudit(unittest.TestCase):
+    """CI route-coverage audit: ensures security-sensitive /api/* routes have auth and automated guard tests."""
+
+    SECURITY_SENSITIVE_ROUTES = {
+        ("GET", "/api/projects/files"),
+        ("GET", "/api/projects/file/content"),
+        ("POST", "/api/projects/file/save"),
+        ("POST", "/api/projects/validate_path"),
+        ("POST", "/api/desktop/open_preview"),
+        ("POST", "/api/antigravity/run"),
+    }
+
+    SENSITIVE_PREFIXES = (
+        "/api/projects/file",
+        "/api/projects/validate_path",
+        "/api/desktop/open_preview",
+        "/api/antigravity/",
+    )
+
+    @classmethod
+    def setUpClass(cls):
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), PAIBridgeHandler)
+        cls.port = cls.server.server_address[1]
+        cls.base_url = f"http://127.0.0.1:{cls.port}"
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    def test_all_security_sensitive_routes_are_audited_and_covered_by_tests(self):
+        bridge_src = (REPO_ROOT / "desktop" / "bridge_server.py").read_text(encoding="utf-8")
+        discovered_api_routes = set(re.findall(r'path\s*(?:==|in\s*\([^)]*)\s*"(/api/[a-zA-Z0-9_/\-]+)"', bridge_src))
+        # Also include all literal "/api/..." strings in route dispatch blocks
+        discovered_api_routes |= set(re.findall(r'"(/api/[a-zA-Z0-9_/\-]+)"', bridge_src))
+        self.assertGreaterEqual(len(discovered_api_routes), 150, "Expected full /api/* route table in bridge_server.py")
+
+        # 1. Verify any route matching sensitive prefixes is registered in SECURITY_SENSITIVE_ROUTES
+        audited_paths = {route for _method, route in self.SECURITY_SENSITIVE_ROUTES}
+        sensitive_discovered = {
+            r for r in discovered_api_routes
+            if any(r.startswith(pref) for pref in self.SENSITIVE_PREFIXES)
+        }
+        missing_from_audit = sensitive_discovered - audited_paths
+        self.assertEqual(
+            missing_from_audit,
+            set(),
+            f"Security-sensitive /api/* routes missing from CI route audit: {sorted(missing_from_audit)}",
+        )
+
+        # 2. Verify every audited route is explicitly referenced in security test suites
+        test_corpus = (
+            (REPO_ROOT / "research" / "tests" / "test_desktop_security.py").read_text(encoding="utf-8")
+            + "\n"
+            + (REPO_ROOT / "research" / "tests" / "test_virtual_office_and_scheduler.py").read_text(encoding="utf-8")
+        )
+        for _method, route in sorted(self.SECURITY_SENSITIVE_ROUTES):
+            self.assertIn(route, test_corpus, f"Audited route {route} has no guard test reference")
+
+    def test_all_security_sensitive_routes_reject_unauthenticated_requests_with_403(self):
+        for method, route in sorted(self.SECURITY_SENSITIVE_ROUTES):
+            data = json.dumps({}).encode("utf-8") if method == "POST" else None
+            headers = {"Content-Type": "application/json"} if method == "POST" else {}
+            req = urllib.request.Request(f"{self.base_url}{route}", data=data, headers=headers, method=method)
+            with self.assertRaises(urllib.error.HTTPError, msg=f"Unauthenticated {method} {route} must return 403") as ctx:
+                urllib.request.urlopen(req, timeout=5)
+            self.assertEqual(ctx.exception.code, 403, f"Unauthenticated {method} {route} returned {ctx.exception.code}")
+            ctx.exception.close()
 
 
 def _build_spoofed_zip(entries: list[tuple[str, bytes, int | None]]) -> bytes:
