@@ -3249,6 +3249,7 @@
   }
 
   .hugur-aux-drawer-title {
+    margin: 0;
     font-size: var(--text-xs);
     font-weight: 700;
     font-family: var(--font-mono);
@@ -3306,13 +3307,32 @@
     text-align: right;
   }
 
+  .hw-meter-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
   .hw-meter-track {
     width: 100%;
+    flex: 1;
     height: 6px;
     border-radius: 3px;
     background: var(--border-subtle);
     overflow: hidden;
   }
+
+  .hw-meter-status {
+    font-family: var(--font-mono);
+    font-size: var(--text-2xs);
+    font-weight: 600;
+    min-width: 56px;
+    text-align: right;
+    color: var(--text-muted);
+  }
+
+  .hw-meter-status.warn { color: var(--accent-amber); }
+  .hw-meter-status.danger { color: var(--accent-red); }
 
   .hw-meter-fill {
     height: 100%;
@@ -3322,6 +3342,13 @@
 
   .hw-meter-fill.warn { background: var(--accent-amber); }
   .hw-meter-fill.danger { background: var(--accent-red); }
+
+  .hw-fit-rows-list,
+  .hw-slots-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
 
   .hw-advisory-banner {
     font-size: var(--text-xs);

@@ -1,11 +1,9 @@
 /* ==========================================================================
    HUGUR Studio — Ordered CSS Cascade Layer Manifest
    Modules are loaded via <link> in index.html / splash.html and governed by
-   Stylelint (.stylelintrc.json). Vendor OpenUI styles are imported into the
-   low-precedence openui-base layer so @layer openui overrides cleanly via
-   cascade layer ordering.
+   Stylelint (.stylelintrc.json). Vendor OpenUI styles are lazy-loaded on
+   demand by openui_host.js before style.css, and openui_theme.css follows
+   style.css to override vendor styles cleanly without !important.
    ========================================================================== */
 
 @layer tokens, reset, openui-base, layout, components, views, openui, utilities;
-
-@import url("assets/openui/openui-styles.css?v=20261210") layer(openui-base);

@@ -751,6 +751,31 @@
     border-color: var(--accent-green);
     color: var(--accent-green);
   }
+  .header-update-pill.tone-verified {
+    border-color: var(--status-success-border);
+    background: var(--status-success-bg);
+    color: var(--status-success-fg);
+  }
+  .header-update-pill.tone-warn {
+    border-color: var(--status-warn-border);
+    background: var(--status-warn-bg);
+    color: var(--status-warn-fg);
+  }
+  .header-update-pill.tone-simulated {
+    border-color: var(--status-info-border);
+    background: var(--status-info-bg);
+    color: var(--text-main);
+  }
+  .badge-warn {
+    background: var(--status-warn-bg);
+    color: var(--status-warn-fg);
+    border: 1px solid var(--status-warn-border);
+  }
+  .badge-info {
+    background: var(--status-info-bg);
+    color: var(--text-main);
+    border: 1px solid var(--border-strong);
+  }
   #header-update-text {
     white-space: nowrap;
     font-size: var(--text-xs);
