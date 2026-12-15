@@ -326,6 +326,10 @@ fn spawn_bridge_daemon() -> (Option<Child>, u16, String) {
     cmd.arg("--port");
     cmd.arg("0");
     cmd.env("PAI_BRIDGE_TOKEN", &token);
+    cmd.env("HUGUR_APP_PID", std::process::id().to_string());
+    if let Ok(exe) = std::env::current_exe() {
+        cmd.env("HUGUR_APP_EXE", exe);
+    }
 
     if let Some(script_dir) = script.parent() {
         cmd.current_dir(script_dir);
@@ -379,8 +383,6 @@ fn spawn_bridge_daemon() -> (Option<Child>, u16, String) {
 }
 
 fn main() {
-    let (bridge_proc, port, token) = spawn_bridge_daemon();
-
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             let state = app.state::<AppState>();
@@ -398,10 +400,10 @@ fn main() {
             }
         }))
         .manage(AppState {
-            bridge_child: Mutex::new(bridge_proc),
+            bridge_child: Mutex::new(None),
             close_to_tray: Mutex::new(true),
-            bridge_port: Mutex::new(port),
-            bridge_token: Mutex::new(token),
+            bridge_port: Mutex::new(0),
+            bridge_token: Mutex::new(String::new()),
             main_revealed: AtomicBool::new(false),
         })
         .invoke_handler(tauri::generate_handler![
@@ -418,6 +420,19 @@ fn main() {
             app_window_exit
         ])
         .setup(|app| {
+            let (bridge_proc, port, token) = spawn_bridge_daemon();
+            {
+                let state = app.state::<AppState>();
+                if let Ok(mut child_lock) = state.bridge_child.lock() {
+                    *child_lock = bridge_proc;
+                }
+                if let Ok(mut port_lock) = state.bridge_port.lock() {
+                    *port_lock = port;
+                }
+                if let Ok(mut token_lock) = state.bridge_token.lock() {
+                    *token_lock = token;
+                }
+            }
             if let Some(window) = app.get_webview_window("main") {
                 apply_native_titlebar_theme(&window, true);
             }
