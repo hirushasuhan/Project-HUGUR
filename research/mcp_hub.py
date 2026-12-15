@@ -633,27 +633,23 @@ class MCPHubManager:
         else:
             parsed_tokens = mcp_client.parse_mcp_command_string(cmd_or_url, allow_unpinned=allow_unpinned)
             tokens, extra_env = self._build_runtime_env_and_args(cfg, parsed_tokens, secret_val)
-            if secret_val and extra_env:
-                # Explicitly scrub host env first, then bind only the vault-retrieved credential once
-                base_env = mcp_client.build_safe_mcp_env({})
-                base_env.update(extra_env)
-                req = ToolRequest("mcp_connect", Risk.DESTRUCTIVE, json.dumps(tokens)[:200], False, "spawning MCP with vaulted secret")
-                if not bool(approver(req)):
-                    raise PermissionDenied("MCP launch with vaulted secret declined")
-                import subprocess as _sp
-                transport = mcp_client.StdioMCPTransport.__new__(mcp_client.StdioMCPTransport)
-                transport.command = tokens
-                transport._req_id = 0
-                transport._lock = threading.Lock()
-                transport._proc = _sp.Popen(
-                    tokens,
-                    stdin=_sp.PIPE,
-                    stdout=_sp.PIPE,
-                    stderr=_sp.PIPE,
-                    text=True,
-                    encoding="utf-8",
-                    bufsize=1,
-                    env=base_env,
+            is_github_mcp = (
+                "github" in name.lower()
+                or any("github" in tok.lower() for tok in tokens)
+            )
+            secret_env_var = str(
+                cfg.get("secret_env_var") or ("GITHUB_PERSONAL_ACCESS_TOKEN" if is_github_mcp else "")
+            ).strip()
+            if secret_val and secret_env_var and secret_env_var in extra_env:
+                non_secret_env = {k: v for k, v in extra_env.items() if k != secret_env_var}
+                vaulted_only = {secret_env_var: extra_env[secret_env_var]}
+                transport = mcp_client.StdioMCPTransport(
+                    command=tokens,
+                    env=non_secret_env or None,
+                    vaulted_env=vaulted_only,
+                    confirm=approver,
+                    allow_unpinned=allow_unpinned,
+                    require_confirmation=True,
                 )
             else:
                 transport = mcp_client.StdioMCPTransport(
@@ -674,12 +670,24 @@ class MCPHubManager:
             client.close()
             raise
 
+        old_hub: Optional[mcp_client.MCPClient] = None
+        old_reg: Optional[mcp_client.MCPClient] = None
         with self._lock:
-            old = self._clients.pop(name, None)
-            if old is not None:
-                old.close()
+            existing_hub = self._clients.get(name)
+            if existing_hub is not None and existing_hub is not client:
+                old_hub = existing_hub
             self._clients[name] = client
-            mcp_client.MCPRegistry._servers[name] = client
+            with mcp_client.MCPRegistry._lock:
+                existing_reg = mcp_client.MCPRegistry._servers.get(name)
+                if existing_reg is not None and existing_reg is not client and existing_reg is not old_hub:
+                    old_reg = existing_reg
+                mcp_client.MCPRegistry._servers[name] = client
+        for old_client in (old_hub, old_reg):
+            if old_client is not None:
+                try:
+                    old_client.close()
+                except Exception:
+                    pass
 
         return {
             "name": name,
@@ -695,15 +703,51 @@ class MCPHubManager:
     def disconnect_server(self, name: str) -> None:
         with self._lock:
             old = self._clients.pop(name, None)
-            mcp_client.MCPRegistry._servers.pop(name, None)
+            with mcp_client.MCPRegistry._lock:
+                reg_old = mcp_client.MCPRegistry._servers.pop(name, None)
         if old is not None:
-            old.close()
+            try:
+                old.close()
+            except Exception:
+                pass
+        if reg_old is not None and reg_old is not old:
+            try:
+                reg_old.close()
+            except Exception:
+                pass
 
     def register_client_for_session(self, client: mcp_client.MCPClient) -> None:
         """Registers an already-instantiated MCPClient (e.g. in-process WindowsMCP or test double)."""
+        old_hub: Optional[mcp_client.MCPClient] = None
+        old_reg: Optional[mcp_client.MCPClient] = None
         with self._lock:
+            existing_hub = self._clients.get(client.name)
+            if existing_hub is not None and existing_hub is not client:
+                old_hub = existing_hub
             self._clients[client.name] = client
-            mcp_client.MCPRegistry._servers[client.name] = client
+            with mcp_client.MCPRegistry._lock:
+                existing_reg = mcp_client.MCPRegistry._servers.get(client.name)
+                if existing_reg is not None and existing_reg is not client and existing_reg is not old_hub:
+                    old_reg = existing_reg
+                mcp_client.MCPRegistry._servers[client.name] = client
+        for old_client in (old_hub, old_reg):
+            if old_client is not None:
+                try:
+                    old_client.close()
+                except Exception:
+                    pass
+
+    def is_tool_readonly(self, server: str, tool_name: str) -> bool:
+        """Returns True only when a connected server exposes `tool_name` as Risk.READ under server policy."""
+        client = self.get_live_clients().get(server)
+        if client is None:
+            return False
+        tdef = client.available_tools.get(tool_name)
+        if tdef is None:
+            return False
+        if not client._tool_permitted_by_policy(tdef):
+            return False
+        return tdef.risk == Risk.READ
 
     def execute_tool(
         self,

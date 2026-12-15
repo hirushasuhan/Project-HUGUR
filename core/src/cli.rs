@@ -10,8 +10,9 @@ use std::env;
 use std::path::{Path, PathBuf};
 use std::process;
 
-use pai_core::conformance::{run_all_conformance, run_differential_validation};
-use pai_core::win32::get_system_snapshot;
+use crate::conformance::{run_all_conformance, run_differential_validation};
+use crate::updater::{embedded_trust_config, verify_release};
+use crate::win32::{get_system_snapshot, SystemSnapshot};
 
 fn print_help() {
     println!("HUGUR AI Core v0.1.0 (VS2 & VS3)");
@@ -24,13 +25,18 @@ fn print_help() {
     println!("                             (defaults to ../research/conformance if omitted)");
     println!("    --differential <FILE>    Run differential fuzz validation dataset from FILE");
     println!("    --bridge, --json-bridge  Run JSON-in/JSON-out IPC bridge reading stdin, writing stdout");
+    println!("    --bridge-stream          Run persistent NDJSON IPC worker reading stdin, writing stdout");
+    println!(
+        "    --verify-release <DIR>   Verify signed release directory against embedded trust root"
+    );
+    println!("    --product <NAME>         Expected manifest product for --verify-release (default: pai-core)");
     println!("    --telemetry              Query and display host hardware telemetry (Win32)");
     println!("    --json                   Emit JSON output (used with --telemetry)");
     println!("    --help, -h               Print this help message and exit");
     println!("    --version, -v            Print version information and exit");
 }
 
-fn print_telemetry_human(snap: &pai_core::win32::SystemSnapshot) {
+fn print_telemetry_human(snap: &SystemSnapshot) {
     println!(
         "HUGUR AI Hardware Telemetry Snapshot (Schema v{})",
         snap.schema_version
@@ -76,7 +82,7 @@ fn print_telemetry_human(snap: &pai_core::win32::SystemSnapshot) {
     }
 }
 
-fn main() {
+pub fn run_cli() {
     let args: Vec<String> = env::args().collect();
 
     if args.len() <= 1 {
@@ -87,9 +93,12 @@ fn main() {
     let mut i = 1;
     let mut conformance_dir: Option<PathBuf> = None;
     let mut differential_file: Option<PathBuf> = None;
+    let mut verify_release_dir: Option<PathBuf> = None;
+    let mut verify_product = String::from("pai-core");
     let mut telemetry_mode = false;
     let mut json_output = false;
     let mut bridge_mode = false;
+    let mut bridge_stream_mode = false;
 
     while i < args.len() {
         match args[i].as_str() {
@@ -104,11 +113,32 @@ fn main() {
             "--bridge" | "--json-bridge" => {
                 bridge_mode = true;
             }
+            "--bridge-stream" => {
+                bridge_stream_mode = true;
+            }
             "--telemetry" => {
                 telemetry_mode = true;
             }
             "--json" => {
                 json_output = true;
+            }
+            "--verify-release" => {
+                if i + 1 < args.len() && !args[i + 1].starts_with('-') {
+                    verify_release_dir = Some(PathBuf::from(&args[i + 1]));
+                    i += 1;
+                } else {
+                    eprintln!("Error: --verify-release requires a directory path argument");
+                    process::exit(1);
+                }
+            }
+            "--product" => {
+                if i + 1 < args.len() && !args[i + 1].starts_with('-') {
+                    verify_product = args[i + 1].clone();
+                    i += 1;
+                } else {
+                    eprintln!("Error: --product requires a product name argument");
+                    process::exit(1);
+                }
             }
             "--conformance" => {
                 if i + 1 < args.len() && !args[i + 1].starts_with('-') {
@@ -136,8 +166,58 @@ fn main() {
         i += 1;
     }
 
+    if bridge_stream_mode {
+        if let Err(e) = crate::bridge::run_bridge_stream() {
+            eprintln!("Error running bridge stream: {}", e);
+            process::exit(1);
+        }
+        return;
+    }
+
+    if let Some(ref rel_dir) = verify_release_dir {
+        if !rel_dir.is_dir() {
+            eprintln!(
+                "Error: Release directory does not exist: {}",
+                rel_dir.display()
+            );
+            process::exit(1);
+        }
+        let trust = match embedded_trust_config() {
+            Ok(t) => t,
+            Err(e) => {
+                eprintln!("Error: Failed to load embedded trust root: {}", e);
+                process::exit(1);
+            }
+        };
+        match verify_release(rel_dir, &trust, &verify_product, false, None) {
+            Ok(verified) => {
+                if json_output {
+                    match serde_json::to_string_pretty(&verified) {
+                        Ok(json) => println!("{}", json),
+                        Err(e) => {
+                            eprintln!("Error: Failed to serialize verification result: {}", e);
+                            process::exit(1);
+                        }
+                    }
+                } else {
+                    println!(
+                        "[OK] Release verified (version={}, key_id={}, files={}).",
+                        verified.version,
+                        verified.key_id,
+                        verified.files.len()
+                    );
+                }
+                return;
+            }
+            Err(e) => {
+                eprintln!("Error: Release verification failed: {}", e);
+                process::exit(1);
+            }
+        }
+    }
+
     if bridge_mode {
-        if let Err(e) = pai_core::bridge::run_bridge() {
+        if let Err(e) = crate::bridge::run_bridge() {
             eprintln!("Error running bridge: {}", e);
             process::exit(1);
         }

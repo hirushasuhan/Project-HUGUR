@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import base64
 import concurrent.futures
+import errno
 import hmac
 import io
 import json
@@ -38,6 +39,7 @@ import urllib.parse
 import urllib.request
 import uuid
 import webbrowser
+from collections import deque
 from dataclasses import asdict, is_dataclass
 from functools import partial
 from http.server import BaseHTTPRequestHandler, SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -98,7 +100,17 @@ def _import_research_module(module_name: str) -> Any:
         return importlib.import_module(module_name)
 
 
+try:
+    from desktop import workspace_guard
+except ImportError:
+    import workspace_guard  # type: ignore[no-redef]
+
+
 _cloud_ai_mod = _import_research_module("cloud_ai")
+_service_manager_mod = _import_research_module("service_manager")
+OLLAMA_LOOPBACK_ENDPOINT = _service_manager_mod.OLLAMA_LOOPBACK_ENDPOINT
+fetch_ollama_tags = _service_manager_mod.fetch_ollama_tags
+probe_ollama_endpoint = _service_manager_mod.probe_ollama_endpoint
 CLOUD_PROVIDERS = _cloud_ai_mod.CLOUD_PROVIDERS
 VIRTUAL_MODELS = _cloud_ai_mod.VIRTUAL_MODELS
 add_configured_model = _cloud_ai_mod.add_configured_model
@@ -251,6 +263,7 @@ LOCAL_IMAGE_MODEL_CATALOG = _local_sidecars_mod.LOCAL_IMAGE_MODEL_CATALOG
 SidecarRuntimeManager = _local_sidecars_mod.SidecarRuntimeManager
 assess_install_and_run_readiness = _local_sidecars_mod.assess_install_and_run_readiness
 assess_model_hardware_fit = _local_sidecars_mod.assess_model_hardware_fit
+probe_hardware_fit_inputs = _local_sidecars_mod.probe_hardware_fit_inputs
 check_runtime_admission = _local_sidecars_mod.check_runtime_admission
 find_sd_cpp_binary = _local_sidecars_mod.find_sd_cpp_binary
 get_gguf_models_dir = _local_sidecars_mod.get_gguf_models_dir
@@ -268,6 +281,7 @@ TicketBoard = _office_control_plane_mod.TicketBoard
 _conversation_dag_mod = _import_research_module("conversation_dag")
 ConversationDAG = _conversation_dag_mod.ConversationDAG
 extract_distilled_conclusion = _conversation_dag_mod.extract_distilled_conclusion
+_DAG_UNSET = getattr(_conversation_dag_mod, "_UNSET", object())
 
 _topic_router_mod = _import_research_module("topic_router")
 SemanticTopicRouter = _topic_router_mod.SemanticTopicRouter
@@ -297,6 +311,8 @@ webapp_verifier = _import_research_module("webapp_verifier")
 _desktop_control_enabled: bool = False
 _desktop_abort_event = threading.Event()
 _pending_hitl_actions: Dict[str, Dict[str, Any]] = {}
+_resolved_hitl_actions: Dict[str, Dict[str, Any]] = {}
+_MAX_RESOLVED_HITL_ACTIONS = 100
 _pending_hitl_lock = threading.Lock()
 _LOCAL_VISION_HINTS = ("llava", "qwen2.5vl", "qwen3-vl", "moondream", "minicpm-v", "llama3.2-vision", "bakllava", "gemma3", "vision")
 
@@ -311,6 +327,23 @@ def _store_pending_hitl(action: Optional[Dict[str, Any]]) -> None:
         _pending_hitl_actions[action["action_id"]] = action
 
 
+def _record_resolved_hitl(action_id: str, outcome: Dict[str, Any]) -> None:
+    if not action_id:
+        return
+    with _pending_hitl_lock:
+        if action_id in _resolved_hitl_actions:
+            _resolved_hitl_actions.pop(action_id, None)
+        elif len(_resolved_hitl_actions) >= _MAX_RESOLVED_HITL_ACTIONS:
+            oldest_key = next(iter(_resolved_hitl_actions))
+            _resolved_hitl_actions.pop(oldest_key, None)
+        _resolved_hitl_actions[action_id] = {
+            "status": outcome.get("status") or "resolved",
+            "summary": outcome.get("summary") or "Action already resolved.",
+            "success": bool(outcome.get("success", True)),
+            "resolved_at": time.time(),
+        }
+
+
 def _can_route_model_via_cloud(model_name: str) -> bool:
     """Return True if internet is enabled and model should run via Cloud AI (keyed or explicit/zero-key)."""
     if not is_internet_enabled():
@@ -321,6 +354,65 @@ def _can_route_model_via_cloud(model_name: str) -> bool:
     if m_low in ("auto", "auto:fast", "auto:smart", "fusion"):
         return bool(has_usable_cloud_keys())
     return bool(is_cloud_model(model_name))
+
+
+def _call_cloud_chat_with_fallback(
+    model_name: str,
+    prompt: str,
+    history: Optional[List[Dict[str, Any]]] = None,
+    system_prompt: str = "",
+    temperature: float = 0.3,
+    max_tokens: int = 2048,
+    timeout: float = 45.0,
+) -> Tuple[bool, str, str, str]:
+    """Delegate a cloud chat fallback request to query_cloud_ai with policy checks.
+
+    Returns a 4-tuple ``(ok, reply_text, used_model, error_message)``.
+    """
+    req_model = (model_name or "").strip()
+    if not is_internet_enabled():
+        return False, "", req_model, "Internet access is disabled."
+    if not has_usable_cloud_keys():
+        return False, "", req_model, "No usable cloud API keys configured."
+
+    if req_model and (
+        is_cloud_model(req_model)
+        or req_model.lower() in ("auto", "auto:fast", "auto:smart", "fusion")
+    ):
+        target_model = req_model
+    else:
+        target_model = (get_active_cloud_model() or "").strip() or "auto"
+
+    effective_prompt = str(prompt or "")
+    if history:
+        turns: List[str] = []
+        for item in history:
+            if not isinstance(item, dict):
+                continue
+            role = str(item.get("role") or "user").strip().capitalize()
+            content = str(item.get("content") or "").strip()
+            if content:
+                turns.append(f"{role}: {content}")
+        if turns:
+            effective_prompt = "\n".join(turns) + f"\nUser: {effective_prompt}"
+
+    sys_p = (
+        system_prompt
+        if system_prompt
+        else "You are a helpful, accurate engineering AI assistant. Answer the user's request directly."
+    )
+    ok, reply = query_cloud_ai(
+        prompt=effective_prompt,
+        system_prompt=sys_p,
+        model=target_model,
+        temperature=temperature,
+        max_tokens=max_tokens,
+        timeout=timeout,
+    )
+    reply_str = str(reply or "")
+    if ok and reply_str.strip():
+        return True, reply_str, target_model, ""
+    return False, "", target_model, reply_str or "Cloud AI fallback failed."
 
 
 def _build_desktop_model_callbacks(active_model: str):
@@ -473,11 +565,20 @@ def _resolve_static_preview_entry(root: Path) -> Optional[Path]:
 
 
 def _start_or_reuse_static_preview(project_dir: str) -> Dict[str, Any]:
-    """Start a strictly contained localhost static preview server for a web workspace."""
+    """Start a strictly contained, capability-authenticated localhost static preview server."""
     p_raw = (project_dir or "").strip()
-    if not p_raw or not Path(p_raw).is_dir() or ingest._is_symlink_or_reparse(p_raw):
-        return {"success": False, "error": "Valid project workspace directory is required."}
-    root = Path(p_raw).resolve()
+    root, ws_status, ws_err = workspace_guard.resolve_registered_workspace(
+        p_raw,
+        load_projects_fn=load_projects_data,
+        connected_folders_mgr=_connected_folders_mgr,
+        require_existing_dir=True,
+    )
+    if root is None:
+        return {
+            "success": False,
+            "error": ws_err or "Valid registered project workspace directory is required.",
+            "status_code": ws_status,
+        }
     entry = _resolve_static_preview_entry(root)
     if entry is None:
         return {
@@ -486,28 +587,130 @@ def _start_or_reuse_static_preview(project_dir: str) -> Dict[str, Any]:
                 "No HTML entry page (index.html, dist/index.html, public/index.html, or *.html) "
                 "was found in this workspace. Start a dev server or generate a web page first."
             ),
+            "status_code": 400,
         }
     rel_entry = entry.relative_to(root).as_posix().lstrip("/")
     key = str(root).lower()
     with _STATIC_PREVIEW_LOCK:
         existing = _STATIC_PREVIEW_SERVERS.get(key)
-        if existing and existing.get("port"):
-            reused_url = f"http://127.0.0.1:{int(existing['port'])}/{rel_entry}"
+        if existing and existing.get("port") and existing.get("token"):
+            reused_token = str(existing["token"])
+            reused_url = f"http://127.0.0.1:{int(existing['port'])}/_preview/{reused_token}/{rel_entry}"
             prev = terminal_executor.inspect_loopback_web_preview(reused_url)
-            return {"success": True, "url": reused_url, "entry_file": rel_entry, "preview": prev, "reused": True}
+            return {
+                "success": True,
+                "url": reused_url,
+                "entry_file": rel_entry,
+                "preview": prev,
+                "reused": True,
+            }
+
+    preview_token = secrets.token_urlsafe(24)
 
     class _SafeWorkspaceHandler(SimpleHTTPRequestHandler):
+        def _send_forbidden_json(self, message: str) -> None:
+            try:
+                raw = json.dumps({"error": message}).encode("utf-8")
+                self.send_response(403)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(raw)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(raw)
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+                pass
+
+        def _extract_cookie_token(self) -> str:
+            cookie_hdr = self.headers.get("Cookie", "")
+            if not cookie_hdr:
+                return ""
+            for part in cookie_hdr.split(";"):
+                k, sep, v = part.strip().partition("=")
+                if sep and k.strip() == "hugur_preview_token":
+                    return v.strip()
+            return ""
+
+        def _authenticate_preview_request(self) -> bool:
+            self._set_preview_cookie = False
+            bound_port = int(self.server.server_address[1])
+            host_hdr = self.headers.get("Host", "")
+            if not _is_valid_host(host_hdr, bound_port):
+                self._send_forbidden_json("Forbidden: invalid Host header")
+                return False
+            origin_hdr = self.headers.get("Origin", "")
+            if origin_hdr and not _is_valid_origin(origin_hdr, bound_port):
+                self._send_forbidden_json("Forbidden: invalid Origin")
+                return False
+
+            parsed = urllib.parse.urlsplit(self.path)
+            raw_path = parsed.path or "/"
+            if raw_path.startswith("/_preview/"):
+                rest = raw_path[len("/_preview/"):]
+                seg_token, _, remainder = rest.partition("/")
+                if not seg_token or not hmac.compare_digest(seg_token, preview_token):
+                    self._send_forbidden_json("Forbidden: invalid preview capability token")
+                    return False
+                new_path = "/" + remainder
+                if parsed.query:
+                    new_path = f"{new_path}?{parsed.query}"
+                self.path = new_path
+                self._set_preview_cookie = True
+                return True
+
+            hdr_token = self.headers.get("X-Preview-Token", "").strip()
+            if hdr_token and hmac.compare_digest(hdr_token, preview_token):
+                return True
+
+            cookie_token = self._extract_cookie_token()
+            if cookie_token and hmac.compare_digest(cookie_token, preview_token):
+                return True
+
+            self._send_forbidden_json("Forbidden: missing or invalid preview capability token")
+            return False
+
+        def end_headers(self) -> None:
+            if getattr(self, "_set_preview_cookie", False):
+                self.send_header(
+                    "Set-Cookie",
+                    f"hugur_preview_token={preview_token}; Path=/; HttpOnly; SameSite=Strict",
+                )
+            self.send_header("Cache-Control", "no-store")
+            super().end_headers()
+
+        def do_GET(self) -> None:
+            if not self._authenticate_preview_request():
+                return
+            super().do_GET()
+
+        def do_HEAD(self) -> None:
+            if not self._authenticate_preview_request():
+                return
+            super().do_HEAD()
+
+        def do_OPTIONS(self) -> None:
+            if not self._authenticate_preview_request():
+                return
+            self.send_response(204)
+            self.end_headers()
+
         def translate_path(self, req_path: str) -> str:
             rel = urllib.parse.unquote(req_path.split("?", 1)[0].split("#", 1)[0]).lstrip("/")
             parts = [pt for pt in Path(rel).parts if pt not in ("", ".")]
             if any(pt == ".." or pt.startswith(".") for pt in parts):
                 return str(root / "__forbidden__")
+            if rel and ingest.is_secret_file(rel):
+                return str(root / "__forbidden__")
             cand = root.joinpath(*parts) if parts else entry
             try:
+                if workspace_guard.has_symlink_component(cand, root=root):
+                    return str(root / "__forbidden__")
                 cand_res = cand.resolve()
                 if not cand_res.is_relative_to(root) or ingest._is_symlink_or_reparse(str(cand)):
                     return str(root / "__forbidden__")
-                if cand_res.is_file() and ingest.is_secret_file(cand_res.name):
+                if cand_res.is_file() and (
+                    ingest.is_secret_file(cand_res.name)
+                    or ingest.is_secret_file(cand_res.relative_to(root).as_posix())
+                ):
                     return str(root / "__forbidden__")
                 return str(cand_res)
             except Exception:
@@ -521,7 +724,7 @@ def _start_or_reuse_static_preview(project_dir: str) -> Dict[str, Any]:
     port = srv.server_address[1]
     t = threading.Thread(target=srv.serve_forever, name=f"HUGURPreview-{port}", daemon=True)
     t.start()
-    url = f"http://127.0.0.1:{port}/{rel_entry}"
+    url = f"http://127.0.0.1:{port}/_preview/{preview_token}/{rel_entry}"
     with _STATIC_PREVIEW_LOCK:
         if len(_STATIC_PREVIEW_SERVERS) >= 4:
             old_k = next(iter(_STATIC_PREVIEW_SERVERS))
@@ -532,7 +735,13 @@ def _start_or_reuse_static_preview(project_dir: str) -> Dict[str, Any]:
                     old_srv["server"].server_close()
                 except Exception:
                     _log.debug("Old static preview server shutdown error", exc_info=True)
-        _STATIC_PREVIEW_SERVERS[key] = {"server": srv, "port": port, "url": f"http://127.0.0.1:{port}/", "root": str(root)}
+        _STATIC_PREVIEW_SERVERS[key] = {
+            "server": srv,
+            "port": port,
+            "token": preview_token,
+            "url": f"http://127.0.0.1:{port}/_preview/{preview_token}/",
+            "root": str(root),
+        }
     prev = terminal_executor.inspect_loopback_web_preview(url)
     return {"success": True, "url": url, "entry_file": rel_entry, "preview": prev, "reused": False}
 
@@ -543,13 +752,15 @@ def _build_idle_office_state(registry: Optional[Any] = None) -> Dict[str, Any]:
     budget_snap: Dict[str, Any] = {}
     ctrl_snap: Dict[str, Any] = {}
     try:
-        org_roster = _office_control.load_org_roster()
-        b_cfg = _office_control.load_budget_config()
+        ctrl_snap = _office_control.snapshot()
+        raw_roster = ctrl_snap.get("org_chart") if isinstance(ctrl_snap, dict) else {}
+        org_roster = raw_roster if isinstance(raw_roster, dict) else {}
+        raw_b_cfg = ctrl_snap.get("budget_config") if isinstance(ctrl_snap, dict) else {}
+        b_cfg = raw_b_cfg if isinstance(raw_b_cfg, dict) else {}
         budget_snap = BudgetPolicy(
             calls_limit=int(b_cfg.get("calls_limit", 28)),
             token_budget=int(b_cfg.get("token_budget", 120_000)),
         ).snapshot()
-        ctrl_snap = _office_control.snapshot()
     except Exception:
         _log.warning("Office state load failed; using defaults", exc_info=True)
         org_roster = {}
@@ -761,10 +972,108 @@ class ChatJobManager:
                 out.append(d)
             return out
 
-    def save_turn_to_session_disk(self, session_id: str, user_record: Dict[str, Any], assistant_record: Dict[str, Any]) -> None:
+    @staticmethod
+    def _validate_session_id(session_id: str) -> str:
+        raw = str(session_id or "").strip()
+        if not raw or ".." in raw or "/" in raw or "\\" in raw or "\x00" in raw:
+            raise ValueError("Invalid session_id.")
+        clean_sid = re.sub(r"[^a-zA-Z0-9_\-]", "_", raw)
+        if not clean_sid:
+            raise ValueError("Invalid session_id.")
+        return clean_sid
+
+    def load_or_migrate_session_dag(self, session_id: str, persist_if_migrated: bool = False) -> ConversationDAG:
+        """Loads `{session_id}_dag.json` or lazily migrates legacy flat `{session_id}.json`."""
+        clean_sid = self._validate_session_id(session_id)
+        base = self.sessions_dir.resolve()
+        dag_path = (base / f"{clean_sid}_dag.json").resolve()
+        if not dag_path.is_relative_to(base):
+            raise ValueError("Unsafe DAG session path rejected.")
+        if dag_path.is_file():
+            return ConversationDAG.load(self.sessions_dir, clean_sid)
+
+        flat_path = (base / f"{clean_sid}.json").resolve()
+        if flat_path.is_relative_to(base) and flat_path.is_file():
+            try:
+                data = json.loads(flat_path.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    msgs = data.get("messages") or []
+                    title = str(data.get("title") or "")
+                    dag = ConversationDAG.from_legacy_messages(clean_sid, msgs, title=title)
+                    if persist_if_migrated and dag.turns:
+                        dag.save(self.sessions_dir)
+                    return dag
+            except Exception:
+                _log.debug('ChatJobManager.load_or_migrate_session_dag suppressed exception', exc_info=True)
+        return ConversationDAG(session_id=clean_sid)
+
+    def sync_flat_session_from_dag(self, session_id: str, dag: ConversationDAG) -> None:
+        """Mirrors the DAG's active path to `{session_id}.json` for legacy session list consumers."""
+        try:
+            self.sessions_dir.mkdir(parents=True, exist_ok=True)
+            clean_sid = self._validate_session_id(session_id)
+            base = self.sessions_dir.resolve()
+            sess_file = (base / f"{clean_sid}.json").resolve()
+            if not sess_file.is_relative_to(base):
+                return
+            now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ")
+            data: Dict[str, Any] = {
+                "id": session_id,
+                "title": "Conversation",
+                "createdAt": now_iso,
+                "updatedAt": now_iso,
+                "messages": [],
+            }
+            if sess_file.is_file():
+                try:
+                    existing = json.loads(sess_file.read_text(encoding="utf-8"))
+                    if isinstance(existing, dict):
+                        data.update(existing)
+                except Exception:
+                    _log.debug('ChatJobManager.sync_flat_session_from_dag suppressed exception', exc_info=True)
+            active_path = dag.get_active_path()
+            data["messages"] = [
+                {
+                    "role": node.role,
+                    "text": node.content,
+                    "turn_id": node.turn_id,
+                    "parent_turn_id": node.parent_turn_id,
+                    "topic_id": node.topic_id,
+                    "edited": bool(node.edited),
+                }
+                for node in active_path
+            ]
+            data["updatedAt"] = now_iso
+            if data.get("title") in ("Conversation", "New Conversation") and active_path:
+                first_user = next((n.content for n in active_path if n.role == "user" and n.content), "")
+                if first_user:
+                    clean_t = re.sub(r"^[\/\#\*\-\s]+", "", first_user).strip()
+                    data["title"] = (clean_t[:28] + "...") if len(clean_t) > 28 else (clean_t or "Conversation")
+            sess_file.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+        except Exception as e:
+            append_log(f"[SessionDisk] Error syncing flat session {session_id}: {e}")
+
+    def save_turn_to_session_disk(
+        self,
+        session_id: str,
+        user_record: Dict[str, Any],
+        assistant_record: Dict[str, Any],
+        *,
+        parent_turn_id: Any = _DAG_UNSET,
+        topic_id: str = "",
+        regenerate: bool = False,
+    ) -> Dict[str, Any]:
+        dag_meta: Dict[str, Any] = {}
         try:
             self.sessions_dir.mkdir(parents=True, exist_ok=True)
             clean_sid = re.sub(r"[^a-zA-Z0-9_\-]", "_", session_id)
+            # Load or lazily migrate DAG BEFORE mutating the flat session JSON so first-turn writes are not duplicated
+            preloaded_dag: Optional[ConversationDAG] = None
+            try:
+                preloaded_dag = self.load_or_migrate_session_dag(session_id)
+            except Exception:
+                preloaded_dag = None
+
             sess_file = self.sessions_dir / f"{clean_sid}.json"
             data = {"id": session_id, "title": "Conversation", "createdAt": time.strftime("%Y-%m-%dT%H:%M:%SZ"), "updatedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ"), "messages": []}
             if sess_file.is_file():
@@ -775,8 +1084,9 @@ class ChatJobManager:
             
             data.setdefault("messages", [])
             msgs = data["messages"]
-            if not msgs or msgs[-1].get("text") != user_record.get("text") or msgs[-1].get("role") != "user":
-                msgs.append(user_record)
+            if not regenerate:
+                if not msgs or msgs[-1].get("text") != user_record.get("text") or msgs[-1].get("role") != "user":
+                    msgs.append(user_record)
             msgs.append(assistant_record)
             data["updatedAt"] = time.strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -791,28 +1101,65 @@ class ChatJobManager:
 
             # Sync topic-scoped ConversationDAG (fail-closed on secrets per T48)
             try:
-                dag = ConversationDAG.load(self.sessions_dir, session_id)
+                dag = preloaded_dag if preloaded_dag is not None else ConversationDAG.load(self.sessions_dir, session_id)
                 u_txt = str(user_record.get("text") or user_record.get("content") or "").strip()
                 a_txt = str(assistant_record.get("text") or assistant_record.get("content") or "").strip()
-                tid = str(assistant_record.get("topic_id") or "").strip()
+                tid = str(topic_id or assistant_record.get("topic_id") or "").strip()
                 if u_txt and a_txt:
                     if not tid or tid not in dag.branches:
-                        dec, dag = SemanticTopicRouter().route(u_txt, dag=dag, has_project=bool(assistant_record.get("workspace_attached")))
-                        tid = dec.target_topic_id
-                    dag.append_turn(
-                        tid,
-                        "user",
-                        u_txt,
-                        uses_workspace=bool(assistant_record.get("workspace_attached")),
-                    )
-                    dag.append_turn(
-                        tid,
-                        "assistant",
-                        a_txt,
-                        distilled_conclusion=extract_distilled_conclusion(a_txt),
-                        uses_workspace=bool(assistant_record.get("workspace_attached")),
-                    )
+                        if parent_turn_id is not _DAG_UNSET and parent_turn_id and str(parent_turn_id) in dag.turns:
+                            tid = dag.turns[str(parent_turn_id)].topic_id
+                        elif dag.active_topic_id and dag.active_topic_id in dag.branches and (regenerate or parent_turn_id is not _DAG_UNSET):
+                            tid = dag.active_topic_id
+                        else:
+                            dec, dag = SemanticTopicRouter().route(u_txt, dag=dag, has_project=bool(assistant_record.get("workspace_attached")))
+                            dag.session_id = clean_sid
+                            tid = dec.target_topic_id
+
+                    if tid in dag.branches:
+                        dag.switch_active_branch(tid)
+
+                    if regenerate and parent_turn_id is not _DAG_UNSET and parent_turn_id and str(parent_turn_id) in dag.turns:
+                        u_turn = dag.turns[str(parent_turn_id)]
+                        a_turn = dag.append_turn(
+                            tid,
+                            "assistant",
+                            a_txt,
+                            distilled_conclusion=extract_distilled_conclusion(a_txt),
+                            uses_workspace=bool(assistant_record.get("workspace_attached")),
+                            parent_turn_id=u_turn.turn_id,
+                        )
+                    else:
+                        u_turn = dag.append_turn(
+                            tid,
+                            "user",
+                            u_txt,
+                            uses_workspace=bool(assistant_record.get("workspace_attached")),
+                            parent_turn_id=parent_turn_id,
+                        )
+                        a_turn = dag.append_turn(
+                            tid,
+                            "assistant",
+                            a_txt,
+                            distilled_conclusion=extract_distilled_conclusion(a_txt),
+                            uses_workspace=bool(assistant_record.get("workspace_attached")),
+                            parent_turn_id=u_turn.turn_id,
+                        )
                     dag.save(self.sessions_dir)
+                    self.sync_flat_session_from_dag(session_id, dag)
+
+                    tree_snap = dag.serialize_tree_response()
+                    u_sibs = dag.get_siblings(u_turn.turn_id, topic_id=tid)
+                    a_sibs = dag.get_siblings(a_turn.turn_id, topic_id=tid)
+                    dag_meta = {
+                        "topic_id": tid,
+                        "user_turn_id": u_turn.turn_id,
+                        "assistant_turn_id": a_turn.turn_id,
+                        "user_sibling_count": len(u_sibs),
+                        "assistant_sibling_count": len(a_sibs),
+                        "branches": tree_snap.get("branches", []),
+                        "active_path": tree_snap.get("active_path", []),
+                    }
                     try:
                         ids = agent_trace_otel.TraceCollector.new_ids()
                         _trace_collector.record_span(
@@ -838,6 +1185,7 @@ class ChatJobManager:
                 _log.debug('ChatJobManager.save_turn_to_session_disk (line 912) suppressed exception', exc_info=True)
         except Exception as e:
             append_log(f"[SessionDisk] Error auto-saving session {session_id}: {e}")
+        return dag_meta
 
     def load_session_history(self, session_id: str, max_messages: int = 20) -> List[Dict[str, str]]:
         """Hydrates prior conversation turns from disk when client history is empty/partial."""
@@ -963,7 +1311,7 @@ def _run_cowork_step_llm(
                 return True, rep_loc
     except Exception:
         _log.debug('_run_cowork_step_llm (line 1039) suppressed exception', exc_info=True)
-    if use_cloud or (is_internet_enabled() and has_usable_cloud_keys()):
+    if is_internet_enabled() and (use_cloud or has_usable_cloud_keys()):
         try:
             ok_c, reply_c, _, _ = _call_cloud_chat_with_fallback(
                 active_m, step_prompt, history=[], system_prompt=sys_prompt
@@ -1330,6 +1678,19 @@ def _spawn_ollama_daemon(models_path: str, timeout: float = 8.0) -> bool:
         return False
 
 
+def is_ollama_running(timeout: float = 0.8) -> bool:
+    """Fast, read-only loopback probe to check whether Ollama is listening on 127.0.0.1:11434."""
+    for endpoint in ("http://127.0.0.1:11434/api/version", "http://127.0.0.1:11434/api/tags"):
+        try:
+            req = urllib.request.Request(endpoint, headers={"User-Agent": "HUGUR-Desktop/1.5"})
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                if resp.status == 200:
+                    return True
+        except Exception:
+            _log.debug("is_ollama_running probe failed for %s", endpoint, exc_info=True)
+    return False
+
+
 def ensure_ollama_server(timeout: float = 8.0, custom_models_path: Optional[str] = None) -> bool:
     """Ensure Ollama daemon is running on 127.0.0.1:11434 pointing to desired models path."""
     global _CURRENT_ACTIVE_OLLAMA_PATH
@@ -1337,20 +1698,21 @@ def ensure_ollama_server(timeout: float = 8.0, custom_models_path: Optional[str]
     resolved_models = str(Path(models_dir).resolve())
 
     # Check if Ollama is currently online
-    is_online = False
-    try:
-        req = urllib.request.Request("http://127.0.0.1:11434/api/version", headers={"User-Agent": "HUGUR-Desktop/1.5"})
-        with urllib.request.urlopen(req, timeout=1.0) as r:
-            if r.status == 200:
-                is_online = True
-    except Exception:
-        try:
-            req = urllib.request.Request("http://127.0.0.1:11434/api/tags", headers={"User-Agent": "HUGUR-Desktop/1.5"})
-            with urllib.request.urlopen(req, timeout=1.0) as r:
-                if r.status == 200:
-                    is_online = True
-        except Exception:
-            _log.debug("Ollama /api/tags probe failed", exc_info=True)
+    is_online = probe_ollama_endpoint(
+        OLLAMA_LOOPBACK_ENDPOINT,
+        path="/api/version",
+        timeout=1.0,
+        headers={"User-Agent": "HUGUR-Desktop/1.5"},
+    )
+    if not is_online:
+        is_online = probe_ollama_endpoint(
+            OLLAMA_LOOPBACK_ENDPOINT,
+            path="/api/tags",
+            timeout=1.0,
+            headers={"User-Agent": "HUGUR-Desktop/1.5"},
+        )
+        if not is_online:
+            _log.debug("Ollama /api/tags probe failed")
 
     # If custom_models_path is provided and different from the currently running daemon path, restart it
     if is_online:
@@ -1392,6 +1754,40 @@ def load_projects_data() -> Dict[str, Any]:
 def save_projects_data(data: Dict[str, Any]) -> None:
     cfg = get_projects_config_path()
     cfg.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+def _resolve_registered_project_dir(p_str: str) -> Optional[Path]:
+    """Resolve p_str and verify it equals or is contained within a registered project root."""
+    raw = (p_str or "").strip()
+    if not raw:
+        return None
+    try:
+        candidate = Path(os.path.expanduser(raw)).resolve()
+    except (OSError, ValueError):
+        return None
+
+    data = load_projects_data()
+    for entry in data.get("projects", []):
+        if not isinstance(entry, dict):
+            continue
+        reg_str = str(entry.get("path") or "").strip()
+        if not reg_str:
+            continue
+        try:
+            reg_root = Path(os.path.expanduser(reg_str)).resolve()
+        except (OSError, ValueError):
+            continue
+        if candidate == reg_root or candidate.is_relative_to(reg_root):
+            return candidate
+    return None
+
+
+def get_current_project_path() -> str:
+    """Return the active project workspace path from projects.json, or an empty string."""
+    data = load_projects_data()
+    if isinstance(data, dict):
+        return str(data.get("active_project") or "").strip()
+    return ""
 
 
 def get_project_codebase_context(folder_path: Path, max_chars: int = 12000, query: str = "") -> str:
@@ -1519,6 +1915,7 @@ def set_installed_image_model(model_tag: str, is_installed: bool = True) -> None
         cur = [m for m in cur if m.get("tag", "").lower() != clean_tag]
     try:
         p.write_text(json.dumps(cur, indent=2), encoding="utf-8")
+        invalidate_local_models_cache()
     except Exception:
         _log.debug('set_installed_image_model (line 1597) suppressed exception', exc_info=True)
 
@@ -1533,34 +1930,62 @@ def is_vision_model_installed() -> bool:
     return False
 
 
-def get_all_installed_local_models() -> Tuple[List[Dict[str, Any]], bool]:
+_LOCAL_MODELS_CACHE_LOCK = threading.Lock()
+_LOCAL_MODELS_CACHE: Optional[Tuple[List[Dict[str, Any]], bool]] = None
+_LOCAL_MODELS_CACHE_TS: float = 0.0
+_LOCAL_MODELS_CACHE_TTL: float = 10.0
+_LOCAL_MODELS_NEGATIVE_TTL: float = 3.0
+_LOCAL_MODELS_INFLIGHT: Optional[threading.Event] = None
+_LOCAL_MODELS_GENERATION: int = 0
+
+
+def invalidate_local_models_cache() -> None:
+    """Invalidate cached local model discovery results so the next read rescans."""
+    global _LOCAL_MODELS_CACHE, _LOCAL_MODELS_CACHE_TS, _LOCAL_MODELS_GENERATION
+    with _LOCAL_MODELS_CACHE_LOCK:
+        _LOCAL_MODELS_CACHE = None
+        _LOCAL_MODELS_CACHE_TS = 0.0
+        _LOCAL_MODELS_GENERATION += 1
+
+
+def _materialize_local_models(models: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Return fresh shallow copies of cached model dicts with up-to-date is_active flags."""
+    current = get_current_model()
+    return [{**m, "is_active": m.get("name", "") == current} for m in models]
+
+
+def _scan_installed_local_models() -> Tuple[List[Dict[str, Any]], bool]:
     """Scan local models from Ollama /api/tags, disk manifests (~/.ollama/models/manifests), and local image models."""
     models_dict: Dict[str, Dict[str, Any]] = {}
     ollama_online = False
 
     # 1. Probe Ollama live endpoint
     try:
-        req = urllib.request.Request("http://127.0.0.1:11434/api/tags", headers={"User-Agent": "HUGUR-Desktop/1.5"})
-        with urllib.request.urlopen(req, timeout=1.5) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-            for m in data.get("models", []):
-                name = m.get("name", "")
-                if not name:
-                    continue
-                size_gb = round(m.get("size", 0) / (1024 ** 3), 2)
-                models_dict[name.lower()] = {
-                    "name": name,
-                    "size_gb": size_gb,
-                    "modified_at": m.get("modified_at", ""),
-                    "is_active": name == get_current_model(),
-                }
-            ollama_online = True
+        data = fetch_ollama_tags(
+            OLLAMA_LOOPBACK_ENDPOINT,
+            timeout=1.5,
+            headers={"User-Agent": "HUGUR-Desktop/1.5"},
+        )
+        for m in data.get("models", []):
+            name = m.get("name", "")
+            if not name:
+                continue
+            size_gb = round(m.get("size", 0) / (1024 ** 3), 2)
+            models_dict[name.lower()] = {
+                "name": name,
+                "size_gb": size_gb,
+                "modified_at": m.get("modified_at", ""),
+                "is_active": False,
+            }
+        ollama_online = True
     except Exception:
         _log.debug('get_all_installed_local_models (line 1633) suppressed exception', exc_info=True)
 
     # 2. Disk manifest scanning across active configured directory + known persistent roots
-    manifest_dirs = [Path(get_model_storage_path()) / "manifests"]
-    for extra_r in get_known_storage_roots():
+    storage_path = get_model_storage_path()
+    known_roots = get_known_storage_roots()
+    manifest_dirs = [Path(storage_path) / "manifests"]
+    for extra_r in known_roots:
         manifest_dirs.append(Path(extra_r) / "manifests")
     manifest_dirs.append(Path.home() / ".ollama" / "models" / "manifests")
     seen_dirs = set()
@@ -1604,7 +2029,7 @@ def get_all_installed_local_models() -> Tuple[List[Dict[str, Any]], bool]:
                                 "name": full_name,
                                 "size_gb": size_gb,
                                 "modified_at": m_time,
-                                "is_active": full_name == get_current_model(),
+                                "is_active": False,
                             }
                     except Exception:
                         _log.debug('get_all_installed_local_models (line 1684) suppressed exception', exc_info=True)
@@ -1612,7 +2037,7 @@ def get_all_installed_local_models() -> Tuple[List[Dict[str, Any]], bool]:
             _log.debug('get_all_installed_local_models (line 1686) suppressed exception', exc_info=True)
 
     # 3. Merge locally installed image synthesis models (stable-diffusion.cpp GGUF/safetensors + free presets)
-    active_sc = SidecarRuntimeManager(storage_root=get_model_storage_path(), extra_roots=get_known_storage_roots())
+    active_sc = SidecarRuntimeManager(storage_root=storage_path, extra_roots=known_roots)
     disk_img_models = active_sc.list_installed_local_image_models()
     disk_img_tags = {im.get("tag", "").lower() for im in disk_img_models if im.get("tag")}
     local_catalog_img_tags = {m["name"].lower() for m in LOCAL_IMAGE_MODEL_CATALOG}
@@ -1627,7 +2052,7 @@ def get_all_installed_local_models() -> Tuple[List[Dict[str, Any]], bool]:
                 "name": tag,
                 "size_gb": im.get("size_gb", 0.0 if "pollinations" in tag.lower() or "hf-flux" in tag.lower() or "cloudflare" in tag.lower() else 2.3),
                 "modified_at": "",
-                "is_active": tag == get_current_model(),
+                "is_active": False,
                 "model_type": "image",
                 "runtime": im.get("runtime", "stable-diffusion.cpp"),
                 "category": im.get("category", "Image Synthesis (Local)"),
@@ -1641,7 +2066,7 @@ def get_all_installed_local_models() -> Tuple[List[Dict[str, Any]], bool]:
                 "name": gname,
                 "size_gb": gm.get("size_gb", 7.67),
                 "modified_at": "",
-                "is_active": gname == get_current_model(),
+                "is_active": False,
                 "model_type": "text",
                 "runtime": gm.get("runtime", "llama.cpp"),
                 "category": gm.get("category", "Coding & Agentic Reasoning (Ternary 27B)"),
@@ -1649,6 +2074,50 @@ def get_all_installed_local_models() -> Tuple[List[Dict[str, Any]], bool]:
 
     model_list = sorted(list(models_dict.values()), key=lambda x: x["name"])
     return model_list, ollama_online
+
+
+def get_all_installed_local_models(force_refresh: bool = False) -> Tuple[List[Dict[str, Any]], bool]:
+    """Return locally installed models and Ollama online status with TTL caching and single-flight coalescing."""
+    global _LOCAL_MODELS_CACHE, _LOCAL_MODELS_CACHE_TS, _LOCAL_MODELS_INFLIGHT
+
+    while True:
+        wait_event: Optional[threading.Event] = None
+        cached_hit: Optional[Tuple[List[Dict[str, Any]], bool]] = None
+        with _LOCAL_MODELS_CACHE_LOCK:
+            if not force_refresh and _LOCAL_MODELS_CACHE is not None:
+                cached_models, cached_online = _LOCAL_MODELS_CACHE
+                ttl = _LOCAL_MODELS_CACHE_TTL if cached_online else _LOCAL_MODELS_NEGATIVE_TTL
+                if (time.monotonic() - _LOCAL_MODELS_CACHE_TS) < ttl:
+                    cached_hit = (cached_models, cached_online)
+            if cached_hit is None:
+                if _LOCAL_MODELS_INFLIGHT is not None:
+                    wait_event = _LOCAL_MODELS_INFLIGHT
+                else:
+                    inflight_event = threading.Event()
+                    _LOCAL_MODELS_INFLIGHT = inflight_event
+                    scan_gen = _LOCAL_MODELS_GENERATION
+                    break
+        if cached_hit is not None:
+            return _materialize_local_models(cached_hit[0]), cached_hit[1]
+        if wait_event is not None:
+            wait_event.wait()
+
+    model_list: List[Dict[str, Any]] = []
+    ollama_online = False
+    scan_ok = False
+    try:
+        model_list, ollama_online = _scan_installed_local_models()
+        scan_ok = True
+    finally:
+        with _LOCAL_MODELS_CACHE_LOCK:
+            if scan_ok and _LOCAL_MODELS_GENERATION == scan_gen:
+                _LOCAL_MODELS_CACHE = (model_list, ollama_online)
+                _LOCAL_MODELS_CACHE_TS = time.monotonic()
+            if _LOCAL_MODELS_INFLIGHT is inflight_event:
+                _LOCAL_MODELS_INFLIGHT = None
+            inflight_event.set()
+
+    return _materialize_local_models(model_list), ollama_online
 
 
 def delete_local_model(model_name: str) -> Tuple[bool, str]:
@@ -1829,6 +2298,8 @@ def delete_local_model(model_name: str) -> Tuple[bool, str]:
     if clean_target in ("sd-turbo", "stable-diffusion-v1-5", "sdxl-turbo", "flux-1-schnell-q4", "pollinations-flux", "cloudflare-flux-schnell", "hf-flux-schnell"):
         set_installed_image_model(clean_target, is_installed=False)
 
+    invalidate_local_models_cache()
+
     # 6. Active model fallback if the uninstalled model was active
     cur_m = get_current_model()
     if cur_m and (cur_m.lower() == clean_target or cur_m.lower() == pure_model):
@@ -1958,13 +2429,32 @@ def load_recommended_catalog(installed_names: Optional[set] = None) -> List[Dict
         local_models, _ = get_all_installed_local_models()
         installed_names = {m["name"].lower() for m in local_models}
 
+    sidecar_runtimes = ("llama.cpp", "llama.cpp-ternary", "stable-diffusion.cpp")
+    needs_hw_fit = False
+    for cat_item in catalog_list:
+        if cat_item.get("runtime") in sidecar_runtimes and cat_item.get("size_gb"):
+            needs_hw_fit = True
+            break
+    probed_hw: Optional[tuple] = None
+    if needs_hw_fit:
+        try:
+            probed_hw = probe_hardware_fit_inputs()
+        except Exception:
+            _log.debug('load_recommended_catalog hardware probe suppressed exception', exc_info=True)
+
     results = []
     for item in catalog_list:
         entry = dict(item)
         entry["is_installed"] = entry.get("tag", "").lower() in installed_names
-        if entry.get("runtime") in ("llama.cpp", "llama.cpp-ternary", "stable-diffusion.cpp") and entry.get("size_gb"):
+        if entry.get("runtime") in sidecar_runtimes and entry.get("size_gb") and probed_hw is not None:
             try:
-                entry["vram_fit"] = assess_model_hardware_fit(entry["name"], float(entry["size_gb"])).to_dict()
+                avail_ram_mb, vram_mb = probed_hw
+                entry["vram_fit"] = assess_model_hardware_fit(
+                    entry["name"],
+                    float(entry["size_gb"]),
+                    avail_ram_mb=avail_ram_mb,
+                    vram_mb=vram_mb,
+                ).to_dict()
             except Exception:
                 _log.debug('load_recommended_catalog (line 2043) suppressed exception', exc_info=True)
         results.append(entry)
@@ -1996,6 +2486,7 @@ def refresh_recommended_catalog() -> List[Dict[str, Any]]:
     except Exception:
         _log.debug('refresh_recommended_catalog (line 2071) suppressed exception', exc_info=True)
 
+    invalidate_local_models_cache()
     return load_recommended_catalog()
 
 
@@ -2208,6 +2699,7 @@ def set_model_storage_path(new_path: str) -> bool:
                 known.insert(0, str(p_dir))
             data["known_storage_roots"] = known[:8]
         cfg_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        invalidate_local_models_cache()
         if sys.platform == "win32" and os.environ.get("PAI_DISABLE_WINREG") != "1":
             try:
                 import winreg
@@ -2528,6 +3020,20 @@ def detect_system_hardware() -> Dict[str, Any]:
     return hw
 
 
+def get_system_hardware_info() -> Dict[str, Any]:
+    """Return normalized system hardware info with keys expected by pc_diagnostics."""
+    raw = detect_system_hardware()
+    info: Dict[str, Any] = dict(raw) if isinstance(raw, dict) else {}
+    if info.get("cpu_cores") is None:
+        info["cpu_cores"] = info.get("cores", "-")
+    if info.get("cpu_threads") is None:
+        info["cpu_threads"] = info.get("threads", "-")
+    if info.get("ram_available_gb") is None:
+        avail = info.get("ram_avail_gb")
+        info["ram_available_gb"] = avail if avail is not None else "-"
+    return info
+
+
 def _get_or_compile_windows_folder_picker() -> Optional[str]:
     """Return precompiled Win32 GUI folder picker binary (FINDING-14: no on-demand csc.exe compilation)."""
     if sys.platform != "win32":
@@ -2705,6 +3211,35 @@ if ($res -eq [System.Windows.Forms.DialogResult]::OK -and $f.SelectedPath) {
     return None
 
 
+def _read_zip_member_bounded(
+    z,
+    member_name: str,
+    max_bytes: int,
+    chunk_size: int = 65536,
+) -> bytes:
+    """Read a ZIP member via bounded chunked streaming so spoofed file_size headers cannot bypass caps."""
+    if max_bytes < 0:
+        raise ValueError(f"Uncompressed ZIP budget exhausted before reading '{member_name}'")
+    info = z.getinfo(member_name)
+    if info.file_size > max_bytes:
+        raise ValueError(f"Uncompressed ZIP entry '{member_name}' exceeds {max_bytes} byte cap")
+
+    chunks = []
+    total = 0
+    with z.open(member_name, "r") as src:
+        while True:
+            chunk = src.read(chunk_size)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise ValueError(
+                    f"Decompressed ZIP entry '{member_name}' exceeds {max_bytes} byte cap"
+                )
+            chunks.append(chunk)
+    return b"".join(chunks)
+
+
 def parse_uploaded_file_content(filename: str, raw_bytes: bytes, max_chars: int = 40000) -> Dict[str, Any]:
     """Extract readable text from txt, md, pdf, docx, xlsx, csv, and code files."""
     import io
@@ -2729,10 +3264,7 @@ def parse_uploaded_file_content(filename: str, raw_bytes: bytes, max_chars: int 
                 _MAX_DECOMP = 10 * 1024 * 1024
                 with zipfile.ZipFile(io.BytesIO(raw_bytes)) as z:
                     if "word/document.xml" in z.namelist():
-                        info = z.getinfo("word/document.xml")
-                        if info.file_size > _MAX_DECOMP:
-                            raise ValueError("Uncompressed docx entry exceeds 10 MiB cap")
-                        xml_bytes = z.read("word/document.xml")
+                        xml_bytes = _read_zip_member_bounded(z, "word/document.xml", _MAX_DECOMP)
                         tree = ET.fromstring(xml_bytes)
                         paras = []
                         for p in tree.iter():
@@ -2749,13 +3281,13 @@ def parse_uploaded_file_content(filename: str, raw_bytes: bytes, max_chars: int 
         elif ext in ("xlsx", "xls"):
             try:
                 _MAX_DECOMP = 10 * 1024 * 1024
+                remaining_budget = _MAX_DECOMP
                 with zipfile.ZipFile(io.BytesIO(raw_bytes)) as z:
                     shared_strings = []
                     if "xl/sharedStrings.xml" in z.namelist():
-                        info = z.getinfo("xl/sharedStrings.xml")
-                        if info.file_size > _MAX_DECOMP:
-                            raise ValueError("Uncompressed xlsx sharedStrings exceeds 10 MiB cap")
-                        stree = ET.fromstring(z.read("xl/sharedStrings.xml"))
+                        ss_bytes = _read_zip_member_bounded(z, "xl/sharedStrings.xml", remaining_budget)
+                        remaining_budget -= len(ss_bytes)
+                        stree = ET.fromstring(ss_bytes)
                         for si in stree.iter():
                             if si.tag.endswith("si"):
                                 item_text = "".join(t.text for t in si.iter() if t.tag.endswith("t") and t.text)
@@ -2764,10 +3296,9 @@ def parse_uploaded_file_content(filename: str, raw_bytes: bytes, max_chars: int 
                     sheets = [n for n in z.namelist() if n.startswith("xl/worksheets/sheet") and n.endswith(".xml")]
                     sheet_rows = []
                     for sheet_name in sheets[:3]:  # read up to 3 sheets
-                        info = z.getinfo(sheet_name)
-                        if info.file_size > _MAX_DECOMP:
-                            continue
-                        stree = ET.fromstring(z.read(sheet_name))
+                        sheet_bytes = _read_zip_member_bounded(z, sheet_name, remaining_budget)
+                        remaining_budget -= len(sheet_bytes)
+                        stree = ET.fromstring(sheet_bytes)
                         for row in stree.iter():
                             if row.tag.endswith("row"):
                                 cols = []
@@ -3270,7 +3801,71 @@ def _defang_release_text(text: str) -> str:
     return re.sub(r"\s+", " ", cleaned).strip()
 
 
+def _resolve_install_root_for_releases() -> Optional[Path]:
+    for env_key in ("HUGUR_INSTALL_DIR", "PAI_INSTALL_DIR"):
+        env_val = os.environ.get(env_key, "").strip()
+        if env_val:
+            return Path(env_val)
+    local_app = os.environ.get("LOCALAPPDATA", "").strip()
+    if local_app:
+        for prog_name in ("HUGUR", "PAI"):
+            cand = Path(local_app) / "Programs" / prog_name
+            if cand.is_dir():
+                return cand
+    if sys.platform == "darwin":
+        app_support = Path.home() / "Library" / "Application Support"
+        for prog_name in ("HUGUR", "PAI"):
+            cand = app_support / prog_name
+            if cand.is_dir():
+                return cand
+    elif sys.platform != "win32":
+        xdg_data = Path(os.environ.get("XDG_DATA_HOME", "").strip() or (Path.home() / ".local" / "share"))
+        for prog_name in ("HUGUR", "PAI"):
+            cand = xdg_data / prog_name
+            if cand.is_dir():
+                return cand
+    return None
+
+
+def _resolve_active_release_dir_from_pointer() -> Optional[Path]:
+    env_rel = os.environ.get("PAI_ACTIVE_RELEASE_DIR", "").strip()
+    if env_rel:
+        p = Path(env_rel)
+        if p.is_dir() and not p.is_symlink():
+            return p
+    install_root = _resolve_install_root_for_releases()
+    if install_root is None:
+        return None
+    curr_json = install_root / "releases" / "current.json"
+    if not curr_json.is_file():
+        return None
+    try:
+        doc = json.loads(curr_json.read_text(encoding="utf-8"))
+        ver = str(doc.get("version") or "").strip() if isinstance(doc, dict) else ""
+        if ver and ".." not in ver and "/" not in ver and "\\" not in ver:
+            rel_dir = install_root / "releases" / ver
+            if rel_dir.is_dir() and not rel_dir.is_symlink():
+                return rel_dir
+    except Exception:
+        _log.debug("_resolve_active_release_dir_from_pointer suppressed exception", exc_info=True)
+    return None
+
+
 def get_pai_version() -> str:
+    install_root = _resolve_install_root_for_releases()
+    if install_root is not None:
+        curr_json = install_root / "releases" / "current.json"
+        if curr_json.is_file():
+            try:
+                doc = json.loads(curr_json.read_text(encoding="utf-8"))
+                ver = str(doc.get("version") or "").strip() if isinstance(doc, dict) else ""
+                if ver and ".." not in ver and "/" not in ver and "\\" not in ver:
+                    rel_dir = install_root / "releases" / ver
+                    if rel_dir.is_dir():
+                        return ver
+            except Exception:
+                _log.debug('get_pai_version current.json suppressed exception', exc_info=True)
+
     curr_dir = Path(__file__).resolve().parent
     candidates = [curr_dir / "ui" / "VERSION", curr_dir / "VERSION"]
     local_app = os.environ.get("LOCALAPPDATA", "").strip()
@@ -3287,6 +3882,42 @@ def get_pai_version() -> str:
             except Exception:
                 _log.debug('get_pai_version (line 3362) suppressed exception', exc_info=True)
     return PAI_CURRENT_VERSION
+
+
+_STRICT_SEMVER_RE = re.compile(r"\A[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?\Z")
+_TRUSTED_UPDATE_RELEASE_HOSTS = frozenset({
+    "github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+})
+_MAX_UPDATE_ZIP_BYTES = 250 * 1024 * 1024
+
+
+def _validate_strict_semver(version: Any) -> str:
+    """Validate that a release version string strictly matches SemVer without path/injection characters."""
+    if not isinstance(version, str) or ".." in version or not _STRICT_SEMVER_RE.fullmatch(version):
+        raise ValueError(f"Invalid target_version: {version!r}")
+    return version
+
+
+class _PinnedReleaseRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """HTTP redirect handler that enforces trusted HTTPS release host checks on every redirect hop."""
+
+    def __init__(self, validator):
+        super().__init__()
+        self._validator = validator
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved = urllib.parse.urljoin(req.full_url, newurl)
+        self._validator(resolved, label="update redirect URL")
+        new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new_req is not None:
+            orig_parsed = urllib.parse.urlparse(req.full_url)
+            new_parsed = urllib.parse.urlparse(resolved)
+            if (orig_parsed.scheme.lower(), orig_parsed.netloc.lower()) != (new_parsed.scheme.lower(), new_parsed.netloc.lower()):
+                for hdr in ("Authorization", "Proxy-Authorization", "Cookie"):
+                    new_req.remove_header(hdr)
+        return new_req
 
 
 class PAIUpdateManager:
@@ -3315,6 +3946,7 @@ class PAIUpdateManager:
             "release_notes": None,
             "staged_path": None,
             "is_simulated": False,
+            "verification_mode": "unverified",  # "ed25519_verified", "sha256_only", "simulated", "unverified"
         }
         self._download_thread: Optional[threading.Thread] = None
 
@@ -3338,6 +3970,122 @@ class PAIUpdateManager:
             from net_guard import validate_url as _ng_validate_url
         _ng_validate_url(target_url)
 
+    def _build_update_opener(self) -> urllib.request.OpenerDirector:
+        try:
+            from research.net_guard import build_safe_opener as _ng_build_safe_opener
+        except ImportError:
+            from net_guard import build_safe_opener as _ng_build_safe_opener
+        return _ng_build_safe_opener(allow_private=False)
+
+    def _validate_trusted_release_url(self, target_url: str, label: str = "update URL") -> urllib.parse.ParseResult:
+        """Require HTTPS on an allowlisted release host and pass net_guard SSRF validation."""
+        if not isinstance(target_url, str) or not target_url.strip():
+            raise ValueError(f"Missing {label}")
+        parsed = urllib.parse.urlparse(target_url)
+        if parsed.scheme.lower() != "https":
+            raise ValueError(f"Non-HTTPS {label} rejected: {parsed.scheme or 'missing'}")
+        if parsed.username is not None or parsed.password is not None:
+            raise ValueError(f"Credentials in {label} rejected")
+        if parsed.port not in (None, 443):
+            raise ValueError(f"Non-standard port in {label} rejected: {parsed.port}")
+        host = (parsed.hostname or "").lower().rstrip(".")
+        if host not in _TRUSTED_UPDATE_RELEASE_HOSTS:
+            raise ValueError(f"Untrusted {label} host rejected: {host or 'missing'}")
+        self._validate_update_url(target_url)
+        return parsed
+
+    def _open_trusted_release_url(self, req: urllib.request.Request, timeout: float = 10.0):
+        """Open a release URL while enforcing HTTPS host pinning on initial URL and all redirect hops."""
+        self._validate_trusted_release_url(req.full_url)
+        opener = urllib.request.build_opener(
+            _PinnedReleaseRedirectHandler(self._validate_trusted_release_url)
+        )
+        return opener.open(req, timeout=timeout)
+
+    def _resolve_install_dir(self) -> Path:
+        local_app = os.environ.get("LOCALAPPDATA", "")
+        if local_app:
+            hugur_prog = Path(local_app) / "Programs" / "HUGUR"
+            pai_prog = Path(local_app) / "Programs" / "PAI"
+            if hugur_prog.is_dir():
+                return hugur_prog
+            if pai_prog.is_dir():
+                return pai_prog
+            return hugur_prog
+        return Path(__file__).resolve().parent.parent
+
+    def _find_trust_root(self, pai_dir: Path) -> Optional[Path]:
+        candidates = [
+            pai_dir / "research",
+            pai_dir,
+            Path(__file__).resolve().parent.parent / "research",
+            Path(__file__).resolve().parent.parent,
+        ]
+        for cand in candidates:
+            if (cand / "trust.json").is_file():
+                return cand
+        return None
+
+    def _validate_zip_safety(self, zf) -> None:
+        import stat as _stat
+        total_size = 0
+        for member in zf.namelist():
+            norm = member.replace("\\", "/")
+            if ".." in norm.split("/") or norm.startswith("/") or re.match(r"^[A-Za-z]:", norm):
+                raise ValueError(f"Illegal traversal entry in update archive: {member}")
+            info = zf.getinfo(member)
+            if (info.external_attr >> 16) & _stat.S_IFLNK == _stat.S_IFLNK:
+                raise ValueError(f"Symlink rejected in update archive: {member}")
+            total_size += max(0, int(info.file_size))
+            if total_size > _MAX_UPDATE_ZIP_BYTES:
+                raise ValueError(f"Update archive exceeds uncompressed size cap ({total_size} > {_MAX_UPDATE_ZIP_BYTES})")
+
+    def _verify_staged_release_signature(
+        self,
+        pkg_path: str,
+        manifest_local_path: Optional[str],
+        sig_local_path: Optional[str],
+    ) -> None:
+        """Require manifest.json + manifest.sig (external or embedded) and verify Ed25519 against trust.json."""
+        import zipfile as _zipfile
+
+        with _zipfile.ZipFile(pkg_path, "r") as zf_probe:
+            self._validate_zip_safety(zf_probe)
+            members = set(zf_probe.namelist())
+
+        has_sig = bool(sig_local_path and os.path.isfile(sig_local_path)) or ("manifest.sig" in members)
+        has_manifest = bool(manifest_local_path and os.path.isfile(manifest_local_path)) or ("manifest.json" in members)
+        if not has_manifest:
+            raise ValueError("Update rejected: missing manifest.json")
+        if not has_sig:
+            raise ValueError("Update rejected: missing manifest.sig Ed25519 signature")
+
+        pai_dir = self._resolve_install_dir()
+        trust_root = self._find_trust_root(pai_dir)
+        if not trust_root:
+            raise ValueError("Update rejected: trust.json trust root not found")
+
+        try:
+            from research.updater import Updater as _Updater
+        except ImportError:
+            from updater import Updater as _Updater
+
+        try:
+            from desktop.apply_pending_update import _extract_zip_bounded as _extract_update_zip_bounded
+        except ImportError:
+            from apply_pending_update import _extract_zip_bounded as _extract_update_zip_bounded
+
+        updater = _Updater(str(trust_root), str(pai_dir), product="pai-desktop")
+        with tempfile.TemporaryDirectory(prefix="pai_verify_") as verify_tmp:
+            with _zipfile.ZipFile(pkg_path, "r") as zf:
+                self._validate_zip_safety(zf)
+                _extract_update_zip_bounded(zf, Path(verify_tmp), max_bytes=_MAX_UPDATE_ZIP_BYTES)
+            if sig_local_path and os.path.isfile(sig_local_path) and not (Path(verify_tmp) / "manifest.sig").is_file():
+                shutil.copy2(sig_local_path, Path(verify_tmp) / "manifest.sig")
+            if manifest_local_path and os.path.isfile(manifest_local_path) and not (Path(verify_tmp) / "manifest.json").is_file():
+                shutil.copy2(manifest_local_path, Path(verify_tmp) / "manifest.json")
+            updater.verify_release(verify_tmp, check_rollback=True)
+
     def _fetch_github_releases_atom_fallback(self, channel: str, max_bytes: int = 2 * 1024 * 1024) -> List[Dict[str, Any]]:
         """Rate-limit-free fallback reading public GitHub Atom feed & expanded_assets HTML (T28 hardened)."""
         import xml.etree.ElementTree as ET
@@ -3349,7 +4097,7 @@ class PAIUpdateManager:
             "Accept": "application/atom+xml,application/xml,text/xml",
         }
         req = urllib.request.Request(atom_url, headers=headers)
-        with urllib.request.urlopen(req, timeout=8.0) as resp:
+        with self._build_update_opener().open(req, timeout=8.0) as resp:
             raw_xml = resp.read(max_bytes + 1)
         if len(raw_xml) > max_bytes:
             raise ValueError("GitHub Atom release feed exceeded 2 MiB safety limit.")
@@ -3410,7 +4158,7 @@ class PAIUpdateManager:
                     assets_url,
                     headers={"User-Agent": f"HUGUR-Studio-Updater/{self.current_version}"},
                 )
-                with urllib.request.urlopen(areq, timeout=8.0) as aresp:
+                with self._build_update_opener().open(areq, timeout=8.0) as aresp:
                     raw_html = aresp.read(max_bytes + 1)
                 if len(raw_html) <= max_bytes:
                     html_txt = raw_html.decode("utf-8", errors="replace")
@@ -3492,7 +4240,7 @@ class PAIUpdateManager:
 
         try:
             req = urllib.request.Request(url, headers=headers)
-            with urllib.request.urlopen(req, timeout=6.0) as resp:
+            with self._build_update_opener().open(req, timeout=6.0) as resp:
                 parsed_json = json.loads(resp.read(2 * 1024 * 1024).decode("utf-8"))
                 if isinstance(parsed_json, list):
                     data = parsed_json
@@ -3639,6 +4387,7 @@ class PAIUpdateManager:
             "has_signature": sig_url is not None,
             "manifest_url": manifest_url,
             "signature_url": sig_url,
+            "verification_mode": "unverified" if sig_url is not None else ("sha256_only" if manifest_url is not None else "unverified"),
             "last_checked": time.strftime("%Y-%m-%d %H:%M:%S"),
         }
 
@@ -3662,7 +4411,7 @@ class PAIUpdateManager:
             "- **Stateless Vector Reasoning**: 35% faster cognitive grammar decomposition.\n"
             "- **Enhanced AI Team Orchestration**: Unified multi-agent workspace synthesis.\n"
             "- **Hardware Self-Awareness Daemon**: Dynamic precision throttling under RAM pressure.\n"
-            "- **Security (ADR-005)**: Full offline Ed25519 signature validation & Constitution SHA-256 lock."
+            "- **Simulation Mode Notice**: Developer test update (no cryptographic signature verified)."
         )
         info = {
             "success": True,
@@ -3676,16 +4425,18 @@ class PAIUpdateManager:
             "html_url": f"https://github.com/{self.owner}/{self.repo}/releases/tag/v{sim_version}",
             "download_url": f"https://github.com/{self.owner}/{self.repo}/releases/download/v{sim_version}/hugur-payload-win-x64.zip",
             "size_bytes": 68420112,
-            "has_manifest": True,
-            "has_signature": True,
+            "has_manifest": False,
+            "has_signature": False,
             "manifest_url": None,
             "signature_url": None,
             "is_simulated": True,
+            "verification_mode": "simulated",
             "last_checked": time.strftime("%Y-%m-%d %H:%M:%S"),
         }
         with self.lock:
             self.cached_update_info = info
             self.download_state["status"] = "idle"
+            self.download_state["verification_mode"] = "simulated"
         return info
 
     def pause_download(self) -> Dict[str, Any]:
@@ -3724,6 +4475,7 @@ class PAIUpdateManager:
                 "bytes_downloaded": 0,
                 "speed_mbps": 0.0,
                 "error_message": None,
+                "verification_mode": "unverified",
             })
             append_log("[Updater] Software update download cancelled by user.")
 
@@ -3761,7 +4513,13 @@ class PAIUpdateManager:
                 if self.cached_update_info.get("is_simulated"):
                     is_simulated = True
 
-            target_version = target_version or "1.3.0"
+            if target_version is None:
+                target_version = "1.3.0"
+            try:
+                target_version = _validate_strict_semver(target_version)
+            except ValueError as ver_err:
+                return {"success": False, "error": str(ver_err), "status": "error"}
+
             total_b = 68420112 if is_simulated else (self.cached_update_info.get("size_bytes", 2300998) if self.cached_update_info else 2300998)
 
             self.download_state.update({
@@ -3777,6 +4535,7 @@ class PAIUpdateManager:
                 "signature_path": None,
                 "expected_sha256": None,
                 "is_simulated": is_simulated,
+                "verification_mode": "simulated" if is_simulated else "unverified",
             })
 
         def _worker():
@@ -3814,23 +4573,22 @@ class PAIUpdateManager:
                     with self.lock:
                         self.download_state["status"] = "ready"
                         self.download_state["staged_path"] = f"%LOCALAPPDATA%\\Programs\\PAI\\releases\\v{target_version}"
-                    append_log(f"[Updater] Simulated update package v{target_version} staged.")
+                        self.download_state["verification_mode"] = "simulated"
+                        if isinstance(self.cached_update_info, dict):
+                            self.cached_update_info["verification_mode"] = "simulated"
+                    append_log(f"[Updater] Simulated update package v{target_version} staged (verification_mode=simulated).")
                 else:
-                    # Validate download URL cleanly before fetching
-                    parsed_dl = urllib.parse.urlparse(download_url)
-                    if parsed_dl.scheme.lower() not in ("https", "http"):
-                        raise ValueError(f"Unsupported update URL scheme: {parsed_dl.scheme}")
+                    # Validate download, manifest, and signature URLs against HTTPS trusted release host allowlist
                     try:
-                        try:
-                            from research.net_guard import validate_url as _ng_validate_url
-                        except ImportError:
-                            from net_guard import validate_url as _ng_validate_url
-                        if parsed_dl.hostname not in ("127.0.0.1", "localhost", "::1"):
-                            _ng_validate_url(download_url)
+                        parsed_dl = self._validate_trusted_release_url(download_url, label="download URL")
+                        if manifest_url is not None and str(manifest_url).strip() != "":
+                            self._validate_trusted_release_url(str(manifest_url), label="manifest URL")
+                        if signature_url is not None and str(signature_url).strip() != "":
+                            self._validate_trusted_release_url(str(signature_url), label="signature URL")
                     except Exception as url_err:
                         raise ValueError(f"Blocked unsafe update URL: {url_err}") from url_err
 
-                    # Real network stream download with resilient pause, cancel, and SHA-256 verification
+                    # Real network stream download with resilient pause, cancel, SHA-256, and Ed25519 verification
                     temp_dir = tempfile.mkdtemp(prefix="pai_update_")
                     pkg_path = os.path.join(temp_dir, f"payload-{target_version}.zip")
                     manifest_local_path = None
@@ -3839,62 +4597,60 @@ class PAIUpdateManager:
                     expected_size = None
                     self._active_pkg_path = pkg_path
 
-                    # Fetch optional manifest.json and manifest.sig first for integrity verification
-                    if manifest_url and str(manifest_url).startswith(("https://", "http://")):
-                        m_req = urllib.request.Request(
-                            manifest_url,
-                            headers={"User-Agent": f"HUGUR-Studio-Updater/{self.current_version}", "Accept": "application/json"},
-                        )
-                        with urllib.request.urlopen(m_req, timeout=10.0) as m_resp:
-                            m_bytes = m_resp.read(1024 * 1024 + 1)
-                            if len(m_bytes) > 1024 * 1024:
-                                raise ValueError("Update manifest exceeds 1 MiB limit")
-                            manifest_local_path = os.path.join(temp_dir, "manifest.json")
-                            Path(manifest_local_path).write_bytes(m_bytes)
-                            m_doc = json.loads(m_bytes.decode("utf-8"))
-                            files_map = m_doc.get("files") if isinstance(m_doc, dict) else None
-                            if isinstance(files_map, dict):
-                                dl_basename = os.path.basename(parsed_dl.path)
-                                f_meta = files_map.get(dl_basename)
-                                if not isinstance(f_meta, dict):
-                                    # Fallback to matching payload/desktop zip entry in manifest
-                                    for k_name, v_meta in files_map.items():
-                                        if str(k_name).endswith(".zip") and isinstance(v_meta, dict):
-                                            f_meta = v_meta
-                                            break
-                                if isinstance(f_meta, dict):
-                                    expected_sha256 = str(f_meta.get("sha256", "")).lower().strip() or None
-                                    if isinstance(f_meta.get("size"), int) and f_meta["size"] > 0:
-                                        expected_size = int(f_meta["size"])
+                    try:
+                        # Fetch manifest.json and manifest.sig over pinned HTTPS release hosts when provided
+                        if manifest_url and str(manifest_url).strip():
+                            m_req = urllib.request.Request(
+                                str(manifest_url),
+                                headers={"User-Agent": f"HUGUR-Studio-Updater/{self.current_version}", "Accept": "application/json"},
+                            )
+                            with self._open_trusted_release_url(m_req, timeout=10.0) as m_resp:
+                                m_bytes = m_resp.read(1024 * 1024 + 1)
+                                if len(m_bytes) > 1024 * 1024:
+                                    raise ValueError("Update manifest exceeds 1 MiB limit")
+                                manifest_local_path = os.path.join(temp_dir, "manifest.json")
+                                Path(manifest_local_path).write_bytes(m_bytes)
+                                m_doc = json.loads(m_bytes.decode("utf-8"))
+                                files_map = m_doc.get("files") if isinstance(m_doc, dict) else None
+                                if isinstance(files_map, dict):
+                                    dl_basename = os.path.basename(parsed_dl.path)
+                                    f_meta = files_map.get(dl_basename)
+                                    if not isinstance(f_meta, dict):
+                                        # Fallback to matching payload/desktop zip entry in manifest
+                                        for k_name, v_meta in files_map.items():
+                                            if str(k_name).endswith(".zip") and isinstance(v_meta, dict):
+                                                f_meta = v_meta
+                                                break
+                                    if isinstance(f_meta, dict):
+                                        expected_sha256 = str(f_meta.get("sha256", "")).lower().strip() or None
+                                        if isinstance(f_meta.get("size"), int) and f_meta["size"] > 0:
+                                            expected_size = int(f_meta["size"])
 
-                    if signature_url and str(signature_url).startswith(("https://", "http://")):
-                        try:
+                        if signature_url and str(signature_url).strip():
                             s_req = urllib.request.Request(
-                                signature_url,
+                                str(signature_url),
                                 headers={"User-Agent": f"HUGUR-Studio-Updater/{self.current_version}"},
                             )
-                            with urllib.request.urlopen(s_req, timeout=10.0) as s_resp:
-                                s_bytes = s_resp.read(8192)
-                                if s_bytes:
-                                    sig_local_path = os.path.join(temp_dir, "manifest.sig")
-                                    Path(sig_local_path).write_bytes(s_bytes)
-                        except Exception as sig_err:
-                            append_log(f"[Updater] Could not fetch optional manifest.sig: {sig_err}")
+                            with self._open_trusted_release_url(s_req, timeout=10.0) as s_resp:
+                                s_bytes = s_resp.read(8192 + 1)
+                                if not s_bytes or len(s_bytes) > 8192:
+                                    raise ValueError("Invalid manifest.sig payload size")
+                                sig_local_path = os.path.join(temp_dir, "manifest.sig")
+                                Path(sig_local_path).write_bytes(s_bytes)
 
-                    req = urllib.request.Request(
-                        download_url,
-                        headers={
-                            "User-Agent": f"HUGUR-Studio-Updater/{self.current_version}",
-                            "Accept": "*/*",
-                        }
-                    )
-                    try:
+                        req = urllib.request.Request(
+                            download_url,
+                            headers={
+                                "User-Agent": f"HUGUR-Studio-Updater/{self.current_version}",
+                                "Accept": "*/*",
+                            }
+                        )
                         import hashlib as _hashlib
                         import zipfile as _zipfile
-                        max_zip_bytes = 250 * 1024 * 1024
+                        max_zip_bytes = _MAX_UPDATE_ZIP_BYTES
                         sha_h = _hashlib.sha256()
 
-                        with urllib.request.urlopen(req, timeout=20.0) as resp, open(pkg_path, "wb") as out_f:
+                        with self._open_trusted_release_url(req, timeout=20.0) as resp, open(pkg_path, "wb") as out_f:
                             content_len = resp.headers.get("Content-Length")
                             t_bytes = int(content_len) if content_len and content_len.isdigit() and int(content_len) > 0 else (total_b if total_b > 0 else 2300998)
                             with self.lock:
@@ -3931,11 +4687,7 @@ class PAIUpdateManager:
                                 time.sleep(0.02)
 
                         if self._cancel_flag.is_set():
-                            if os.path.isfile(pkg_path):
-                                try:
-                                    os.remove(pkg_path)
-                                except Exception:
-                                    _log.debug('PAIUpdateManager.start_download._worker (line 4012) suppressed exception', exc_info=True)
+                            shutil.rmtree(temp_dir, ignore_errors=True)
                             with self.lock:
                                 self.download_state["status"] = "idle"
                                 self.download_state["percentage"] = 0
@@ -3954,19 +4706,26 @@ class PAIUpdateManager:
                         if not _zipfile.is_zipfile(pkg_path):
                             raise ValueError("Downloaded update payload is not a valid zip archive")
 
+                        # Enforce Ed25519 signature + Constitution verification against trust.json before staging
+                        self._verify_staged_release_signature(pkg_path, manifest_local_path, sig_local_path)
+                        computed_verification_mode = "ed25519_verified"
+
                         with self.lock:
                             self.download_state["status"] = "ready"
                             self.download_state["staged_path"] = pkg_path
                             self.download_state["manifest_path"] = manifest_local_path
                             self.download_state["signature_path"] = sig_local_path
-                            self.download_state["expected_sha256"] = actual_sha256
-                        append_log(f"[Updater] Update package v{target_version} downloaded & verified (sha256={actual_sha256[:12]}...).")
+                            # Only record manifest-supplied digest; never self-bless actual_sha256
+                            self.download_state["expected_sha256"] = expected_sha256
+                            self.download_state["verification_mode"] = computed_verification_mode
+                            if isinstance(self.cached_update_info, dict):
+                                self.cached_update_info["verification_mode"] = computed_verification_mode
+                        append_log(
+                            f"[Updater] Update package v{target_version} downloaded & verified "
+                            f"(mode={computed_verification_mode}, sha256={actual_sha256[:12]}...)."
+                        )
                     except Exception as net_err:
-                        if os.path.isfile(pkg_path):
-                            try:
-                                os.remove(pkg_path)
-                            except Exception:
-                                _log.debug('PAIUpdateManager.start_download._worker (line 4043) suppressed exception', exc_info=True)
+                        shutil.rmtree(temp_dir, ignore_errors=True)
                         append_log(f"[Updater] Upstream asset download/verification failed: {net_err}")
                         with self.lock:
                             self.download_state["status"] = "error"
@@ -3992,23 +4751,33 @@ class PAIUpdateManager:
             sig_p = self.download_state.get("signature_path")
             exp_sha = self.download_state.get("expected_sha256")
             is_sim = bool(self.download_state.get("is_simulated", False))
+            verif_mode = self.download_state.get("verification_mode") or ("simulated" if is_sim else "unverified")
 
-        append_log(f"[Updater] Applying update to version {target_v}. Staging atomic swap.")
         try:
-            local_app = os.environ.get("LOCALAPPDATA", "")
-            if local_app:
-                hugur_prog = Path(local_app) / "Programs" / "HUGUR"
-                pai_prog = Path(local_app) / "Programs" / "PAI"
-                if hugur_prog.is_dir():
-                    pai_dir = hugur_prog
-                elif pai_prog.is_dir():
-                    pai_dir = pai_prog
+            target_v = _validate_strict_semver(target_v)
+        except ValueError as ver_err:
+            return {"success": False, "error": str(ver_err)}
+
+        append_log(f"[Updater] Applying update to version {target_v} (verification_mode={verif_mode}). Staging atomic swap.")
+        try:
+            pai_dir = _resolve_install_root_for_releases()
+            if pai_dir is None:
+                local_app = os.environ.get("LOCALAPPDATA", "").strip()
+                if local_app:
+                    pai_dir = Path(local_app) / "Programs" / "HUGUR"
                 else:
-                    pai_dir = hugur_prog
-            else:
-                pai_dir = Path(__file__).resolve().parent.parent
+                    pai_dir = Path(__file__).resolve().parent.parent
             pai_dir.mkdir(parents=True, exist_ok=True)
+            app_pid_raw = (os.environ.get("HUGUR_APP_PID") or os.environ.get("PAI_APP_PID") or "").strip()
+            app_pid: Optional[int] = int(app_pid_raw) if app_pid_raw.isdigit() and int(app_pid_raw) > 1 else None
+            if app_pid is None and os.name != "nt":
+                ppid = os.getppid()
+                if ppid > 1:
+                    app_pid = ppid
+            launch_exe = (os.environ.get("HUGUR_APP_EXE") or os.environ.get("PAI_LAUNCH_EXE") or "").strip() or None
             swap_file = pai_dir / "pending_update.json"
+            bridge_port = int(PORT) if isinstance(PORT, int) and PORT > 0 else None
+
             swap_file.write_text(
                 json.dumps({
                     "target_version": target_v,
@@ -4018,23 +4787,37 @@ class PAIUpdateManager:
                     "signature_path": sig_p,
                     "expected_sha256": exp_sha,
                     "is_simulated": is_sim,
+                    "app_pid": app_pid,
+                    "verification_mode": verif_mode,
                     "bridge_pid": os.getpid(),
+                    "bridge_port": bridge_port,
+                    "launch_exe": launch_exe,
                     "ready": True,
                 }, indent=2),
                 encoding="utf-8",
             )
 
-            # Spawn detached background applicator to perform file swap and restart
-            py_bin = pai_dir / "python" / "pythonw.exe"
+            # Spawn detached background applicator to perform release-slot swap and restart
+            py_bin = (
+                pai_dir / "python" / "pythonw.exe"
+                if sys.platform == "win32"
+                else pai_dir / "python" / "bin" / "python3"
+            )
             if not py_bin.is_file():
                 py_bin = Path(sys.executable)
 
-            applicator = pai_dir / "apply_pending_update.py"
+            applicator = Path(__file__).resolve().parent / "apply_pending_update.py"
             if not applicator.is_file():
-                applicator = Path(__file__).resolve().parent / "apply_pending_update.py"
+                applicator = pai_dir / "apply_pending_update.py"
+            if not applicator.is_file():
+                applicator = pai_dir / "desktop" / "apply_pending_update.py"
 
-            flags = 0x08000000 | 0x00000200 if sys.platform == "win32" else 0
-            subprocess.Popen([str(py_bin), str(applicator), "--restart"], cwd=str(pai_dir), creationflags=flags)
+            popen_kwargs: Dict[str, Any] = {"cwd": str(pai_dir)}
+            if sys.platform == "win32":
+                popen_kwargs["creationflags"] = 0x08000000 | 0x00000200
+            else:
+                popen_kwargs["start_new_session"] = True
+            subprocess.Popen([str(py_bin), str(applicator), "--restart"], **popen_kwargs)
             append_log(f"[Updater] Launched background applicator for v{target_v}.")
         except Exception as exc:
             append_log(f"[Updater] Error launching update applicator: {exc}")
@@ -4051,7 +4834,13 @@ _update_manager = PAIUpdateManager()
 
 
 def _resolve_ui_dir(desktop_dir: Optional[Path] = None) -> Path:
-    """Resolve static UI directory (``ui/`` first, flat install fallback)."""
+    """Resolve static UI directory (active release slot first when desktop_dir is None, then ui/ and flat fallback)."""
+    if desktop_dir is None:
+        active_rel = _resolve_active_release_dir_from_pointer()
+        if active_rel is not None:
+            for cand in (active_rel / "ui", active_rel / "desktop" / "ui", active_rel):
+                if cand.is_dir() and (cand / "index.html").is_file():
+                    return cand
     base = desktop_dir or Path(__file__).resolve().parent
     ui_sub = base / "ui"
     if ui_sub.is_dir() and (ui_sub / "index.html").is_file():
@@ -4201,7 +4990,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         elif not origin:
             # Same-origin request — no ACAO header needed
             pass
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-PAI-Token, X-HUGUR-Token")
         self.send_header("Vary", "Origin")
 
@@ -4228,12 +5017,22 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
 
     def _send_error_response(self, code: int, message: str) -> None:
         try:
+            # Drain small unread request bodies before closing so Windows Winsock
+            # does not emit TCP RST (WSAECONNRESET) while the client reads the 4xx response.
+            try:
+                content_len = int(self.headers.get("Content-Length", 0) or 0)
+            except (TypeError, ValueError):
+                content_len = 0
+            if 0 < content_len <= 65536 and not getattr(self, "_body_drained", False):
+                self._body_drained = True
+                self.rfile.read(content_len)
             raw = json.dumps({"error": message}).encode("utf-8")
             self.send_response(code)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
             self.wfile.write(raw)
+            self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
             pass
 
@@ -4253,6 +5052,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._send_cors_headers()
             self.end_headers()
             self.wfile.write(raw)
+            self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
             pass
 
@@ -4264,6 +5064,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 self._send_error_response(413, "Payload Too Large")
                 return {}
             if length > 0:
+                self._body_drained = True
                 raw = self.rfile.read(length).decode("utf-8")
                 return json.loads(raw)
         except Exception:
@@ -4765,13 +5566,188 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         elif path == "/api/sessions":
             sess_list = []
             for f in sorted(_chat_job_manager.sessions_dir.glob("*.json"), key=os.path.getmtime, reverse=True):
+                if f.name.endswith("_dag.json"):
+                    continue
                 try:
                     sess_list.append(json.loads(f.read_text(encoding="utf-8")))
                 except Exception:
                     _log.debug('PAIBridgeHandler.do_GET (line 4845) suppressed exception', exc_info=True)
             self._send_json({"success": True, "sessions": sess_list})
+        elif path.startswith("/api/sessions/") and path.endswith("/dag"):
+            self._handle_session_dag_get(path)
+        # 16. Local OpenAI-Compatible Loopback Server Controls
+        elif path == "/api/local-server/status":
+            self._send_json(_openai_local_server.get_status())
+        elif path == "/api/local-server/logs":
+            status_filter = (query_params.get("status", ["all"])[0] or "all").strip().lower()
+            try:
+                limit = max(1, min(500, int(query_params.get("limit", ["200"])[0] or "200")))
+            except ValueError:
+                limit = 200
+            self._send_json(_openai_local_server.get_logs(status_filter=status_filter, limit=limit))
         else:
             self._send_json({"error": f"Unknown endpoint: {path}"}, status=404)
+
+    def do_PATCH(self) -> None:
+        if not self._validate_request():
+            return
+        parsed_url = urllib.parse.urlparse(self.path)
+        path = parsed_url.path
+        # FINDING-01: Require token on all API routes
+        if path.startswith("/api/"):
+            if not self._validate_api_token():
+                return
+        body = self._read_json_body()
+        if path.startswith("/api/sessions/") and "/turns/" in path:
+            self._handle_session_turn_patch(path, body)
+        else:
+            self._send_json({"error": f"Unknown endpoint: {path}"}, status=404)
+
+    def do_DELETE(self) -> None:
+        if not self._validate_request():
+            return
+        parsed_url = urllib.parse.urlparse(self.path)
+        path = parsed_url.path
+        # FINDING-01: Require token on all API routes
+        if path.startswith("/api/"):
+            if not self._validate_api_token():
+                return
+        if path.startswith("/api/sessions/") and "/turns/" in path:
+            self._handle_session_turn_delete(path)
+        else:
+            self._send_json({"error": f"Unknown endpoint: {path}"}, status=404)
+
+    @staticmethod
+    def _parse_session_dag_path(path: str) -> Tuple[Optional[str], Optional[str], Optional[str]]:
+        """Parses `/api/sessions/<id>/<action>[/<turn_id>]` safely with path-traversal rejection."""
+        raw_parts = [urllib.parse.unquote(p) for p in path.strip("/").split("/")]
+        if len(raw_parts) < 4 or raw_parts[0] != "api" or raw_parts[1] != "sessions":
+            return None, None, None
+        session_id = raw_parts[2]
+        if not session_id or ".." in session_id or "/" in session_id or "\\" in session_id or "\x00" in session_id:
+            return None, None, None
+        if len(raw_parts) == 4 and raw_parts[3] == "dag":
+            return session_id, "dag", None
+        if len(raw_parts) == 5 and raw_parts[3] == "branches" and raw_parts[4] in ("switch", "fork"):
+            return session_id, f"branches/{raw_parts[4]}", None
+        if len(raw_parts) == 5 and raw_parts[3] == "turns":
+            turn_id = raw_parts[4]
+            if not turn_id or ".." in turn_id or "/" in turn_id or "\\" in turn_id or "\x00" in turn_id:
+                return None, None, None
+            return session_id, "turns", turn_id
+        return None, None, None
+
+    def _handle_session_dag_get(self, path: str) -> None:
+        session_id, action, _ = self._parse_session_dag_path(path)
+        if not session_id or action != "dag":
+            self._send_json({"success": False, "error": "Invalid session DAG path."}, status=400)
+            return
+        try:
+            dag = _chat_job_manager.load_or_migrate_session_dag(session_id, persist_if_migrated=False)
+            self._send_json(dag.serialize_tree_response())
+        except ValueError as exc:
+            self._send_json({"success": False, "error": str(exc)}, status=400)
+        except Exception as exc:
+            self._send_json({"success": False, "error": f"Failed to load session DAG: {exc}"}, status=500)
+
+    def _handle_session_branch_switch(self, path: str, body: Dict[str, Any]) -> None:
+        session_id, action, _ = self._parse_session_dag_path(path)
+        if not session_id or action != "branches/switch":
+            self._send_json({"success": False, "error": "Invalid branch switch path."}, status=400)
+            return
+        topic_id = str(body.get("topic_id") or "").strip()
+        turn_id = str(body.get("turn_id") or "").strip()
+        if not topic_id and not turn_id:
+            self._send_json({"success": False, "error": "Either topic_id or turn_id is required."}, status=400)
+            return
+        try:
+            dag = _chat_job_manager.load_or_migrate_session_dag(session_id, persist_if_migrated=False)
+            if turn_id:
+                dag.switch_to_turn(turn_id, topic_id=topic_id or None)
+            else:
+                target = dag.switch_active_branch(topic_id)
+                if target is None:
+                    self._send_json({"success": False, "error": f"Branch not found: {topic_id}"}, status=404)
+                    return
+            dag.save(_chat_job_manager.sessions_dir)
+            _chat_job_manager.sync_flat_session_from_dag(session_id, dag)
+            self._send_json(dag.serialize_tree_response())
+        except KeyError as exc:
+            self._send_json({"success": False, "error": str(exc)}, status=404)
+        except ValueError as exc:
+            self._send_json({"success": False, "error": str(exc)}, status=400)
+        except Exception as exc:
+            self._send_json({"success": False, "error": f"Failed to switch branch: {exc}"}, status=500)
+
+    def _handle_session_branch_fork(self, path: str, body: Dict[str, Any]) -> None:
+        session_id, action, _ = self._parse_session_dag_path(path)
+        if not session_id or action != "branches/fork":
+            self._send_json({"success": False, "error": "Invalid branch fork path."}, status=400)
+            return
+        turn_id = str(body.get("turn_id") or "").strip()
+        label = str(body.get("label") or "").strip()
+        if not turn_id:
+            self._send_json({"success": False, "error": "turn_id is required to fork a branch."}, status=400)
+            return
+        try:
+            dag = _chat_job_manager.load_or_migrate_session_dag(session_id, persist_if_migrated=False)
+            new_branch = dag.fork_from_turn(turn_id, label=label or None, activate=True)
+            dag.save(_chat_job_manager.sessions_dir)
+            _chat_job_manager.sync_flat_session_from_dag(session_id, dag)
+            resp = dag.serialize_tree_response()
+            resp["branch"] = new_branch.to_dict()
+            self._send_json(resp)
+        except KeyError as exc:
+            self._send_json({"success": False, "error": str(exc)}, status=404)
+        except ValueError as exc:
+            self._send_json({"success": False, "error": str(exc)}, status=400)
+        except Exception as exc:
+            self._send_json({"success": False, "error": f"Failed to fork branch: {exc}"}, status=500)
+
+    def _handle_session_turn_patch(self, path: str, body: Dict[str, Any]) -> None:
+        session_id, action, turn_id = self._parse_session_dag_path(path)
+        if not session_id or action != "turns" or not turn_id:
+            self._send_json({"success": False, "error": "Invalid turn edit path."}, status=400)
+            return
+        new_content = str(body.get("content") if body.get("content") is not None else body.get("text") or "")
+        if not new_content.strip():
+            self._send_json({"success": False, "error": "Updated turn content is required."}, status=400)
+            return
+        try:
+            dag = _chat_job_manager.load_or_migrate_session_dag(session_id, persist_if_migrated=False)
+            updated_turn = dag.edit_turn_in_place(turn_id, new_content)
+            dag.save(_chat_job_manager.sessions_dir)
+            _chat_job_manager.sync_flat_session_from_dag(session_id, dag)
+            resp = dag.serialize_tree_response()
+            resp["turn"] = updated_turn.to_dict()
+            self._send_json(resp)
+        except KeyError as exc:
+            self._send_json({"success": False, "error": str(exc)}, status=404)
+        except ValueError as exc:
+            self._send_json({"success": False, "error": str(exc)}, status=400)
+        except Exception as exc:
+            self._send_json({"success": False, "error": f"Failed to edit turn: {exc}"}, status=500)
+
+    def _handle_session_turn_delete(self, path: str) -> None:
+        session_id, action, turn_id = self._parse_session_dag_path(path)
+        if not session_id or action != "turns" or not turn_id:
+            self._send_json({"success": False, "error": "Invalid turn delete path."}, status=400)
+            return
+        try:
+            dag = _chat_job_manager.load_or_migrate_session_dag(session_id, persist_if_migrated=False)
+            reparented_to = dag.delete_turn(turn_id)
+            dag.save(_chat_job_manager.sessions_dir)
+            _chat_job_manager.sync_flat_session_from_dag(session_id, dag)
+            resp = dag.serialize_tree_response()
+            resp["deleted_turn_id"] = turn_id
+            resp["reparented_to"] = reparented_to
+            self._send_json(resp)
+        except KeyError as exc:
+            self._send_json({"success": False, "error": str(exc)}, status=404)
+        except ValueError as exc:
+            self._send_json({"success": False, "error": str(exc)}, status=400)
+        except Exception as exc:
+            self._send_json({"success": False, "error": f"Failed to delete turn: {exc}"}, status=500)
 
     def do_POST(self) -> None:
         if not self._validate_request():
@@ -4847,29 +5823,63 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 ensure_ollama_server(custom_models_path=custom_p)
                 st = get_disk_free_for_path(custom_p)
                 self._send_json({"success": ok_set, "path": get_model_storage_path(), "storage": st})
-        # 2e. Validate or Create Project Directory Path
+        # 2e. Validate or Create Project Directory Path (fail-closed workspace guard; no implicit makedirs)
         elif path == "/api/projects/validate_path":
-            target_p = body.get("path", "").strip()
-            if not target_p:
-                self._send_json({"success": False, "error": "Folder path cannot be empty."}, status=400)
-            elif any(ord(c) < 32 for c in target_p):
-                self._send_json({"success": False, "error": "Control characters rejected in folder path."}, status=400)
+            target_p = str(body.get("path") or "").strip()
+            syntax_err = workspace_guard.validate_path_syntax(target_p)
+            if syntax_err is not None:
+                self._send_json({"success": False, "error": syntax_err}, status=400)
             else:
-                try:
-                    from research import ingest
-                except ImportError:
-                    import ingest
-                if ingest.has_ads_colon(target_p) or ingest.is_reserved_device_name(Path(target_p).name):
-                    self._send_json({"success": False, "error": "Reserved device or alternate data stream path rejected."}, status=400)
-                elif ingest._is_symlink_or_reparse(target_p):
-                    self._send_json({"success": False, "error": "Symlink or junction folder path rejected."}, status=400)
+                resolved, ws_status, ws_err = workspace_guard.resolve_registered_workspace(
+                    target_p,
+                    load_projects_fn=load_projects_data,
+                    connected_folders_mgr=_connected_folders_mgr,
+                    require_existing_dir=False,
+                )
+                if resolved is None:
+                    self._send_json(
+                        {"success": False, "error": ws_err or "Folder path is outside registered workspaces."},
+                        status=ws_status,
+                    )
                 else:
-                    try:
-                        norm = os.path.normpath(target_p)
-                        os.makedirs(norm, exist_ok=True)
-                        self._send_json({"success": True, "path": norm, "name": Path(norm).name or "Workspace"})
-                    except Exception as exc:
-                        self._send_json({"success": False, "error": f"Invalid path: {exc}"}, status=400)
+                    want_create = body.get("create") is True
+                    confirm_create = (body.get("confirm_create") is True) or (
+                        want_create and body.get("confirm") is True
+                    )
+                    if want_create and not confirm_create:
+                        self._send_json(
+                            {"success": False, "error": "Explicit creation confirmation required (confirm: true)."},
+                            status=403,
+                        )
+                    elif resolved.is_dir():
+                        self._send_json({
+                            "success": True,
+                            "path": str(resolved),
+                            "name": resolved.name or "Workspace",
+                            "exists": True,
+                            "created": False,
+                        })
+                    elif confirm_create:
+                        try:
+                            os.makedirs(resolved, exist_ok=True)
+                            self._send_json({
+                                "success": True,
+                                "path": str(resolved),
+                                "name": resolved.name or "Workspace",
+                                "exists": True,
+                                "created": True,
+                            })
+                        except OSError:
+                            _log.debug("validate_path makedirs failed", exc_info=True)
+                            self._send_json({"success": False, "error": "Failed to create directory."}, status=400)
+                    else:
+                        self._send_json({
+                            "success": True,
+                            "path": str(resolved),
+                            "name": resolved.name or "Workspace",
+                            "exists": False,
+                            "created": False,
+                        })
         # 3. Model Switch
         elif path == "/api/models/switch":
             m = body.get("model", "").strip()
@@ -5217,34 +6227,69 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 self._send_json({"success": False, "error": "action_id is required."}, status=400)
                 return
             with _pending_hitl_lock:
-                pending = _pending_hitl_actions.pop(action_id, None)
+                if action_id in _pending_hitl_actions:
+                    if approved and not body.get("confirm") and not body.get("confirmed"):
+                        self._send_json({"success": False, "error": "Explicit confirm: true required."}, status=403)
+                        return
+                    pending = _pending_hitl_actions.pop(action_id, None)
+                    resolved_prev = None
+                else:
+                    pending = None
+                    resolved_prev = _resolved_hitl_actions.get(action_id)
             if pending is None:
+                if resolved_prev is not None:
+                    self._send_json({
+                        "success": True,
+                        "already_resolved": True,
+                        "status": "already_resolved",
+                        "previous_status": resolved_prev.get("status", "resolved"),
+                        "summary": resolved_prev.get("summary", "This action has already been resolved."),
+                    })
+                    return
                 self._send_json({"success": False, "error": "Pending action not found or already resolved."}, status=404)
                 return
             if not approved:
-                self._send_json({"success": True, "status": "cancelled", "summary": "Action cancelled by user."})
-                return
-            if not body.get("confirm") and not body.get("confirmed"):
-                self._send_json({"success": False, "error": "Explicit confirm: true required."}, status=403)
+                cancel_payload = {"success": True, "status": "cancelled", "summary": "Action cancelled by user."}
+                _record_resolved_hitl(action_id, cancel_payload)
+                self._send_json(cancel_payload)
                 return
             if pending.get("kind") == "github_action":
                 gh_res = github_tools.execute_github_mutation(pending.get("spec") or {})
-                self._send_json({
+                gh_payload = {
                     "success": bool(gh_res.get("success", False)),
                     "status": "completed" if gh_res.get("success") else "failed",
                     "summary": gh_res.get("summary") or gh_res.get("error") or "GitHub operation finished.",
                     "markdown": gh_res.get("markdown") or "",
                     "visual_data": gh_res if gh_res.get("success") else None,
                     "error": gh_res.get("error"),
-                })
+                }
+                _record_resolved_hitl(action_id, gh_payload)
+                self._send_json(gh_payload)
                 return
             if pending.get("kind") == "terminal_command":
                 spec = pending.get("spec") or {}
+                staged_cmd = str(spec.get("command") or "").strip()
                 custom_cmd = str(body.get("custom_command") or "").strip()
-                cmd_to_run = custom_cmd or str(spec.get("command") or "")
+                cmd_to_run = custom_cmd or staged_cmd
                 sh_kind = str(spec.get("shell") or "powershell")
                 cwd_val = spec.get("cwd") or None
-                session_allow = bool(body.get("session_allow", False))
+                custom_differs = bool(custom_cmd and custom_cmd != staged_cmd)
+                session_allow = bool(body.get("session_allow", False)) and not custom_differs
+                tier, reason = terminal_executor.assess_terminal_command(sh_kind, cmd_to_run, cwd=cwd_val)
+                if tier == "blocked":
+                    self._send_json(
+                        {
+                            "success": False,
+                            "status": "blocked",
+                            "blocked": True,
+                            "summary": reason,
+                            "markdown": f"### Terminal Policy Block\n\n- **Reason**: {reason}",
+                            "session_allowed_prefix": "",
+                            "error": reason,
+                        },
+                        status=403,
+                    )
+                    return
                 term_res = terminal_executor.run_terminal_task(
                     command=cmd_to_run,
                     shell_kind=sh_kind,
@@ -5252,9 +6297,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     approved=True,
                 )
                 allowed_prefix = ""
-                if term_res.get("success") and session_allow and not term_res.get("blocked"):
+                if term_res.get("success") and session_allow and not custom_differs and not term_res.get("blocked"):
                     allowed_prefix = terminal_executor.allow_prefix_for_session(cwd_val, cmd_to_run) or ""
-                self._send_json({
+                term_payload = {
                     "success": bool(term_res.get("success", False)),
                     "status": "completed" if term_res.get("success") else "failed",
                     "summary": term_res.get("summary") or term_res.get("error") or "Terminal task finished.",
@@ -5262,19 +6307,23 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     "visual_data": term_res,
                     "session_allowed_prefix": allowed_prefix,
                     "error": term_res.get("error"),
-                })
+                }
+                _record_resolved_hitl(action_id, term_payload)
+                self._send_json(term_payload)
                 return
             _desktop_abort_event.clear()
             ctrl = DesktopController(confirm=lambda _r: True, abort_event=_desktop_abort_event)
             orch = DesktopOrchestrator(controller=ctrl)
             res = orch.execute_confirmed_action(pending)
-            self._send_json({
+            orch_payload = {
                 "success": res.ok,
                 "status": res.status,
                 "summary": res.summary,
                 "steps": res.steps,
                 "error": res.error or None,
-            })
+            }
+            _record_resolved_hitl(action_id, orch_payload)
+            self._send_json(orch_payload)
         elif path == "/api/desktop/stop_dev_server":
             sid = str(body.get("server_id") or "").strip()
             res_stop = terminal_executor.stop_dev_server(sid)
@@ -5303,7 +6352,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             elif proj_dir:
                 st_res = _start_or_reuse_static_preview(proj_dir)
                 if not st_res.get("success"):
-                    self._send_json(st_res, status=400)
+                    err_status = int(st_res.get("status_code") or 400)
+                    self._send_json(
+                        {"success": False, "error": str(st_res.get("error") or "Preview unavailable.")},
+                        status=err_status,
+                    )
                     return
                 target_url = st_res["url"]
                 entry_file = str(st_res.get("entry_file") or "")
@@ -5588,7 +6641,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._send_json(finetune_studio.build_group_safe_splits(extra_pairs=extra_pairs, max_examples=max_ex))
         elif path == "/api/finetune/generate":
             rid = str(body.get("recipe_id") or "gemma3-270m").strip()
-            ds_path = str(body.get("dataset_path") or "").strip()
+            ds_path = "" if body.get("dataset_path") is None else str(body.get("dataset_path"))
             out_name = str(body.get("output_name") or "hugur-custom-lora").strip()
             steps = int(body.get("max_steps") or 60)
             lora_r = int(body.get("lora_r") or 16)
@@ -6032,6 +7085,23 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._handle_tools_plagiarism(body)
         elif path == "/api/tools/extract_file":
             self._handle_tools_extract_file(body)
+        elif path.startswith("/api/sessions/") and path.endswith("/branches/switch"):
+            self._handle_session_branch_switch(path, body)
+        elif path.startswith("/api/sessions/") and path.endswith("/branches/fork"):
+            self._handle_session_branch_fork(path, body)
+        # 18. Local OpenAI-Compatible Loopback Server Controls
+        elif path == "/api/local-server/start":
+            res = _openai_local_server.start(port=body.get("port") if isinstance(body, dict) else None)
+            code = 409 if res.get("port_conflict") else (200 if res.get("success") else 400)
+            self._send_json(res, status=code)
+        elif path == "/api/local-server/stop":
+            self._send_json(_openai_local_server.stop())
+        elif path == "/api/local-server/config":
+            res = _openai_local_server.update_config(body if isinstance(body, dict) else {})
+            code = 409 if res.get("port_conflict") else (200 if res.get("success") else 400)
+            self._send_json(res, status=code)
+        elif path == "/api/local-server/logs/clear":
+            self._send_json(_openai_local_server.clear_logs())
         else:
             self._send_json({"error": f"Unknown endpoint: {path}"}, status=404)
 
@@ -6111,7 +7181,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     return True, rep_loc
             except Exception:
                 _log.debug('PAIBridgeHandler._run_humanizer_llm (line 6158) suppressed exception', exc_info=True)
-        if use_cloud or (is_internet_enabled() and has_usable_cloud_keys()):
+        if is_internet_enabled() and (use_cloud or has_usable_cloud_keys()):
             try:
                 ok_c, reply_c, _, _ = _call_cloud_chat_with_fallback(
                     active_m, user_prompt, history=[], system_prompt=sys_prompt
@@ -6526,17 +7596,51 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         p_str = query_params.get("path", [""])[0].strip()
         if not p_str:
             data = load_projects_data()
-            act = data.get("active_project", "")
-            for p in data.get("projects", []):
-                if p.get("name", "").lower() == act.lower():
-                    p_str = p.get("path", "")
-                    break
+            act = str(data.get("active_project") or "").strip()
+            if act:
+                act_norm = os.path.normcase(os.path.normpath(act))
+                try:
+                    act_resolved = Path(os.path.expanduser(act)).resolve()
+                except (OSError, ValueError):
+                    act_resolved = None
+                for p in data.get("projects", []):
+                    if not isinstance(p, dict):
+                        continue
+                    proj_name = str(p.get("name") or "").strip()
+                    proj_path = str(p.get("path") or "").strip()
+                    if not proj_path:
+                        continue
+                    proj_norm = os.path.normcase(os.path.normpath(proj_path))
+                    try:
+                        proj_resolved = Path(os.path.expanduser(proj_path)).resolve()
+                    except (OSError, ValueError):
+                        proj_resolved = None
+                    if (
+                        proj_name.lower() == act.lower()
+                        or proj_norm == act_norm
+                        or (act_resolved is not None and proj_resolved is not None and proj_resolved == act_resolved)
+                    ):
+                        p_str = proj_path
+                        break
 
-        if not p_str or not Path(p_str).is_dir():
+        if not p_str:
             self._send_json({"files": [], "error": "Folder not found"}, status=404)
             return
 
-        base = Path(p_str).resolve()
+        base, ws_status, ws_err = workspace_guard.resolve_registered_workspace(
+            p_str,
+            load_projects_fn=load_projects_data,
+            connected_folders_mgr=_connected_folders_mgr,
+            require_existing_dir=True,
+        )
+        if base is None:
+            self._send_json({"files": [], "error": ws_err or "Workspace access denied"}, status=ws_status)
+            return
+
+        try:
+            from research import ingest
+        except ImportError:
+            import ingest
         files = []
         max_files = 350
         excluded_dirs = {
@@ -6554,17 +7658,34 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         }
 
         try:
-            for root, dirs, fnames in os.walk(base):
-                # Filter out heavy/build directories in place
-                dirs[:] = [d for d in dirs if d.lower() not in excluded_dirs and not d.startswith(".")]
+            for root, dirs, fnames in os.walk(base, followlinks=False):
+                # Filter out heavy/build, dot, and symlink/reparse directories in place
+                safe_dirs = []
+                for d in dirs:
+                    if d.lower() in excluded_dirs or d.startswith("."):
+                        continue
+                    d_path = Path(root) / d
+                    if ingest._is_symlink_or_reparse(str(d_path)):
+                        continue
+                    safe_dirs.append(d)
+                dirs[:] = safe_dirs
                 for fname in sorted(fnames):
                     f_path = Path(root) / fname
+                    if ingest._is_symlink_or_reparse(str(f_path)) or ingest.is_secret_file(str(f_path)):
+                        continue
                     ext = f_path.suffix.lower()
                     if ext in binary_exts:
                         continue
                     try:
-                        rel = str(f_path.relative_to(base)).replace("\\", "/")
-                        stat = f_path.stat()
+                        if ingest._is_symlink_or_reparse(str(f_path)):
+                            continue
+                        f_res = f_path.resolve()
+                        if not workspace_guard.is_path_within_root(f_res, base):
+                            continue
+                        rel = f_res.relative_to(base).as_posix()
+                        if ingest.is_secret_file(rel) or ingest.is_secret_file(fname):
+                            continue
+                        stat = f_res.stat()
                         # Skip huge files (> 1.5MB) to prevent browser editor crashes
                         if stat.st_size > 1536 * 1024:
                             continue
@@ -6578,11 +7699,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         if len(files) >= max_files:
                             break
                     except Exception:
-                        _log.debug('PAIBridgeHandler._handle_project_files (line 6626) suppressed exception', exc_info=True)
+                        _log.debug('PAIBridgeHandler._handle_project_files suppressed exception', exc_info=True)
                 if len(files) >= max_files:
                     break
-        except Exception as exc:
-            _log.debug('PAIBridgeHandler._handle_project_files (line 6630) suppressed exception', exc_info=True)
+        except Exception:
+            _log.debug('PAIBridgeHandler._handle_project_files walk exception', exc_info=True)
 
         self._send_json({"success": True, "path": str(base), "files": files, "count": len(files)})
 
@@ -6593,18 +7714,34 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._send_json({"error": "Path and file parameters required"}, status=400)
             return
 
-        base = Path(p_str).resolve()
-        target = (base / f_str).resolve()
-        if not target.is_relative_to(base) or not target.is_file():
-            self._send_json({"error": "File not found or access denied"}, status=404)
+        base, target, ws_status, ws_err = workspace_guard.resolve_workspace_file(
+            p_str,
+            f_str,
+            load_projects_fn=load_projects_data,
+            connected_folders_mgr=_connected_folders_mgr,
+            must_exist=True,
+        )
+        if target is None:
+            self._send_json({"error": ws_err or "File access denied"}, status=ws_status)
             return
-
+        raw_target = base / f_str
         try:
             from research import ingest
         except ImportError:
             import ingest
-        if ingest._is_symlink_or_reparse(str(target)) or ingest._is_symlink_or_reparse(str(target.parent)):
-            self._send_json({"error": "Symlink file access denied"}, status=403)
+        cur = raw_target
+        while cur != base and cur.parent != cur:
+            if ingest._is_symlink_or_reparse(str(cur)):
+                self._send_json({"error": "Symlink file access denied"}, status=403)
+                return
+            cur = cur.parent
+
+        if ingest.is_secret_file(str(target)) or ingest.is_secret_file(f_str):
+            self._send_json({"error": "Access denied: secret file cannot be opened in editor."}, status=403)
+            return
+
+        if not target.is_file():
+            self._send_json({"error": "File not found or access denied"}, status=404)
             return
 
         # Safeguard: prevent loading files > 1.5 MB into the in-app textarea
@@ -6627,23 +7764,40 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     return
 
             content = target.read_text(encoding="utf-8", errors="replace")
+            sec = ingest.scan_secret_content(content, file_path=f_str)
+            if sec is not None:
+                self._send_json(
+                    {"error": f"Access denied: embedded secret detected ({sec})"},
+                    status=403,
+                )
+                return
             self._send_json({"success": True, "file": f_str, "content": content})
-        except Exception as exc:
-            self._send_json({"error": f"Failed to read file: {exc}"}, status=500)
+        except Exception:
+            _log.debug("PAIBridgeHandler._handle_project_file_content failed", exc_info=True)
+            self._send_json({"error": "Failed to read file."}, status=500)
 
     def _handle_project_file_save(self, body: Dict[str, Any]) -> None:
-        p_str = body.get("path", "").strip()
-        f_str = body.get("file", "").strip()
+        p_str = str(body.get("path") or "").strip()
+        f_str = str(body.get("file") or "").strip()
         content = body.get("content", "")
+        if not isinstance(content, str):
+            self._send_json({"error": "File content must be a string."}, status=400)
+            return
         if not p_str or not f_str:
             self._send_json({"error": "Path and file are required."}, status=400)
             return
 
-        base = Path(p_str).resolve()
-        target = (base / f_str).resolve()
-        if not target.is_relative_to(base):
-            self._send_json({"error": "Path traversal detected; access denied."}, status=403)
+        base, target, ws_status, ws_err = workspace_guard.resolve_workspace_file(
+            p_str,
+            f_str,
+            load_projects_fn=load_projects_data,
+            connected_folders_mgr=_connected_folders_mgr,
+            must_exist=False,
+        )
+        if target is None:
+            self._send_json({"error": ws_err or "File save denied."}, status=ws_status)
             return
+        raw_target = base / f_str
 
         try:
             from research import ast_guard, ingest
@@ -6655,6 +7809,18 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         if ingest._is_symlink_or_reparse(str(target)) or ingest._is_symlink_or_reparse(str(target.parent)):
             self._send_json({"error": "Symlink file target rejected."}, status=403)
             return
+        cur = raw_target
+        while cur != base and cur.parent != cur:
+            if ingest._is_symlink_or_reparse(str(cur)):
+                self._send_json({"error": "Symlink file target rejected."}, status=403)
+                return
+            cur = cur.parent
+        if ingest.is_secret_file(str(target)) or ingest.is_secret_file(f_str):
+            self._send_json(
+                {"error": "File save rejected: secret or sensitive file target is not allowed."},
+                status=403,
+            )
+            return
         if target.suffix.lower() == ".py":
             rep = ast_guard.check_source(content)
             if not rep.ok:
@@ -6663,15 +7829,16 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 return
         sec = ingest.scan_secret_content(content, file_path=f_str)
         if sec is not None:
-            self._send_json({"error": f"File save rejected: embedded secret detected ({sec})"}, status=400)
+            self._send_json({"error": f"File save rejected: embedded secret detected ({sec})"}, status=403)
             return
 
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(content, encoding="utf-8")
             self._send_json({"success": True, "file": f_str, "size": len(content)})
-        except Exception as exc:
-            self._send_json({"error": f"Failed to save file: {exc}"}, status=500)
+        except Exception:
+            _log.debug("PAIBridgeHandler._handle_project_file_save failed", exc_info=True)
+            self._send_json({"error": "Failed to save file."}, status=500)
 
     def _handle_team_roster(self) -> None:
         try:
@@ -6757,18 +7924,24 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         run_id = (qp.get("run_id", [""])[0] or "").strip()
         task_id = (qp.get("task_id", [""])[0] or "").strip()
         lookup_id = run_id or (f"cowork_{task_id}" if task_id else "")
+        snap: Optional[Dict[str, Any]] = None
         with _TEAM_RUNS_LOCK:
             if lookup_id and lookup_id in _TEAM_RUNS:
                 raw_snap = _TEAM_RUNS[lookup_id]
+                snap = {k: v for k, v in raw_snap.items() if not str(k).startswith("_")}
             elif not lookup_id and _TEAM_LATEST_RUN_ID and _TEAM_LATEST_RUN_ID in _TEAM_RUNS:
                 raw_snap = _TEAM_RUNS[_TEAM_LATEST_RUN_ID]
-            else:
-                raw_snap = _build_idle_office_state()
+                snap = {k: v for k, v in raw_snap.items() if not str(k).startswith("_")}
+        built_idle = snap is None
+        if built_idle:
+            raw_snap = _build_idle_office_state()
             snap = {k: v for k, v in raw_snap.items() if not str(k).startswith("_")}
         if not snap.get("tickets") or not (snap.get("tickets") or {}).get("tickets"):
             snap["tickets"] = _backlog_ticket_board.snapshot()
-        snap.setdefault("org_chart", _office_control.load_org_roster())
-        snap["office_control"] = _office_control.snapshot()
+        if "org_chart" not in snap:
+            snap["org_chart"] = _office_control.load_org_roster()
+        if not built_idle or "office_control" not in snap:
+            snap["office_control"] = _office_control.snapshot()
         self._send_json({"success": True, **snap})
 
     def _handle_team_office_control(self, query_params: Optional[Dict[str, List[str]]] = None) -> None:
@@ -7471,6 +8644,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 return
             set_installed_image_model(clean_model, is_installed=True)
             create_physical_model_folder(target_storage, clean_model, model_type="image")
+            invalidate_local_models_cache()
             has_hf = bool(get_provider_key("huggingface"))
             has_cf = bool(get_provider_key("cloudflare") and os.environ.get("CLOUDFLARE_ACCOUNT_ID", "").strip())
             if clean_model == "hf-flux-schnell" and not has_hf:
@@ -7521,6 +8695,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 create_physical_model_folder(target_storage, clean_model, model_type=m_type)
                 if m_type == "image":
                     set_installed_image_model(clean_model, is_installed=True)
+                invalidate_local_models_cache()
                 _emit_sse({"status": "success", "message": msg_prov})
             elif not dl_abort.is_set():
                 _emit_sse({"status": "error", "error": msg_prov})
@@ -7528,6 +8703,12 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
 
         # 3. Standard Ollama pull with Gate 1 disk check
         _begin_sse()
+        if not is_internet_enabled():
+            _emit_sse({
+                "status": "error",
+                "error": "Internet access is disabled (Offline Mode active). Enable Internet to pull Ollama models.",
+            })
+            return
         _emit_sse({"status": f"Connecting to Ollama & checking {clean_model}...", "completed": 0, "total": 100})
         if not ensure_ollama_server(custom_models_path=target_storage):
             _emit_sse({"status": "error", "error": "Ollama service is offline and could not be started. Please start Ollama."})
@@ -7568,6 +8749,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                             self.wfile.flush()
             if has_succeeded:
                 create_physical_model_folder(target_storage, model_name, model_type="text")
+                invalidate_local_models_cache()
             else:
                 err_data = json.dumps({"status": "error", "error": "Download stream ended before Ollama confirmed completion."})
                 self.wfile.write(f"data: {err_data}\n\n".encode("utf-8"))
@@ -8478,19 +9660,64 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
 
         # Dual-layer Session Memory Hydration & Topic-Branch Isolation (Plan 03 / Phase 1)
         session_id_val = str(body.get("session_id") or "").strip()
-        if (not history or not isinstance(history, list)) and session_id_val:
-            history = _chat_job_manager.load_session_history(session_id_val, max_messages=20)
+        has_explicit_parent = "parent_turn_id" in body
+        explicit_parent_turn_id = body.get("parent_turn_id")
+        explicit_topic_id = str(body.get("topic_id") or "").strip()
+        is_regenerate_req = bool(body.get("regenerate", False))
 
         topic_isolation_enabled = os.environ.get("HUGUR_TOPIC_ISOLATION", "1").strip() != "0"
         active_graph_bridge = _get_workspace_graph_bridge(project_path) if project_path else None
         graph_symbols_hint = active_graph_bridge.all_symbol_names() if (active_graph_bridge and active_graph_bridge.nodes) else None
-        session_dag = (
-            ConversationDAG.load(_chat_job_manager.sessions_dir, session_id_val)
-            if (session_id_val and topic_isolation_enabled)
-            else None
-        )
+        session_dag = None
+        if session_id_val and (topic_isolation_enabled or has_explicit_parent or explicit_topic_id):
+            try:
+                session_dag = _chat_job_manager.load_or_migrate_session_dag(session_id_val)
+            except Exception:
+                session_dag = None
+
+        # Build model history from the selected DAG path when parent_turn_id or topic_id is provided
+        if session_dag is not None and (has_explicit_parent or explicit_topic_id):
+            if has_explicit_parent:
+                pid_str = str(explicit_parent_turn_id).strip() if explicit_parent_turn_id is not None else ""
+                if pid_str and pid_str in session_dag.turns:
+                    history = session_dag.get_history_for_parent(
+                        pid_str,
+                        include_parent=(not is_regenerate_req),
+                        max_turns=20,
+                    )
+                else:
+                    history = []
+            elif explicit_topic_id and explicit_topic_id in session_dag.branches:
+                history = session_dag.get_branch_history(explicit_topic_id, max_turns=20)
+        elif (not history or not isinstance(history, list)) and session_id_val:
+            if session_dag is not None and session_dag.branches:
+                history = session_dag.get_branch_history(max_turns=20)
+            else:
+                history = _chat_job_manager.load_session_history(session_id_val, max_messages=20)
+
         topic_routing: Optional[TopicRoutingDecision] = None
-        if topic_isolation_enabled:
+        if session_dag is not None and (has_explicit_parent or explicit_topic_id):
+            target_tid = explicit_topic_id if (explicit_topic_id and explicit_topic_id in session_dag.branches) else ""
+            if not target_tid and has_explicit_parent and explicit_parent_turn_id and str(explicit_parent_turn_id) in session_dag.turns:
+                target_tid = session_dag.turns[str(explicit_parent_turn_id)].topic_id
+            if not target_tid:
+                target_tid = session_dag.active_topic_id or ""
+            target_branch = session_dag.branches.get(target_tid) if target_tid else None
+            coref_explicit = resolve_conversational_coreference(history, mention_clean_query)
+            topic_routing = TopicRoutingDecision(
+                decision="same_topic",
+                target_topic_id=target_tid,
+                target_topic_label=target_branch.label if target_branch else "Main Conversation",
+                similarity_active=1.0,
+                similarity_best_dormant=0.0,
+                attach_workspace=bool(project_path and (target_branch.uses_workspace if target_branch else True)),
+                attach_project_skills=bool(project_path),
+                isolated_history=list(history or []),
+                aligned_search_query=coref_explicit.rewritten_query or mention_clean_query,
+                coref=coref_explicit,
+                reason="Explicit DAG parent_turn_id / topic_id branch continuation.",
+            )
+        elif topic_isolation_enabled:
             try:
                 topic_routing, session_dag = SemanticTopicRouter().route(
                     mention_clean_query,
@@ -9494,16 +10721,6 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     f"  Notes: Deterministically verified by HUGUR Truth Arbiter against live web ground truth."
                 )
 
-        def _safe_asdict(val: Any) -> Any:
-            if val is None:
-                return None
-            try:
-                if is_dataclass(val):
-                    return asdict(val)
-            except Exception:
-                _log.debug('PAIBridgeHandler._execute_chat_pipeline_sync._safe_asdict (line 9549) suppressed exception', exc_info=True)
-            return None
-
         # 4b. Post-LLM Safeguards: recover leaked `generate_image` JSON, proposed terminal permissions, & interactive questions
         pending_question = None
         pending_confirmation_out = None
@@ -9658,6 +10875,44 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
     def _handle_chat(self, body: Dict[str, Any]) -> None:
         """Execute chat completion synchronously."""
         res = self._execute_chat_pipeline_sync(body)
+        session_id = str(body.get("session_id") or "").strip()
+        if res.get("success") and session_id:
+            prompt = str(body.get("prompt") or "").strip()
+            _tr_meta = res.get("topic_routing") or {}
+            user_rec = {"role": "user", "text": prompt, "timestamp": time.strftime("%I:%M %p")}
+            assistant_rec = {
+                "role": "assistant",
+                "text": res.get("response", ""),
+                "thinking": res.get("thinking", ""),
+                "topic_id": str(body.get("topic_id") or _tr_meta.get("topic_id") or ""),
+                "workspace_attached": bool(_tr_meta.get("attach_workspace", False)),
+                "model": res.get("model", ""),
+                "timestamp": time.strftime("%I:%M %p"),
+            }
+            dag_parent = body.get("parent_turn_id") if "parent_turn_id" in body else _DAG_UNSET
+            dag_meta = _chat_job_manager.save_turn_to_session_disk(
+                session_id,
+                user_rec,
+                assistant_rec,
+                parent_turn_id=dag_parent,
+                topic_id=str(body.get("topic_id") or _tr_meta.get("topic_id") or ""),
+                regenerate=bool(body.get("regenerate", False)),
+            )
+            if dag_meta:
+                res["user_turn_id"] = dag_meta.get("user_turn_id")
+                res["assistant_turn_id"] = dag_meta.get("assistant_turn_id")
+                res["user_sibling_count"] = dag_meta.get("user_sibling_count", 1)
+                res["assistant_sibling_count"] = dag_meta.get("assistant_sibling_count", 1)
+                res["dag_active_path"] = dag_meta.get("active_path", [])
+                if isinstance(res.get("topic_routing"), dict):
+                    res["topic_routing"]["topic_id"] = dag_meta.get("topic_id") or res["topic_routing"].get("topic_id")
+                    res["topic_routing"]["branches"] = dag_meta.get("branches", [])
+                else:
+                    res["topic_routing"] = {
+                        "decision": "same_topic",
+                        "topic_id": dag_meta.get("topic_id", ""),
+                        "branches": dag_meta.get("branches", []),
+                    }
         status = 200 if res.get("success", True) else 400
         self._send_json(res, status=status)
 
@@ -9784,7 +11039,30 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         "openui_profile": res.get("openui_profile", "off"),
                         "timestamp": time.strftime("%I:%M %p")
                     }
-                    _chat_job_manager.save_turn_to_session_disk(session_id, user_rec, assistant_rec)
+                    dag_parent = body.get("parent_turn_id") if "parent_turn_id" in body else _DAG_UNSET
+                    dag_meta = _chat_job_manager.save_turn_to_session_disk(
+                        session_id,
+                        user_rec,
+                        assistant_rec,
+                        parent_turn_id=dag_parent,
+                        topic_id=str(body.get("topic_id") or _tr_meta.get("topic_id") or ""),
+                        regenerate=bool(body.get("regenerate", False)),
+                    )
+                    if dag_meta:
+                        res["user_turn_id"] = dag_meta.get("user_turn_id")
+                        res["assistant_turn_id"] = dag_meta.get("assistant_turn_id")
+                        res["user_sibling_count"] = dag_meta.get("user_sibling_count", 1)
+                        res["assistant_sibling_count"] = dag_meta.get("assistant_sibling_count", 1)
+                        res["dag_active_path"] = dag_meta.get("active_path", [])
+                        if isinstance(res.get("topic_routing"), dict):
+                            res["topic_routing"]["topic_id"] = dag_meta.get("topic_id") or res["topic_routing"].get("topic_id")
+                            res["topic_routing"]["branches"] = dag_meta.get("branches", [])
+                        else:
+                            res["topic_routing"] = {
+                                "decision": "same_topic",
+                                "topic_id": dag_meta.get("topic_id", ""),
+                                "branches": dag_meta.get("branches", []),
+                            }
                     _chat_job_manager.update_job(task_id, status="completed", phase="Done", result=res)
                     _chat_job_manager.emit_event(task_id, "done", {"result": res})
                 else:
@@ -9801,8 +11079,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
 
     def _handle_antigravity_run(self, body: Dict[str, Any]) -> None:
         """Run Antigravity continuous agent task supervisor in background with AI Team support."""
-        task_prompt = body.get("task", "").strip()
-        project_path = body.get("project_path", "").strip()
+        task_prompt = str(body.get("task") or "").strip()
+        project_path = str(body.get("project_path") or "").strip()
         use_team = bool(body.get("use_team", True))
         if not task_prompt:
             self._send_json({"error": "Task prompt required"}, status=400)
@@ -9811,9 +11089,22 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._send_json({"error": "Explicit user confirmation required (confirm: true)"}, status=403)
             return
 
-        ensure_ollama_server()
+        p_dir: Optional[Path] = None
+        if project_path:
+            p_dir, ws_status, ws_err = workspace_guard.resolve_registered_workspace(
+                project_path,
+                load_projects_fn=load_projects_data,
+                connected_folders_mgr=_connected_folders_mgr,
+                require_existing_dir=True,
+            )
+            if p_dir is None:
+                self._send_json(
+                    {"error": ws_err or "Project workspace must be registered before running autonomous tasks."},
+                    status=ws_status,
+                )
+                return
 
-        p_dir = Path(project_path).resolve() if project_path and Path(project_path).is_dir() else None
+        ensure_ollama_server()
 
         def _bg_run():
             if use_team:
@@ -9847,8 +11138,1047 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         })
 
 
+def _is_posix_parent_alive(parent_pid: int, initial_ppid: int) -> bool:
+    """Check whether the monitored POSIX parent process is still alive."""
+    if parent_pid <= 1:
+        return False
+    if parent_pid == initial_ppid:
+        cur_ppid = os.getppid()
+        if cur_ppid != initial_ppid or cur_ppid <= 1:
+            return False
+    try:
+        os.kill(parent_pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def _start_parent_watchdog(
+    server: ThreadingHTTPServer,
+    parent_pid: int,
+    poll_interval: float = 0.25,
+) -> Optional[threading.Thread]:
+    """Start a POSIX daemon watchdog thread that shuts down the bridge when its parent exits."""
+    if os.name == "nt" or parent_pid <= 1:
+        return None
+    initial_ppid = os.getppid()
+
+    def _watch() -> None:
+        while True:
+            if not _is_posix_parent_alive(parent_pid, initial_ppid):
+                try:
+                    server.shutdown()
+                    server.server_close()
+                except Exception:
+                    _log.debug("Parent watchdog server shutdown failed", exc_info=True)
+                os._exit(0)
+            time.sleep(poll_interval)
+
+    t = threading.Thread(target=_watch, name="pai-parent-watchdog", daemon=True)
+    t.start()
+    return t
+
+
+# ==============================================================================
+# DEDICATED OPENAI-COMPATIBLE LOOPBACK SERVER (Isolated from internal /api/*)
+# ==============================================================================
+
+_OPENAI_DEFAULT_PORT = 1234
+_OPENAI_LOG_BUFFER_MAX = 500
+_OPENAI_HTTP_STATUS_TEXT = {
+    200: "200 OK",
+    204: "204 No Content",
+    400: "400 Bad Request",
+    401: "401 Unauthorized",
+    403: "403 Forbidden",
+    404: "404 Not Found",
+    409: "409 Conflict",
+    413: "413 Payload Too Large",
+    500: "500 Internal Server Error",
+    502: "502 Bad Gateway",
+}
+
+
+def _generate_local_openai_api_key() -> str:
+    """Generate a local-only Bearer key separate from PAI_BRIDGE_TOKEN."""
+    return "sk-hugur-" + secrets.token_urlsafe(24)
+
+
+def _mask_local_openai_api_key(key: str) -> str:
+    """Return a display-safe masked preview of the local Bearer key."""
+    if not key:
+        return ""
+    if len(key) <= 4:
+        return "••••••••"
+    prefix = "sk-hugur-" if key.startswith("sk-hugur-") else ""
+    return f"{prefix}••••••••{key[-4:]}"
+
+
+def _redact_openai_request_headers(headers: Any) -> Dict[str, str]:
+    """Extract safe request headers for logging, always redacting Authorization."""
+    redacted: Dict[str, str] = {}
+    if not headers:
+        return redacted
+    for key in ("Host", "Origin", "User-Agent", "Content-Type", "Authorization"):
+        val = headers.get(key)
+        if not val:
+            continue
+        if key == "Authorization":
+            val_str = str(val).strip()
+            if val_str.lower().startswith("bearer "):
+                redacted[key] = "Bearer [REDACTED]"
+            else:
+                redacted[key] = "[REDACTED]"
+        else:
+            redacted[key] = str(val)[:256]
+    return redacted
+
+
+def _format_openai_messages_to_prompt(messages: List[Dict[str, Any]]) -> str:
+    """Convert OpenAI chat messages array into a structured prompt for local inference."""
+    lines: List[str] = []
+    for msg in messages:
+        if not isinstance(msg, dict):
+            continue
+        role = str(msg.get("role", "user")).strip().lower() or "user"
+        raw_content = msg.get("content", "")
+        if isinstance(raw_content, list):
+            parts: List[str] = []
+            for item in raw_content:
+                if isinstance(item, dict) and item.get("type") == "text":
+                    parts.append(str(item.get("text", "")))
+                elif isinstance(item, str):
+                    parts.append(item)
+            content = "\n".join(p for p in parts if p)
+        else:
+            content = str(raw_content or "")
+        if role == "system":
+            lines.append(f"System: {content}")
+        elif role == "assistant":
+            lines.append(f"Assistant: {content}")
+        elif role == "tool":
+            lines.append(f"Tool: {content}")
+        else:
+            lines.append(f"User: {content}")
+    if len(lines) == 1 and lines[0].startswith("User: "):
+        return lines[0][len("User: "):]
+    lines.append("Assistant:")
+    return "\n\n".join(lines)
+
+
+def _is_valid_openai_host(host_header: str, bound_port: int) -> bool:
+    """Validate Host header matches loopback binding (DNS rebinding guard)."""
+    if not host_header:
+        return False
+    h = host_header.strip().lower()
+    allowed = {
+        f"127.0.0.1:{bound_port}",
+        "127.0.0.1",
+        f"localhost:{bound_port}",
+        "localhost",
+        f"[::1]:{bound_port}",
+        "[::1]",
+    }
+    return h in allowed
+
+
+def _find_free_loopback_port(preferred: int) -> int:
+    """Find an available loopback port near preferred, falling back to OS ephemeral."""
+    start = max(1024, min(65500, preferred + 1))
+    for cand in range(start, min(65535, start + 25)):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            try:
+                s.bind(("127.0.0.1", cand))
+                return cand
+            except OSError:
+                continue
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+class _LoopbackOpenAIHTTPServer(ThreadingHTTPServer):
+    """ThreadingHTTPServer bound strictly to 127.0.0.1 for OpenAI-compatible API."""
+
+    # On Windows, SO_REUSEADDR allows binding over an actively listening socket
+    # instead of raising WSAEADDRINUSE, breaking port-conflict detection.
+    # Enable SO_REUSEADDR only on POSIX where it only permits TIME_WAIT reuse.
+    allow_reuse_address = os.name != "nt"
+    daemon_threads = True
+
+    def __init__(self, server_address: Tuple[str, int], handler_cls: Any, owner: "OpenAILocalServer"):
+        self.openai_server = owner
+        super().__init__(server_address, handler_cls)
+
+    def server_bind(self) -> None:
+        self.allow_reuse_address = os.name != "nt"
+        super().server_bind()
+
+
+class OpenAILocalHandler(BaseHTTPRequestHandler):
+    """Isolated HTTP handler serving /v1/models and /v1/chat/completions only.
+
+    Never exposes internal /api/* routes, PAI_BRIDGE_TOKEN, or desktop filesystem actions.
+    """
+
+    def log_message(self, format: str, *args: Any) -> None:
+        return  # Logged structurally into OpenAILocalServer's bounded ring buffer
+
+    @property
+    def _owner(self) -> "OpenAILocalServer":
+        return self.server.openai_server  # type: ignore[attr-defined]
+
+    def _emit_cors_headers(self) -> None:
+        if not self._owner.cors_enabled:
+            return
+        origin = (self.headers.get("Origin") or "").strip()
+        self.send_header("Access-Control-Allow-Origin", origin if origin else "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Requested-With")
+        self.send_header("Access-Control-Max-Age", "600")
+        self.send_header("Vary", "Origin")
+
+    def _send_openai_json(self, payload: Dict[str, Any], status: int = 200) -> None:
+        try:
+            raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Connection", "close")
+            self._emit_cors_headers()
+            self.end_headers()
+            self.wfile.write(raw)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+            pass
+
+    def _send_openai_error(
+        self,
+        status: int,
+        message: str,
+        err_type: str = "invalid_request_error",
+        code: Optional[str] = None,
+        param: Optional[str] = None,
+    ) -> None:
+        self._send_openai_json(
+            {
+                "error": {
+                    "message": message,
+                    "type": err_type,
+                    "param": param,
+                    "code": code,
+                }
+            },
+            status=status,
+        )
+
+    def _validate_host(self, started: float, method: str, path: str) -> bool:
+        bound_port = self.server.server_address[1]
+        host_hdr = self.headers.get("Host", "")
+        if not _is_valid_openai_host(host_hdr, bound_port):
+            msg = "Forbidden: invalid Host header"
+            self._owner.record_log(
+                method=method,
+                path=path,
+                status=403,
+                latency_ms=(time.perf_counter() - started) * 1000.0,
+                error=msg,
+                headers=self.headers,
+            )
+            self._send_openai_error(403, msg, err_type="permission_error", code="invalid_host")
+            return False
+        return True
+
+    def _validate_bearer_auth(self, started: float, method: str, path: str) -> bool:
+        if not self._owner.require_auth:
+            return True
+        auth_hdr = (self.headers.get("Authorization") or "").strip()
+        expected = self._owner.api_key
+        token = ""
+        if auth_hdr.lower().startswith("bearer "):
+            token = auth_hdr[7:].strip()
+        if not token or not expected or not hmac.compare_digest(token, expected):
+            msg = "Incorrect API key provided or missing Authorization: Bearer header."
+            self._owner.record_log(
+                method=method,
+                path=path,
+                status=401,
+                latency_ms=(time.perf_counter() - started) * 1000.0,
+                error="Invalid or missing Bearer token",
+                headers=self.headers,
+            )
+            self._send_openai_error(401, msg, err_type="invalid_request_error", code="invalid_api_key")
+            return False
+        return True
+
+    def do_OPTIONS(self) -> None:
+        started = time.perf_counter()
+        path = urllib.parse.urlparse(self.path).path
+        if not self._validate_host(started, "OPTIONS", path):
+            return
+        if not path.startswith("/v1/"):
+            msg = f"Unknown endpoint: {path}"
+            self._owner.record_log(
+                method="OPTIONS",
+                path=path,
+                status=404,
+                latency_ms=(time.perf_counter() - started) * 1000.0,
+                error=msg,
+                headers=self.headers,
+            )
+            self._send_openai_error(404, msg, code="not_found")
+            return
+        if not self._owner.cors_enabled:
+            msg = "CORS is disabled on the HUGUR Local OpenAI Server."
+            self._owner.record_log(
+                method="OPTIONS",
+                path=path,
+                status=403,
+                latency_ms=(time.perf_counter() - started) * 1000.0,
+                error="CORS disabled",
+                headers=self.headers,
+            )
+            self._send_openai_error(403, msg, err_type="permission_error", code="cors_disabled")
+            return
+        self._owner.record_log(
+            method="OPTIONS",
+            path=path,
+            status=204,
+            latency_ms=(time.perf_counter() - started) * 1000.0,
+            headers=self.headers,
+        )
+        try:
+            self.send_response(204)
+            self._emit_cors_headers()
+            self.send_header("Connection", "close")
+            self.end_headers()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+            pass
+
+    def do_GET(self) -> None:
+        started = time.perf_counter()
+        path = urllib.parse.urlparse(self.path).path
+        if not self._validate_host(started, "GET", path):
+            return
+        if path in ("/v1/models", "/v1/models/"):
+            if not self._validate_bearer_auth(started, "GET", path):
+                return
+            models_payload = self._owner.list_openai_models()
+            self._owner.record_log(
+                method="GET",
+                path="/v1/models",
+                status=200,
+                latency_ms=(time.perf_counter() - started) * 1000.0,
+                headers=self.headers,
+            )
+            self._send_openai_json(models_payload, status=200)
+            return
+        if path.startswith("/v1/models/"):
+            if not self._validate_bearer_auth(started, "GET", path):
+                return
+            requested_id = urllib.parse.unquote(path[len("/v1/models/"):]).strip()
+            models_payload = self._owner.list_openai_models()
+            matched = next(
+                (m for m in models_payload.get("data", []) if m.get("id", "").lower() == requested_id.lower()),
+                None,
+            )
+            if matched:
+                self._owner.record_log(
+                    method="GET",
+                    path=path,
+                    model=matched.get("id", ""),
+                    status=200,
+                    latency_ms=(time.perf_counter() - started) * 1000.0,
+                    headers=self.headers,
+                )
+                self._send_openai_json(matched, status=200)
+            else:
+                msg = f"The model '{requested_id}' does not exist."
+                self._owner.record_log(
+                    method="GET",
+                    path=path,
+                    model=requested_id,
+                    status=404,
+                    latency_ms=(time.perf_counter() - started) * 1000.0,
+                    error=msg,
+                    headers=self.headers,
+                )
+                self._send_openai_error(404, msg, code="model_not_found")
+            return
+
+        msg = f"Unknown endpoint: {path}"
+        self._owner.record_log(
+            method="GET",
+            path=path,
+            status=404,
+            latency_ms=(time.perf_counter() - started) * 1000.0,
+            error=msg,
+            headers=self.headers,
+        )
+        self._send_openai_error(404, msg, code="not_found")
+
+    def do_POST(self) -> None:
+        started = time.perf_counter()
+        path = urllib.parse.urlparse(self.path).path
+        if not self._validate_host(started, "POST", path):
+            return
+        if path not in ("/v1/chat/completions", "/v1/chat/completions/"):
+            msg = f"Unknown endpoint: {path}"
+            self._owner.record_log(
+                method="POST",
+                path=path,
+                status=404,
+                latency_ms=(time.perf_counter() - started) * 1000.0,
+                error=msg,
+                headers=self.headers,
+            )
+            self._send_openai_error(404, msg, code="not_found")
+            return
+        if not self._validate_bearer_auth(started, "POST", "/v1/chat/completions"):
+            return
+
+        try:
+            length = int(self.headers.get("Content-Length", 0))
+        except ValueError:
+            length = 0
+        if length > _MAX_REQUEST_BODY:
+            msg = "Request body exceeds maximum allowed size."
+            self._owner.record_log(
+                method="POST",
+                path="/v1/chat/completions",
+                status=413,
+                latency_ms=(time.perf_counter() - started) * 1000.0,
+                error=msg,
+                headers=self.headers,
+            )
+            self._send_openai_error(413, msg, code="payload_too_large")
+            return
+
+        try:
+            raw_body = self.rfile.read(length).decode("utf-8") if length > 0 else "{}"
+            body = json.loads(raw_body)
+            if not isinstance(body, dict):
+                raise ValueError("JSON body must be an object")
+        except Exception as exc:
+            msg = f"Invalid JSON payload: {exc}"
+            self._owner.record_log(
+                method="POST",
+                path="/v1/chat/completions",
+                status=400,
+                latency_ms=(time.perf_counter() - started) * 1000.0,
+                error="Invalid JSON payload",
+                headers=self.headers,
+            )
+            self._send_openai_error(400, msg, code="invalid_json")
+            return
+
+        model_name = str(body.get("model") or "").strip()
+        messages = body.get("messages")
+        if not model_name:
+            msg = "Missing required parameter: 'model'."
+            self._owner.record_log(
+                method="POST",
+                path="/v1/chat/completions",
+                status=400,
+                latency_ms=(time.perf_counter() - started) * 1000.0,
+                error=msg,
+                headers=self.headers,
+            )
+            self._send_openai_error(400, msg, param="model", code="missing_model")
+            return
+        if not isinstance(messages, list) or len(messages) == 0:
+            msg = "Missing or invalid required parameter: 'messages' must be a non-empty list."
+            self._owner.record_log(
+                method="POST",
+                path="/v1/chat/completions",
+                model=model_name,
+                status=400,
+                latency_ms=(time.perf_counter() - started) * 1000.0,
+                error=msg,
+                headers=self.headers,
+            )
+            self._send_openai_error(400, msg, param="messages", code="invalid_messages")
+            return
+
+        try:
+            temperature = float(body.get("temperature", 0.7))
+        except (TypeError, ValueError):
+            temperature = 0.7
+        temperature = max(0.0, min(2.0, temperature))
+
+        max_tokens_raw = body.get("max_tokens")
+        num_ctx = 4096
+        if max_tokens_raw is not None:
+            try:
+                req_max = max(64, min(32768, int(max_tokens_raw)))
+                num_ctx = max(num_ctx, min(32768, req_max * 2))
+            except (TypeError, ValueError):
+                pass
+
+        stream = bool(body.get("stream", False))
+        prompt_text = _format_openai_messages_to_prompt(messages)
+        prompt_tokens = max(1, len(prompt_text) // 4)
+        completion_id = f"chatcmpl-{uuid.uuid4().hex[:24]}"
+        created_ts = int(time.time())
+
+        if stream:
+            self._handle_streaming_completion(
+                started=started,
+                completion_id=completion_id,
+                created_ts=created_ts,
+                model_name=model_name,
+                prompt_text=prompt_text,
+                prompt_tokens=prompt_tokens,
+                temperature=temperature,
+                num_ctx=num_ctx,
+            )
+            return
+
+        ok, reply_text = _execute_local_ollama_query(
+            model_name=model_name,
+            prompt=prompt_text,
+            temperature=temperature,
+            num_ctx=num_ctx,
+        )
+        if not ok:
+            err_msg = str(reply_text or "Local inference backend returned an error.")
+            status_code = 404 if "not found" in err_msg.lower() or "not installed" in err_msg.lower() else 502
+            self._owner.record_log(
+                method="POST",
+                path="/v1/chat/completions",
+                model=model_name,
+                stream=False,
+                status=status_code,
+                latency_ms=(time.perf_counter() - started) * 1000.0,
+                token_estimate=prompt_tokens,
+                error=err_msg[:240],
+                headers=self.headers,
+            )
+            self._send_openai_error(
+                status_code,
+                err_msg,
+                err_type="server_error" if status_code >= 500 else "invalid_request_error",
+                code="model_not_found" if status_code == 404 else "backend_error",
+            )
+            return
+
+        completion_tokens = max(1, len(reply_text) // 4) if reply_text else 0
+        resp_payload = {
+            "id": completion_id,
+            "object": "chat.completion",
+            "created": created_ts,
+            "model": model_name,
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {
+                        "role": "assistant",
+                        "content": reply_text,
+                    },
+                    "finish_reason": "stop",
+                }
+            ],
+            "usage": {
+                "prompt_tokens": prompt_tokens,
+                "completion_tokens": completion_tokens,
+                "total_tokens": prompt_tokens + completion_tokens,
+            },
+        }
+        self._owner.record_log(
+            method="POST",
+            path="/v1/chat/completions",
+            model=model_name,
+            stream=False,
+            status=200,
+            latency_ms=(time.perf_counter() - started) * 1000.0,
+            token_estimate=prompt_tokens + completion_tokens,
+            headers=self.headers,
+        )
+        self._send_openai_json(resp_payload, status=200)
+
+    def _handle_streaming_completion(
+        self,
+        started: float,
+        completion_id: str,
+        created_ts: int,
+        model_name: str,
+        prompt_text: str,
+        prompt_tokens: int,
+        temperature: float,
+        num_ctx: int,
+    ) -> None:
+        disconnected = [False]
+        emitted_chars = [0]
+
+        def _write_sse_chunk(chunk_obj: Dict[str, Any]) -> None:
+            if disconnected[0]:
+                return
+            try:
+                line = f"data: {json.dumps(chunk_obj, ensure_ascii=False)}\n\n".encode("utf-8")
+                self.wfile.write(line)
+                self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+                disconnected[0] = True
+
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("X-Accel-Buffering", "no")
+            self.send_header("Connection", "close")
+            self._emit_cors_headers()
+            self.end_headers()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+            disconnected[0] = True
+            return
+
+        # Emit initial role delta per OpenAI SSE specification
+        _write_sse_chunk(
+            {
+                "id": completion_id,
+                "object": "chat.completion.chunk",
+                "created": created_ts,
+                "model": model_name,
+                "choices": [
+                    {
+                        "index": 0,
+                        "delta": {"role": "assistant", "content": ""},
+                        "finish_reason": None,
+                    }
+                ],
+            }
+        )
+
+        def _on_token(tok: str) -> None:
+            if not tok or disconnected[0]:
+                return
+            emitted_chars[0] += len(tok)
+            _write_sse_chunk(
+                {
+                    "id": completion_id,
+                    "object": "chat.completion.chunk",
+                    "created": created_ts,
+                    "model": model_name,
+                    "choices": [
+                        {
+                            "index": 0,
+                            "delta": {"content": tok},
+                            "finish_reason": None,
+                        }
+                    ],
+                }
+            )
+
+        ok, full_text = _execute_local_ollama_query(
+            model_name=model_name,
+            prompt=prompt_text,
+            temperature=temperature,
+            num_ctx=num_ctx,
+            on_token=_on_token,
+            abort_fn=lambda: disconnected[0],
+        )
+
+        err_msg = ""
+        if ok and emitted_chars[0] == 0 and full_text:
+            # Backend returned non-streamed text despite on_token callback
+            _on_token(full_text)
+        elif not ok:
+            err_msg = str(full_text or "Local inference backend returned an error.")
+            if not disconnected[0]:
+                _write_sse_chunk(
+                    {
+                        "error": {
+                            "message": err_msg,
+                            "type": "server_error",
+                            "param": None,
+                            "code": "backend_error",
+                        }
+                    }
+                )
+
+        completion_tokens = max(1, emitted_chars[0] // 4) if emitted_chars[0] > 0 else 0
+        self._owner.record_log(
+            method="POST",
+            path="/v1/chat/completions",
+            model=model_name,
+            stream=True,
+            status=200 if ok else 502,
+            latency_ms=(time.perf_counter() - started) * 1000.0,
+            token_estimate=prompt_tokens + completion_tokens,
+            error=err_msg[:240] if err_msg else "",
+            headers=self.headers,
+        )
+
+        if not disconnected[0]:
+            if ok:
+                _write_sse_chunk(
+                    {
+                        "id": completion_id,
+                        "object": "chat.completion.chunk",
+                        "created": created_ts,
+                        "model": model_name,
+                        "choices": [
+                            {
+                                "index": 0,
+                                "delta": {},
+                                "finish_reason": "stop",
+                            }
+                        ],
+                    }
+                )
+            try:
+                self.wfile.write(b"data: [DONE]\n\n")
+                self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+                disconnected[0] = True
+
+
+class OpenAILocalServer:
+    """Lifecycle-managed loopback OpenAI-compatible HTTP server (127.0.0.1)."""
+
+    def __init__(self, config_path: Optional[Path] = None) -> None:
+        self._lock = threading.Lock()
+        self._logs_lock = threading.Lock()
+        self._config_path = config_path or (Path.home() / ".pai" / "local_server_config.json")
+        self._logs: deque = deque(maxlen=_OPENAI_LOG_BUFFER_MAX)
+        self._log_seq: int = 0
+        self._httpd: Optional[_LoopbackOpenAIHTTPServer] = None
+        self._thread: Optional[threading.Thread] = None
+        self._bound_port: Optional[int] = None
+        self._last_error: str = ""
+        self._suggested_port: Optional[int] = None
+
+        self.host: str = HOST  # Strictly 127.0.0.1 (Threat T21)
+        self.port: int = _OPENAI_DEFAULT_PORT
+        self.require_auth: bool = False
+        self.api_key: str = _generate_local_openai_api_key()
+        self.cors_enabled: bool = False
+        self.auto_start: bool = False
+        self._load_config()
+
+    def _load_config(self) -> None:
+        try:
+            if self._config_path.is_file():
+                raw = json.loads(self._config_path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    p = int(raw.get("port", _OPENAI_DEFAULT_PORT))
+                    if 1024 <= p <= 65535:
+                        self.port = p
+                    self.require_auth = bool(raw.get("require_auth", False))
+                    key = str(raw.get("api_key") or "").strip()
+                    if key:
+                        self.api_key = key
+                    self.cors_enabled = bool(raw.get("cors_enabled", False))
+                    self.auto_start = bool(raw.get("auto_start", False))
+        except Exception:
+            _log.debug("OpenAILocalServer._load_config fallback to defaults", exc_info=True)
+
+    def _save_config(self) -> None:
+        try:
+            self._config_path.parent.mkdir(parents=True, exist_ok=True)
+            payload = {
+                "port": self.port,
+                "require_auth": self.require_auth,
+                "api_key": self.api_key,
+                "cors_enabled": self.cors_enabled,
+                "auto_start": self.auto_start,
+            }
+            tmp_path = self._config_path.with_suffix(".json.tmp")
+            tmp_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+            try:
+                if os.name != "nt":
+                    os.chmod(tmp_path, 0o600)
+            except OSError:
+                pass
+            os.replace(tmp_path, self._config_path)
+        except Exception:
+            _log.warning("OpenAILocalServer._save_config failed", exc_info=True)
+
+    @property
+    def is_running(self) -> bool:
+        return self._httpd is not None and self._thread is not None and self._thread.is_alive()
+
+    def list_openai_models(self) -> Dict[str, Any]:
+        """Return OpenAI /v1/models payload from Ollama + installed GGUF sidecar models."""
+        seen: Set[str] = set()
+        items: List[Dict[str, Any]] = []
+        now_ts = int(time.time())
+
+        try:
+            installed_local, _ = get_all_installed_local_models()
+        except Exception:
+            installed_local = []
+
+        for m in installed_local:
+            if not isinstance(m, dict):
+                continue
+            if m.get("model_type") == "image" or m.get("runtime") == "sd.cpp":
+                continue
+            name = str(m.get("name") or "").strip()
+            if not name or name.lower() in seen:
+                continue
+            seen.add(name.lower())
+            items.append(
+                {
+                    "id": name,
+                    "object": "model",
+                    "created": now_ts,
+                    "owned_by": "hugur-local",
+                }
+            )
+
+        try:
+            gguf_models = _get_active_sidecar_manager().list_installed_gguf_models()
+        except Exception:
+            gguf_models = []
+
+        for gm in gguf_models:
+            if not isinstance(gm, dict):
+                continue
+            name = str(gm.get("name") or "").strip()
+            if not name or name.lower() in seen:
+                continue
+            seen.add(name.lower())
+            items.append(
+                {
+                    "id": name,
+                    "object": "model",
+                    "created": now_ts,
+                    "owned_by": "hugur-llama-cpp",
+                }
+            )
+
+        return {"object": "list", "data": items}
+
+    def record_log(
+        self,
+        method: str,
+        path: str,
+        status: int,
+        latency_ms: float,
+        model: str = "",
+        stream: bool = False,
+        token_estimate: int = 0,
+        error: str = "",
+        headers: Any = None,
+    ) -> Dict[str, Any]:
+        with self._logs_lock:
+            self._log_seq += 1
+            entry = {
+                "id": self._log_seq,
+                "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "time_display": time.strftime("%H:%M:%S"),
+                "method": method,
+                "path": path,
+                "model": model or "",
+                "stream": bool(stream),
+                "status": int(status),
+                "status_text": _OPENAI_HTTP_STATUS_TEXT.get(int(status), str(status)),
+                "latency_ms": round(max(0.0, float(latency_ms)), 1),
+                "token_estimate": max(0, int(token_estimate)),
+                "error": error or "",
+                "headers": _redact_openai_request_headers(headers),
+            }
+            self._logs.append(entry)
+            return entry
+
+    def get_logs(self, status_filter: str = "all", limit: int = 200) -> Dict[str, Any]:
+        with self._logs_lock:
+            all_entries = list(self._logs)
+        total = len(all_entries)
+        if status_filter == "2xx":
+            filtered = [e for e in all_entries if 200 <= e["status"] < 300]
+        elif status_filter in ("err", "error", "4xx", "5xx", "4xx/5xx"):
+            filtered = [e for e in all_entries if e["status"] >= 400]
+        else:
+            filtered = all_entries
+        # Newest first for live log table
+        filtered = list(reversed(filtered))[:limit]
+        return {
+            "success": True,
+            "total": total,
+            "count": len(filtered),
+            "logs": filtered,
+        }
+
+    def clear_logs(self) -> Dict[str, Any]:
+        with self._logs_lock:
+            self._logs.clear()
+        return {"success": True, "total": 0}
+
+    def get_status(self) -> Dict[str, Any]:
+        with self._lock:
+            running = self.is_running
+            active_port = self._bound_port if running and self._bound_port else self.port
+            return {
+                "success": True,
+                "running": running,
+                "host": self.host,
+                "port": active_port,
+                "configured_port": self.port,
+                "base_url": f"http://{self.host}:{active_port}/v1",
+                "require_auth": self.require_auth,
+                "api_key": self.api_key,
+                "api_key_masked": _mask_local_openai_api_key(self.api_key),
+                "cors_enabled": self.cors_enabled,
+                "auto_start": self.auto_start,
+                "last_error": self._last_error,
+                "suggested_port": self._suggested_port,
+                "log_count": len(self._logs),
+            }
+
+    def start(self, port: Optional[Any] = None) -> Dict[str, Any]:
+        with self._lock:
+            target_port = self.port
+            if port is not None and str(port).strip() != "":
+                try:
+                    parsed = int(port)
+                    if not (1024 <= parsed <= 65535):
+                        return {"success": False, "running": self.is_running, "error": "Port must be between 1024 and 65535."}
+                    target_port = parsed
+                except (TypeError, ValueError):
+                    return {"success": False, "running": self.is_running, "error": "Port must be a valid integer."}
+
+            if self.is_running:
+                if self._bound_port == target_port:
+                    self._last_error = ""
+                    self._suggested_port = None
+                    return self._unlocked_status()
+                self._unlocked_stop()
+
+            try:
+                httpd = _LoopbackOpenAIHTTPServer((self.host, target_port), OpenAILocalHandler, self)
+            except OSError as exc:
+                is_conflict = (
+                    exc.errno in (errno.EADDRINUSE, 10048, 10013)
+                    or getattr(exc, "winerror", None) in (10048, 10013)
+                    or "address already in use" in str(exc).lower()
+                )
+                alt_port = _find_free_loopback_port(target_port) if is_conflict else None
+                err_msg = (
+                    f"Port {target_port} is already in use on {self.host}. Switch to port {alt_port}?"
+                    if is_conflict and alt_port
+                    else f"Failed to bind {self.host}:{target_port}: {exc}"
+                )
+                self._last_error = err_msg
+                self._suggested_port = alt_port
+                return {
+                    "success": False,
+                    "running": False,
+                    "port_conflict": is_conflict,
+                    "port": target_port,
+                    "suggested_port": alt_port,
+                    "error": err_msg,
+                }
+
+            self.port = target_port
+            self._bound_port = int(httpd.server_address[1])
+            self._httpd = httpd
+            self._last_error = ""
+            self._suggested_port = None
+            self._thread = threading.Thread(
+                target=httpd.serve_forever,
+                name=f"hugur-openai-loopback-{self._bound_port}",
+                daemon=True,
+            )
+            self._thread.start()
+            self._save_config()
+            return self._unlocked_status()
+
+    def _unlocked_stop(self) -> None:
+        httpd = self._httpd
+        thread = self._thread
+        self._httpd = None
+        self._thread = None
+        self._bound_port = None
+        if httpd is not None:
+            try:
+                httpd.shutdown()
+            except Exception:
+                _log.debug("OpenAILocalServer._unlocked_stop: httpd.shutdown failed", exc_info=True)
+            try:
+                httpd.server_close()
+            except Exception:
+                _log.debug("OpenAILocalServer._unlocked_stop: httpd.server_close failed", exc_info=True)
+        if thread is not None and thread.is_alive() and thread is not threading.current_thread():
+            thread.join(timeout=2.0)
+
+    def _unlocked_status(self) -> Dict[str, Any]:
+        running = self.is_running
+        active_port = self._bound_port if running and self._bound_port else self.port
+        return {
+            "success": True,
+            "running": running,
+            "host": self.host,
+            "port": active_port,
+            "configured_port": self.port,
+            "base_url": f"http://{self.host}:{active_port}/v1",
+            "require_auth": self.require_auth,
+            "api_key": self.api_key,
+            "api_key_masked": _mask_local_openai_api_key(self.api_key),
+            "cors_enabled": self.cors_enabled,
+            "auto_start": self.auto_start,
+            "last_error": self._last_error,
+            "suggested_port": self._suggested_port,
+            "log_count": len(self._logs),
+        }
+
+    def stop(self) -> Dict[str, Any]:
+        with self._lock:
+            self._unlocked_stop()
+            self._last_error = ""
+            self._suggested_port = None
+            return self._unlocked_status()
+
+    def update_config(self, updates: Dict[str, Any]) -> Dict[str, Any]:
+        port_changed = False
+        new_port = self.port
+        was_running = False
+        with self._lock:
+            was_running = self.is_running
+            if "port" in updates and updates["port"] is not None and str(updates["port"]).strip() != "":
+                try:
+                    parsed = int(updates["port"])
+                    if not (1024 <= parsed <= 65535):
+                        return {"success": False, "running": was_running, "error": "Port must be between 1024 and 65535."}
+                    if parsed != self.port:
+                        new_port = parsed
+                        port_changed = True
+                except (TypeError, ValueError):
+                    return {"success": False, "running": was_running, "error": "Port must be a valid integer."}
+
+            if "require_auth" in updates:
+                self.require_auth = bool(updates["require_auth"])
+            if "cors_enabled" in updates:
+                self.cors_enabled = bool(updates["cors_enabled"])
+            if "auto_start" in updates:
+                self.auto_start = bool(updates["auto_start"])
+            if updates.get("rotate_key"):
+                self.api_key = _generate_local_openai_api_key()
+
+            if not port_changed:
+                self._save_config()
+                return self._unlocked_status()
+
+            if not was_running:
+                self.port = new_port
+                self._last_error = ""
+                self._suggested_port = None
+                self._save_config()
+                return self._unlocked_status()
+
+        # Running and port changed: restart on new port
+        res = self.start(port=new_port)
+        return res
+
+
+_openai_local_server = OpenAILocalServer()
+
+
 def run_bridge_server():
-    """Start the bridge HTTP server with optional --port override and readiness marker.
+    """Start the bridge HTTP server with optional --port override, readiness marker,
+    and POSIX parent-PID watchdog.
 
     FINDING-01: Supports ephemeral port (port=0), reads PAI_BRIDGE_TOKEN from env,
     prints PAI_BRIDGE_READY JSON marker on stdout for Tauri/launcher discovery.
@@ -9856,6 +12186,12 @@ def run_bridge_server():
     global PORT
     parser = argparse.ArgumentParser(description="HUGUR Desktop Bridge Server")
     parser.add_argument("--port", type=int, default=PORT, help="Port to bind (0 for ephemeral)")
+    parser.add_argument(
+        "--parent-pid",
+        type=int,
+        default=None,
+        help="Optional parent PID to monitor on POSIX (0 disables watchdog)",
+    )
     args, _unknown = parser.parse_known_args()
     PORT = args.port
 
@@ -9867,23 +12203,44 @@ def run_bridge_server():
         log_path.write_text(f"Server init error: {e}\n", encoding="utf-8")
         return
 
+    # POSIX parent-PID watchdog (Windows relies on Tauri Job Object JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)
+    if os.name != "nt" and os.environ.get("PAI_WATCH_PARENT", "1").strip() != "0":
+        monitored_pid = args.parent_pid
+        if monitored_pid is None:
+            env_ppid = (os.environ.get("PAI_PARENT_PID") or os.environ.get("PAI_APP_PID") or "").strip()
+            if env_ppid.isdigit():
+                monitored_pid = int(env_ppid)
+            else:
+                monitored_pid = os.getppid()
+        if monitored_pid and monitored_pid > 1:
+            _start_parent_watchdog(server, monitored_pid)
+
     actual_port = server.server_address[1]
+    PORT = actual_port
     # FINDING-01: Readiness marker for Tauri/desktop_launcher port discovery (no token in stdout)
     print(f'PAI_BRIDGE_READY {{"port": {actual_port}}}', flush=True)
     threading.Thread(target=ensure_hugur_cli_on_path, daemon=True).start()
+    if _openai_local_server.auto_start:
+        auto_res = _openai_local_server.start()
+        if auto_res.get("success"):
+            print(f"HUGUR Local OpenAI Server auto-started on {auto_res.get('base_url')}", flush=True)
+        else:
+            print(f"HUGUR Local OpenAI Server auto-start skipped: {auto_res.get('error')}", flush=True)
     print(f"================================================================================")
     print(f"HUGUR DESKTOP BRIDGE SERVER ACTIVE ON http://{HOST}:{actual_port}")
     print(f"Strict loopback binding verified (Threat T21 Compliant).")
     print(f"================================================================================")
     try:
-        server.serve_forever()
+        server.serve_forever(poll_interval=0.25)
     except KeyboardInterrupt:
         print("\nShutting down bridge server...")
+        _openai_local_server.stop()
         server.server_close()
     except Exception as e:
         log_path = Path.home() / ".pai" / "bridge_error.log"
         log_path.parent.mkdir(parents=True, exist_ok=True)
         log_path.write_text(f"serve_forever error: {e}\n", encoding="utf-8")
+        _openai_local_server.stop()
         server.server_close()
 
 

@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
+import math
 import os
 import re
 import shutil
@@ -41,6 +43,8 @@ except ModuleNotFoundError:
     import model_resource_manager
     import net_guard
 
+
+_log = logging.getLogger(__name__)
 
 LLAMA_SIDECAR_ENDPOINT = "http://127.0.0.1:11435"
 SD_SIDECAR_DEFAULT_PORT = 7860
@@ -422,6 +426,7 @@ def check_runtime_admission(
                 "recommended_ctx_size": int(solved["recommended_ctx_size"]),
                 "kv_dtype": solved["kv_dtype"],
                 "kv_cache_gb": solved["kv_cache_gb"],
+                "kv_on_gpu": bool(solved["kv_on_gpu"]),
                 "cache_ram_mb": solved["cache_ram_mb"],
                 "fit_target_mb": solved["fit_target_mb"],
                 "n_threads": solved["n_threads"],
@@ -430,11 +435,32 @@ def check_runtime_admission(
                 "vram_mb": solved["vram_free_mb"] or _detect_nvidia_vram_mb(),
                 "reason": solved["advisory"],
             }
-        except Exception:
-            pass
+        except Exception as exc:
+            _log.warning(
+                "KV-physics runtime admission failed for '%s'; failing closed: %s",
+                model_name,
+                exc,
+                exc_info=True,
+            )
+            raw_avail = snap.get("avail_ram_mb")
+            avail_ram_fallback = round(max(0.0, float(raw_avail)), 1) if raw_avail is not None else 0.0
+            return {
+                "allowed": False,
+                "tier": tier,
+                "fit_mode": "LOW_HEADROOM_WARN",
+                "recommended_gpu_layers": 0,
+                "recommended_ctx_size": 2048,
+                "kv_on_gpu": False,
+                "avail_ram_mb": avail_ram_fallback,
+                "vram_mb": _detect_nvidia_vram_mb(),
+                "reason": (
+                    f"Admission blocked (fail-closed): hardware probe/solver error for '{model_name}': {exc}"
+                ),
+            }
 
     hw_fit = assess_model_hardware_fit(model_name, est_gb)
-    avail_ram = float(snap.get("avail_ram_mb") or hw_fit.avail_ram_mb)
+    raw_avail_ram = snap.get("avail_ram_mb")
+    avail_ram = float(raw_avail_ram) if raw_avail_ram is not None else float(hw_fit.avail_ram_mb)
 
     if avail_ram >= 9500.0:
         safe_ctx = 16384
@@ -461,6 +487,7 @@ def check_runtime_admission(
         "fit_mode": hw_fit.fit_mode,
         "recommended_gpu_layers": hw_fit.recommended_gpu_layers,
         "recommended_ctx_size": safe_ctx,
+        "kv_on_gpu": bool(hw_fit.recommended_gpu_layers > 0 and (hw_fit.vram_mb or 0) > 0),
         "avail_ram_mb": round(avail_ram, 1),
         "vram_mb": hw_fit.vram_mb,
         "reason": reason,
@@ -535,25 +562,49 @@ def find_sd_cpp_binary() -> Optional[Path]:
 
 def _detect_nvidia_vram_mb() -> Optional[int]:
     """Queries nvidia-smi cleanly with short timeout (never shell=True)."""
-    if sys.platform != "win32":
+    smi: Optional[Path] = None
+    creationflags = 0
+    if sys.platform == "win32":
+        smi_candidates = [
+            Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "nvidia-smi.exe",
+            Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "NVIDIA Corporation" / "NVSMI" / "nvidia-smi.exe",
+        ]
+        smi = next((p for p in smi_candidates if p.is_file()), None)
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    elif sys.platform.startswith("linux"):
+        for cand in hardware_deep_probe._LINUX_NVIDIA_SMI_CANDIDATES:
+            resolved = hardware_deep_probe._resolve_trusted_linux_path(cand)
+            if resolved is not None:
+                smi = resolved
+                break
+        creationflags = 0
+    else:
         return None
-    smi_candidates = [
-        Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "nvidia-smi.exe",
-        Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "NVIDIA Corporation" / "NVSMI" / "nvidia-smi.exe",
-    ]
-    smi = next((p for p in smi_candidates if p.is_file()), None)
+
     if smi is None:
         return None
     try:
         proc = subprocess.run(
             [str(smi), "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
+            shell=False,
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             timeout=2.0,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            creationflags=creationflags,
         )
         if proc.returncode == 0 and proc.stdout.strip():
-            vals = [int(x.strip()) for x in proc.stdout.strip().splitlines() if x.strip().isdigit()]
+            vals: List[int] = []
+            for raw_line in proc.stdout.strip().splitlines():
+                token = raw_line.strip()
+                if not token:
+                    continue
+                try:
+                    parsed = float(token)
+                except ValueError:
+                    continue
+                if math.isfinite(parsed) and parsed > 0:
+                    vals.append(int(parsed))
             if vals:
                 return max(vals)
     except Exception:
@@ -575,11 +626,35 @@ class HardwareFitAssessment:
         return asdict(self)
 
 
-def assess_model_hardware_fit(model_name: str, size_gb: float) -> HardwareFitAssessment:
-    """Computes VRAM + RAM fit & accurate layer offload using real model block count."""
-    snap = hardware_telemetry.HardwareTelemetry().get_system_snapshot()
+_UNSET: Any = object()
+
+
+def probe_hardware_fit_inputs() -> Tuple[float, Optional[int]]:
+    """Probes host available RAM (MB) and NVIDIA VRAM (MB) once without CPU sleep."""
+    snap = hardware_telemetry.HardwareTelemetry(cpu_sample_ms=0).get_system_snapshot()
     avail_ram_mb = float(snap.get("avail_ram_mb") or 0.0)
     vram_mb = _detect_nvidia_vram_mb()
+    return avail_ram_mb, vram_mb
+
+
+def assess_model_hardware_fit(
+    model_name: str,
+    size_gb: float,
+    *,
+    avail_ram_mb: Any = _UNSET,
+    vram_mb: Any = _UNSET,
+) -> HardwareFitAssessment:
+    """Computes VRAM + RAM fit & accurate layer offload using real model block count."""
+    if avail_ram_mb is _UNSET and vram_mb is _UNSET:
+        avail_ram_mb, vram_mb = probe_hardware_fit_inputs()
+    else:
+        if avail_ram_mb is _UNSET:
+            snap = hardware_telemetry.HardwareTelemetry(cpu_sample_ms=0).get_system_snapshot()
+            avail_ram_mb = float(snap.get("avail_ram_mb") or 0.0)
+        else:
+            avail_ram_mb = float(avail_ram_mb or 0.0)
+        if vram_mb is _UNSET:
+            vram_mb = _detect_nvidia_vram_mb()
     needed_mb = float(size_gb) * 1024.0 + 768.0
     total_layers = _estimate_model_layers(model_name)
 
@@ -829,8 +904,13 @@ class SidecarRuntimeManager:
                 if self.is_llama_server_running(timeout=0.6):
                     return True, f"Started llama-server on 127.0.0.1:{port}."
                 if self._llama_proc.poll() is not None:
+                    self._llama_proc = None
                     break
                 time.sleep(0.5)
+            else:
+                self.stop_llama_server()
+        elif self._llama_proc is not None:
+            self._llama_proc = None
 
         target_gguf = model_path
         if target_gguf is None:
@@ -881,6 +961,8 @@ class SidecarRuntimeManager:
             "--threads", str(phys_threads),
             "--reasoning-budget", "512",
         ]
+        if adm.get("kv_on_gpu") is False:
+            cmd.append("--no-kv-offload")
         if adm.get("cache_ram_mb"):
             cmd.extend(["--cache-ram", str(int(adm["cache_ram_mb"]))])
         if adm.get("fit_target_mb"):
@@ -897,6 +979,7 @@ class SidecarRuntimeManager:
             self._last_llama_used_ts = time.time()
             self._start_idle_reaper()
         except Exception as exc:
+            self._llama_proc = None
             return False, f"Failed to launch llama-server: {exc}"
 
         deadline = time.time() + max(5.0, timeout)
@@ -905,9 +988,22 @@ class SidecarRuntimeManager:
                 self._last_llama_used_ts = time.time()
                 return True, f"Started llama-server on 127.0.0.1:{port} ({adm['fit_mode']}, ngl={adm['recommended_gpu_layers']}, ctx={adm['recommended_ctx_size']})."
             if self._llama_proc.poll() is not None:
+                self._llama_proc = None
                 return False, "llama-server exited during startup (check model compatibility / RAM)."
             time.sleep(0.5)
+        self.stop_llama_server()
         return False, "Timed out waiting for llama-server loopback readiness."
+
+    @staticmethod
+    def _extract_first_choice(payload: Any) -> Dict[str, Any]:
+        """Safely extracts the first choice dict from an OpenAI-compatible payload."""
+        if not isinstance(payload, dict):
+            return {}
+        choices = payload.get("choices")
+        if not isinstance(choices, list) or not choices:
+            return {}
+        first = choices[0]
+        return first if isinstance(first, dict) else {}
 
     @staticmethod
     def _clamp_prompt_for_ctx(prompt: str, max_chars: int = 9200) -> str:
@@ -982,7 +1078,8 @@ class SidecarRuntimeManager:
                                 continue
                             if line.startswith("{"):
                                 obj = json.loads(line)
-                                msg_obj = obj.get("choices", [{}])[0].get("message", {})
+                                ch0 = self._extract_first_choice(obj)
+                                msg_obj = ch0.get("message") if isinstance(ch0.get("message"), dict) else {}
                                 full_c = msg_obj.get("content") or ""
                                 full_r = msg_obj.get("reasoning_content") or ""
                                 if full_c:
@@ -997,8 +1094,8 @@ class SidecarRuntimeManager:
                                 break
                             try:
                                 ev = json.loads(data_str)
-                                ch0 = ev.get("choices", [{}])[0]
-                                delta = ch0.get("delta", {})
+                                ch0 = self._extract_first_choice(ev)
+                                delta = ch0.get("delta") if isinstance(ch0.get("delta"), dict) else {}
                                 tok = delta.get("content") or ""
                                 rtok = delta.get("reasoning_content") or ""
                                 if tok:
@@ -1015,7 +1112,8 @@ class SidecarRuntimeManager:
                                             on_reasoning(rtok)
                                         except Exception:
                                             pass
-                                msg_full = ch0.get("message", {}).get("content") or ""
+                                msg_obj = ch0.get("message") if isinstance(ch0.get("message"), dict) else {}
+                                msg_full = msg_obj.get("content") or ""
                                 if msg_full and not pieces:
                                     pieces.append(msg_full)
                                     if callable(on_token):
@@ -1037,7 +1135,8 @@ class SidecarRuntimeManager:
                                     break
                                 try:
                                     ev = json.loads(data_str)
-                                    delta = ev.get("choices", [{}])[0].get("delta", {})
+                                    ch0 = self._extract_first_choice(ev)
+                                    delta = ch0.get("delta") if isinstance(ch0.get("delta"), dict) else {}
                                     tok = delta.get("content") or ""
                                     rtok = delta.get("reasoning_content") or ""
                                     if tok:
@@ -1048,7 +1147,8 @@ class SidecarRuntimeManager:
                                     pass
                         elif raw_txt:
                             obj = json.loads(raw_txt)
-                            msg_obj = obj.get("choices", [{}])[0].get("message", {})
+                            ch0 = self._extract_first_choice(obj)
+                            msg_obj = ch0.get("message") if isinstance(ch0.get("message"), dict) else {}
                             full_c = msg_obj.get("content") or ""
                             full_r = msg_obj.get("reasoning_content") or ""
                             if full_c:
@@ -1212,6 +1312,37 @@ class SidecarRuntimeManager:
         except Exception as exc:
             return False, f"Local image generation error: {re.sub(r'[A-Za-z]:\\\\Users\\\\[^\\\\\\s]+', '<user>', str(exc))}", None, None
 
+    def sidecar_status_summary(self) -> Dict[str, Any]:
+        """Returns clean hardware fit + installed binary + model summary for UI & Router."""
+        llama_bin = find_llama_server_binary()
+        sd_bin = find_sd_cpp_binary()
+        ggufs = self.list_installed_gguf_models()
+        img_models = self.list_installed_local_image_models()
+        avail_ram_mb, vram_mb = probe_hardware_fit_inputs()
+        bonsai_fit = assess_model_hardware_fit(
+            "ternary-bonsai-2.5-27b-q2_0",
+            7.67,
+            avail_ram_mb=avail_ram_mb,
+            vram_mb=vram_mb,
+        ).to_dict()
+        flux_fit = assess_model_hardware_fit(
+            "flux-1-schnell-q4",
+            6.8,
+            avail_ram_mb=avail_ram_mb,
+            vram_mb=vram_mb,
+        ).to_dict()
+        return {
+            "llama_cpp_available": llama_bin is not None,
+            "llama_cpp_running": self.is_llama_server_running(timeout=0.3),
+            "sd_cpp_available": sd_bin is not None,
+            "installed_gguf": ggufs,
+            "installed_local_image": img_models,
+            "hardware_fit": {
+                "ternary_bonsai_2_5": bonsai_fit,
+                "flux_1_schnell_q4": flux_fit,
+            },
+        }
+
 
 def _format_sdcpp_friendly_error(raw_log: str, model_tag: str = "") -> str:
     """Extracts user-friendly actionable error from sd-cli output without exposing raw CUDA/DLL paths."""
@@ -1234,23 +1365,3 @@ def _format_sdcpp_friendly_error(raw_log: str, model_tag: str = "") -> str:
     cleaned_line = re.sub(r"\s*---\s*[A-Za-z0-9_.-]+\.(?:cpp|hpp):\d+$", "", cleaned_line)
     cleaned_line = re.sub(r"(?:[A-Za-z]:)?(?:\\\\|/)?(?:Users|home)(?:\\\\|/)[^\\\\/\s]+", "<user>", cleaned_line)
     return f"Could not generate image with '{model_tag or 'local engine'}': {cleaned_line[:180]}"
-
-    def sidecar_status_summary(self) -> Dict[str, Any]:
-        """Returns clean hardware fit + installed binary + model summary for UI & Router."""
-        llama_bin = find_llama_server_binary()
-        sd_bin = find_sd_cpp_binary()
-        ggufs = self.list_installed_gguf_models()
-        img_models = self.list_installed_local_image_models()
-        bonsai_fit = assess_model_hardware_fit("ternary-bonsai-2.5-27b-q2_0", 7.67).to_dict()
-        flux_fit = assess_model_hardware_fit("flux-1-schnell-q4", 6.8).to_dict()
-        return {
-            "llama_cpp_available": llama_bin is not None,
-            "llama_cpp_running": self.is_llama_server_running(timeout=0.3),
-            "sd_cpp_available": sd_bin is not None,
-            "installed_gguf": ggufs,
-            "installed_local_image": img_models,
-            "hardware_fit": {
-                "ternary_bonsai_2_5": bonsai_fit,
-                "flux_1_schnell_q4": flux_fit,
-            },
-        }
