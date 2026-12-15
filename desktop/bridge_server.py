@@ -7156,7 +7156,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 self._send_json({"success": False, "error": "Provide a loopback url or project_dir."}, status=400)
                 return
             opened = False
-            if open_browser and target_url:
+            if open_browser and target_url and not preview_info.get("blocked"):
                 try:
                     opened = bool(webbrowser.open(target_url, new=2))
                 except Exception:
