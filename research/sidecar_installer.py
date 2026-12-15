@@ -236,11 +236,11 @@ def _verify_binary_runnable(exe_path: Path) -> bool:
             creationflags=flags,
         )
         return proc.returncode not in _WIN_STATUS_DLL_NOT_FOUND
-    except Exception:
-        return True
+    except (OSError, subprocess.SubprocessError):
+        return False
 
 
-def _safe_extract_zip(zip_path: Path, dest_dir: Path) -> List[Path]:
+def _safe_extract_zip(zip_path: Path, dest_dir: Path, overwrite: bool = False) -> List[Path]:
     """Safely extracts a runtime archive rejecting zip-slip traversal, symlinks, and oversized payloads."""
     if dest_dir.exists() and ingest._is_symlink_or_reparse(str(dest_dir)):
         raise ValueError(f"Symlink/reparse destination directory blocked: {dest_dir}")
@@ -280,9 +280,15 @@ def _safe_extract_zip(zip_path: Path, dest_dir: Path) -> List[Path]:
             extracted.append(target)
 
     # Flatten nested bin/<exe> up into dest_resolved if release packed a top folder
-    for exe in list(dest_resolved.rglob("*.exe")) + list(dest_resolved.rglob("*.dll")):
+    for exe in extracted:
+        if exe.suffix.lower() not in {".exe", ".dll"}:
+            continue
+        if ingest._is_symlink_or_reparse(str(exe)):
+            continue
         flat = dest_resolved / exe.name
-        if exe.parent != dest_resolved and not flat.exists():
+        if flat.exists() and ingest._is_symlink_or_reparse(str(flat)):
+            continue
+        if exe.parent != dest_resolved and (overwrite or not flat.exists()):
             try:
                 exe.replace(flat)
             except Exception:
@@ -425,12 +431,34 @@ def _stream_download_resumable(
     return dest_file
 
 
+def _clean_stale_runtime_files(dest_dir: Path) -> None:
+    """Removes stale runtime executables and shared libraries in dest_dir without following symlinks."""
+    if not dest_dir.is_dir() or ingest._is_symlink_or_reparse(str(dest_dir)):
+        return
+    runtime_names = {"llama-server", "server", "sd-cli", "sd", "sd-server"}
+    # Windows bundles are flattened into this directory before the probe.
+    for item in dest_dir.iterdir():
+        try:
+            if ingest._is_symlink_or_reparse(str(item)) or not item.is_file():
+                continue
+            low_name = item.name.lower()
+            if (
+                low_name.endswith((".exe", ".dll", ".so", ".dylib"))
+                or ".so." in low_name
+                or low_name in runtime_names
+            ):
+                item.unlink(missing_ok=True)
+        except Exception:
+            continue
+
+
 def _install_release_bundle(
     rel_data: Dict[str, Any],
     asset: Dict[str, str],
     dest_dir: Path,
     progress_cb: Optional[Callable[[str, int, int], None]],
     abort_event: Optional[threading.Event],
+    overwrite: bool = True,
 ) -> Tuple[bool, str]:
     """Downloads & extracts runtime zip (+ cudart if CUDA DLLs needed), verifying exe startup."""
     zip_path = dest_dir / asset["name"]
@@ -446,7 +474,7 @@ def _install_release_bundle(
     )
     if progress_cb:
         progress_cb(f"Extracting runtime {asset['name']}...", int(asset.get("size") or 1), max(int(asset.get("size") or 1), 1))
-    _safe_extract_zip(zip_path, dest_dir)
+    _safe_extract_zip(zip_path, dest_dir, overwrite=overwrite)
     zip_path.unlink(missing_ok=True)
 
     # If CUDA binary lacks system CUDA runtime DLLs, fetch companion cudart zip from same release
@@ -466,7 +494,7 @@ def _install_release_bundle(
             )
             if progress_cb:
                 progress_cb(f"Extracting CUDA runtime {cudart['name']}...", int(cudart.get("size") or 1), max(int(cudart.get("size") or 1), 1))
-            _safe_extract_zip(cudart_zip, dest_dir)
+            _safe_extract_zip(cudart_zip, dest_dir, overwrite=overwrite)
             cudart_zip.unlink(missing_ok=True)
     return True, "ok"
 
@@ -526,9 +554,8 @@ def ensure_sidecar_binary(
         if gpu_backend == "cuda":
             vk_asset = _select_release_asset(rel_data.get("assets") or [], gpu_backend="vulkan", runtime=runtime)
             if vk_asset and vk_asset.get("url") and vk_asset["name"] != asset["name"]:
-                for dll in dest_dir.glob("ggml-cuda*.dll"):
-                    dll.unlink(missing_ok=True)
-                _install_release_bundle(rel_data, vk_asset, dest_dir, progress_cb, abort_event)
+                _clean_stale_runtime_files(dest_dir)
+                _install_release_bundle(rel_data, vk_asset, dest_dir, progress_cb, abort_event, overwrite=True)
                 found = local_sidecars.find_llama_server_binary(ternary_fork=is_ternary) if is_llama else local_sidecars.find_sd_cpp_binary()
                 if found is not None and _verify_binary_runnable(found):
                     return True, f"Installed {found.name} (VULKAN) to {dest_dir}"
