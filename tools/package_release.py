@@ -53,6 +53,24 @@ def make_zip(source_dir: Path, zip_dest: Path) -> None:
                 zf.write(abs_path, arcname=str(rel_path))
 
 
+def verify_release_trust_root(repo_root: Path = REPO_ROOT) -> None:
+    """Fail-closed trust-root integrity and Constitution SHA-256 parity check before packaging."""
+    if str(REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT))
+    from tools.check_trust_root import verify_trust_root
+
+    passed, report_lines = verify_trust_root(
+        trust_json_path=repo_root / "research" / "trust.json",
+        constitution_path=repo_root / "docs" / "CONSTITUTION.md",
+    )
+    print("\n".join(report_lines))
+    if not passed:
+        raise RuntimeError(
+            "Release packaging aborted: research/trust.json failed integrity or "
+            "docs/CONSTITUTION.md SHA-256 parity verification."
+        )
+
+
 def package_release(version: str, channel: str, output_dir: Path) -> None:
     print("=" * 64)
     print(f"  [Packaging] HUGUR AI Release v{version} ({channel})")
@@ -157,7 +175,8 @@ def package_release(version: str, channel: str, output_dir: Path) -> None:
         (staging_dir / "tools").mkdir(parents=True, exist_ok=True)
         shutil.copy2(update_path_ps1, staging_dir / "tools" / "update_path.ps1")
 
-    # 5b. Copy Python engine modules (`research/`) and trust metadata (excluding tests/caches)
+    # 5b. Verify trust root parity and copy Python engine modules (`research/`) and trust metadata (excluding tests/caches)
+    verify_release_trust_root(REPO_ROOT)
     research_src = REPO_ROOT / "research"
     if research_src.is_dir():
         research_dst = staging_dir / "research"

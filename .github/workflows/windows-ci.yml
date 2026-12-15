@@ -10,6 +10,33 @@ permissions:
   contents: read
 
 jobs:
+  trust-root-guard:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'  # Pinned CI Python runtime (Finding DZ)
+
+      - name: Verify Trust Root Integrity & PR Diff Guard
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_BASE_REF: ${{ github.base_ref }}
+          PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+        run: |
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            BASE_REF="${PR_BASE_SHA:-origin/${PR_BASE_REF}}"
+            python tools/check_trust_root.py --pr-base-ref "$BASE_REF"
+          else
+            python tools/check_trust_root.py
+          fi
+
   threat-model-sync:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
