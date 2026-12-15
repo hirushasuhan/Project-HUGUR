@@ -5977,11 +5977,28 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 return
             if pending.get("kind") == "terminal_command":
                 spec = pending.get("spec") or {}
+                staged_cmd = str(spec.get("command") or "").strip()
                 custom_cmd = str(body.get("custom_command") or "").strip()
-                cmd_to_run = custom_cmd or str(spec.get("command") or "")
+                cmd_to_run = custom_cmd or staged_cmd
                 sh_kind = str(spec.get("shell") or "powershell")
                 cwd_val = spec.get("cwd") or None
-                session_allow = bool(body.get("session_allow", False))
+                custom_differs = bool(custom_cmd and custom_cmd != staged_cmd)
+                session_allow = bool(body.get("session_allow", False)) and not custom_differs
+                tier, reason = terminal_executor.assess_terminal_command(sh_kind, cmd_to_run, cwd=cwd_val)
+                if tier == "blocked":
+                    self._send_json(
+                        {
+                            "success": False,
+                            "status": "blocked",
+                            "blocked": True,
+                            "summary": reason,
+                            "markdown": f"### Terminal Policy Block\n\n- **Reason**: {reason}",
+                            "session_allowed_prefix": "",
+                            "error": reason,
+                        },
+                        status=403,
+                    )
+                    return
                 term_res = terminal_executor.run_terminal_task(
                     command=cmd_to_run,
                     shell_kind=sh_kind,
@@ -5989,7 +6006,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     approved=True,
                 )
                 allowed_prefix = ""
-                if term_res.get("success") and session_allow and not term_res.get("blocked"):
+                if term_res.get("success") and session_allow and not custom_differs and not term_res.get("blocked"):
                     allowed_prefix = terminal_executor.allow_prefix_for_session(cwd_val, cmd_to_run) or ""
                 self._send_json({
                     "success": bool(term_res.get("success", False)),
