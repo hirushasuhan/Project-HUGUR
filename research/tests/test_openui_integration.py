@@ -499,8 +499,252 @@ class TestOpenUIBridgeAuthAndSSEStreaming(unittest.TestCase):
         self.assertIn("data:image/svg", lib_tsx)
         self.assertIn("openui:scripts", host_js)
         self.assertIn("sanitizeUrl", host_js)
+        self.assertIn("ErrorBoundary", entry_tsx)
+        self.assertIn('role="alert"', entry_tsx)
+        self.assertIn("ErrorBoundary", host_js)
+        self.assertIn("prevActive", host_js)
+        self.assertIn("fallbackTarget", host_js)
+        self.assertIn("hugur-openui-link-blocked", lib_tsx)
+        self.assertIn('String(props.alt ?? "")', lib_tsx)
+        self.assertIn("renderBlockedImageTextFallback", lib_tsx)
         self.assertIn("--openui-background", theme_css)
         self.assertIn(".openui-source-favicon-image", theme_css)
+
+    def test_index_html_has_no_eager_openui_asset_tags(self):
+        index_html = (REPO_ROOT / "desktop" / "ui" / "index.html").read_text(
+            encoding="utf-8"
+        )
+        host_js = (REPO_ROOT / "desktop" / "ui" / "openui_host.js").read_text(
+            encoding="utf-8"
+        )
+
+        # Entry document must not eagerly load the 4 MB OpenUI assets at cold start
+        self.assertNotIn("openui-bundle.min.js", index_html)
+        self.assertNotIn("openui-styles.css", index_html)
+        # Host script remains loaded and defines on-demand relative 'self' loader
+        self.assertIn("openui_host.js", index_html)
+        self.assertIn("ensureLoaded()", host_js)
+        self.assertIn("assets/openui/openui-styles.css", host_js)
+        self.assertIn("assets/openui/openui-bundle.min.js", host_js)
+        self.assertIn("insertBefore", host_js)
+        self.assertIn("hugur-openui-source-pre", host_js)
+
+    def test_openui_lazy_loader_runtime_and_negative_control_fallback(self):
+        import shutil
+        import subprocess
+
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node executable not available for JS runtime harness")
+
+        host_js_path = (REPO_ROOT / "desktop" / "ui" / "openui_host.js").as_posix()
+        harness = f"""
+const fs = require("fs");
+const vm = require("vm");
+
+function createMockEnv(mode) {{
+  const headChildren = [];
+  const styleLink = {{
+    tagName: "LINK",
+    rel: "stylesheet",
+    href: "style.css?v=20261206",
+    attrs: {{ rel: "stylesheet", href: "style.css?v=20261206" }},
+    parentNode: null,
+    getAttribute(k) {{ return this.attrs[k] || null; }},
+  }};
+  const head = {{
+    children: headChildren,
+    get firstChild() {{ return headChildren[0] || null; }},
+    insertBefore(node, ref) {{
+      node.parentNode = head;
+      const idx = headChildren.indexOf(ref);
+      if (idx === -1) headChildren.push(node);
+      else headChildren.splice(idx, 0, node);
+      return node;
+    }},
+    appendChild(node) {{
+      node.parentNode = head;
+      headChildren.push(node);
+      if (node.tagName === "SCRIPT") {{
+        setImmediate(() => node._trigger());
+      }}
+      return node;
+    }},
+    querySelector(sel) {{
+      if (sel.includes("style.css")) return styleLink;
+      if (sel.includes("openui-styles.css")) {{
+        return headChildren.find((c) => c.tagName === "LINK" && (c.href || "").includes("openui-styles.css")) || null;
+      }}
+      return null;
+    }},
+  }};
+  styleLink.parentNode = head;
+  headChildren.push(styleLink);
+
+  const created = [];
+  const doc = {{
+    head,
+    body: {{ classList: {{ contains: () => false }} }},
+    createElement(tag) {{
+      const listeners = {{}};
+      const el = {{
+        tagName: tag.toUpperCase(),
+        attrs: {{}},
+        href: "",
+        src: "",
+        async: false,
+        sheet: null,
+        parentNode: null,
+        setAttribute(k, v) {{ this.attrs[k] = String(v); }},
+        getAttribute(k) {{ return this.attrs[k] || null; }},
+        addEventListener(ev, fn) {{ (listeners[ev] ||= []).push(fn); }},
+        remove() {{
+          const i = headChildren.indexOf(this);
+          if (i !== -1) headChildren.splice(i, 1);
+          this.parentNode = null;
+        }},
+        _trigger() {{
+          if (this.tagName === "LINK") {{
+            if (mode.failCss) {{
+              (listeners.error || []).forEach((fn) => fn(new Error("css error")));
+            }} else {{
+              this.sheet = {{}};
+              (listeners.load || []).forEach((fn) => fn());
+            }}
+          }} else if (this.tagName === "SCRIPT") {{
+            if (mode.failJs) {{
+              (listeners.error || []).forEach((fn) => fn(new Error("js error")));
+            }} else {{
+              sandbox.window.__HugurOpenUI = {{
+                React: {{ createElement: (...a) => ({{ args: a }}) }},
+                Renderer: function Renderer() {{}},
+                ThemeProvider: function ThemeProvider() {{}},
+                hugurFullLibrary: {{}},
+                sanitizeHref: (u) => u,
+                createRoot: (container) => ({{
+                  render(elTree) {{ container._rendered.push(elTree); }},
+                  unmount() {{ container._unmounted = true; }},
+                }}),
+              }};
+              (listeners.load || []).forEach((fn) => fn());
+            }}
+          }}
+        }},
+      }};
+      if (el.tagName === "LINK") {{
+        const origInsert = head.insertBefore.bind(head);
+        head.insertBefore = (node, ref) => {{
+          const r = origInsert(node, ref);
+          if (node === el) setImmediate(() => el._trigger());
+          return r;
+        }};
+      }}
+      created.push(el);
+      return el;
+    }},
+    querySelector(sel) {{
+      if (sel.includes("data-hugur-openui-bundle")) {{
+        return headChildren.find((c) => c.tagName === "SCRIPT" && c.getAttribute("data-hugur-openui-bundle") === "1") || null;
+      }}
+      return null;
+    }},
+    querySelectorAll() {{ return []; }},
+  }};
+
+  const sandbox = {{
+    window: {{}},
+    document: doc,
+    setImmediate,
+    Promise,
+    Map,
+    WeakMap,
+    Proxy,
+    Array,
+    Object,
+    String,
+    Error,
+    JSON,
+  }};
+  sandbox.window = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync({json.dumps(host_js_path)}, "utf8"), sandbox);
+  return {{ sandbox, headChildren, created }};
+}}
+
+function makeSlot(connected = true) {{
+  const classes = new Set();
+  const slot = {{
+    isConnected: connected,
+    _rendered: [],
+    _unmounted: false,
+    _pre: {{ textContent: "" }},
+    innerHTML: "",
+    classList: {{ add: (c) => classes.add(c), has: (c) => classes.has(c) }},
+    querySelector: (sel) => (sel === "pre" ? slot._pre : null),
+    querySelectorAll: () => [],
+  }};
+  return slot;
+}}
+
+(async () => {{
+  // 1. Negative control: bundle fails to load -> renders <pre class="hugur-openui-source-pre"> with scripts stripped, then retries cleanly
+  const failMode = {{ failCss: false, failJs: true }};
+  const env1 = createMockEnv(failMode);
+  const host1 = env1.sandbox.HugurOpenUIHost;
+  const slot1 = makeSlot(true);
+  const ret1 = host1.mountOrUpdate(slot1, {{
+    response: 'root = Card([])\\n]]>openui:scripts {{"count":1}}\\nalert(1)',
+    isStreaming: false,
+  }});
+  if (ret1 !== false) throw new Error("Expected false while lazy loading");
+  await new Promise((r) => setTimeout(r, 30));
+  if (!slot1.innerHTML.includes("hugur-openui-source-pre")) throw new Error("Expected pre fallback HTML");
+  if (!slot1._pre.textContent.includes("root = Card([])") || slot1._pre.textContent.includes("openui:scripts")) {{
+    throw new Error("Unexpected fallback pre text: " + slot1._pre.textContent);
+  }}
+  // Retry after failure clears cached promise and mounts cleanly
+  failMode.failJs = false;
+  host1.mountOrUpdate(slot1, {{ response: 'root = Card([])', isStreaming: false }});
+  await new Promise((r) => setTimeout(r, 30));
+  if (slot1._rendered.length !== 1) throw new Error("Expected retry to mount once, got " + slot1._rendered.length);
+
+  // 2. Singleflight + CSS before style.css + latest streaming opts + unmount cancellation
+  const okMode = {{ failCss: false, failJs: false }};
+  const env2 = createMockEnv(okMode);
+  const host2 = env2.sandbox.HugurOpenUIHost;
+  const activeSlot = makeSlot(true);
+  const cancelledSlot = makeSlot(true);
+  const parentWrap = {{ querySelectorAll: () => [cancelledSlot] }};
+
+  const p1 = host2.ensureLoaded();
+  const p2 = host2.ensureLoaded();
+  if (p1 !== p2) throw new Error("ensureLoaded() must return shared singleflight promise");
+
+  host2.mountOrUpdate(activeSlot, {{ response: "chunk1", isStreaming: true }});
+  host2.mountOrUpdate(activeSlot, {{ response: "chunk2-final", isStreaming: false }});
+  host2.mountOrUpdate(cancelledSlot, {{ response: "stale-slot", isStreaming: true }});
+  host2.unmountContainer(parentWrap);
+
+  await p1;
+  await new Promise((r) => setTimeout(r, 30));
+
+  const cssIdx = env2.headChildren.findIndex((c) => c.tagName === "LINK" && (c.href || "").includes("openui-styles.css"));
+  const styleIdx = env2.headChildren.findIndex((c) => c.tagName === "LINK" && (c.href || "").includes("style.css"));
+  if (!(cssIdx >= 0 && styleIdx > cssIdx)) throw new Error("openui-styles.css must precede style.css");
+  if (activeSlot._rendered.length !== 1) throw new Error("Expected activeSlot to render once with latest opts");
+  if (cancelledSlot._rendered.length !== 0) throw new Error("Cancelled slot must not mount after unmountContainer");
+  console.log("OK");
+}})().catch((e) => {{ console.error(e); process.exit(1); }});
+"""
+        proc = subprocess.run(
+            [node, "-e", harness], capture_output=True, text=True, timeout=15
+        )
+        self.assertEqual(
+            proc.returncode,
+            0,
+            f"Node harness failed:\nSTDOUT: {proc.stdout}\nSTDERR: {proc.stderr}",
+        )
+        self.assertIn("OK", proc.stdout)
 
     def test_bridge_serves_openui_static_assets_and_blocks_traversal(self):
         for rel, ctype_sub in (

@@ -1,5 +1,7 @@
 """HUGUR Studio Pending Update Applicator.
-Applies staged software update packages (cryptographic verification + atomic file swap) and restarts the application.
+Applies staged software update packages into immutable versioned release slots
+(`releases/<version>/`) with cryptographic verification, atomic pointer switching
+(`releases/current.json`), automatic rollback support, and cross-platform restart.
 """
 
 from __future__ import annotations
@@ -10,6 +12,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -17,9 +20,18 @@ import tempfile
 import time
 import zipfile
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 _MAX_UNCOMPRESSED_ZIP_BYTES = 250 * 1024 * 1024  # 250 MiB zip-bomb cap
+_STRICT_SEMVER_RE = re.compile(r"\A[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?\Z")
+_SAFE_VERSION_RE = re.compile(
+    r"^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z][0-9A-Za-z.-]*)?$"
+)
+
+
+def _is_valid_semver(v: Any) -> bool:
+    """Return True only for strict SemVer strings without path traversal or injection characters."""
+    return isinstance(v, str) and ".." not in v and bool(_STRICT_SEMVER_RE.fullmatch(v))
 
 
 def _log_update(msg: str) -> None:
@@ -39,14 +51,69 @@ def _log_update(msg: str) -> None:
         pass
 
 
+def is_safe_release_version(version: str) -> bool:
+    """Return True only for canonical SemVer strings safe for use as a release directory name."""
+    if not isinstance(version, str):
+        return False
+    cleaned = version.strip()
+    if not cleaned or len(cleaned) > 128:
+        return False
+    if ".." in cleaned or "/" in cleaned or "\\" in cleaned or "\x00" in cleaned:
+        return False
+    return bool(_SAFE_VERSION_RE.fullmatch(cleaned))
+
+
 def get_pai_install_dir() -> Path:
-    local_app = os.environ.get("LOCALAPPDATA", "")
+    """Resolve HUGUR / PAI installation root across Windows, macOS, and Linux."""
+    for env_key in ("HUGUR_INSTALL_DIR", "PAI_INSTALL_DIR"):
+        env_val = os.environ.get(env_key, "").strip()
+        if env_val:
+            return Path(env_val)
+
+    local_app = os.environ.get("LOCALAPPDATA", "").strip()
     if local_app:
         for prog_name in ("HUGUR", "PAI"):
             cand = Path(local_app) / "Programs" / prog_name
             if cand.is_dir():
                 return cand
+
+    if sys.platform == "darwin":
+        app_support = Path.home() / "Library" / "Application Support"
+        for prog_name in ("HUGUR", "PAI"):
+            cand = app_support / prog_name
+            if cand.is_dir():
+                return cand
+    elif sys.platform != "win32":
+        xdg_data = Path(
+            os.environ.get("XDG_DATA_HOME", "").strip()
+            or (Path.home() / ".local" / "share")
+        )
+        for prog_name in ("HUGUR", "PAI"):
+            cand = xdg_data / prog_name
+            if cand.is_dir():
+                return cand
+
     return Path(__file__).resolve().parent.parent
+
+
+def _atomic_write_json(path: Path, obj: Any) -> None:
+    """Atomically write JSON using a sibling temp file, fsync, and os.replace."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp"
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(obj, f, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_name, str(path))
+    finally:
+        if os.path.exists(tmp_name):
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
 
 
 def _find_trust_root(pai_dir: Path) -> Optional[Path]:
@@ -71,24 +138,70 @@ def _parse_semver(v: str) -> Tuple[int, int, int, str]:
     return (int(m.group(1)), int(m.group(2)), int(m.group(3)), m.group(4) or "")
 
 
+def _semver_sort_key(v: str) -> Tuple[int, int, int, int, Tuple[Tuple[int, Any], ...]]:
+    """SemVer 2.0.0 sort key handling numeric prerelease parts (beta.10 > beta.3)."""
+    maj, minr, pat, pre = _parse_semver(v)
+    is_stable = 1 if not pre else 0
+    pre_parts: List[Tuple[int, Any]] = []
+    if pre:
+        for tok in re.split(r"[.-]", pre):
+            if not tok:
+                continue
+            if tok.isdigit():
+                pre_parts.append((0, int(tok)))
+            else:
+                pre_parts.append((1, tok.lower()))
+    return (maj, minr, pat, is_stable, tuple(pre_parts))
+
+
 def _is_version_downgrade(target_v: str, current_v: str) -> bool:
     """Returns True strictly when target_v < current_v (rollback)."""
     if not current_v:
         return False
-    t_maj, t_min, t_pat, t_pre = _parse_semver(target_v)
-    c_maj, c_min, c_pat, c_pre = _parse_semver(current_v)
-    if (t_maj, t_min, t_pat) != (c_maj, c_min, c_pat):
-        return (t_maj, t_min, t_pat) < (c_maj, c_min, c_pat)
-    if t_pre and not c_pre:
-        return True
-    if not t_pre and c_pre:
-        return False
-    if t_pre and c_pre:
-        return t_pre < c_pre
-    return False
+    return _semver_sort_key(target_v) < _semver_sort_key(current_v)
+
+
+def read_current_release(pai_dir: Path) -> Optional[Dict[str, Any]]:
+    """Read and validate releases/current.json if present."""
+    curr_json = pai_dir / "releases" / "current.json"
+    if not curr_json.is_file():
+        return None
+    try:
+        doc = json.loads(curr_json.read_text(encoding="utf-8"))
+        if not isinstance(doc, dict):
+            return None
+        ver = str(doc.get("version") or "").strip()
+        if not is_safe_release_version(ver):
+            return None
+        prev_raw = doc.get("previous")
+        prev = (
+            str(prev_raw).strip()
+            if isinstance(prev_raw, str) and prev_raw.strip()
+            else None
+        )
+        if prev is not None and not is_safe_release_version(prev):
+            prev = None
+        return {"version": ver, "previous": prev, "raw": doc}
+    except Exception:
+        return None
+
+
+def resolve_active_release_dir(pai_dir: Optional[Path] = None) -> Optional[Path]:
+    """Return the active immutable release directory from releases/current.json, or None."""
+    root = pai_dir or get_pai_install_dir()
+    cur = read_current_release(root)
+    if not cur:
+        return None
+    rel_dir = root / "releases" / cur["version"]
+    if rel_dir.is_dir() and not rel_dir.is_symlink():
+        return rel_dir
+    return None
 
 
 def _read_installed_version(pai_dir: Path) -> str:
+    cur = read_current_release(pai_dir)
+    if cur and cur.get("version"):
+        return str(cur["version"])
     for cand in (pai_dir / "ui" / "VERSION", pai_dir / "VERSION"):
         if cand.is_file():
             try:
@@ -97,17 +210,91 @@ def _read_installed_version(pai_dir: Path) -> str:
                     return v
             except Exception:
                 pass
-    curr_json = pai_dir / "releases" / "current.json"
-    if curr_json.is_file():
+    return ""
+
+
+def _read_highest_seen(pai_dir: Path) -> str:
+    state_file = pai_dir / "state.json"
+    if state_file.is_file():
         try:
-            v = str(
-                json.loads(curr_json.read_text(encoding="utf-8")).get("version", "")
-            ).strip()
-            if v:
-                return v
+            doc = json.loads(state_file.read_text(encoding="utf-8"))
+            if isinstance(doc, dict):
+                v = str(doc.get("highest_seen") or "").strip()
+                if v:
+                    return v
         except Exception:
             pass
     return ""
+
+
+def _update_highest_seen(pai_dir: Path, clean_v: str) -> None:
+    """Monotonically advance state.json['highest_seen'] without ever lowering it."""
+    existing = _read_highest_seen(pai_dir)
+    if existing and _semver_sort_key(existing) >= _semver_sort_key(clean_v):
+        new_highest = existing
+    else:
+        new_highest = clean_v
+    _atomic_write_json(pai_dir / "state.json", {"highest_seen": new_highest})
+
+
+def rollback_release(pai_dir: Optional[Path] = None) -> Optional[str]:
+    """Atomically revert releases/current.json to `previous` without lowering highest_seen.
+
+    Returns the restored version string on success, or None if no valid previous release exists.
+    """
+    root = pai_dir or get_pai_install_dir()
+    cur = read_current_release(root)
+    if not cur:
+        return None
+    prev = cur.get("previous")
+    if not prev or not is_safe_release_version(prev):
+        return None
+    prev_dir = root / "releases" / prev
+    if not prev_dir.is_dir() or prev_dir.is_symlink():
+        return None
+    _atomic_write_json(
+        root / "releases" / "current.json",
+        {
+            "version": prev,
+            "previous": None,
+            "rolled_back_from": cur["version"],
+            "updated_at": time.time(),
+        },
+    )
+    _log_update(
+        f"[ROLLBACK] Reverted active release from v{cur['version']} to v{prev}."
+    )
+    return prev
+
+
+def prune_old_releases(pai_dir: Optional[Path] = None) -> List[str]:
+    """Delete release slot directories other than the active and previous slots."""
+    root = pai_dir or get_pai_install_dir()
+    releases_dir = root / "releases"
+    if not releases_dir.is_dir():
+        return []
+    cur = read_current_release(root)
+    if not cur:
+        return []
+    keep = {cur["version"]}
+    if cur.get("previous"):
+        keep.add(cur["previous"])
+    pruned: List[str] = []
+    for entry in sorted(releases_dir.iterdir(), key=lambda p: p.name):
+        if not entry.is_dir() or entry.is_symlink():
+            continue
+        if entry.name.startswith(".staging-"):
+            continue
+        if entry.name in keep:
+            continue
+        try:
+            shutil.rmtree(entry)
+            pruned.append(entry.name)
+        except Exception as exc:
+            _log_update(f"[WARN] Could not prune old release slot {entry.name}: {exc}")
+    if pruned:
+        _log_update(f"[PRUNE] Removed old release slots: {', '.join(pruned)}")
+    return pruned
 
 
 def _sha256_file(path: Path) -> str:
@@ -177,32 +364,128 @@ def _verify_archive_digest(
                     )
 
 
-def _copy_if_different(src: Path, dst: Path) -> None:
-    if not src.is_file() or dst.is_symlink():
-        return
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    if dst.exists():
+def _extract_zip_to_staging(zip_path: Path, staging_dir: Path) -> int:
+    """Extract every member of a verified zip archive into staging_dir with streaming byte caps (fail-closed)."""
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        _extract_zip_bounded(zf, staging_dir, max_bytes=_MAX_UNCOMPRESSED_ZIP_BYTES)
+        extracted_count = sum(
+            1
+            for info in zf.infolist()
+            if not (info.is_dir() or info.filename.endswith("/"))
+        )
+    if extracted_count == 0:
+        raise ValueError("Update archive contained no extractable files")
+    return extracted_count
+
+
+def _copy_dir_to_staging(src_dir: Path, staging_dir: Path) -> int:
+    """Copy a verified directory release into staging_dir, rejecting symlinks."""
+    copied_count = 0
+    src_root = src_dir.resolve()
+    staging_root = staging_dir.resolve()
+    for dirpath, dirnames, filenames in os.walk(src_root, followlinks=False):
+        dp = Path(dirpath)
+        for dname in list(dirnames):
+            cand_dir = dp / dname
+            if cand_dir.is_symlink():
+                raise ValueError(
+                    f"Symlink directory rejected in staged release: {cand_dir}"
+                )
+        for fname in filenames:
+            src_f = dp / fname
+            if src_f.is_symlink():
+                raise ValueError(f"Symlink file rejected in staged release: {src_f}")
+            rel = src_f.relative_to(src_root)
+            dst_f = (staging_dir / rel).resolve()
+            if not dst_f.is_relative_to(staging_root):
+                raise ValueError(f"Staged file escapes staging directory: {rel}")
+            dst_f.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src_f, dst_f)
+            copied_count += 1
+    if copied_count == 0:
+        raise ValueError("Staged release directory contained no files")
+    return copied_count
+
+
+def _stamp_slot_metadata(staging_dir: Path, clean_v: str) -> None:
+    """Stamp VERSION files and PAI_CURRENT_VERSION inside an unsigned CI release slot only."""
+    (staging_dir / "VERSION").write_text(clean_v, encoding="utf-8")
+    ui_dir = staging_dir / "ui"
+    if ui_dir.is_dir():
+        (ui_dir / "VERSION").write_text(clean_v, encoding="utf-8")
+    desktop_ui = staging_dir / "desktop" / "ui"
+    if desktop_ui.is_dir():
+        (desktop_ui / "VERSION").write_text(clean_v, encoding="utf-8")
+    for bpath in (
+        staging_dir / "bridge_server.py",
+        staging_dir / "desktop" / "bridge_server.py",
+    ):
+        if bpath.is_file():
+            txt = bpath.read_text(encoding="utf-8")
+            if "PAI_CURRENT_VERSION" in txt:
+                txt = re.sub(
+                    r'PAI_CURRENT_VERSION\s*=\s*["\'][^"\']+["\']',
+                    f'PAI_CURRENT_VERSION = "{clean_v}"',
+                    txt,
+                )
+                bpath.write_text(txt, encoding="utf-8")
+
+
+def _activate_release_slot(
+    pai_dir: Path,
+    clean_v: str,
+    pending_file: Path,
+    staged_path: Optional[str],
+) -> None:
+    """Atomically switch releases/current.json, advance highest_seen, and clean up staging artifacts."""
+    releases_dir = pai_dir / "releases"
+    releases_dir.mkdir(parents=True, exist_ok=True)
+
+    prev_slot: Optional[str] = None
+    cur = read_current_release(pai_dir)
+    if cur and cur["version"] != clean_v:
+        prev_dir = releases_dir / cur["version"]
+        if prev_dir.is_dir() and not prev_dir.is_symlink():
+            prev_slot = cur["version"]
+
+    _atomic_write_json(
+        releases_dir / "current.json",
+        {
+            "version": clean_v,
+            "previous": prev_slot,
+            "updated_at": time.time(),
+        },
+    )
+    _update_highest_seen(pai_dir, clean_v)
+
+    try:
+        if pending_file.exists():
+            pending_file.unlink()
+    except Exception:
+        pass
+
+    if staged_path and os.path.isfile(staged_path):
         try:
-            if src.resolve() == dst.resolve():
-                return
+            os.remove(staged_path)
+            parent_dir = os.path.dirname(staged_path)
+            if "pai_update_" in parent_dir:
+                shutil.rmtree(parent_dir, ignore_errors=True)
         except Exception:
             pass
-    shutil.copy2(src, dst)
 
 
 def _write_with_lock_retry(
     src_stream,
     dst_path: Path,
     *,
-    max_bytes: int = _MAX_UNCOMPRESSED_ZIP_BYTES,
+    max_bytes: Optional[int] = None,
     already_extracted: int = 0,
     chunk_size: int = 65536,
 ) -> int:
     """Writes an extracted archive entry in bounded chunks with backoff if Windows file handles are releasing."""
-    if already_extracted > max_bytes:
-        raise ValueError(
-            f"Update archive decompressed stream exceeds {max_bytes} byte cap"
-        )
+    cap = _MAX_UNCOMPRESSED_ZIP_BYTES if max_bytes is None else max_bytes
+    if already_extracted > cap:
+        raise ValueError(f"Update archive decompressed stream exceeds {cap} byte cap")
     last_err: Optional[Exception] = None
     for delay in (0.3, 0.7, 1.2):
         member_bytes = 0
@@ -214,9 +497,9 @@ def _write_with_lock_retry(
                         if not chunk:
                             break
                         member_bytes += len(chunk)
-                        if already_extracted + member_bytes > max_bytes:
+                        if already_extracted + member_bytes > cap:
                             raise ValueError(
-                                f"Update archive decompressed stream exceeds {max_bytes} byte cap"
+                                f"Update archive decompressed stream exceeds {cap} byte cap"
                             )
                         dst.write(chunk)
                 except (ValueError, zipfile.BadZipFile):
@@ -240,10 +523,11 @@ def _extract_zip_bounded(
     zf: zipfile.ZipFile,
     dest_dir: Path,
     *,
-    max_bytes: int = _MAX_UNCOMPRESSED_ZIP_BYTES,
+    max_bytes: Optional[int] = None,
     chunk_size: int = 65536,
 ) -> int:
     """Extracts a ZIP archive into dest_dir using per-member path checks and a cumulative streaming byte cap."""
+    cap = _MAX_UNCOMPRESSED_ZIP_BYTES if max_bytes is None else max_bytes
     _validate_zip_safety(zf)
     dest_resolved = dest_dir.resolve()
     dest_resolved.mkdir(parents=True, exist_ok=True)
@@ -266,15 +550,115 @@ def _extract_zip_bounded(
             total_extracted += _write_with_lock_retry(
                 src,
                 target_file,
-                max_bytes=max_bytes,
+                max_bytes=cap,
                 already_extracted=total_extracted,
                 chunk_size=chunk_size,
             )
     return total_extracted
 
 
+class _UpdateTransaction:
+    """Tracks backups and newly created files so any extraction/sync failure rolls back cleanly."""
+
+    def __init__(self, pai_dir: Path) -> None:
+        self.pai_dir = pai_dir
+        self.tx_dir = Path(tempfile.mkdtemp(prefix=".pai_update_tx_", dir=str(pai_dir)))
+        self.stage_dir = self.tx_dir / "stage"
+        self.backup_dir = self.tx_dir / "backup"
+        self.stage_dir.mkdir(parents=True, exist_ok=True)
+        self.backup_dir.mkdir(parents=True, exist_ok=True)
+        self.backups: Dict[str, Tuple[Path, Path]] = {}
+        self.created_files: List[Path] = []
+        self._created_keys: set[str] = set()
+        self.created_dirs: List[Path] = []
+        self._created_dir_keys: set[str] = set()
+
+    @staticmethod
+    def _path_key(path: Path) -> str:
+        return os.path.normcase(os.path.abspath(str(path)))
+
+    def _ensure_parent_dirs(self, dst_path: Path) -> None:
+        missing: List[Path] = []
+        cur = dst_path.parent
+        while not cur.exists() and cur != cur.parent:
+            missing.append(cur)
+            cur = cur.parent
+        for d in reversed(missing):
+            d.mkdir(exist_ok=True)
+            d_key = self._path_key(d)
+            if d_key not in self._created_dir_keys:
+                self._created_dir_keys.add(d_key)
+                self.created_dirs.append(d)
+
+    def copy_file(self, src_path: Path, dst_path: Path) -> None:
+        if not src_path.is_file() or dst_path.is_symlink():
+            return
+        if dst_path.exists():
+            try:
+                if src_path.resolve() == dst_path.resolve():
+                    return
+            except Exception:
+                pass
+
+        dst_key = self._path_key(dst_path)
+        if dst_key not in self.backups and dst_key not in self._created_keys:
+            if dst_path.exists():
+                backup_path = (
+                    self.backup_dir / f"{len(self.backups):06d}_{dst_path.name}"
+                )
+                shutil.copy2(dst_path, backup_path)
+                self.backups[dst_key] = (dst_path, backup_path)
+            else:
+                self._ensure_parent_dirs(dst_path)
+                self._created_keys.add(dst_key)
+                self.created_files.append(dst_path)
+
+        with open(src_path, "rb") as src_stream:
+            _write_with_lock_retry(src_stream, dst_path)
+        try:
+            shutil.copystat(src_path, dst_path)
+        except OSError:
+            pass
+
+    def copy_tree(self, src_dir: Path, dst_dir: Path) -> None:
+        if not src_dir.is_dir():
+            return
+        for item in sorted(src_dir.rglob("*")):
+            if item.is_file():
+                rel = item.relative_to(src_dir)
+                self.copy_file(item, dst_dir / rel)
+
+    def rollback(self) -> None:
+        for dst_path, backup_path in self.backups.values():
+            try:
+                dst_path.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(backup_path, dst_path)
+            except Exception as rb_err:
+                _log_update(f"[WARN] Rollback could not restore {dst_path}: {rb_err}")
+
+        for new_file in reversed(self.created_files):
+            try:
+                if new_file.exists() or new_file.is_symlink():
+                    new_file.unlink()
+            except Exception as rb_err:
+                _log_update(
+                    f"[WARN] Rollback could not remove created file {new_file}: {rb_err}"
+                )
+
+        for new_dir in reversed(self.created_dirs):
+            try:
+                if new_dir.is_dir():
+                    new_dir.rmdir()
+            except OSError:
+                pass
+
+    def cleanup(self) -> None:
+        shutil.rmtree(self.tx_dir, ignore_errors=True)
+
+
 def check_and_apply_pending() -> bool:
-    """Checks pending_update.json, enforces archive integrity/Ed25519 checks, and swaps files atomically."""
+    """Checks pending_update.json, enforces integrity/Ed25519 checks, stages into
+    `releases/<version>/`, and atomically switches `releases/current.json`."""
     pai_dir = get_pai_install_dir()
     pending_file = pai_dir / "pending_update.json"
     if not pending_file.is_file():
@@ -290,20 +674,32 @@ def check_and_apply_pending() -> bool:
             pass
         return False
 
-    target_version = str(data.get("target_version", "1.5.0-beta.3")).strip()
+    raw_target = data.get("target_version")
+    if not _is_valid_semver(raw_target):
+        _log_update(
+            f"[REJECTED] Invalid target_version in pending_update.json: {raw_target!r}"
+        )
+        try:
+            pending_file.unlink()
+        except Exception:
+            pass
+        return False
+    clean_v = raw_target
     staged_path = data.get("staged_path")
     manifest_path = data.get("manifest_path")
     signature_path = data.get("signature_path")
     expected_sha256 = data.get("expected_sha256")
     is_simulated = bool(data.get("is_simulated", False))
-    _log_update(
-        f"[+] Applying pending update to v{target_version} from {staged_path}..."
-    )
+    _log_update(f"[+] Applying pending update to v{clean_v} from {staged_path}...")
 
     installed_ver = _read_installed_version(pai_dir)
-    if installed_ver and _is_version_downgrade(target_version, installed_ver):
+    highest_seen = _read_highest_seen(pai_dir)
+    if (installed_ver and _is_version_downgrade(clean_v, installed_ver)) or (
+        highest_seen and _is_version_downgrade(clean_v, highest_seen)
+    ):
         _log_update(
-            f"[REJECTED] Rollback blocked: target v{target_version} < installed v{installed_ver}"
+            f"[REJECTED] Rollback blocked: target v{clean_v} < installed v{installed_ver or 'none'} "
+            f"/ highest_seen v{highest_seen or 'none'}"
         )
         try:
             pending_file.unlink()
@@ -311,7 +707,15 @@ def check_and_apply_pending() -> bool:
             pass
         return False
 
-    require_signed = os.environ.get("PAI_REQUIRE_SIGNED_UPDATE", "").strip() == "1"
+    # Mandatory Ed25519 signature verification by default.
+    # Unsigned fallback is only permitted under an explicit non-production developer override.
+    allow_unsigned_dev = (
+        os.environ.get("PAI_REQUIRE_SIGNED_UPDATE", "").strip() != "1"
+        and os.environ.get("PAI_ALLOW_UNSIGNED_DEV_UPDATE", "").strip() == "1"
+        and os.environ.get("PAI_ENV", "").strip().lower()
+        in ("dev", "development", "test")
+    )
+    require_signed = not allow_unsigned_dev
     trust_root = _find_trust_root(pai_dir)
 
     # Reject missing staged zips unless this is explicitly a simulated developer flow
@@ -331,16 +735,18 @@ def check_and_apply_pending() -> bool:
             except Exception:
                 pass
             return False
-        # Simulated test flow
-        clean_v = target_version.lstrip("vV")
-        _finalize_version_metadata(pai_dir, clean_v, pending_file, staged_path)
+        releases_dir = pai_dir / "releases"
+        releases_dir.mkdir(parents=True, exist_ok=True)
+        sim_dir = releases_dir / clean_v
+        sim_dir.mkdir(parents=True, exist_ok=True)
+        (sim_dir / "VERSION").write_text(clean_v, encoding="utf-8")
+        _activate_release_slot(pai_dir, clean_v, pending_file, staged_path)
         _log_update(f"[SUCCESS] Simulated update applied cleanly for v{clean_v}.")
         return True
 
     # Cryptographic verification:
-    # - Always run full Ed25519 + Constitution check if manifest.sig exists (in staged package or signature_path)
-    #   or if PAI_REQUIRE_SIGNED_UPDATE=1.
-    # - For CI-built GitHub release archives without manifest.sig, enforce SHA-256 + manifest size + archive safety.
+    # - Always enforce full Ed25519 + Constitution check via Updater.verify_release by default.
+    # - Unsigned zip fallback is disabled unless an explicit non-production developer override is active.
     has_signature = bool(signature_path and os.path.isfile(str(signature_path)))
     if is_dir and (Path(staged_path) / "manifest.sig").is_file():
         has_signature = True
@@ -358,7 +764,9 @@ def check_and_apply_pending() -> bool:
                 pass
             return False
 
-    if require_signed or has_signature:
+    signed_mode = require_signed or has_signature
+    updater_instance = None
+    if signed_mode:
         if not trust_root:
             _log_update(
                 "[REJECTED] Signed update required but trust.json trust root was not found."
@@ -373,9 +781,11 @@ def check_and_apply_pending() -> bool:
                 from research.updater import Updater
             except ImportError:
                 from updater import Updater
-            updater = Updater(str(trust_root), str(pai_dir), product="pai-desktop")
+            updater_instance = Updater(
+                str(trust_root), str(pai_dir), product="pai-desktop"
+            )
             if is_dir:
-                updater.verify_release(staged_path, check_rollback=True)
+                updater_instance.verify_release(staged_path, check_rollback=True)
             else:
                 with tempfile.TemporaryDirectory() as verify_tmp:
                     with zipfile.ZipFile(staged_path, "r") as zf:
@@ -394,7 +804,7 @@ def check_and_apply_pending() -> bool:
                         and not (Path(verify_tmp) / "manifest.json").is_file()
                     ):
                         shutil.copy2(manifest_path, Path(verify_tmp) / "manifest.json")
-                    updater.verify_release(verify_tmp, check_rollback=True)
+                    updater_instance.verify_release(verify_tmp, check_rollback=True)
         except Exception as verif_err:
             _log_update(f"[REJECTED] Signed update verification failed: {verif_err}")
             try:
@@ -402,8 +812,8 @@ def check_and_apply_pending() -> bool:
             except Exception:
                 pass
             return False
-    elif is_zip:
-        # GitHub CI release archive verification: require SHA-256 and/or manifest.json match
+    elif is_zip and allow_unsigned_dev:
+        # Explicit non-production developer override: require SHA-256 and/or manifest.json match
         if not expected_sha256 and not (
             manifest_path and os.path.isfile(str(manifest_path))
         ):
@@ -425,200 +835,401 @@ def check_and_apply_pending() -> bool:
                 pass
             return False
 
-    success = False
-    if is_zip:
-        try:
-            with zipfile.ZipFile(staged_path, "r") as zf:
-                _validate_zip_safety(zf)
-                pai_resolved = pai_dir.resolve()
-                total_extracted = 0
-                for member in zf.namelist():
-                    if member.endswith("/"):
-                        continue
-                    raw_target = pai_resolved / member
-                    if raw_target.is_symlink():
-                        continue
-                    target_file = raw_target.resolve()
-                    if not target_file.is_relative_to(pai_resolved):
-                        raise ValueError(
-                            f"Extraction escape blocked in update archive: {member}"
-                        )
-                    target_file.parent.mkdir(parents=True, exist_ok=True)
-                    try:
-                        with zf.open(member) as src:
-                            total_extracted += _write_with_lock_retry(
-                                src,
-                                target_file,
-                                max_bytes=_MAX_UNCOMPRESSED_ZIP_BYTES,
-                                already_extracted=total_extracted,
-                            )
-                    except (ValueError, zipfile.BadZipFile):
-                        raise
-                    except Exception as locked_err:
-                        _log_update(
-                            f"[WARN] Could not overwrite {member}: {locked_err}"
-                        )
+    # Stage into immutable releases/<version>/ without touching active files
+    releases_dir = pai_dir / "releases"
+    releases_dir.mkdir(parents=True, exist_ok=True)
+    dest_dir = releases_dir / clean_v
 
-            # Sync extracted UI files to canonical UI directories (never overwrite root release manifest.json with PWA manifest.json)
-            for fname in [
-                "index.html",
-                "splash.html",
-                "splash.js",
-                "style.css",
-                "app.js",
-                "manifest.json",
-                "mcp_app_host.js",
-                "openui_host.js",
-                "openui_theme.css",
-                "VERSION",
-            ]:
-                src_f = pai_dir / "ui" / fname
-                if fname != "manifest.json" and not src_f.is_file():
-                    src_f = pai_dir / fname
-                if src_f.is_file():
-                    ui_targets = [pai_dir / "ui"]
-                    if (pai_dir / "desktop").is_dir():
-                        ui_targets.append(pai_dir / "desktop" / "ui")
-                    if fname != "manifest.json" and (
-                        (pai_dir / "index.html").is_file()
-                        or (pai_dir / "app.js").is_file()
-                    ):
-                        ui_targets.append(pai_dir)
-                    for d in ui_targets:
-                        _copy_if_different(src_f, d / fname)
-            ui_assets_src = pai_dir / "ui" / "assets"
-            if ui_assets_src.is_dir():
-                if (pai_dir / "desktop" / "ui").is_dir():
-                    shutil.copytree(
-                        ui_assets_src,
-                        pai_dir / "desktop" / "ui" / "assets",
-                        dirs_exist_ok=True,
-                    )
-                if (pai_dir / "assets").is_dir():
-                    shutil.copytree(
-                        ui_assets_src, pai_dir / "assets", dirs_exist_ok=True
-                    )
+    cur = read_current_release(pai_dir)
+    if dest_dir.exists() and cur and cur["version"] == clean_v:
+        _log_update(
+            f"[REJECTED] Release slot v{clean_v} is already active; refusing in-place overwrite."
+        )
+        return False
 
-            # Sync backend launcher, bridge, and applicator to desktop/ if present
-            if (pai_dir / "desktop").is_dir():
-                for bf in [
-                    "bridge_server.py",
-                    "desktop_launcher.py",
-                    "apply_pending_update.py",
-                ]:
-                    _copy_if_different(pai_dir / bf, pai_dir / "desktop" / bf)
-
-            # Sync updated research/*.py and data files into flat top-level install dir if present
-            if (pai_dir / "research").is_dir() and (
-                pai_dir / "agent_core.py"
-            ).is_file():
-                for py_f in (pai_dir / "research").glob("*.py"):
-                    _copy_if_different(py_f, pai_dir / py_f.name)
-                for data_name in (
-                    "model_profiles.json",
-                    "catalog.json",
-                    "trust.json",
-                    "openui_spec.json",
-                    "agency_agents_catalog.json",
-                    "ecc_skills_catalog.json",
-                    "ecc_commands_catalog.json",
+    staging_dir = Path(
+        tempfile.mkdtemp(prefix=f".staging-{clean_v}-", dir=str(releases_dir))
+    )
+    try:
+        if is_zip:
+            _extract_zip_to_staging(Path(staged_path), staging_dir)
+            if signed_mode:
+                if (
+                    signature_path
+                    and os.path.isfile(str(signature_path))
+                    and not (staging_dir / "manifest.sig").is_file()
                 ):
-                    src_data = pai_dir / "research" / data_name
-                    if src_data.is_file():
-                        _copy_if_different(src_data, pai_dir / data_name)
+                    shutil.copy2(signature_path, staging_dir / "manifest.sig")
+                if (
+                    manifest_path
+                    and os.path.isfile(str(manifest_path))
+                    and not (staging_dir / "manifest.json").is_file()
+                ):
+                    shutil.copy2(manifest_path, staging_dir / "manifest.json")
+        else:
+            _copy_dir_to_staging(Path(staged_path), staging_dir)
 
-            success = True
-            _log_update(
-                f"[OK] Successfully extracted and deployed v{target_version} update files."
+        if signed_mode and updater_instance is not None:
+            # TOCTOU: re-verify the exact staged directory before atomic promotion
+            updater_instance.verify_release(str(staging_dir), check_rollback=True)
+        _stamp_slot_metadata(staging_dir, clean_v)
+
+        if dest_dir.exists():
+            shutil.rmtree(dest_dir)
+        os.replace(str(staging_dir), str(dest_dir))
+    except Exception as exc:
+        _log_update(f"[ERROR] Failed staging release v{clean_v}: {exc}")
+        shutil.rmtree(staging_dir, ignore_errors=True)
+        # Preserve pending_update.json and leave releases/current.json unchanged on mid-extraction failure
+        return False
+
+    _activate_release_slot(pai_dir, clean_v, pending_file, staged_path)
+    _log_update(f"[SUCCESS] HUGUR Studio release slot v{clean_v} activated atomically!")
+    return True
+
+
+def _is_pid_running(pid: int) -> bool:
+    if pid <= 1:
+        return False
+    if sys.platform == "win32":
+        try:
+            out = subprocess.check_output(
+                ["tasklist", "/FI", f"PID eq {pid}", "/NH"],
+                creationflags=0x08000000,
+                text=True,
             )
-        except Exception as exc:
-            _log_update(f"[ERROR] Failed extracting update zip: {exc}")
-    elif is_dir:
-        success = True
-
-    if success:
-        clean_v = target_version.lstrip("vV")
-        _finalize_version_metadata(pai_dir, clean_v, pending_file, staged_path)
-        _log_update(f"[SUCCESS] HUGUR Studio has been updated to v{clean_v}!")
+            return str(pid) in out
+        except Exception:
+            return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
         return True
 
+
+def _terminate_pid(pid: Optional[int], timeout: float = 2.5) -> None:
+    """Cross-platform termination of a recorded PID (never terminates self or init)."""
+    if not isinstance(pid, int) or pid <= 1 or pid == os.getpid():
+        return
+    if sys.platform == "win32":
+        try:
+            subprocess.run(
+                ["taskkill", "/F", "/PID", str(pid)],
+                creationflags=0x08000000,
+                capture_output=True,
+            )
+        except Exception:
+            pass
+        return
+
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except (ProcessLookupError, PermissionError):
+        return
+    deadline = time.monotonic() + max(0.1, timeout)
+    while time.monotonic() < deadline:
+        if not _is_pid_running(pid):
+            return
+        time.sleep(0.1)
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def _parse_positive_int(value: Any) -> Optional[int]:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if value > 0 else None
+    if isinstance(value, str) and value.strip().isdigit():
+        parsed = int(value.strip())
+        return parsed if parsed > 0 else None
+    return None
+
+
+def _terminate_posix_pid(pid: int, wait_seconds: float = 3.0) -> None:
+    """Terminates a POSIX process with SIGTERM, waits for exit, and falls back to SIGKILL."""
+    if pid <= 0 or pid == os.getpid():
+        return
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    except PermissionError as exc:
+        _log_update(f"[WARN] Permission denied sending SIGTERM to PID {pid}: {exc}")
+        return
+
+    wnohang = getattr(os, "WNOHANG", None)
+    deadline = time.monotonic() + max(0.0, wait_seconds)
+    while time.monotonic() < deadline:
+        if wnohang is not None:
+            try:
+                waited_pid, _ = os.waitpid(pid, wnohang)
+                if waited_pid == pid:
+                    return
+            except ChildProcessError:
+                pass
+            except OSError:
+                pass
+
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return
+        except PermissionError:
+            return
+        time.sleep(0.1)
+
+    sigkill = getattr(signal, "SIGKILL", signal.SIGTERM)
+    try:
+        os.kill(pid, sigkill)
+    except (ProcessLookupError, PermissionError):
+        return
+
+
+def _terminate_processes(
+    app_pid: Optional[int],
+    bridge_pid: Optional[int],
+    bridge_port: Optional[int],
+) -> None:
+    """Stops recorded app and bridge processes across Windows and POSIX platforms."""
+    self_pid = os.getpid()
+    pids: List[int] = []
+    for candidate in (app_pid, bridge_pid):
+        if (
+            isinstance(candidate, int)
+            and candidate > 0
+            and candidate != self_pid
+            and candidate not in pids
+        ):
+            pids.append(candidate)
+    if sys.platform == "win32":
+        flags = 0x08000000
+        for pid in pids:
+            subprocess.run(
+                ["taskkill", "/F", "/PID", str(pid)],
+                creationflags=flags,
+                capture_output=True,
+            )
+        if isinstance(bridge_port, int) and bridge_port > 0:
+            try:
+                out = subprocess.check_output(
+                    ["netstat", "-ano", "-p", "tcp"], creationflags=flags, text=True
+                )
+                port_suffix = f":{bridge_port}"
+                for line in out.splitlines():
+                    parts = line.strip().split()
+                    if (
+                        len(parts) >= 5
+                        and parts[1].endswith(port_suffix)
+                        and parts[3] == "LISTENING"
+                    ):
+                        try:
+                            pid = int(parts[4])
+                            if pid > 0 and pid != self_pid:
+                                subprocess.run(
+                                    ["taskkill", "/F", "/PID", str(pid)],
+                                    creationflags=flags,
+                                    capture_output=True,
+                                )
+                        except ValueError:
+                            pass
+            except Exception:
+                pass
+    else:
+        for pid in pids:
+            _terminate_posix_pid(pid)
+
+
+def _spawn_detached(cmd: List[str], cwd: Path) -> None:
+    kwargs: Dict[str, Any] = {"cwd": str(cwd)}
+    if sys.platform == "win32":
+        kwargs["creationflags"] = 0x08000000 | 0x00000200
+    else:
+        kwargs["start_new_session"] = True
+    subprocess.Popen(cmd, **kwargs)
+
+
+def _relaunch_application(pai_dir: Path, launch_exe: Optional[str]) -> bool:
+    """Relaunches HUGUR Studio using launch_exe first, then platform binary and Python fallbacks."""
+    if launch_exe:
+        launch_path = Path(launch_exe)
+        if (
+            sys.platform == "darwin"
+            and launch_path.suffix == ".app"
+            and launch_path.is_dir()
+        ):
+            _spawn_detached(["open", str(launch_path)], cwd=pai_dir)
+            return True
+        if launch_path.is_file():
+            _spawn_detached([str(launch_path)], cwd=pai_dir)
+            return True
+
+    if sys.platform == "win32":
+        for exe_name in ("hugur-desktop.exe", "pai-desktop.exe"):
+            exe_target = pai_dir / exe_name
+            if exe_target.is_file():
+                _spawn_detached([str(exe_target)], cwd=pai_dir)
+                return True
+    elif sys.platform == "darwin":
+        for app_bundle in (
+            pai_dir / "HUGUR Studio.app",
+            Path("/Applications/HUGUR Studio.app"),
+            Path.home() / "Applications" / "HUGUR Studio.app",
+        ):
+            if app_bundle.is_dir():
+                _spawn_detached(["open", str(app_bundle)], cwd=pai_dir)
+                return True
+        for bin_cand in (
+            pai_dir / "hugur-desktop",
+            pai_dir / "pai-desktop",
+            pai_dir / "bin" / "hugur-desktop",
+        ):
+            if bin_cand.is_file():
+                _spawn_detached([str(bin_cand)], cwd=pai_dir)
+                return True
+    else:
+        for bin_cand in (
+            pai_dir / "hugur-desktop",
+            pai_dir / "pai-desktop",
+            pai_dir / "bin" / "hugur-desktop",
+        ):
+            if bin_cand.is_file():
+                _spawn_detached([str(bin_cand)], cwd=pai_dir)
+                return True
+
+    py_target = (
+        pai_dir / "python" / "pythonw.exe"
+        if sys.platform == "win32"
+        else Path(sys.executable)
+    )
+    if not py_target.is_file():
+        py_target = Path(sys.executable)
+
+    desktop_launcher = pai_dir / "desktop" / "desktop_launcher.py"
+    flat_launcher = pai_dir / "desktop_launcher.py"
+    shim_launcher = pai_dir / "research" / "desktop_launcher.py"
+
+    if desktop_launcher.is_file():
+        _spawn_detached([str(py_target), "-m", "desktop.desktop_launcher"], cwd=pai_dir)
+        return True
+    if flat_launcher.is_file():
+        _spawn_detached([str(py_target), str(flat_launcher)], cwd=pai_dir)
+        return True
+    if shim_launcher.is_file():
+        _spawn_detached(
+            [str(py_target), "-m", "research.desktop_launcher"], cwd=pai_dir
+        )
+        return True
+
+    _log_update("[WARN] No relaunch binary or desktop_launcher.py found after update.")
     return False
 
 
-def _finalize_version_metadata(
+def _resolve_relaunch_command(
     pai_dir: Path,
-    clean_v: str,
-    pending_file: Path,
-    staged_path: Optional[str],
-) -> None:
-    """Updates VERSION files, PAI_CURRENT_VERSION constants, releases/current.json, and temp artifacts."""
-    for v_dir in [pai_dir / "ui", pai_dir]:
-        if v_dir == pai_dir or v_dir.is_dir():
-            try:
-                (v_dir / "VERSION").write_text(clean_v, encoding="utf-8")
-            except Exception:
-                pass
+    launch_exe: Optional[str] = None,
+    platform_name: Optional[str] = None,
+) -> Optional[List[str]]:
+    """Resolve the cross-platform command to relaunch HUGUR Studio after an update."""
+    plat = platform_name or sys.platform
 
-    for bpath in [
-        pai_dir / "bridge_server.py",
-        pai_dir / "desktop" / "bridge_server.py",
-    ]:
-        if bpath.is_file():
-            try:
-                txt = bpath.read_text(encoding="utf-8")
-                if "PAI_CURRENT_VERSION" in txt:
-                    txt = re.sub(
-                        r'PAI_CURRENT_VERSION\s*=\s*["\'][^"\']+["\']',
-                        f'PAI_CURRENT_VERSION = "{clean_v}"',
-                        txt,
-                    )
-                    bpath.write_text(txt, encoding="utf-8")
-            except Exception:
-                pass
+    if launch_exe:
+        exe_path = Path(launch_exe)
+        if plat == "darwin" and exe_path.suffix == ".app" and exe_path.is_dir():
+            return ["open", "-n", str(exe_path)]
+        if exe_path.is_file():
+            return [str(exe_path)]
 
-    try:
-        rel_dir = pai_dir / "releases"
-        rel_dir.mkdir(parents=True, exist_ok=True)
-        (rel_dir / "current.json").write_text(
-            json.dumps({"version": clean_v, "updated_at": time.time()}, indent=2),
-            encoding="utf-8",
+    if plat == "win32":
+        for name in ("hugur-desktop.exe", "pai-desktop.exe"):
+            cand = pai_dir / name
+            if cand.is_file():
+                return [str(cand)]
+    elif plat == "darwin":
+        for app_cand in (
+            pai_dir / "HUGUR Studio.app",
+            Path("/Applications/HUGUR Studio.app"),
+        ):
+            if app_cand.is_dir():
+                return ["open", "-n", str(app_cand)]
+        for bin_name in ("hugur-desktop", "pai-desktop"):
+            cand = pai_dir / bin_name
+            if cand.is_file():
+                return [str(cand)]
+    else:
+        for bin_name in ("hugur-desktop", "pai-desktop", "HUGUR Studio.AppImage"):
+            cand = pai_dir / bin_name
+            if cand.is_file():
+                return [str(cand)]
+
+    # Fallback: launch desktop_launcher.py from active release slot first, then legacy install
+    active_rel = resolve_active_release_dir(pai_dir)
+    launcher_candidates: List[Path] = []
+    if active_rel is not None:
+        launcher_candidates.extend(
+            [
+                active_rel / "desktop" / "desktop_launcher.py",
+                active_rel / "desktop_launcher.py",
+            ]
         )
-    except Exception:
-        pass
+    launcher_candidates.extend(
+        [
+            pai_dir / "desktop" / "desktop_launcher.py",
+            pai_dir / "desktop_launcher.py",
+            pai_dir / "research" / "desktop_launcher.py",
+        ]
+    )
 
-    try:
-        if pending_file.exists():
-            pending_file.unlink()
-    except Exception:
-        pass
+    py_target = (
+        pai_dir / "python" / "pythonw.exe"
+        if plat == "win32"
+        else pai_dir / "python" / "bin" / "python3"
+    )
+    py_bin = str(py_target) if py_target.is_file() else sys.executable
 
-    if staged_path and os.path.isfile(staged_path):
-        try:
-            os.remove(staged_path)
-            parent_dir = os.path.dirname(staged_path)
-            if "pai_update_" in parent_dir:
-                shutil.rmtree(parent_dir, ignore_errors=True)
-        except Exception:
-            pass
+    for lc in launcher_candidates:
+        if lc.is_file():
+            return [py_bin, str(lc)]
+
+    return None
 
 
-def apply_and_restart() -> None:
-    """Waits for previous app process to exit, applies update cleanly, and relaunches HUGUR Studio."""
+def apply_and_restart(grace_seconds: float = 1.8) -> bool:
+    """Waits for previous app/bridge processes to exit, applies update atomically, and relaunches HUGUR Studio."""
     pai_dir = get_pai_install_dir()
-    bridge_pid = None
+    bridge_pid: Optional[int] = None
+    app_pid: Optional[int] = None
+    launch_exe: Optional[str] = None
+
     pending_file = pai_dir / "pending_update.json"
     if pending_file.is_file():
         try:
-            bridge_pid = json.loads(pending_file.read_text(encoding="utf-8")).get(
-                "bridge_pid"
-            )
+            meta = json.loads(pending_file.read_text(encoding="utf-8"))
+            if isinstance(meta, dict):
+                bp = meta.get("bridge_pid")
+                ap = meta.get("app_pid")
+                le = meta.get("launch_exe")
+                bridge_pid = bp if isinstance(bp, int) else None
+                app_pid = ap if isinstance(ap, int) else None
+                launch_exe = (
+                    str(le).strip() if isinstance(le, str) and le.strip() else None
+                )
         except Exception:
-            bridge_pid = None
+            pass
 
-    # Allow UI ~1.5s to invoke app_window_exit cleanly, then terminate lingering handles
-    time.sleep(1.8)
+    # Allow UI brief window to invoke app_window_exit cleanly, then terminate recorded PIDs
+    if grace_seconds > 0:
+        time.sleep(grace_seconds)
 
-    if sys.platform == "win32":
+    _terminate_pid(app_pid)
+    _terminate_pid(bridge_pid)
+
+    if sys.platform == "win32" and app_pid is None:
         try:
             flags = 0x08000000  # CREATE_NO_WINDOW
             subprocess.run(
@@ -631,70 +1242,26 @@ def apply_and_restart() -> None:
                 creationflags=flags,
                 capture_output=True,
             )
-            if (
-                isinstance(bridge_pid, int)
-                and bridge_pid > 0
-                and bridge_pid != os.getpid()
-            ):
-                subprocess.run(
-                    ["taskkill", "/F", "/PID", str(bridge_pid)],
-                    creationflags=flags,
-                    capture_output=True,
-                )
-            out = subprocess.check_output(
-                ["netstat", "-ano", "-p", "tcp"], creationflags=flags, text=True
-            )
-            for line in out.splitlines():
-                parts = line.strip().split()
-                if len(parts) >= 5 and ":8765" in parts[1] and parts[3] == "LISTENING":
-                    try:
-                        pid = int(parts[4])
-                        if pid > 0 and pid != os.getpid():
-                            subprocess.run(
-                                ["taskkill", "/F", "/PID", str(pid)],
-                                creationflags=flags,
-                                capture_output=True,
-                            )
-                    except ValueError:
-                        pass
-            time.sleep(0.6)
+            time.sleep(0.4)
         except Exception:
             pass
 
-    check_and_apply_pending()
+    applied = check_and_apply_pending()
 
-    # Launch HUGUR Studio cleanly after file swap finishes
-    time.sleep(0.4)
-    exe_target = pai_dir / "hugur-desktop.exe"
-    if not exe_target.is_file():
-        exe_target = pai_dir / "pai-desktop.exe"
-    pyw_target = pai_dir / "python" / "pythonw.exe"
-    desktop_launcher = pai_dir / "desktop" / "desktop_launcher.py"
-    flat_launcher = pai_dir / "desktop_launcher.py"
-    shim_launcher = pai_dir / "research" / "desktop_launcher.py"
-    win_flags = 0x08000000 | 0x00000200 if sys.platform == "win32" else 0
+    # Launch HUGUR Studio cleanly after release-slot activation finishes
+    if grace_seconds > 0:
+        time.sleep(0.3)
 
-    if exe_target.is_file():
-        subprocess.Popen([str(exe_target)], cwd=str(pai_dir), creationflags=win_flags)
-    elif pyw_target.is_file():
-        if desktop_launcher.is_file():
-            subprocess.Popen(
-                [str(pyw_target), "-m", "desktop.desktop_launcher"],
-                cwd=str(pai_dir),
-                creationflags=win_flags,
-            )
-        elif flat_launcher.is_file():
-            subprocess.Popen(
-                [str(pyw_target), str(flat_launcher)],
-                cwd=str(pai_dir),
-                creationflags=win_flags,
-            )
-        elif shim_launcher.is_file():
-            subprocess.Popen(
-                [str(pyw_target), "-m", "research.desktop_launcher"],
-                cwd=str(pai_dir),
-                creationflags=win_flags,
-            )
+    cmd = _resolve_relaunch_command(pai_dir, launch_exe=launch_exe)
+    if cmd:
+        popen_kwargs: Dict[str, Any] = {"cwd": str(pai_dir)}
+        if sys.platform == "win32":
+            popen_kwargs["creationflags"] = 0x08000000 | 0x00000200
+        else:
+            popen_kwargs["start_new_session"] = True
+        subprocess.Popen(cmd, **popen_kwargs)
+
+    return applied
 
 
 if __name__ == "__main__":

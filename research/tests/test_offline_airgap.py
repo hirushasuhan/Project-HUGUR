@@ -23,6 +23,7 @@ import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+from unittest.mock import patch
 
 RESEARCH_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = RESEARCH_DIR.parent
@@ -31,9 +32,21 @@ if str(REPO_ROOT) not in sys.path:
 if str(RESEARCH_DIR) not in sys.path:
     sys.path.insert(0, str(RESEARCH_DIR))
 
+import main as research_main  # noqa: E402
+from net_guard import (  # noqa: E402
+    GuardedRedirect,
+    OfflineModeRejected,
+    UrlRejected,
+    guarded_urlopen,
+    validate_url,
+)
+from outbound_policy import OutboundPolicy  # noqa: E402
+
+import desktop.bridge_server as bridge_server  # noqa: E402
 from desktop.bridge_server import (  # noqa: E402
     PAI_BRIDGE_TOKEN,
     PAIBridgeHandler,
+    _run_cowork_step_llm,
     _update_manager,
     get_current_model,
     set_current_model,
@@ -45,13 +58,21 @@ from research.cloud_ai import (  # noqa: E402
     test_provider_connection,
 )
 from research.fact_checker import verify_text_claims  # noqa: E402
+from research.graphql_agent import (  # noqa: E402
+    GraphQLClient,
+    execute_graphql_tool,
+    introspect_graphql_tool,
+)
 from research.internet_service import (  # noqa: E402
     fetch_live_weather,
     fetch_url_text,
     geocode_location,
     get_live_grounding_context,
     is_internet_enabled,
+    search_duckduckgo_lite,
+    search_openalex_works,
     search_web,
+    search_wikidata_entities,
     set_internet_enabled,
 )
 
@@ -131,6 +152,174 @@ class TestOfflineAirGapDirect(unittest.TestCase):
     def test_verify_text_claims_returns_empty_when_offline(self):
         claims = verify_text_claims("The earth revolves around the sun in 365 days.")
         self.assertEqual(claims, [])
+
+    def test_net_guard_validate_url_and_guarded_urlopen_block_offline_without_dns(self):
+        with (
+            patch(
+                "socket.getaddrinfo",
+                side_effect=AssertionError("DNS must not be called offline"),
+            ) as mock_dns,
+            patch(
+                "urllib.request.urlopen",
+                side_effect=AssertionError("urlopen must not be called offline"),
+            ) as mock_open,
+        ):
+            with self.assertRaises(OfflineModeRejected) as ctx1:
+                validate_url("https://example.com/resource")
+            self.assertIsInstance(ctx1.exception, UrlRejected)
+
+            with self.assertRaises(OfflineModeRejected):
+                validate_url("https://93.184.216.34/resource")
+
+            with self.assertRaises(OfflineModeRejected):
+                guarded_urlopen("https://example.com/resource")
+
+            handler = GuardedRedirect(allow_private=False)
+            req = urllib.request.Request("https://example.com/start")
+            with self.assertRaises(OfflineModeRejected):
+                handler.redirect_request(
+                    req, None, 302, "Found", {}, "https://other.example/next"
+                )
+
+            mock_dns.assert_not_called()
+            mock_open.assert_not_called()
+
+    def test_net_guard_allows_explicit_loopback_offline_without_dns(self):
+        class _DummyResp:
+            def read(self, n=-1):
+                return b'{"response":"local-ok"}'
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        with patch(
+            "socket.getaddrinfo",
+            side_effect=AssertionError("DNS must not be called offline"),
+        ) as mock_dns:
+            _, ips_v4 = validate_url(
+                "http://127.0.0.1:11434/api/generate", allow_loopback=True
+            )
+            self.assertEqual(ips_v4, ["127.0.0.1"])
+
+            _, ips_v6 = validate_url(
+                "http://[::1]:11434/api/generate", allow_loopback=True
+            )
+            self.assertEqual(ips_v6, ["::1"])
+
+            _, ips_lh = validate_url(
+                "http://localhost:11434/api/generate", allow_loopback=True
+            )
+            self.assertEqual(ips_lh, ["127.0.0.1"])
+
+            # Non-loopback URLs still fail closed even when allow_loopback=True
+            with self.assertRaises(OfflineModeRejected):
+                validate_url("https://example.com/api", allow_loopback=True)
+            with self.assertRaises(UrlRejected):
+                validate_url(
+                    "http://169.254.169.254/latest/meta-data/", allow_loopback=True
+                )
+
+            with patch(
+                "urllib.request.urlopen", return_value=_DummyResp()
+            ) as mock_open:
+                with guarded_urlopen(
+                    "http://127.0.0.1:11434/api/generate", allow_loopback=True
+                ) as resp:
+                    self.assertIn(b"local-ok", resp.read())
+                mock_open.assert_called_once()
+
+            mock_dns.assert_not_called()
+
+    def test_graphql_client_and_tools_fail_closed_offline_without_network(self):
+        with (
+            patch(
+                "socket.getaddrinfo",
+                side_effect=AssertionError("DNS must not be called offline"),
+            ) as mock_dns,
+            patch(
+                "urllib.request.urlopen",
+                side_effect=AssertionError("urlopen must not be called offline"),
+            ) as mock_open,
+        ):
+            r_exec = GraphQLClient("https://api.example.com/graphql").execute(
+                "{ viewer { id } }"
+            )
+            r_tool = json.loads(
+                execute_graphql_tool(
+                    "{ viewer { id } }", endpoint="https://api.example.com/graphql"
+                )
+            )
+            r_intro = introspect_graphql_tool(
+                endpoint="https://api.example.com/graphql"
+            )
+
+            mock_dns.assert_not_called()
+            mock_open.assert_not_called()
+
+        self.assertIn("URL rejected by outbound policy", r_exec["errors"][0]["message"])
+        self.assertIn("Internet access is disabled", r_exec["errors"][0]["message"])
+        self.assertIn("URL rejected by outbound policy", r_tool["errors"][0]["message"])
+        self.assertIn("Internet access is disabled", r_tool["errors"][0]["message"])
+        self.assertIn("Internet access is disabled", r_intro)
+
+    def test_direct_search_helpers_return_empty_offline_without_network(self):
+        with (
+            patch(
+                "socket.getaddrinfo",
+                side_effect=AssertionError("DNS must not be called offline"),
+            ) as mock_dns,
+            patch(
+                "urllib.request.urlopen",
+                side_effect=AssertionError("urlopen must not be called offline"),
+            ) as mock_open,
+        ):
+            self.assertEqual(search_duckduckgo_lite("Python 3.12"), [])
+            self.assertEqual(search_wikidata_entities("Python"), [])
+            self.assertEqual(search_openalex_works("quantum computing"), [])
+            mock_dns.assert_not_called()
+            mock_open.assert_not_called()
+
+    def test_outbound_policy_and_main_cli_block_offline_without_flag(self):
+        pol = OutboundPolicy(offline=False)
+        with self.assertRaises(OfflineModeRejected) as ctx:
+            pol.check(
+                "https://en.wikipedia.org/api/rest_v1/page/summary/Rust", purpose="test"
+            )
+        self.assertIn("offline mode", str(ctx.exception))
+        self.assertEqual(len(pol.log), 1)
+        self.assertFalse(pol.log[0].allowed)
+
+        import contextlib
+        import io
+
+        buf = io.StringIO()
+        with (
+            patch(
+                "socket.getaddrinfo",
+                side_effect=AssertionError("DNS must not be called offline"),
+            ) as mock_dns,
+            patch(
+                "urllib.request.urlopen",
+                side_effect=AssertionError("urlopen must not be called offline"),
+            ) as mock_open,
+            contextlib.redirect_stdout(buf),
+        ):
+            rc = research_main.main(
+                ["--ask", "Summarize Rust", "--topic", "Rust", "--json"]
+            )
+            mock_dns.assert_not_called()
+            mock_open.assert_not_called()
+
+        self.assertEqual(rc, 0)
+        payload = json.loads(buf.getvalue())
+        self.assertEqual(payload.get("status"), "DEGRADED")
+        self.assertIn(
+            "offline mode: all network access is disabled",
+            payload.get("ingestion_note", ""),
+        )
 
 
 class TestBridgeServerOfflineAirGap(unittest.TestCase):
@@ -264,6 +453,135 @@ class TestBridgeServerOfflineAirGap(unittest.TestCase):
         self.assertEqual(status, 400)
         self.assertFalse(body.get("success"))
         self.assertIn("disabled", body.get("error", "").lower())
+
+    def test_models_pull_ollama_branch_fails_closed_offline_via_sse(self):
+        set_internet_enabled(False)
+        req = urllib.request.Request(
+            f"{self.base_url}/api/models/pull",
+            data=json.dumps({"model": "llama3.2:3b"}).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "X-PAI-Token": PAI_BRIDGE_TOKEN,
+            },
+        )
+        orig_urlopen = urllib.request.urlopen
+        ollama_calls = []
+
+        def _guard_urlopen(r, *args, **kwargs):
+            u = r.full_url if isinstance(r, urllib.request.Request) else str(r)
+            if "11434" in u:
+                ollama_calls.append(u)
+                raise AssertionError(f"Offline pull must not contact Ollama: {u}")
+            return orig_urlopen(r, *args, **kwargs)
+
+        with (
+            patch.object(
+                bridge_server,
+                "ensure_ollama_server",
+                side_effect=AssertionError("Must not start Ollama offline"),
+            ) as mock_ensure,
+            patch("urllib.request.urlopen", side_effect=_guard_urlopen),
+        ):
+            with orig_urlopen(req, timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                raw = resp.read().decode("utf-8")
+
+        mock_ensure.assert_not_called()
+        self.assertEqual(ollama_calls, [])
+        self.assertIn("data:", raw)
+        events = [
+            json.loads(line[len("data:") :].strip())
+            for line in raw.splitlines()
+            if line.startswith("data:")
+        ]
+        self.assertTrue(
+            any(
+                ev.get("status") == "error"
+                and "disabled" in ev.get("error", "").lower()
+                for ev in events
+            ),
+            raw,
+        )
+
+    def test_cowork_step_llm_rechecks_internet_live_on_mid_request_toggle(self):
+        set_internet_enabled(True)
+
+        def _local_fails_and_toggles_offline(*args, **kwargs):
+            set_internet_enabled(False)
+            return False, ""
+
+        with (
+            patch.object(
+                bridge_server, "_can_route_model_via_cloud", return_value=True
+            ),
+            patch.object(
+                bridge_server, "query_cloud_ai", return_value=(False, "temporary error")
+            ),
+            patch.object(
+                bridge_server,
+                "get_all_installed_local_models",
+                return_value=([{"name": "llama3.2:3b", "model_type": "text"}], "ok"),
+            ),
+            patch.object(
+                bridge_server,
+                "_execute_local_ollama_query",
+                side_effect=_local_fails_and_toggles_offline,
+            ),
+            patch.object(bridge_server, "has_usable_cloud_keys", return_value=True),
+            patch.object(
+                bridge_server, "_call_cloud_chat_with_fallback", create=True
+            ) as mock_fallback,
+        ):
+            ok, reply = _run_cowork_step_llm(
+                "plan step",
+                "sys",
+                num_ctx=2048,
+                max_tokens=128,
+                target_model="gemini-2.0-flash",
+            )
+
+        self.assertFalse(ok)
+        self.assertEqual(reply, "")
+        mock_fallback.assert_not_called()
+
+    def test_humanizer_llm_rechecks_internet_live_on_mid_request_toggle(self):
+        set_internet_enabled(True)
+        handler = object.__new__(PAIBridgeHandler)
+
+        def _local_fails_and_toggles_offline(*args, **kwargs):
+            set_internet_enabled(False)
+            return False, ""
+
+        with (
+            patch.object(
+                bridge_server, "get_current_model", return_value="gemini-2.0-flash"
+            ),
+            patch.object(
+                bridge_server, "_can_route_model_via_cloud", return_value=True
+            ),
+            patch.object(
+                bridge_server, "query_cloud_ai", return_value=(False, "temporary error")
+            ),
+            patch.object(
+                handler,
+                "_pick_humanizer_local_model",
+                return_value=("llama3.2:3b", True),
+            ),
+            patch.object(
+                bridge_server,
+                "_execute_local_ollama_query",
+                side_effect=_local_fails_and_toggles_offline,
+            ),
+            patch.object(bridge_server, "has_usable_cloud_keys", return_value=True),
+            patch.object(
+                bridge_server, "_call_cloud_chat_with_fallback", create=True
+            ) as mock_fallback,
+        ):
+            ok, reply = handler._run_humanizer_llm("sys", "rewrite this text")
+
+        self.assertFalse(ok)
+        self.assertEqual(reply, "")
+        mock_fallback.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -150,6 +150,75 @@ class TestMCPPolicyAndTransports(unittest.TestCase):
                 confirm=lambda _r: True,
             )
 
+    def test_streamable_http_blocks_cross_origin_loopback_redirect_and_protects_auth(
+        self,
+    ) -> None:
+        import http.server
+        import socketserver
+        import threading
+
+        import net_guard
+
+        second_server_hits = []
+
+        class _SecondServerHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                second_server_hits.append(
+                    {"method": "GET", "headers": dict(self.headers.items())}
+                )
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"jsonrpc":"2.0","id":1,"result":{"tools":[]}}')
+
+            def do_POST(self):
+                second_server_hits.append(
+                    {"method": "POST", "headers": dict(self.headers.items())}
+                )
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"jsonrpc":"2.0","id":1,"result":{"tools":[]}}')
+
+        class _QuietServer(socketserver.ThreadingTCPServer):
+            allow_reuse_address = True
+
+        with _QuietServer(("127.0.0.1", 0), _SecondServerHandler) as srv2:
+            port2 = srv2.server_address[1]
+
+            class _FirstServerHandler(http.server.BaseHTTPRequestHandler):
+                def log_message(self, *args):
+                    pass
+
+                def do_POST(self):
+                    self.send_response(302)
+                    self.send_header("Location", f"http://127.0.0.1:{port2}/mcp")
+                    self.end_headers()
+
+            with _QuietServer(("127.0.0.1", 0), _FirstServerHandler) as srv1:
+                port1 = srv1.server_address[1]
+                t1 = threading.Thread(target=srv1.serve_forever, daemon=True)
+                t2 = threading.Thread(target=srv2.serve_forever, daemon=True)
+                t1.start()
+                t2.start()
+                try:
+                    transport = mcp_client.StreamableHttpMCPTransport(
+                        f"http://127.0.0.1:{port1}/mcp",
+                        headers={"Authorization": "Bearer mcp-secret-test-value"},
+                        allow_loopback=True,
+                        confirm=lambda _r: True,
+                    )
+                    transport._session_id = "sess-loopback-1"
+                    with self.assertRaises(net_guard.UrlRejected):
+                        transport.send_request("tools/list")
+                    self.assertEqual(second_server_hits, [])
+                finally:
+                    srv1.shutdown()
+                    srv2.shutdown()
+
     def test_elicitation_rejects_secret_fields_and_tool_redacts_secrets(self) -> None:
         bad_schema = {
             "type": "object",

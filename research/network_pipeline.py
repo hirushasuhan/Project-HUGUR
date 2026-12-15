@@ -23,7 +23,7 @@ import urllib.request
 from typing import Optional, Tuple
 
 from data_verifier import DataVerifier, VerifiedPayload
-from net_guard import UrlRejected, validate_url
+from net_guard import GuardedRedirect, UrlRejected, validate_url
 from outbound_policy import OutboundPolicy
 from raw_http import RawHttpClient, RawHttpError
 
@@ -36,17 +36,14 @@ class NetworkError(Exception):
     pass
 
 
-class _GuardedRedirect(urllib.request.HTTPRedirectHandler):
+class _GuardedRedirect(GuardedRedirect):
     max_redirections = 3
 
     def __init__(self, allow_private: bool, policy: Optional[OutboundPolicy] = None):
-        self.allow_private = allow_private
+        super().__init__(allow_private=allow_private)
         self.policy = policy
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        validate_url(
-            newurl, self.allow_private
-        )  # raises UrlRejected -> caught in _http_get
         if self.policy:
             self.policy.check(newurl, "redirect")
         return super().redirect_request(req, fp, code, msg, headers, newurl)

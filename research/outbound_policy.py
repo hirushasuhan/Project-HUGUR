@@ -14,7 +14,10 @@ from collections import deque
 from dataclasses import dataclass
 from typing import Deque, Iterable, Optional
 
-from net_guard import UrlRejected
+try:
+    from net_guard import OfflineModeRejected, UrlRejected, is_internet_enabled
+except ModuleNotFoundError:
+    from research.net_guard import OfflineModeRejected, UrlRejected, is_internet_enabled
 
 DEFAULT_ALLOWED_DOMAINS = ("wikipedia.org", "duckduckgo.com")
 
@@ -42,14 +45,15 @@ class OutboundPolicy:
             if allowed_domains is None
             else tuple(d.lower().lstrip(".") for d in allowed_domains)
         )
-        self.offline = offline
+        self.offline = bool(offline)
         self.log: Deque[OutboundEvent] = deque(maxlen=max_log)
 
     def check(self, url: str, purpose: str = "") -> None:
         """Records the attempt and raises UrlRejected if policy forbids it."""
         host = (urllib.parse.urlsplit(url).hostname or "").lower()
         reason = ""
-        if self.offline:
+        is_offline = self.offline or (not is_internet_enabled())
+        if is_offline:
             reason = "offline mode: all network access is disabled"
         elif self.allowed_domains is not None and not any(
             host == d or host.endswith("." + d) for d in self.allowed_domains
@@ -59,6 +63,8 @@ class OutboundPolicy:
             OutboundEvent(time.time(), host, url, purpose, not reason, reason)
         )
         if reason:
+            if is_offline:
+                raise OfflineModeRejected(reason)
             raise UrlRejected(reason)
 
     def clear(self) -> None:

@@ -227,10 +227,12 @@ def main(argv=None) -> int:
     )
     args = ap.parse_args(argv)
 
+    from net_guard import is_internet_enabled as _is_internet_enabled
+
     telemetry = HardwareTelemetry()
     policy = OutboundPolicy(
         allowed_domains=DEFAULT_ALLOWED_DOMAINS + tuple(args.allow_domain),
-        offline=args.offline,
+        offline=args.offline or (not _is_internet_enabled()),
     )
 
     def agent_factory(offline: bool = False) -> StatelessAgentCore:
