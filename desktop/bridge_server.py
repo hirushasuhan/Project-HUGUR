@@ -103,6 +103,12 @@ def _import_research_module(module_name: str) -> Any:
         return importlib.import_module(module_name)
 
 
+try:
+    from desktop import workspace_guard
+except ImportError:
+    import workspace_guard  # type: ignore[no-redef]
+
+
 _cloud_ai_mod = _import_research_module("cloud_ai")
 _service_manager_mod = _import_research_module("service_manager")
 OLLAMA_LOOPBACK_ENDPOINT = _service_manager_mod.OLLAMA_LOOPBACK_ENDPOINT
@@ -260,6 +266,7 @@ LOCAL_IMAGE_MODEL_CATALOG = _local_sidecars_mod.LOCAL_IMAGE_MODEL_CATALOG
 SidecarRuntimeManager = _local_sidecars_mod.SidecarRuntimeManager
 assess_install_and_run_readiness = _local_sidecars_mod.assess_install_and_run_readiness
 assess_model_hardware_fit = _local_sidecars_mod.assess_model_hardware_fit
+probe_hardware_fit_inputs = _local_sidecars_mod.probe_hardware_fit_inputs
 check_runtime_admission = _local_sidecars_mod.check_runtime_admission
 find_sd_cpp_binary = _local_sidecars_mod.find_sd_cpp_binary
 get_gguf_models_dir = _local_sidecars_mod.get_gguf_models_dir
@@ -307,6 +314,8 @@ webapp_verifier = _import_research_module("webapp_verifier")
 _desktop_control_enabled: bool = False
 _desktop_abort_event = threading.Event()
 _pending_hitl_actions: Dict[str, Dict[str, Any]] = {}
+_resolved_hitl_actions: Dict[str, Dict[str, Any]] = {}
+_MAX_RESOLVED_HITL_ACTIONS = 100
 _pending_hitl_lock = threading.Lock()
 _LOCAL_VISION_HINTS = ("llava", "qwen2.5vl", "qwen3-vl", "moondream", "minicpm-v", "llama3.2-vision", "bakllava", "gemma3", "vision")
 
@@ -319,6 +328,23 @@ def _store_pending_hitl(action: Optional[Dict[str, Any]]) -> None:
             oldest_key = next(iter(_pending_hitl_actions))
             _pending_hitl_actions.pop(oldest_key, None)
         _pending_hitl_actions[action["action_id"]] = action
+
+
+def _record_resolved_hitl(action_id: str, outcome: Dict[str, Any]) -> None:
+    if not action_id:
+        return
+    with _pending_hitl_lock:
+        if action_id in _resolved_hitl_actions:
+            _resolved_hitl_actions.pop(action_id, None)
+        elif len(_resolved_hitl_actions) >= _MAX_RESOLVED_HITL_ACTIONS:
+            oldest_key = next(iter(_resolved_hitl_actions))
+            _resolved_hitl_actions.pop(oldest_key, None)
+        _resolved_hitl_actions[action_id] = {
+            "status": outcome.get("status") or "resolved",
+            "summary": outcome.get("summary") or "Action already resolved.",
+            "success": bool(outcome.get("success", True)),
+            "resolved_at": time.time(),
+        }
 
 
 def _can_route_model_via_cloud(model_name: str) -> bool:
@@ -542,11 +568,20 @@ def _resolve_static_preview_entry(root: Path) -> Optional[Path]:
 
 
 def _start_or_reuse_static_preview(project_dir: str) -> Dict[str, Any]:
-    """Start a strictly contained localhost static preview server for a web workspace."""
+    """Start a strictly contained, capability-authenticated localhost static preview server."""
     p_raw = (project_dir or "").strip()
-    if not p_raw or not Path(p_raw).is_dir() or ingest._is_symlink_or_reparse(p_raw):
-        return {"success": False, "error": "Valid project workspace directory is required."}
-    root = Path(p_raw).resolve()
+    root, ws_status, ws_err = workspace_guard.resolve_registered_workspace(
+        p_raw,
+        load_projects_fn=load_projects_data,
+        connected_folders_mgr=_connected_folders_mgr,
+        require_existing_dir=True,
+    )
+    if root is None:
+        return {
+            "success": False,
+            "error": ws_err or "Valid registered project workspace directory is required.",
+            "status_code": ws_status,
+        }
     entry = _resolve_static_preview_entry(root)
     if entry is None:
         return {
@@ -555,28 +590,130 @@ def _start_or_reuse_static_preview(project_dir: str) -> Dict[str, Any]:
                 "No HTML entry page (index.html, dist/index.html, public/index.html, or *.html) "
                 "was found in this workspace. Start a dev server or generate a web page first."
             ),
+            "status_code": 400,
         }
     rel_entry = entry.relative_to(root).as_posix().lstrip("/")
     key = str(root).lower()
     with _STATIC_PREVIEW_LOCK:
         existing = _STATIC_PREVIEW_SERVERS.get(key)
-        if existing and existing.get("port"):
-            reused_url = f"http://127.0.0.1:{int(existing['port'])}/{rel_entry}"
+        if existing and existing.get("port") and existing.get("token"):
+            reused_token = str(existing["token"])
+            reused_url = f"http://127.0.0.1:{int(existing['port'])}/_preview/{reused_token}/{rel_entry}"
             prev = terminal_executor.inspect_loopback_web_preview(reused_url)
-            return {"success": True, "url": reused_url, "entry_file": rel_entry, "preview": prev, "reused": True}
+            return {
+                "success": True,
+                "url": reused_url,
+                "entry_file": rel_entry,
+                "preview": prev,
+                "reused": True,
+            }
+
+    preview_token = secrets.token_urlsafe(24)
 
     class _SafeWorkspaceHandler(SimpleHTTPRequestHandler):
+        def _send_forbidden_json(self, message: str) -> None:
+            try:
+                raw = json.dumps({"error": message}).encode("utf-8")
+                self.send_response(403)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(raw)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(raw)
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+                pass
+
+        def _extract_cookie_token(self) -> str:
+            cookie_hdr = self.headers.get("Cookie", "")
+            if not cookie_hdr:
+                return ""
+            for part in cookie_hdr.split(";"):
+                k, sep, v = part.strip().partition("=")
+                if sep and k.strip() == "hugur_preview_token":
+                    return v.strip()
+            return ""
+
+        def _authenticate_preview_request(self) -> bool:
+            self._set_preview_cookie = False
+            bound_port = int(self.server.server_address[1])
+            host_hdr = self.headers.get("Host", "")
+            if not _is_valid_host(host_hdr, bound_port):
+                self._send_forbidden_json("Forbidden: invalid Host header")
+                return False
+            origin_hdr = self.headers.get("Origin", "")
+            if origin_hdr and not _is_valid_origin(origin_hdr, bound_port):
+                self._send_forbidden_json("Forbidden: invalid Origin")
+                return False
+
+            parsed = urllib.parse.urlsplit(self.path)
+            raw_path = parsed.path or "/"
+            if raw_path.startswith("/_preview/"):
+                rest = raw_path[len("/_preview/"):]
+                seg_token, _, remainder = rest.partition("/")
+                if not seg_token or not hmac.compare_digest(seg_token, preview_token):
+                    self._send_forbidden_json("Forbidden: invalid preview capability token")
+                    return False
+                new_path = "/" + remainder
+                if parsed.query:
+                    new_path = f"{new_path}?{parsed.query}"
+                self.path = new_path
+                self._set_preview_cookie = True
+                return True
+
+            hdr_token = self.headers.get("X-Preview-Token", "").strip()
+            if hdr_token and hmac.compare_digest(hdr_token, preview_token):
+                return True
+
+            cookie_token = self._extract_cookie_token()
+            if cookie_token and hmac.compare_digest(cookie_token, preview_token):
+                return True
+
+            self._send_forbidden_json("Forbidden: missing or invalid preview capability token")
+            return False
+
+        def end_headers(self) -> None:
+            if getattr(self, "_set_preview_cookie", False):
+                self.send_header(
+                    "Set-Cookie",
+                    f"hugur_preview_token={preview_token}; Path=/; HttpOnly; SameSite=Strict",
+                )
+            self.send_header("Cache-Control", "no-store")
+            super().end_headers()
+
+        def do_GET(self) -> None:
+            if not self._authenticate_preview_request():
+                return
+            super().do_GET()
+
+        def do_HEAD(self) -> None:
+            if not self._authenticate_preview_request():
+                return
+            super().do_HEAD()
+
+        def do_OPTIONS(self) -> None:
+            if not self._authenticate_preview_request():
+                return
+            self.send_response(204)
+            self.end_headers()
+
         def translate_path(self, req_path: str) -> str:
             rel = urllib.parse.unquote(req_path.split("?", 1)[0].split("#", 1)[0]).lstrip("/")
             parts = [pt for pt in Path(rel).parts if pt not in ("", ".")]
             if any(pt == ".." or pt.startswith(".") for pt in parts):
                 return str(root / "__forbidden__")
+            if rel and ingest.is_secret_file(rel):
+                return str(root / "__forbidden__")
             cand = root.joinpath(*parts) if parts else entry
             try:
+                if workspace_guard.has_symlink_component(cand, root=root):
+                    return str(root / "__forbidden__")
                 cand_res = cand.resolve()
                 if not cand_res.is_relative_to(root) or ingest._is_symlink_or_reparse(str(cand)):
                     return str(root / "__forbidden__")
-                if cand_res.is_file() and ingest.is_secret_file(cand_res.name):
+                if cand_res.is_file() and (
+                    ingest.is_secret_file(cand_res.name)
+                    or ingest.is_secret_file(cand_res.relative_to(root).as_posix())
+                ):
                     return str(root / "__forbidden__")
                 return str(cand_res)
             except Exception:
@@ -590,7 +727,7 @@ def _start_or_reuse_static_preview(project_dir: str) -> Dict[str, Any]:
     port = srv.server_address[1]
     t = threading.Thread(target=srv.serve_forever, name=f"HUGURPreview-{port}", daemon=True)
     t.start()
-    url = f"http://127.0.0.1:{port}/{rel_entry}"
+    url = f"http://127.0.0.1:{port}/_preview/{preview_token}/{rel_entry}"
     with _STATIC_PREVIEW_LOCK:
         if len(_STATIC_PREVIEW_SERVERS) >= 4:
             old_k = next(iter(_STATIC_PREVIEW_SERVERS))
@@ -601,7 +738,13 @@ def _start_or_reuse_static_preview(project_dir: str) -> Dict[str, Any]:
                     old_srv["server"].server_close()
                 except Exception:
                     _log.debug("Old static preview server shutdown error", exc_info=True)
-        _STATIC_PREVIEW_SERVERS[key] = {"server": srv, "port": port, "url": f"http://127.0.0.1:{port}/", "root": str(root)}
+        _STATIC_PREVIEW_SERVERS[key] = {
+            "server": srv,
+            "port": port,
+            "token": preview_token,
+            "url": f"http://127.0.0.1:{port}/_preview/{preview_token}/",
+            "root": str(root),
+        }
     prev = terminal_executor.inspect_loopback_web_preview(url)
     return {"success": True, "url": url, "entry_file": rel_entry, "preview": prev, "reused": False}
 
@@ -1258,7 +1401,7 @@ def _run_cowork_step_llm(
                 return True, rep_loc
     except Exception:
         _log.debug('_run_cowork_step_llm (line 1039) suppressed exception', exc_info=True)
-    if use_cloud or (is_internet_enabled() and has_usable_cloud_keys()):
+    if is_internet_enabled() and (use_cloud or has_usable_cloud_keys()):
         try:
             ok_c, reply_c, _, _ = _call_cloud_chat_with_fallback(
                 active_m, step_prompt, history=[], system_prompt=sys_prompt
@@ -1701,6 +1844,32 @@ def load_projects_data() -> Dict[str, Any]:
 def save_projects_data(data: Dict[str, Any]) -> None:
     cfg = get_projects_config_path()
     cfg.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+def _resolve_registered_project_dir(p_str: str) -> Optional[Path]:
+    """Resolve p_str and verify it equals or is contained within a registered project root."""
+    raw = (p_str or "").strip()
+    if not raw:
+        return None
+    try:
+        candidate = Path(os.path.expanduser(raw)).resolve()
+    except (OSError, ValueError):
+        return None
+
+    data = load_projects_data()
+    for entry in data.get("projects", []):
+        if not isinstance(entry, dict):
+            continue
+        reg_str = str(entry.get("path") or "").strip()
+        if not reg_str:
+            continue
+        try:
+            reg_root = Path(os.path.expanduser(reg_str)).resolve()
+        except (OSError, ValueError):
+            continue
+        if candidate == reg_root or candidate.is_relative_to(reg_root):
+            return candidate
+    return None
 
 
 def get_current_project_path() -> str:
@@ -2350,13 +2519,32 @@ def load_recommended_catalog(installed_names: Optional[set] = None) -> List[Dict
         local_models, _ = get_all_installed_local_models()
         installed_names = {m["name"].lower() for m in local_models}
 
+    sidecar_runtimes = ("llama.cpp", "llama.cpp-ternary", "stable-diffusion.cpp")
+    needs_hw_fit = False
+    for cat_item in catalog_list:
+        if cat_item.get("runtime") in sidecar_runtimes and cat_item.get("size_gb"):
+            needs_hw_fit = True
+            break
+    probed_hw: Optional[tuple] = None
+    if needs_hw_fit:
+        try:
+            probed_hw = probe_hardware_fit_inputs()
+        except Exception:
+            _log.debug('load_recommended_catalog hardware probe suppressed exception', exc_info=True)
+
     results = []
     for item in catalog_list:
         entry = dict(item)
         entry["is_installed"] = entry.get("tag", "").lower() in installed_names
-        if entry.get("runtime") in ("llama.cpp", "llama.cpp-ternary", "stable-diffusion.cpp") and entry.get("size_gb"):
+        if entry.get("runtime") in sidecar_runtimes and entry.get("size_gb") and probed_hw is not None:
             try:
-                entry["vram_fit"] = assess_model_hardware_fit(entry["name"], float(entry["size_gb"])).to_dict()
+                avail_ram_mb, vram_mb = probed_hw
+                entry["vram_fit"] = assess_model_hardware_fit(
+                    entry["name"],
+                    float(entry["size_gb"]),
+                    avail_ram_mb=avail_ram_mb,
+                    vram_mb=vram_mb,
+                ).to_dict()
             except Exception:
                 _log.debug('load_recommended_catalog (line 2043) suppressed exception', exc_info=True)
         results.append(entry)
@@ -3703,7 +3891,71 @@ def _defang_release_text(text: str) -> str:
     return re.sub(r"\s+", " ", cleaned).strip()
 
 
+def _resolve_install_root_for_releases() -> Optional[Path]:
+    for env_key in ("HUGUR_INSTALL_DIR", "PAI_INSTALL_DIR"):
+        env_val = os.environ.get(env_key, "").strip()
+        if env_val:
+            return Path(env_val)
+    local_app = os.environ.get("LOCALAPPDATA", "").strip()
+    if local_app:
+        for prog_name in ("HUGUR", "PAI"):
+            cand = Path(local_app) / "Programs" / prog_name
+            if cand.is_dir():
+                return cand
+    if sys.platform == "darwin":
+        app_support = Path.home() / "Library" / "Application Support"
+        for prog_name in ("HUGUR", "PAI"):
+            cand = app_support / prog_name
+            if cand.is_dir():
+                return cand
+    elif sys.platform != "win32":
+        xdg_data = Path(os.environ.get("XDG_DATA_HOME", "").strip() or (Path.home() / ".local" / "share"))
+        for prog_name in ("HUGUR", "PAI"):
+            cand = xdg_data / prog_name
+            if cand.is_dir():
+                return cand
+    return None
+
+
+def _resolve_active_release_dir_from_pointer() -> Optional[Path]:
+    env_rel = os.environ.get("PAI_ACTIVE_RELEASE_DIR", "").strip()
+    if env_rel:
+        p = Path(env_rel)
+        if p.is_dir() and not p.is_symlink():
+            return p
+    install_root = _resolve_install_root_for_releases()
+    if install_root is None:
+        return None
+    curr_json = install_root / "releases" / "current.json"
+    if not curr_json.is_file():
+        return None
+    try:
+        doc = json.loads(curr_json.read_text(encoding="utf-8"))
+        ver = str(doc.get("version") or "").strip() if isinstance(doc, dict) else ""
+        if ver and ".." not in ver and "/" not in ver and "\\" not in ver:
+            rel_dir = install_root / "releases" / ver
+            if rel_dir.is_dir() and not rel_dir.is_symlink():
+                return rel_dir
+    except Exception:
+        _log.debug("_resolve_active_release_dir_from_pointer suppressed exception", exc_info=True)
+    return None
+
+
 def get_pai_version() -> str:
+    install_root = _resolve_install_root_for_releases()
+    if install_root is not None:
+        curr_json = install_root / "releases" / "current.json"
+        if curr_json.is_file():
+            try:
+                doc = json.loads(curr_json.read_text(encoding="utf-8"))
+                ver = str(doc.get("version") or "").strip() if isinstance(doc, dict) else ""
+                if ver and ".." not in ver and "/" not in ver and "\\" not in ver:
+                    rel_dir = install_root / "releases" / ver
+                    if rel_dir.is_dir():
+                        return ver
+            except Exception:
+                _log.debug('get_pai_version current.json suppressed exception', exc_info=True)
+
     curr_dir = Path(__file__).resolve().parent
     candidates = [curr_dir / "ui" / "VERSION", curr_dir / "VERSION"]
     local_app = os.environ.get("LOCALAPPDATA", "").strip()
@@ -3720,6 +3972,42 @@ def get_pai_version() -> str:
             except Exception:
                 _log.debug('get_pai_version (line 3362) suppressed exception', exc_info=True)
     return PAI_CURRENT_VERSION
+
+
+_STRICT_SEMVER_RE = re.compile(r"\A[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?\Z")
+_TRUSTED_UPDATE_RELEASE_HOSTS = frozenset({
+    "github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+})
+_MAX_UPDATE_ZIP_BYTES = 250 * 1024 * 1024
+
+
+def _validate_strict_semver(version: Any) -> str:
+    """Validate that a release version string strictly matches SemVer without path/injection characters."""
+    if not isinstance(version, str) or ".." in version or not _STRICT_SEMVER_RE.fullmatch(version):
+        raise ValueError(f"Invalid target_version: {version!r}")
+    return version
+
+
+class _PinnedReleaseRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """HTTP redirect handler that enforces trusted HTTPS release host checks on every redirect hop."""
+
+    def __init__(self, validator):
+        super().__init__()
+        self._validator = validator
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved = urllib.parse.urljoin(req.full_url, newurl)
+        self._validator(resolved, label="update redirect URL")
+        new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new_req is not None:
+            orig_parsed = urllib.parse.urlparse(req.full_url)
+            new_parsed = urllib.parse.urlparse(resolved)
+            if (orig_parsed.scheme.lower(), orig_parsed.netloc.lower()) != (new_parsed.scheme.lower(), new_parsed.netloc.lower()):
+                for hdr in ("Authorization", "Proxy-Authorization", "Cookie"):
+                    new_req.remove_header(hdr)
+        return new_req
 
 
 class PAIUpdateManager:
@@ -3748,6 +4036,7 @@ class PAIUpdateManager:
             "release_notes": None,
             "staged_path": None,
             "is_simulated": False,
+            "verification_mode": "unverified",  # "ed25519_verified", "sha256_only", "simulated", "unverified"
         }
         self._download_thread: Optional[threading.Thread] = None
 
@@ -3771,6 +4060,122 @@ class PAIUpdateManager:
             from net_guard import validate_url as _ng_validate_url
         _ng_validate_url(target_url)
 
+    def _build_update_opener(self) -> urllib.request.OpenerDirector:
+        try:
+            from research.net_guard import build_safe_opener as _ng_build_safe_opener
+        except ImportError:
+            from net_guard import build_safe_opener as _ng_build_safe_opener
+        return _ng_build_safe_opener(allow_private=False)
+
+    def _validate_trusted_release_url(self, target_url: str, label: str = "update URL") -> urllib.parse.ParseResult:
+        """Require HTTPS on an allowlisted release host and pass net_guard SSRF validation."""
+        if not isinstance(target_url, str) or not target_url.strip():
+            raise ValueError(f"Missing {label}")
+        parsed = urllib.parse.urlparse(target_url)
+        if parsed.scheme.lower() != "https":
+            raise ValueError(f"Non-HTTPS {label} rejected: {parsed.scheme or 'missing'}")
+        if parsed.username is not None or parsed.password is not None:
+            raise ValueError(f"Credentials in {label} rejected")
+        if parsed.port not in (None, 443):
+            raise ValueError(f"Non-standard port in {label} rejected: {parsed.port}")
+        host = (parsed.hostname or "").lower().rstrip(".")
+        if host not in _TRUSTED_UPDATE_RELEASE_HOSTS:
+            raise ValueError(f"Untrusted {label} host rejected: {host or 'missing'}")
+        self._validate_update_url(target_url)
+        return parsed
+
+    def _open_trusted_release_url(self, req: urllib.request.Request, timeout: float = 10.0):
+        """Open a release URL while enforcing HTTPS host pinning on initial URL and all redirect hops."""
+        self._validate_trusted_release_url(req.full_url)
+        opener = urllib.request.build_opener(
+            _PinnedReleaseRedirectHandler(self._validate_trusted_release_url)
+        )
+        return opener.open(req, timeout=timeout)
+
+    def _resolve_install_dir(self) -> Path:
+        local_app = os.environ.get("LOCALAPPDATA", "")
+        if local_app:
+            hugur_prog = Path(local_app) / "Programs" / "HUGUR"
+            pai_prog = Path(local_app) / "Programs" / "PAI"
+            if hugur_prog.is_dir():
+                return hugur_prog
+            if pai_prog.is_dir():
+                return pai_prog
+            return hugur_prog
+        return Path(__file__).resolve().parent.parent
+
+    def _find_trust_root(self, pai_dir: Path) -> Optional[Path]:
+        candidates = [
+            pai_dir / "research",
+            pai_dir,
+            Path(__file__).resolve().parent.parent / "research",
+            Path(__file__).resolve().parent.parent,
+        ]
+        for cand in candidates:
+            if (cand / "trust.json").is_file():
+                return cand
+        return None
+
+    def _validate_zip_safety(self, zf) -> None:
+        import stat as _stat
+        total_size = 0
+        for member in zf.namelist():
+            norm = member.replace("\\", "/")
+            if ".." in norm.split("/") or norm.startswith("/") or re.match(r"^[A-Za-z]:", norm):
+                raise ValueError(f"Illegal traversal entry in update archive: {member}")
+            info = zf.getinfo(member)
+            if (info.external_attr >> 16) & _stat.S_IFLNK == _stat.S_IFLNK:
+                raise ValueError(f"Symlink rejected in update archive: {member}")
+            total_size += max(0, int(info.file_size))
+            if total_size > _MAX_UPDATE_ZIP_BYTES:
+                raise ValueError(f"Update archive exceeds uncompressed size cap ({total_size} > {_MAX_UPDATE_ZIP_BYTES})")
+
+    def _verify_staged_release_signature(
+        self,
+        pkg_path: str,
+        manifest_local_path: Optional[str],
+        sig_local_path: Optional[str],
+    ) -> None:
+        """Require manifest.json + manifest.sig (external or embedded) and verify Ed25519 against trust.json."""
+        import zipfile as _zipfile
+
+        with _zipfile.ZipFile(pkg_path, "r") as zf_probe:
+            self._validate_zip_safety(zf_probe)
+            members = set(zf_probe.namelist())
+
+        has_sig = bool(sig_local_path and os.path.isfile(sig_local_path)) or ("manifest.sig" in members)
+        has_manifest = bool(manifest_local_path and os.path.isfile(manifest_local_path)) or ("manifest.json" in members)
+        if not has_manifest:
+            raise ValueError("Update rejected: missing manifest.json")
+        if not has_sig:
+            raise ValueError("Update rejected: missing manifest.sig Ed25519 signature")
+
+        pai_dir = self._resolve_install_dir()
+        trust_root = self._find_trust_root(pai_dir)
+        if not trust_root:
+            raise ValueError("Update rejected: trust.json trust root not found")
+
+        try:
+            from research.updater import Updater as _Updater
+        except ImportError:
+            from updater import Updater as _Updater
+
+        try:
+            from desktop.apply_pending_update import _extract_zip_bounded as _extract_update_zip_bounded
+        except ImportError:
+            from apply_pending_update import _extract_zip_bounded as _extract_update_zip_bounded
+
+        updater = _Updater(str(trust_root), str(pai_dir), product="pai-desktop")
+        with tempfile.TemporaryDirectory(prefix="pai_verify_") as verify_tmp:
+            with _zipfile.ZipFile(pkg_path, "r") as zf:
+                self._validate_zip_safety(zf)
+                _extract_update_zip_bounded(zf, Path(verify_tmp), max_bytes=_MAX_UPDATE_ZIP_BYTES)
+            if sig_local_path and os.path.isfile(sig_local_path) and not (Path(verify_tmp) / "manifest.sig").is_file():
+                shutil.copy2(sig_local_path, Path(verify_tmp) / "manifest.sig")
+            if manifest_local_path and os.path.isfile(manifest_local_path) and not (Path(verify_tmp) / "manifest.json").is_file():
+                shutil.copy2(manifest_local_path, Path(verify_tmp) / "manifest.json")
+            updater.verify_release(verify_tmp, check_rollback=True)
+
     def _fetch_github_releases_atom_fallback(self, channel: str, max_bytes: int = 2 * 1024 * 1024) -> List[Dict[str, Any]]:
         """Rate-limit-free fallback reading public GitHub Atom feed & expanded_assets HTML (T28 hardened)."""
         import xml.etree.ElementTree as ET
@@ -3782,7 +4187,7 @@ class PAIUpdateManager:
             "Accept": "application/atom+xml,application/xml,text/xml",
         }
         req = urllib.request.Request(atom_url, headers=headers)
-        with urllib.request.urlopen(req, timeout=8.0) as resp:
+        with self._build_update_opener().open(req, timeout=8.0) as resp:
             raw_xml = resp.read(max_bytes + 1)
         if len(raw_xml) > max_bytes:
             raise ValueError("GitHub Atom release feed exceeded 2 MiB safety limit.")
@@ -3843,7 +4248,7 @@ class PAIUpdateManager:
                     assets_url,
                     headers={"User-Agent": f"HUGUR-Studio-Updater/{self.current_version}"},
                 )
-                with urllib.request.urlopen(areq, timeout=8.0) as aresp:
+                with self._build_update_opener().open(areq, timeout=8.0) as aresp:
                     raw_html = aresp.read(max_bytes + 1)
                 if len(raw_html) <= max_bytes:
                     html_txt = raw_html.decode("utf-8", errors="replace")
@@ -3925,7 +4330,7 @@ class PAIUpdateManager:
 
         try:
             req = urllib.request.Request(url, headers=headers)
-            with urllib.request.urlopen(req, timeout=6.0) as resp:
+            with self._build_update_opener().open(req, timeout=6.0) as resp:
                 parsed_json = json.loads(resp.read(2 * 1024 * 1024).decode("utf-8"))
                 if isinstance(parsed_json, list):
                     data = parsed_json
@@ -4072,6 +4477,7 @@ class PAIUpdateManager:
             "has_signature": sig_url is not None,
             "manifest_url": manifest_url,
             "signature_url": sig_url,
+            "verification_mode": "unverified" if sig_url is not None else ("sha256_only" if manifest_url is not None else "unverified"),
             "last_checked": time.strftime("%Y-%m-%d %H:%M:%S"),
         }
 
@@ -4095,7 +4501,7 @@ class PAIUpdateManager:
             "- **Stateless Vector Reasoning**: 35% faster cognitive grammar decomposition.\n"
             "- **Enhanced AI Team Orchestration**: Unified multi-agent workspace synthesis.\n"
             "- **Hardware Self-Awareness Daemon**: Dynamic precision throttling under RAM pressure.\n"
-            "- **Security (ADR-005)**: Full offline Ed25519 signature validation & Constitution SHA-256 lock."
+            "- **Simulation Mode Notice**: Developer test update (no cryptographic signature verified)."
         )
         info = {
             "success": True,
@@ -4109,16 +4515,18 @@ class PAIUpdateManager:
             "html_url": f"https://github.com/{self.owner}/{self.repo}/releases/tag/v{sim_version}",
             "download_url": f"https://github.com/{self.owner}/{self.repo}/releases/download/v{sim_version}/hugur-payload-win-x64.zip",
             "size_bytes": 68420112,
-            "has_manifest": True,
-            "has_signature": True,
+            "has_manifest": False,
+            "has_signature": False,
             "manifest_url": None,
             "signature_url": None,
             "is_simulated": True,
+            "verification_mode": "simulated",
             "last_checked": time.strftime("%Y-%m-%d %H:%M:%S"),
         }
         with self.lock:
             self.cached_update_info = info
             self.download_state["status"] = "idle"
+            self.download_state["verification_mode"] = "simulated"
         return info
 
     def pause_download(self) -> Dict[str, Any]:
@@ -4157,6 +4565,7 @@ class PAIUpdateManager:
                 "bytes_downloaded": 0,
                 "speed_mbps": 0.0,
                 "error_message": None,
+                "verification_mode": "unverified",
             })
             append_log("[Updater] Software update download cancelled by user.")
 
@@ -4194,7 +4603,13 @@ class PAIUpdateManager:
                 if self.cached_update_info.get("is_simulated"):
                     is_simulated = True
 
-            target_version = target_version or "1.3.0"
+            if target_version is None:
+                target_version = "1.3.0"
+            try:
+                target_version = _validate_strict_semver(target_version)
+            except ValueError as ver_err:
+                return {"success": False, "error": str(ver_err), "status": "error"}
+
             total_b = 68420112 if is_simulated else (self.cached_update_info.get("size_bytes", 2300998) if self.cached_update_info else 2300998)
 
             self.download_state.update({
@@ -4210,6 +4625,7 @@ class PAIUpdateManager:
                 "signature_path": None,
                 "expected_sha256": None,
                 "is_simulated": is_simulated,
+                "verification_mode": "simulated" if is_simulated else "unverified",
             })
 
         def _worker():
@@ -4247,23 +4663,22 @@ class PAIUpdateManager:
                     with self.lock:
                         self.download_state["status"] = "ready"
                         self.download_state["staged_path"] = f"%LOCALAPPDATA%\\Programs\\PAI\\releases\\v{target_version}"
-                    append_log(f"[Updater] Simulated update package v{target_version} staged.")
+                        self.download_state["verification_mode"] = "simulated"
+                        if isinstance(self.cached_update_info, dict):
+                            self.cached_update_info["verification_mode"] = "simulated"
+                    append_log(f"[Updater] Simulated update package v{target_version} staged (verification_mode=simulated).")
                 else:
-                    # Validate download URL cleanly before fetching
-                    parsed_dl = urllib.parse.urlparse(download_url)
-                    if parsed_dl.scheme.lower() not in ("https", "http"):
-                        raise ValueError(f"Unsupported update URL scheme: {parsed_dl.scheme}")
+                    # Validate download, manifest, and signature URLs against HTTPS trusted release host allowlist
                     try:
-                        try:
-                            from research.net_guard import validate_url as _ng_validate_url
-                        except ImportError:
-                            from net_guard import validate_url as _ng_validate_url
-                        if parsed_dl.hostname not in ("127.0.0.1", "localhost", "::1"):
-                            _ng_validate_url(download_url)
+                        parsed_dl = self._validate_trusted_release_url(download_url, label="download URL")
+                        if manifest_url is not None and str(manifest_url).strip() != "":
+                            self._validate_trusted_release_url(str(manifest_url), label="manifest URL")
+                        if signature_url is not None and str(signature_url).strip() != "":
+                            self._validate_trusted_release_url(str(signature_url), label="signature URL")
                     except Exception as url_err:
                         raise ValueError(f"Blocked unsafe update URL: {url_err}") from url_err
 
-                    # Real network stream download with resilient pause, cancel, and SHA-256 verification
+                    # Real network stream download with resilient pause, cancel, SHA-256, and Ed25519 verification
                     temp_dir = tempfile.mkdtemp(prefix="pai_update_")
                     pkg_path = os.path.join(temp_dir, f"payload-{target_version}.zip")
                     manifest_local_path = None
@@ -4272,62 +4687,60 @@ class PAIUpdateManager:
                     expected_size = None
                     self._active_pkg_path = pkg_path
 
-                    # Fetch optional manifest.json and manifest.sig first for integrity verification
-                    if manifest_url and str(manifest_url).startswith(("https://", "http://")):
-                        m_req = urllib.request.Request(
-                            manifest_url,
-                            headers={"User-Agent": f"HUGUR-Studio-Updater/{self.current_version}", "Accept": "application/json"},
-                        )
-                        with urllib.request.urlopen(m_req, timeout=10.0) as m_resp:
-                            m_bytes = m_resp.read(1024 * 1024 + 1)
-                            if len(m_bytes) > 1024 * 1024:
-                                raise ValueError("Update manifest exceeds 1 MiB limit")
-                            manifest_local_path = os.path.join(temp_dir, "manifest.json")
-                            Path(manifest_local_path).write_bytes(m_bytes)
-                            m_doc = json.loads(m_bytes.decode("utf-8"))
-                            files_map = m_doc.get("files") if isinstance(m_doc, dict) else None
-                            if isinstance(files_map, dict):
-                                dl_basename = os.path.basename(parsed_dl.path)
-                                f_meta = files_map.get(dl_basename)
-                                if not isinstance(f_meta, dict):
-                                    # Fallback to matching payload/desktop zip entry in manifest
-                                    for k_name, v_meta in files_map.items():
-                                        if str(k_name).endswith(".zip") and isinstance(v_meta, dict):
-                                            f_meta = v_meta
-                                            break
-                                if isinstance(f_meta, dict):
-                                    expected_sha256 = str(f_meta.get("sha256", "")).lower().strip() or None
-                                    if isinstance(f_meta.get("size"), int) and f_meta["size"] > 0:
-                                        expected_size = int(f_meta["size"])
+                    try:
+                        # Fetch manifest.json and manifest.sig over pinned HTTPS release hosts when provided
+                        if manifest_url and str(manifest_url).strip():
+                            m_req = urllib.request.Request(
+                                str(manifest_url),
+                                headers={"User-Agent": f"HUGUR-Studio-Updater/{self.current_version}", "Accept": "application/json"},
+                            )
+                            with self._open_trusted_release_url(m_req, timeout=10.0) as m_resp:
+                                m_bytes = m_resp.read(1024 * 1024 + 1)
+                                if len(m_bytes) > 1024 * 1024:
+                                    raise ValueError("Update manifest exceeds 1 MiB limit")
+                                manifest_local_path = os.path.join(temp_dir, "manifest.json")
+                                Path(manifest_local_path).write_bytes(m_bytes)
+                                m_doc = json.loads(m_bytes.decode("utf-8"))
+                                files_map = m_doc.get("files") if isinstance(m_doc, dict) else None
+                                if isinstance(files_map, dict):
+                                    dl_basename = os.path.basename(parsed_dl.path)
+                                    f_meta = files_map.get(dl_basename)
+                                    if not isinstance(f_meta, dict):
+                                        # Fallback to matching payload/desktop zip entry in manifest
+                                        for k_name, v_meta in files_map.items():
+                                            if str(k_name).endswith(".zip") and isinstance(v_meta, dict):
+                                                f_meta = v_meta
+                                                break
+                                    if isinstance(f_meta, dict):
+                                        expected_sha256 = str(f_meta.get("sha256", "")).lower().strip() or None
+                                        if isinstance(f_meta.get("size"), int) and f_meta["size"] > 0:
+                                            expected_size = int(f_meta["size"])
 
-                    if signature_url and str(signature_url).startswith(("https://", "http://")):
-                        try:
+                        if signature_url and str(signature_url).strip():
                             s_req = urllib.request.Request(
-                                signature_url,
+                                str(signature_url),
                                 headers={"User-Agent": f"HUGUR-Studio-Updater/{self.current_version}"},
                             )
-                            with urllib.request.urlopen(s_req, timeout=10.0) as s_resp:
-                                s_bytes = s_resp.read(8192)
-                                if s_bytes:
-                                    sig_local_path = os.path.join(temp_dir, "manifest.sig")
-                                    Path(sig_local_path).write_bytes(s_bytes)
-                        except Exception as sig_err:
-                            append_log(f"[Updater] Could not fetch optional manifest.sig: {sig_err}")
+                            with self._open_trusted_release_url(s_req, timeout=10.0) as s_resp:
+                                s_bytes = s_resp.read(8192 + 1)
+                                if not s_bytes or len(s_bytes) > 8192:
+                                    raise ValueError("Invalid manifest.sig payload size")
+                                sig_local_path = os.path.join(temp_dir, "manifest.sig")
+                                Path(sig_local_path).write_bytes(s_bytes)
 
-                    req = urllib.request.Request(
-                        download_url,
-                        headers={
-                            "User-Agent": f"HUGUR-Studio-Updater/{self.current_version}",
-                            "Accept": "*/*",
-                        }
-                    )
-                    try:
+                        req = urllib.request.Request(
+                            download_url,
+                            headers={
+                                "User-Agent": f"HUGUR-Studio-Updater/{self.current_version}",
+                                "Accept": "*/*",
+                            }
+                        )
                         import hashlib as _hashlib
                         import zipfile as _zipfile
-                        max_zip_bytes = 250 * 1024 * 1024
+                        max_zip_bytes = _MAX_UPDATE_ZIP_BYTES
                         sha_h = _hashlib.sha256()
 
-                        with urllib.request.urlopen(req, timeout=20.0) as resp, open(pkg_path, "wb") as out_f:
+                        with self._open_trusted_release_url(req, timeout=20.0) as resp, open(pkg_path, "wb") as out_f:
                             content_len = resp.headers.get("Content-Length")
                             t_bytes = int(content_len) if content_len and content_len.isdigit() and int(content_len) > 0 else (total_b if total_b > 0 else 2300998)
                             with self.lock:
@@ -4364,11 +4777,7 @@ class PAIUpdateManager:
                                 time.sleep(0.02)
 
                         if self._cancel_flag.is_set():
-                            if os.path.isfile(pkg_path):
-                                try:
-                                    os.remove(pkg_path)
-                                except Exception:
-                                    _log.debug('PAIUpdateManager.start_download._worker (line 4012) suppressed exception', exc_info=True)
+                            shutil.rmtree(temp_dir, ignore_errors=True)
                             with self.lock:
                                 self.download_state["status"] = "idle"
                                 self.download_state["percentage"] = 0
@@ -4387,19 +4796,26 @@ class PAIUpdateManager:
                         if not _zipfile.is_zipfile(pkg_path):
                             raise ValueError("Downloaded update payload is not a valid zip archive")
 
+                        # Enforce Ed25519 signature + Constitution verification against trust.json before staging
+                        self._verify_staged_release_signature(pkg_path, manifest_local_path, sig_local_path)
+                        computed_verification_mode = "ed25519_verified"
+
                         with self.lock:
                             self.download_state["status"] = "ready"
                             self.download_state["staged_path"] = pkg_path
                             self.download_state["manifest_path"] = manifest_local_path
                             self.download_state["signature_path"] = sig_local_path
-                            self.download_state["expected_sha256"] = actual_sha256
-                        append_log(f"[Updater] Update package v{target_version} downloaded & verified (sha256={actual_sha256[:12]}...).")
+                            # Only record manifest-supplied digest; never self-bless actual_sha256
+                            self.download_state["expected_sha256"] = expected_sha256
+                            self.download_state["verification_mode"] = computed_verification_mode
+                            if isinstance(self.cached_update_info, dict):
+                                self.cached_update_info["verification_mode"] = computed_verification_mode
+                        append_log(
+                            f"[Updater] Update package v{target_version} downloaded & verified "
+                            f"(mode={computed_verification_mode}, sha256={actual_sha256[:12]}...)."
+                        )
                     except Exception as net_err:
-                        if os.path.isfile(pkg_path):
-                            try:
-                                os.remove(pkg_path)
-                            except Exception:
-                                _log.debug('PAIUpdateManager.start_download._worker (line 4043) suppressed exception', exc_info=True)
+                        shutil.rmtree(temp_dir, ignore_errors=True)
                         append_log(f"[Updater] Upstream asset download/verification failed: {net_err}")
                         with self.lock:
                             self.download_state["status"] = "error"
@@ -4425,23 +4841,33 @@ class PAIUpdateManager:
             sig_p = self.download_state.get("signature_path")
             exp_sha = self.download_state.get("expected_sha256")
             is_sim = bool(self.download_state.get("is_simulated", False))
+            verif_mode = self.download_state.get("verification_mode") or ("simulated" if is_sim else "unverified")
 
-        append_log(f"[Updater] Applying update to version {target_v}. Staging atomic swap.")
         try:
-            local_app = os.environ.get("LOCALAPPDATA", "")
-            if local_app:
-                hugur_prog = Path(local_app) / "Programs" / "HUGUR"
-                pai_prog = Path(local_app) / "Programs" / "PAI"
-                if hugur_prog.is_dir():
-                    pai_dir = hugur_prog
-                elif pai_prog.is_dir():
-                    pai_dir = pai_prog
+            target_v = _validate_strict_semver(target_v)
+        except ValueError as ver_err:
+            return {"success": False, "error": str(ver_err)}
+
+        append_log(f"[Updater] Applying update to version {target_v} (verification_mode={verif_mode}). Staging atomic swap.")
+        try:
+            pai_dir = _resolve_install_root_for_releases()
+            if pai_dir is None:
+                local_app = os.environ.get("LOCALAPPDATA", "").strip()
+                if local_app:
+                    pai_dir = Path(local_app) / "Programs" / "HUGUR"
                 else:
-                    pai_dir = hugur_prog
-            else:
-                pai_dir = Path(__file__).resolve().parent.parent
+                    pai_dir = Path(__file__).resolve().parent.parent
             pai_dir.mkdir(parents=True, exist_ok=True)
+            app_pid_raw = (os.environ.get("HUGUR_APP_PID") or os.environ.get("PAI_APP_PID") or "").strip()
+            app_pid: Optional[int] = int(app_pid_raw) if app_pid_raw.isdigit() and int(app_pid_raw) > 1 else None
+            if app_pid is None and os.name != "nt":
+                ppid = os.getppid()
+                if ppid > 1:
+                    app_pid = ppid
+            launch_exe = (os.environ.get("HUGUR_APP_EXE") or os.environ.get("PAI_LAUNCH_EXE") or "").strip() or None
             swap_file = pai_dir / "pending_update.json"
+            bridge_port = int(PORT) if isinstance(PORT, int) and PORT > 0 else None
+
             swap_file.write_text(
                 json.dumps({
                     "target_version": target_v,
@@ -4451,23 +4877,37 @@ class PAIUpdateManager:
                     "signature_path": sig_p,
                     "expected_sha256": exp_sha,
                     "is_simulated": is_sim,
+                    "app_pid": app_pid,
+                    "verification_mode": verif_mode,
                     "bridge_pid": os.getpid(),
+                    "bridge_port": bridge_port,
+                    "launch_exe": launch_exe,
                     "ready": True,
                 }, indent=2),
                 encoding="utf-8",
             )
 
-            # Spawn detached background applicator to perform file swap and restart
-            py_bin = pai_dir / "python" / "pythonw.exe"
+            # Spawn detached background applicator to perform release-slot swap and restart
+            py_bin = (
+                pai_dir / "python" / "pythonw.exe"
+                if sys.platform == "win32"
+                else pai_dir / "python" / "bin" / "python3"
+            )
             if not py_bin.is_file():
                 py_bin = Path(sys.executable)
 
-            applicator = pai_dir / "apply_pending_update.py"
+            applicator = Path(__file__).resolve().parent / "apply_pending_update.py"
             if not applicator.is_file():
-                applicator = Path(__file__).resolve().parent / "apply_pending_update.py"
+                applicator = pai_dir / "apply_pending_update.py"
+            if not applicator.is_file():
+                applicator = pai_dir / "desktop" / "apply_pending_update.py"
 
-            flags = 0x08000000 | 0x00000200 if sys.platform == "win32" else 0
-            subprocess.Popen([str(py_bin), str(applicator), "--restart"], cwd=str(pai_dir), creationflags=flags)
+            popen_kwargs: Dict[str, Any] = {"cwd": str(pai_dir)}
+            if sys.platform == "win32":
+                popen_kwargs["creationflags"] = 0x08000000 | 0x00000200
+            else:
+                popen_kwargs["start_new_session"] = True
+            subprocess.Popen([str(py_bin), str(applicator), "--restart"], **popen_kwargs)
             append_log(f"[Updater] Launched background applicator for v{target_v}.")
         except Exception as exc:
             append_log(f"[Updater] Error launching update applicator: {exc}")
@@ -4484,7 +4924,13 @@ _update_manager = PAIUpdateManager()
 
 
 def _resolve_ui_dir(desktop_dir: Optional[Path] = None) -> Path:
-    """Resolve static UI directory (``ui/`` first, flat install fallback)."""
+    """Resolve static UI directory (active release slot first when desktop_dir is None, then ui/ and flat fallback)."""
+    if desktop_dir is None:
+        active_rel = _resolve_active_release_dir_from_pointer()
+        if active_rel is not None:
+            for cand in (active_rel / "ui", active_rel / "desktop" / "ui", active_rel):
+                if cand.is_dir() and (cand / "index.html").is_file():
+                    return cand
     base = desktop_dir or Path(__file__).resolve().parent
     ui_sub = base / "ui"
     if ui_sub.is_dir() and (ui_sub / "index.html").is_file():
@@ -5469,29 +5915,63 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 ensure_ollama_server(custom_models_path=custom_p)
                 st = get_disk_free_for_path(custom_p)
                 self._send_json({"success": ok_set, "path": get_model_storage_path(), "storage": st})
-        # 2e. Validate or Create Project Directory Path
+        # 2e. Validate or Create Project Directory Path (fail-closed workspace guard; no implicit makedirs)
         elif path == "/api/projects/validate_path":
-            target_p = body.get("path", "").strip()
-            if not target_p:
-                self._send_json({"success": False, "error": "Folder path cannot be empty."}, status=400)
-            elif any(ord(c) < 32 for c in target_p):
-                self._send_json({"success": False, "error": "Control characters rejected in folder path."}, status=400)
+            target_p = str(body.get("path") or "").strip()
+            syntax_err = workspace_guard.validate_path_syntax(target_p)
+            if syntax_err is not None:
+                self._send_json({"success": False, "error": syntax_err}, status=400)
             else:
-                try:
-                    from research import ingest
-                except ImportError:
-                    import ingest
-                if ingest.has_ads_colon(target_p) or ingest.is_reserved_device_name(Path(target_p).name):
-                    self._send_json({"success": False, "error": "Reserved device or alternate data stream path rejected."}, status=400)
-                elif ingest._is_symlink_or_reparse(target_p):
-                    self._send_json({"success": False, "error": "Symlink or junction folder path rejected."}, status=400)
+                resolved, ws_status, ws_err = workspace_guard.resolve_registered_workspace(
+                    target_p,
+                    load_projects_fn=load_projects_data,
+                    connected_folders_mgr=_connected_folders_mgr,
+                    require_existing_dir=False,
+                )
+                if resolved is None:
+                    self._send_json(
+                        {"success": False, "error": ws_err or "Folder path is outside registered workspaces."},
+                        status=ws_status,
+                    )
                 else:
-                    try:
-                        norm = os.path.normpath(target_p)
-                        os.makedirs(norm, exist_ok=True)
-                        self._send_json({"success": True, "path": norm, "name": Path(norm).name or "Workspace"})
-                    except Exception as exc:
-                        self._send_json({"success": False, "error": f"Invalid path: {exc}"}, status=400)
+                    want_create = body.get("create") is True
+                    confirm_create = (body.get("confirm_create") is True) or (
+                        want_create and body.get("confirm") is True
+                    )
+                    if want_create and not confirm_create:
+                        self._send_json(
+                            {"success": False, "error": "Explicit creation confirmation required (confirm: true)."},
+                            status=403,
+                        )
+                    elif resolved.is_dir():
+                        self._send_json({
+                            "success": True,
+                            "path": str(resolved),
+                            "name": resolved.name or "Workspace",
+                            "exists": True,
+                            "created": False,
+                        })
+                    elif confirm_create:
+                        try:
+                            os.makedirs(resolved, exist_ok=True)
+                            self._send_json({
+                                "success": True,
+                                "path": str(resolved),
+                                "name": resolved.name or "Workspace",
+                                "exists": True,
+                                "created": True,
+                            })
+                        except OSError:
+                            _log.debug("validate_path makedirs failed", exc_info=True)
+                            self._send_json({"success": False, "error": "Failed to create directory."}, status=400)
+                    else:
+                        self._send_json({
+                            "success": True,
+                            "path": str(resolved),
+                            "name": resolved.name or "Workspace",
+                            "exists": False,
+                            "created": False,
+                        })
         # 3. Model Switch
         elif path == "/api/models/switch":
             m = body.get("model", "").strip()
@@ -5865,34 +6345,69 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 self._send_json({"success": False, "error": "action_id is required."}, status=400)
                 return
             with _pending_hitl_lock:
-                pending = _pending_hitl_actions.pop(action_id, None)
+                if action_id in _pending_hitl_actions:
+                    if approved and not body.get("confirm") and not body.get("confirmed"):
+                        self._send_json({"success": False, "error": "Explicit confirm: true required."}, status=403)
+                        return
+                    pending = _pending_hitl_actions.pop(action_id, None)
+                    resolved_prev = None
+                else:
+                    pending = None
+                    resolved_prev = _resolved_hitl_actions.get(action_id)
             if pending is None:
+                if resolved_prev is not None:
+                    self._send_json({
+                        "success": True,
+                        "already_resolved": True,
+                        "status": "already_resolved",
+                        "previous_status": resolved_prev.get("status", "resolved"),
+                        "summary": resolved_prev.get("summary", "This action has already been resolved."),
+                    })
+                    return
                 self._send_json({"success": False, "error": "Pending action not found or already resolved."}, status=404)
                 return
             if not approved:
-                self._send_json({"success": True, "status": "cancelled", "summary": "Action cancelled by user."})
-                return
-            if not body.get("confirm") and not body.get("confirmed"):
-                self._send_json({"success": False, "error": "Explicit confirm: true required."}, status=403)
+                cancel_payload = {"success": True, "status": "cancelled", "summary": "Action cancelled by user."}
+                _record_resolved_hitl(action_id, cancel_payload)
+                self._send_json(cancel_payload)
                 return
             if pending.get("kind") == "github_action":
                 gh_res = github_tools.execute_github_mutation(pending.get("spec") or {})
-                self._send_json({
+                gh_payload = {
                     "success": bool(gh_res.get("success", False)),
                     "status": "completed" if gh_res.get("success") else "failed",
                     "summary": gh_res.get("summary") or gh_res.get("error") or "GitHub operation finished.",
                     "markdown": gh_res.get("markdown") or "",
                     "visual_data": gh_res if gh_res.get("success") else None,
                     "error": gh_res.get("error"),
-                })
+                }
+                _record_resolved_hitl(action_id, gh_payload)
+                self._send_json(gh_payload)
                 return
             if pending.get("kind") == "terminal_command":
                 spec = pending.get("spec") or {}
+                staged_cmd = str(spec.get("command") or "").strip()
                 custom_cmd = str(body.get("custom_command") or "").strip()
-                cmd_to_run = custom_cmd or str(spec.get("command") or "")
+                cmd_to_run = custom_cmd or staged_cmd
                 sh_kind = str(spec.get("shell") or "powershell")
                 cwd_val = spec.get("cwd") or None
-                session_allow = bool(body.get("session_allow", False))
+                custom_differs = bool(custom_cmd and custom_cmd != staged_cmd)
+                session_allow = bool(body.get("session_allow", False)) and not custom_differs
+                tier, reason = terminal_executor.assess_terminal_command(sh_kind, cmd_to_run, cwd=cwd_val)
+                if tier == "blocked":
+                    self._send_json(
+                        {
+                            "success": False,
+                            "status": "blocked",
+                            "blocked": True,
+                            "summary": reason,
+                            "markdown": f"### Terminal Policy Block\n\n- **Reason**: {reason}",
+                            "session_allowed_prefix": "",
+                            "error": reason,
+                        },
+                        status=403,
+                    )
+                    return
                 term_res = terminal_executor.run_terminal_task(
                     command=cmd_to_run,
                     shell_kind=sh_kind,
@@ -5900,9 +6415,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     approved=True,
                 )
                 allowed_prefix = ""
-                if term_res.get("success") and session_allow and not term_res.get("blocked"):
+                if term_res.get("success") and session_allow and not custom_differs and not term_res.get("blocked"):
                     allowed_prefix = terminal_executor.allow_prefix_for_session(cwd_val, cmd_to_run) or ""
-                self._send_json({
+                term_payload = {
                     "success": bool(term_res.get("success", False)),
                     "status": "completed" if term_res.get("success") else "failed",
                     "summary": term_res.get("summary") or term_res.get("error") or "Terminal task finished.",
@@ -5910,19 +6425,23 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     "visual_data": term_res,
                     "session_allowed_prefix": allowed_prefix,
                     "error": term_res.get("error"),
-                })
+                }
+                _record_resolved_hitl(action_id, term_payload)
+                self._send_json(term_payload)
                 return
             _desktop_abort_event.clear()
             ctrl = DesktopController(confirm=lambda _r: True, abort_event=_desktop_abort_event)
             orch = DesktopOrchestrator(controller=ctrl)
             res = orch.execute_confirmed_action(pending)
-            self._send_json({
+            orch_payload = {
                 "success": res.ok,
                 "status": res.status,
                 "summary": res.summary,
                 "steps": res.steps,
                 "error": res.error or None,
-            })
+            }
+            _record_resolved_hitl(action_id, orch_payload)
+            self._send_json(orch_payload)
         elif path == "/api/desktop/stop_dev_server":
             sid = str(body.get("server_id") or "").strip()
             res_stop = terminal_executor.stop_dev_server(sid)
@@ -5951,7 +6470,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             elif proj_dir:
                 st_res = _start_or_reuse_static_preview(proj_dir)
                 if not st_res.get("success"):
-                    self._send_json(st_res, status=400)
+                    err_status = int(st_res.get("status_code") or 400)
+                    self._send_json(
+                        {"success": False, "error": str(st_res.get("error") or "Preview unavailable.")},
+                        status=err_status,
+                    )
                     return
                 target_url = st_res["url"]
                 entry_file = str(st_res.get("entry_file") or "")
@@ -6779,7 +7302,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     return True, rep_loc
             except Exception:
                 _log.debug('PAIBridgeHandler._run_humanizer_llm (line 6158) suppressed exception', exc_info=True)
-        if use_cloud or (is_internet_enabled() and has_usable_cloud_keys()):
+        if is_internet_enabled() and (use_cloud or has_usable_cloud_keys()):
             try:
                 ok_c, reply_c, _, _ = _call_cloud_chat_with_fallback(
                     active_m, user_prompt, history=[], system_prompt=sys_prompt
@@ -7194,17 +7717,51 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         p_str = query_params.get("path", [""])[0].strip()
         if not p_str:
             data = load_projects_data()
-            act = data.get("active_project", "")
-            for p in data.get("projects", []):
-                if p.get("name", "").lower() == act.lower():
-                    p_str = p.get("path", "")
-                    break
+            act = str(data.get("active_project") or "").strip()
+            if act:
+                act_norm = os.path.normcase(os.path.normpath(act))
+                try:
+                    act_resolved = Path(os.path.expanduser(act)).resolve()
+                except (OSError, ValueError):
+                    act_resolved = None
+                for p in data.get("projects", []):
+                    if not isinstance(p, dict):
+                        continue
+                    proj_name = str(p.get("name") or "").strip()
+                    proj_path = str(p.get("path") or "").strip()
+                    if not proj_path:
+                        continue
+                    proj_norm = os.path.normcase(os.path.normpath(proj_path))
+                    try:
+                        proj_resolved = Path(os.path.expanduser(proj_path)).resolve()
+                    except (OSError, ValueError):
+                        proj_resolved = None
+                    if (
+                        proj_name.lower() == act.lower()
+                        or proj_norm == act_norm
+                        or (act_resolved is not None and proj_resolved is not None and proj_resolved == act_resolved)
+                    ):
+                        p_str = proj_path
+                        break
 
-        if not p_str or not Path(p_str).is_dir():
+        if not p_str:
             self._send_json({"files": [], "error": "Folder not found"}, status=404)
             return
 
-        base = Path(p_str).resolve()
+        base, ws_status, ws_err = workspace_guard.resolve_registered_workspace(
+            p_str,
+            load_projects_fn=load_projects_data,
+            connected_folders_mgr=_connected_folders_mgr,
+            require_existing_dir=True,
+        )
+        if base is None:
+            self._send_json({"files": [], "error": ws_err or "Workspace access denied"}, status=ws_status)
+            return
+
+        try:
+            from research import ingest
+        except ImportError:
+            import ingest
         files = []
         max_files = 350
         excluded_dirs = {
@@ -7222,17 +7779,34 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         }
 
         try:
-            for root, dirs, fnames in os.walk(base):
-                # Filter out heavy/build directories in place
-                dirs[:] = [d for d in dirs if d.lower() not in excluded_dirs and not d.startswith(".")]
+            for root, dirs, fnames in os.walk(base, followlinks=False):
+                # Filter out heavy/build, dot, and symlink/reparse directories in place
+                safe_dirs = []
+                for d in dirs:
+                    if d.lower() in excluded_dirs or d.startswith("."):
+                        continue
+                    d_path = Path(root) / d
+                    if ingest._is_symlink_or_reparse(str(d_path)):
+                        continue
+                    safe_dirs.append(d)
+                dirs[:] = safe_dirs
                 for fname in sorted(fnames):
                     f_path = Path(root) / fname
+                    if ingest._is_symlink_or_reparse(str(f_path)) or ingest.is_secret_file(str(f_path)):
+                        continue
                     ext = f_path.suffix.lower()
                     if ext in binary_exts:
                         continue
                     try:
-                        rel = str(f_path.relative_to(base)).replace("\\", "/")
-                        stat = f_path.stat()
+                        if ingest._is_symlink_or_reparse(str(f_path)):
+                            continue
+                        f_res = f_path.resolve()
+                        if not workspace_guard.is_path_within_root(f_res, base):
+                            continue
+                        rel = f_res.relative_to(base).as_posix()
+                        if ingest.is_secret_file(rel) or ingest.is_secret_file(fname):
+                            continue
+                        stat = f_res.stat()
                         # Skip huge files (> 1.5MB) to prevent browser editor crashes
                         if stat.st_size > 1536 * 1024:
                             continue
@@ -7246,11 +7820,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         if len(files) >= max_files:
                             break
                     except Exception:
-                        _log.debug('PAIBridgeHandler._handle_project_files (line 6626) suppressed exception', exc_info=True)
+                        _log.debug('PAIBridgeHandler._handle_project_files suppressed exception', exc_info=True)
                 if len(files) >= max_files:
                     break
-        except Exception as exc:
-            _log.debug('PAIBridgeHandler._handle_project_files (line 6630) suppressed exception', exc_info=True)
+        except Exception:
+            _log.debug('PAIBridgeHandler._handle_project_files walk exception', exc_info=True)
 
         self._send_json({"success": True, "path": str(base), "files": files, "count": len(files)})
 
@@ -7261,18 +7835,34 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._send_json({"error": "Path and file parameters required"}, status=400)
             return
 
-        base = Path(p_str).resolve()
-        target = (base / f_str).resolve()
-        if not target.is_relative_to(base) or not target.is_file():
-            self._send_json({"error": "File not found or access denied"}, status=404)
+        base, target, ws_status, ws_err = workspace_guard.resolve_workspace_file(
+            p_str,
+            f_str,
+            load_projects_fn=load_projects_data,
+            connected_folders_mgr=_connected_folders_mgr,
+            must_exist=True,
+        )
+        if target is None:
+            self._send_json({"error": ws_err or "File access denied"}, status=ws_status)
             return
-
+        raw_target = base / f_str
         try:
             from research import ingest
         except ImportError:
             import ingest
-        if ingest._is_symlink_or_reparse(str(target)) or ingest._is_symlink_or_reparse(str(target.parent)):
-            self._send_json({"error": "Symlink file access denied"}, status=403)
+        cur = raw_target
+        while cur != base and cur.parent != cur:
+            if ingest._is_symlink_or_reparse(str(cur)):
+                self._send_json({"error": "Symlink file access denied"}, status=403)
+                return
+            cur = cur.parent
+
+        if ingest.is_secret_file(str(target)) or ingest.is_secret_file(f_str):
+            self._send_json({"error": "Access denied: secret file cannot be opened in editor."}, status=403)
+            return
+
+        if not target.is_file():
+            self._send_json({"error": "File not found or access denied"}, status=404)
             return
 
         # Safeguard: prevent loading files > 1.5 MB into the in-app textarea
@@ -7295,23 +7885,40 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     return
 
             content = target.read_text(encoding="utf-8", errors="replace")
+            sec = ingest.scan_secret_content(content, file_path=f_str)
+            if sec is not None:
+                self._send_json(
+                    {"error": f"Access denied: embedded secret detected ({sec})"},
+                    status=403,
+                )
+                return
             self._send_json({"success": True, "file": f_str, "content": content})
-        except Exception as exc:
-            self._send_json({"error": f"Failed to read file: {exc}"}, status=500)
+        except Exception:
+            _log.debug("PAIBridgeHandler._handle_project_file_content failed", exc_info=True)
+            self._send_json({"error": "Failed to read file."}, status=500)
 
     def _handle_project_file_save(self, body: Dict[str, Any]) -> None:
-        p_str = body.get("path", "").strip()
-        f_str = body.get("file", "").strip()
+        p_str = str(body.get("path") or "").strip()
+        f_str = str(body.get("file") or "").strip()
         content = body.get("content", "")
+        if not isinstance(content, str):
+            self._send_json({"error": "File content must be a string."}, status=400)
+            return
         if not p_str or not f_str:
             self._send_json({"error": "Path and file are required."}, status=400)
             return
 
-        base = Path(p_str).resolve()
-        target = (base / f_str).resolve()
-        if not target.is_relative_to(base):
-            self._send_json({"error": "Path traversal detected; access denied."}, status=403)
+        base, target, ws_status, ws_err = workspace_guard.resolve_workspace_file(
+            p_str,
+            f_str,
+            load_projects_fn=load_projects_data,
+            connected_folders_mgr=_connected_folders_mgr,
+            must_exist=False,
+        )
+        if target is None:
+            self._send_json({"error": ws_err or "File save denied."}, status=ws_status)
             return
+        raw_target = base / f_str
 
         try:
             from research import ast_guard, ingest
@@ -7323,6 +7930,18 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         if ingest._is_symlink_or_reparse(str(target)) or ingest._is_symlink_or_reparse(str(target.parent)):
             self._send_json({"error": "Symlink file target rejected."}, status=403)
             return
+        cur = raw_target
+        while cur != base and cur.parent != cur:
+            if ingest._is_symlink_or_reparse(str(cur)):
+                self._send_json({"error": "Symlink file target rejected."}, status=403)
+                return
+            cur = cur.parent
+        if ingest.is_secret_file(str(target)) or ingest.is_secret_file(f_str):
+            self._send_json(
+                {"error": "File save rejected: secret or sensitive file target is not allowed."},
+                status=403,
+            )
+            return
         if target.suffix.lower() == ".py":
             rep = ast_guard.check_source(content)
             if not rep.ok:
@@ -7331,15 +7950,16 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 return
         sec = ingest.scan_secret_content(content, file_path=f_str)
         if sec is not None:
-            self._send_json({"error": f"File save rejected: embedded secret detected ({sec})"}, status=400)
+            self._send_json({"error": f"File save rejected: embedded secret detected ({sec})"}, status=403)
             return
 
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(content, encoding="utf-8")
             self._send_json({"success": True, "file": f_str, "size": len(content)})
-        except Exception as exc:
-            self._send_json({"error": f"Failed to save file: {exc}"}, status=500)
+        except Exception:
+            _log.debug("PAIBridgeHandler._handle_project_file_save failed", exc_info=True)
+            self._send_json({"error": "Failed to save file."}, status=500)
 
     def _handle_team_roster(self) -> None:
         try:
@@ -8204,6 +8824,12 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
 
         # 3. Standard Ollama pull with Gate 1 disk check
         _begin_sse()
+        if not is_internet_enabled():
+            _emit_sse({
+                "status": "error",
+                "error": "Internet access is disabled (Offline Mode active). Enable Internet to pull Ollama models.",
+            })
+            return
         _emit_sse({"status": f"Connecting to Ollama & checking {clean_model}...", "completed": 0, "total": 100})
         if not ensure_ollama_server(custom_models_path=target_storage):
             _emit_sse({"status": "error", "error": "Ollama service is offline and could not be started. Please start Ollama."})
@@ -10676,8 +11302,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
 
     def _handle_antigravity_run(self, body: Dict[str, Any]) -> None:
         """Run Antigravity continuous agent task supervisor in background with AI Team support."""
-        task_prompt = body.get("task", "").strip()
-        project_path = body.get("project_path", "").strip()
+        task_prompt = str(body.get("task") or "").strip()
+        project_path = str(body.get("project_path") or "").strip()
         use_team = bool(body.get("use_team", True))
         if not task_prompt:
             self._send_json({"error": "Task prompt required"}, status=400)
@@ -10686,9 +11312,22 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._send_json({"error": "Explicit user confirmation required (confirm: true)"}, status=403)
             return
 
-        ensure_ollama_server()
+        p_dir: Optional[Path] = None
+        if project_path:
+            p_dir, ws_status, ws_err = workspace_guard.resolve_registered_workspace(
+                project_path,
+                load_projects_fn=load_projects_data,
+                connected_folders_mgr=_connected_folders_mgr,
+                require_existing_dir=True,
+            )
+            if p_dir is None:
+                self._send_json(
+                    {"error": ws_err or "Project workspace must be registered before running autonomous tasks."},
+                    status=ws_status,
+                )
+                return
 
-        p_dir = Path(project_path).resolve() if project_path and Path(project_path).is_dir() else None
+        ensure_ollama_server()
 
         def _bg_run():
             if use_team:
@@ -10720,6 +11359,49 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             "message": f"Autonomous agent supervisor started with AI Team for: '{task_prompt}'.",
             "project_dir": str(p_dir) if p_dir else "None",
         })
+
+
+def _is_posix_parent_alive(parent_pid: int, initial_ppid: int) -> bool:
+    """Check whether the monitored POSIX parent process is still alive."""
+    if parent_pid <= 1:
+        return False
+    if parent_pid == initial_ppid:
+        cur_ppid = os.getppid()
+        if cur_ppid != initial_ppid or cur_ppid <= 1:
+            return False
+    try:
+        os.kill(parent_pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def _start_parent_watchdog(
+    server: ThreadingHTTPServer,
+    parent_pid: int,
+    poll_interval: float = 0.25,
+) -> Optional[threading.Thread]:
+    """Start a POSIX daemon watchdog thread that shuts down the bridge when its parent exits."""
+    if os.name == "nt" or parent_pid <= 1:
+        return None
+    initial_ppid = os.getppid()
+
+    def _watch() -> None:
+        while True:
+            if not _is_posix_parent_alive(parent_pid, initial_ppid):
+                try:
+                    server.shutdown()
+                    server.server_close()
+                except Exception:
+                    _log.debug("Parent watchdog server shutdown failed", exc_info=True)
+                os._exit(0)
+            time.sleep(poll_interval)
+
+    t = threading.Thread(target=_watch, name="pai-parent-watchdog", daemon=True)
+    t.start()
+    return t
 
 
 # ==============================================================================
@@ -11718,7 +12400,8 @@ _openai_local_server = OpenAILocalServer()
 
 
 def run_bridge_server():
-    """Start the bridge HTTP server with optional --port override and readiness marker.
+    """Start the bridge HTTP server with optional --port override, readiness marker,
+    and POSIX parent-PID watchdog.
 
     FINDING-01: Supports ephemeral port (port=0), reads PAI_BRIDGE_TOKEN from env,
     prints PAI_BRIDGE_READY JSON marker on stdout for Tauri/launcher discovery.
@@ -11726,6 +12409,12 @@ def run_bridge_server():
     global PORT
     parser = argparse.ArgumentParser(description="HUGUR Desktop Bridge Server")
     parser.add_argument("--port", type=int, default=PORT, help="Port to bind (0 for ephemeral)")
+    parser.add_argument(
+        "--parent-pid",
+        type=int,
+        default=None,
+        help="Optional parent PID to monitor on POSIX (0 disables watchdog)",
+    )
     args, _unknown = parser.parse_known_args()
     PORT = args.port
 
@@ -11737,7 +12426,20 @@ def run_bridge_server():
         log_path.write_text(f"Server init error: {e}\n", encoding="utf-8")
         return
 
+    # POSIX parent-PID watchdog (Windows relies on Tauri Job Object JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)
+    if os.name != "nt" and os.environ.get("PAI_WATCH_PARENT", "1").strip() != "0":
+        monitored_pid = args.parent_pid
+        if monitored_pid is None:
+            env_ppid = (os.environ.get("PAI_PARENT_PID") or os.environ.get("PAI_APP_PID") or "").strip()
+            if env_ppid.isdigit():
+                monitored_pid = int(env_ppid)
+            else:
+                monitored_pid = os.getppid()
+        if monitored_pid and monitored_pid > 1:
+            _start_parent_watchdog(server, monitored_pid)
+
     actual_port = server.server_address[1]
+    PORT = actual_port
     # FINDING-01: Readiness marker for Tauri/desktop_launcher port discovery (no token in stdout)
     print(f'PAI_BRIDGE_READY {{"port": {actual_port}}}', flush=True)
     threading.Thread(target=ensure_hugur_cli_on_path, daemon=True).start()
@@ -11752,7 +12454,7 @@ def run_bridge_server():
     print(f"Strict loopback binding verified (Threat T21 Compliant).")
     print(f"================================================================================")
     try:
-        server.serve_forever()
+        server.serve_forever(poll_interval=0.25)
     except KeyboardInterrupt:
         print("\nShutting down bridge server...")
         _openai_local_server.stop()
