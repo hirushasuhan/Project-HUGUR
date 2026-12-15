@@ -327,6 +327,264 @@ class TestOpenAILocalServer(unittest.TestCase):
             bridge.shutdown()
             bridge.server_close()
 
+    def test_is_loopback_origin_helper(self):
+        valid_origins = [
+            "http://127.0.0.1:3000",
+            "https://127.0.0.1:8443",
+            "http://127.0.0.1",
+            "http://localhost:3000",
+            "https://localhost",
+            "http://[::1]:5173",
+            "https://[::1]",
+        ]
+        for origin in valid_origins:
+            with self.subTest(valid_origin=origin):
+                self.assertTrue(bridge_server._is_loopback_origin(origin))
+
+        invalid_origins = [
+            "",
+            "null",
+            "https://evil.example",
+            "http://evil.example:3000",
+            "http://127.0.0.1.evil.example",
+            "http://localhost.evil.example:3000",
+            "http://user:pass@localhost:3000",
+            "http://user@127.0.0.1:3000",
+            "http://localhost:3000/",
+            "http://localhost:3000/v1/models",
+            "http://localhost:3000?foo=bar",
+            "http://localhost:3000#frag",
+            "http://localhost:3000;",
+            "http://localhost:",
+            "http://localhost:99999",
+            "http://localhost:abc",
+            "file://localhost",
+            "javascript://localhost",
+            "ws://127.0.0.1:3000",
+            "http://127.0.0.1:3000\r\nX-Test: 1",
+            "http://127.0.0.1:3000 ",
+        ]
+        for origin in invalid_origins:
+            with self.subTest(invalid_origin=origin):
+                self.assertFalse(bridge_server._is_loopback_origin(origin))
+
+    def test_cors_disabled_blocks_cross_origin_get_post_null_and_sec_fetch_site(self):
+        self.srv.start(port=self.port)
+        self.assertFalse(self.srv.cors_enabled)
+        self.assertFalse(self.srv.require_auth)
+
+        # 1. Cross-origin GET /v1/models -> 403 cors_disabled, no ACAO header
+        secret_hdr = "".join(["test", "-", "secret", "-", "tok"])
+        get_evil = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}/v1/models",
+            headers={
+                "Origin": "https://evil.example",
+                "Authorization": f"Bearer {secret_hdr}",
+            },
+        )
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(get_evil, timeout=5)
+        self.assertEqual(ctx.exception.code, 403)
+        self.assertIsNone(ctx.exception.headers.get("Access-Control-Allow-Origin"))
+        err = json.loads(ctx.exception.read().decode("utf-8"))
+        self.assertEqual(err["error"]["code"], "cors_disabled")
+
+        # 2. Origin: null -> 403 cors_disabled
+        get_null = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}/v1/models",
+            headers={"Origin": "null"},
+        )
+        with self.assertRaises(urllib.error.HTTPError) as ctx_null:
+            urllib.request.urlopen(get_null, timeout=5)
+        self.assertEqual(ctx_null.exception.code, 403)
+        self.assertEqual(json.loads(ctx_null.exception.read().decode("utf-8"))["error"]["code"], "cors_disabled")
+
+        # 3. Sec-Fetch-Site: cross-site without Origin -> 403 cors_disabled
+        get_sfs = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}/v1/models",
+            headers={"Sec-Fetch-Site": "cross-site"},
+        )
+        with self.assertRaises(urllib.error.HTTPError) as ctx_sfs:
+            urllib.request.urlopen(get_sfs, timeout=5)
+        self.assertEqual(ctx_sfs.exception.code, 403)
+        self.assertEqual(json.loads(ctx_sfs.exception.read().decode("utf-8"))["error"]["code"], "cors_disabled")
+
+        # 4. Exact loopback listener origin allowed when cors_enabled=False
+        with patch.object(bridge_server, "get_all_installed_local_models", return_value=([], False)):
+            for same_origin in (
+                f"http://127.0.0.1:{self.port}",
+                f"http://localhost:{self.port}",
+                f"http://[::1]:{self.port}",
+            ):
+                req_same = urllib.request.Request(
+                    f"http://127.0.0.1:{self.port}/v1/models",
+                    headers={"Origin": same_origin},
+                )
+                with urllib.request.urlopen(req_same, timeout=5) as resp:
+                    self.assertEqual(resp.status, 200)
+                    self.assertIsNone(resp.headers.get("Access-Control-Allow-Origin"))
+
+        # 5. Cross-origin text/plain POST /v1/chat/completions -> 403, never invokes inference
+        with patch.object(bridge_server, "_execute_local_ollama_query") as mock_infer:
+            post_evil = urllib.request.Request(
+                f"http://127.0.0.1:{self.port}/v1/chat/completions",
+                data=json.dumps({
+                    "model": "qwen2.5-coder:7b",
+                    "messages": [{"role": "user", "content": "hi"}],
+                }).encode("utf-8"),
+                headers={
+                    "Origin": "https://evil.example",
+                    "Content-Type": "text/plain",
+                },
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as ctx_post:
+                urllib.request.urlopen(post_evil, timeout=5)
+            self.assertEqual(ctx_post.exception.code, 403)
+            self.assertIsNone(ctx_post.exception.headers.get("Access-Control-Allow-Origin"))
+            self.assertEqual(json.loads(ctx_post.exception.read().decode("utf-8"))["error"]["code"], "cors_disabled")
+            mock_infer.assert_not_called()
+
+        # Verify rejected 403 requests are logged with redacted Authorization header
+        logs_res = self.srv.get_logs(status_filter="err", limit=50)
+        self.assertGreaterEqual(logs_res["total"], 4)
+        for entry in logs_res["logs"]:
+            self.assertNotIn(secret_hdr, json.dumps(entry))
+            if entry.get("headers", {}).get("Authorization"):
+                self.assertEqual(entry["headers"]["Authorization"], "Bearer [REDACTED]")
+
+    def test_post_enforces_json_content_type_415_before_inference(self):
+        self.srv.start(port=self.port)
+        secret_hdr = "".join(["ct", "-", "secret", "-", "tok"])
+        body = json.dumps({
+            "model": "qwen2.5-coder:7b",
+            "messages": [{"role": "user", "content": "hi"}],
+        }).encode("utf-8")
+
+        with patch.object(bridge_server, "_execute_local_ollama_query", return_value=(True, "ok")) as mock_infer:
+            # text/plain without Origin -> 415 unsupported_media_type
+            for bad_ct in ("text/plain", "text/plain; charset=utf-8", "application/x-www-form-urlencoded", ""):
+                headers = {"Authorization": f"Bearer {secret_hdr}"}
+                if bad_ct:
+                    headers["Content-Type"] = bad_ct
+                req_bad = urllib.request.Request(
+                    f"http://127.0.0.1:{self.port}/v1/chat/completions",
+                    data=body,
+                    headers=headers,
+                    method="POST",
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    urllib.request.urlopen(req_bad, timeout=5)
+                self.assertEqual(ctx.exception.code, 415)
+                err = json.loads(ctx.exception.read().decode("utf-8"))
+                self.assertEqual(err["error"]["code"], "unsupported_media_type")
+
+            # Raw HTTP POST with truly omitted Content-Type header -> 415 unsupported_media_type
+            conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+            try:
+                conn.request(
+                    "POST",
+                    "/v1/chat/completions",
+                    body=body,
+                    headers={"Authorization": f"Bearer {secret_hdr}"},
+                )
+                raw_resp = conn.getresponse()
+                self.assertEqual(raw_resp.status, 415)
+                raw_err = json.loads(raw_resp.read().decode("utf-8"))
+                self.assertEqual(raw_err["error"]["code"], "unsupported_media_type")
+            finally:
+                conn.close()
+            mock_infer.assert_not_called()
+
+            # Case-insensitive application/json with charset parameter -> 200
+            req_ok = urllib.request.Request(
+                f"http://127.0.0.1:{self.port}/v1/chat/completions",
+                data=body,
+                headers={"Content-Type": "Application/JSON; charset=utf-8"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_ok, timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+            mock_infer.assert_called_once()
+
+        # Verify 415 logs exist with redacted Authorization
+        logs_err = self.srv.get_logs(status_filter="err", limit=50)
+        statuses = [e["status"] for e in logs_err["logs"]]
+        self.assertIn(415, statuses)
+        for entry in logs_err["logs"]:
+            self.assertNotIn(secret_hdr, json.dumps(entry))
+            if entry.get("headers", {}).get("Authorization"):
+                self.assertEqual(entry["headers"]["Authorization"], "Bearer [REDACTED]")
+
+    def test_cors_enabled_allows_only_loopback_origins_and_rejects_external(self):
+        self.srv.start(port=self.port)
+        self.srv.update_config({"cors_enabled": True})
+        body = json.dumps({
+            "model": "qwen2.5-coder:7b",
+            "messages": [{"role": "user", "content": "hi"}],
+        }).encode("utf-8")
+
+        # External origin rejected with 403 origin_not_allowed on OPTIONS, GET, and POST without ACAO
+        with patch.object(bridge_server, "_execute_local_ollama_query") as mock_infer:
+            for method, path, data, extra_headers in (
+                ("OPTIONS", "/v1/chat/completions", None, {}),
+                ("GET", "/v1/models", None, {}),
+                ("POST", "/v1/chat/completions", body, {"Content-Type": "application/json"}),
+            ):
+                headers = {"Origin": "https://evil.example", **extra_headers}
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{self.port}{path}",
+                    data=data,
+                    headers=headers,
+                    method=method,
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    urllib.request.urlopen(req, timeout=5)
+                self.assertEqual(ctx.exception.code, 403)
+                self.assertIsNone(ctx.exception.headers.get("Access-Control-Allow-Origin"))
+                err = json.loads(ctx.exception.read().decode("utf-8"))
+                self.assertEqual(err["error"]["code"], "origin_not_allowed")
+            mock_infer.assert_not_called()
+
+        # Loopback browser origins allowed with echoed ACAO
+        with patch.object(bridge_server, "get_all_installed_local_models", return_value=([], False)):
+            for loopback_origin in ("http://localhost:3000", "http://127.0.0.1:5173"):
+                opt_req = urllib.request.Request(
+                    f"http://127.0.0.1:{self.port}/v1/chat/completions",
+                    headers={"Origin": loopback_origin},
+                    method="OPTIONS",
+                )
+                with urllib.request.urlopen(opt_req, timeout=5) as opt_resp:
+                    self.assertEqual(opt_resp.status, 204)
+                    self.assertEqual(opt_resp.headers.get("Access-Control-Allow-Origin"), loopback_origin)
+
+                get_req = urllib.request.Request(
+                    f"http://127.0.0.1:{self.port}/v1/models",
+                    headers={"Origin": loopback_origin, "Sec-Fetch-Site": "cross-site"},
+                )
+                with urllib.request.urlopen(get_req, timeout=5) as get_resp:
+                    self.assertEqual(get_resp.status, 200)
+                    self.assertEqual(get_resp.headers.get("Access-Control-Allow-Origin"), loopback_origin)
+
+            # Request with Sec-Fetch-Site: cross-site and no Origin must be rejected even when cors_enabled=True
+            cross_no_origin = urllib.request.Request(
+                f"http://127.0.0.1:{self.port}/v1/models",
+                headers={"Sec-Fetch-Site": "cross-site"},
+            )
+            with self.assertRaises(urllib.error.HTTPError) as ctx_sfs:
+                urllib.request.urlopen(cross_no_origin, timeout=5)
+            self.assertEqual(ctx_sfs.exception.code, 403)
+            self.assertIsNone(ctx_sfs.exception.headers.get("Access-Control-Allow-Origin"))
+            self.assertEqual(
+                json.loads(ctx_sfs.exception.read().decode("utf-8"))["error"]["code"],
+                "origin_not_allowed",
+            )
+
+            # Request with no Origin when cors_enabled=True must NOT emit wildcard '*'
+            with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/v1/models", timeout=5) as no_origin_resp:
+                self.assertEqual(no_origin_resp.status, 200)
+                self.assertIsNone(no_origin_resp.headers.get("Access-Control-Allow-Origin"))
+
     def test_route_isolation_and_host_rebinding_guard(self):
         self.srv.start(port=self.port)
 
