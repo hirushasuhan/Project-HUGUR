@@ -710,13 +710,14 @@ class TestBridgeDifferential(unittest.TestCase):
             env.pop("PAI_TELEMETRY_SOURCE", None)
 
             # Invoke pai docs via clean subprocess without any driver shim
-            cmd = [sys.executable, "pai.py", "docs", str(doc_file), "--json"]
+            cmd = [sys.executable, "pai.py", "docs", str(doc_file), "--json", "--model-timeout", "2"]
             subprocess.run(
                 cmd,
                 cwd=str(repo_root),
                 capture_output=True,
                 text=True,
                 env=env,
+                timeout=20,
             )
 
             self.assertTrue(shadow_log.exists(), "Expected shadow log to be created by standalone pai docs")
