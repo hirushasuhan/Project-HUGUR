@@ -83,6 +83,7 @@ cargo build --release
 
 ### Cross-Repo, Differential & Pin Audits (run from repo root)
 ```powershell
+python tools/check_threat_model_sync.py --base origin/master  # Threat-model sync PR gate
 python tools/check_secrets.py                        # Tracked-file secret leak scanner
 python tools/check_pins.py                           # Core/research tree & binary pin audit
 python tools/test_shadow_ba_gate.py                  # Shadow BA/BB gate tests
@@ -103,6 +104,6 @@ Run both `$env:PAI_USE_RUST_CORE="0"` and `$env:PAI_USE_RUST_CORE="1"` against:
 - `tests/test_updater_differential.py`
 
 ### Mandatory Post-Feature Check Before Finishing Any Task
-1. Confirm whether your change crossed or altered any boundary in [docs/TRUST_BOUNDARY_DIAGRAM.md](docs/TRUST_BOUNDARY_DIAGRAM.md) or threat in [docs/STRIDE_THREAT_MODEL.md](docs/STRIDE_THREAT_MODEL.md) / [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md), and update all three if applicable.
+1. Confirm whether your change crossed or altered any boundary in [docs/TRUST_BOUNDARY_DIAGRAM.md](docs/TRUST_BOUNDARY_DIAGRAM.md) or threat in [docs/STRIDE_THREAT_MODEL.md](docs/STRIDE_THREAT_MODEL.md) / [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md), and update all three with matching header sync dates (`YYYY-MM-DD`) if applicable. Run `python tools/check_threat_model_sync.py --base origin/main` from the repo root to verify locally before pushing. For non-boundary refactors in sensitive files (e.g., comments or typo fixes), add `Threat-Model-Exempt: <reason>` to the pull request description (optionally with the `threat-model-exempt` label).
 2. Run `python -m unittest discover -s tests -p "test_claims.py" -v` (from `research/`) and `python tools/check_secrets.py` (from repo root) after final edits.
 3. Run the relevant unit, conformance, and differential tests for the modified subsystem.
