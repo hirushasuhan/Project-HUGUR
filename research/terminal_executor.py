@@ -20,7 +20,6 @@ from __future__ import annotations
 import json
 import logging
 import re
-import shlex
 import socket
 import subprocess
 import sys
@@ -28,6 +27,7 @@ import threading
 import time
 import urllib.request
 import uuid
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -42,71 +42,130 @@ else:
     from subprocess_win32 import no_window_kwargs
 
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
-_CHAIN_TOKENS = (
-    "\n",
-    "\r",
-    "\x00",
-    "&",
-    "|",
-    ";",
-    ">",
-    "<",
-    "`",
-    "$(",
-    "${",
-    "^",
-    "%",
-    "!",
-)
-_CHAIN_TOKENS_NO_PIPE = tuple(tok for tok in _CHAIN_TOKENS if tok != "|")
+_CHAIN_TOKENS = ("&&", "&", "||", ";", ">", "<", "`", "$(", "@(", "${", "{", "}", "^", "%", "!", "\n", "\r", "\0")
+_FORBIDDEN_SINGLE_CHARS = frozenset({"&", ";", ">", "<", "`", "{", "}", "^", "%", "!"})
+_FORBIDDEN_MULTI_TOKENS = ("$(", "@(", "${", "||")
+_UNICODE_LINE_SEPS = frozenset({"\u0085", "\u2028", "\u2029"})
 _SAFE_CMD_ARGS_RE = re.compile(r"^[A-Za-z0-9 \t_./:=,-]+$")
-_PS_STAGE_FORBIDDEN_CHARS = ("{", "}", "(", ")", "$", "@", '"', "'")
-_SAFE_PS_PIPE_CMDLETS = (
-    "select-object",
-    "sort-object",
-    "where-object",
-    "format-table",
-    "format-list",
-    "select",
-    "sort",
-    "where",
-    "ft",
-    "fl",
-)
+
+_MULTI_TOKEN_PREFIX_TOOLS = frozenset({"npm", "pnpm", "yarn", "cargo", "git"})
+
+_SAFE_PS_PIPE_STAGES = frozenset({
+    "select-object", "select",
+    "sort-object", "sort",
+    "format-table", "ft",
+    "format-list", "fl",
+    "where-object", "where",
+})
+_PS_UNSAFE_STAGE_CHARS = frozenset({"(", ")", "{", "}", "@", "$", '"', "'"})
 
 
-def _has_shell_control(command: str, *, allow_pipe: bool = False) -> bool:
-    """Returns True if command contains shell control, chaining, substitution, or escape tokens."""
-    if not command:
+@dataclass(frozen=True)
+class _ParsedCommand:
+    ok: bool
+    stages: Tuple[Tuple[str, ...], ...] = ()
+    reason: str = ""
+
+
+def _parse_terminal_command(command: str, *, allow_pipes: bool = False) -> _ParsedCommand:
+    """Fail-closed tokenizer for CMD/PowerShell commands used by policy & prefix checks."""
+    if not isinstance(command, str):
+        return _ParsedCommand(ok=False, reason="Non-string terminal command.")
+
+    for ch in command:
+        code = ord(ch)
+        if code < 0x20 or code == 0x7F or ch in _UNICODE_LINE_SEPS:
+            return _ParsedCommand(ok=False, reason="Control or newline characters are not permitted.")
+
+    cmd = command.strip()
+    if not cmd:
+        return _ParsedCommand(ok=False, reason="Empty terminal command.")
+
+    for ch in cmd:
+        if ch in _FORBIDDEN_SINGLE_CHARS:
+            return _ParsedCommand(ok=False, reason=f"Disallowed shell metacharacter '{ch}'.")
+    for seq in _FORBIDDEN_MULTI_TOKENS:
+        if seq in cmd:
+            return _ParsedCommand(ok=False, reason=f"Disallowed shell operator '{seq}'.")
+
+    if not allow_pipes and "|" in cmd:
+        return _ParsedCommand(ok=False, reason="Pipe operator '|' is not permitted.")
+
+    stages: List[Tuple[str, ...]] = []
+    cur_stage: List[str] = []
+    cur_tok: List[str] = []
+    tok_started = False
+    in_quote: Optional[str] = None
+
+    for ch in cmd:
+        if in_quote is not None:
+            if ch == in_quote:
+                in_quote = None
+            else:
+                cur_tok.append(ch)
+            continue
+
+        if ch in ('"', "'"):
+            in_quote = ch
+            tok_started = True
+        elif ch == "|":
+            if tok_started:
+                cur_stage.append("".join(cur_tok))
+                cur_tok = []
+                tok_started = False
+            if not cur_stage:
+                return _ParsedCommand(ok=False, reason="Empty pipeline stage.")
+            stages.append(tuple(cur_stage))
+            cur_stage = []
+        elif ch == " ":
+            if tok_started:
+                cur_stage.append("".join(cur_tok))
+                cur_tok = []
+                tok_started = False
+        else:
+            cur_tok.append(ch)
+            tok_started = True
+
+    if in_quote is not None:
+        return _ParsedCommand(ok=False, reason="Unclosed quote in command.")
+    if tok_started:
+        cur_stage.append("".join(cur_tok))
+    if not cur_stage:
+        return _ParsedCommand(ok=False, reason="Empty pipeline stage.")
+    stages.append(tuple(cur_stage))
+
+    if not allow_pipes and len(stages) > 1:
+        return _ParsedCommand(ok=False, reason="Pipelines are not permitted.")
+
+    return _ParsedCommand(ok=True, stages=tuple(stages))
+
+
+def _normalize_exe_stem(token: str) -> str:
+    raw = (token or "").strip().strip("\"'").rstrip(".")
+    base = raw.replace("\\", "/").rsplit("/", 1)[-1].lower()
+    for ext in (".exe", ".cmd", ".bat", ".com", ".ps1"):
+        if base.endswith(ext):
+            return base[: -len(ext)].rstrip(".")
+    return base
+
+
+def _is_safe_ps_readonly_stage(stage: Tuple[str, ...], *, is_first: bool) -> bool:
+    if not stage:
         return False
-    if any((ord(ch) < 32 and ch != "\t") or ord(ch) == 127 for ch in command):
-        return True
-    if allow_pipe:
-        return "||" in command or any(tok in command for tok in _CHAIN_TOKENS_NO_PIPE)
-    return any(tok in command for tok in _CHAIN_TOKENS)
-
-
-def _matches_cmdlet_prefix(stage_lower: str, prefixes: Tuple[str, ...]) -> bool:
-    """Checks that a PowerShell stage starts with an allowlisted cmdlet at a whitespace/EOS boundary."""
-    return any(
-        stage_lower == p or stage_lower.startswith(p + " ") or stage_lower.startswith(p + "\t")
-        for p in prefixes
-    )
-
-
-def _is_safe_ps_readonly_pipeline(cmd: str) -> bool:
-    """Validates a PowerShell command and every downstream pipe stage against read-only allowlists."""
-    stages = [part.strip() for part in cmd.split("|")]
-    if not stages or any(not stage for stage in stages):
-        return False
-    for stage in stages:
-        if any(ch in stage for ch in _PS_STAGE_FORBIDDEN_CHARS):
+    cmdlet = stage[0].lower()
+    if is_first:
+        if cmdlet not in _SAFE_PS_PREFIXES:
             return False
-    if not _matches_cmdlet_prefix(stages[0].lower(), _SAFE_PS_PREFIXES):
-        return False
-    for stage in stages[1:]:
-        if not _matches_cmdlet_prefix(stage.lower(), _SAFE_PS_PIPE_CMDLETS):
+    else:
+        if cmdlet not in _SAFE_PS_PIPE_STAGES:
             return False
+    for tok in stage:
+        if any(ch in _PS_UNSAFE_STAGE_CHARS for ch in tok):
+            return False
+    if not is_first and cmdlet in ("where-object", "where"):
+        for arg in stage[1:]:
+            if arg.lower().startswith("-filter"):
+                return False
     return True
 
 _SESSION_ALLOW_LOCK = threading.Lock()
@@ -219,7 +278,7 @@ def inspect_loopback_web_preview(url: str, timeout: float = 2.5) -> Dict[str, An
 # Strictly blocked catastrophic / credential-extraction / remote-cradle patterns
 _CATASTROPHIC_PATTERNS = (
     re.compile(r"(?i)\bnetsh\b.*\bkey\s*=\s*clear\b"),
-    re.compile(r"(?i)\b(?:format|diskpart|bcdedit)\b"),
+    re.compile(r"(?i)\b(?:format(?!-(?:table|list)\b)|diskpart|bcdedit)\b"),
     re.compile(r"(?i)\bcipher\s+/w\b"),
     re.compile(r"(?i)\breg\s+(?:save|export)\s+hklm\\(?:sam|security|system)\b"),
     re.compile(r"(?i)(?:iex|invoke-expression)\s*\(.*(?:iwr|invoke-webrequest|curl|wget|net\.webclient)"),
@@ -374,37 +433,37 @@ def _norm_cwd_key(cwd: Optional[str]) -> str:
 
 def extract_permission_prefix(command: str) -> str:
     """Extracts a narrow non-chained prefix (e.g. 'npm run dev', 'pytest') for session approval."""
-    raw = command or ""
-    cmd = raw.strip()
-    if not cmd or _has_shell_control(raw):
+    parsed = _parse_terminal_command(command, allow_pipes=False)
+    if not parsed.ok or len(parsed.stages) != 1:
         return ""
-    try:
-        parts = shlex.split(cmd, posix=False)
-    except ValueError:
-        return ""
+    parts = parsed.stages[0]
     if not parts:
         return ""
-    head_raw = parts[0].strip().strip("\"'").rstrip(".")
-    head_base = head_raw.replace("\\", "/").rsplit("/", 1)[-1].lower()
-    head_stem = head_base
-    for ext in (".exe", ".cmd", ".bat", ".com", ".ps1"):
-        if head_base.endswith(ext):
-            head_stem = head_base[: -len(ext)].rstrip(".")
-            break
+    head_stem = _normalize_exe_stem(parts[0])
     if not head_stem:
         return ""
+
     if _PYTHONW_INTERPRETER_RE.fullmatch(head_stem):
         return ""
+
     if _PYTHON_INTERPRETER_RE.fullmatch(head_stem):
         if len(parts) >= 3 and parts[1] == "-m" and parts[2].lower() in _SAFE_PYTHON_MODULES:
             return f"{head_stem} -m {parts[2].lower()}"
         return ""
+
     if head_stem in _DISALLOWED_SESSION_INTERPRETERS_AND_SHELLS:
         return ""
-    if head_stem in ("npm", "pnpm", "yarn", "cargo", "git") and len(parts) >= 2:
-        if len(parts) >= 3 and parts[1].lower() == "run":
-            return f"{head_stem} run {parts[2].lower()}"
-        return f"{head_stem} {parts[1].lower()}"
+
+    if head_stem in _MULTI_TOKEN_PREFIX_TOOLS:
+        if len(parts) < 2:
+            return ""
+        sub = parts[1].lower()
+        if sub == "run":
+            if len(parts) >= 3 and not parts[2].startswith("-"):
+                return f"{head_stem} run {parts[2].lower()}"
+            return ""
+        return f"{head_stem} {sub}"
+
     return head_stem
 
 
@@ -446,39 +505,56 @@ def clear_session_allowlist(cwd: Optional[str] = None) -> None:
 
 
 def is_dev_server_command(command: str) -> bool:
-    raw = command or ""
-    cmd = raw.strip()
-    if not cmd or _has_shell_control(raw):
+    parsed = _parse_terminal_command(command, allow_pipes=False)
+    if not parsed.ok or len(parsed.stages) != 1:
         return False
-    return bool(_DEV_SERVER_RE.search(cmd))
+    canonical = " ".join(parsed.stages[0])
+    return bool(_DEV_SERVER_RE.search(canonical))
 
 
 def assess_terminal_command(shell_kind: str, command: str, cwd: Optional[str] = None) -> Tuple[str, str]:
     """Returns ('blocked'|'readonly'|'session_allowed'|'confirm_required', reason)."""
-    raw = command or ""
-    cmd = raw.strip()
+    raw_cmd = command if isinstance(command, str) else ""
+    cmd = raw_cmd.strip()
     if not cmd:
         return "blocked", "Empty terminal command."
     for pat in _CATASTROPHIC_PATTERNS:
-        if pat.search(cmd):
+        if pat.search(raw_cmd):
             return "blocked", f"Blocked unsafe system or credential-extraction command pattern ({pat.pattern[:48]})."
 
-    low = cmd.lower()
-    if not _has_shell_control(raw, allow_pipe=False):
-        if any(
-            low == p or (low.startswith(p + " ") and bool(_SAFE_CMD_ARGS_RE.fullmatch(cmd[len(p):])))
-            for p in _SAFE_CMD_EXACT_PREFIXES
+    is_ps = (shell_kind or "").lower() == "powershell"
+    parsed = _parse_terminal_command(raw_cmd, allow_pipes=is_ps)
+    if not parsed.ok:
+        return "confirm_required", f"Command requires user approval ({parsed.reason})"
+
+    has_quotes = ('"' in raw_cmd) or ("'" in raw_cmd)
+    if len(parsed.stages) == 1:
+        stage0 = parsed.stages[0]
+        canonical = " ".join(stage0).lower()
+        has_grouping = any(ch in tok for tok in stage0 for ch in ("(", ")"))
+        if (
+            not has_grouping
+            and not has_quotes
+            and any(
+                canonical == p
+                or (
+                    canonical.startswith(p + " ")
+                    and bool(_SAFE_CMD_ARGS_RE.fullmatch(canonical[len(p):]))
+                )
+                for p in _SAFE_CMD_EXACT_PREFIXES
+            )
         ):
             return "readonly", "Allowlisted read-only diagnostic command."
-        if _is_safe_git_readonly_command(cmd):
+        if not has_grouping and not has_quotes and _is_safe_git_readonly_command(cmd):
             return "readonly", "Allowlisted read-only git diagnostic command."
-        if shell_kind == "powershell" and _is_safe_ps_readonly_pipeline(cmd):
+        if is_ps and not has_quotes and _is_safe_ps_readonly_stage(stage0, is_first=True):
             return "readonly", "Read-only PowerShell Get-* cmdlet."
-        if is_session_allowed(shell_kind, raw, cwd=cwd):
+        if is_session_allowed(shell_kind, raw_cmd, cwd=cwd):
             return "session_allowed", "Approved for this workspace session."
-    elif shell_kind == "powershell" and not _has_shell_control(raw, allow_pipe=True):
-        if _is_safe_ps_readonly_pipeline(cmd):
+    elif is_ps and not has_quotes and _is_safe_ps_readonly_stage(parsed.stages[0], is_first=True):
+        if all(_is_safe_ps_readonly_stage(st, is_first=False) for st in parsed.stages[1:]):
             return "readonly", "Read-only PowerShell inspection pipeline."
+
     return "confirm_required", "Mutating or general terminal execution requires user approval."
 
 
