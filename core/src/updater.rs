@@ -21,6 +21,7 @@ use crate::ed25519;
 pub const MANIFEST: &str = "manifest.json";
 pub const SIGNATURE: &str = "manifest.sig";
 pub const MAX_MANIFEST_BYTES: usize = 1024 * 1024; // 1 MiB
+pub const MAX_SIGNATURE_BYTES: usize = 256;
 
 /// Compile-time embedded trust root generated from `research/trust.json` by `core/build.rs`.
 pub const EMBEDDED_TRUST_JSON: &str =
@@ -233,9 +234,78 @@ pub fn validate_trust_config(trust: &TrustConfig) -> Result<(), UpdaterError> {
     Ok(())
 }
 
+fn read_bounded_regular_file(
+    path: &Path,
+    max_bytes: usize,
+    label: &str,
+) -> Result<Vec<u8>, UpdaterError> {
+    use std::io::Read;
+
+    let sym_meta = fs::symlink_metadata(path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            UpdaterError::new("manifest or signature missing")
+        } else {
+            UpdaterError::new(e.to_string())
+        }
+    })?;
+    if sym_meta.file_type().is_symlink() {
+        return Err(UpdaterError::new(format!("{} cannot be a symlink", label)));
+    }
+    if !sym_meta.file_type().is_file() {
+        return Err(UpdaterError::new(format!(
+            "{} is not a regular file",
+            label
+        )));
+    }
+    if sym_meta.len() > max_bytes as u64 {
+        return Err(UpdaterError::new(format!("{} too large", label)));
+    }
+
+    let file = fs::File::open(path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            UpdaterError::new("manifest or signature missing")
+        } else {
+            UpdaterError::new(e.to_string())
+        }
+    })?;
+    let file_meta = file
+        .metadata()
+        .map_err(|e| UpdaterError::new(e.to_string()))?;
+    if !file_meta.file_type().is_file() {
+        return Err(UpdaterError::new(format!(
+            "{} is not a regular file",
+            label
+        )));
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (file_meta.dev(), file_meta.ino()) != (sym_meta.dev(), sym_meta.ino()) {
+            return Err(UpdaterError::new(format!(
+                "{} replaced during verification",
+                label
+            )));
+        }
+    }
+
+    if file_meta.len() > max_bytes as u64 {
+        return Err(UpdaterError::new(format!("{} too large", label)));
+    }
+
+    let mut buf = Vec::new();
+    file.take((max_bytes + 1) as u64)
+        .read_to_end(&mut buf)
+        .map_err(|e| UpdaterError::new(e.to_string()))?;
+    if buf.len() > max_bytes {
+        return Err(UpdaterError::new(format!("{} too large", label)));
+    }
+    Ok(buf)
+}
+
 /// Verifies `manifest.sig` against `trust` over the exact bytes of `manifest.json`,
-/// rejecting symlinks, oversized manifests, invalid signatures, format mismatches,
-/// Constitution hash mismatches, and empty file maps.
+/// rejecting symlinks, non-regular files, oversized manifests or signatures, invalid
+/// signatures, format mismatches, Constitution hash mismatches, and empty file maps.
 pub fn verify_signed_manifest(
     release_dir: &Path,
     trust: &TrustConfig,
@@ -246,27 +316,8 @@ pub fn verify_signed_manifest(
     let mpath = release_dir.join(MANIFEST);
     let spath = release_dir.join(SIGNATURE);
 
-    let m_sym = fs::symlink_metadata(&mpath)
-        .map_err(|_| UpdaterError::new("manifest or signature missing"))?;
-    let s_sym = fs::symlink_metadata(&spath)
-        .map_err(|_| UpdaterError::new("manifest or signature missing"))?;
-
-    if m_sym.file_type().is_symlink() || s_sym.file_type().is_symlink() {
-        return Err(UpdaterError::new(
-            "symlink in release: manifest or signature",
-        ));
-    }
-
-    if !m_sym.file_type().is_file() || !s_sym.file_type().is_file() {
-        return Err(UpdaterError::new("manifest or signature missing"));
-    }
-
-    if m_sym.len() > MAX_MANIFEST_BYTES as u64 {
-        return Err(UpdaterError::new("manifest too large"));
-    }
-
-    let manifest_bytes = fs::read(&mpath).map_err(|e| UpdaterError::new(e.to_string()))?;
-    let raw_sig = fs::read(&spath).map_err(|e| UpdaterError::new(e.to_string()))?;
+    let manifest_bytes = read_bounded_regular_file(&mpath, MAX_MANIFEST_BYTES, "manifest")?;
+    let raw_sig = read_bounded_regular_file(&spath, MAX_SIGNATURE_BYTES, "signature")?;
 
     let sig_bytes = parse_signature_bytes(&raw_sig)?;
 
@@ -656,5 +707,110 @@ mod tests {
         assert!(res2.is_ok(), "All listed files must pass");
 
         let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    fn make_test_trust_config() -> TrustConfig {
+        TrustConfig {
+            constitution_sha256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                .to_string(),
+            keys: vec![TrustKey {
+                id: "k1".to_string(),
+                public_hex: "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+                    .to_string(),
+                revoked: false,
+            }],
+        }
+    }
+
+    #[test]
+    fn test_verify_release_rejects_oversized_signature() {
+        let temp_dir =
+            std::env::temp_dir().join(format!("pai_test_oversized_sig_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&temp_dir);
+        fs::create_dir_all(&temp_dir).unwrap();
+
+        fs::write(temp_dir.join(MANIFEST), b"{}").unwrap();
+        fs::write(
+            temp_dir.join(SIGNATURE),
+            vec![b'a'; MAX_SIGNATURE_BYTES + 1],
+        )
+        .unwrap();
+
+        let trust = make_test_trust_config();
+        let err = verify_release(&temp_dir, &trust, "pai-core", false, None).unwrap_err();
+        assert!(
+            err.0.contains("signature too large"),
+            "unexpected error: {}",
+            err.0
+        );
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_verify_release_rejects_oversized_manifest() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "pai_test_oversized_manifest_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&temp_dir);
+        fs::create_dir_all(&temp_dir).unwrap();
+
+        fs::write(temp_dir.join(MANIFEST), vec![b' '; MAX_MANIFEST_BYTES + 1]).unwrap();
+        fs::write(temp_dir.join(SIGNATURE), [0u8; 64]).unwrap();
+
+        let trust = make_test_trust_config();
+        let err = verify_release(&temp_dir, &trust, "pai-core", false, None).unwrap_err();
+        assert!(
+            err.0.contains("manifest too large"),
+            "unexpected error: {}",
+            err.0
+        );
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_verify_release_rejects_symlinked_manifest_and_signature() {
+        use std::os::unix::fs::symlink;
+
+        let base_dir =
+            std::env::temp_dir().join(format!("pai_test_symlink_meta_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base_dir);
+        let rel_manifest_link = base_dir.join("rel_manifest_link");
+        let rel_sig_link = base_dir.join("rel_sig_link");
+        fs::create_dir_all(&rel_manifest_link).unwrap();
+        fs::create_dir_all(&rel_sig_link).unwrap();
+
+        let outside_manifest = base_dir.join("outside_manifest.json");
+        let outside_sig = base_dir.join("outside_manifest.sig");
+        fs::write(&outside_manifest, b"{}").unwrap();
+        fs::write(&outside_sig, [0u8; 64]).unwrap();
+
+        symlink(&outside_manifest, rel_manifest_link.join(MANIFEST)).unwrap();
+        fs::write(rel_manifest_link.join(SIGNATURE), [0u8; 64]).unwrap();
+
+        fs::write(rel_sig_link.join(MANIFEST), b"{}").unwrap();
+        symlink(&outside_sig, rel_sig_link.join(SIGNATURE)).unwrap();
+
+        let trust = make_test_trust_config();
+
+        let err_m =
+            verify_release(&rel_manifest_link, &trust, "pai-core", false, None).unwrap_err();
+        assert!(
+            err_m.0.contains("symlink"),
+            "expected symlink error for manifest, got: {}",
+            err_m.0
+        );
+
+        let err_s = verify_release(&rel_sig_link, &trust, "pai-core", false, None).unwrap_err();
+        assert!(
+            err_s.0.contains("symlink"),
+            "expected symlink error for signature, got: {}",
+            err_s.0
+        );
+
+        let _ = fs::remove_dir_all(&base_dir);
     }
 }
