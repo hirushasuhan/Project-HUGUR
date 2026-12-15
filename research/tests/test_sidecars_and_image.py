@@ -491,7 +491,13 @@ class TestTernaryBonsaiAndImageGeneration(unittest.TestCase):
 
         # 2. 64-layer fit calculation & streaming FLUX peak calibration (~5.5 GB vs 11.5 GB)
         snap = {"avail_ram_mb": 2000.0, "budget": SimpleNamespace(compute_tier="BALANCED")}
+        flux_deep_snap = {
+            "cpu": {"physical_cores": 8, "logical_cores": 16},
+            "memory": {"avail_phys_mb": 3000.0, "commit_total_mb": 10000.0, "commit_limit_mb": 24000.0},
+            "gpu": {"gpus": [{"name": "Test GPU 6GB", "vram_free_mb": 6141.0, "vram_total_mb": 6141.0}]},
+        }
         with patch.object(local_sidecars.hardware_telemetry.HardwareTelemetry, "get_system_snapshot", return_value=snap), \
+             patch.object(local_sidecars.hardware_deep_probe, "get_deep_hardware_snapshot", return_value=flux_deep_snap), \
              patch.object(local_sidecars, "_detect_nvidia_vram_mb", return_value=6141):
             fit_27b = local_sidecars.assess_model_hardware_fit("ternary-bonsai-2.5-27b-q2_0", 7.15)
             self.assertGreaterEqual(fit_27b.recommended_gpu_layers, 40)
@@ -828,6 +834,74 @@ class TestTernaryBonsaiAndImageGeneration(unittest.TestCase):
                 ok_sd_ok, uri_sd, _, _ = cloud_ai.generate_image_cloud("a cat", model="sd-local")
                 self.assertTrue(ok_sd_ok)
                 self.assertEqual(uri_sd, f"data:image/png;base64,{png_1x1_b64}")
+
+    def test_runtime_admission_fails_closed_on_probe_and_solver_exceptions(self) -> None:
+        required_keys = (
+            "allowed",
+            "tier",
+            "fit_mode",
+            "recommended_gpu_layers",
+            "recommended_ctx_size",
+            "avail_ram_mb",
+            "vram_mb",
+            "reason",
+        )
+        plenty_snap = {"avail_ram_mb": 16384.0, "budget": SimpleNamespace(compute_tier="HIGH")}
+
+        # 1. Probe exception must fail closed, log a warning, and never invoke the coarse legacy fallback
+        with patch.dict(os.environ, {"HUGUR_KV_PHYSICS_ADMISSION": "1"}), \
+             patch.object(local_sidecars.hardware_telemetry.HardwareTelemetry, "get_system_snapshot", return_value=plenty_snap), \
+             patch.object(local_sidecars.hardware_deep_probe, "get_deep_hardware_snapshot", side_effect=RuntimeError("probe boom")), \
+             patch.object(local_sidecars, "assess_model_hardware_fit") as mock_legacy_fit, \
+             patch.object(local_sidecars, "_detect_nvidia_vram_mb", return_value=8192), \
+             self.assertLogs(local_sidecars._log, level="WARNING") as cm:
+            adm = local_sidecars.check_runtime_admission("qwen3-8b", 4.8)
+            self.assertFalse(adm["allowed"])
+            self.assertEqual(adm["fit_mode"], "LOW_HEADROOM_WARN")
+            self.assertEqual(adm["tier"], "HIGH")
+            for k in required_keys:
+                self.assertIn(k, adm)
+            self.assertIn("probe boom", adm["reason"])
+            mock_legacy_fit.assert_not_called()
+            self.assertTrue(any("probe boom" in msg for msg in cm.output))
+
+        # 2. Solver exception must also fail closed, log a warning, and skip the coarse fallback
+        valid_deep = {
+            "cpu": {"physical_cores": 8, "logical_cores": 16},
+            "memory": {"avail_phys_mb": 16384.0, "commit_total_mb": 4000.0, "commit_limit_mb": 32000.0},
+            "gpu": {"gpus": [{"name": "Test GPU", "vram_free_mb": 8192.0, "vram_total_mb": 8192.0}]},
+        }
+        with patch.dict(os.environ, {"HUGUR_KV_PHYSICS_ADMISSION": "1"}), \
+             patch.object(local_sidecars.hardware_telemetry.HardwareTelemetry, "get_system_snapshot", return_value=plenty_snap), \
+             patch.object(local_sidecars.hardware_deep_probe, "get_deep_hardware_snapshot", return_value=valid_deep), \
+             patch.object(local_sidecars.model_resource_manager, "solve_optimal_runtime_profile", side_effect=ValueError("solver boom")), \
+             patch.object(local_sidecars, "assess_model_hardware_fit") as mock_legacy_fit, \
+             patch.object(local_sidecars, "_detect_nvidia_vram_mb", return_value=8192), \
+             self.assertLogs(local_sidecars._log, level="WARNING") as cm:
+            adm = local_sidecars.check_runtime_admission("qwen3-8b", 4.8)
+            self.assertFalse(adm["allowed"])
+            self.assertEqual(adm["fit_mode"], "LOW_HEADROOM_WARN")
+            for k in required_keys:
+                self.assertIn(k, adm)
+            self.assertIn("solver boom", adm["reason"])
+            mock_legacy_fit.assert_not_called()
+            self.assertTrue(any("solver boom" in msg for msg in cm.output))
+
+        # 3. Explicit legacy opt-out (HUGUR_KV_PHYSICS_ADMISSION="0") preserves 0.0 MB RAM without falsy fallback
+        zero_snap = {"avail_ram_mb": 0.0, "budget": SimpleNamespace(compute_tier="COMPRESSED")}
+        fake_fit = SimpleNamespace(
+            fit_mode="CPU_RAM_ONLY",
+            recommended_gpu_layers=0,
+            avail_ram_mb=8192.0,
+            vram_mb=0,
+            advisory="fake",
+        )
+        with patch.dict(os.environ, {"HUGUR_KV_PHYSICS_ADMISSION": "0"}), \
+             patch.object(local_sidecars.hardware_telemetry.HardwareTelemetry, "get_system_snapshot", return_value=zero_snap), \
+             patch.object(local_sidecars, "assess_model_hardware_fit", return_value=fake_fit):
+            adm_legacy = local_sidecars.check_runtime_admission("qwen3-8b", 4.8)
+            self.assertFalse(adm_legacy["allowed"])
+            self.assertEqual(adm_legacy["avail_ram_mb"], 0.0)
 
     def test_admission_preserves_kv_on_gpu_and_llama_server_passes_no_kv_offload(self) -> None:
         # 1. Primary path preserves kv_on_gpu=False from solve_optimal_runtime_profile
