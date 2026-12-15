@@ -2262,10 +2262,11 @@ def load_recommended_catalog(installed_names: Optional[set] = None) -> List[Dict
         installed_names = {m["name"].lower() for m in local_models}
 
     sidecar_runtimes = ("llama.cpp", "llama.cpp-ternary", "stable-diffusion.cpp")
-    needs_hw_fit = any(
-        item.get("runtime") in sidecar_runtimes and item.get("size_gb")
-        for item in catalog_list
-    )
+    needs_hw_fit = False
+    for cat_item in catalog_list:
+        if cat_item.get("runtime") in sidecar_runtimes and cat_item.get("size_gb"):
+            needs_hw_fit = True
+            break
     probed_hw: Optional[tuple] = None
     if needs_hw_fit:
         try:
