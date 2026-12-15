@@ -95,6 +95,10 @@ jobs:
               sys.exit(f'FATAL: terminal/desktop security suite failed (run={result.testsRun}, failures={len(result.failures)}, errors={len(result.errors)}, skipped={len(result.skipped)})')
           "
 
+      - name: Run JavaScript MCP App Host CSP Behavioral Tests (T50)
+        run: |
+          node tools/test_mcp_app_host_js.js
+
       - name: Run Shadow BA & BB Gate Tests
         run: |
           python tools/test_shadow_ba_gate.py
@@ -296,6 +300,10 @@ jobs:
           if not result.wasSuccessful() or result.testsRun == 0 or len(result.skipped) > 0:
               sys.exit(f'FATAL: terminal/desktop security suite failed (run={result.testsRun}, failures={len(result.failures)}, errors={len(result.errors)}, skipped={len(result.skipped)})')
           "
+
+      - name: Run JavaScript MCP App Host CSP Behavioral Tests on Linux (T50)
+        run: |
+          node tools/test_mcp_app_host_js.js
 
       - name: Run Shadow BA & BB Gate Tests on Linux
         run: |
