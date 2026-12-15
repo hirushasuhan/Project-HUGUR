@@ -44,6 +44,7 @@ else:
 MANIFEST = "manifest.json"
 SIGNATURE = "manifest.sig"
 MAX_MANIFEST_BYTES = 1024 * 1024
+MAX_SIGNATURE_BYTES = 256
 _VERSION_RE = re.compile(r"\A[0-9]+\.[0-9]+\.[0-9]+\Z")
 _SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 
@@ -68,6 +69,52 @@ def parse_version(v: str) -> Tuple[int, int, int]:
     if any(n > 4294967295 for n in nums):
         raise UpdateRejected(f"bad version '{v}' (exceeds u32)")
     return (nums[0], nums[1], nums[2])
+
+
+def _read_bounded_regular_file(path: str, max_bytes: int, label: str) -> bytes:
+    """Reads a regular non-symlink file with lstat/fstat inode parity and bounded read."""
+    try:
+        pre_lst = os.lstat(path)
+    except FileNotFoundError:
+        raise UpdateRejected("manifest or signature missing")
+    except OSError as exc:
+        raise UpdateRejected(f"cannot inspect {label}: {exc}") from exc
+
+    if stat.S_ISLNK(pre_lst.st_mode):
+        raise UpdateRejected(f"{label} cannot be a symlink")
+    if not stat.S_ISREG(pre_lst.st_mode):
+        raise UpdateRejected(f"{label} is not a regular file")
+    if pre_lst.st_size > max_bytes:
+        raise UpdateRejected(f"{label} too large")
+
+    try:
+        with open(path, "rb") as f:
+            st_handle = os.fstat(f.fileno())
+            if not stat.S_ISREG(st_handle.st_mode):
+                raise UpdateRejected(f"{label} is not a regular file")
+            if (
+                hasattr(st_handle, "st_ino")
+                and hasattr(pre_lst, "st_ino")
+                and pre_lst.st_ino != 0
+            ):
+                if (st_handle.st_dev, st_handle.st_ino) != (
+                    pre_lst.st_dev,
+                    pre_lst.st_ino,
+                ):
+                    raise UpdateRejected(f"{label} replaced during verification")
+            if st_handle.st_size > max_bytes:
+                raise UpdateRejected(f"{label} too large")
+            data = f.read(max_bytes + 1)
+    except UpdateRejected:
+        raise
+    except FileNotFoundError:
+        raise UpdateRejected("manifest or signature missing")
+    except OSError as exc:
+        raise UpdateRejected(f"failed to read {label}: {exc}") from exc
+
+    if len(data) > max_bytes:
+        raise UpdateRejected(f"{label} too large")
+    return data
 
 
 def build_manifest(release_dir: str, product: str, version: str, constitution_sha256: str) -> bytes:
@@ -161,14 +208,8 @@ class Updater:
     # ----------------------------------------------------------- verification
     def _verify_release_py(self, release_dir: str, check_rollback: bool = True) -> VerifiedRelease:
         mpath, spath = os.path.join(release_dir, MANIFEST), os.path.join(release_dir, SIGNATURE)
-        if not (os.path.isfile(mpath) and os.path.isfile(spath)):
-            raise UpdateRejected("manifest or signature missing")
-        if os.path.getsize(mpath) > MAX_MANIFEST_BYTES:
-            raise UpdateRejected("manifest too large")
-        with open(mpath, "rb") as f:
-            manifest_bytes = f.read()
-        with open(spath, "rb") as f:
-            raw_sig = f.read()
+        manifest_bytes = _read_bounded_regular_file(mpath, MAX_MANIFEST_BYTES, "manifest")
+        raw_sig = _read_bounded_regular_file(spath, MAX_SIGNATURE_BYTES, "signature")
         sig = raw_sig  # 64 raw bytes (do NOT strip: a binary signature may end in whitespace-valued bytes)
         if len(raw_sig) != 64:
             try:
@@ -322,10 +363,9 @@ class Updater:
         if pai_core_bridge.is_shadow_compare_enabled():
             content_digest = None
             try:
-                m_path = os.path.join(release_dir, "manifest.json")
-                if os.path.exists(m_path):
-                    with open(m_path, "rb") as mf:
-                        content_digest = hashlib.sha256(mf.read()).hexdigest()
+                m_path = os.path.join(release_dir, MANIFEST)
+                manifest_bytes = _read_bounded_regular_file(m_path, MAX_MANIFEST_BYTES, "manifest")
+                content_digest = hashlib.sha256(manifest_bytes).hexdigest()
             except Exception:
                 pass
             pai_core_bridge.record_shadow_comparison("verify_release", content_digest=content_digest)
