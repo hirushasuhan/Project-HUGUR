@@ -14,11 +14,12 @@ import os
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout, redirect_stderr
-from unittest.mock import MagicMock, patch
+from contextlib import redirect_stderr, redirect_stdout
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _bootstrap  # noqa: F401
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from pai import main, probe_gpu, probe_ollama_server
 
@@ -27,14 +28,23 @@ class TestPaiCLI(unittest.TestCase):
     def test_pai_doctor_text_and_json(self):
         """Verifies `pai doctor` output in standard and JSON mode, including smoke tests."""
         from hardware_telemetry import HardwareTelemetry
+
         real_snap = HardwareTelemetry().get_system_snapshot()
         mock_snap = dict(real_snap)
-        mock_snap["avail_ram_mb"] = max(float(real_snap.get("avail_ram_mb") or 0.0), 8192.0)
-        mock_snap["avail_ram_gb"] = max(float(real_snap.get("avail_ram_gb") or 0.0), 8.0)
-        mock_snap["memory_load_pct"] = min(int(real_snap.get("memory_load_pct") or 50), 50)
+        mock_snap["avail_ram_mb"] = max(
+            float(real_snap.get("avail_ram_mb") or 0.0), 8192.0
+        )
+        mock_snap["avail_ram_gb"] = max(
+            float(real_snap.get("avail_ram_gb") or 0.0), 8.0
+        )
+        mock_snap["memory_load_pct"] = min(
+            int(real_snap.get("memory_load_pct") or 50), 50
+        )
 
-        with patch("pai.HardwareTelemetry.get_system_snapshot", return_value=mock_snap), \
-             patch("sandbox.probe_system_boundary", return_value=(True, "OK")):
+        with (
+            patch("pai.HardwareTelemetry.get_system_snapshot", return_value=mock_snap),
+            patch("sandbox.probe_system_boundary", return_value=(True, "OK")),
+        ):
             # 1. Standard text mode
             f_text = io.StringIO()
             with redirect_stdout(f_text):
@@ -74,15 +84,22 @@ class TestPaiCLI(unittest.TestCase):
     def test_pai_doctor_returns_nonzero_on_failed_check(self):
         """Negative control: `pai doctor` returns exit code 1 if any check (e.g. smoke test) fails."""
         failed_smokes = [
-            {"command": "code", "passed": False, "exit_code": 1, "detail": "Simulated smoke failure"}
+            {
+                "command": "code",
+                "passed": False,
+                "exit_code": 1,
+                "detail": "Simulated smoke failure",
+            }
         ]
         f_json = io.StringIO()
-        with patch("pai._run_doctor_smoke_tests", return_value=failed_smokes), redirect_stdout(f_json):
+        with (
+            patch("pai._run_doctor_smoke_tests", return_value=failed_smokes),
+            redirect_stdout(f_json),
+        ):
             code = main(["doctor", "--json"])
         self.assertEqual(code, 1)
         parsed = json.loads(f_json.getvalue())
         self.assertFalse(parsed["all_passed"])
-
 
     def test_pai_models_list(self):
         """Verifies `pai models list` output in standard and JSON mode."""
@@ -107,6 +124,7 @@ class TestPaiCLI(unittest.TestCase):
     def test_pai_route_and_explain(self):
         """Verifies `pai route` commands."""
         from hardware_telemetry import HardwareBudget
+
         mock_budget = HardwareBudget(
             compute_tier="standard",
             max_context_bytes=16 * 1024 * 1024,
@@ -121,7 +139,9 @@ class TestPaiCLI(unittest.TestCase):
             "telemetry": {},
             "candidates": [],
         }
-        with patch("pai.HardwareTelemetry.get_system_snapshot", return_value=mock_snapshot):
+        with patch(
+            "pai.HardwareTelemetry.get_system_snapshot", return_value=mock_snapshot
+        ):
             # Standard route
             f_out = io.StringIO()
             with redirect_stdout(f_out):
@@ -185,6 +205,7 @@ class TestPaiCLI(unittest.TestCase):
     def test_pai_code_with_user_tests_meaningful(self):
         """pai code --tests with meaningful test file freezes tests and passes stub probe."""
         import tempfile
+
         with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False) as f:
             f.write("from solution import add\nassert add(1, 2) == 3\n")
             test_path = f.name
@@ -204,13 +225,14 @@ class TestPaiCLI(unittest.TestCase):
     def test_pai_code_with_vacuous_tests_rejected(self):
         """pai code --tests with vacuous test file fails closed via stub probe."""
         import tempfile
+
         with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False) as f:
             f.write("def test_v(): assert True\n")
             test_path = f.name
 
         try:
             f_err = io.StringIO()
-            with io.StringIO() as f_out, patch("sys.stderr", f_err):
+            with io.StringIO(), patch("sys.stderr", f_err):
                 code = main(["code", "--tests", test_path])
             self.assertEqual(code, 1)
             self.assertIn("Stub probe failed", f_err.getvalue())
@@ -227,6 +249,7 @@ class TestPaiCLI(unittest.TestCase):
         """
         import shutil
         import tempfile
+
         from hardware_telemetry import HardwareBudget
         from router import ModelRouter
 
@@ -238,7 +261,11 @@ class TestPaiCLI(unittest.TestCase):
             f.write("# Note\nSome content.\n")
         csv_file = os.path.join(tmp, "series.csv")
         with open(csv_file, "w", encoding="utf-8") as f:
-            f.write("date,val\n" + "\n".join(f"2026-01-{i:02d},{100 + i}" for i in range(1, 16)) + "\n")
+            f.write(
+                "date,val\n"
+                + "\n".join(f"2026-01-{i:02d},{100 + i}" for i in range(1, 16))
+                + "\n"
+            )
 
         mock_budget = HardwareBudget(
             compute_tier="BALANCED",
@@ -249,7 +276,11 @@ class TestPaiCLI(unittest.TestCase):
             reasons=[],
             avail_ram_mb=8192.0,
         )
-        mock_snap = {"budget": mock_budget, "avail_ram_mb": 8192.0, "total_ram_gb": 16.0}
+        mock_snap = {
+            "budget": mock_budget,
+            "avail_ram_mb": 8192.0,
+            "total_ram_gb": 16.0,
+        }
         observed_budgets = []
         orig_route = ModelRouter.route
 
@@ -260,7 +291,9 @@ class TestPaiCLI(unittest.TestCase):
         try:
             with (
                 patch("pai.enforce_sandbox_boundary", return_value=None),
-                patch("pai.HardwareTelemetry.get_system_snapshot", return_value=mock_snap),
+                patch(
+                    "pai.HardwareTelemetry.get_system_snapshot", return_value=mock_snap
+                ),
                 patch.object(ModelRouter, "get_live_resident_model", return_value=None),
                 patch.object(ModelRouter, "route", new=spy_route),
                 patch("pai.call_model_generate", return_value="Mocked model output"),
@@ -268,22 +301,38 @@ class TestPaiCLI(unittest.TestCase):
                 for argv in (
                     ["analyze", repo_dir, "--json"],
                     ["docs", doc_file, "--json"],
-                    ["forecast", csv_file, "--horizon", "2", "--question", "Trend?", "--json"],
+                    [
+                        "forecast",
+                        csv_file,
+                        "--horizon",
+                        "2",
+                        "--question",
+                        "Trend?",
+                        "--json",
+                    ],
                     ["chat", "Hello PAI", "--json"],
                 ):
                     buf = io.StringIO()
                     with redirect_stdout(buf):
                         rc = main(argv)
-                    self.assertEqual(rc, 0, f"Subcommand {argv[0]} failed without --model: {buf.getvalue()}")
+                    self.assertEqual(
+                        rc,
+                        0,
+                        f"Subcommand {argv[0]} failed without --model: {buf.getvalue()}",
+                    )
 
             self.assertEqual(len(observed_budgets), 4)
             for cmd_name, b in observed_budgets:
-                self.assertIsNotNone(b, f"Subcommand '{cmd_name}' passed budget=None to router.route")
+                self.assertIsNotNone(
+                    b, f"Subcommand '{cmd_name}' passed budget=None to router.route"
+                )
                 self.assertEqual(b.avail_ram_mb, 8192.0)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
-    def test_all_subcommands_without_model_against_local_stub_server_unmocked_router(self):
+    def test_all_subcommands_without_model_against_local_stub_server_unmocked_router(
+        self,
+    ):
         """
         Phase 1.1 (1): End-to-end integration test running every CLI subcommand
         (`code`, `analyze`, `docs`, `forecast`, `chat`) WITHOUT `--model` and
@@ -345,7 +394,10 @@ class TestPaiCLI(unittest.TestCase):
                 recorded_requests.append(("POST", self.path, body.get("model")))
                 if self.path == "/api/generate":
                     prompt_text = body.get("prompt", "")
-                    if "test engineer" in prompt_text.lower() or "write a python `unittest` test suite" in prompt_text.lower():
+                    if (
+                        "test engineer" in prompt_text.lower()
+                        or "write a python `unittest` test suite" in prompt_text.lower()
+                    ):
                         resp_text = (
                             "import unittest\n"
                             "from solution import add\n\n"
@@ -357,10 +409,16 @@ class TestPaiCLI(unittest.TestCase):
                             "        self.assertEqual(add(10, 25), 35)\n"
                         )
                     elif "add(a: int, b: int)" in prompt_text:
-                        resp_text = "def add(a: int, b: int) -> int:\n    return a + b\n"
+                        resp_text = (
+                            "def add(a: int, b: int) -> int:\n    return a + b\n"
+                        )
                     else:
-                        resp_text = "Stub explanation: point forecasts are 116.00 and 117.00."
-                    raw = json.dumps({"response": resp_text, "done": True}).encode("utf-8")
+                        resp_text = (
+                            "Stub explanation: point forecasts are 116.00 and 117.00."
+                        )
+                    raw = json.dumps({"response": resp_text, "done": True}).encode(
+                        "utf-8"
+                    )
                     self.send_response(200)
                     self.send_header("Content-Type", "application/json")
                     self.send_header("Content-Length", str(len(raw)))
@@ -382,10 +440,16 @@ class TestPaiCLI(unittest.TestCase):
         os.makedirs(repo_dir, exist_ok=True)
         doc_file = os.path.join(repo_dir, "ADR-011-restricted-execution-sandbox.md")
         with open(doc_file, "w", encoding="utf-8") as f:
-            f.write("# ADR-011\nRestricted execution sandbox threat model guarantees.\n")
+            f.write(
+                "# ADR-011\nRestricted execution sandbox threat model guarantees.\n"
+            )
         csv_file = os.path.join(tmp, "series.csv")
         with open(csv_file, "w", encoding="utf-8") as f:
-            f.write("date,val\n" + "\n".join(f"2026-01-{i:02d},{100 + i}" for i in range(1, 16)) + "\n")
+            f.write(
+                "date,val\n"
+                + "\n".join(f"2026-01-{i:02d},{100 + i}" for i in range(1, 16))
+                + "\n"
+            )
 
         old_url = os.environ.get("PAI_MODEL_URL")
         os.environ["PAI_MODEL_URL"] = server_url
@@ -458,10 +522,20 @@ class TestPaiCLI(unittest.TestCase):
                     f"Unmocked subcommand '{name}' failed (rc={rc}): {buf.getvalue()}",
                 )
                 payload = json.loads(buf.getvalue())
-                self.assertTrue(payload.get("success"), f"Subcommand '{name}' payload not success: {payload}")
-                self.assertIsNotNone(payload.get("selected_model"), f"Subcommand '{name}' missing selected_model")
+                self.assertTrue(
+                    payload.get("success"),
+                    f"Subcommand '{name}' payload not success: {payload}",
+                )
+                self.assertIsNotNone(
+                    payload.get("selected_model"),
+                    f"Subcommand '{name}' missing selected_model",
+                )
 
-            post_Endpoints = [r for r in recorded_requests if r[0] == "POST" and r[1] == "/api/generate"]
+            post_Endpoints = [
+                r
+                for r in recorded_requests
+                if r[0] == "POST" and r[1] == "/api/generate"
+            ]
             self.assertGreaterEqual(len(post_Endpoints), 6)
         finally:
             if old_url is None:
@@ -490,14 +564,40 @@ class TestPaiCLI(unittest.TestCase):
                 "naive_mae": 15.0,
             },
             "forecasts": [
-                {"step": 1, "date": "2026-10-01", "point": 355.0, "lower_80": 337.55, "upper_80": 372.45, "lower_95": 328.0, "upper_95": 382.0},
-                {"step": 2, "date": "2026-10-08", "point": 370.0, "lower_80": 352.55, "upper_80": 387.45, "lower_95": 343.0, "upper_95": 397.0},
-                {"step": 3, "date": "2026-10-15", "point": 385.0, "lower_80": 367.55, "upper_80": 402.45, "lower_95": 358.0, "upper_95": 412.0},
+                {
+                    "step": 1,
+                    "date": "2026-10-01",
+                    "point": 355.0,
+                    "lower_80": 337.55,
+                    "upper_80": 372.45,
+                    "lower_95": 328.0,
+                    "upper_95": 382.0,
+                },
+                {
+                    "step": 2,
+                    "date": "2026-10-08",
+                    "point": 370.0,
+                    "lower_80": 352.55,
+                    "upper_80": 387.45,
+                    "lower_95": 343.0,
+                    "upper_95": 397.0,
+                },
+                {
+                    "step": 3,
+                    "date": "2026-10-15",
+                    "point": 385.0,
+                    "lower_80": 367.55,
+                    "upper_80": 402.45,
+                    "lower_95": 358.0,
+                    "upper_95": 412.0,
+                },
             ],
         }
 
         # Case 1: Model confuses 80% CI upper bounds with point forecasts
-        bad_exp = "The forecasted values for the next 3 steps are 372.45, 387.45, and 402.45."
+        bad_exp = (
+            "The forecasted values for the next 3 steps are 372.45, 387.45, and 402.45."
+        )
         chk_bad = verify_forecast_explanation_numbers(bad_exp, report_dict)
         self.assertEqual(chk_bad["label"], MODEL_EXPLANATION_LABEL)
         self.assertFalse(chk_bad["numbers_match_report"])
@@ -531,7 +631,7 @@ class TestPaiCLI(unittest.TestCase):
             self.assertNotIn("Traceback", err)
             self.assertIn("Error: max_file_count must be between 1 and 1000000", err)
             # Exactly one non-empty line
-            lines = [l for l in err.strip().splitlines() if l.strip()]
+            lines = [l for l in err.strip().splitlines() if l.strip()]  # noqa: E741
             self.assertEqual(len(lines), 1)
 
     def test_cli_pai_debug_re_raises_value_error(self):
@@ -550,15 +650,17 @@ class TestPaiCLI(unittest.TestCase):
 
     def test_cli_unrelated_value_error_in_subcommand_not_swallowed_by_main(self):
         """Verifies an unexpected ValueError in another subcommand is not caught/masked by main()."""
-        with patch("pai.cmd_forecast", side_effect=ValueError("internal bug in forecast")):
+        with patch(
+            "pai.cmd_forecast", side_effect=ValueError("internal bug in forecast")
+        ):
             with self.assertRaises(ValueError) as ctx:
                 main(["forecast", "dummy"])
             self.assertEqual(str(ctx.exception), "internal bug in forecast")
 
     def test_cli_missing_binary_clean_one_line_error_analyze_and_docs_exit_2(self):
         """Verifies pai analyze and pai docs catch CoreBridgeUnavailableError with clean 1-line message and exit 2."""
-        from pai_core_bridge import CoreBridgeUnavailableError
         import pai_core_bridge
+        from pai_core_bridge import CoreBridgeUnavailableError
 
         with pai_core_bridge.scoped_bridge_flags(
             use_rust_core=True,
@@ -569,7 +671,10 @@ class TestPaiCLI(unittest.TestCase):
                 with open(test_doc, "w") as f:
                     f.write("# Sample Doc\n")
 
-                with patch("pai_core_bridge.find_core_binary", side_effect=CoreBridgeUnavailableError("pai-core binary not found")):
+                with patch(
+                    "pai_core_bridge.find_core_binary",
+                    side_effect=CoreBridgeUnavailableError("pai-core binary not found"),
+                ):
                     # 1. pai analyze
                     f_err1 = io.StringIO()
                     with redirect_stderr(f_err1):
@@ -580,7 +685,7 @@ class TestPaiCLI(unittest.TestCase):
                     self.assertIn("Error: pai-core binary not found", err1)
                     self.assertIn("cargo build --release", err1)
                     self.assertIn("PAI_RUST_FALLBACK_PYTHON=1", err1)
-                    lines1 = [l for l in err1.strip().splitlines() if l.strip()]
+                    lines1 = [l for l in err1.strip().splitlines() if l.strip()]  # noqa: E741
                     self.assertEqual(len(lines1), 1)
 
                     # 2. pai docs
@@ -593,19 +698,22 @@ class TestPaiCLI(unittest.TestCase):
                     self.assertIn("Error: pai-core binary not found", err2)
                     self.assertIn("cargo build --release", err2)
                     self.assertIn("PAI_RUST_FALLBACK_PYTHON=1", err2)
-                    lines2 = [l for l in err2.strip().splitlines() if l.strip()]
+                    lines2 = [l for l in err2.strip().splitlines() if l.strip()]  # noqa: E741
                     self.assertEqual(len(lines2), 1)
 
     def test_cli_missing_binary_doctor_reports_failed_core_bridge_and_continues(self):
         """Verifies pai doctor turns missing binary into a failed core_bridge check and continues remaining checks."""
-        from pai_core_bridge import CoreBridgeUnavailableError
         import pai_core_bridge
+        from pai_core_bridge import CoreBridgeUnavailableError
 
         with pai_core_bridge.scoped_bridge_flags(
             use_rust_core=True,
             fallback_python=False,
         ):
-            with patch("pai_core_bridge.find_core_binary", side_effect=CoreBridgeUnavailableError("pai-core binary not found")):
+            with patch(
+                "pai_core_bridge.find_core_binary",
+                side_effect=CoreBridgeUnavailableError("pai-core binary not found"),
+            ):
                 # 1. JSON mode
                 f_json = io.StringIO()
                 with redirect_stdout(f_json):
@@ -615,7 +723,9 @@ class TestPaiCLI(unittest.TestCase):
                 self.assertFalse(parsed["all_passed"])
 
                 # Verify core_bridge check is marked failed with helpful message
-                cb_check = next(c for c in parsed["checks"] if c["check"] == "core_bridge")
+                cb_check = next(
+                    c for c in parsed["checks"] if c["check"] == "core_bridge"
+                )
                 self.assertFalse(cb_check["passed"])
                 self.assertIn("pai-core binary not found", cb_check["detail"])
                 self.assertIn("cargo build --release", cb_check["detail"])
@@ -647,10 +757,13 @@ class TestPaiCLI(unittest.TestCase):
         falsely reporting pai-core binary not found.
         """
         import pai_core_bridge
+
         with pai_core_bridge.scoped_bridge_flags(use_rust_core=True):
-            with patch("os.path.exists", return_value=True), \
-                 patch("os.path.isdir", return_value=False), \
-                 patch("pai.enforce_sandbox_boundary"):
+            with (
+                patch("os.path.exists", return_value=True),
+                patch("os.path.isdir", return_value=False),
+                patch("pai.enforce_sandbox_boundary"),
+            ):
                 # 1. Text mode
                 f_err = io.StringIO()
                 with redirect_stderr(f_err):
@@ -674,15 +787,19 @@ class TestPaiCLI(unittest.TestCase):
         referencing bridge protocol error rather than missing binary, exiting with code 2.
         """
         from pai_core_bridge import BridgeProtocolError
-        with patch("pai.cmd_analyze", side_effect=BridgeProtocolError("JSON syntax failure")):
+
+        with patch(
+            "pai.cmd_analyze", side_effect=BridgeProtocolError("JSON syntax failure")
+        ):
             f_err = io.StringIO()
             with redirect_stderr(f_err):
                 rc = main(["analyze", "."])
             self.assertEqual(rc, 2)
             err_output = f_err.getvalue()
-            self.assertIn("Error: pai-core bridge protocol error: JSON syntax failure", err_output)
+            self.assertIn(
+                "Error: pai-core bridge protocol error: JSON syntax failure", err_output
+            )
             self.assertNotIn("pai-core binary not found", err_output)
-
 
     def test_pai_doctor_json_shadow_telemetry_granular_operations(self):
         """
@@ -691,29 +808,51 @@ class TestPaiCLI(unittest.TestCase):
         """
         import tempfile
         from pathlib import Path
-        import pai_core_bridge
+
         with tempfile.TemporaryDirectory() as td:
             log_path = Path(td) / "test_shadow.jsonl"
             records = [
                 {"timestamp": 1700000000.0, "type": "comparison", "op": "ingest_file"},
                 {"timestamp": 1700000100.0, "type": "comparison", "op": "ingest_file"},
-                {"timestamp": 1700000200.0, "type": "comparison", "op": "ingest_folder"},
-                {"timestamp": 1700000300.0, "type": "discrepancy", "op": "ingest_file", "detail": "test mismatch"},
+                {
+                    "timestamp": 1700000200.0,
+                    "type": "comparison",
+                    "op": "ingest_folder",
+                },
+                {
+                    "timestamp": 1700000300.0,
+                    "type": "discrepancy",
+                    "op": "ingest_file",
+                    "detail": "test mismatch",
+                },
             ]
             with open(log_path, "w", encoding="utf-8") as f:
                 for r in records:
                     f.write(json.dumps(r) + "\n")
 
             from hardware_telemetry import HardwareTelemetry
+
             real_snap = HardwareTelemetry().get_system_snapshot()
             mock_snap = dict(real_snap)
-            mock_snap["avail_ram_mb"] = max(float(real_snap.get("avail_ram_mb") or 0.0), 8192.0)
-            mock_snap["avail_ram_gb"] = max(float(real_snap.get("avail_ram_gb") or 0.0), 8.0)
-            mock_snap["memory_load_pct"] = min(int(real_snap.get("memory_load_pct") or 50), 50)
+            mock_snap["avail_ram_mb"] = max(
+                float(real_snap.get("avail_ram_mb") or 0.0), 8192.0
+            )
+            mock_snap["avail_ram_gb"] = max(
+                float(real_snap.get("avail_ram_gb") or 0.0), 8.0
+            )
+            mock_snap["memory_load_pct"] = min(
+                int(real_snap.get("memory_load_pct") or 50), 50
+            )
 
-            with patch("pai_core_bridge._get_discrepancy_log_path", return_value=log_path), \
-                 patch("sandbox.probe_system_boundary", return_value=(True, "OK")), \
-                 patch("pai.HardwareTelemetry.get_system_snapshot", return_value=mock_snap):
+            with (
+                patch(
+                    "pai_core_bridge._get_discrepancy_log_path", return_value=log_path
+                ),
+                patch("sandbox.probe_system_boundary", return_value=(True, "OK")),
+                patch(
+                    "pai.HardwareTelemetry.get_system_snapshot", return_value=mock_snap
+                ),
+            ):
                 f_json = io.StringIO()
                 with redirect_stdout(f_json):
                     rc = main(["doctor", "--skip-smoke", "--json"])
@@ -754,6 +893,7 @@ class TestPaiCLI(unittest.TestCase):
         and never erroneously tagged with source='cli' (which would inflate organic counts).
         """
         from pathlib import Path
+
         from hardware_telemetry import HardwareTelemetry
 
         snapshot = HardwareTelemetry().get_system_snapshot()
@@ -767,22 +907,31 @@ class TestPaiCLI(unittest.TestCase):
             }
             output = io.StringIO()
             import pai_core_bridge
-            with patch.dict(os.environ, env), patch.object(
-                pai_core_bridge, "PAI_USE_RUST_CORE", True
-            ), patch(
-                "pai.HardwareTelemetry.get_system_snapshot", return_value=snapshot
-            ), redirect_stdout(output):
+
+            with (
+                patch.dict(os.environ, env),
+                patch.object(pai_core_bridge, "PAI_USE_RUST_CORE", True),
+                patch(
+                    "pai.HardwareTelemetry.get_system_snapshot", return_value=snapshot
+                ),
+                redirect_stdout(output),
+            ):
                 os.environ.pop("PAI_TELEMETRY_DRIVER", None)
                 os.environ.pop("PAI_TELEMETRY_SOURCE", None)
                 rc = main(["doctor", "--json"])
             self.assertEqual(rc, 0, json.loads(output.getvalue())["checks"])
-            records = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+            records = [
+                json.loads(line)
+                for line in log_path.read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
             self.assertTrue(records, "Expected smoke test comparisons to be logged")
             self.assertEqual({record.get("source") for record in records}, {"doctor"})
 
     def test_hugur_cli_entrypoint_help(self):
         """Verifies hugur.py entrypoint renders HUGUR AI help while preserving pai fallback."""
         import hugur
+
         buf = io.StringIO()
         with redirect_stdout(buf):
             with self.assertRaises(SystemExit) as cm:
@@ -797,7 +946,9 @@ class TestPaiCLI(unittest.TestCase):
         out_buf = io.StringIO()
         err_buf = io.StringIO()
         with (
-            patch("sandbox.probe_system_boundary", return_value=(False, "bwrap not found")),
+            patch(
+                "sandbox.probe_system_boundary", return_value=(False, "bwrap not found")
+            ),
             redirect_stdout(out_buf),
             redirect_stderr(err_buf),
         ):
@@ -814,7 +965,10 @@ class TestPaiCLI(unittest.TestCase):
             err_buf = io.StringIO()
             with (
                 patch("sandbox.is_sandbox_supported", return_value=True),
-                patch("sandbox.probe_system_boundary", return_value=(False, "bwrap executable not found")),
+                patch(
+                    "sandbox.probe_system_boundary",
+                    return_value=(False, "bwrap executable not found"),
+                ),
                 redirect_stdout(out_buf),
                 redirect_stderr(err_buf),
             ):
@@ -835,7 +989,10 @@ class TestPaiCLI(unittest.TestCase):
             err_buf = io.StringIO()
             with (
                 patch("sandbox.is_sandbox_supported", return_value=True),
-                patch("sandbox.probe_system_boundary", return_value=(False, "bwrap executable not found")),
+                patch(
+                    "sandbox.probe_system_boundary",
+                    return_value=(False, "bwrap executable not found"),
+                ),
                 redirect_stdout(out_buf),
                 redirect_stderr(err_buf),
             ):
@@ -885,15 +1042,24 @@ class TestPaiCLI(unittest.TestCase):
 
         real_snap = HardwareTelemetry().get_system_snapshot()
         mock_snap = dict(real_snap)
-        mock_snap["avail_ram_mb"] = max(float(real_snap.get("avail_ram_mb") or 0.0), 8192.0)
-        mock_snap["avail_ram_gb"] = max(float(real_snap.get("avail_ram_gb") or 0.0), 8.0)
-        mock_snap["memory_load_pct"] = min(int(real_snap.get("memory_load_pct") or 50), 50)
+        mock_snap["avail_ram_mb"] = max(
+            float(real_snap.get("avail_ram_mb") or 0.0), 8192.0
+        )
+        mock_snap["avail_ram_gb"] = max(
+            float(real_snap.get("avail_ram_gb") or 0.0), 8.0
+        )
+        mock_snap["memory_load_pct"] = min(
+            int(real_snap.get("memory_load_pct") or 50), 50
+        )
 
         with (
             patch("pai.HardwareTelemetry.get_system_snapshot", return_value=mock_snap),
             patch("sandbox.is_sandbox_supported", return_value=True),
             patch("sandbox.probe_system_boundary", return_value=(True, "OK")),
-            patch("pai_core_bridge.get_bridge_mode", side_effect=RuntimeError("bridge mode probe failed")),
+            patch(
+                "pai_core_bridge.get_bridge_mode",
+                side_effect=RuntimeError("bridge mode probe failed"),
+            ),
         ):
             # 1. Text mode
             f_text = io.StringIO()
@@ -911,9 +1077,13 @@ class TestPaiCLI(unittest.TestCase):
             self.assertEqual(code_json, 0)
             parsed = json.loads(f_json.getvalue())
             self.assertEqual(parsed["bridge_mode"], "unknown")
-            shadow_checks = [c for c in parsed["checks"] if c["check"] == "core_bridge_shadow"]
+            shadow_checks = [
+                c for c in parsed["checks"] if c["check"] == "core_bridge_shadow"
+            ]
             self.assertEqual(len(shadow_checks), 1)
-            self.assertIn("Not evaluated: bridge mode probe failed", shadow_checks[0]["detail"])
+            self.assertIn(
+                "Not evaluated: bridge mode probe failed", shadow_checks[0]["detail"]
+            )
 
     def test_call_model_generate_num_ctx_selection(self):
         """Regression: call_model_generate must check > 6000 before > 2000 so 16384 num_ctx is reachable."""
@@ -966,11 +1136,13 @@ class TestPaiCLI(unittest.TestCase):
         # <= 2000 chars without keywords -> num_ctx omitted
         self.assertNotIn("num_ctx", _invoke("hello world"))
         # PAI_NUM_CTX env override respected in both branches
-        self.assertEqual(_invoke("a" * 6500, env_override="32768").get("num_ctx"), 32768)
-        self.assertEqual(_invoke("a" * 2500, env_override="12288").get("num_ctx"), 12288)
+        self.assertEqual(
+            _invoke("a" * 6500, env_override="32768").get("num_ctx"), 32768
+        )
+        self.assertEqual(
+            _invoke("a" * 2500, env_override="12288").get("num_ctx"), 12288
+        )
 
 
 if __name__ == "__main__":
     unittest.main()
-
-

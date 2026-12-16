@@ -14,7 +14,6 @@ Security & Boundaries:
 
 from __future__ import annotations
 
-from contextlib import contextmanager
 import html
 import json
 import os
@@ -22,6 +21,7 @@ import re
 import secrets
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Tuple
@@ -40,9 +40,17 @@ else:
         fcntl = None
 
 try:
-    from ingest import sanitize_text_content, scan_secret_content, wrap_untrusted_envelope
+    from ingest import (
+        sanitize_text_content,
+        scan_secret_content,
+        wrap_untrusted_envelope,
+    )
 except ModuleNotFoundError:
-    from research.ingest import sanitize_text_content, scan_secret_content, wrap_untrusted_envelope
+    from research.ingest import (
+        sanitize_text_content,
+        scan_secret_content,
+        wrap_untrusted_envelope,
+    )
 
 VALID_MEMORY_TYPES = ("user", "feedback", "project", "reference")
 
@@ -103,7 +111,9 @@ class AutoMemoryManager:
 
     def _file_for_type(self, mem_type: str) -> Path:
         if mem_type not in VALID_MEMORY_TYPES:
-            raise ValueError(f"Invalid memory type '{mem_type}'. Must be one of {VALID_MEMORY_TYPES}")
+            raise ValueError(
+                f"Invalid memory type '{mem_type}'. Must be one of {VALID_MEMORY_TYPES}"
+            )
         return self.base_dir / f"{mem_type}.json"
 
     def _lock_file_for_type(self, mem_type: str) -> Path:
@@ -163,7 +173,9 @@ class AutoMemoryManager:
                         pass
                 os.close(lock_fd)
 
-    def _read_type_file(self, mem_type: str, strict: bool = False) -> Dict[str, Dict[str, Any]]:
+    def _read_type_file(
+        self, mem_type: str, strict: bool = False
+    ) -> Dict[str, Dict[str, Any]]:
         target_f = self._file_for_type(mem_type)
         try:
             raw = target_f.read_text(encoding="utf-8")
@@ -185,7 +197,9 @@ class AutoMemoryManager:
             return {}
         if not isinstance(data, dict):
             if strict:
-                raise ValueError(f"Corrupt memory file '{target_f.name}': expected JSON object.")
+                raise ValueError(
+                    f"Corrupt memory file '{target_f.name}': expected JSON object."
+                )
             return {}
         return data
 
@@ -193,7 +207,10 @@ class AutoMemoryManager:
         target_f = self._file_for_type(mem_type)
         target_f.parent.mkdir(parents=True, exist_ok=True)
         payload = json.dumps(data, indent=2, ensure_ascii=False)
-        tmp_path = target_f.parent / f".{target_f.name}.{os.getpid()}.{secrets.token_hex(6)}.tmp"
+        tmp_path = (
+            target_f.parent
+            / f".{target_f.name}.{os.getpid()}.{secrets.token_hex(6)}.tmp"
+        )
         flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
         fd = os.open(str(tmp_path), flags, 0o600)
         try:
@@ -232,13 +249,17 @@ class AutoMemoryManager:
         clean_content = (content or "").strip()
         secret_label = scan_secret_content(clean_content)
         if secret_label is not None:
-            raise ValueError(f"Memory entry rejected: detected sensitive secret ({secret_label}).")
+            raise ValueError(
+                f"Memory entry rejected: detected sensitive secret ({secret_label})."
+            )
 
         clean_tags = [str(t) for t in (tags or [])]
         for tag in clean_tags:
             tag_secret = scan_secret_content(tag)
             if tag_secret is not None:
-                raise ValueError(f"Memory tag rejected: detected sensitive secret ({tag_secret}).")
+                raise ValueError(
+                    f"Memory tag rejected: detected sensitive secret ({tag_secret})."
+                )
 
         with self._type_lock(mem_type):
             records = self._read_type_file(mem_type, strict=True)
@@ -313,7 +334,9 @@ class AutoMemoryManager:
         raw_content = entry.content or ""
         if scan_secret_content(raw_content) is not None:
             raw_content = "[REDACTED_SECRET]"
-        clean_key = sanitize_text_content((entry.key or "").encode("utf-8", errors="replace"))
+        clean_key = sanitize_text_content(
+            (entry.key or "").encode("utf-8", errors="replace")
+        )
         clean_val = sanitize_text_content(raw_content.encode("utf-8", errors="replace"))
         single_key = re.sub(r"[\r\n]+", " ", clean_key).strip()
         single_val = re.sub(r"[\r\n]+", " ", clean_val).strip()
@@ -345,33 +368,56 @@ class AutoMemoryManager:
 
 def detect_memory_intent(user_prompt: str) -> Optional[Tuple[str, str, str]]:
     """Detects explicit user memory directives like:
-      - 'Remember that I am a backend Rust developer' -> ('user', 'role', ...)
-      - 'Don't use semicolons in Python' -> ('feedback', 'no_semicolons', ...)
-      - 'Note that our database port is 5432' -> ('project', 'db_port', ...)
-      - 'Forget what you remember about X' -> None or special trigger
+    - 'Remember that I am a backend Rust developer' -> ('user', 'role', ...)
+    - 'Don't use semicolons in Python' -> ('feedback', 'no_semicolons', ...)
+    - 'Note that our database port is 5432' -> ('project', 'db_port', ...)
+    - 'Forget what you remember about X' -> None or special trigger
     """
     p = (user_prompt or "").strip()
     if not p or scan_secret_content(p) is not None:
         return None
 
     # 1. Match "Remember that ..." or "Remember: ..." or "Note that ..."
-    m_rem = re.search(r"\b(?:remember(?:\s+that)?|note(?:\s+that)?)\s*[:,\-]?\s+(.+)$", p, re.IGNORECASE)
+    m_rem = re.search(
+        r"\b(?:remember(?:\s+that)?|note(?:\s+that)?)\s*[:,\-]?\s+(.+)$",
+        p,
+        re.IGNORECASE,
+    )
     if m_rem:
         statement = m_rem.group(1).strip()
         if scan_secret_content(statement) is not None:
             return None
         lower = statement.lower()
-        if any(tok in lower for tok in ("i am", "my role", "my name", "i prefer", "i work as", "i use")):
+        if any(
+            tok in lower
+            for tok in ("i am", "my role", "my name", "i prefer", "i work as", "i use")
+        ):
             return ("user", "user_profile", statement)
-        elif any(tok in lower for tok in ("don't", "never", "always", "avoid", "stop", "format", "style")):
+        elif any(
+            tok in lower
+            for tok in ("don't", "never", "always", "avoid", "stop", "format", "style")
+        ):
             return ("feedback", "instruction", statement)
-        elif any(tok in lower for tok in ("project", "repo", "database", "backend", "frontend", "port", "module")):
+        elif any(
+            tok in lower
+            for tok in (
+                "project",
+                "repo",
+                "database",
+                "backend",
+                "frontend",
+                "port",
+                "module",
+            )
+        ):
             return ("project", "project_note", statement)
         else:
             return ("reference", "reference_note", statement)
 
     # 2. Match direct instruction/feedback patterns: "Don't ever...", "Never do...", "Always use..."
-    m_dir = re.search(r"^(?:don't|do not|never|always|avoid|stop)\s+(.+)$", p, re.IGNORECASE)
+    m_dir = re.search(
+        r"^(?:don't|do not|never|always|avoid|stop)\s+(.+)$", p, re.IGNORECASE
+    )
     if m_dir:
         return ("feedback", "rule", p)
 
@@ -403,15 +449,49 @@ def detect_implicit_preferences(user_prompt: str) -> List[Tuple[str, str, str]]:
             prefs.append(("user", "working_preference", f"User prefers: {stmt}"))
 
     # 2. Stack preferences (e.g., plain HTML/CSS/JS vs React/framework, Python/FastAPI, Rust)
-    if re.search(r"\b(vanilla|plain|pure|no\s+framework|without\s+(?:react|vue|framework|build\s+step))\b", low) and re.search(r"\b(html|css|js|javascript|web\s*app|website)\b", low):
-        prefs.append(("user", "web_stack_style", "User prefers lightweight vanilla HTML/CSS/JavaScript web apps without heavy framework boilerplate."))
-    if re.search(r"\b(dark\s+(?:mode|theme)|glassmorphism|modern\s+ui|minimalist)\b", low):
-        prefs.append(("feedback", "ui_aesthetic", "User appreciates modern, clean dark-mode/high-contrast responsive UI craftsmanship."))
-    if re.search(r"\b(no\s+emoji|without\s+emoji|emoji\s+(?:epa|ayin|remove)|don't\s+use\s+emoji)\b", low):
-        prefs.append(("feedback", "no_emojis", "Never use Unicode emojis in generated UI or outputs; use clean text or inline SVG icons."))
+    if re.search(
+        r"\b(vanilla|plain|pure|no\s+framework|without\s+(?:react|vue|framework|build\s+step))\b",
+        low,
+    ) and re.search(r"\b(html|css|js|javascript|web\s*app|website)\b", low):
+        prefs.append(
+            (
+                "user",
+                "web_stack_style",
+                "User prefers lightweight vanilla HTML/CSS/JavaScript web apps without heavy framework boilerplate.",
+            )
+        )
+    if re.search(
+        r"\b(dark\s+(?:mode|theme)|glassmorphism|modern\s+ui|minimalist)\b", low
+    ):
+        prefs.append(
+            (
+                "feedback",
+                "ui_aesthetic",
+                "User appreciates modern, clean dark-mode/high-contrast responsive UI craftsmanship.",
+            )
+        )
+    if re.search(
+        r"\b(no\s+emoji|without\s+emoji|emoji\s+(?:epa|ayin|remove)|don't\s+use\s+emoji)\b",
+        low,
+    ):
+        prefs.append(
+            (
+                "feedback",
+                "no_emojis",
+                "Never use Unicode emojis in generated UI or outputs; use clean text or inline SVG icons.",
+            )
+        )
 
     # 3. Bilingual language preference (Sinhala / Singlish vs English)
-    if re.search(r"\b(singlish|sinhala)\s+(walin|eken|explain|kiyanna|reply)\b", low) or re.search(r"(සිංහලෙන්\s+කියන්න|සිංහලෙන්\s+උත්තර)", p):
-        prefs.append(("user", "language_style", "User prefers explanations in natural Sinhala/Singlish alongside clear technical terms."))
+    if re.search(
+        r"\b(singlish|sinhala)\s+(walin|eken|explain|kiyanna|reply)\b", low
+    ) or re.search(r"(සිංහලෙන්\s+කියන්න|සිංහලෙන්\s+උත්තර)", p):
+        prefs.append(
+            (
+                "user",
+                "language_style",
+                "User prefers explanations in natural Sinhala/Singlish alongside clear technical terms.",
+            )
+        )
 
     return prefs

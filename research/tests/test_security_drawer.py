@@ -24,10 +24,12 @@ for _p in (str(_REPO_ROOT), str(_RESEARCH_DIR)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from desktop import apply_pending_update, bridge_server
+from desktop import apply_pending_update, bridge_server  # noqa: E402
 
 
-def _make_signed_release_zip(tmp_dir: Path, *, version: str = "9.9.1", tamper_sig: bool = False):
+def _make_signed_release_zip(
+    tmp_dir: Path, *, version: str = "9.9.1", tamper_sig: bool = False
+):
     """Create a real Ed25519-signed release archive and matching trust.json using research.updater."""
     try:
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -44,10 +46,12 @@ def _make_signed_release_zip(tmp_dir: Path, *, version: str = "9.9.1", tamper_si
     trust_dir = tmp_dir / "research"
     trust_dir.mkdir(parents=True, exist_ok=True)
     (trust_dir / "trust.json").write_bytes(
-        json.dumps({
-            "keys": [{"id": "rel-test", "public_hex": pub_hex, "revoked": False}],
-            "constitution_sha256": const_sha,
-        }).encode("utf-8")
+        json.dumps(
+            {
+                "keys": [{"id": "rel-test", "public_hex": pub_hex, "revoked": False}],
+                "constitution_sha256": const_sha,
+            }
+        ).encode("utf-8")
     )
 
     rel_files = {
@@ -94,9 +98,13 @@ def _make_signed_release_zip(tmp_dir: Path, *, version: str = "9.9.1", tamper_si
 class TestSharedUpdateVerification(unittest.TestCase):
     """Verify shared Ed25519 + SHA-256 verification runs identically at download time and apply time."""
 
-    def test_verify_staged_update_ed25519_valid_and_tampered_negative_control(self) -> None:
+    def test_verify_staged_update_ed25519_valid_and_tampered_negative_control(
+        self,
+    ) -> None:
         with tempfile.TemporaryDirectory() as td:
-            bundle = _make_signed_release_zip(Path(td), version="9.9.1", tamper_sig=False)
+            bundle = _make_signed_release_zip(
+                Path(td), version="9.9.1", tamper_sig=False
+            )
             if bundle is None:
                 self.skipTest("cryptography package not installed")
 
@@ -107,7 +115,9 @@ class TestSharedUpdateVerification(unittest.TestCase):
                 is_simulated=False,
                 check_rollback=True,
             )
-            self.assertTrue(res["verified"], f"Expected valid Ed25519 release to pass: {res}")
+            self.assertTrue(
+                res["verified"], f"Expected valid Ed25519 release to pass: {res}"
+            )
             self.assertEqual(res["mode"], "ed25519_signed")
             self.assertEqual(res["signature"]["status"], "verified")
             self.assertEqual(res["digest"]["status"], "verified")
@@ -115,7 +125,9 @@ class TestSharedUpdateVerification(unittest.TestCase):
 
         # Negative control: tampered signature must fail closed
         with tempfile.TemporaryDirectory() as td:
-            bad_bundle = _make_signed_release_zip(Path(td), version="9.9.2", tamper_sig=True)
+            bad_bundle = _make_signed_release_zip(
+                Path(td), version="9.9.2", tamper_sig=True
+            )
             if bad_bundle is None:
                 self.skipTest("cryptography package not installed")
 
@@ -130,7 +142,9 @@ class TestSharedUpdateVerification(unittest.TestCase):
             self.assertEqual(bad_res["signature"]["status"], "failed")
             self.assertTrue(bad_res["error"])
 
-    def test_verify_staged_update_unsigned_and_require_signed_negative_control(self) -> None:
+    def test_verify_staged_update_unsigned_and_require_signed_negative_control(
+        self,
+    ) -> None:
         with tempfile.TemporaryDirectory() as td:
             td_path = Path(td)
             zpath = td_path / "payload-2.0.0.zip"
@@ -171,7 +185,9 @@ class TestSharedUpdateVerification(unittest.TestCase):
 
     def test_bridge_start_download_blocks_tampered_ed25519_before_ready(self) -> None:
         with tempfile.TemporaryDirectory() as td:
-            bad_bundle = _make_signed_release_zip(Path(td), version="9.9.3", tamper_sig=True)
+            bad_bundle = _make_signed_release_zip(
+                Path(td), version="9.9.3", tamper_sig=True
+            )
             if bad_bundle is None:
                 self.skipTest("cryptography package not installed")
             zip_bytes = bad_bundle["zip_path"].read_bytes()
@@ -196,11 +212,31 @@ class TestSharedUpdateVerification(unittest.TestCase):
                 import urllib.request
 
                 mgr = bridge_server.PAIUpdateManager(current_version="1.5.4-beta.1")
-                with mock.patch.object(bridge_server, "is_internet_enabled", return_value=True), \
-                     mock.patch.object(apply_pending_update, "get_pai_install_dir", return_value=bad_bundle["pai_dir"]), \
-                     mock.patch.object(mgr, "_resolve_install_dir", return_value=bad_bundle["pai_dir"]), \
-                     mock.patch.object(mgr, "_validate_trusted_release_url", side_effect=lambda u, label="": urllib.parse.urlparse(u)), \
-                     mock.patch.object(mgr, "_open_trusted_release_url", side_effect=lambda req, timeout=10.0: urllib.request.urlopen(req, timeout=timeout)):
+                with (
+                    mock.patch.object(
+                        bridge_server, "is_internet_enabled", return_value=True
+                    ),
+                    mock.patch.object(
+                        apply_pending_update,
+                        "get_pai_install_dir",
+                        return_value=bad_bundle["pai_dir"],
+                    ),
+                    mock.patch.object(
+                        mgr, "_resolve_install_dir", return_value=bad_bundle["pai_dir"]
+                    ),
+                    mock.patch.object(
+                        mgr,
+                        "_validate_trusted_release_url",
+                        side_effect=lambda u, label="": urllib.parse.urlparse(u),
+                    ),
+                    mock.patch.object(
+                        mgr,
+                        "_open_trusted_release_url",
+                        side_effect=lambda req, timeout=10.0: urllib.request.urlopen(
+                            req, timeout=timeout
+                        ),
+                    ),
+                ):
                     mgr.start_download(
                         target_version="9.9.3",
                         download_url=f"http://127.0.0.1:{port}/payload-9.9.3.zip",
@@ -215,8 +251,14 @@ class TestSharedUpdateVerification(unittest.TestCase):
                     if getattr(mgr, "_download_thread", None):
                         mgr._download_thread.join(timeout=10.0)
                 final_state = mgr.get_status()["download_state"]
-                self.assertEqual(final_state["status"], "error", f"Tampered signature must not enter ready: {final_state}")
-                self.assertEqual(final_state["verification"]["signature"]["status"], "failed")
+                self.assertEqual(
+                    final_state["status"],
+                    "error",
+                    f"Tampered signature must not enter ready: {final_state}",
+                )
+                self.assertEqual(
+                    final_state["verification"]["signature"]["status"], "failed"
+                )
             finally:
                 srv.shutdown()
                 srv.server_close()
@@ -227,7 +269,9 @@ class TestSecurityStatusAndHitlResolution(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
-        cls._server = bridge_server.ThreadingHTTPServer(("127.0.0.1", 0), bridge_server.PAIBridgeHandler)
+        cls._server = bridge_server.ThreadingHTTPServer(
+            ("127.0.0.1", 0), bridge_server.PAIBridgeHandler
+        )
         cls._port = cls._server.server_address[1]
         cls._thread = threading.Thread(target=cls._server.serve_forever, daemon=True)
         cls._thread.start()
@@ -237,7 +281,9 @@ class TestSecurityStatusAndHitlResolution(unittest.TestCase):
         cls._server.shutdown()
         cls._server.server_close()
 
-    def _req(self, method: str, path: str, body: dict | None = None, *, auth: bool = True):
+    def _req(
+        self, method: str, path: str, body: dict | None = None, *, auth: bool = True
+    ):
         conn = http.client.HTTPConnection("127.0.0.1", self._port, timeout=5)
         headers = {"Host": f"127.0.0.1:{self._port}"}
         if auth:
@@ -257,15 +303,22 @@ class TestSecurityStatusAndHitlResolution(unittest.TestCase):
         self.assertEqual(status, 403)
         self.assertTrue("error" in data or data.get("success") is False)
 
-    def test_security_status_returns_structured_payload_and_prevents_stale_404(self) -> None:
+    def test_security_status_returns_structured_payload_and_prevents_stale_404(
+        self,
+    ) -> None:
         action_id = f"act-test-{int(time.time() * 1000)}"
-        bridge_server._store_pending_hitl({
-            "action_id": action_id,
-            "kind": "terminal_command",
-            "app": "Terminal",
-            "step_description": "npm run build --prefix desktop",
-            "spec": {"command": "npm run build --prefix desktop", "shell": "powershell"},
-        })
+        bridge_server._store_pending_hitl(
+            {
+                "action_id": action_id,
+                "kind": "terminal_command",
+                "app": "Terminal",
+                "step_description": "npm run build --prefix desktop",
+                "spec": {
+                    "command": "npm run build --prefix desktop",
+                    "shell": "powershell",
+                },
+            }
+        )
 
         try:
             # 1. GET /api/security/status exposes pending action with safety_note and update_verification
@@ -274,36 +327,50 @@ class TestSecurityStatusAndHitlResolution(unittest.TestCase):
             self.assertTrue(sec["success"])
             pending_ids = [a["action_id"] for a in sec["pending_actions"]]
             self.assertIn(action_id, pending_ids)
-            matched = next(a for a in sec["pending_actions"] if a["action_id"] == action_id)
+            matched = next(
+                a for a in sec["pending_actions"] if a["action_id"] == action_id
+            )
             self.assertTrue(matched.get("safety_note"))
             self.assertIn("update_verification", sec)
             self.assertIn("verification", sec["update_verification"])
             self.assertIn("mcp_servers", sec)
 
             # 2. Negative control: approving without confirm: true returns 403 and preserves pending action
-            st_403, d_403 = self._req("POST", "/api/desktop/confirm_action", {
-                "action_id": action_id,
-                "approved": True,
-                "confirm": False,
-            })
+            st_403, d_403 = self._req(
+                "POST",
+                "/api/desktop/confirm_action",
+                {
+                    "action_id": action_id,
+                    "approved": True,
+                    "confirm": False,
+                },
+            )
             self.assertEqual(st_403, 403)
             self.assertFalse(d_403["success"])
 
             # 3. Decline action cleanly
-            st_cancel, d_cancel = self._req("POST", "/api/desktop/confirm_action", {
-                "action_id": action_id,
-                "approved": False,
-                "confirm": False,
-            })
+            st_cancel, d_cancel = self._req(
+                "POST",
+                "/api/desktop/confirm_action",
+                {
+                    "action_id": action_id,
+                    "approved": False,
+                    "confirm": False,
+                },
+            )
             self.assertEqual(st_cancel, 200)
             self.assertEqual(d_cancel["status"], "cancelled")
 
             # 4. Subsequent click/reload on the already-resolved action returns 200 already_resolved (zero stale 404)
-            st_again, d_again = self._req("POST", "/api/desktop/confirm_action", {
-                "action_id": action_id,
-                "approved": False,
-                "confirm": False,
-            })
+            st_again, d_again = self._req(
+                "POST",
+                "/api/desktop/confirm_action",
+                {
+                    "action_id": action_id,
+                    "approved": False,
+                    "confirm": False,
+                },
+            )
             self.assertEqual(st_again, 200)
             self.assertTrue(d_again.get("already_resolved"))
             self.assertEqual(d_again["status"], "already_resolved")
@@ -312,9 +379,13 @@ class TestSecurityStatusAndHitlResolution(unittest.TestCase):
             # 5. GET /api/security/status now exposes action in resolved_actions and removes from pending_actions
             st_after, sec_after = self._req("GET", "/api/security/status")
             self.assertEqual(st_after, 200)
-            self.assertNotIn(action_id, [a["action_id"] for a in sec_after["pending_actions"]])
+            self.assertNotIn(
+                action_id, [a["action_id"] for a in sec_after["pending_actions"]]
+            )
             self.assertIn(action_id, sec_after["resolved_actions"])
-            self.assertEqual(sec_after["resolved_actions"][action_id]["status"], "cancelled")
+            self.assertEqual(
+                sec_after["resolved_actions"][action_id]["status"], "cancelled"
+            )
         finally:
             with bridge_server._pending_hitl_lock:
                 bridge_server._pending_hitl_actions.pop(action_id, None)
@@ -323,35 +394,50 @@ class TestSecurityStatusAndHitlResolution(unittest.TestCase):
     def test_mcp_toggle_persists_policy_flags_and_enforces_confirm(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             cfg_path = Path(td) / "mcp_servers.json"
-            cfg_path.write_text(json.dumps([
-                {
-                    "name": "github-mcp",
-                    "transport": "stdio",
-                    "command": "npx @modelcontextprotocol/server-github",
-                    "enabled": True,
-                    "read_only": True,
-                    "lockdown_mode": False,
-                }
-            ]), encoding="utf-8")
+            cfg_path.write_text(
+                json.dumps(
+                    [
+                        {
+                            "name": "github-mcp",
+                            "transport": "stdio",
+                            "command": "npx @modelcontextprotocol/server-github",
+                            "enabled": True,
+                            "read_only": True,
+                            "lockdown_mode": False,
+                        }
+                    ]
+                ),
+                encoding="utf-8",
+            )
 
-            with mock.patch.object(bridge_server, "get_mcp_config_path", return_value=cfg_path):
+            with mock.patch.object(
+                bridge_server, "get_mcp_config_path", return_value=cfg_path
+            ):
                 # Negative control: missing confirm: true -> 403
-                st_403, _ = self._req("POST", "/api/mcp/toggle", {
-                    "name": "github-mcp",
-                    "enabled": True,
-                    "read_only": False,
-                    "lockdown_mode": True,
-                })
+                st_403, _ = self._req(
+                    "POST",
+                    "/api/mcp/toggle",
+                    {
+                        "name": "github-mcp",
+                        "enabled": True,
+                        "read_only": False,
+                        "lockdown_mode": True,
+                    },
+                )
                 self.assertEqual(st_403, 403)
 
                 # Confirmed update persists all three policy flags
-                st_ok, d_ok = self._req("POST", "/api/mcp/toggle", {
-                    "name": "github-mcp",
-                    "enabled": True,
-                    "read_only": False,
-                    "lockdown_mode": True,
-                    "confirm": True,
-                })
+                st_ok, d_ok = self._req(
+                    "POST",
+                    "/api/mcp/toggle",
+                    {
+                        "name": "github-mcp",
+                        "enabled": True,
+                        "read_only": False,
+                        "lockdown_mode": True,
+                        "confirm": True,
+                    },
+                )
                 self.assertEqual(st_ok, 200)
                 self.assertTrue(d_ok["success"])
                 saved = json.loads(cfg_path.read_text(encoding="utf-8"))
@@ -364,7 +450,9 @@ class TestSecurityDrawerStaticInvariants(unittest.TestCase):
     """Verify UI safetyNote wiring and removal of hardcoded Ed25519 claims."""
 
     def test_ui_modal_safety_note_and_dynamic_update_badge(self) -> None:
-        index_html = (_REPO_ROOT / "desktop" / "ui" / "index.html").read_text(encoding="utf-8")
+        index_html = (_REPO_ROOT / "desktop" / "ui" / "index.html").read_text(
+            encoding="utf-8"
+        )
         app_js = (_REPO_ROOT / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
 
         self.assertNotIn("ADR-005 Ed25519 Verified", index_html)

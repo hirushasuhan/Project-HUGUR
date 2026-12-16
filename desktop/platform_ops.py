@@ -9,16 +9,31 @@ Encapsulates OS-specific behavior across Windows (win32) and Linux (linux):
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 import logging
 import os
-from pathlib import Path
 import socket
 import subprocess
 import sys
 import tempfile
 import time
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, Tuple
+
+
+def no_window_kwargs(kwargs: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    """Lazily delegate to ``research.subprocess_win32.no_window_kwargs``.
+
+    Deferred import keeps cold startup of ``desktop.bridge_server`` free of
+    eager ``research.*`` imports.
+    """
+    try:
+        from research.subprocess_win32 import no_window_kwargs as _no_window_kwargs
+    except ImportError:
+        from subprocess_win32 import no_window_kwargs as _no_window_kwargs  # type: ignore[no-redef]
+
+    return _no_window_kwargs(kwargs)
+
 
 _log = logging.getLogger("hugur.platform_ops")
 
@@ -59,7 +74,10 @@ def get_default_storage_root(platform_name: Optional[str] = None) -> str:
 def has_linux_display(env: Optional[Mapping[str, str]] = None) -> bool:
     """Return True when a Linux graphical session (X11 or Wayland) is available."""
     source = env if env is not None else os.environ
-    return bool((source.get("DISPLAY") or "").strip() or (source.get("WAYLAND_DISPLAY") or "").strip())
+    return bool(
+        (source.get("DISPLAY") or "").strip()
+        or (source.get("WAYLAND_DISPLAY") or "").strip()
+    )
 
 
 def _resolve_linux_dialog_binary(name: str) -> Optional[str]:
@@ -119,12 +137,10 @@ def _run_tkinter_folder_dialog(
             "    sys.exit(3)\n"
         )
         bin_to_run = sys.executable
-        flags = 0
         if is_windows:
             python_dir = os.path.dirname(sys.executable)
             pythonw_bin = os.path.join(python_dir, "pythonw.exe")
             bin_to_run = pythonw_bin if os.path.exists(pythonw_bin) else sys.executable
-            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
 
         cmd = [bin_to_run, "-c", py_code, title, tmp_path]
         if initial_path and os.path.isdir(initial_path):
@@ -135,7 +151,7 @@ def _run_tkinter_folder_dialog(
             "timeout": 180.0,
         }
         if is_windows:
-            run_kwargs["creationflags"] = flags
+            run_kwargs = no_window_kwargs(run_kwargs)
 
         proc = subprocess.run(cmd, **run_kwargs)
 
@@ -181,16 +197,20 @@ def _open_windows_folder_dialog(
         picker_exe = picker_exe_resolver() if picker_exe_resolver else None
         if picker_exe and os.path.isfile(picker_exe):
             temp_dir = tempfile.gettempdir()
-            out_txt = os.path.join(temp_dir, f"pai_picked_{os.getpid()}_{int(time.time() * 1000)}.txt")
+            out_txt = os.path.join(
+                temp_dir, f"pai_picked_{os.getpid()}_{int(time.time() * 1000)}.txt"
+            )
             cmd = [picker_exe, title, out_txt]
             if initial_path and os.path.isdir(initial_path):
                 cmd.append(initial_path)
-            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
             proc = subprocess.run(
                 cmd,
-                capture_output=True,
-                creationflags=flags,
-                timeout=300.0,
+                **no_window_kwargs(
+                    {
+                        "capture_output": True,
+                        "timeout": 300.0,
+                    }
+                ),
             )
             if proc.returncode == 0:
                 if os.path.isfile(out_txt):
@@ -215,8 +235,12 @@ def _open_windows_folder_dialog(
     # 2. Secondary Fallback: PowerShell FolderBrowserDialog
     try:
         temp_dir = tempfile.gettempdir()
-        out_txt = os.path.join(temp_dir, f"pai_picked_ps_{os.getpid()}_{int(time.time() * 1000)}.txt")
-        ps1_file = os.path.join(temp_dir, f"pai_picker_{os.getpid()}_{int(time.time() * 1000)}.ps1")
+        out_txt = os.path.join(
+            temp_dir, f"pai_picked_ps_{os.getpid()}_{int(time.time() * 1000)}.txt"
+        )
+        ps1_file = os.path.join(
+            temp_dir, f"pai_picker_{os.getpid()}_{int(time.time() * 1000)}.ps1"
+        )
         ps_code = """param([string]$dlgTitle, [string]$targetOut, [string]$initPath)
 Add-Type -AssemblyName System.Windows.Forms
 $top = New-Object System.Windows.Forms.Form
@@ -242,16 +266,27 @@ if ($res -eq [System.Windows.Forms.DialogResult]::OK -and $f.SelectedPath) {
         with open(ps1_file, "w", encoding="utf-8") as f:
             f.write(ps_code)
 
-        cmd = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ps1_file, title, out_txt]
+        cmd = [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            ps1_file,
+            title,
+            out_txt,
+        ]
         if initial_path and os.path.isdir(initial_path):
             cmd.append(initial_path)
 
-        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
         ps_proc = subprocess.run(
             cmd,
-            capture_output=True,
-            creationflags=flags,
-            timeout=180.0,
+            **no_window_kwargs(
+                {
+                    "capture_output": True,
+                    "timeout": 180.0,
+                }
+            ),
         )
         try:
             os.remove(ps1_file)
@@ -323,7 +358,11 @@ def _open_linux_folder_dialog(
     kdialog_bin = _resolve_linux_dialog_binary("kdialog")
     if kdialog_bin:
         try:
-            start_dir = initial_path if (initial_path and os.path.isdir(initial_path)) else str(Path.home())
+            start_dir = (
+                initial_path
+                if (initial_path and os.path.isdir(initial_path))
+                else str(Path.home())
+            )
             cmd = [kdialog_bin, "--getexistingdirectory", start_dir, "--title", title]
             proc = subprocess.run(
                 cmd,
@@ -376,7 +415,9 @@ def open_native_folder_dialog(
     )
 
 
-def is_ollama_port_open(host: str = "127.0.0.1", port: int = 11434, timeout: float = 0.5) -> bool:
+def is_ollama_port_open(
+    host: str = "127.0.0.1", port: int = 11434, timeout: float = 0.5
+) -> bool:
     """Return True if TCP loopback port is currently accepting connections."""
     if str(host).strip().lower() not in ("127.0.0.1", "::1", "localhost"):
         return False
@@ -396,7 +437,9 @@ def wait_for_port_release(
     """Wait up to `timeout` seconds for loopback port to stop accepting connections."""
     deadline = time.monotonic() + max(0.0, float(timeout))
     while True:
-        if not is_ollama_port_open(host=host, port=port, timeout=min(0.4, max(0.1, poll_interval))):
+        if not is_ollama_port_open(
+            host=host, port=port, timeout=min(0.4, max(0.1, poll_interval))
+        ):
             return True
         if time.monotonic() >= deadline:
             return False
@@ -420,7 +463,10 @@ def stop_ollama_for_storage_switch(
     """
     has_managed_child = bool(
         service_mgr is not None
-        and (getattr(service_mgr, "child_pid", None) is not None or getattr(service_mgr, "child_process", None) is not None)
+        and (
+            getattr(service_mgr, "child_pid", None) is not None
+            or getattr(service_mgr, "child_process", None) is not None
+        )
     )
 
     if sys.platform == "win32":
@@ -431,12 +477,14 @@ def stop_ollama_for_storage_switch(
                 _log.debug("Managed Ollama stop_service failed on win32", exc_info=True)
         if is_ollama_port_open(host=host, port=port):
             try:
-                flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
                 subprocess.run(
                     ["taskkill", "/F", "/IM", "ollama.exe"],
-                    capture_output=True,
-                    creationflags=flags,
-                    timeout=3.0,
+                    **no_window_kwargs(
+                        {
+                            "capture_output": True,
+                            "timeout": 3.0,
+                        }
+                    ),
                 )
             except Exception:
                 _log.debug("taskkill ollama.exe failed on win32", exc_info=True)
