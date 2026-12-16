@@ -99,9 +99,9 @@ _IPV4_THIS_HOST_NET = ipaddress.ip_network("0.0.0.0/8")
 class _GuardedRedirect(GuardedRedirect):
     """Validates redirect targets with net_guard and strips credentials cross-origin."""
 
-    def _validate_target(self, url: str) -> None:
+    def _validate_target(self, url: str) -> Optional[List[str]]:
         self._validator = validate_url
-        super()._validate_target(url)
+        return super()._validate_target(url)
 
 
 def _guarded_urlopen(
