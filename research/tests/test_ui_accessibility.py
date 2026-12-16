@@ -106,14 +106,10 @@ def audit_html(html_text: str) -> dict[str, list]:
 
     all_ids = {item[0] for item in auditor.ids}
     control_ids = {
-        c["attrs"].get("id")
-        for c in auditor.controls
-        if c["attrs"].get("id")
+        c["attrs"].get("id") for c in auditor.controls if c["attrs"].get("id")
     }
     for_targets = {
-        lbl["attrs"].get("for")
-        for lbl in auditor.labels
-        if lbl["attrs"].get("for")
+        lbl["attrs"].get("for") for lbl in auditor.labels if lbl["attrs"].get("for")
     }
 
     unassociated_form_labels = []
@@ -156,7 +152,9 @@ def audit_html(html_text: str) -> dict[str, list]:
         aria_labelledby = attrs.get("aria-labelledby", "").strip()
         if is_icon_or_symbol:
             if not aria_label and not aria_labelledby:
-                unlabeled_buttons.append((btn["line"], attrs.get("id", ""), visible_text))
+                unlabeled_buttons.append(
+                    (btn["line"], attrs.get("id", ""), visible_text)
+                )
             if btn["has_svg"] and any(val != "true" for val in btn["svg_aria_hidden"]):
                 unhidden_icon_svgs.append((btn["line"], attrs.get("id", "")))
 
@@ -216,8 +214,13 @@ class TestDesktopUiAccessibility(unittest.TestCase):
         self.assertIn('id="btn-toggle-key-visibility"', self.html_text)
         self.assertIn('id="btn-toggle-modal-key-visibility"', self.html_text)
         self.assertEqual(self.html_text.count('id="btn-toggle-key-visibility"'), 1)
-        self.assertEqual(self.html_text.count('id="btn-toggle-modal-key-visibility"'), 1)
-        self.assertIn('document.getElementById("btn-toggle-modal-key-visibility")', self.app_js_text)
+        self.assertEqual(
+            self.html_text.count('id="btn-toggle-modal-key-visibility"'), 1
+        )
+        self.assertIn(
+            'document.getElementById("btn-toggle-modal-key-visibility")',
+            self.app_js_text,
+        )
         self.assertIn('setAttribute("aria-pressed"', self.app_js_text)
         self.assertIn('setAttribute("aria-label"', self.app_js_text)
 
@@ -227,7 +230,12 @@ class TestDesktopUiAccessibility(unittest.TestCase):
         self.assertIn("function createLabeledField(", self.app_js_text)
         self.assertIn("window.HugurDomHelpers", self.app_js_text)
 
-        for cls_name in ("toast-close", "att-remove", "btn-delete-session", "btn-remove-key"):
+        for cls_name in (
+            "toast-close",
+            "att-remove",
+            "btn-delete-session",
+            "btn-remove-key",
+        ):
             self.assertRegex(
                 self.app_js_text,
                 rf'className:\s*"[^"]*\b{re.escape(cls_name)}\b',
@@ -235,7 +243,9 @@ class TestDesktopUiAccessibility(unittest.TestCase):
 
         # Ensure no raw icon-only <button> template strings remain without aria-label
         raw_unlabeled_icon_buttons = []
-        for match in re.finditer(r"<button\b[^>]*>.*?</button>", self.app_js_text, re.S):
+        for match in re.finditer(
+            r"<button\b[^>]*>.*?</button>", self.app_js_text, re.S
+        ):
             snippet = match.group(0)
             if "aria-label" in snippet:
                 continue
