@@ -224,6 +224,49 @@ pub enum BridgeRequest {
     },
 }
 
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn decode_hex_array<const N: usize>(s: &str) -> Option<[u8; N]> {
+    if !s.is_ascii() || s.len() != N * 2 {
+        return None;
+    }
+    let (chunks, rem) = s.as_bytes().as_chunks::<2>();
+    if !rem.is_empty() {
+        return None;
+    }
+    let mut out = [0u8; N];
+    for (slot, &[hi_b, lo_b]) in out.iter_mut().zip(chunks) {
+        let hi = hex_nibble(hi_b)?;
+        let lo = hex_nibble(lo_b)?;
+        *slot = (hi << 4) | lo;
+    }
+    Some(out)
+}
+
+fn decode_hex_bytes(s: &str) -> Option<Vec<u8>> {
+    if !s.is_ascii() {
+        return None;
+    }
+    let (chunks, rem) = s.as_bytes().as_chunks::<2>();
+    if !rem.is_empty() {
+        return None;
+    }
+    let mut out = Vec::with_capacity(chunks.len());
+    for &[hi_b, lo_b] in chunks {
+        let hi = hex_nibble(hi_b)?;
+        let lo = hex_nibble(lo_b)?;
+        out.push((hi << 4) | lo);
+    }
+    Some(out)
+}
+
 pub fn handle_typed_bridge_request(req: BridgeRequest) -> BridgeResponse {
     match req {
         BridgeRequest::Handshake {} => {
@@ -358,34 +401,13 @@ pub fn handle_typed_bridge_request(req: BridgeRequest) -> BridgeResponse {
             let sig_clean = signature_hex.trim();
             let msg_clean = message_hex.trim();
 
-            if pk_clean.len() != 64 || sig_clean.len() != 128 || !msg_clean.len().is_multiple_of(2)
-            {
+            let (Some(pk), Some(sig), Some(msg)) = (
+                decode_hex_array::<32>(pk_clean),
+                decode_hex_array::<64>(sig_clean),
+                decode_hex_bytes(msg_clean),
+            ) else {
                 return BridgeResponse::ok(Value::Bool(false));
-            }
-
-            let mut pk = [0u8; 32];
-            for i in 0..32 {
-                match u8::from_str_radix(&pk_clean[i * 2..i * 2 + 2], 16) {
-                    Ok(b) => pk[i] = b,
-                    Err(_) => return BridgeResponse::ok(Value::Bool(false)),
-                }
-            }
-
-            let mut sig = [0u8; 64];
-            for i in 0..64 {
-                match u8::from_str_radix(&sig_clean[i * 2..i * 2 + 2], 16) {
-                    Ok(b) => sig[i] = b,
-                    Err(_) => return BridgeResponse::ok(Value::Bool(false)),
-                }
-            }
-
-            let mut msg = Vec::with_capacity(msg_clean.len() / 2);
-            for i in 0..msg_clean.len() / 2 {
-                match u8::from_str_radix(&msg_clean[i * 2..i * 2 + 2], 16) {
-                    Ok(b) => msg.push(b),
-                    Err(_) => return BridgeResponse::ok(Value::Bool(false)),
-                }
-            }
+            };
 
             let valid = ed25519::verify(&pk, &msg, &sig);
             BridgeResponse::ok(Value::Bool(valid))
@@ -1034,5 +1056,63 @@ mod tests {
         let mut out: Vec<u8> = Vec::new();
         run_bridge_stream_io(&mut reader, &mut out).expect("empty EOF should exit cleanly");
         assert!(out.is_empty());
+    }
+
+    #[test]
+    fn test_verify_ed25519_non_ascii_hex_returns_false_without_panic() {
+        let valid_pk = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a";
+        let valid_sig = "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b";
+
+        // 64 UTF-8 bytes with multi-byte character straddling byte boundary (1 + 3 + 60 = 64)
+        let non_ascii_pk_64 = format!("a€{}", "0".repeat(60));
+        assert_eq!(non_ascii_pk_64.len(), 64);
+        let resp_pk = handle_typed_bridge_request(BridgeRequest::VerifyEd25519 {
+            public_key_hex: non_ascii_pk_64,
+            message_hex: "".to_string(),
+            signature_hex: valid_sig.to_string(),
+        });
+        assert_eq!(resp_pk.status, "ok");
+        assert_eq!(resp_pk.result, Some(Value::Bool(false)));
+
+        // 128 UTF-8 bytes with multi-byte character straddling byte boundary (1 + 3 + 124 = 128)
+        let non_ascii_sig_128 = format!("a€{}", "0".repeat(124));
+        assert_eq!(non_ascii_sig_128.len(), 128);
+        let resp_sig = handle_typed_bridge_request(BridgeRequest::VerifyEd25519 {
+            public_key_hex: valid_pk.to_string(),
+            message_hex: "".to_string(),
+            signature_hex: non_ascii_sig_128,
+        });
+        assert_eq!(resp_sig.status, "ok");
+        assert_eq!(resp_sig.result, Some(Value::Bool(false)));
+
+        // Even-length multi-byte UTF-8 message_hex (1 + 3 = 4 bytes)
+        let non_ascii_msg = "a€".to_string();
+        assert_eq!(non_ascii_msg.len(), 4);
+        let resp_msg = handle_typed_bridge_request(BridgeRequest::VerifyEd25519 {
+            public_key_hex: valid_pk.to_string(),
+            message_hex: non_ascii_msg,
+            signature_hex: valid_sig.to_string(),
+        });
+        assert_eq!(resp_msg.status, "ok");
+        assert_eq!(resp_msg.result, Some(Value::Bool(false)));
+
+        // Also verify --bridge-stream survives non-ASCII VerifyEd25519 and handles follow-up request
+        let stream_input = format!(
+            "{{\"op\":\"verify_ed25519\",\"public_key_hex\":\"a€{}\",\"message_hex\":\"a€\",\"signature_hex\":\"a€{}\"}}\n{{\"op\":\"is_secret_file\",\"path\":\".env\"}}\n",
+            "0".repeat(60),
+            "0".repeat(124)
+        );
+        let mut reader = std::io::Cursor::new(stream_input.as_bytes());
+        let mut out: Vec<u8> = Vec::new();
+        run_bridge_stream_io(&mut reader, &mut out).expect("stream should survive non-ASCII hex");
+        let out_str = String::from_utf8(out).expect("valid utf8");
+        let lines: Vec<&str> = out_str.lines().collect();
+        assert_eq!(lines.len(), 2);
+        let r0: BridgeResponse = serde_json::from_str(lines[0]).unwrap();
+        assert_eq!(r0.status, "ok");
+        assert_eq!(r0.result, Some(Value::Bool(false)));
+        let r1: BridgeResponse = serde_json::from_str(lines[1]).unwrap();
+        assert_eq!(r1.status, "ok");
+        assert_eq!(r1.result, Some(Value::Bool(true)));
     }
 }
