@@ -45,7 +45,7 @@ from http.server import (
     ThreadingHTTPServer,
 )
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set, Tuple
 
 _log = logging.getLogger(__name__)
 
@@ -2085,6 +2085,301 @@ def _resolve_registered_workspace(
         connected_folders_mgr=_connected_folders_mgr,
         require_existing_dir=require_existing_dir,
     )
+
+
+class WorkspaceRoutePolicy(NamedTuple):
+    """Declarative workspace boundary policy for a bridge HTTP API route."""
+
+    mode: str  # "workspace" | "registration" | "workspace_free"
+    param_names: Tuple[str, ...] = ()
+    require_existing_dir: bool = True
+    nested_param_paths: Tuple[Tuple[str, ...], ...] = ()
+    error_extra: Tuple[Tuple[str, Any], ...] = ()
+
+
+_DEFAULT_WORKSPACE_PARAM_NAMES: Tuple[str, ...] = (
+    "project_dir",
+    "workspace_dir",
+    "folder",
+    "project_path",
+    "path",
+)
+_WORKSPACE_FREE_POLICY = WorkspaceRoutePolicy(mode="workspace_free")
+
+
+BRIDGE_API_WORKSPACE_POLICIES: Dict[Tuple[str, str], WorkspaceRoutePolicy] = {
+    # --- GET routes: workspace-validated ---
+    ("GET", "/api/projects/files"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("path",), error_extra=(("files", ()),)
+    ),
+    ("GET", "/api/projects/file/content"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("path",)
+    ),
+    ("GET", "/api/team/office_control"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_dir",)
+    ),
+    ("GET", "/api/graph/overview"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_path",)
+    ),
+    ("GET", "/api/skills"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_path",)
+    ),
+    ("GET", "/api/skills/read"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_path",)
+    ),
+    ("GET", "/api/mcp/prompts"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_path",)
+    ),
+    ("GET", "/api/skills/learned"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_path",)
+    ),
+    ("GET", "/api/github/status"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_path",)
+    ),
+    ("GET", "/api/github/ci"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_path",)
+    ),
+    ("GET", "/api/github/prs"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_path",)
+    ),
+    # --- GET routes: workspace-free ---
+    ("GET", "/api/health"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/status"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/events/stream"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/models"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/installed-models"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/models/recommended"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/cloud/config"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/projects"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/team/roster"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/team/status"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/mcp_apps/list"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/mcp_apps/resource"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/weather"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/search"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/mcp/list"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/mcp/registry"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/mcp/tools"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/mcp/resources"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/mcp/firewall"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/context/budget"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/finetune/status"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/desktop/capabilities"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/desktop/dev_server_status"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/tools/status"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/plugins/list"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/agents/catalog"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/system/diagnostics"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/desktop/dev_servers"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/github/config"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/cowork/runbooks"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/doctor"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/system/hardware"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/system/capabilities"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/hardware/deep_status"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/hardware/model_fit_matrix"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/traces/recent"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/traces/detail"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/finetune/telemetry"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/system/sidecars"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/system/memory_status"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/models/storage"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/models/preflight_fit"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/system/preflight"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/utils/select_folder"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/cowork/tasks"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/cowork/tasks/graph"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/cowork/folders"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/cowork/memory"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/cowork/voice"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/chat/status"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/chat/stream"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/chat/jobs"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/update/check"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/update/status"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/sessions"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/local-server/status"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/local-server/logs"): _WORKSPACE_FREE_POLICY,
+    # --- POST routes: workspace-validated ---
+    ("POST", "/api/chat"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_path",)
+    ),
+    ("POST", "/api/chat/submit"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_path",)
+    ),
+    ("POST", "/api/projects/validate_path"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("path",), require_existing_dir=False
+    ),
+    ("POST", "/api/projects/set_active"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("path",)
+    ),
+    ("POST", "/api/projects/file/save"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("path",)
+    ),
+    ("POST", "/api/team/run"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_dir",)
+    ),
+    ("POST", "/api/team/explore"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_dir",)
+    ),
+    ("POST", "/api/team/plan"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_dir",)
+    ),
+    ("POST", "/api/team/debug"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_dir",)
+    ),
+    ("POST", "/api/team/routine"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_dir",)
+    ),
+    ("POST", "/api/graph/query"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_path",)
+    ),
+    ("POST", "/api/graph/affected"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_path",)
+    ),
+    ("POST", "/api/graph/reflect"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_path",)
+    ),
+    ("POST", "/api/antigravity/run"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_path",)
+    ),
+    ("POST", "/api/desktop/open_preview"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_dir",)
+    ),
+    ("POST", "/api/mcp_apps/call"): WorkspaceRoutePolicy(
+        mode="workspace", nested_param_paths=(("arguments", "project_path"),)
+    ),
+    ("POST", "/api/skills/optimize"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_path",)
+    ),
+    ("POST", "/api/plugins/delete"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_path",)
+    ),
+    ("POST", "/api/skills/preview_distill"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_path",)
+    ),
+    ("POST", "/api/skills/save_distilled"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_path",)
+    ),
+    ("POST", "/api/skills/update"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_path",)
+    ),
+    ("POST", "/api/skills/learn_from_chat"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_path",)
+    ),
+    ("POST", "/api/cowork/tasks/create"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("workspace_dir", "folder")
+    ),
+    # --- POST routes: explicit workspace registration ---
+    ("POST", "/api/projects/save"): WorkspaceRoutePolicy(
+        mode="registration", param_names=("path",), require_existing_dir=False
+    ),
+    ("POST", "/api/cowork/folders/connect"): WorkspaceRoutePolicy(
+        mode="registration", param_names=("path",), require_existing_dir=True
+    ),
+    # --- POST routes: workspace-free ---
+    ("POST", "/api/chat/abort"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/chat/stop"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/chat/parse_file"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/models/pull"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/models/delete"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/models/recommended/refresh"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/models/storage"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/models/switch"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/cloud/save_model"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/cloud/delete_model"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/cloud/add_key"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/cloud/remove_key"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/cloud/test_connection"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/image/generate"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/image/save_as"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/projects/delete"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/team/assign"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/team/cancel"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/team/ticket"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/team/hire"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/team/budget"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/team/para_memory"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/skills/toggle"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/settings/toggle"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/factcheck"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/utils/select_folder"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/desktop/control_toggle"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/desktop/state"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/desktop/confirm_action"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/desktop/stop_dev_server"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/desktop/open_url"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/desktop/abort"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/desktop/verify_webapp"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/openui/tool_call"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/mcp/save"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/mcp/delete"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/mcp/toggle"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/mcp/connect"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/mcp/call_tool"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/mcp/resource_read"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/mcp/elicitation_check"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/finetune/dataset"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/finetune/build_splits"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/finetune/generate"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/finetune/run"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/hardware/tune_profile"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/eval/replay_compare"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/plugins/save"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/agents/activate"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/system/optimize_memory"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/cowork/tasks/run_auto"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/cowork/tasks/progress"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/cowork/tasks/complete"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/cowork/tasks/pause"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/cowork/tasks/resume"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/cowork/tasks/cancel"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/cowork/folders/disconnect"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/cowork/memory/save"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/cowork/memory/delete"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/github/token"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/cowork/voice/analyze"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/cowork/voice/delete"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/cowork/council"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/cowork/tasks/handoff"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/update/check"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/update/download"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/update/apply"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/update/simulate_test"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/update/pause"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/update/resume"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/update/cancel"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/tools/detect"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/tools/humanize"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/tools/grammar"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/tools/plagiarism"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/tools/extract_file"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/local-server/start"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/local-server/stop"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/local-server/config"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/local-server/logs/clear"): _WORKSPACE_FREE_POLICY,
+}
+
+BRIDGE_API_WORKSPACE_PREFIX_POLICIES: Tuple[
+    Tuple[str, str, WorkspaceRoutePolicy], ...
+] = (
+    ("GET", "/api/sessions/", _WORKSPACE_FREE_POLICY),
+    ("POST", "/api/sessions/", _WORKSPACE_FREE_POLICY),
+)
+
+
+def get_bridge_route_workspace_policy(
+    method: str, path: str
+) -> Optional[WorkspaceRoutePolicy]:
+    """Return the declared WorkspaceRoutePolicy for (method, path), or None if unmapped."""
+    method_upper = method.upper()
+    direct = BRIDGE_API_WORKSPACE_POLICIES.get((method_upper, path))
+    if direct is not None:
+        return direct
+    for p_method, prefix, policy in BRIDGE_API_WORKSPACE_PREFIX_POLICIES:
+        if p_method == method_upper and path.startswith(prefix):
+            return policy
+    return None
 
 
 def _get_workspace_graph_bridge(project_path: str) -> Optional[WorkspaceGraphBridge]:
@@ -7861,6 +8156,111 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             return None
         return parsed
 
+    def _validate_workspace_value_for_policy(
+        self, raw_val: Any, policy: WorkspaceRoutePolicy
+    ) -> Tuple[Optional[str], bool]:
+        """Validate a single parameter value against policy; returns (canonical_or_none, ok)."""
+        if raw_val is None:
+            return None, True
+        if not isinstance(raw_val, str):
+            self._send_json(
+                {"success": False, "error": "Workspace path must be a string."},
+                status=400,
+            )
+            return None, False
+        stripped = raw_val.strip()
+        if not stripped:
+            return None, True
+        if policy.mode == "registration":
+            resolved, ws_status, ws_err = (
+                workspace_guard.validate_registration_workspace_path(
+                    stripped, require_existing_dir=policy.require_existing_dir
+                )
+            )
+        else:
+            resolved, ws_status, ws_err = _resolve_registered_workspace(
+                stripped, require_existing_dir=policy.require_existing_dir
+            )
+        if resolved is None:
+            err_payload: Dict[str, Any] = {
+                "success": False,
+                "error": ws_err
+                or "Access denied: path is outside registered project workspaces and connected folders.",
+            }
+            for extra_k, extra_v in policy.error_extra:
+                err_payload[extra_k] = (
+                    list(extra_v) if isinstance(extra_v, tuple) else extra_v
+                )
+            self._send_json(err_payload, status=ws_status)
+            return None, False
+        return str(resolved), True
+
+    def _enforce_workspace_boundary(
+        self,
+        method: str,
+        path: str,
+        *,
+        query_params: Optional[Dict[str, List[str]]] = None,
+        body: Optional[Dict[str, Any]] = None,
+    ) -> bool:
+        """Centralized fail-closed workspace boundary gate invoked before route dispatch."""
+        policy = get_bridge_route_workspace_policy(method, path)
+        if policy is None:
+            policy = WorkspaceRoutePolicy(
+                mode="workspace", param_names=_DEFAULT_WORKSPACE_PARAM_NAMES
+            )
+        if policy.mode == "workspace_free":
+            return True
+
+        if query_params is not None:
+            for param_name in policy.param_names:
+                values = query_params.get(param_name)
+                if not values:
+                    continue
+                normalized_vals: List[str] = []
+                for item in values:
+                    canonical, ok = self._validate_workspace_value_for_policy(
+                        item, policy
+                    )
+                    if not ok:
+                        return False
+                    normalized_vals.append(canonical if canonical is not None else item)
+                query_params[param_name] = normalized_vals
+
+        if body is not None:
+            for param_name in policy.param_names:
+                if param_name not in body:
+                    continue
+                canonical, ok = self._validate_workspace_value_for_policy(
+                    body.get(param_name), policy
+                )
+                if not ok:
+                    return False
+                if canonical is not None:
+                    body[param_name] = canonical
+
+            for nested_path in policy.nested_param_paths:
+                if not nested_path:
+                    continue
+                cur: Any = body
+                for key in nested_path[:-1]:
+                    if isinstance(cur, dict) and key in cur:
+                        cur = cur[key]
+                    else:
+                        cur = None
+                        break
+                leaf_key = nested_path[-1]
+                if isinstance(cur, dict) and leaf_key in cur:
+                    canonical, ok = self._validate_workspace_value_for_policy(
+                        cur.get(leaf_key), policy
+                    )
+                    if not ok:
+                        return False
+                    if canonical is not None:
+                        cur[leaf_key] = canonical
+
+        return True
+
     def do_GET(self) -> None:
         if not self._validate_request():
             return
@@ -7870,6 +8270,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         # FINDING-01: Require token on API routes
         if path.startswith("/api/") or path.startswith("/generated_images/"):
             if not self._validate_api_token():
+                return
+        if path.startswith("/api/"):
+            if not self._enforce_workspace_boundary(
+                "GET", path, query_params=query_params
+            ):
                 return
 
         # Static assets
@@ -8852,6 +9257,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         body = self._read_json_body()
         if body is None:
             return
+        if path.startswith("/api/"):
+            if not self._enforce_workspace_boundary("POST", path, body=body):
+                return
 
         # 1. Chat Completion & Grounding
         if path == "/api/chat":
@@ -10502,7 +10910,21 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 t_obj = _cowork_orchestrator._tasks.get(task_id)
                 if t_obj is not None:
                     task_summary = asdict(t_obj)
-                    proj_p = proj_p or t_obj.workspace_dir or ""
+                    if not proj_p and t_obj.workspace_dir:
+                        resolved_ws, ws_status, ws_err = _resolve_registered_workspace(
+                            str(t_obj.workspace_dir), require_existing_dir=True
+                        )
+                        if resolved_ws is None:
+                            self._send_json(
+                                {
+                                    "success": False,
+                                    "error": ws_err
+                                    or "Access denied: path is outside registered project workspaces and connected folders.",
+                                },
+                                status=ws_status,
+                            )
+                            return
+                        proj_p = str(resolved_ws)
             if not hist and sess_id and not task_summary:
                 hist = _chat_job_manager.load_session_history(sess_id, max_messages=12)
 
@@ -11791,21 +12213,57 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         )
 
     def _handle_project_set_active(self, body: Dict[str, Any]) -> None:
-        target = (body.get("path") or body.get("name") or "").strip()
+        target = str(body.get("path") or body.get("name") or "").strip()
         data = load_projects_data()
         matched_path = ""
         if target:
             target_norm = os.path.normcase(os.path.normpath(target))
+            try:
+                target_resolved = Path(os.path.expanduser(target)).resolve()
+            except (OSError, ValueError):
+                target_resolved = None
             for p in data.get("projects", []):
-                p_norm = os.path.normcase(os.path.normpath(p.get("path", "")))
+                if not isinstance(p, dict):
+                    continue
+                proj_path = str(p.get("path") or "").strip()
+                p_norm = (
+                    os.path.normcase(os.path.normpath(proj_path)) if proj_path else ""
+                )
+                try:
+                    p_resolved = (
+                        Path(os.path.expanduser(proj_path)).resolve()
+                        if proj_path
+                        else None
+                    )
+                except (OSError, ValueError):
+                    p_resolved = None
                 if (
-                    p_norm == target_norm
-                    or p.get("name", "").strip().lower() == target.lower()
+                    (p_norm and p_norm == target_norm)
+                    or str(p.get("name") or "").strip().lower() == target.lower()
+                    or (
+                        target_resolved is not None
+                        and p_resolved is not None
+                        and p_resolved == target_resolved
+                    )
                 ):
-                    matched_path = p.get("path", "")
+                    matched_path = proj_path
                     break
-            if not matched_path and Path(target).is_dir():
-                matched_path = str(Path(target).resolve())
+
+            candidate_to_verify = matched_path or target
+            resolved, ws_status, ws_err = _resolve_registered_workspace(
+                candidate_to_verify, require_existing_dir=True
+            )
+            if resolved is None:
+                self._send_json(
+                    {
+                        "success": False,
+                        "error": ws_err
+                        or "Access denied: path is outside registered project workspaces and connected folders.",
+                    },
+                    status=ws_status,
+                )
+                return
+            matched_path = str(resolved)
         data["active_project"] = matched_path
         save_projects_data(data)
         self._send_json({"success": True, "active_project": matched_path})

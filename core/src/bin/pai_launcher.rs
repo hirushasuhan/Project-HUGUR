@@ -163,9 +163,12 @@ fn verify_and_prepare_launch(
     let (manifest, manifest_val, _key_id) = verify_signed_manifest(install_root, trust)
         .map_err(|e| format!("Manifest signature verification failed: {}", e))?;
 
-    if manifest.product != "pai-core" && manifest.product != "hugur" {
+    if manifest.product != "pai-core"
+        && manifest.product != "hugur"
+        && manifest.product != "pai-desktop"
+    {
         return Err(format!(
-            "Unexpected manifest product '{}' (expected 'pai-core' or 'hugur').",
+            "Unexpected manifest product '{}' (expected 'pai-core', 'hugur', or 'pai-desktop').",
             manifest.product
         ));
     }
@@ -295,7 +298,10 @@ fn run_launcher() -> i32 {
     if raw_args.len() == 1 && (raw_args[0] == "--version" || raw_args[0] == "-v") {
         match verify_signed_manifest(&install_root, &trust) {
             Ok((manifest, manifest_val, _key_id)) => {
-                if manifest.product != "pai-core" && manifest.product != "hugur" {
+                if manifest.product != "pai-core"
+                    && manifest.product != "hugur"
+                    && manifest.product != "pai-desktop"
+                {
                     print_error(&format!(
                         "Unexpected manifest product '{}'.",
                         manifest.product
