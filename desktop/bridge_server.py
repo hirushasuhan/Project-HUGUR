@@ -76,6 +76,11 @@ for p in [str(CURR_DIR), str(RESEARCH_DIR), str(REPO_ROOT), str(CURR_DIR / "rese
     if p not in sys.path:
         sys.path.insert(0, p)
 
+try:
+    from research.subprocess_win32 import no_window_kwargs
+except ImportError:
+    from subprocess_win32 import no_window_kwargs  # type: ignore[no-redef]
+
 # Guard against None stdio when running under pythonw.exe on Windows
 if sys.stdout is None:
     try:
@@ -4440,13 +4445,15 @@ def detect_system_hardware() -> Dict[str, Any]:
             } | ConvertTo-Json
             """
             enc = base64.b64encode(ps_script.encode("utf-16le")).decode("ascii")
-            flags = 0x08000000  # CREATE_NO_WINDOW
             raw = subprocess.check_output(
                 ["powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand", enc],
-                creationflags=flags,
-                stdin=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=12.0,
+                **no_window_kwargs(
+                    {
+                        "stdin": subprocess.DEVNULL,
+                        "stderr": subprocess.DEVNULL,
+                        "timeout": 12.0,
+                    }
+                ),
             ).decode("utf-8", errors="replace")
             idx = raw.find("{")
             if idx != -1:
@@ -7473,17 +7480,15 @@ class PAIUpdateManager:
             popen_kwargs: Dict[str, Any] = {"cwd": str(pai_dir)}
             if sys.platform == "win32":
                 CREATE_BREAKAWAY_FROM_JOB = 0x01000000
-                CREATE_NO_WINDOW = 0x08000000
                 CREATE_NEW_PROCESS_GROUP = 0x00000200
                 popen_kwargs["creationflags"] = (
-                    CREATE_BREAKAWAY_FROM_JOB
-                    | CREATE_NO_WINDOW
-                    | CREATE_NEW_PROCESS_GROUP
+                    CREATE_BREAKAWAY_FROM_JOB | CREATE_NEW_PROCESS_GROUP
                 )
             else:
                 popen_kwargs["start_new_session"] = True
             subprocess.Popen(
-                [str(py_bin), str(applicator), "--restart"], **popen_kwargs
+                [str(py_bin), str(applicator), "--restart"],
+                **no_window_kwargs(popen_kwargs),
             )
             append_log(f"[Updater] Launched background applicator for v{target_v}.")
         except Exception as exc:

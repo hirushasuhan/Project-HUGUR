@@ -26,6 +26,11 @@ if str(_CURR_DIR) not in sys.path:
 if str(_INSTALL_ROOT) not in sys.path:
     sys.path.insert(0, str(_INSTALL_ROOT))
 
+try:
+    from research.subprocess_win32 import no_window_kwargs
+except ImportError:
+    from subprocess_win32 import no_window_kwargs  # type: ignore[no-redef]
+
 # Guard against None stdio when running under pythonw.exe on Windows
 if sys.stdout is None:
     try:
@@ -188,9 +193,9 @@ def kill_stale_port_8765() -> None:
     """Terminates any process holding port 8765 so new bridge server can bind cleanly (100% silent, no terminal)."""
     if sys.platform == "win32":
         try:
-            flags = 0x08000000  # CREATE_NO_WINDOW
             out = subprocess.check_output(
-                ["netstat", "-ano", "-p", "tcp"], creationflags=flags, text=True
+                ["netstat", "-ano", "-p", "tcp"],
+                **no_window_kwargs({"text": True}),
             )
             pids = set()
             for line in out.splitlines():
@@ -205,8 +210,7 @@ def kill_stale_port_8765() -> None:
             for pid in pids:
                 subprocess.run(
                     ["taskkill", "/F", "/PID", str(pid)],
-                    creationflags=flags,
-                    capture_output=True,
+                    **no_window_kwargs({"capture_output": True}),
                 )
             time.sleep(0.3)
         except Exception:
