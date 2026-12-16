@@ -406,5 +406,315 @@ class TestAntigravityRunSymbol(unittest.TestCase):
                 mock_task.assert_not_called()
 
 
+class TestAssetManifestParity(unittest.TestCase):
+    """Verify centralized desktop/asset_manifest.py across packaging and update workflows."""
+
+    def test_manifest_constants_match_repo_layout(self):
+        from desktop import asset_manifest
+
+        self.assertIsInstance(asset_manifest.UI_FILES, tuple)
+        self.assertEqual(len(asset_manifest.UI_FILES), 12)
+        self.assertEqual(len(set(asset_manifest.UI_FILES)), 12)
+        actual_ui_files = {
+            p.name for p in (REPO_ROOT / "desktop" / "ui").iterdir() if p.is_file()
+        }
+        self.assertEqual(set(asset_manifest.UI_FILES), actual_ui_files)
+
+        self.assertIsInstance(asset_manifest.UI_ROOT_PROTECTED_FILES, frozenset)
+        self.assertEqual(asset_manifest.UI_ROOT_PROTECTED_FILES, frozenset({"manifest.json"}))
+        self.assertTrue(asset_manifest.UI_ROOT_PROTECTED_FILES.issubset(set(asset_manifest.UI_FILES)))
+
+        self.assertIsInstance(asset_manifest.RESEARCH_DATA_FILES, tuple)
+        self.assertEqual(len(asset_manifest.RESEARCH_DATA_FILES), 7)
+        self.assertEqual(len(set(asset_manifest.RESEARCH_DATA_FILES)), 7)
+        self.assertIn("openui_spec.json", asset_manifest.RESEARCH_DATA_FILES)
+        # Negative control: non-runtime benchmark/sandbox output must stay excluded
+        self.assertNotIn("sandbox_results.json", asset_manifest.RESEARCH_DATA_FILES)
+        for fname in asset_manifest.RESEARCH_DATA_FILES:
+            self.assertTrue(
+                (RESEARCH_DIR / fname).is_file(),
+                f"Missing research data file listed in manifest: {fname}",
+            )
+
+        self.assertIsInstance(asset_manifest.RESEARCH_FLAT_ROOT_EXCLUDED_SHIMS, frozenset)
+        self.assertEqual(
+            asset_manifest.RESEARCH_FLAT_ROOT_EXCLUDED_SHIMS,
+            frozenset({"desktop_launcher.py", "apply_pending_update.py"}),
+        )
+
+        self.assertIsInstance(asset_manifest.DESKTOP_BACKEND_FILES, tuple)
+        self.assertIn("asset_manifest.py", asset_manifest.DESKTOP_BACKEND_FILES)
+        self.assertIn("apply_pending_update.py", asset_manifest.DESKTOP_BACKEND_FILES)
+        self.assertIn("bridge_server.py", asset_manifest.DESKTOP_BACKEND_FILES)
+        self.assertIn("desktop_launcher.py", asset_manifest.DESKTOP_BACKEND_FILES)
+        self.assertIn("workspace_guard.py", asset_manifest.DESKTOP_BACKEND_FILES)
+        for fname in asset_manifest.DESKTOP_BACKEND_FILES:
+            self.assertTrue(
+                (REPO_ROOT / "desktop" / fname).is_file(),
+                f"Missing desktop backend file listed in manifest: {fname}",
+            )
+
+    def test_bridge_server_static_ui_routes_covered_by_ui_files(self):
+        from desktop.asset_manifest import UI_FILES
+
+        bridge_source = (REPO_ROOT / "desktop" / "bridge_server.py").read_text(encoding="utf-8")
+        # Extract the static UI asset routing block between "# Static assets" and 'elif path == "/favicon.ico":'
+        start_idx = bridge_source.index("# Static assets")
+        end_idx = bridge_source.index('elif path == "/favicon.ico":', start_idx)
+        static_block = bridge_source[start_idx:end_idx]
+
+        # Match quoted static file routes such as "/index.html", "/style.css", "/app.js", "/manifest.json"
+        routed_files = set(re.findall(r'"/([A-Za-z0-9_.-]+\.(?:html|css|js|json))"', static_block))
+        self.assertGreaterEqual(len(routed_files), 7, f"Expected >=7 static UI routes, found {routed_files}")
+        for fname in sorted(routed_files):
+            self.assertIn(
+                fname,
+                UI_FILES,
+                f"Static UI route /{fname} in desktop/bridge_server.py is missing from UI_FILES",
+            )
+
+    def test_package_release_stages_openui_spec_and_asset_manifest_omits_sandbox_results(self):
+        import tools.package_release as pkg_mod
+        from desktop.asset_manifest import DESKTOP_BACKEND_FILES, RESEARCH_DATA_FILES
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            fake_repo = tmp_path / "repo"
+            out_dir = tmp_path / "dist"
+            version = (REPO_ROOT / "VERSION").read_text(encoding="utf-8").strip()
+
+            # Version metadata aligned with repo VERSION
+            (fake_repo / "VERSION").parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(REPO_ROOT / "VERSION", fake_repo / "VERSION")
+            (fake_repo / "desktop" / "src-tauri").mkdir(parents=True, exist_ok=True)
+            shutil.copy2(
+                REPO_ROOT / "desktop" / "src-tauri" / "Cargo.toml",
+                fake_repo / "desktop" / "src-tauri" / "Cargo.toml",
+            )
+            shutil.copy2(
+                REPO_ROOT / "desktop" / "src-tauri" / "tauri.conf.json",
+                fake_repo / "desktop" / "src-tauri" / "tauri.conf.json",
+            )
+
+            # Fake Windows release binaries & Win32 helpers
+            (fake_repo / "desktop" / "src-tauri" / "target" / "release").mkdir(parents=True, exist_ok=True)
+            (fake_repo / "desktop" / "src-tauri" / "target" / "release" / "hugur-desktop.exe").write_bytes(
+                b"MZ-FAKE-DESKTOP"
+            )
+            (fake_repo / "core" / "target" / "release").mkdir(parents=True, exist_ok=True)
+            (fake_repo / "core" / "target" / "release" / "hugur-core.exe").write_bytes(b"MZ-FAKE-HUGUR-CORE")
+            (fake_repo / "core" / "target" / "release" / "pai-core.exe").write_bytes(b"MZ-FAKE-PAI-CORE")
+            (fake_repo / "desktop" / "bin").mkdir(parents=True, exist_ok=True)
+            (fake_repo / "desktop" / "bin" / "pai_folder_picker.exe").write_bytes(b"MZ-FAKE-PICKER")
+            (fake_repo / "desktop" / "bin" / "pai_ui_agent.exe").write_bytes(b"MZ-FAKE-UI-AGENT")
+
+            # Real canonical UI, desktop backend files, shared artifact manifest, constitution, and research data
+            shutil.copytree(REPO_ROOT / "desktop" / "ui", fake_repo / "desktop" / "ui")
+            for fname in DESKTOP_BACKEND_FILES:
+                shutil.copy2(REPO_ROOT / "desktop" / fname, fake_repo / "desktop" / fname)
+            (fake_repo / "packaging").mkdir(parents=True, exist_ok=True)
+            shutil.copy2(
+                REPO_ROOT / "packaging" / "release_artifacts.json",
+                fake_repo / "packaging" / "release_artifacts.json",
+            )
+            (fake_repo / "docs").mkdir(parents=True, exist_ok=True)
+            shutil.copy2(REPO_ROOT / "docs" / "CONSTITUTION.md", fake_repo / "docs" / "CONSTITUTION.md")
+
+            (fake_repo / "research").mkdir(parents=True, exist_ok=True)
+            shutil.copy2(REPO_ROOT / "research" / "hugur.py", fake_repo / "research" / "hugur.py")
+            for fname in RESEARCH_DATA_FILES:
+                shutil.copy2(REPO_ROOT / "research" / fname, fake_repo / "research" / fname)
+            # Negative control artifact that must NOT be staged
+            (fake_repo / "research" / "sandbox_results.json").write_text('{"ephemeral": true}\n', encoding="utf-8")
+
+            def _fake_build_launcher(out_exe: Path) -> Path:
+                out_exe.parent.mkdir(parents=True, exist_ok=True)
+                out_exe.write_bytes(b"MZ-FAKE-LAUNCHER")
+                return out_exe
+
+            with patch("packaging.build_launcher.build_launcher", side_effect=_fake_build_launcher):
+                pkg_mod.package_release(version, "stable", out_dir, repo_root=fake_repo)
+
+            staging_dir = out_dir / f"pai-desktop-v{version}-win-x64"
+            self.assertTrue((staging_dir / "research" / "openui_spec.json").is_file())
+            self.assertTrue((staging_dir / "asset_manifest.py").is_file())
+            for fname in RESEARCH_DATA_FILES:
+                self.assertTrue((staging_dir / "research" / fname).is_file(), f"Missing staged research/{fname}")
+            for fname in DESKTOP_BACKEND_FILES:
+                self.assertTrue((staging_dir / fname).is_file(), f"Missing staged {fname}")
+            # Negative control: non-runtime sandbox_results.json must not enter release staging
+            self.assertFalse((staging_dir / "research" / "sandbox_results.json").exists())
+
+    def test_check_and_apply_pending_release_slot_preserves_root_files_and_manifest(self):
+        import hashlib
+        import json
+        import zipfile
+        from desktop.apply_pending_update import check_and_apply_pending
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pai_dir = Path(tmp) / "Programs" / "HUGUR"
+            (pai_dir / "ui").mkdir(parents=True, exist_ok=True)
+            (pai_dir / "research").mkdir(parents=True, exist_ok=True)
+
+            # Seed existing install with canonical root modules and ADR-005 root manifest.json
+            (pai_dir / "VERSION").write_text("1.5.3", encoding="utf-8")
+            (pai_dir / "index.html").write_text("<html>old flat</html>", encoding="utf-8")
+            (pai_dir / "agent_core.py").write_text("# old agent_core\n", encoding="utf-8")
+            (pai_dir / "desktop_launcher.py").write_text("# CANONICAL_ROOT_DESKTOP_LAUNCHER\n", encoding="utf-8")
+            (pai_dir / "apply_pending_update.py").write_text("# CANONICAL_ROOT_APPLY_PENDING_UPDATE\n", encoding="utf-8")
+            root_manifest = {"format": 1, "files": {"bin/pai-core.exe": {"sha256": "a" * 64, "size": 12}}}
+            (pai_dir / "manifest.json").write_text(json.dumps(root_manifest), encoding="utf-8")
+
+            staged_zip = Path(tmp) / "pai-desktop-1.5.4-win-x64.zip"
+            with zipfile.ZipFile(staged_zip, "w", zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr("ui/index.html", "<html>new ui</html>")
+                zf.writestr("ui/openui_host.js", "// new openui host\n")
+                zf.writestr("ui/manifest.json", '{"name": "HUGUR Studio PWA"}')
+                zf.writestr("research/agent_core.py", "# updated agent_core\n")
+                zf.writestr("research/openui_spec.json", '{"version": "new-spec"}')
+                zf.writestr("research/desktop_launcher.py", "# FORWARDING_SHIM_DO_NOT_COPY_TO_ROOT\n")
+                zf.writestr("research/apply_pending_update.py", "# FORWARDING_SHIM_DO_NOT_COPY_TO_ROOT\n")
+            zip_sha = hashlib.sha256(staged_zip.read_bytes()).hexdigest()
+
+            (pai_dir / "pending_update.json").write_text(
+                json.dumps({
+                    "target_version": "1.5.4",
+                    "staged_path": str(staged_zip),
+                    "expected_sha256": zip_sha,
+                }),
+                encoding="utf-8",
+            )
+
+            with patch.dict(
+                os.environ,
+                {
+                    "LOCALAPPDATA": tmp,
+                    "PAI_ALLOW_UNSIGNED_DEV_UPDATE": "1",
+                    "PAI_ENV": "test",
+                },
+            ), patch.object(Path, "home", return_value=Path(tmp)):
+                self.assertTrue(check_and_apply_pending())
+
+            # Update activated into immutable release slot releases/1.5.4/
+            slot_dir = pai_dir / "releases" / "1.5.4"
+            self.assertEqual((slot_dir / "ui" / "index.html").read_text(encoding="utf-8"), "<html>new ui</html>")
+            self.assertEqual((slot_dir / "ui" / "openui_host.js").read_text(encoding="utf-8"), "// new openui host\n")
+            self.assertEqual((slot_dir / "research" / "agent_core.py").read_text(encoding="utf-8"), "# updated agent_core\n")
+            self.assertEqual((slot_dir / "research" / "openui_spec.json").read_text(encoding="utf-8"), '{"version": "new-spec"}')
+            self.assertIn("HUGUR Studio PWA", (slot_dir / "ui" / "manifest.json").read_text(encoding="utf-8"))
+
+            # ADR-005 root manifest.json and canonical root modules remain untouched
+            loaded_root = json.loads((pai_dir / "manifest.json").read_text(encoding="utf-8"))
+            self.assertIn("bin/pai-core.exe", loaded_root.get("files", {}))
+            self.assertEqual(
+                (pai_dir / "desktop_launcher.py").read_text(encoding="utf-8"),
+                "# CANONICAL_ROOT_DESKTOP_LAUNCHER\n",
+            )
+            self.assertEqual(
+                (pai_dir / "apply_pending_update.py").read_text(encoding="utf-8"),
+                "# CANONICAL_ROOT_APPLY_PENDING_UPDATE\n",
+            )
+
+    def test_apply_pending_update_standalone_flat_root_import(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            flat_root = Path(tmp)
+            shutil.copy2(REPO_ROOT / "desktop" / "apply_pending_update.py", flat_root / "apply_pending_update.py")
+
+            env = os.environ.copy()
+            env.pop("PYTHONPATH", None)
+
+            pos = subprocess.run(
+                [
+                    sys.executable,
+                    "-c",
+                    (
+                        "import apply_pending_update as apu\n"
+                        "assert callable(apu.check_and_apply_pending)\n"
+                        "assert callable(apu.resolve_active_release_dir)\n"
+                        "print('FLAT_IMPORT_OK')\n"
+                    ),
+                ],
+                cwd=str(flat_root),
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            self.assertEqual(pos.returncode, 0, pos.stderr)
+            self.assertIn("FLAT_IMPORT_OK", pos.stdout)
+
+    def test_update_installed_desktop_pai_deduplicates_json_and_syncs_asset_manifest(self):
+        import json
+        from collections import Counter
+        import tools.update_installed_desktop_pai as dev_updater
+        from desktop.asset_manifest import RESEARCH_DATA_FILES
+
+        with tempfile.TemporaryDirectory() as tmp:
+            target_pai = Path(tmp) / "Programs" / "HUGUR"
+            target_pai.mkdir(parents=True, exist_ok=True)
+            (target_pai / "index.html").write_text("<html>old</html>", encoding="utf-8")
+            (target_pai / "router.py").write_text("# flat router\n", encoding="utf-8")
+            root_manifest = {"format": 1, "files": {"bin/pai-core.exe": {"sha256": "b" * 64, "size": 9}}}
+            (target_pai / "manifest.json").write_text(json.dumps(root_manifest), encoding="utf-8")
+
+            copied_pairs: list[tuple[Path, Path]] = []
+            real_copy2 = shutil.copy2
+
+            def _recording_copy2(src, dst, *args, **kwargs):
+                copied_pairs.append((Path(src).resolve(), Path(dst).resolve()))
+                return real_copy2(src, dst, *args, **kwargs)
+
+            saved_sys_path = list(sys.path)
+            try:
+                with patch.dict(os.environ, {"LOCALAPPDATA": tmp}), \
+                     patch.object(sys, "platform", "linux"), \
+                     patch.object(Path, "home", return_value=Path(tmp)), \
+                     patch.object(dev_updater.shutil, "copy2", side_effect=_recording_copy2), \
+                     patch.object(bridge_server, "ensure_win32_user_path_dir", return_value=False), \
+                     patch.dict(sys.modules, {"create_desktop_shortcut": MagicMock(create_shortcuts=lambda: None)}), \
+                     patch("packaging.build_launcher.build_launcher", side_effect=RuntimeError("skip launcher build")):
+                    ok = dev_updater.update_pai_installation()
+            finally:
+                sys.path[:] = saved_sys_path
+
+            self.assertTrue(ok)
+
+            # asset_manifest.py and workspace_guard.py synced alongside apply_pending_update.py in both root and desktop/
+            self.assertTrue((target_pai / "asset_manifest.py").is_file())
+            self.assertTrue((target_pai / "desktop" / "asset_manifest.py").is_file())
+            self.assertTrue((target_pai / "workspace_guard.py").is_file())
+            self.assertTrue((target_pai / "desktop" / "workspace_guard.py").is_file())
+            self.assertTrue((target_pai / "apply_pending_update.py").is_file())
+            self.assertTrue((target_pai / "desktop" / "apply_pending_update.py").is_file())
+
+            # Root ADR-005 manifest.json preserved
+            loaded_root = json.loads((target_pai / "manifest.json").read_text(encoding="utf-8"))
+            self.assertIn("bin/pai-core.exe", loaded_root.get("files", {}))
+
+            # Forwarding shims from research/ never copied to install root
+            root_launcher_sources = [
+                src for src, dst in copied_pairs if dst == (target_pai / "desktop_launcher.py").resolve()
+            ]
+            self.assertEqual(root_launcher_sources, [(REPO_ROOT / "desktop" / "desktop_launcher.py").resolve()])
+            root_updater_sources = [
+                src for src, dst in copied_pairs if dst == (target_pai / "apply_pending_update.py").resolve()
+            ]
+            self.assertEqual(root_updater_sources, [(REPO_ROOT / "desktop" / "apply_pending_update.py").resolve()])
+
+            # Each research JSON file synced exactly once per target directory (research/ and flat root)
+            dst_counts = Counter(dst for _, dst in copied_pairs)
+            for data_name in RESEARCH_DATA_FILES:
+                self.assertEqual(
+                    dst_counts[(target_pai / "research" / data_name).resolve()],
+                    1,
+                    f"Expected exactly 1 copy to research/{data_name}",
+                )
+                self.assertEqual(
+                    dst_counts[(target_pai / data_name).resolve()],
+                    1,
+                    f"Expected exactly 1 copy to flat root {data_name}",
+                )
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,193 @@
+name: Desktop CI
+
+on:
+  push:
+    branches: [ master, main, build-stage ]
+  pull_request:
+    branches: [ master, main, build-stage ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  changes:
+    name: Evaluate Desktop Path Filters
+    runs-on: ubuntu-latest
+    outputs:
+      desktop: ${{ steps.filter.outputs.desktop }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Evaluate changed paths
+        id: filter
+        shell: python3 {0}
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          import fnmatch
+          import os
+          import subprocess
+          import sys
+
+          DESKTOP_PATTERNS = (
+              "desktop/*",
+              "desktop/**",
+              ".github/workflows/desktop-*.yml",
+              "research/openui_spec.json",
+              "desktop/openui_bundle/package-lock.json",
+          )
+
+          def matches_desktop(path: str) -> bool:
+              norm = path.replace("\\", "/")
+              while norm.startswith("./"):
+                  norm = norm[2:]
+              if norm.startswith("desktop/"):
+                  return True
+              return any(fnmatch.fnmatch(norm, pat) for pat in DESKTOP_PATTERNS)
+
+          event = os.environ.get("EVENT_NAME", "")
+          base_ref = ""
+          if event == "pull_request":
+              base_ref = os.environ.get("PR_BASE_SHA", "").strip()
+          elif event == "push":
+              before = os.environ.get("PUSH_BEFORE_SHA", "").strip()
+              if before and set(before) != {"0"}:
+                  base_ref = before
+
+          changed = True
+          if event == "workflow_dispatch" or not base_ref:
+              print(f"Event '{event}' has no diff base; defaulting desktop=true")
+          else:
+              proc = subprocess.run(
+                  ["git", "diff", "--name-only", base_ref, "HEAD"],
+                  capture_output=True,
+                  text=True,
+              )
+              if proc.returncode != 0:
+                  print(f"git diff failed ({proc.stderr.strip()}); defaulting desktop=true")
+                  changed = True
+              else:
+                  files = [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+                  matched = [f for f in files if matches_desktop(f)]
+                  changed = bool(matched)
+                  print(f"Changed files ({len(files)}): {files}")
+                  print(f"Desktop-relevant matches ({len(matched)}): {matched}")
+
+          gh_out = os.environ.get("GITHUB_OUTPUT")
+          if not gh_out:
+              sys.exit("GITHUB_OUTPUT is not set")
+          with open(gh_out, "a", encoding="utf-8") as f:
+              f.write(f"desktop={'true' if changed else 'false'}\n")
+
+  desktop-build:
+    name: Desktop Build (Reusable)
+    needs: changes
+    if: needs.changes.outputs.desktop == 'true'
+    uses: ./.github/workflows/desktop-build-reusable.yml
+    with:
+      build-profile: debug
+      upload-artifacts: false
+
+  desktop-checks:
+    name: Desktop Rust Lint & Unit Tests
+    needs: changes
+    if: needs.changes.outputs.desktop == 'true'
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Rust Format Check (desktop/src-tauri)
+        working-directory: desktop/src-tauri
+        run: cargo fmt --all --check
+
+      - name: Rust Clippy (desktop/src-tauri)
+        working-directory: desktop/src-tauri
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Rust Unit Tests (desktop/src-tauri)
+        working-directory: desktop/src-tauri
+        run: cargo test
+
+  desktop-frontend-and-config:
+    name: OpenUI Bundle & Tauri Config Validation
+    needs: changes
+    if: needs.changes.outputs.desktop == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: desktop/openui_bundle/package-lock.json
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Install OpenUI Bundle Dependencies
+        working-directory: desktop/openui_bundle
+        run: npm ci
+
+      - name: Build OpenUI Bundle
+        working-directory: desktop/openui_bundle
+        run: npm run build
+
+      - name: Validate Tauri Config and Capabilities Schema
+        run: |
+          python desktop/scripts/validate_tauri_config.py
+          python -m unittest discover -s desktop/scripts -p "test_*.py" -v
+
+  desktop-ci-gate:
+    name: Desktop CI Gate
+    runs-on: ubuntu-latest
+    if: always()
+    needs:
+      - changes
+      - desktop-build
+      - desktop-checks
+      - desktop-frontend-and-config
+    steps:
+      - name: Evaluate Gate Status
+        shell: bash
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          DESKTOP_CHANGED: ${{ needs.changes.outputs.desktop }}
+          BUILD_RESULT: ${{ needs.desktop-build.result }}
+          CHECKS_RESULT: ${{ needs.desktop-checks.result }}
+          FRONTEND_RESULT: ${{ needs.desktop-frontend-and-config.result }}
+        run: |
+          if [ "$CHANGES_RESULT" != "success" ]; then
+            echo "ERROR: changes job did not succeed (result=$CHANGES_RESULT)"
+            exit 1
+          fi
+          if [ "$DESKTOP_CHANGED" != "true" ]; then
+            echo "No desktop paths modified; heavy desktop verification skipped."
+            exit 0
+          fi
+          echo "Desktop paths modified; verifying downstream job results..."
+          echo "  desktop-build=$BUILD_RESULT"
+          echo "  desktop-checks=$CHECKS_RESULT"
+          echo "  desktop-frontend-and-config=$FRONTEND_RESULT"
+          if [ "$BUILD_RESULT" != "success" ] || [ "$CHECKS_RESULT" != "success" ] || [ "$FRONTEND_RESULT" != "success" ]; then
+            echo "ERROR: One or more desktop verification jobs failed."
+            exit 1
+          fi
+          echo "All desktop verification jobs succeeded."

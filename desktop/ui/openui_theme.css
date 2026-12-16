@@ -141,8 +141,8 @@
   --openui-interactive-accent-disabled: rgba(255, 255, 255, 0.3);
 
   --openui-border-default: var(--border-subtle);
-  --openui-border-interactive: var(--border-frost);
-  --openui-border-interactive-emphasis: var(--border-strong);
+  --openui-border-interactive: var(--border-control);
+  --openui-border-interactive-emphasis: var(--text-dim);
   --openui-border-interactive-selected: var(--border-glow);
   --openui-border-accent: rgba(255, 255, 255, 0.18);
   --openui-border-accent-emphasis: rgba(255, 255, 255, 0.4);
@@ -197,8 +197,8 @@
   --openui-interactive-accent-disabled: rgba(0, 0, 0, 0.3);
 
   --openui-border-default: var(--border-subtle);
-  --openui-border-interactive: var(--border-frost);
-  --openui-border-interactive-emphasis: var(--border-strong);
+  --openui-border-interactive: var(--border-control);
+  --openui-border-interactive-emphasis: var(--text-muted);
   --openui-border-interactive-selected: var(--border-glow);
   --openui-border-accent: rgba(0, 0, 0, 0.12);
   --openui-border-accent-emphasis: rgba(0, 0, 0, 0.35);
@@ -306,4 +306,9 @@
 .hugur-openui-root select,
 .hugur-openui-root textarea {
   font-family: var(--font-sans);
+}
+
+.hugur-openui-root :is(button, a, input, select, textarea, summary, [role="button"], [tabindex]):focus-visible {
+  outline: 2px solid var(--border-glow);
+  outline-offset: 2px;
 }
