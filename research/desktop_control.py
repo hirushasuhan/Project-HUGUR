@@ -19,7 +19,6 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 if __package__:
     from . import ingest
-    from .subprocess_win32 import no_window_kwargs
     from .capabilities import (
         Grant,
         PermissionDenied,
@@ -28,9 +27,9 @@ if __package__:
         ToolBroker,
         ToolRequest,
     )
+    from .subprocess_win32 import no_window_kwargs
 else:
     import ingest
-    from subprocess_win32 import no_window_kwargs
     from capabilities import (
         Grant,
         PermissionDenied,
@@ -39,6 +38,7 @@ else:
         ToolBroker,
         ToolRequest,
     )
+    from subprocess_win32 import no_window_kwargs
 
 
 _DEFAULT_TIMEOUT_SEC = 12.0
@@ -54,13 +54,15 @@ _SELF_WINDOW_MARKERS = (
 )
 
 # Hotkeys blocked from unattended execution to protect system state
-_BLOCKED_HOTKEYS = frozenset({
-    "alt+f4",
-    "ctrl+alt+delete",
-    "ctrl+alt+del",
-    "win+l",
-    "win+r",
-})
+_BLOCKED_HOTKEYS = frozenset(
+    {
+        "alt+f4",
+        "ctrl+alt+delete",
+        "ctrl+alt+del",
+        "win+l",
+        "win+r",
+    }
+)
 
 
 class DesktopControlError(Exception):
@@ -172,16 +174,24 @@ class DesktopController:
         self.broker = ToolBroker(tools=tools, grants=grants, confirm=confirm)
 
     def is_available(self) -> bool:
-        return bool(self.binary_path and self.binary_path.is_file() and (sys.platform.startswith("win") or os.name == "nt"))
+        return bool(
+            self.binary_path
+            and self.binary_path.is_file()
+            and (sys.platform.startswith("win") or os.name == "nt")
+        )
 
     def _check_abort(self) -> None:
         if self.abort_event.is_set():
             raise FailSafeTriggered("Desktop automation aborted by user stop signal.")
 
-    def _run_helper(self, args: Sequence[str], timeout: float = _DEFAULT_TIMEOUT_SEC) -> Dict[str, Any]:
+    def _run_helper(
+        self, args: Sequence[str], timeout: float = _DEFAULT_TIMEOUT_SEC
+    ) -> Dict[str, Any]:
         self._check_abort()
         if not self.binary_path or not self.binary_path.is_file():
-            raise DesktopControlError("Native UI agent binary 'pai_ui_agent.exe' is not available.")
+            raise DesktopControlError(
+                "Native UI agent binary 'pai_ui_agent.exe' is not available."
+            )
         cmd = [str(self.binary_path)] + [str(a) for a in args]
         try:
             proc = subprocess.run(
@@ -198,29 +208,41 @@ class DesktopController:
                 ),
             )
         except subprocess.TimeoutExpired as exc:
-            raise DesktopControlError(f"Desktop UI agent timed out after {timeout}s") from exc
+            raise DesktopControlError(
+                f"Desktop UI agent timed out after {timeout}s"
+            ) from exc
         except Exception as exc:
             raise DesktopControlError(f"Failed to run desktop UI agent: {exc}") from exc
 
         raw_out = (proc.stdout or "").strip()
         if not raw_out:
             err = (proc.stderr or "").strip()
-            raise DesktopControlError(f"Desktop UI agent produced no output (rc={proc.returncode}): {err}")
+            raise DesktopControlError(
+                f"Desktop UI agent produced no output (rc={proc.returncode}): {err}"
+            )
         try:
             data = json.loads(raw_out.splitlines()[-1])
         except json.JSONDecodeError as exc:
-            raise DesktopControlError(f"Invalid JSON from desktop UI agent: {raw_out[:200]}") from exc
+            raise DesktopControlError(
+                f"Invalid JSON from desktop UI agent: {raw_out[:200]}"
+            ) from exc
 
         if data.get("failsafe"):
-            raise FailSafeTriggered(data.get("error") or "Aborted by top-left corner (0,0) failsafe.")
+            raise FailSafeTriggered(
+                data.get("error") or "Aborted by top-left corner (0,0) failsafe."
+            )
         if not data.get("ok"):
-            raise DesktopControlError(data.get("error") or f"Desktop action failed (rc={proc.returncode})")
+            raise DesktopControlError(
+                data.get("error") or f"Desktop action failed (rc={proc.returncode})"
+            )
         return data
 
     def _guard_coordinates(self, x: int, y: int) -> Tuple[int, int]:
         xi, yi = int(x), int(y)
         if xi < -3840 or xi > 7680 or yi < -2160 or yi > 4320:
-            raise DesktopControlError(f"Coordinates ({xi}, {yi}) outside safe virtual screen bounds.")
+            raise DesktopControlError(
+                f"Coordinates ({xi}, {yi}) outside safe virtual screen bounds."
+            )
         if xi <= 2 and yi <= 2:
             raise FailSafeTriggered("Refusing click/move inside (0,0) failsafe zone.")
         return xi, yi
@@ -230,10 +252,14 @@ class DesktopController:
             return
         fg = self._last_state.get("foreground") or {}
         if is_self_window(fg.get("title", ""), fg.get("process", "")):
-            raise PermissionDenied("Blocked unattended input targeting HUGUR Desktop window itself.")
+            raise PermissionDenied(
+                "Blocked unattended input targeting HUGUR Desktop window itself."
+            )
 
     # ------------------------------------------------------------------ raw ops
-    def _raw_state(self, hwnd: int = 0, max_nodes: int = _MAX_UIA_NODES) -> Dict[str, Any]:
+    def _raw_state(
+        self, hwnd: int = 0, max_nodes: int = _MAX_UIA_NODES
+    ) -> Dict[str, Any]:
         args = ["state", "--max-nodes", str(min(int(max_nodes), _MAX_UIA_NODES))]
         if hwnd:
             args.extend(["--hwnd", str(int(hwnd))])
@@ -242,26 +268,34 @@ class DesktopController:
         return data
 
     def _raw_screenshot(self, max_width: int = 1280) -> Dict[str, Any]:
-        return self._run_helper(["screenshot", "--max-width", str(int(max_width))], timeout=15.0)
+        return self._run_helper(
+            ["screenshot", "--max-width", str(int(max_width))], timeout=15.0
+        )
 
     def _raw_focus_window(self, query: str) -> Dict[str, Any]:
         q = str(query or "").strip()
         if not q:
             raise DesktopControlError("Window focus query cannot be empty.")
         if not self.allow_self_window and is_self_window(q):
-            raise PermissionDenied("Cannot focus HUGUR Desktop window for unattended automation.")
+            raise PermissionDenied(
+                "Cannot focus HUGUR Desktop window for unattended automation."
+            )
         return self._run_helper(["focus_window", q])
 
     def _raw_mouse_move(self, x: int, y: int) -> Dict[str, Any]:
         xi, yi = self._guard_coordinates(x, y)
         return self._run_helper(["mouse_move", str(xi), str(yi)])
 
-    def _raw_mouse_click(self, x: int, y: int, button: str = "left", clicks: int = 1) -> Dict[str, Any]:
+    def _raw_mouse_click(
+        self, x: int, y: int, button: str = "left", clicks: int = 1
+    ) -> Dict[str, Any]:
         xi, yi = self._guard_coordinates(x, y)
         self._guard_foreground_not_self()
         btn = button if button in ("left", "right", "middle") else "left"
         cnt = max(1, min(int(clicks), 3))
-        return self._run_helper(["mouse_click", str(xi), str(yi), "--button", btn, "--clicks", str(cnt)])
+        return self._run_helper(
+            ["mouse_click", str(xi), str(yi), "--button", btn, "--clicks", str(cnt)]
+        )
 
     def _raw_mouse_drag(self, x1: int, y1: int, x2: int, y2: int) -> Dict[str, Any]:
         x1i, y1i = self._guard_coordinates(x1, y1)
@@ -278,7 +312,9 @@ class DesktopController:
         self._guard_foreground_not_self()
         raw = str(text or "")
         if len(raw) > 4000:
-            raise DesktopControlError("Text payload exceeds 4000 character single-step cap.")
+            raise DesktopControlError(
+                "Text payload exceeds 4000 character single-step cap."
+            )
         b64 = base64.b64encode(raw.encode("utf-8")).decode("ascii")
         return self._run_helper(["type_text", "--b64", b64])
 
@@ -291,11 +327,15 @@ class DesktopController:
 
     def _raw_hotkey(self, keys: str) -> Dict[str, Any]:
         self._guard_foreground_not_self()
-        norm = "+".join(p.strip().lower() for p in str(keys or "").split("+") if p.strip())
+        norm = "+".join(
+            p.strip().lower() for p in str(keys or "").split("+") if p.strip()
+        )
         if not norm:
             raise DesktopControlError("Hotkey cannot be empty.")
         if norm in _BLOCKED_HOTKEYS:
-            raise PermissionDenied(f"Hotkey '{norm}' is blocked by desktop safety policy.")
+            raise PermissionDenied(
+                f"Hotkey '{norm}' is blocked by desktop safety policy."
+            )
         return self._run_helper(["hotkey", norm])
 
     def _raw_uia_click(self, query: str, hwnd: int = 0) -> Dict[str, Any]:
@@ -315,7 +355,9 @@ class DesktopController:
         if not q:
             raise DesktopControlError("UIA element query cannot be empty.")
         if len(raw) > 4000:
-            raise DesktopControlError("Text payload exceeds 4000 character single-step cap.")
+            raise DesktopControlError(
+                "Text payload exceeds 4000 character single-step cap."
+            )
         b64 = base64.b64encode(raw.encode("utf-8")).decode("ascii")
         args = ["uia_set_text", q, "--b64", b64]
         if hwnd:
@@ -323,29 +365,52 @@ class DesktopController:
         return self._run_helper(args)
 
     # ------------------------------------------------------------------ public brokered API
-    def get_state(self, hwnd: int = 0, max_nodes: int = _MAX_UIA_NODES) -> Dict[str, Any]:
-        return self.broker.invoke("desktop_state", {"hwnd": hwnd, "max_nodes": max_nodes}, tainted=False)
+    def get_state(
+        self, hwnd: int = 0, max_nodes: int = _MAX_UIA_NODES
+    ) -> Dict[str, Any]:
+        return self.broker.invoke(
+            "desktop_state", {"hwnd": hwnd, "max_nodes": max_nodes}, tainted=False
+        )
 
     def capture_screenshot(self, max_width: int = 1280) -> Dict[str, Any]:
-        return self.broker.invoke("desktop_screenshot", {"max_width": max_width}, tainted=False)
+        return self.broker.invoke(
+            "desktop_screenshot", {"max_width": max_width}, tainted=False
+        )
 
     def focus_window(self, query: str, tainted: bool = True) -> Dict[str, Any]:
-        return self.broker.invoke("desktop_focus_window", {"query": query}, tainted=tainted)
+        return self.broker.invoke(
+            "desktop_focus_window", {"query": query}, tainted=tainted
+        )
 
     def mouse_move(self, x: int, y: int, tainted: bool = True) -> Dict[str, Any]:
-        return self.broker.invoke("desktop_mouse_move", {"x": x, "y": y}, tainted=tainted)
+        return self.broker.invoke(
+            "desktop_mouse_move", {"x": x, "y": y}, tainted=tainted
+        )
 
-    def mouse_scroll(self, x: int, y: int, delta: int = -3, tainted: bool = True) -> Dict[str, Any]:
-        return self.broker.invoke("desktop_scroll", {"x": x, "y": y, "delta": delta}, tainted=tainted)
+    def mouse_scroll(
+        self, x: int, y: int, delta: int = -3, tainted: bool = True
+    ) -> Dict[str, Any]:
+        return self.broker.invoke(
+            "desktop_scroll", {"x": x, "y": y, "delta": delta}, tainted=tainted
+        )
 
-    def mouse_click(self, x: int, y: int, button: str = "left", clicks: int = 1, tainted: bool = True) -> Dict[str, Any]:
+    def mouse_click(
+        self,
+        x: int,
+        y: int,
+        button: str = "left",
+        clicks: int = 1,
+        tainted: bool = True,
+    ) -> Dict[str, Any]:
         return self.broker.invoke(
             "desktop_click",
             {"x": x, "y": y, "button": button, "clicks": clicks},
             tainted=tainted,
         )
 
-    def mouse_drag(self, x1: int, y1: int, x2: int, y2: int, tainted: bool = True) -> Dict[str, Any]:
+    def mouse_drag(
+        self, x1: int, y1: int, x2: int, y2: int, tainted: bool = True
+    ) -> Dict[str, Any]:
         return self.broker.invoke(
             "desktop_drag",
             {"x1": x1, "y1": y1, "x2": x2, "y2": y2},
@@ -361,8 +426,18 @@ class DesktopController:
     def hotkey(self, keys: str, tainted: bool = True) -> Dict[str, Any]:
         return self.broker.invoke("desktop_hotkey", {"keys": keys}, tainted=tainted)
 
-    def uia_click(self, query: str, hwnd: int = 0, tainted: bool = True) -> Dict[str, Any]:
-        return self.broker.invoke("desktop_uia_click", {"query": query, "hwnd": hwnd}, tainted=tainted)
+    def uia_click(
+        self, query: str, hwnd: int = 0, tainted: bool = True
+    ) -> Dict[str, Any]:
+        return self.broker.invoke(
+            "desktop_uia_click", {"query": query, "hwnd": hwnd}, tainted=tainted
+        )
 
-    def uia_set_text(self, query: str, text: str, hwnd: int = 0, tainted: bool = True) -> Dict[str, Any]:
-        return self.broker.invoke("desktop_uia_set_text", {"query": query, "text": text, "hwnd": hwnd}, tainted=tainted)
+    def uia_set_text(
+        self, query: str, text: str, hwnd: int = 0, tainted: bool = True
+    ) -> Dict[str, Any]:
+        return self.broker.invoke(
+            "desktop_uia_set_text",
+            {"query": query, "text": text, "hwnd": hwnd},
+            tainted=tainted,
+        )

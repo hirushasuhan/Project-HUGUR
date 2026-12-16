@@ -14,9 +14,7 @@ ReasonKit ThinkTools, Princeton Tree-of-Thoughts, and Raschka Inference Scaling:
 
 from __future__ import annotations
 
-import datetime
 import json
-import os
 import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -25,10 +23,11 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 @dataclass
 class ContextBudget:
     """Adaptive thinking & generation context window calibrated to hardware tier."""
-    tier: str               # COMPRESSED | BALANCED | HIGH | CLOUD
-    num_ctx: int            # Context window tokens
-    max_tokens: int         # Max output generation tokens
-    reasoning_depth: str    # standard | deep | exhaustive
+
+    tier: str  # COMPRESSED | BALANCED | HIGH | CLOUD
+    num_ctx: int  # Context window tokens
+    max_tokens: int  # Max output generation tokens
+    reasoning_depth: str  # standard | deep | exhaustive
     rationale: str = ""
 
 
@@ -116,6 +115,7 @@ def compute_adaptive_context_budget(
 @dataclass
 class TemporalAssessment:
     """Evaluation of whether a query depends on temporally unstable facts."""
+
     is_unstable: bool
     uncertainty_score: float  # 0.0 to 1.0 (>= 0.1 triggers Search-First)
     category: str
@@ -126,6 +126,7 @@ class TemporalAssessment:
 @dataclass
 class PuzzleAssessment:
     """Evaluation of whether a query contains a riddle, puzzle, or strict constraints."""
+
     is_puzzle: bool
     constraints: List[str] = field(default_factory=list)
     guidance: str = ""
@@ -134,6 +135,7 @@ class PuzzleAssessment:
 @dataclass
 class ClarificationAssessment:
     """Evaluation of whether to proceed, state an assumption, or ask clarifying questions."""
+
     action: str  # "proceed", "assume", "clarify"
     assumptions: List[str] = field(default_factory=list)
     questions: List[str] = field(default_factory=list)
@@ -143,31 +145,85 @@ class ClarificationAssessment:
 # Temporal instability indicator patterns
 TEMPORAL_PATTERNS: List[Tuple[str, str, float]] = [
     # (Regex pattern, Category, Uncertainty Score)
-    (r"\b(who is|who's|who was|current|present|incumbent)\s+(?:the\s+)?(?:current\s+|present\s+)?(?:president|pesident|presidnet|prime minister|minister|ceo|governor|leader|king|pope|chancellor|mayor|vice president|vp|potus)\b", "leadership", 0.95),
-    (r"\b(?:president|pesident|presidnet|prime minister|leader)\s+of\s+(?:the\s+)?(us|united states|u\.s\.|america|sri lanka|lanka|uk|britain|india|france|russia|china|japan)\b", "leadership", 0.95),
-    (r"\b(kauda|kavuda)\s+(?:dan\s+)?(janadipathi|agamathi|president|prime minister)\b", "leadership", 0.95),
+    (
+        r"\b(who is|who's|who was|current|present|incumbent)\s+(?:the\s+)?(?:current\s+|present\s+)?(?:president|pesident|presidnet|prime minister|minister|ceo|governor|leader|king|pope|chancellor|mayor|vice president|vp|potus)\b",
+        "leadership",
+        0.95,
+    ),
+    (
+        r"\b(?:president|pesident|presidnet|prime minister|leader)\s+of\s+(?:the\s+)?(us|united states|u\.s\.|america|sri lanka|lanka|uk|britain|india|france|russia|china|japan)\b",
+        "leadership",
+        0.95,
+    ),
+    (
+        r"\b(kauda|kavuda)\s+(?:dan\s+)?(janadipathi|agamathi|president|prime minister)\b",
+        "leadership",
+        0.95,
+    ),
     (r"\b(dan\s+inne|dan\s+inneh)\s+(kauda|kavuda)\b", "leadership", 0.90),
     (r"(ජනාධිපති|අගමැති)\s+(කවුද|කවුරුන්ද)", "leadership", 0.95),
-    (r"\b(price|cost|stock price|market cap|rate of|exchange rate|bitcoin|crypto|gas price)\b", "market_price", 0.90),
-    (r"\b(today|now|latest|recent|newest|yesterday|tomorrow|this week|this month|this year|current event|breaking)\b", "recent_events", 0.85),
+    (
+        r"\b(price|cost|stock price|market cap|rate of|exchange rate|bitcoin|crypto|gas price)\b",
+        "market_price",
+        0.90,
+    ),
+    (
+        r"\b(today|now|latest|recent|newest|yesterday|tomorrow|this week|this month|this year|current event|breaking)\b",
+        "recent_events",
+        0.85,
+    ),
     (r"\b(weather|temperature|forecast|rain|humidity|wind speed)\b", "weather", 0.95),
-    (r"\b(score|match|game|standing|tournament|winner of the|champion of)\b", "sports", 0.85),
-    (r"\b(version|latest release|release date of|changelog|new feature of)\b", "software_release", 0.70),
-    (r"\b(law|regulation|bill passed|supreme court ruling|legal status of)\b", "legal_policy", 0.60),
-    (r"\b(died|death|passed away|alive|age of|married to)\b", "biographical_status", 0.65),
+    (
+        r"\b(score|match|game|standing|tournament|winner of the|champion of)\b",
+        "sports",
+        0.85,
+    ),
+    (
+        r"\b(version|latest release|release date of|changelog|new feature of)\b",
+        "software_release",
+        0.70,
+    ),
+    (
+        r"\b(law|regulation|bill passed|supreme court ruling|legal status of)\b",
+        "legal_policy",
+        0.60,
+    ),
+    (
+        r"\b(died|death|passed away|alive|age of|married to)\b",
+        "biographical_status",
+        0.65,
+    ),
     (r"\b(election|poll|vote|candidate)\b", "politics", 0.80),
 ]
 
 # Puzzle / Riddle / Constraint-heavy indicators (English, Singlish & Sinhala)
 PUZZLE_PATTERNS: List[Tuple[str, str]] = [
-    (r"\b(riddle|puzzle|brain teaser|conundrum|therawili|theravili)\b", "riddle_or_puzzle"),
-    (r"\bhow many\s+([a-zA-Z's]+|letters?|words?|characters?|vowels?|consonants?)\s+(are\s+)?in\b", "explicit_counting"),
-    (r"\bcount\s+the\s+(number\s+of\s+)?([a-zA-Z's]+|letters?|words?|characters?)\b", "explicit_counting"),
+    (
+        r"\b(riddle|puzzle|brain teaser|conundrum|therawili|theravili)\b",
+        "riddle_or_puzzle",
+    ),
+    (
+        r"\bhow many\s+([a-zA-Z's]+|letters?|words?|characters?|vowels?|consonants?)\s+(are\s+)?in\b",
+        "explicit_counting",
+    ),
+    (
+        r"\bcount\s+the\s+(number\s+of\s+)?([a-zA-Z's]+|letters?|words?|characters?)\b",
+        "explicit_counting",
+    ),
     (r"\b(reverse the (string|word|sentence)|spell backward)\b", "string_manipulation"),
-    (r"\b(knights? and knaves?|fox, goose and bag of grain|river crossing|monty hall)\b", "classic_logic_puzzle"),
-    (r"\b(assuming that|given that|constraint|under the following conditions?)\b", "constraint_bounded_logic"),
+    (
+        r"\b(knights? and knaves?|fox, goose and bag of grain|river crossing|monty hall)\b",
+        "classic_logic_puzzle",
+    ),
+    (
+        r"\b(assuming that|given that|constraint|under the following conditions?)\b",
+        "constraint_bounded_logic",
+    ),
     # Singlish & Sinhala counting / riddle patterns
-    (r"\b(akuru|letters?|wachana|words?)\s+kiyak\s+(thiyenawada|thiyeda|da)\b", "explicit_counting"),
+    (
+        r"\b(akuru|letters?|wachana|words?)\s+kiyak\s+(thiyenawada|thiyeda|da)\b",
+        "explicit_counting",
+    ),
     (r"\b(kiyak\s+thiyenawada|gana\s+kiyada|ganan\s+karanna)\b", "explicit_counting"),
     (r"(අකුරු\s+කීයක්|ගණන්\s+කරන්න|තේරවිලි)", "explicit_counting"),
 ]
@@ -181,8 +237,18 @@ def assess_temporal_stability(query: str) -> TemporalAssessment:
     since training weights, the system must trigger Search-First or warn the user.
     """
     # Normalize common typos for officeholders and leadership roles
-    q_norm = re.sub(r"\b(pesident|presidnet|presedent|presidant|predident)\b", "president", query, flags=re.IGNORECASE)
-    q_norm = re.sub(r"\b(primeminister|prime minster|primeminster)\b", "prime minister", q_norm, flags=re.IGNORECASE)
+    q_norm = re.sub(
+        r"\b(pesident|presidnet|presedent|presidant|predident)\b",
+        "president",
+        query,
+        flags=re.IGNORECASE,
+    )
+    q_norm = re.sub(
+        r"\b(primeminister|prime minster|primeminster)\b",
+        "prime minister",
+        q_norm,
+        flags=re.IGNORECASE,
+    )
     q_clean = q_norm.strip().lower()
 
     highest_score = 0.0
@@ -201,15 +267,27 @@ def assess_temporal_stability(query: str) -> TemporalAssessment:
     if highest_score >= 0.10:
         # Strip conversational greetings and prefix filler
         clean_q = q_norm.strip()
-        clean_q = re.sub(r"^(hi|hey|hello|ayubowan|good\s+(morning|afternoon|evening))\s*[,!.-]?\s*", "", clean_q, flags=re.IGNORECASE).strip()
-        clean_q = re.sub(r"^(can you tell me|what is|who is|who's|please tell me|do you know)\s+", "", clean_q, flags=re.IGNORECASE).strip()
+        clean_q = re.sub(
+            r"^(hi|hey|hello|ayubowan|good\s+(morning|afternoon|evening))\s*[,!.-]?\s*",
+            "",
+            clean_q,
+            flags=re.IGNORECASE,
+        ).strip()
+        clean_q = re.sub(
+            r"^(can you tell me|what is|who is|who's|please tell me|do you know)\s+",
+            "",
+            clean_q,
+            flags=re.IGNORECASE,
+        ).strip()
         clean_q = clean_q.rstrip("?.,!")
         if detected_cat == "leadership":
             clean_q = re.sub(r"(?i)^the\s+", "", clean_q)
             clean_q = re.sub(r"(?i)\bus\b", "United States", clean_q)
             clean_q = re.sub(r"(?i)\bu\.s\.\b", "United States", clean_q)
             clean_q = re.sub(r"(?i)\buk\b", "United Kingdom", clean_q)
-            if not any(k in clean_q.lower() for k in ("current", "present", "incumbent")):
+            if not any(
+                k in clean_q.lower() for k in ("current", "present", "incumbent")
+            ):
                 clean_q = f"current {clean_q}"
         suggested_search = clean_q
 
@@ -248,7 +326,9 @@ def detect_puzzle_or_constraints(query: str) -> PuzzleAssessment:
     # Look for numbered or bulleted constraints in query
     constraint_lines = re.findall(r"(?:^|\n)\s*(?:[-*•]|\d+[.)])\s*(.+)", query)
     if constraint_lines:
-        extracted_constraints = [c.strip() for c in constraint_lines if len(c.strip()) > 4]
+        extracted_constraints = [
+            c.strip() for c in constraint_lines if len(c.strip()) > 4
+        ]
         if extracted_constraints and not is_puzzle:
             is_puzzle = True
             guidance = "Honoring User Constraints: Strictly verify that all stated constraints are satisfied."
@@ -275,10 +355,20 @@ def evaluate_clarification_vs_assumption(query: str) -> ClarificationAssessment:
 
     # Rule 0: Thinking-Out-Loud Echo-Brief contract for long voice/ramble streams with reversals
     ramble_markers = (
-        "let me think out loud", "thinking out loud", "sorry for typos", "switching to voice",
-        "actually no, wait", "scrap that", "never mind that", "wait no,"
+        "let me think out loud",
+        "thinking out loud",
+        "sorry for typos",
+        "switching to voice",
+        "actually no, wait",
+        "scrap that",
+        "never mind that",
+        "wait no,",
     )
-    if (len(words) >= 50 and any(m in q_lower for m in ramble_markers)) or sum(1 for m in ramble_markers if m in q_lower) >= 1 and len(words) >= 20:
+    if (
+        (len(words) >= 50 and any(m in q_lower for m in ramble_markers))
+        or sum(1 for m in ramble_markers if m in q_lower) >= 1
+        and len(words) >= 20
+    ):
         return ClarificationAssessment(
             action="clarify",
             questions=[
@@ -289,27 +379,42 @@ def evaluate_clarification_vs_assumption(query: str) -> ClarificationAssessment:
 
     # Rule 1: Highly open-ended or minimal task requests
     broad_patterns = [
-        (r"^(?:build|create|make|develop)\s+(?:a\s+)?(website|web\s*app|game|tool|system|api|bot|mobile\s*app)$", [
-            "What is your target tech stack or environment (e.g. React/Vite, Three.js, Python FastAPI)?",
-            "What core feature or mechanic should the initial MVP demonstrate?",
-            "Do you have a specific UI theme or visual style in mind?",
-        ]),
-        (r"\b(?:website|web\s*app)\s+ekak\s+(?:hadanna|hadamu)\b", [
-            "What is your target tech stack or environment (e.g. React/Vite, Vanilla HTML/CSS/JS, Python FastAPI)?",
-            "What UI theme or layout style would you prefer?",
-        ]),
-        (r"\b(?:image|picture|photo|logo|wallpaper|pinthura|chithra).*\b(?:suggest\w*|sugget\w*|idea\w*|prompt\w*|recommend\w*|option\w*)\b", [
-            "Which image concept or style would you like me to generate for you?",
-        ]),
-        (r"^(recommend|suggest|what\s+is\s+the\s+best)\s+(laptop|pc|computer|server|hardware)$", [
-            "What is your primary use case (e.g. AI development, gaming, general productivity)?",
-            "What is your target budget range?",
-            "Do you have any portability or OS preference (Windows, Linux, macOS)?",
-        ]),
-        (r"^(which|what\s+is\s+the\s+best)\s+(framework|database|language|db)\s+(should\s+i\s+use|for\s+me|to\s+learn)?$", [
-            "What type of application are you building (real-time, relational, high-throughput analytics)?",
-            "What language ecosystem is your team most comfortable with?",
-        ]),
+        (
+            r"^(?:build|create|make|develop)\s+(?:a\s+)?(website|web\s*app|game|tool|system|api|bot|mobile\s*app)$",
+            [
+                "What is your target tech stack or environment (e.g. React/Vite, Three.js, Python FastAPI)?",
+                "What core feature or mechanic should the initial MVP demonstrate?",
+                "Do you have a specific UI theme or visual style in mind?",
+            ],
+        ),
+        (
+            r"\b(?:website|web\s*app)\s+ekak\s+(?:hadanna|hadamu)\b",
+            [
+                "What is your target tech stack or environment (e.g. React/Vite, Vanilla HTML/CSS/JS, Python FastAPI)?",
+                "What UI theme or layout style would you prefer?",
+            ],
+        ),
+        (
+            r"\b(?:image|picture|photo|logo|wallpaper|pinthura|chithra).*\b(?:suggest\w*|sugget\w*|idea\w*|prompt\w*|recommend\w*|option\w*)\b",
+            [
+                "Which image concept or style would you like me to generate for you?",
+            ],
+        ),
+        (
+            r"^(recommend|suggest|what\s+is\s+the\s+best)\s+(laptop|pc|computer|server|hardware)$",
+            [
+                "What is your primary use case (e.g. AI development, gaming, general productivity)?",
+                "What is your target budget range?",
+                "Do you have any portability or OS preference (Windows, Linux, macOS)?",
+            ],
+        ),
+        (
+            r"^(which|what\s+is\s+the\s+best)\s+(framework|database|language|db)\s+(should\s+i\s+use|for\s+me|to\s+learn)?$",
+            [
+                "What type of application are you building (real-time, relational, high-throughput analytics)?",
+                "What language ecosystem is your team most comfortable with?",
+            ],
+        ),
     ]
     for pattern, questions in broad_patterns:
         if re.search(pattern, q_lower):
@@ -320,16 +425,30 @@ def evaluate_clarification_vs_assumption(query: str) -> ClarificationAssessment:
             )
 
     # Rule 2: Semi-specified requests where standard technical defaults exist -> "assume"
-    if re.search(r"\b(build|write|create|implement)\s+(a\s+)?(rest\s*api|fastapi|backend|script|cli)\b", q_lower) and len(words) < 15:
+    if (
+        re.search(
+            r"\b(build|write|create|implement)\s+(a\s+)?(rest\s*api|fastapi|backend|script|cli)\b",
+            q_lower,
+        )
+        and len(words) < 15
+    ):
         return ClarificationAssessment(
             action="assume",
-            assumptions=["Assuming Python with FastAPI and standard JSON endpoints. Let me know if you prefer a different stack."],
+            assumptions=[
+                "Assuming Python with FastAPI and standard JSON endpoints. Let me know if you prefer a different stack."
+            ],
             rationale="Standard technical default applies; proceed decisively with a transparent assumption.",
         )
-    if re.search(r"\b(translate|explain)\b", q_lower) and not re.search(r"\b(to|into|in)\s+[a-z]+", q_lower) and len(words) < 8:
+    if (
+        re.search(r"\b(translate|explain)\b", q_lower)
+        and not re.search(r"\b(to|into|in)\s+[a-z]+", q_lower)
+        and len(words) < 8
+    ):
         return ClarificationAssessment(
             action="assume",
-            assumptions=["Assuming English translation/explanation is desired. Let me know if you prefer Sinhala or Singlish."],
+            assumptions=[
+                "Assuming English translation/explanation is desired. Let me know if you prefer Sinhala or Singlish."
+            ],
             rationale="Language default applies; proceed with assumption.",
         )
 
@@ -342,7 +461,9 @@ def evaluate_clarification_vs_assumption(query: str) -> ClarificationAssessment:
     )
 
 
-def quarantine_untrusted_input(content: str, source: str = "external") -> Tuple[str, bool]:
+def quarantine_untrusted_input(
+    content: str, source: str = "external"
+) -> Tuple[str, bool]:
     """Isolates untrusted content (files, web scrapes, user paste) and neutralizes prompt injections.
 
     OpenAI Agent Mode & Anthropic Harness Boundary:
@@ -392,12 +513,30 @@ def format_cognitive_system_prompt(
     Places immutable static protocols first to maximize KV-cache prefix hits,
     followed by operational parameters and per-turn dynamic context blocks.
     """
-    workspace_block = f"<workspace_path>{workspace_path}</workspace_path>\n" if workspace_path else ""
+    workspace_block = (
+        f"<workspace_path>{workspace_path}</workspace_path>\n" if workspace_path else ""
+    )
     mode_block = f"{context_mode_directive.strip()}\n" if context_mode_directive else ""
-    memory_block = f"<persistent_memory>\n{memory_context.strip()}\n</persistent_memory>\n" if memory_context else ""
-    skills_block = f"<learned_skills>\n{skills_context.strip()}\n</learned_skills>\n" if skills_context else ""
-    history_block = f"<conversation_history>\n{history_context.strip()}\n</conversation_history>\n" if history_context else ""
-    voice_block = f"<user_voice_profile>\n{user_voice_profile.strip()}\n</user_voice_profile>\n" if user_voice_profile else ""
+    memory_block = (
+        f"<persistent_memory>\n{memory_context.strip()}\n</persistent_memory>\n"
+        if memory_context
+        else ""
+    )
+    skills_block = (
+        f"<learned_skills>\n{skills_context.strip()}\n</learned_skills>\n"
+        if skills_context
+        else ""
+    )
+    history_block = (
+        f"<conversation_history>\n{history_context.strip()}\n</conversation_history>\n"
+        if history_context
+        else ""
+    )
+    voice_block = (
+        f"<user_voice_profile>\n{user_voice_profile.strip()}\n</user_voice_profile>\n"
+        if user_voice_profile
+        else ""
+    )
     if not internet_enabled:
         internet_str = (
             "Disabled (Fully offline local execution without internet access). "
@@ -450,7 +589,7 @@ def format_cognitive_system_prompt(
         "<clarification_and_assumption_protocol>",
         "- Autonomous Assumption Rule: If the user's request has minor ambiguities or missing non-critical parameters, do NOT pause or badger the user with questions. Pick a clean, standard default and proceed by explicitly noting 'Assuming [default]...' so the user can easily redirect if desired.",
         "- Genuinely Ambiguous Requests: If the task has profound ambiguity or mutually exclusive directions, ask maximum 1-3 crisp, numbered clarifying questions. Once answered, never ask twice; proceed immediately to execution.",
-        "- Interactive Question & Permission Tags: When offering clickable choices to clarify requirements, optionally emit `<ask_user>{\"question\": \"...\", \"options\": [\"Option 1\", \"Option 2\", \"Option 3\"]}</ask_user>` on its own final line. When working inside a workspace (`<workspace_path>`) and recommending a shell command to test or start the project (such as `npm run dev` or `pytest`), optionally emit `<propose_terminal shell=\"powershell\">npm run dev</propose_terminal>` so HUGUR asks the user interactively for permission before running it. NEVER output fake tool JSON like `{\"action\": \"generate_image\"}`.",
+        '- Interactive Question & Permission Tags: When offering clickable choices to clarify requirements, optionally emit `<ask_user>{"question": "...", "options": ["Option 1", "Option 2", "Option 3"]}</ask_user>` on its own final line. When working inside a workspace (`<workspace_path>`) and recommending a shell command to test or start the project (such as `npm run dev` or `pytest`), optionally emit `<propose_terminal shell="powershell">npm run dev</propose_terminal>` so HUGUR asks the user interactively for permission before running it. NEVER output fake tool JSON like `{"action": "generate_image"}`.',
         "</clarification_and_assumption_protocol>",
         "",
         "<untrusted_content_isolation>",
@@ -520,7 +659,11 @@ def parse_thinking_response(raw_reply: str) -> Tuple[str, str]:
 _DEFAULT_CLARIFY_OPTIONS: List[Tuple[re.Pattern, List[str]]] = [
     (
         re.compile(r"(?i)tech\s*stack|framework|environment|website|web\s*app"),
-        ["Vanilla HTML / CSS / JS", "React / Next.js + Tailwind", "Python FastAPI + HTML"],
+        [
+            "Vanilla HTML / CSS / JS",
+            "React / Next.js + Tailwind",
+            "Python FastAPI + HTML",
+        ],
     ),
     (
         re.compile(r"(?i)ui\s*theme|visual\s*style|theme"),
@@ -532,7 +675,11 @@ _DEFAULT_CLARIFY_OPTIONS: List[Tuple[re.Pattern, List[str]]] = [
     ),
     (
         re.compile(r"(?i)database|application\s+type|analytics"),
-        ["SQLite / Local Embedded", "PostgreSQL / Relational", "NoSQL / Document Store"],
+        [
+            "SQLite / Local Embedded",
+            "PostgreSQL / Relational",
+            "NoSQL / Document Store",
+        ],
     ),
     (
         re.compile(r"(?i)image\s+concept|visual\s+style.*generate|image\s+suggest"),
@@ -592,7 +739,11 @@ def extract_interactive_question(
         try:
             obj = json.loads(raw_json)
             if isinstance(obj, dict) and str(obj.get("question") or "").strip():
-                opts = [str(o).strip()[:120] for o in (obj.get("options") or []) if str(o).strip()][:5]
+                opts = [
+                    str(o).strip()[:120]
+                    for o in (obj.get("options") or [])
+                    if str(o).strip()
+                ][:5]
                 return clean, {
                     "question": str(obj["question"]).strip()[:240],
                     "options": opts,
@@ -601,7 +752,11 @@ def extract_interactive_question(
         except Exception:
             pass
 
-    is_clarify = bool(clarification_eval and clarification_eval.action == "clarify" and clarification_eval.questions)
+    is_clarify = bool(
+        clarification_eval
+        and clarification_eval.action == "clarify"
+        and clarification_eval.questions
+    )
     is_sugg = bool(user_prompt and _SUGGESTION_OR_CHOICE_PROMPT_RE.search(user_prompt))
     is_img_ideas = bool(user_prompt and _IMAGE_IDEA_PROMPT_RE.search(user_prompt))
 
@@ -610,11 +765,15 @@ def extract_interactive_question(
         if 2 <= len(list_opts) <= 5 and (question_line or is_clarify or is_sugg):
             if is_img_ideas:
                 list_opts = [
-                    o if re.match(r"^(?:generate|draw|paint|create|/image)\b", o, re.I) else f"Generate image: {o}"
+                    o
+                    if re.match(r"^(?:generate|draw|paint|create|/image)\b", o, re.I)
+                    else f"Generate image: {o}"
                     for o in list_opts
                 ]
             prompt_q = question_line or (
-                clarification_eval.questions[0].strip() if is_clarify else "Choose one of these suggestions or enter a custom reply:"
+                clarification_eval.questions[0].strip()
+                if is_clarify
+                else "Choose one of these suggestions or enter a custom reply:"
             )
             return clean, {
                 "question": prompt_q[:240],
@@ -677,7 +836,7 @@ def enforce_commonmark_compliance(text: str) -> str:
 
         # Check latest processed line
         prev_line = processed[-1] if processed else ""
-        prev_is_empty = (prev_line.strip() == "")
+        prev_is_empty = prev_line.strip() == ""
         prev_is_header = bool(re.match(r"^#{1,6}\s+", prev_line.strip()))
         prev_is_list = bool(re.match(r"^(\s*[-*•]|\s*\d+[.)])\s+", prev_line))
 
@@ -766,12 +925,24 @@ def format_role_cognitive_prompt(
     directive = _ROLE_DIRECTIVES.get(r_key, _ROLE_DIRECTIVES["deep_thinker"])
     cons_block = ""
     if constraints:
-        cons_block = "<constraints>\n" + "\n".join(f"- {c}" for c in constraints) + "\n</constraints>\n"
-    graph_block = f"<thought_graph_context>\n{graph_context.strip()}\n</thought_graph_context>\n" if graph_context else ""
-    bb_block = f"<subconscious_blackboard>\n{blackboard_context.strip()}\n</subconscious_blackboard>\n" if blackboard_context else ""
+        cons_block = (
+            "<constraints>\n"
+            + "\n".join(f"- {c}" for c in constraints)
+            + "\n</constraints>\n"
+        )
+    graph_block = (
+        f"<thought_graph_context>\n{graph_context.strip()}\n</thought_graph_context>\n"
+        if graph_context
+        else ""
+    )
+    bb_block = (
+        f"<subconscious_blackboard>\n{blackboard_context.strip()}\n</subconscious_blackboard>\n"
+        if blackboard_context
+        else ""
+    )
 
     return (
-        f"<cognitive_role name=\"{r_key}\">\n"
+        f'<cognitive_role name="{r_key}">\n'
         f"<directive>{directive}</directive>\n"
         f"{cons_block}{graph_block}{bb_block}"
         f"<objective>\n{objective.strip()}\n</objective>\n"
@@ -783,18 +954,28 @@ def extract_structured_verdict(raw_reply: str) -> Dict[str, Any]:
     """Parses optional <confidence>, <verdict>, and <citations> annotations alongside <think>."""
     clean_text, trace = parse_thinking_response(raw_reply or "")
     conf = 0.75
-    m_conf = re.search(r"(?:<confidence>|CONFIDENCE\s*[:=])\s*([01](?:\.\d+)?)", raw_reply or "", re.IGNORECASE)
+    m_conf = re.search(
+        r"(?:<confidence>|CONFIDENCE\s*[:=])\s*([01](?:\.\d+)?)",
+        raw_reply or "",
+        re.IGNORECASE,
+    )
     if m_conf:
         try:
             conf = max(0.0, min(1.0, float(m_conf.group(1))))
         except ValueError:
             pass
     verdict = "PENDING"
-    m_ver = re.search(r"\b(?:VERDICT\s*[:=]\s*)?(CONFIRMED|REFUTED|PASS|REVISE|FAIL)\b", raw_reply or "", re.IGNORECASE)
+    m_ver = re.search(
+        r"\b(?:VERDICT\s*[:=]\s*)?(CONFIRMED|REFUTED|PASS|REVISE|FAIL)\b",
+        raw_reply or "",
+        re.IGNORECASE,
+    )
     if m_ver:
         tok = m_ver.group(1).upper()
         verdict = "CONFIRMED" if tok in ("CONFIRMED", "PASS") else "REFUTED"
-    cites = re.findall(r"\b[\w./\\-]+\.(?:py|js|ts|rs|html|css|md|json):\d+\b", raw_reply or "")
+    cites = re.findall(
+        r"\b[\w./\\-]+\.(?:py|js|ts|rs|html|css|md|json):\d+\b", raw_reply or ""
+    )
     return {
         "response": clean_text,
         "thinking": trace,
@@ -807,6 +988,7 @@ def extract_structured_verdict(raw_reply: str) -> Dict[str, Any]:
 @dataclass
 class CoreferenceResolution:
     """Resolved intra-chat topic, entities, and rewritten grounding query for follow-up turns."""
+
     needs_resolution: bool
     active_topic: str
     resolved_search_query: str
@@ -843,19 +1025,95 @@ _STRONG_PRONOUN_RE = re.compile(
 )
 
 _COREF_FILLER = {
-    "is", "are", "was", "were", "did", "do", "does", "has", "have", "had",
-    "can", "could", "would", "will", "should", "what", "who", "when", "where",
-    "why", "how", "say", "said", "says", "tell", "me", "about", "of", "the",
-    "a", "an", "in", "on", "to", "for", "with", "it", "its", "this", "that",
-    "they", "them", "he", "she", "his", "her", "and", "or", "but", "eka",
-    "gena", "gana", "kiyanna", "mokakda", "poddak", "thawa",
+    "is",
+    "are",
+    "was",
+    "were",
+    "did",
+    "do",
+    "does",
+    "has",
+    "have",
+    "had",
+    "can",
+    "could",
+    "would",
+    "will",
+    "should",
+    "what",
+    "who",
+    "when",
+    "where",
+    "why",
+    "how",
+    "say",
+    "said",
+    "says",
+    "tell",
+    "me",
+    "about",
+    "of",
+    "the",
+    "a",
+    "an",
+    "in",
+    "on",
+    "to",
+    "for",
+    "with",
+    "it",
+    "its",
+    "this",
+    "that",
+    "they",
+    "them",
+    "he",
+    "she",
+    "his",
+    "her",
+    "and",
+    "or",
+    "but",
+    "eka",
+    "gena",
+    "gana",
+    "kiyanna",
+    "mokakda",
+    "poddak",
+    "thawa",
 }
 
 _TOPIC_STOP_TERMS = {
-    "Hey", "Yes", "No", "The", "This", "That", "There", "Here", "Recent",
-    "However", "Although", "Because", "While", "When", "Where", "What",
-    "Assistant", "User", "HUGUR", "PAI", "Note", "Web", "Sources",
-    "Verified", "Trust", "Live", "Your", "For", "Now", "Based",
+    "Hey",
+    "Yes",
+    "No",
+    "The",
+    "This",
+    "That",
+    "There",
+    "Here",
+    "Recent",
+    "However",
+    "Although",
+    "Because",
+    "While",
+    "When",
+    "Where",
+    "What",
+    "Assistant",
+    "User",
+    "HUGUR",
+    "PAI",
+    "Note",
+    "Web",
+    "Sources",
+    "Verified",
+    "Trust",
+    "Live",
+    "Your",
+    "For",
+    "Now",
+    "Based",
 }
 
 
@@ -877,7 +1135,9 @@ def _extract_topic_salience_terms(text: str, max_terms: int = 4) -> List[str]:
         candidates.append(t)
 
     # 1. Alphanumeric technical tokens / standards (e.g. RSA-2048, GPT-5, SHA-256, HTML5, HTTP/2)
-    for m in re.findall(r"\b[A-Z]{2,}[A-Za-z0-9]*(?:[-/][A-Za-z0-9]+)+\b|\b[A-Z]{2,}\d*\b", text):
+    for m in re.findall(
+        r"\b[A-Z]{2,}[A-Za-z0-9]*(?:[-/][A-Za-z0-9]+)+\b|\b[A-Z]{2,}\d*\b", text
+    ):
         _push(m)
 
     # 2. Multi-word Proper Nouns / Titles (e.g. Elon Musk, Sri Lanka, Web Audio API)
@@ -941,11 +1201,16 @@ def resolve_conversational_coreference(
     is_elliptical_fragment = (
         len(words) <= 3
         and not _STANDALONE_TOPIC_RE.search(clean_cur)
-        and clean_cur.lower().rstrip("?.!") not in {"hi", "hello", "hey", "ok", "okay", "thanks", "thank you"}
+        and clean_cur.lower().rstrip("?.!")
+        not in {"hi", "hello", "hey", "ok", "okay", "thanks", "thank you"}
     )
     # Do not overwrite self-contained standalone questions (e.g. "who is the president of the us?", "what model are you?")
     # unless they explicitly reference a prior pronoun ("he", "she", "it", "eeka", etc.) or continuation phrase.
-    is_standalone_question = bool(_STANDALONE_TOPIC_RE.search(clean_cur)) and not has_strong_pronoun and not has_continuation
+    is_standalone_question = (
+        bool(_STANDALONE_TOPIC_RE.search(clean_cur))
+        and not has_strong_pronoun
+        and not has_continuation
+    )
 
     # Walk recent turns newest-first to gather topic terms (prioritizing last 2 turns, assistant+user)
     topic_terms: List[str] = []
@@ -962,9 +1227,17 @@ def resolve_conversational_coreference(
             break
 
     # Also grab the most recent user message and most recent assistant first sentence for concise summary
-    last_user = next((m["content"] for m in reversed(valid_msgs) if m["role"] == "user"), "")
-    last_assistant = next((m["content"] for m in reversed(valid_msgs) if m["role"] == "assistant"), "")
-    last_assistant_lead = re.split(r"(?<=[.!?])\s+|\n", last_assistant.strip())[0][:180] if last_assistant else ""
+    last_user = next(
+        (m["content"] for m in reversed(valid_msgs) if m["role"] == "user"), ""
+    )
+    last_assistant = next(
+        (m["content"] for m in reversed(valid_msgs) if m["role"] == "assistant"), ""
+    )
+    last_assistant_lead = (
+        re.split(r"(?<=[.!?])\s+|\n", last_assistant.strip())[0][:180]
+        if last_assistant
+        else ""
+    )
 
     active_topic = " ".join(topic_terms[:3]).strip()
     if not active_topic and last_user:
@@ -973,7 +1246,11 @@ def resolve_conversational_coreference(
     needs_resolution = (
         bool(active_topic)
         and not is_standalone_question
-        and (has_anaphor or has_continuation or (is_elliptical_fragment and len(topic_terms) >= 1))
+        and (
+            has_anaphor
+            or has_continuation
+            or (is_elliptical_fragment and len(topic_terms) >= 1)
+        )
     )
     if not needs_resolution:
         return CoreferenceResolution(
@@ -995,7 +1272,7 @@ def resolve_conversational_coreference(
     # Combine current entities/keywords + non-overlapping topic terms from prior turns
     query_parts: List[str] = []
     added_low: set[str] = set()
-    for part in (cur_entities + cur_meaningful):
+    for part in cur_entities + cur_meaningful:
         pl = part.lower()
         if pl not in added_low:
             added_low.add(pl)
@@ -1006,7 +1283,9 @@ def resolve_conversational_coreference(
             added_low.add(tl)
             query_parts.append(t)
 
-    resolved_query = " ".join(query_parts).strip() or f"{active_topic} {clean_cur}".strip()
+    resolved_query = (
+        " ".join(query_parts).strip() or f"{active_topic} {clean_cur}".strip()
+    )
 
     hint_lines = [
         f"Active Prior Topic Entities: {', '.join(topic_terms[:4]) if topic_terms else active_topic}",
@@ -1032,6 +1311,7 @@ def resolve_conversational_coreference(
 @dataclass
 class ContextModeAssessment:
     """Task-aware execution mode optimizing token budgets and output behavior (ECC contexts/)."""
+
     mode: str  # "dev" | "research" | "review" | "chat"
     directive: str
     budget_shares: Dict[str, float] = field(default_factory=dict)
@@ -1040,6 +1320,7 @@ class ContextModeAssessment:
 @dataclass
 class QueryComplexityAssessment:
     """Adaptive reasoning complexity classification for /deep compute allocation."""
+
     level: str  # "low" | "medium" | "high"
     score: int
     tot_breadth: int
@@ -1060,7 +1341,12 @@ def classify_context_mode(
     is_review = (
         "qa_engineer" in roles_low
         or "debugger" in roles_low
-        or bool(re.search(r"\b(review|audit|security|vulnerability|vulnerabilities|inspect|critique|bug|traceback|failing test|debug)\b", low))
+        or bool(
+            re.search(
+                r"\b(review|audit|security|vulnerability|vulnerabilities|inspect|critique|bug|traceback|failing test|debug)\b",
+                low,
+            )
+        )
     )
     if is_review:
         return ContextModeAssessment(
@@ -1079,7 +1365,14 @@ def classify_context_mode(
             r"\b(build|create|make|implement|refactor|code|write|script|html|css|python|javascript|typescript|rust|sql|api|app|dashboard|hadanna|hadamu|liyamu)\b",
             low,
         )
-    ) or (has_project and bool(re.search(r"\b(file|function|class|module|fix|add|update|change|feature)\b", low)))
+    ) or (
+        has_project
+        and bool(
+            re.search(
+                r"\b(file|function|class|module|fix|add|update|change|feature)\b", low
+            )
+        )
+    )
     if is_dev:
         return ContextModeAssessment(
             mode="dev",
@@ -1093,7 +1386,12 @@ def classify_context_mode(
         )
 
     is_research = (
-        bool(re.search(r"\b(research|compare|comparison|trade-?off|explain|analyze|analyse|survey|architecture|why does|how does|difference between|visthara|pahadili)\b", low))
+        bool(
+            re.search(
+                r"\b(research|compare|comparison|trade-?off|explain|analyze|analyse|survey|architecture|why does|how does|difference between|visthara|pahadili)\b",
+                low,
+            )
+        )
         or assess_temporal_stability(prompt).is_unstable
     )
     if is_research:
@@ -1105,7 +1403,12 @@ def classify_context_mode(
                 "- Behavior: Findings and verified evidence first, concrete recommendations second; ground temporal facts in live citations when online.\n"
                 "</context_mode>"
             ),
-            budget_shares={"tool": 0.12, "res": 0.28, "web": 0.42 if internet_enabled else 0.25, "proj": 0.18},
+            budget_shares={
+                "tool": 0.12,
+                "res": 0.28,
+                "web": 0.42 if internet_enabled else 0.25,
+                "proj": 0.18,
+            },
         )
 
     return ContextModeAssessment(
@@ -1139,9 +1442,16 @@ def score_query_complexity(
         score += 1
     if has_project:
         score += 1
-    if re.search(r"\b(architect|design|distributed|trade-?off|proof|algorithm|optimi[zs]e|security|audit|multi-step|pipeline|concurrency|async)\b", low):
+    if re.search(
+        r"\b(architect|design|distributed|trade-?off|proof|algorithm|optimi[zs]e|security|audit|multi-step|pipeline|concurrency|async)\b",
+        low,
+    ):
         score += 2
-    if p.count("?") >= 2 or p.count("\n") >= 3 or len(re.findall(r"\b(and|plus|with|vs|compare)\b", low)) >= 2:
+    if (
+        p.count("?") >= 2
+        or p.count("\n") >= 3
+        or len(re.findall(r"\b(and|plus|with|vs|compare)\b", low)) >= 2
+    ):
         score += 1
 
     if score >= 4:

@@ -1,0 +1,13 @@
+[package]
+name = "pai-core-ext"
+version = "0.1.0"
+edition = "2021"
+description = "HUGUR AI (PAI) - In-process native C-ABI Python extension for pai-core"
+
+[lib]
+name = "pai_core_ext"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+pai-core = { path = ".." }
+serde_json = { version = "1.0", features = ["arbitrary_precision"] }
