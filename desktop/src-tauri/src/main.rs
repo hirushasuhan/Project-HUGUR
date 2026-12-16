@@ -118,7 +118,7 @@ fn attach_child_to_kill_on_close_job(child: &Child) -> Option<BridgeJobObject> {
             let _ = CloseHandle(job);
             return None;
         }
-        let proc_handle = child.as_raw_handle() as *mut std::ffi::c_void;
+        let proc_handle = child.as_raw_handle();
         let ok_assign = AssignProcessToJobObject(job, proc_handle);
         if ok_assign == 0 {
             let _ = CloseHandle(job);
@@ -299,7 +299,11 @@ fn resolve_install_dir() -> Option<PathBuf> {
             .ok()
             .filter(|s| !s.trim().is_empty())
             .map(PathBuf::from)
-            .or_else(|| std::env::var("HOME").ok().map(|h| Path::new(&h).join(".local/share")));
+            .or_else(|| {
+                std::env::var("HOME")
+                    .ok()
+                    .map(|h| Path::new(&h).join(".local/share"))
+            });
         if let Some(base) = xdg_base {
             for prog in ["HUGUR", "PAI"] {
                 let cand = base.join(prog);
@@ -461,7 +465,9 @@ fn resolve_python_path() -> PathBuf {
 fn resolve_bridge_script() -> Option<(PathBuf, Option<PathBuf>)> {
     // 1. Prefer active immutable release slot listed in releases/current.json
     if let Some(install_dir) = resolve_install_dir() {
-        if let Some((script, from_slot)) = release_slots::resolve_bridge_script_from_root(&install_dir) {
+        if let Some((script, from_slot)) =
+            release_slots::resolve_bridge_script_from_root(&install_dir)
+        {
             if from_slot {
                 let slot_dir = release_slots::resolve_active_release_dir(&install_dir);
                 return Some((script, slot_dir));
@@ -510,7 +516,8 @@ fn resolve_bridge_script() -> Option<(PathBuf, Option<PathBuf>)> {
     if !local_app.is_empty() {
         for prog in ["HUGUR", "PAI"] {
             let root = Path::new(&local_app).join(format!("Programs/{}", prog));
-            if let Some((script, from_slot)) = release_slots::resolve_bridge_script_from_root(&root) {
+            if let Some((script, from_slot)) = release_slots::resolve_bridge_script_from_root(&root)
+            {
                 let slot_dir = if from_slot {
                     release_slots::resolve_active_release_dir(&root)
                 } else {
@@ -638,7 +645,9 @@ fn spawn_bridge_daemon() -> (Option<Child>, Option<BridgeJobObject>, u16, String
         if attempt == 0 && active_rel.is_some() {
             if let Some(ref root) = install_dir {
                 if let Some(prev) = release_slots::rollback_current_release(root) {
-                    eprintln!("[Tauri] Bridge readiness failed; rolled back active release to v{prev}.");
+                    eprintln!(
+                        "[Tauri] Bridge readiness failed; rolled back active release to v{prev}."
+                    );
                     continue;
                 }
             }
@@ -729,9 +738,12 @@ fn main() {
                 }
             });
             let active_ver = resolve_active_version();
-            let status_i = MenuItemBuilder::with_id("status", format!("HUGUR Studio v{} (Active)", active_ver))
-                .enabled(false)
-                .build(app)?;
+            let status_i = MenuItemBuilder::with_id(
+                "status",
+                format!("HUGUR Studio v{} (Active)", active_ver),
+            )
+            .enabled(false)
+            .build(app)?;
             let show_i = MenuItemBuilder::with_id("show", "Open HUGUR Studio").build(app)?;
             let quit_i = MenuItemBuilder::with_id("quit", "Quit HUGUR Studio").build(app)?;
 
