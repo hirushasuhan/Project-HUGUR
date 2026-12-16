@@ -430,6 +430,53 @@ class TestEndToEndSprintAndBridgeEndpoints(unittest.TestCase):
                     srv.shutdown()
                     srv.server_close()
 
+    def test_load_org_roster_caches_by_mtime_and_size_and_invalidates_on_write(
+        self,
+    ) -> None:
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as td:
+            cp = office_control_plane.OfficeControlPlane(office_dir=Path(td))
+            cp.hire_or_update_agent(
+                role="perf_engineer",
+                title="Performance Engineer",
+                charter="Keep SSE deltas compact.",
+                reports_to="project_manager",
+            )
+            orig_read_text = Path.read_text
+            org_reads = 0
+
+            def counting_read_text(path_obj: Path, *args, **kwargs):
+                nonlocal org_reads
+                if path_obj == cp.org_file:
+                    org_reads += 1
+                return orig_read_text(path_obj, *args, **kwargs)
+
+            with mock.patch.object(Path, "read_text", counting_read_text):
+                first = cp.load_org_roster()
+                self.assertIn("perf_engineer", first)
+                for _ in range(15):
+                    cached = cp.load_org_roster()
+                    self.assertIn("perf_engineer", cached)
+                # Unchanged org_chart.json must be read from disk at most once
+                self.assertEqual(org_reads, 1)
+
+                # Mutating returned dict must not corrupt the cached copy
+                first["perf_engineer"]["title"] = "Mutated In Caller"
+                fresh = cp.load_org_roster()
+                self.assertEqual(
+                    fresh["perf_engineer"]["title"], "Performance Engineer"
+                )
+                self.assertEqual(org_reads, 1)
+
+                # Writing through control plane invalidates cache and reloads once
+                cp.set_agent_lifecycle("perf_engineer", "paused")
+                after_write = cp.load_org_roster()
+                self.assertEqual(
+                    after_write["perf_engineer"]["lifecycle_state"], "paused"
+                )
+                self.assertEqual(org_reads, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

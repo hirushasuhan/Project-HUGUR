@@ -16,6 +16,7 @@ high-speed endpoints for the HUGUR Studio Desktop UI:
 from __future__ import annotations
 
 import base64
+import copy
 import errno
 import hmac
 import io
@@ -1290,15 +1291,41 @@ def _build_idle_office_state(registry: Optional[Any] = None) -> Dict[str, Any]:
     }
 
 
+_OFFICE_DELIVERABLE_KEYS: Tuple[str, ...] = (
+    "plan",
+    "specialist_assets",
+    "code_updates",
+    "qa_verdict",
+    "explorer_findings",
+    "citations",
+    "critical_files",
+    "debug_report",
+    "nexus_runbook",
+    "learned_skill",
+)
+_OFFICE_DELTA_SCALAR_KEYS: Tuple[str, ...] = (
+    "current_handoff",
+    "execution_policy",
+    "task",
+    "cowork_task_id",
+    "error",
+)
+
+
+def _canonical_office_json(val: Any) -> str:
+    return json.dumps(val, sort_keys=True, ensure_ascii=False, default=str)
+
+
 def _store_team_run_snapshot(run_id: str, patch: Dict[str, Any]) -> None:
-    """Thread-safely merge live telemetry or final deliverables into _TEAM_RUNS."""
+    """Thread-safely merge full telemetry into _TEAM_RUNS and publish compact SSE deltas."""
     global _TEAM_LATEST_RUN_ID
-    clean_snap: Optional[Dict[str, Any]] = None
+    delta_payload: Optional[Dict[str, Any]] = None
     with _TEAM_RUNS_LOCK:
         entry = _TEAM_RUNS.setdefault(
             run_id,
             {
                 "run_id": run_id,
+                "seq": 0,
                 "status": "RUNNING",
                 "overall_progress_pct": 0,
                 "active_role": "project_manager",
@@ -1307,18 +1334,111 @@ def _store_team_run_snapshot(run_id: str, patch: Dict[str, Any]) -> None:
                 "roles": {},
                 "messages": [],
                 "raw_log": "",
+                "_office_seq": 0,
+                "_last_scalar_json": {},
+                "_last_role_json": {},
+                "_seen_msg_keys": set(),
+                "_last_section_json": {},
+                "_revisions": {
+                    "tickets": 0,
+                    "budget": 0,
+                    "office_control": 0,
+                    "deliverables": 0,
+                },
             },
         )
-        entry.update(patch)
+        for pk, pv in patch.items():
+            if not str(pk).startswith("_"):
+                entry[pk] = pv
+        seq = int(entry.get("_office_seq", 0)) + 1
+        entry["_office_seq"] = seq
+        entry["seq"] = seq
         entry["run_id"] = run_id
         _TEAM_LATEST_RUN_ID = run_id
         if len(_TEAM_RUNS) > 25:
             oldest = next(iter(_TEAM_RUNS))
             if oldest != run_id:
                 _TEAM_RUNS.pop(oldest, None)
-        clean_snap = {k: v for k, v in entry.items() if not str(k).startswith("_")}
-    if clean_snap is not None:
-        _bridge_event_bus.publish("office", {"success": True, **clean_snap})
+
+        last_scalar_json: Dict[str, str] = entry.setdefault("_last_scalar_json", {})
+        last_role_json: Dict[str, str] = entry.setdefault("_last_role_json", {})
+        seen_msg_keys: set[str] = entry.setdefault("_seen_msg_keys", set())
+        last_section_json: Dict[str, str] = entry.setdefault("_last_section_json", {})
+        revisions: Dict[str, int] = entry.setdefault(
+            "_revisions",
+            {
+                "tickets": 0,
+                "budget": 0,
+                "office_control": 0,
+                "deliverables": 0,
+            },
+        )
+
+        delta_payload = {
+            "success": True,
+            "delta": True,
+            "run_id": run_id,
+            "seq": seq,
+            "status": entry.get("status", "RUNNING"),
+            "overall_progress_pct": int(entry.get("overall_progress_pct") or 0),
+            "active_role": entry.get("active_role") or "project_manager",
+        }
+
+        for sk in _OFFICE_DELTA_SCALAR_KEYS:
+            val = entry.get(sk)
+            s_json = _canonical_office_json(val)
+            if last_scalar_json.get(sk) != s_json:
+                last_scalar_json[sk] = s_json
+                if val is not None or sk == "current_handoff":
+                    delta_payload[sk] = copy.deepcopy(val)
+
+        roles = entry.get("roles")
+        if isinstance(roles, dict):
+            roles_patch: Dict[str, Any] = {}
+            for rid, r_val in roles.items():
+                r_json = _canonical_office_json(r_val)
+                if last_role_json.get(rid) != r_json:
+                    last_role_json[rid] = r_json
+                    roles_patch[rid] = copy.deepcopy(r_val)
+            if roles_patch:
+                delta_payload["roles_patch"] = roles_patch
+
+        msgs = entry.get("messages")
+        if isinstance(msgs, list) and msgs:
+            new_msgs: List[Any] = []
+            for m in msgs:
+                if isinstance(m, dict) and m.get("id") is not None:
+                    m_key = f"id:{m.get('id')}"
+                else:
+                    m_key = _canonical_office_json(m)
+                if m_key not in seen_msg_keys:
+                    seen_msg_keys.add(m_key)
+                    new_msgs.append(copy.deepcopy(m))
+            if new_msgs:
+                delta_payload["messages_append"] = new_msgs
+
+        for sec in ("tickets", "budget", "office_control"):
+            sec_val = entry.get(sec)
+            if sec_val:
+                sec_json = _canonical_office_json(sec_val)
+                if last_section_json.get(sec) != sec_json:
+                    last_section_json[sec] = sec_json
+                    revisions[sec] = int(revisions.get(sec, 0)) + 1
+                    if sec in ("tickets", "budget"):
+                        delta_payload[sec] = copy.deepcopy(sec_val)
+
+        deliv_obj = {dk: entry[dk] for dk in _OFFICE_DELIVERABLE_KEYS if entry.get(dk)}
+        if deliv_obj:
+            deliv_json = _canonical_office_json(deliv_obj)
+            if last_section_json.get("deliverables") != deliv_json:
+                last_section_json["deliverables"] = deliv_json
+                revisions["deliverables"] = int(revisions.get("deliverables", 0)) + 1
+                delta_payload["deliverables_keys"] = sorted(deliv_obj.keys())
+
+        delta_payload["revisions"] = dict(revisions)
+        entry["revisions"] = dict(revisions)
+    if delta_payload is not None:
+        _bridge_event_bus.publish("office", delta_payload)
 
 
 _MAX_STATUS_SSE_CLIENTS = 16
@@ -1331,11 +1451,14 @@ class BridgeEventBus:
     SSE clients cannot block inference or background worker threads.
     """
 
-    def __init__(self, max_events: int = 256) -> None:
+    def __init__(
+        self, max_events: int = 256, max_office_events_per_run: int = 8
+    ) -> None:
         self.lock = threading.Lock()
         self.cond = threading.Condition(self.lock)
         self._seq: int = 0
         self._events: deque = deque(maxlen=max_events)
+        self._max_office_events_per_run: int = max(1, int(max_office_events_per_run))
         self._active_clients: int = 0
         self._closed: bool = False
 
@@ -1345,6 +1468,23 @@ class BridgeEventBus:
         with self.lock:
             self._seq += 1
             seq = self._seq
+            if ev_type == "office" and isinstance(data, dict) and data.get("run_id"):
+                target_run = data.get("run_id")
+                same_run_seqs = [
+                    e_seq
+                    for e_seq, e_type, e_data, _ in self._events
+                    if e_type == "office"
+                    and isinstance(e_data, dict)
+                    and e_data.get("run_id") == target_run
+                ]
+                keep_prior = max(0, self._max_office_events_per_run - 1)
+                overflow = len(same_run_seqs) - keep_prior
+                if overflow > 0:
+                    drop_seqs = set(same_run_seqs[:overflow])
+                    self._events = deque(
+                        (item for item in self._events if item[0] not in drop_seqs),
+                        maxlen=self._events.maxlen,
+                    )
             self._events.append((seq, str(ev_type), data, bool(background_eligible)))
             self.cond.notify_all()
             return seq
@@ -12827,7 +12967,10 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 "messages": fipa_events,
                 "raw_log": "\n".join(messages_log),
             }
-            _store_team_run_snapshot(run_id, payload)
+            _store_team_run_snapshot(
+                run_id,
+                {k: v for k, v in payload.items() if k != "office_state"},
+            )
             if cowork_task_id:
                 try:
                     code_updates = res.get("code_updates")

@@ -669,6 +669,8 @@ class OfficeControlPlane:
         self.org_file = self.base_dir / "org_chart.json"
         self.routines_file = self.base_dir / "routines.json"
         self.budget_file = self.base_dir / "budget_config.json"
+        self._org_roster_cache: Optional[Dict[str, Dict[str, Any]]] = None
+        self._org_roster_cache_sig: Optional[Tuple[bool, int, int]] = None
         self.para = ParaMemoryStore(self.base_dir)
         self.para.ensure_structure()
 
@@ -676,10 +678,31 @@ class OfficeControlPlane:
     def para_memory(self) -> ParaMemoryStore:
         return self.para
 
+    def _stat_org_file(self) -> Tuple[bool, int, int]:
+        try:
+            st = self.org_file.stat()
+            return (True, int(st.st_mtime_ns), int(st.st_size))
+        except OSError:
+            return (False, 0, 0)
+
+    @staticmethod
+    def _clone_roster(roster: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+        return {
+            role: {
+                **cfg,
+                "desired_skills": list(cfg.get("desired_skills") or []),
+            }
+            for role, cfg in roster.items()
+        }
+
     def load_org_roster(self) -> Dict[str, Dict[str, Any]]:
-        base = default_org_roster()
         with _LOCK:
-            if self.org_file.is_file():
+            sig = self._stat_org_file()
+            if self._org_roster_cache is not None and self._org_roster_cache_sig == sig:
+                return self._clone_roster(self._org_roster_cache)
+
+            base = default_org_roster()
+            if sig[0]:
                 try:
                     raw = json.loads(self.org_file.read_text(encoding="utf-8"))
                     if isinstance(raw, dict):
@@ -706,11 +729,15 @@ class OfficeControlPlane:
                                 base[role] = cfg_copy
                 except Exception:
                     pass
-        return base
+            self._org_roster_cache = self._clone_roster(base)
+            self._org_roster_cache_sig = sig
+            return self._clone_roster(self._org_roster_cache)
 
     def _save_org_roster(self, roster: Dict[str, Dict[str, Any]]) -> None:
         with _LOCK:
             _atomic_write_json(self.org_file, roster)
+            self._org_roster_cache = None
+            self._org_roster_cache_sig = None
 
     def hire_or_update_agent(
         self,
