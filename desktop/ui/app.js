@@ -7932,14 +7932,11 @@ function renderMcpServers(servers) {
     const lockdownToggle = card.querySelector(".mcp-lockdown-toggle");
 
     const submitMcpPolicyToggle = async (inputEl, prevVal, nextFlags, modalOpts, successMsg) => {
-      if (modalOpts) {
-        const ok = await showPaiConfirm(modalOpts);
-        if (!ok) {
-          inputEl.checked = prevVal;
-          return;
-        }
+      const ok = await showPaiConfirm(modalOpts);
+      if (!ok) {
+        inputEl.checked = prevVal;
+        return;
       }
-      inputEl.disabled = true;
       try {
         const res = await fetch(`${API_BASE}/api/mcp/toggle`, {
           method: "POST",
@@ -7963,8 +7960,6 @@ function renderMcpServers(servers) {
       } catch (err) {
         inputEl.checked = prevVal;
         showToast(`Failed to update MCP policy: ${err.message}`, "error");
-      } finally {
-        inputEl.disabled = false;
       }
     };
 
@@ -7974,7 +7969,17 @@ function renderMcpServers(servers) {
         toggle,
         !val,
         { enabled: val, read_only: !!srv.read_only, lockdown_mode: !!srv.lockdown_mode },
-        null,
+        {
+          title: val ? "Enable MCP Server" : "Disable MCP Server",
+          badge: "MCP",
+          badgeTone: val ? "warn" : "info",
+          message: `${val ? "Enable" : "Disable"} MCP capability server "${srv.name}"?`,
+          safety: val
+            ? "Enabling an MCP server exposes its tools through HUGUR's capability firewall under current read-only and lockdown settings."
+            : "Disabling this MCP server disconnects its active session and blocks further tool invocations.",
+          confirmText: val ? "Enable" : "Disable",
+          cancelText: "Cancel",
+        },
         `MCP Server "${srv.name}" ${val ? "enabled" : "disabled"}`
       );
     });
