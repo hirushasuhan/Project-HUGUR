@@ -152,6 +152,7 @@ struct AppState {
 const EVENT_WINDOW_HIDDEN: &str = "hugur://window-hidden";
 const EVENT_WINDOW_SHOWN: &str = "hugur://window-shown";
 
+#[cfg(test)]
 fn is_valid_tauri_event_name(name: &str) -> bool {
     !name.is_empty()
         && name
