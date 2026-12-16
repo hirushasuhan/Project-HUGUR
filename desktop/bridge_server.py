@@ -786,6 +786,9 @@ def _ensure_agency_presets_seeded_once() -> None:
         finally:
             _PRESET_SEED_DONE = True
 _sync_chat_abort_event = threading.Event()
+# Backwards-compatible alias for anonymous synchronous /api/chat aborts
+# (background /api/chat/submit jobs use per-task events inside ChatJobManager).
+_chat_abort_event = _sync_chat_abort_event
 _TEAM_RUNS_LOCK = threading.Lock()
 _TEAM_RUNS: Dict[str, Dict[str, Any]] = {}
 _TEAM_CANCEL_EVENTS: Dict[str, threading.Event] = {}
@@ -12963,7 +12966,6 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         res,
                         user_rec,
                         fallback_model=model,
-                        task_id=task_id,
                     )
                     _chat_job_manager.update_job(task_id, status="completed", phase="Done", result=res)
                     _chat_job_manager.emit_event(task_id, "done", {"result": res})
@@ -13046,7 +13048,6 @@ def _persist_chat_turn_and_enrich(
     res: Dict[str, Any],
     user_rec: Dict[str, Any],
     fallback_model: str = "",
-    task_id: str = "",
 ) -> Dict[str, Any]:
     """Persist a completed chat turn to session disk and enrich ``res`` with DAG metadata."""
     _tr_meta = res.get("topic_routing") if isinstance(res.get("topic_routing"), dict) else {}
@@ -13067,8 +13068,6 @@ def _persist_chat_turn_and_enrich(
         "openui_profile": res.get("openui_profile", "off"),
         "timestamp": time.strftime("%I:%M %p"),
     }
-    if task_id:
-        assistant_rec["task_id"] = task_id
     dag_parent = body.get("parent_turn_id") if "parent_turn_id" in body else _DAG_UNSET
     dag_meta = _chat_job_manager.save_turn_to_session_disk(
         session_id,
