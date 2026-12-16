@@ -61,6 +61,7 @@ FULL_SUITE_ALLOWED_SKIPS: Dict[str, Tuple[str, ...]] = {
         "Symlinks require privilege on Windows",
         "Symlink creation requires administrative privilege on Windows",
         "Symlinks not supported on this user/platform",
+        "Symlink creation unavailable on this platform",
         "OS lacks symlink creation privileges",
         "needs a non-root POSIX user",
         "mklink /J not permitted in current environment",
