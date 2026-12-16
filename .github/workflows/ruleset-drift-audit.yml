@@ -1,0 +1,37 @@
+name: Ruleset Drift Audit
+
+on:
+  schedule:
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ruleset-drift-audit:
+    name: Audit Live Ruleset Parity (Read-Only)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Run Ruleset Drift Auditor Unit Tests
+        run: python tools/test_check_ruleset_drift.py -v
+
+      - name: Verify Live GitHub Rulesets Match .github/rulesets/master-ci-gate.json
+        env:
+          # Minimal fine-grained PAT or GitHub App token with Administration: Read-only only.
+          # Never mutates live rulesets.
+          RULESET_AUDIT_TOKEN: ${{ secrets.RULESET_AUDIT_TOKEN }}
+        run: |
+          python tools/check_ruleset_drift.py \
+            --repo "${{ github.repository }}" \
+            --spec .github/rulesets/master-ci-gate.json \
+            --token-env RULESET_AUDIT_TOKEN
