@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import sys
 import tempfile
 import threading
@@ -25,7 +26,7 @@ for _p in (str(_TESTS_DIR), str(_RESEARCH_DIR), str(_ROOT_DIR)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from desktop import bridge_server, linux_portal  # noqa: E402
+from desktop import bridge_server, linux_portal, platform_ops  # noqa: E402
 from research import (  # noqa: E402
     hardware_deep_probe,
     memory_optimizer,
@@ -104,6 +105,101 @@ class TestLinuxPortalAndCapabilities(unittest.TestCase):
                 require_root_owner=False,
             )
             self.assertIsNone(bad, "World-writable binary must be rejected")
+
+    def test_t53_unified_resolver_shared_by_platform_ops_and_service_manager(
+        self,
+    ) -> None:
+        """T53: platform_ops and service_manager delegate to linux_portal and reject non-root/escaping/writable bins."""
+        if os.name == "nt":
+            self.skipTest("POSIX symlink test runs on Linux/POSIX")
+        with tempfile.TemporaryDirectory() as td:
+            trusted_root = Path(td) / "usr"
+            bin_dir = trusted_root / "bin"
+            untrusted_dir = Path(td) / "evil"
+            bin_dir.mkdir(parents=True)
+            untrusted_dir.mkdir(parents=True)
+
+            good_bin = bin_dir / "ollama"
+            good_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            good_bin.chmod(0o755)
+
+            evil_bin = untrusted_dir / "ollama"
+            evil_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            evil_bin.chmod(0o755)
+            escape_link = bin_dir / "zenity"
+            escape_link.symlink_to(evil_bin)
+
+            root_stat = os.stat_result(
+                (stat.S_IFREG | 0o755, 1, 1, 1, 0, 0, 64, 0, 0, 0)
+            )
+            nonroot_stat = os.stat_result(
+                (stat.S_IFREG | 0o755, 1, 1, 1, 1000, 1000, 64, 0, 0, 0)
+            )
+            world_writable_stat = os.stat_result(
+                (stat.S_IFREG | 0o777, 1, 1, 1, 0, 0, 64, 0, 0, 0)
+            )
+
+            # 1. Candidate resolver accepts root-owned 0755 executable inside allowed_roots
+            with mock.patch.object(linux_portal.os, "stat", return_value=root_stat):
+                resolved = linux_portal.resolve_trusted_linux_binary_candidates(
+                    (str(good_bin),),
+                    allowed_roots=(str(trusted_root),),
+                    require_root_owner=True,
+                )
+            self.assertEqual(resolved, good_bin.resolve())
+
+            # 2. Candidate resolver rejects non-root owner (uid=1000)
+            with mock.patch.object(linux_portal.os, "stat", return_value=nonroot_stat):
+                self.assertIsNone(
+                    linux_portal.resolve_trusted_linux_binary_candidates(
+                        (str(good_bin),),
+                        allowed_roots=(str(trusted_root),),
+                        require_root_owner=True,
+                    )
+                )
+
+            # 3. Candidate resolver rejects world-writable target
+            with mock.patch.object(
+                linux_portal.os, "stat", return_value=world_writable_stat
+            ):
+                self.assertIsNone(
+                    linux_portal.resolve_trusted_linux_binary_candidates(
+                        (str(good_bin),),
+                        allowed_roots=(str(trusted_root),),
+                        require_root_owner=True,
+                    )
+                )
+
+            # 4. platform_ops._resolve_linux_dialog_binary delegates to linux_portal and rejects escaping symlink
+            with (
+                mock.patch.object(platform_ops, "_LINUX_DIALOG_DIRS", (str(bin_dir),)),
+                mock.patch.object(
+                    linux_portal, "_TRUSTED_RESOLVED_ROOTS", (str(trusted_root),)
+                ),
+                mock.patch.object(linux_portal.os, "stat", return_value=root_stat),
+            ):
+                self.assertIsNone(platform_ops._resolve_linux_dialog_binary("zenity"))
+                self.assertEqual(
+                    platform_ops._resolve_linux_dialog_binary("ollama"),
+                    str(good_bin.resolve()),
+                )
+
+            # 5. service_manager delegates candidate resolution to linux_portal
+            with (
+                mock.patch.object(service_manager.sys, "platform", "linux"),
+                mock.patch.object(
+                    service_manager, "_LINUX_OLLAMA_CANDIDATES", (str(good_bin),)
+                ),
+                mock.patch.object(
+                    service_manager,
+                    "_LINUX_TRUSTED_BIN_ROOTS",
+                    (str(trusted_root),),
+                ),
+                mock.patch.object(linux_portal.os, "stat", return_value=root_stat),
+            ):
+                self.assertEqual(
+                    service_manager.get_official_ollama_path(), good_bin.resolve()
+                )
 
     def test_portal_response_parser_ok_and_cancelled(self) -> None:
         with tempfile.TemporaryDirectory() as td:

@@ -17,7 +17,6 @@ import sys
 import tempfile
 import time
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, Tuple
 
 _log = logging.getLogger("hugur.platform_ops")
@@ -65,19 +64,26 @@ def has_linux_display(env: Optional[Mapping[str, str]] = None) -> bool:
     )
 
 
+def _get_linux_portal():
+    """Import desktop.linux_portal lazily with flat-root fallback."""
+    try:
+        from desktop import linux_portal
+
+        return linux_portal
+    except ImportError:
+        import linux_portal
+
+        return linux_portal
+
+
 def _resolve_linux_dialog_binary(name: str) -> Optional[str]:
-    """Resolve a Linux desktop dialog helper strictly from pinned system directories."""
-    clean = Path(name).name
-    if not clean or clean != name:
-        return None
-    for base in _LINUX_DIALOG_DIRS:
-        cand = Path(base) / clean
-        try:
-            if cand.is_file() and os.access(str(cand), os.X_OK):
-                return str(cand)
-        except OSError:
-            continue
-    return None
+    """Resolve a Linux desktop dialog helper via desktop.linux_portal's T53 verifier."""
+    linux_portal = _get_linux_portal()
+    resolved = linux_portal._resolve_trusted_linux_binary(
+        name,
+        search_dirs=_LINUX_DIALOG_DIRS,
+    )
+    return str(resolved) if resolved is not None else None
 
 
 def _run_tkinter_folder_dialog(
@@ -304,7 +310,7 @@ def _open_linux_folder_dialog(
     initial_path: str = "",
     env: Optional[Mapping[str, str]] = None,
 ) -> FolderDialogResult:
-    """Open native Linux folder picker (zenity -> kdialog -> tkinter) when a display is present."""
+    """Open native Linux folder picker via desktop.linux_portal (XDG Portal -> zenity -> kdialog -> tkinter)."""
     if not has_linux_display(env):
         return FolderDialogResult(
             cancelled=False,
@@ -313,66 +319,21 @@ def _open_linux_folder_dialog(
             message="No graphical display detected (DISPLAY/WAYLAND_DISPLAY unset). Enter the folder path manually.",
         )
 
-    # 1. Primary: zenity (GNOME / GTK)
-    zenity_bin = _resolve_linux_dialog_binary("zenity")
-    if zenity_bin:
-        try:
-            cmd = [zenity_bin, "--file-selection", "--directory", f"--title={title}"]
-            if initial_path and os.path.isdir(initial_path):
-                init_norm = initial_path.rstrip("/") + "/"
-                cmd.append(f"--filename={init_norm}")
-            proc = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                timeout=300.0,
-            )
-            if proc.returncode == 0:
-                selected = (proc.stdout or "").strip()
-                if selected and os.path.isdir(selected):
-                    return FolderDialogResult(path=os.path.normpath(selected))
-                return FolderDialogResult(cancelled=True)
-            if proc.returncode == 1:
-                return FolderDialogResult(cancelled=True)
-        except Exception:
-            _log.debug("zenity folder dialog failed", exc_info=True)
-
-    # 2. Secondary: kdialog (KDE / Qt)
-    kdialog_bin = _resolve_linux_dialog_binary("kdialog")
-    if kdialog_bin:
-        try:
-            start_dir = (
-                initial_path
-                if (initial_path and os.path.isdir(initial_path))
-                else str(Path.home())
-            )
-            cmd = [kdialog_bin, "--getexistingdirectory", start_dir, "--title", title]
-            proc = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                timeout=300.0,
-            )
-            if proc.returncode == 0:
-                selected = (proc.stdout or "").strip()
-                if selected and os.path.isdir(selected):
-                    return FolderDialogResult(path=os.path.normpath(selected))
-                return FolderDialogResult(cancelled=True)
-            if proc.returncode == 1:
-                return FolderDialogResult(cancelled=True)
-        except Exception:
-            _log.debug("kdialog folder dialog failed", exc_info=True)
-
-    # 3. Tertiary: tkinter fallback
-    tk_res = _run_tkinter_folder_dialog(title, initial_path, is_windows=False)
-    if tk_res.path or tk_res.cancelled:
-        return tk_res
+    linux_portal = _get_linux_portal()
+    selected, status = linux_portal.open_portal_folder_dialog(
+        title=title,
+        initial_path=initial_path,
+    )
+    if status == "ok" and selected:
+        return FolderDialogResult(path=os.path.normpath(selected))
+    if status == "cancelled":
+        return FolderDialogResult(cancelled=True)
 
     return FolderDialogResult(
         cancelled=False,
         unavailable=True,
         error_code="dialog_unavailable",
-        message="No supported Linux folder dialog backend (zenity, kdialog, or tkinter) is available. Please enter the folder path manually.",
+        message="No supported Linux folder dialog backend (XDG Portal, zenity, kdialog, or tkinter) is available. Please enter the folder path manually.",
     )
 
 
