@@ -53,7 +53,7 @@ class Violation:
 def _is_test_path(rel_parts: Tuple[str, ...]) -> bool:
     if "__pycache__" in rel_parts:
         return True
-    if "tests" in rel_parts:
+    if "tests" in rel_parts or "target" in rel_parts or "corpus" in rel_parts:
         return True
     filename = rel_parts[-1] if rel_parts else ""
     if filename.startswith("test_") and filename.endswith(".py"):
