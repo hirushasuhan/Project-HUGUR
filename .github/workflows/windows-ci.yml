@@ -21,6 +21,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   release-preflight:
     if: ${{ inputs.run_release_preflight || inputs.release_version != '' }}
@@ -636,4 +640,66 @@ jobs:
                   print(f'::error title=test_installer_p5 skipped {test}::{reason}')
               sys.exit(f'FATAL: test_installer_p5 failed (run={result.testsRun}, failures={len(result.failures)}, errors={len(result.errors)}, skipped={len(result.skipped)})')
           "
+
+  ci-gate:
+    name: ci-gate
+    runs-on: ubuntu-latest
+    needs: [release-preflight, trust-root-guard, threat-model-sync, python-research, rust-core, linux-portability, packaging-ci]
+    if: always()
+    steps:
+      - name: Verify all required CI jobs succeeded
+        shell: bash
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import sys
+
+          raw = os.environ.get("NEEDS_JSON", "")
+          try:
+              needs = json.loads(raw)
+          except json.JSONDecodeError as exc:
+              print(f"::error title=ci-gate malformed needs payload::{exc}")
+              sys.exit(1)
+
+          if not isinstance(needs, dict) or not needs:
+              print("::error title=ci-gate empty needs payload::No upstream job results were provided to ci-gate.")
+              sys.exit(1)
+
+          failures = []
+          summary_lines = [
+              "## CI Gate Summary",
+              "",
+              "| Job | Result | Status |",
+              "| --- | --- | --- |",
+          ]
+
+          CONDITIONAL_JOBS = {"release-preflight", "threat-model-sync"}
+          for job_name in sorted(needs):
+              info = needs[job_name]
+              result = info.get("result") if isinstance(info, dict) else None
+              if job_name in CONDITIONAL_JOBS:
+                  passed = result in ("success", "skipped")
+              else:
+                  passed = result == "success"
+              status_label = "PASS" if passed else "FAIL"
+              print(f"ci-gate: {job_name} -> {result} ({status_label})")
+              summary_lines.append(f"| `{job_name}` | `{result}` | {status_label} |")
+              if not passed:
+                  failures.append(f"{job_name}={result}")
+
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary_path:
+              with open(summary_path, "a", encoding="utf-8") as fh:
+                  fh.write("\n".join(summary_lines) + "\n")
+
+          if failures:
+              joined = ", ".join(failures)
+              print(f"::error title=ci-gate failed::Required upstream jobs did not succeed: {joined}")
+              sys.exit(1)
+
+          print(f"ci-gate: all {len(needs)} required upstream jobs succeeded.")
+          PY
 
