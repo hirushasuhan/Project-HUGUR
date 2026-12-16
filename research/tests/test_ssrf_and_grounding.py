@@ -898,6 +898,8 @@ class TestSearchWebShortCircuitAndParallelFallbacks(unittest.TestCase, _TempEnvM
             internet_service._get_guarded_opener(allow_private=False)
 
             orig_build_safe = net_guard.build_safe_opener
+            sidecar_ng = sidecar_installer.net_guard
+            orig_sidecar_build_safe = sidecar_ng.build_safe_opener
 
             class _StopResp:
                 headers = {"Content-Type": "text/plain"}
@@ -916,9 +918,16 @@ class TestSearchWebShortCircuitAndParallelFallbacks(unittest.TestCase, _TempEnvM
                 op.open = lambda *_a, **_kw: _StopResp()
                 return op
 
+            def _spy_sidecar_build_safe(*args, **kwargs):
+                op = orig_sidecar_build_safe(*args, **kwargs)
+                op.open = lambda *_a, **_kw: _StopResp()
+                return op
+
             with patch.object(net_guard, "build_safe_opener", side_effect=_spy_build_safe), \
+                 patch.object(sidecar_ng, "build_safe_opener", side_effect=_spy_sidecar_build_safe), \
                  patch.object(network_pipeline, "build_safe_opener", side_effect=_spy_build_safe), \
                  patch.object(net_guard, "validate_url", return_value=(None, ["93.184.216.34"])), \
+                 patch.object(sidecar_ng, "validate_url", return_value=(None, ["93.184.216.34"])), \
                  patch.object(network_pipeline, "validate_url", return_value=(None, ["93.184.216.34"])):
                 net_guard.guarded_urlopen("https://api.llm7.io/v1/chat/completions")
                 sidecar_installer._validated_open("https://cdn-lfs-us-1.hf.co/repos/example/model.gguf")
