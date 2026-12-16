@@ -1981,8 +1981,13 @@ function closeServer(server) {
 
         toast_pos = index_html.find('id="toast-container"')
         self.assertGreater(toast_pos, -1, "#toast-container not found in index.html")
-        modal_positions = [m.start() for m in re.finditer(r'class="[^"]*\bmodal-backdrop\b[^"]*"', index_html)]
-        self.assertGreaterEqual(len(modal_positions), 12, "Expected at least 12 .modal-backdrop elements")
+        modal_positions = [
+            m.start()
+            for m in re.finditer(r'class="[^"]*\bmodal-backdrop\b[^"]*"', index_html)
+        ]
+        self.assertGreaterEqual(
+            len(modal_positions), 12, "Expected at least 12 .modal-backdrop elements"
+        )
         for pos in modal_positions:
             self.assertGreater(
                 toast_pos,
@@ -1993,7 +1998,7 @@ function closeServer(server) {
         # Negative control: inverted DOM order fails the ordering check
         bad_html = '<div id="toast-container"></div><div class="modal-backdrop"></div>'
         bad_toast_pos = bad_html.find('id="toast-container"')
-        bad_modal_pos = bad_html.find('modal-backdrop')
+        bad_modal_pos = bad_html.find("modal-backdrop")
         self.assertLess(bad_toast_pos, bad_modal_pos)
 
     def test_toast_cap_deduplication_and_mcp_toggle_confirm_preserved(self):
@@ -2013,15 +2018,24 @@ function closeServer(server) {
             app_js,
             re.DOTALL,
         )
-        self.assertIsNotNone(mcp_fn_match, "Expected submitMcpPolicyToggle and toggle change listener in renderMcpServers")
+        self.assertIsNotNone(
+            mcp_fn_match,
+            "Expected submitMcpPolicyToggle and toggle change listener in renderMcpServers",
+        )
         mcp_block = mcp_fn_match.group(0)
         self.assertIn("const ok = await showPaiConfirm(modalOpts);", mcp_block)
         self.assertNotIn("if (modalOpts)", mcp_block)
-        self.assertIn('title: val ? "Enable MCP Server" : "Disable MCP Server"', mcp_block)
+        self.assertIn(
+            'title: val ? "Enable MCP Server" : "Disable MCP Server"', mcp_block
+        )
         self.assertNotRegex(mcp_block, r"submitMcpPolicyToggle\([^;]*?,\s*null\s*,")
 
         # Static negative control: replacing confirmation options with null must be caught
-        bad_mcp_block = re.sub(r"\{\s*title: val \? \"Enable MCP Server\"[\s\S]*?cancelText: \"Cancel\",\s*\}", "null", mcp_block)
+        bad_mcp_block = re.sub(
+            r"\{\s*title: val \? \"Enable MCP Server\"[\s\S]*?cancelText: \"Cancel\",\s*\}",
+            "null",
+            mcp_block,
+        )
         self.assertRegex(bad_mcp_block, r"submitMcpPolicyToggle\([^;]*?,\s*null\s*,")
 
         # Behavioral JS test + behavioral negative control when Node is available
