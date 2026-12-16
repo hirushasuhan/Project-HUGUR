@@ -14049,9 +14049,6 @@ const WEATHER_SVGS = {
   </svg>`,
 };
 
-let _clockPoller = null;
-let _weatherPoller = null;
-
 function initLiveEnvironmentTelemetry() {
   const clockEl = document.getElementById("env-live-clock");
   const tempEl = document.getElementById("env-weather-temp");
