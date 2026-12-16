@@ -99,7 +99,7 @@ flowchart LR
     WEB_ORIGIN["Arbitrary Browser Tab (Untrusted Origin)"] -.->|"B1 Blocked: 403 on External Origin / Missing Token"| BRIDGE_API
     IDE_CLIENT["Local IDE / SDK Client (Cursor, Continue, cURL)"] <-->|"B1b Loopback 127.0.0.1:1234 (/v1/* only, default Bearer + loopback CORS)"| OPENAI_SRV["OpenAILocalServer (isolated listener)"]
     OPENAI_SRV -.->|"Strict Route Isolation: 404 on /api/*, zero PAI_BRIDGE_TOKEN exposure"| BRIDGE_API
-    UI_APP["HUGUR Studio WebView (Strict CSP + sanitizeUrl)"] <-->|"Tauri IPC (get_bridge_config) + 127.0.0.1:port"| TAURI_HOST["hugur-desktop.exe (Tauri Rust)"]
+    UI_APP["HUGUR Studio WebView (Strict CSP + sanitizeUrl)"] <-->|"Tauri IPC (get_bridge_config, hugur://window-hidden/shown) + 127.0.0.1:port"| TAURI_HOST["hugur-desktop.exe (Tauri Rust)"]
     TAURI_HOST -->|"Post-single-instance .setup() + Win32 Job Object / POSIX PID watchdog + releases/current.json"| BRIDGE_API["bridge_server.py (127.0.0.1:dynamic_port)"]
 
     subgraph BRIDGE_CAPS["Bridge Capabilities and Crossings"]
@@ -109,6 +109,7 @@ flowchart LR
         MCP_API["/api/mcp/* and /api/plugins/*"]
         AGY_API["/api/antigravity/run and /api/team/*"]
         UPD_API["/api/update/* and apply_pending_update.py"]
+        SSE_API["/api/events/stream (multiplexed SSE status push, capped at 16 clients)"]
     end
 
     BRIDGE_API --> FS_API
@@ -117,6 +118,7 @@ flowchart LR
     BRIDGE_API --> MCP_API
     BRIDGE_API --> AGY_API
     BRIDGE_API --> UPD_API
+    BRIDGE_API --> SSE_API
 
     FS_API -->|"Path containment + ingest secret scan + AST guard"| WORKSPACE["Project / Cowork Folders"]
     CLOUD_API <-->|"DPAPI Encrypted at Rest (credential_store.py)"| CLOUD_JSON["~/.pai/cloud_ai.json"]

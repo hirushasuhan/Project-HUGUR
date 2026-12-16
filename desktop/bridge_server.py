@@ -1112,6 +1112,7 @@ def _build_idle_office_state(registry: Optional[Any] = None) -> Dict[str, Any]:
 def _store_team_run_snapshot(run_id: str, patch: Dict[str, Any]) -> None:
     """Thread-safely merge live telemetry or final deliverables into _TEAM_RUNS."""
     global _TEAM_LATEST_RUN_ID
+    clean_snap: Optional[Dict[str, Any]] = None
     with _TEAM_RUNS_LOCK:
         entry = _TEAM_RUNS.setdefault(
             run_id,
@@ -1134,6 +1135,111 @@ def _store_team_run_snapshot(run_id: str, patch: Dict[str, Any]) -> None:
             oldest = next(iter(_TEAM_RUNS))
             if oldest != run_id:
                 _TEAM_RUNS.pop(oldest, None)
+        clean_snap = {k: v for k, v in entry.items() if not str(k).startswith("_")}
+    if clean_snap is not None:
+        _bridge_event_bus.publish("office", {"success": True, **clean_snap})
+
+
+_MAX_STATUS_SSE_CLIENTS = 16
+
+
+class BridgeEventBus:
+    """Thread-safe multiplexed SSE event bus for HUGUR Studio status push.
+
+    Locks are never held across socket writes or flushes so slow or stalled
+    SSE clients cannot block inference or background worker threads.
+    """
+
+    def __init__(self, max_events: int = 256) -> None:
+        self.lock = threading.Lock()
+        self.cond = threading.Condition(self.lock)
+        self._seq: int = 0
+        self._events: deque = deque(maxlen=max_events)
+        self._active_clients: int = 0
+        self._closed: bool = False
+
+    def publish(self, ev_type: str, data: Dict[str, Any], background_eligible: bool = False) -> int:
+        with self.lock:
+            self._seq += 1
+            seq = self._seq
+            self._events.append((seq, str(ev_type), data, bool(background_eligible)))
+            self.cond.notify_all()
+            return seq
+
+    def acquire_client(self, max_clients: int = _MAX_STATUS_SSE_CLIENTS) -> Tuple[bool, int]:
+        with self.lock:
+            if self._active_clients >= max_clients:
+                return False, self._seq
+            self._active_clients += 1
+            return True, self._seq
+
+    def release_client(self) -> None:
+        with self.lock:
+            self._active_clients = max(0, self._active_clients - 1)
+
+    def active_client_count(self) -> int:
+        with self.lock:
+            return self._active_clients
+
+    def wait_for_events(
+        self,
+        after_seq: int,
+        timeout: float = 15.0,
+        background_only: bool = False,
+    ) -> Tuple[List[Tuple[int, str, Dict[str, Any]]], int, bool]:
+        with self.cond:
+            batch: List[Tuple[int, str, Dict[str, Any]]] = []
+            next_seq = after_seq
+            for seq, ev_type, payload, bg_ok in self._events:
+                if seq > after_seq:
+                    next_seq = max(next_seq, seq)
+                    if not background_only or bg_ok:
+                        batch.append((seq, ev_type, payload))
+            if not batch and not self._closed:
+                self.cond.wait(timeout=max(0.05, float(timeout)))
+                for seq, ev_type, payload, bg_ok in self._events:
+                    if seq > after_seq:
+                        next_seq = max(next_seq, seq)
+                        if not background_only or bg_ok:
+                            batch.append((seq, ev_type, payload))
+            return batch, next_seq, self._closed
+
+    def close_all(self) -> None:
+        with self.lock:
+            self._closed = True
+            self.cond.notify_all()
+
+    def reset(self) -> None:
+        with self.lock:
+            self._closed = False
+
+
+_bridge_event_bus = BridgeEventBus()
+
+
+def _publish_cowork_event(task_id: str, action: str = "update") -> None:
+    """Publish a Cowork task state transition over the multiplexed SSE bus."""
+    try:
+        task_obj = _cowork_orchestrator.get_task(task_id) if task_id else None
+        if task_obj is None:
+            return
+        task_dict = asdict(task_obj)
+        st = str(task_dict.get("status") or "").upper()
+        is_terminal = st in ("COMPLETED", "FAILED", "CANCELLED")
+        _bridge_event_bus.publish(
+            "cowork",
+            {
+                "action": action,
+                "task_id": task_dict.get("task_id", task_id),
+                "status": st,
+                "title": task_dict.get("title", ""),
+                "mode": task_dict.get("mode", ""),
+                "task": task_dict,
+            },
+            background_eligible=is_terminal,
+        )
+    except Exception:
+        _log.debug("_publish_cowork_event failed", exc_info=True)
 
 
 class ChatJobManager:
@@ -1213,18 +1319,31 @@ class ChatJobManager:
             return dict(job)
 
     def update_job(self, task_id: str, **kwargs) -> None:
+        terminal_payload: Optional[Dict[str, Any]] = None
         with self.lock:
             if task_id in self.jobs:
                 self.jobs[task_id].update(kwargs)
                 self.jobs[task_id]["updated_at"] = time.time()
-                if "phase" in kwargs and self.jobs[task_id].get("status") == "running":
+                st = self.jobs[task_id].get("status")
+                if "phase" in kwargs and st == "running":
                     self.jobs[task_id]["events"].append({
                         "type": "phase",
                         "data": {"phase": str(kwargs["phase"])},
                     })
+                if st in ("completed", "error", "aborted"):
+                    terminal_payload = {
+                        "task_id": task_id,
+                        "session_id": self.jobs[task_id].get("session_id", ""),
+                        "status": st,
+                        "prompt": self.jobs[task_id].get("prompt", ""),
+                        "error": self.jobs[task_id].get("error"),
+                    }
                 self.cond.notify_all()
+        if terminal_payload is not None:
+            _bridge_event_bus.publish("chat_job", terminal_payload, background_eligible=True)
 
     def emit_event(self, task_id: str, ev_type: str, data: Dict[str, Any]) -> None:
+        terminal_payload: Optional[Dict[str, Any]] = None
         with self.lock:
             job = self.jobs.get(task_id)
             if not job:
@@ -1238,7 +1357,17 @@ class ChatJobManager:
                 job["partial_thinking"] = job.get("partial_thinking", "") + str(data.get("delta") or "")
             job.setdefault("events", []).append({"type": ev_type, "data": data})
             job["updated_at"] = time.time()
+            if ev_type in ("done", "error", "aborted"):
+                terminal_payload = {
+                    "task_id": task_id,
+                    "session_id": job.get("session_id", ""),
+                    "status": "completed" if ev_type == "done" else ev_type,
+                    "prompt": job.get("prompt", ""),
+                    "error": data.get("error") if isinstance(data, dict) else None,
+                }
             self.cond.notify_all()
+        if terminal_payload is not None:
+            _bridge_event_bus.publish("chat_job", terminal_payload, background_eligible=True)
 
     def get_job(self, task_id: str) -> Optional[Dict[str, Any]]:
         with self.lock:
@@ -1250,6 +1379,7 @@ class ChatJobManager:
             return out
 
     def cancel_job(self, task_id: str) -> bool:
+        cancelled_payload: Optional[Dict[str, Any]] = None
         with self.lock:
             if task_id in self.jobs:
                 self.jobs[task_id]["status"] = "aborted"
@@ -1260,8 +1390,17 @@ class ChatJobManager:
                     "type": "aborted",
                     "data": {"error": "Task stopped by user"},
                 })
+                cancelled_payload = {
+                    "task_id": task_id,
+                    "session_id": self.jobs[task_id].get("session_id", ""),
+                    "status": "aborted",
+                    "prompt": self.jobs[task_id].get("prompt", ""),
+                    "error": "Task stopped by user",
+                }
                 self.cond.notify_all()
-                return True
+        if cancelled_payload is not None:
+            _bridge_event_bus.publish("chat_job", cancelled_payload, background_eligible=True)
+            return True
         return False
 
     def list_jobs(self) -> List[Dict[str, Any]]:
@@ -2002,6 +2141,7 @@ def _run_cowork_background_loop(task_id: str, mode: str = "team") -> None:
             _log.debug('_run_cowork_background_loop (line 1350) suppressed exception', exc_info=True)
 
     _cowork_orchestrator.complete_task(task_id, summary=final_summary, deliverables=deliv)
+    _publish_cowork_event(task_id, action="complete")
     try:
         _skill_learner.learn_from_sprint(
             task_prompt=f"{task.title}: {task.goal}",
@@ -5190,6 +5330,12 @@ class PAIUpdateManager:
                 "last_checked_time": self.last_checked_time,
             }
 
+    def _publish_update_event(self) -> None:
+        try:
+            _bridge_event_bus.publish("update", self.get_status())
+        except Exception:
+            _log.debug("PAIUpdateManager._publish_update_event failed", exc_info=True)
+
     def _validate_update_url(self, target_url: str) -> None:
         try:
             from research.net_guard import validate_url as _ng_validate_url
@@ -5670,10 +5816,12 @@ class PAIUpdateManager:
             self.cached_update_info = info
             self.download_state["status"] = "idle"
             self.download_state["verification_mode"] = "simulated"
+        self._publish_update_event()
         return info
 
     def pause_download(self) -> Dict[str, Any]:
         """Pause active update download stream."""
+        paused = False
         with self.lock:
             status = self.download_state.get("status")
             if status == "downloading":
@@ -5681,19 +5829,28 @@ class PAIUpdateManager:
                 self.download_state["status"] = "paused"
                 self.download_state["speed_mbps"] = 0.0
                 append_log("[Updater] Software update download paused by user.")
-                return {"success": True, "status": "paused", "message": "Download paused."}
-            return {"success": False, "error": f"Cannot pause download in '{status}' status."}
+                paused = True
+            else:
+                return {"success": False, "error": f"Cannot pause download in '{status}' status."}
+        if paused:
+            self._publish_update_event()
+        return {"success": True, "status": "paused", "message": "Download paused."}
 
     def resume_download(self) -> Dict[str, Any]:
         """Resume paused update download stream."""
+        resumed = False
         with self.lock:
             status = self.download_state.get("status")
             if status == "paused":
                 self._pause_event.set()
                 self.download_state["status"] = "downloading"
                 append_log("[Updater] Software update download resumed by user.")
-                return {"success": True, "status": "downloading", "message": "Download resumed."}
-            return {"success": False, "error": f"Cannot resume download in '{status}' status."}
+                resumed = True
+            else:
+                return {"success": False, "error": f"Cannot resume download in '{status}' status."}
+        if resumed:
+            self._publish_update_event()
+        return {"success": True, "status": "downloading", "message": "Download resumed."}
 
     def cancel_download(self) -> Dict[str, Any]:
         """Cancel active or paused update download and purge partial artifacts."""
@@ -5717,6 +5874,7 @@ class PAIUpdateManager:
                 os.remove(pkg_path)
             except Exception:
                 _log.debug('PAIUpdateManager.cancel_download (line 3808) suppressed exception', exc_info=True)
+        self._publish_update_event()
         return {"success": True, "status": "idle", "message": "Download cancelled successfully."}
 
     def start_download(
@@ -5787,6 +5945,7 @@ class PAIUpdateManager:
                 "is_simulated": is_simulated,
                 "verification_mode": "simulated" if is_simulated else "unverified",
             })
+        self._publish_update_event()
 
         def _worker():
             try:
@@ -5808,11 +5967,15 @@ class PAIUpdateManager:
                         s += 1
                         pct = int((s / steps) * 100)
                         bytes_dl = int((s / steps) * total_b)
+                        updated_step = False
                         with self.lock:
                             if self.download_state["status"] == "downloading":
                                 self.download_state["percentage"] = pct
                                 self.download_state["bytes_downloaded"] = bytes_dl
                                 self.download_state["speed_mbps"] = 16.8
+                                updated_step = True
+                        if updated_step:
+                            self._publish_update_event()
 
                     if self._cancel_flag.is_set():
                         return
@@ -5820,6 +5983,7 @@ class PAIUpdateManager:
                     with self.lock:
                         self.download_state["status"] = "verifying"
                         self.download_state["percentage"] = 100
+                    self._publish_update_event()
                     time.sleep(0.5)
 
                     with self.lock:
@@ -5828,6 +5992,7 @@ class PAIUpdateManager:
                         self.download_state["verification_mode"] = "simulated"
                         if isinstance(self.cached_update_info, dict):
                             self.cached_update_info["verification_mode"] = "simulated"
+                    self._publish_update_event()
                     append_log(f"[Updater] Simulated update package v{target_version} staged (verification_mode=simulated).")
                 else:
                     # Validate download, manifest, and signature URLs against HTTPS trusted release host allowlist
@@ -5930,11 +6095,16 @@ class PAIUpdateManager:
                                 elapsed = max(0.01, time.time() - start_time)
                                 speed_mbps = round((dl_so_far * 8) / (elapsed * 1024 * 1024), 1)
                                 pct = min(99, int((dl_so_far / t_bytes) * 100)) if t_bytes > 0 else 50
+                                changed_pct = False
                                 with self.lock:
                                     if self.download_state["status"] == "downloading":
+                                        prev_pct = self.download_state.get("percentage", -1)
                                         self.download_state["bytes_downloaded"] = dl_so_far
                                         self.download_state["percentage"] = pct
                                         self.download_state["speed_mbps"] = speed_mbps
+                                        changed_pct = pct != prev_pct
+                                if changed_pct:
+                                    self._publish_update_event()
 
                                 time.sleep(0.02)
 
@@ -5943,12 +6113,14 @@ class PAIUpdateManager:
                             with self.lock:
                                 self.download_state["status"] = "idle"
                                 self.download_state["percentage"] = 0
+                            self._publish_update_event()
                             append_log("[Updater] Download cancelled.")
                             return
 
                         with self.lock:
                             self.download_state["status"] = "verifying"
                             self.download_state["percentage"] = 100
+                        self._publish_update_event()
 
                         actual_sha256 = sha_h.hexdigest().lower()
                         if expected_size is not None and dl_so_far != expected_size:
@@ -5972,6 +6144,7 @@ class PAIUpdateManager:
                             self.download_state["verification_mode"] = computed_verification_mode
                             if isinstance(self.cached_update_info, dict):
                                 self.cached_update_info["verification_mode"] = computed_verification_mode
+                        self._publish_update_event()
                         append_log(
                             f"[Updater] Update package v{target_version} downloaded & verified "
                             f"(mode={computed_verification_mode}, sha256={actual_sha256[:12]}...)."
@@ -5982,12 +6155,14 @@ class PAIUpdateManager:
                         with self.lock:
                             self.download_state["status"] = "error"
                             self.download_state["error_message"] = f"Download failed: {net_err}"
+                        self._publish_update_event()
                         return
             except Exception as e:
                 append_log(f"[Updater] Download failed: {e}")
                 with self.lock:
                     self.download_state["status"] = "error"
                     self.download_state["error_message"] = str(e)
+                self._publish_update_event()
 
         self._download_thread = threading.Thread(target=_worker, daemon=True)
         self._download_thread.start()
@@ -6523,6 +6698,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._send_json({"ok": True, "status": "ready"})
         elif path == "/api/status":
             self._handle_status()
+        elif path == "/api/events/stream":
+            mode = (query_params.get("mode", ["foreground"])[0] or "foreground").strip().lower()
+            if mode not in ("foreground", "background"):
+                mode = "foreground"
+            self._handle_events_stream(mode=mode)
         # 2. Models list
         elif path in ("/api/models", "/api/installed-models"):
             self._handle_get_models()
@@ -8397,6 +8577,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 stop_all_sidecars=stop_all,
             )
             res_opt["top_external_apps"] = memory_optimizer.get_top_external_memory_consumers(limit=5)
+            _bridge_event_bus.publish("memory", {"success": True, **res_opt})
             self._send_json({"success": True, **res_opt})
         # 19. Cowork Tasks Create
         elif path == "/api/cowork/tasks/create":
@@ -8417,6 +8598,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 runbook=runbook,
                 model_name=task_model,
             )
+            _publish_cowork_event(task.task_id, action="create")
             if auto_run:
                 _agent_executor.submit(_run_cowork_background_loop, task.task_id, exec_mode)
             self._send_json({"success": True, "task": asdict(task)})
@@ -8432,6 +8614,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             msg = body.get("message", "").strip()
             step_id = body.get("completed_step_id")
             ok_p = _cowork_orchestrator.update_task_progress(tid, message=msg, completed_step_id=step_id)
+            if ok_p:
+                _publish_cowork_event(tid, action="progress")
             self._send_json({"success": ok_p, "task_id": tid})
         # 21. Cowork Task Complete
         elif path == "/api/cowork/tasks/complete":
@@ -8439,17 +8623,22 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             summary = body.get("summary", "").strip()
             deliv = body.get("deliverables", [])
             ok_c = _cowork_orchestrator.complete_task(tid, summary=summary, deliverables=deliv)
+            if ok_c:
+                _publish_cowork_event(tid, action="complete")
             self._send_json({"success": ok_c, "task_id": tid})
         # 21b. Cowork Task Pause / Resume / Cancel
         elif path == "/api/cowork/tasks/pause":
             tid = body.get("task_id", "").strip()
             reason = body.get("reason", "Paused by user.").strip()
             ok_p = _cowork_orchestrator.pause_task(tid, reason=reason)
+            if ok_p:
+                _publish_cowork_event(tid, action="pause")
             self._send_json({"success": ok_p, "task_id": tid, "status": "PAUSED" if ok_p else "NOT_FOUND"})
         elif path == "/api/cowork/tasks/resume":
             tid = body.get("task_id", "").strip()
             resumed = _cowork_orchestrator.resume_task(tid)
             if resumed:
+                _publish_cowork_event(tid, action="resume")
                 _agent_executor.submit(_run_cowork_background_loop, tid, resumed.mode or "team")
                 self._send_json({"success": True, "task_id": tid, "status": resumed.status, "task": asdict(resumed)})
             else:
@@ -8458,6 +8647,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             tid = body.get("task_id", "").strip()
             reason = body.get("reason", "Cancelled by user.").strip()
             ok_x = _cowork_orchestrator.cancel_task(tid, reason=reason)
+            if ok_x:
+                _publish_cowork_event(tid, action="cancel")
             self._send_json({"success": ok_x, "task_id": tid, "status": "CANCELLED" if ok_x else "NOT_FOUND"})
         # 22. Cowork Connect Folder
         elif path == "/api/cowork/folders/connect":
@@ -8905,16 +9096,158 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         res["word_count"] = len(words)
         self._send_json(res)
 
-    def _handle_status(self) -> None:
+    def _build_status_payload(self) -> Dict[str, Any]:
         p_data = load_projects_data()
-        self._send_json({
+        return {
             "version": get_pai_version(),
             "active_model": get_current_model(),
             "active_project": p_data.get("active_project", ""),
             "internet_enabled": is_internet_enabled(),
             "factcheck_enabled": is_factcheck_enabled(),
             "status": "ready",
-        })
+        }
+
+    def _build_memory_status_payload(self, include_apps: bool = False) -> Dict[str, Any]:
+        st_mem = memory_optimizer.get_memory_optimizer_status(
+            sidecar_mgr=_get_active_sidecar_manager(),
+            include_top_apps=include_apps,
+        )
+        return {"success": True, **st_mem}
+
+    def _build_team_status_payload(self, run_id: str = "", task_id: str = "") -> Dict[str, Any]:
+        lookup_id = run_id or (f"cowork_{task_id}" if task_id else "")
+        snap: Optional[Dict[str, Any]] = None
+        with _TEAM_RUNS_LOCK:
+            if lookup_id and lookup_id in _TEAM_RUNS:
+                raw_snap = _TEAM_RUNS[lookup_id]
+                snap = {k: v for k, v in raw_snap.items() if not str(k).startswith("_")}
+            elif not lookup_id and _TEAM_LATEST_RUN_ID and _TEAM_LATEST_RUN_ID in _TEAM_RUNS:
+                raw_snap = _TEAM_RUNS[_TEAM_LATEST_RUN_ID]
+                snap = {k: v for k, v in raw_snap.items() if not str(k).startswith("_")}
+        built_idle = snap is None
+        if built_idle:
+            raw_snap = _build_idle_office_state()
+            snap = {k: v for k, v in raw_snap.items() if not str(k).startswith("_")}
+        if not snap.get("tickets") or not (snap.get("tickets") or {}).get("tickets"):
+            snap["tickets"] = _backlog_ticket_board.snapshot()
+        if "org_chart" not in snap:
+            snap["org_chart"] = _office_control.load_org_roster()
+        if not built_idle or "office_control" not in snap:
+            snap["office_control"] = _office_control.snapshot()
+        return {"success": True, **snap}
+
+    def _handle_status(self) -> None:
+        self._send_json(self._build_status_payload())
+
+    def _handle_events_stream(self, mode: str = "foreground") -> None:
+        """Multiplexed SSE stream for health, memory, Virtual Office, Cowork, update, and chat job events.
+
+        - foreground: emits an immediate snapshot event then pushes state transitions and
+          change-only periodic health/memory updates.
+        - background: skips snapshot and periodic telemetry; emits only lightweight terminal
+          completion events (chat_job, cowork) for tray notifications.
+        """
+        acquired, cursor = _bridge_event_bus.acquire_client()
+        if not acquired:
+            self._send_json(
+                {"success": False, "error": "Too many concurrent SSE event streams."},
+                status=503,
+            )
+            return
+
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Connection", "close")
+            self._send_cors_headers()
+            self.end_headers()
+            self.close_connection = True
+
+            is_background = mode == "background"
+            last_health_json = ""
+            last_memory_key: Optional[Tuple[Any, ...]] = None
+            last_periodic_refresh = time.monotonic()
+
+            if not is_background:
+                health_payload = self._build_status_payload()
+                memory_payload = self._build_memory_status_payload(include_apps=False)
+                office_payload = self._build_team_status_payload()
+                update_payload = _update_manager.get_status()
+                cowork_tasks = [asdict(t) for t in _cowork_orchestrator.list_tasks(limit=30)]
+                snapshot_payload = {
+                    "mode": "foreground",
+                    "health": health_payload,
+                    "memory": memory_payload,
+                    "office": office_payload,
+                    "update": update_payload,
+                    "cowork": {"success": True, "tasks": cowork_tasks},
+                }
+                last_health_json = json.dumps(health_payload, sort_keys=True, ensure_ascii=False)
+                last_memory_key = (
+                    round(float(memory_payload.get("avail_ram_mb") or 0) / 100.0),
+                    memory_payload.get("vram_mb"),
+                    tuple(memory_payload.get("active_engines") or ()),
+                )
+                frame = f"id: {cursor}\nevent: snapshot\ndata: {json.dumps(snapshot_payload, ensure_ascii=False)}\n\n".encode("utf-8")
+                self.wfile.write(frame)
+                self.wfile.flush()
+            else:
+                self.wfile.write(b": background-ready\n\n")
+                self.wfile.flush()
+
+            wait_timeout = 25.0 if is_background else 15.0
+            while True:
+                batch, cursor, closed = _bridge_event_bus.wait_for_events(
+                    after_seq=cursor,
+                    timeout=wait_timeout,
+                    background_only=is_background,
+                )
+                if closed:
+                    return
+
+                wrote_any = False
+                for seq, ev_type, ev_payload in batch:
+                    ev_data = json.dumps(ev_payload, ensure_ascii=False)
+                    frame = f"id: {seq}\nevent: {ev_type}\ndata: {ev_data}\n\n".encode("utf-8")
+                    self.wfile.write(frame)
+                    self.wfile.flush()
+                    wrote_any = True
+
+                now = time.monotonic()
+                if not is_background and (now - last_periodic_refresh) >= 20.0:
+                    last_periodic_refresh = now
+                    health_payload = self._build_status_payload()
+                    h_json = json.dumps(health_payload, sort_keys=True, ensure_ascii=False)
+                    if h_json != last_health_json:
+                        last_health_json = h_json
+                        frame = f"id: {cursor}\nevent: health\ndata: {h_json}\n\n".encode("utf-8")
+                        self.wfile.write(frame)
+                        self.wfile.flush()
+                        wrote_any = True
+
+                    memory_payload = self._build_memory_status_payload(include_apps=False)
+                    m_key = (
+                        round(float(memory_payload.get("avail_ram_mb") or 0) / 100.0),
+                        memory_payload.get("vram_mb"),
+                        tuple(memory_payload.get("active_engines") or ()),
+                    )
+                    if m_key != last_memory_key:
+                        last_memory_key = m_key
+                        m_json = json.dumps(memory_payload, ensure_ascii=False)
+                        frame = f"id: {cursor}\nevent: memory\ndata: {m_json}\n\n".encode("utf-8")
+                        self.wfile.write(frame)
+                        self.wfile.flush()
+                        wrote_any = True
+
+                if not wrote_any:
+                    self.wfile.write(b": keepalive\n\n")
+                    self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+            _log.debug("_handle_events_stream client disconnected", exc_info=True)
+            return
+        finally:
+            _bridge_event_bus.release_client()
 
     def _handle_get_models(self) -> None:
         local_models, ollama_online = get_all_installed_local_models()
@@ -9436,26 +9769,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         qp = query_params or {}
         run_id = (qp.get("run_id", [""])[0] or "").strip()
         task_id = (qp.get("task_id", [""])[0] or "").strip()
-        lookup_id = run_id or (f"cowork_{task_id}" if task_id else "")
-        snap: Optional[Dict[str, Any]] = None
-        with _TEAM_RUNS_LOCK:
-            if lookup_id and lookup_id in _TEAM_RUNS:
-                raw_snap = _TEAM_RUNS[lookup_id]
-                snap = {k: v for k, v in raw_snap.items() if not str(k).startswith("_")}
-            elif not lookup_id and _TEAM_LATEST_RUN_ID and _TEAM_LATEST_RUN_ID in _TEAM_RUNS:
-                raw_snap = _TEAM_RUNS[_TEAM_LATEST_RUN_ID]
-                snap = {k: v for k, v in raw_snap.items() if not str(k).startswith("_")}
-        built_idle = snap is None
-        if built_idle:
-            raw_snap = _build_idle_office_state()
-            snap = {k: v for k, v in raw_snap.items() if not str(k).startswith("_")}
-        if not snap.get("tickets") or not (snap.get("tickets") or {}).get("tickets"):
-            snap["tickets"] = _backlog_ticket_board.snapshot()
-        if "org_chart" not in snap:
-            snap["org_chart"] = _office_control.load_org_roster()
-        if not built_idle or "office_control" not in snap:
-            snap["office_control"] = _office_control.snapshot()
-        self._send_json({"success": True, **snap})
+        self._send_json(self._build_team_status_payload(run_id=run_id, task_id=task_id))
 
     def _handle_team_office_control(self, query_params: Optional[Dict[str, List[str]]] = None) -> None:
         qp = query_params or {}
@@ -9689,6 +10003,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     th = roles[ar].setdefault("thoughts", [])
                     th.append("Sprint stopped by user.")
                 snap = {k: v for k, v in entry.items() if not str(k).startswith("_")}
+        if snap:
+            _bridge_event_bus.publish("office", {"success": True, "run_id": target_id, **snap})
         self._send_json({"success": True, "run_id": target_id, "cancelled": bool(ev is not None or snap), **snap})
 
     def _handle_team_run(self, body: Dict[str, Any]) -> None:
