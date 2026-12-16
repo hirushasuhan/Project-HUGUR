@@ -1116,7 +1116,10 @@ function switchTab(tab) {
       setTimeout(() => toolSearchQuery?.focus(), 50);
     }
   }
-  if (tab === "settings") loadDoctorTelemetry();
+  if (tab === "settings") {
+    loadSystemCapabilities();
+    loadDoctorTelemetry();
+  }
   if (tab === "developer") {
     if (typeof onEnterDeveloperTab === "function") onEnterDeveloperTab();
   } else {
@@ -8957,7 +8960,15 @@ function setupModels() {
             });
             const data = await res.json();
             if (data.success) {
-              showToast(`Model storage path updated to: ${data.path}`, "success", "Storage Configured");
+              if (data.remediation && data.remediation.requires_manual_remediation) {
+                showToast(
+                  `${data.remediation.summary} Drop-in: ${data.remediation.dropin_path || "systemd override"}`,
+                  "warning",
+                  "Systemd Service Remediation Required"
+                );
+              } else {
+                showToast(`Model storage path updated to: ${data.path}`, "success", "Storage Configured");
+              }
               loadModelStoragePath();
               loadInstalledModels();
             } else {
@@ -9177,7 +9188,15 @@ function setupModels() {
             });
             const data = await res.json();
             if (data.success) {
-              showToast(`Model storage path updated to: ${data.path}`, "success", "Storage Updated");
+              if (data.remediation && data.remediation.requires_manual_remediation) {
+                showToast(
+                  `${data.remediation.summary} Drop-in: ${data.remediation.dropin_path || "systemd override"}`,
+                  "warning",
+                  "Systemd Service Remediation Required"
+                );
+              } else {
+                showToast(`Model storage path updated to: ${data.path}`, "success", "Storage Updated");
+              }
               loadModelStoragePath();
               loadInstalledModels();
             } else {
@@ -9236,8 +9255,14 @@ function setupModels() {
           checkInstallPathStorage(data.path);
         }
       } catch (e) {
-        showToast("Could not fetch default model storage path. Enter the path manually.", "error", "Storage Path");
-        if (installModalPathInput) installModalPathInput.focus();
+        const fallbackPath = window.__HUGUR_CAPABILITIES__?.default_model_storage_path || "";
+        if (installModalPathInput && fallbackPath) {
+          installModalPathInput.value = fallbackPath;
+          checkInstallPathStorage(fallbackPath);
+        } else {
+          showToast("Could not fetch default model storage path. Enter the path manually.", "error", "Storage Path");
+          if (installModalPathInput) installModalPathInput.focus();
+        }
       }
     });
   }
@@ -12458,31 +12483,117 @@ function applyPlatformOsCopy(platformOs) {
   const norm = String(platformOs || "").trim().toLowerCase();
   if (norm) _detectedPlatformOs = norm;
   const isWin = _detectedPlatformOs === "windows";
-
-  const lifecycleDesc = document.getElementById("settings-lifecycle-desc");
-  if (lifecycleDesc) {
-    lifecycleDesc.textContent = isWin
-      ? "Configure whether closing the window keeps HUGUR Studio running in the background (Windows System Tray) or terminates the app completely."
-      : "Configure whether closing the window keeps HUGUR Studio running in the background (System Tray) or terminates the app completely.";
-  }
-
-  const closeHint = document.getElementById("settings-close-behavior-hint");
-  if (closeHint) {
-    closeHint.innerHTML = isWin
-      ? "When set to <strong>Run in Background</strong>, clicking [X] minimizes HUGUR Studio to the Windows Taskbar Notification Area (System Tray). Cowork multi-agent teams, thinking, and background chat tasks continue running uninterrupted without consuming high CPU."
-      : "When set to <strong>Run in Background</strong>, clicking [X] minimizes HUGUR Studio to the System Tray. Cowork multi-agent teams, thinking, and background chat tasks continue running uninterrupted without consuming high CPU.";
-  }
-
-  const notifyLabel = document.getElementById("settings-notify-complete-label");
-  if (notifyLabel) {
-    notifyLabel.textContent = isWin
-      ? "Show Windows Desktop Notification when a background task or Cowork sprint completes"
-      : "Show Desktop Notification when a background task or Cowork sprint completes";
-  }
-
   const vramLabel = document.getElementById("doc-vram-label");
   if (vramLabel) {
     vramLabel.textContent = isWin ? "GPU VRAM & WDDM Headroom:" : "GPU VRAM Headroom:";
+  }
+}
+
+async function loadSystemCapabilities() {
+  try {
+    const res = await fetch(`${API_BASE}/api/system/capabilities`);
+    if (!res.ok) return null;
+    const caps = await res.json();
+    window.__HUGUR_CAPABILITIES__ = caps;
+    applySystemCapabilitiesToUI(caps);
+    return caps;
+  } catch (err) {
+    console.warn("Could not load system capabilities:", err);
+    return null;
+  }
+}
+
+function applySystemCapabilitiesToUI(caps) {
+  if (!caps || typeof caps !== "object") return;
+  const isWin = caps.os_family === "windows";
+  const de = caps.desktop_environment || (isWin ? "Windows" : "Linux");
+  const traySupported = caps.tray_supported !== false;
+  const notifSupported = caps.notifications_available !== false;
+
+  const titleEl = document.getElementById("lifecycle-card-title");
+  if (titleEl) {
+    titleEl.textContent = isWin
+      ? "Application Lifecycle & Background Task Tray"
+      : "Application Lifecycle & System Tray";
+  }
+
+  const descEl = document.getElementById("lifecycle-card-desc");
+  if (descEl) {
+    descEl.textContent = isWin
+      ? "Configure whether closing the window keeps HUGUR Studio running in the background (Windows Task Tray) or terminates the app completely."
+      : `Configure whether closing the window keeps HUGUR Studio running in the background (${de} System Tray) or terminates the app completely.`;
+  }
+
+  const trayHintEl = document.getElementById("lifecycle-tray-hint");
+  if (trayHintEl) {
+    trayHintEl.textContent = isWin
+      ? "When set to Run in Background, clicking [X] minimizes HUGUR Studio to the Windows Taskbar Notification Area (System Tray). Cowork multi-agent teams, thinking, and background chat tasks continue running uninterrupted without consuming high CPU."
+      : `When set to Run in Background, clicking [X] minimizes HUGUR Studio to the ${de} StatusNotifier tray. Cowork multi-agent teams, thinking, and background chat tasks continue running uninterrupted without consuming high CPU.`;
+  }
+
+  const trayRadio = document.querySelector('input[name="setting-close-behavior"][value="tray"]');
+  const exitRadio = document.querySelector('input[name="setting-close-behavior"][value="exit"]');
+  const trayPill = document.getElementById("pill-close-tray");
+  const trayDisabledReason = document.getElementById("lifecycle-tray-disabled-reason");
+
+  if (trayRadio) {
+    trayRadio.disabled = !traySupported;
+    if (!traySupported) {
+      if (trayRadio.checked && exitRadio) {
+        exitRadio.checked = true;
+        localStorage.setItem("pai_close_behavior", "exit");
+        invokeTauri("set_close_behavior", { toTray: false });
+      }
+      if (trayPill) {
+        trayPill.style.opacity = "0.55";
+        trayPill.style.cursor = "not-allowed";
+      }
+      if (trayDisabledReason) {
+        trayDisabledReason.textContent =
+          caps.tray_reason ||
+          `System tray is not available in ${de}. Closing the window will quit HUGUR Studio cleanly.`;
+        trayDisabledReason.classList.remove("hidden");
+      }
+    } else {
+      if (trayPill) {
+        trayPill.style.opacity = "";
+        trayPill.style.cursor = "";
+      }
+      if (trayDisabledReason) {
+        trayDisabledReason.textContent = "";
+        trayDisabledReason.classList.add("hidden");
+      }
+    }
+  }
+
+  const notifyLabel = document.getElementById("lifecycle-notify-label");
+  const notifyCheckbox = document.getElementById("setting-notify-complete");
+  const notifyReason = document.getElementById("lifecycle-notify-disabled-reason");
+  if (notifyLabel) {
+    notifyLabel.textContent = isWin
+      ? "Show Windows Desktop Notification when a background task or Cowork sprint completes"
+      : `Show ${de} Desktop Notification when a background task or Cowork sprint completes`;
+  }
+  if (notifyCheckbox) {
+    notifyCheckbox.disabled = !notifSupported;
+    if (!notifSupported) {
+      notifyCheckbox.checked = false;
+      if (notifyReason) {
+        notifyReason.textContent = "Desktop notification daemon is not available in this session.";
+        notifyReason.classList.remove("hidden");
+      }
+    } else if (notifyReason) {
+      notifyReason.textContent = "";
+      notifyReason.classList.add("hidden");
+    }
+  }
+
+  const metaEl = document.getElementById("lifecycle-desktop-env-meta");
+  if (metaEl && !isWin) {
+    const ownMode = caps.ollama_service_ownership?.mode || "stopped";
+    const portalLabel = caps.portal_available ? "XDG Portal active" : `Picker: ${caps.folder_picker_backend || "fallback"}`;
+    metaEl.textContent = `Desktop: ${de} (${caps.session_type || "unknown"}) · ${portalLabel} · Ollama service: ${ownMode}`;
+    metaEl.classList.remove("hidden");
   }
 }
 
@@ -12497,7 +12608,9 @@ async function loadDoctorTelemetry() {
     const isWinPlatform = _detectedPlatformOs === "windows" || String(data.platform_os || "").toLowerCase() === "windows";
 
     const elPlatform = document.getElementById("doc-platform");
-    if (elPlatform) elPlatform.textContent = hw.os || data.platform || "Unknown OS";
+    if (elPlatform) {
+      elPlatform.textContent = hw.os || data.platform || window.__HUGUR_CAPABILITIES__?.os_family || "Unknown OS";
+    }
 
     const elCpu = document.getElementById("doc-cpu");
     const deep = data.deep_hardware || {};
@@ -12528,7 +12641,8 @@ async function loadDoctorTelemetry() {
       const g0 = gpus[0] || {};
       if (g0.vram_free_mb != null && g0.vram_total_mb != null) {
         const tempStr = g0.temp_c != null ? `, ${g0.temp_c}°C` : "";
-        const spill = deep.wddm_spillover_risk ? (isWinPlatform ? " [WDDM Spill Risk]" : " [VRAM Spill Risk]") : "";
+        const spillRisk = deep.vram_spillover_risk != null ? deep.vram_spillover_risk : deep.wddm_spillover_risk;
+        const spill = spillRisk ? (isWinPlatform ? " [WDDM Spill Risk]" : " [VRAM Spill Risk]") : "";
         elVram.textContent = `${g0.vram_free_mb} / ${g0.vram_total_mb} MB Free${tempStr}${spill}`;
       } else {
         elVram.textContent = g0.name ? `${g0.name} (Shared/Vulkan)` : "Shared Graphics";
@@ -12569,7 +12683,8 @@ async function loadDoctorTelemetry() {
       const tierBadge = document.getElementById("hw-compute-tier-badge");
       const tier = (deepSnap.budget && deepSnap.budget.compute_tier) || "BALANCED";
       if (tierBadge) {
-        const spillTag = deepSnap.wddm_spillover_risk ? (isWinPlatform ? " | WDDM SPILL" : " | VRAM SPILL") : "";
+        const spillRisk = deepSnap.vram_spillover_risk != null ? deepSnap.vram_spillover_risk : deepSnap.wddm_spillover_risk;
+        const spillTag = spillRisk ? (isWinPlatform ? " | WDDM SPILL" : " | VRAM SPILL") : "";
         tierBadge.textContent = `TIER: ${tier}${spillTag}`;
         tierBadge.className = "badge " + (tier === "COMPRESSED" ? "badge-unverified" : "badge-info");
       }
@@ -13112,7 +13227,7 @@ function setupSettings() {
       localStorage.setItem("pai_close_behavior", val);
       invokeTauri("set_close_behavior", { toTray: val === "tray" });
       if (val === "tray") {
-        showToast("Window will minimize to Windows System Tray on close", "info", "Background Execution");
+        showToast("Window will minimize to System Tray on close", "info", "Background Execution");
       } else {
         showToast("Window will quit HUGUR Studio completely on close", "info", "Exit Mode");
       }

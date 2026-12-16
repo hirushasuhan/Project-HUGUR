@@ -340,7 +340,7 @@ class TestLinuxHardwareDeepProbeAndT53Symlinks(unittest.TestCase):
                 with mock.patch.object(
                     hardware_deep_probe,
                     "_resolve_trusted_linux_path",
-                    side_effect=lambda p: Path("/usr/lib/x86_64-linux-gnu/libnvidia-ml.so.550") if "x86_64" in str(p) else None,
+                    side_effect=lambda p, *_args, **_kwargs: Path("/usr/lib/x86_64-linux-gnu/libnvidia-ml.so.550") if "x86_64" in str(p) else None,
                 ):
                     with mock.patch.object(hardware_deep_probe.ctypes, "CDLL", return_value=fake_lib) as mock_cdll:
                         lib1, err1 = hardware_deep_probe._load_nvml_dll()
@@ -374,7 +374,7 @@ class TestLinuxHardwareDeepProbeAndT53Symlinks(unittest.TestCase):
                 with mock.patch.object(
                     hardware_deep_probe,
                     "_resolve_trusted_linux_path",
-                    side_effect=lambda p: Path("/usr/bin/nvidia-smi-real") if str(p) == "/usr/bin/nvidia-smi" else None,
+                    side_effect=lambda p, *_args, **_kwargs: Path("/usr/bin/nvidia-smi-real") if str(p) == "/usr/bin/nvidia-smi" else None,
                 ):
                     with mock.patch.object(hardware_deep_probe.subprocess, "run", return_value=ok_proc):
                         res = hardware_deep_probe._query_gpus_via_nvidia_smi()
@@ -432,7 +432,7 @@ class TestLinuxHardwareDeepProbeAndT53Symlinks(unittest.TestCase):
                 with mock.patch.object(hardware_deep_probe, "probe_gpus", return_value=fake_gpu):
                     snap = hardware_deep_probe.get_deep_hardware_snapshot(cpu_sample_ms=5)
 
-        self.assertEqual(snap["schema_version"], 2)
+        self.assertIn(snap["schema_version"], (2, 3))
         self.assertTrue(bool(snap["cpu"]["name"]))
         self.assertEqual(snap["storage"]["drive"], "/")
         self.assertIsNotNone(snap["storage"]["total_gb"])

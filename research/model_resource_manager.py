@@ -582,7 +582,7 @@ def solve_optimal_runtime_profile(
             cache_ram_mb = int(max(0, min(6144, (effective_ram_mb - cpu_weight_mb - os_ram_reserve_mb) * 0.25))) if ram_fits else 0
             phys_cores = int(cpu.get("physical_cores") or max(2, (os.cpu_count() or 4) // 2))
             n_threads = max(2, min(12, phys_cores))
-            wddm_spill_risk = bool(vram_free_mb > 0 and (gpu_weight_mb + (kv_mb if kv_on_gpu else 0.0) + dwm_reserve_mb) > vram_free_mb)
+            vram_spill_risk = bool(vram_free_mb > 0 and (gpu_weight_mb + (kv_mb if kv_on_gpu else 0.0) + dwm_reserve_mb) > vram_free_mb)
 
             best = {
                 "model": model_name,
@@ -604,8 +604,9 @@ def solve_optimal_runtime_profile(
                 "vram_free_mb": round(vram_free_mb, 1),
                 "vram_source": vram_source,
                 "effective_ram_mb": round(effective_ram_mb, 1),
-                "wddm_spillover_risk": wddm_spill_risk,
-                "advisory": _format_fit_advisory(fit_mode, arch, ngl, n_ctx, kv_mb, vram_free_mb, effective_ram_mb, wddm_spill_risk),
+                "vram_spillover_risk": vram_spill_risk,
+                "wddm_spillover_risk": vram_spill_risk,  # Deprecated schema v2 alias
+                "advisory": _format_fit_advisory(fit_mode, arch, ngl, n_ctx, kv_mb, vram_free_mb, effective_ram_mb, vram_spill_risk),
             }
             break
 
@@ -624,14 +625,17 @@ def _format_fit_advisory(
     kv_mb: float,
     vram_free_mb: float,
     ram_mb: float,
-    wddm_risk: bool,
+    spillover_risk: bool,
 ) -> str:
     base = (
         f"{fit_mode}: ctx={n_ctx}, KV={kv_mb:.0f} MB, layers={min(arch.num_layers, ngl)}/{arch.num_layers} on GPU "
         f"(VRAM free={vram_free_mb:.0f} MB, Commit/RAM free={ram_mb:.0f} MB)."
     )
-    if wddm_risk:
-        base += " Warning: WDDM shared-RAM spillover risk."
+    if spillover_risk:
+        if sys_is_windows():
+            base += " Warning: WDDM shared-RAM spillover risk."
+        else:
+            base += " Warning: VRAM host-RAM spillover risk."
     return base
 
 

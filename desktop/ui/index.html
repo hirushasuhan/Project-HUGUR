@@ -1521,36 +1521,39 @@
                 <line x1="8" y1="21" x2="16" y2="21"></line>
                 <line x1="12" y1="17" x2="12" y2="21"></line>
               </svg>
-              <span id="settings-lifecycle-title">Application Lifecycle &amp; Background System Tray</span>
+              <span id="lifecycle-card-title">Application Lifecycle &amp; System Tray</span>
             </h3>
-            <p class="field-hint mb-3" id="settings-lifecycle-desc" style="font-size: 12px; color: var(--text-dim);">
+            <p class="field-hint mb-3" id="lifecycle-card-desc" style="font-size: 12px; color: var(--text-dim);">
               Configure whether closing the window keeps HUGUR Studio running in the background (System Tray) or terminates the app completely.
             </p>
 
             <div class="form-group mb-3">
               <label class="form-label" style="font-weight: 600;">Window Close Action</label>
               <div class="radio-pill-group" id="group-close-behavior">
-                <label class="radio-pill flex-center-gap">
+                <label class="radio-pill flex-center-gap" id="pill-close-tray">
                   <input type="radio" name="setting-close-behavior" value="tray" checked />
-                  <span><strong>Run in Background (Minimize to System Tray)</strong> <em>(Recommended)</em></span>
+                  <span id="lifecycle-tray-label"><strong>Run in Background (Minimize to System Tray)</strong> <em>(Recommended)</em></span>
                 </label>
                 <label class="radio-pill flex-center-gap">
                   <input type="radio" name="setting-close-behavior" value="exit" />
-                  <span><strong>Quit Completely</strong> <em>(Terminate HUGUR Studio & Engine)</em></span>
+                  <span><strong>Quit Completely</strong> <em>(Terminate HUGUR Studio &amp; Engine)</em></span>
                 </label>
               </div>
-              <span class="field-hint" id="settings-close-behavior-hint" style="margin-top: 6px; display: block; font-size: 11.5px; color: var(--text-muted);">
-                When set to <strong>Run in Background</strong>, clicking [X] minimizes HUGUR Studio to the System Tray. Cowork multi-agent teams, thinking, and background chat tasks continue running uninterrupted without consuming high CPU.
+              <span class="field-hint" id="lifecycle-tray-hint" style="margin-top: 6px; display: block; font-size: 11.5px; color: var(--text-muted);">
+                When set to <strong>Run in Background</strong>, clicking [X] minimizes HUGUR Studio to the system notification area (System Tray). Cowork multi-agent teams, thinking, and background chat tasks continue running uninterrupted without consuming high CPU.
               </span>
+              <span class="field-hint hidden" id="lifecycle-tray-disabled-reason" style="margin-top: 6px; display: block; font-size: 11.5px; color: var(--warning, #f59e0b);"></span>
             </div>
 
             <div class="form-group mb-3">
               <label class="form-label" style="font-weight: 600;">Desktop Notifications</label>
               <label class="checkbox-container" style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
                 <input type="checkbox" id="setting-notify-complete" checked />
-                <span id="settings-notify-complete-label" style="font-size: 13px;">Show Desktop Notification when a background task or Cowork sprint completes</span>
+                <span id="lifecycle-notify-label" style="font-size: 13px;">Show Desktop Notification when a background task or Cowork sprint completes</span>
               </label>
+              <span class="field-hint hidden" id="lifecycle-notify-disabled-reason" style="margin-top: 4px; display: block; font-size: 11.5px; color: var(--text-muted);"></span>
             </div>
+            <div class="field-hint hidden" id="lifecycle-desktop-env-meta" style="font-size: 11.5px; color: var(--text-muted);"></div>
           </div>
 
           <!-- Software Updates & Release Channel Settings Card -->
