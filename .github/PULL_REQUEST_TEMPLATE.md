@@ -24,7 +24,7 @@ Describe what this pull request changes and why. Reference any related issue (`C
 
 - [ ] PR branch is up to date with `master` or `build-stage` (strict ruleset requirement).
 - [ ] `ci-gate` passed on the latest head commit, confirming `success` across required upstream jobs (`python-research`, `rust-core`, `linux-portability`, `packaging-ci`, `python-lint`, `trust-root-guard`, and `threat-model-sync`).
-- [ ] `Desktop CI Gate` passed on the latest head commit.
+- [ ] `Desktop CI Gate` passed on the latest head commit (verifying `desktop-build`, `desktop-checks`, and `desktop-frontend-and-config` when desktop paths change, or passing automatically when desktop jobs are skipped for non-desktop changes).
 - [ ] Code owner approval obtained if this PR modifies any path listed in `.github/CODEOWNERS` (new pushes dismiss stale reviews).
 
 ### Local Verification (Supplementary)

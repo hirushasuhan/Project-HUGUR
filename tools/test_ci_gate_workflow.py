@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -21,9 +22,10 @@ import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "windows-ci.yml"
-DESKTOP_WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "desktop-ci.yml"
-DRIFT_WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "ruleset-drift-audit.yml"
+WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
+WORKFLOW_PATH = WORKFLOWS_DIR / "windows-ci.yml"
+DESKTOP_WORKFLOW_PATH = WORKFLOWS_DIR / "desktop-ci.yml"
+DRIFT_WORKFLOW_PATH = WORKFLOWS_DIR / "ruleset-drift-audit.yml"
 RULESET_PATH = REPO_ROOT / ".github" / "rulesets" / "master-ci-gate.json"
 PR_TEMPLATE_PATH = REPO_ROOT / ".github" / "PULL_REQUEST_TEMPLATE.md"
 CONTRIBUTING_PATH = REPO_ROOT / "CONTRIBUTING.md"
@@ -35,6 +37,13 @@ REQUIRED_UPSTREAM_JOBS = (
     "rust-core",
     "linux-portability",
     "packaging-ci",
+)
+
+DESKTOP_UPSTREAM_JOBS = (
+    "changes",
+    "desktop-build",
+    "desktop-checks",
+    "desktop-frontend-and-config",
 )
 
 EXPECTED_RULESET_CONTEXTS = (
@@ -63,13 +72,20 @@ def extract_top_level_jobs(workflow_text: str) -> list[str]:
 def extract_job_block(workflow_text: str, job_id: str) -> str:
     """Return the indented YAML block for a single job under `jobs:`."""
     lines = workflow_text.splitlines()
+    in_jobs = False
     start = None
     for idx, line in enumerate(lines):
+        if not in_jobs:
+            if re.match(r"^jobs:\s*$", line):
+                in_jobs = True
+            continue
+        if re.match(r"^\S", line):
+            break
         if re.match(rf"^  {re.escape(job_id)}:\s*$", line):
             start = idx
             break
     if start is None:
-        raise AssertionError(f"Job {job_id!r} not found in {WORKFLOW_PATH}")
+        raise AssertionError(f"Job {job_id!r} not found in workflow")
 
     end = len(lines)
     for idx in range(start + 1, len(lines)):
@@ -81,6 +97,50 @@ def extract_job_block(workflow_text: str, job_id: str) -> str:
     return "\n".join(lines[start:end])
 
 
+def find_invalid_job_timeouts(workflow_text: str) -> list[str]:
+    """Return timeout policy violations for all runnable jobs in a workflow.
+
+    Every runnable job with a 4-space-indented `runs-on:` must declare a
+    4-space-indented integer `timeout-minutes` strictly between 0 and 360.
+    Reusable workflow caller jobs (`uses:` without `runs-on:`) are skipped
+    for the timeout requirement and must not set `timeout-minutes`.
+    """
+    violations: list[str] = []
+    for job_id in extract_top_level_jobs(workflow_text):
+        block = extract_job_block(workflow_text, job_id)
+        has_runs_on = bool(re.search(r"^    runs-on:\s*\S", block, flags=re.MULTILINE))
+        has_uses = bool(re.search(r"^    uses:\s*\S", block, flags=re.MULTILINE))
+        timeout_match = re.search(
+            r"^    timeout-minutes:\s*(.+?)\s*$", block, flags=re.MULTILINE
+        )
+
+        if not has_runs_on:
+            if has_uses and timeout_match is not None:
+                violations.append(
+                    f"reusable caller job {job_id!r} must not set timeout-minutes"
+                )
+            continue
+
+        if timeout_match is None:
+            violations.append(f"runnable job {job_id!r} is missing timeout-minutes")
+            continue
+
+        raw_value = timeout_match.group(1).split("#", 1)[0].strip()
+        if not re.fullmatch(r"\d+", raw_value):
+            violations.append(
+                f"runnable job {job_id!r} has non-integer timeout-minutes: {raw_value!r}"
+            )
+            continue
+
+        minutes = int(raw_value)
+        if minutes <= 0 or minutes >= 360:
+            violations.append(
+                f"runnable job {job_id!r} has out-of-range timeout-minutes: {minutes}"
+            )
+
+    return violations
+
+
 def extract_ci_gate_python_script(workflow_text: str) -> str:
     """Extract the heredoc Python script executed by the `ci-gate` job."""
     block = extract_job_block(workflow_text, "ci-gate")
@@ -88,6 +148,38 @@ def extract_ci_gate_python_script(workflow_text: str) -> str:
     if not m:
         raise AssertionError("Could not locate python3 heredoc inside ci-gate job")
     return textwrap.dedent(m.group(1))
+
+
+def extract_desktop_ci_gate_bash_script(workflow_text: str) -> str:
+    """Extract the inline bash script executed by the `desktop-ci-gate` job."""
+    block = extract_job_block(workflow_text, "desktop-ci-gate")
+    lines = block.splitlines()
+    run_idx = None
+    run_indent = 0
+    for idx, line in enumerate(lines):
+        m = re.match(r"^(\s+)run:\s*\|\s*$", line)
+        if m:
+            run_idx = idx
+            run_indent = len(m.group(1))
+            break
+    if run_idx is None:
+        raise AssertionError(
+            "Could not locate `run: |` block inside desktop-ci-gate job"
+        )
+
+    script_lines: list[str] = []
+    for line in lines[run_idx + 1 :]:
+        if line.strip() == "":
+            script_lines.append("")
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        if indent <= run_indent:
+            break
+        script_lines.append(line)
+    script = textwrap.dedent("\n".join(script_lines)).strip()
+    if not script:
+        raise AssertionError("Extracted empty bash script from desktop-ci-gate job")
+    return script
 
 
 class TestCiGateWorkflow(unittest.TestCase):
@@ -166,6 +258,62 @@ class TestCiGateWorkflow(unittest.TestCase):
             j for j in extract_top_level_jobs(self.workflow_text) if j != "ci-gate"
         ]
         self.assertEqual(set(declared_needs), set(all_non_gate_jobs))
+
+    def test_all_workflows_define_bounded_job_timeouts(self) -> None:
+        workflow_paths = sorted(WORKFLOWS_DIR.glob("*.yml"))
+        self.assertTrue(workflow_paths, f"No workflow files found in {WORKFLOWS_DIR}")
+        for path in workflow_paths:
+            with self.subTest(workflow=path.name):
+                text = path.read_text(encoding="utf-8")
+                self.assertTrue(
+                    extract_top_level_jobs(text),
+                    f"{path.name} must define at least one job",
+                )
+                violations = find_invalid_job_timeouts(text)
+                self.assertEqual(
+                    violations,
+                    [],
+                    f"{path.name} has job timeout violations: {violations}",
+                )
+
+    def test_job_timeout_validator_negative_controls(self) -> None:
+        sample = textwrap.dedent(
+            """\
+            name: Sample
+            on: push
+            jobs:
+              caller-job:
+                uses: ./.github/workflows/reusable.yml
+              missing-timeout:
+                runs-on: ubuntu-latest
+                steps:
+                  - name: Step with timeout only
+                    timeout-minutes: 10
+                    run: echo ok
+              default-timeout:
+                runs-on: ubuntu-latest
+                timeout-minutes: 360
+                steps:
+                  - run: echo ok
+              non-integer-timeout:
+                runs-on: ubuntu-latest
+                timeout-minutes: "15"
+                steps:
+                  - run: echo ok
+              valid-job:
+                runs-on: ubuntu-latest
+                timeout-minutes: 15
+                steps:
+                  - run: echo ok
+            """
+        )
+        violations = find_invalid_job_timeouts(sample)
+        self.assertEqual(len(violations), 3, f"Unexpected violations: {violations}")
+        self.assertTrue(any("missing-timeout" in v for v in violations))
+        self.assertTrue(any("default-timeout" in v for v in violations))
+        self.assertTrue(any("non-integer-timeout" in v for v in violations))
+        self.assertFalse(any("caller-job" in v for v in violations))
+        self.assertFalse(any("valid-job" in v for v in violations))
 
     def test_windows_ci_runs_ci_gate_and_drift_unit_tests(self) -> None:
         self.assertIn("tools/test_ci_gate_workflow.py", self.workflow_text)
@@ -295,9 +443,156 @@ class TestCiGateWorkflow(unittest.TestCase):
                 )
 
 
+class TestDesktopCiGateWorkflow(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.workflow_text = DESKTOP_WORKFLOW_PATH.read_text(encoding="utf-8")
+        cls.gate_block = extract_job_block(cls.workflow_text, "desktop-ci-gate")
+        cls.gate_script = extract_desktop_ci_gate_bash_script(cls.workflow_text)
+        cls.bash_bin = shutil.which("bash")
+        if not cls.bash_bin:
+            for candidate in (
+                r"C:\Program Files\Git\bin\bash.exe",
+                r"C:\Program Files\Git\usr\bin\bash.exe",
+            ):
+                if Path(candidate).is_file():
+                    cls.bash_bin = candidate
+                    break
+        cls.bash_bin = cls.bash_bin or "bash"
+
+    def _run_desktop_gate(
+        self,
+        *,
+        changes_result: str = "success",
+        desktop_changed: str = "true",
+        build_result: str = "success",
+        checks_result: str = "success",
+        frontend_result: str = "success",
+    ) -> subprocess.CompletedProcess[str]:
+        env = dict(os.environ)
+        env["CHANGES_RESULT"] = changes_result
+        env["DESKTOP_CHANGED"] = desktop_changed
+        env["BUILD_RESULT"] = build_result
+        env["CHECKS_RESULT"] = checks_result
+        env["FRONTEND_RESULT"] = frontend_result
+        return subprocess.run(
+            [self.bash_bin, "-c", self.gate_script],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def test_desktop_ci_gate_job_definition_and_needs(self) -> None:
+        self.assertIn("name: Desktop CI Gate", self.gate_block)
+        self.assertIn("runs-on: ubuntu-latest", self.gate_block)
+        self.assertIn("if: always()", self.gate_block)
+        self.assertNotIn("actions/checkout", self.gate_block)
+
+        needs_match = re.search(
+            r"^[ \t]+needs:[ \t]*\n(?P<items>(?:[ \t]+-[ \t]+[A-Za-z0-9_-]+[ \t]*\n?)+)",
+            self.gate_block,
+            flags=re.MULTILINE,
+        )
+        self.assertIsNotNone(needs_match, "desktop-ci-gate must declare a needs list")
+        declared_needs = re.findall(
+            r"^[ \t]+-[ \t]+([A-Za-z0-9_-]+)",
+            needs_match.group("items"),
+            flags=re.MULTILINE,
+        )
+
+        for job in DESKTOP_UPSTREAM_JOBS:
+            self.assertIn(job, declared_needs)
+
+        all_non_gate_jobs = [
+            j
+            for j in extract_top_level_jobs(self.workflow_text)
+            if j != "desktop-ci-gate"
+        ]
+        self.assertEqual(set(declared_needs), set(all_non_gate_jobs))
+
+    def test_desktop_ci_gate_positive_control_desktop_changed_all_success(self) -> None:
+        proc = self._run_desktop_gate(
+            changes_result="success",
+            desktop_changed="true",
+            build_result="success",
+            checks_result="success",
+            frontend_result="success",
+        )
+        self.assertEqual(
+            proc.returncode,
+            0,
+            f"Expected pass, got stderr={proc.stderr!r} stdout={proc.stdout!r}",
+        )
+        self.assertIn("All desktop verification jobs succeeded.", proc.stdout)
+
+    def test_desktop_ci_gate_positive_control_non_desktop_change_skips_cleanly(
+        self,
+    ) -> None:
+        proc = self._run_desktop_gate(
+            changes_result="success",
+            desktop_changed="false",
+            build_result="skipped",
+            checks_result="skipped",
+            frontend_result="skipped",
+        )
+        self.assertEqual(
+            proc.returncode,
+            0,
+            f"Expected pass when DESKTOP_CHANGED=false, got stderr={proc.stderr!r} stdout={proc.stdout!r}",
+        )
+        self.assertIn(
+            "No desktop paths modified; heavy desktop verification skipped.",
+            proc.stdout,
+        )
+
+    def test_desktop_ci_gate_negative_controls_fail_closed(self) -> None:
+        for bad_changes in ("failure", "cancelled", "skipped", ""):
+            for desktop_changed in ("true", "false"):
+                with self.subTest(
+                    changes_result=bad_changes, desktop_changed=desktop_changed
+                ):
+                    proc = self._run_desktop_gate(
+                        changes_result=bad_changes,
+                        desktop_changed=desktop_changed,
+                        build_result="success",
+                        checks_result="success",
+                        frontend_result="success",
+                    )
+                    self.assertNotEqual(
+                        proc.returncode,
+                        0,
+                        f"Desktop CI Gate must fail closed when changes={bad_changes!r}",
+                    )
+                    self.assertIn("changes job did not succeed", proc.stdout)
+
+        for field in ("build_result", "checks_result", "frontend_result"):
+            for bad_result in ("failure", "cancelled", "skipped", ""):
+                with self.subTest(field=field, bad_result=bad_result):
+                    kwargs = {
+                        "changes_result": "success",
+                        "desktop_changed": "true",
+                        "build_result": "success",
+                        "checks_result": "success",
+                        "frontend_result": "success",
+                    }
+                    kwargs[field] = bad_result
+                    proc = self._run_desktop_gate(**kwargs)
+                    self.assertNotEqual(
+                        proc.returncode,
+                        0,
+                        f"Desktop CI Gate must fail closed when {field}={bad_result!r}",
+                    )
+                    self.assertIn(
+                        "One or more desktop verification jobs failed.", proc.stdout
+                    )
+
+
 class TestMasterRulesetAndDocs(unittest.TestCase):
     def test_ruleset_json_configuration(self) -> None:
         data = json.loads(RULESET_PATH.read_text(encoding="utf-8"))
+        self.assertIn("ci-gate", data["name"])
+        self.assertIn("Desktop CI Gate", data["name"])
         self.assertEqual(data["target"], "branch")
         self.assertEqual(data["enforcement"], "active")
         includes = set(data["conditions"]["ref_name"]["include"])
@@ -347,6 +642,215 @@ class TestMasterRulesetAndDocs(unittest.TestCase):
                     self.assertIn(context, content)
                 for job in REQUIRED_UPSTREAM_JOBS:
                     self.assertIn(job, content)
+
+
+INLINE_EXPR_RE = re.compile(r"\$\{\{.*?\}\}", flags=re.DOTALL)
+RUN_KEY_RE = re.compile(r"^(?P<prefix>\s*(?:-\s+)?)run\s*:\s*(?P<value>.*)$")
+BLOCK_SCALAR_HEADER_RE = re.compile(r"^[|>][+-]?[0-9]*[+-]?\s*(?:#.*)?$")
+ANY_BLOCK_SCALAR_KEY_RE = re.compile(
+    r"^(?P<prefix>\s*(?:-\s+)?)(?P<key>[A-Za-z0-9_.-]+)\s*:\s*(?P<value>[|>][+-]?[0-9]*[+-]?\s*(?:#.*)?)$"
+)
+
+
+def _line_indent(line: str) -> int:
+    return len(line) - len(line.lstrip(" "))
+
+
+def find_inline_expressions_in_run_blocks(workflow_text: str) -> list[tuple[int, str]]:
+    """Return ``(line_number, excerpt)`` for every ``${{ ... }}`` in a ``run:`` block.
+
+    Handles single-line ``run:`` scalars as well as YAML block scalars
+    (``|``, ``|-``, ``|+``, ``>``, ``>-``, ``>+``) and ``- run:`` step items,
+    while ignoring ``${{ ... }}`` in non-``run:`` keys (such as ``name:``,
+    ``if:``, ``with:``, and ``env:``) and non-``run:`` block scalars.
+    """
+    findings: list[tuple[int, str]] = []
+    lines = workflow_text.splitlines()
+    idx = 0
+    total = len(lines)
+
+    while idx < total:
+        line = lines[idx]
+        stripped = line.lstrip(" ")
+        if not stripped or stripped.startswith("#"):
+            idx += 1
+            continue
+
+        run_match = RUN_KEY_RE.match(line)
+        if run_match:
+            key_indent = len(run_match.group("prefix"))
+            value = run_match.group("value")
+            block_entries: list[tuple[int, str]] = []
+
+            if not BLOCK_SCALAR_HEADER_RE.match(value.strip()):
+                if value.strip():
+                    block_entries.append((idx + 1, value))
+
+            idx += 1
+            while idx < total:
+                next_line = lines[idx]
+                if not next_line.strip():
+                    block_entries.append((idx + 1, ""))
+                    idx += 1
+                    continue
+                if _line_indent(next_line) > key_indent:
+                    block_entries.append((idx + 1, next_line))
+                    idx += 1
+                    continue
+                break
+
+            if block_entries:
+                joined = "\n".join(text for _, text in block_entries)
+                for expr_match in INLINE_EXPR_RE.finditer(joined):
+                    entry_idx = joined.count("\n", 0, expr_match.start())
+                    line_no, raw_text = block_entries[entry_idx]
+                    findings.append((line_no, raw_text.strip()))
+            continue
+
+        other_block = ANY_BLOCK_SCALAR_KEY_RE.match(line)
+        if other_block:
+            key_indent = len(other_block.group("prefix"))
+            idx += 1
+            while idx < total:
+                next_line = lines[idx]
+                if not next_line.strip() or _line_indent(next_line) > key_indent:
+                    idx += 1
+                    continue
+                break
+            continue
+
+        idx += 1
+
+    return findings
+
+
+class TestWorkflowRunExpressions(unittest.TestCase):
+    def test_no_inline_expressions_in_workflow_run_blocks(self) -> None:
+        workflow_files = sorted(WORKFLOWS_DIR.glob("*.yml"))
+        self.assertTrue(workflow_files, f"No workflow files found in {WORKFLOWS_DIR}")
+        for wf_path in workflow_files:
+            with self.subTest(workflow=wf_path.name):
+                text = wf_path.read_text(encoding="utf-8")
+                findings = find_inline_expressions_in_run_blocks(text)
+                self.assertEqual(
+                    findings,
+                    [],
+                    f"Inline ${{{{ ... }}}} expression found in run: block of {wf_path.name}: {findings}",
+                )
+
+    def test_inline_expression_detector_negative_controls(self) -> None:
+        cases = (
+            (
+                "single_line_run",
+                textwrap.dedent(
+                    """\
+                    jobs:
+                      demo:
+                        runs-on: ubuntu-latest
+                        steps:
+                          - name: Bad single-line run
+                            run: echo "${{ inputs.build-profile }}"
+                    """
+                ),
+                1,
+            ),
+            (
+                "literal_block_pipe",
+                textwrap.dedent(
+                    """\
+                    jobs:
+                      demo:
+                        runs-on: ubuntu-latest
+                        steps:
+                          - name: Bad pipe block
+                            run: |
+                              $profile = "${{ inputs.build-profile }}"
+                              echo "$profile"
+                    """
+                ),
+                1,
+            ),
+            (
+                "literal_block_pipe_strip",
+                textwrap.dedent(
+                    """\
+                    jobs:
+                      demo:
+                        runs-on: ubuntu-latest
+                        steps:
+                          - name: Bad pipe-strip block
+                            run: |-
+                              python check.py --base "${{ github.event.pull_request.base.sha }}"
+                              python check.py --head "${{ github.event.pull_request.head.sha }}"
+                    """
+                ),
+                2,
+            ),
+            (
+                "folded_block_gt",
+                textwrap.dedent(
+                    """\
+                    jobs:
+                      demo:
+                        runs-on: ubuntu-latest
+                        steps:
+                          - name: Bad folded block
+                            run: >
+                              python verify.py
+                              --version "${{ steps.vars.outputs.VERSION }}"
+                    """
+                ),
+                1,
+            ),
+            (
+                "folded_block_gt_strip",
+                textwrap.dedent(
+                    """\
+                    jobs:
+                      demo:
+                        runs-on: ubuntu-latest
+                        steps:
+                          - run: >-
+                              echo "${{ github.ref_name }}"
+                    """
+                ),
+                1,
+            ),
+        )
+
+        for label, yaml_text, expected_count in cases:
+            with self.subTest(case=label):
+                findings = find_inline_expressions_in_run_blocks(yaml_text)
+                self.assertEqual(
+                    len(findings),
+                    expected_count,
+                    f"Expected {expected_count} finding(s) for {label}, got {findings}",
+                )
+
+    def test_inline_expression_detector_ignores_non_run_keys(self) -> None:
+        safe_workflow = textwrap.dedent(
+            """\
+            jobs:
+              demo:
+                name: Build (${{ inputs.build-profile }})
+                if: ${{ github.event_name == 'pull_request' }}
+                runs-on: ubuntu-latest
+                steps:
+                  - name: Safe step (${{ inputs.build-profile }})
+                    if: ${{ inputs.upload-artifacts }}
+                    env:
+                      BUILD_PROFILE: ${{ inputs.build-profile }}
+                    run: |
+                      echo "$BUILD_PROFILE"
+                  - name: Upload
+                    uses: actions/upload-artifact@v7
+                    with:
+                      name: ${{ inputs.artifact-name }}
+                      path: |
+                        target/${{ inputs.build-profile }}/app.exe
+            """
+        )
+        self.assertEqual(find_inline_expressions_in_run_blocks(safe_workflow), [])
 
 
 if __name__ == "__main__":
