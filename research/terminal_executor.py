@@ -44,7 +44,6 @@ else:
     import net_guard
     from subprocess_win32 import no_window_kwargs
 
-_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
 _CHAIN_TOKENS = (
     "&&",
     "&",
@@ -1031,11 +1030,9 @@ def start_dev_server_task(
             "encoding": "utf-8",
             "errors": "replace",
         }
-        if sys.platform == "win32":
-            kwargs["creationflags"] = _NO_WINDOW
-        else:
+        if sys.platform != "win32":
             kwargs["start_new_session"] = True
-        proc = subprocess.Popen(argv, **kwargs)
+        proc = subprocess.Popen(argv, **no_window_kwargs(kwargs))
 
         lines: collections.deque[str] = collections.deque(maxlen=200)
         server_lock = threading.Lock()
@@ -1455,9 +1452,7 @@ def run_terminal_task(
             "stdin": subprocess.DEVNULL,
             "timeout": timeout,
         }
-        if sys.platform == "win32":
-            kwargs["creationflags"] = _NO_WINDOW
-        proc = subprocess.run(argv, **kwargs)
+        proc = subprocess.run(argv, **no_window_kwargs(kwargs))
         elapsed_ms = int((time.monotonic() - t0) * 1000)
         stdout = _sanitize_output(proc.stdout)
         stderr = _sanitize_output(proc.stderr)

@@ -1031,6 +1031,7 @@ class TestUpdaterDifferential(unittest.TestCase):
         from updater import parse_version
 
         from desktop import apply_pending_update as apu
+        from desktop import bridge_server
 
         ordered_chain = [
             "1.0.0-alpha",
@@ -1048,8 +1049,18 @@ class TestUpdaterDifferential(unittest.TestCase):
         for low, high in zip(ordered_chain, ordered_chain[1:]):
             self.assertTrue(apu._is_valid_semver(low))
             self.assertTrue(apu._is_valid_semver(high))
+            self.assertEqual(bridge_server._validate_strict_semver(low), low)
+            self.assertEqual(bridge_server._validate_strict_semver(high), high)
             self.assertLess(parse_version(low), parse_version(high))
             self.assertLess(apu._semver_sort_key(low), apu._semver_sort_key(high))
+            self.assertEqual(
+                bridge_server._semver_sort_key(low), apu._semver_sort_key(low)
+            )
+            self.assertEqual(
+                bridge_server._semver_sort_key(high), apu._semver_sort_key(high)
+            )
+            self.assertTrue(bridge_server._is_version_newer(high, low))
+            self.assertFalse(bridge_server._is_version_newer(low, high))
 
             # high > low must pass both Python and Rust
             with open(state_path, "w", encoding="utf-8") as f:
@@ -1108,6 +1119,14 @@ class TestUpdaterDifferential(unittest.TestCase):
                 apu._is_valid_semver(bad), f"applicator must reject {bad!r}"
             )
             with self.assertRaises(
+                ValueError,
+                msg=f"bridge_server._validate_strict_semver must reject {bad!r}",
+            ):
+                bridge_server._validate_strict_semver(bad)
+            self.assertEqual(
+                bridge_server._semver_sort_key(bad), apu._semver_sort_key(bad)
+            )
+            with self.assertRaises(
                 UpdateRejected, msg=f"parse_version must reject {bad!r}"
             ):
                 parse_version(bad)
@@ -1130,6 +1149,21 @@ class TestUpdaterDifferential(unittest.TestCase):
                     expected_product="pai-core",
                     check_rollback=False,
                 )
+
+        # Leading v/V is rejected by strict SemVer target_version validation,
+        # while _strip_v_prefix strips at most one leading v/V for GitHub tag_name values.
+        for prefixed in ("v1.0.0", "V1.0.0", "vv1.0.0"):
+            with self.assertRaises(ValueError):
+                bridge_server._validate_strict_semver(prefixed)
+        self.assertEqual(bridge_server._strip_v_prefix("v1.2.3-beta.1"), "1.2.3-beta.1")
+        self.assertEqual(bridge_server._strip_v_prefix("V1.2.3"), "1.2.3")
+        self.assertEqual(bridge_server._strip_v_prefix("vv1.2.3"), "v1.2.3")
+        self.assertEqual(
+            bridge_server._semver_sort_key(
+                bridge_server._strip_v_prefix("v1.2.3-beta.1")
+            ),
+            apu._semver_sort_key("1.2.3-beta.1"),
+        )
 
 
 if __name__ == "__main__":

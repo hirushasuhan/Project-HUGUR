@@ -32,6 +32,8 @@ if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 DEFAULT_ARTIFACT_MANIFEST = REPO_ROOT / "packaging" / "release_artifacts.json"
 _HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 
@@ -151,6 +153,11 @@ def _verify_single_archive(
     required_paths: list[str],
     forbidden_paths: list[str],
     errors: list[str],
+    *,
+    expected_version: str,
+    constitution_sha256: str,
+    trusted_public_keys: list[bytes],
+    require_signed: bool,
 ) -> None:
     label = archive_path.name
     if not archive_path.is_file():
@@ -219,12 +226,38 @@ def _verify_single_archive(
             errors.append(f"{label}: inner manifest.json missing 'files' object")
             return
 
+        if (
+            type(inner_manifest.get("format")) is not int
+            or inner_manifest.get("format") != 1
+            or inner_manifest.get("product") != "pai-desktop"
+            or inner_manifest.get("version") != expected_version
+            or inner_manifest.get("constitution_sha256") != constitution_sha256
+        ):
+            errors.append(
+                f"{label}: inner manifest identity or Constitution hash mismatch"
+            )
+
+        signature_info = member_infos.get("manifest.sig")
+        if require_signed and signature_info is None:
+            errors.append(f"{label}: missing required manifest.sig")
+        if signature_info is not None:
+            signature = zf.read(signature_info)
+            from research.ed25519_ref import verify
+
+            if len(signature) != 64 or not any(
+                verify(public_key, inner_raw, signature)
+                for public_key in trusted_public_keys
+            ):
+                errors.append(f"{label}: invalid manifest.sig for trust root")
+
         inner_files: dict[str, Any] = inner_manifest["files"]
         if not inner_files:
             errors.append(f"{label}: inner manifest.json 'files' object is empty")
             return
 
-        archive_non_manifest = {p for p in member_infos if p != "manifest.json"}
+        archive_non_manifest = {
+            p for p in member_infos if p not in {"manifest.json", "manifest.sig"}
+        }
         manifested_paths = set(inner_files.keys())
 
         unmanifested = sorted(archive_non_manifest - manifested_paths)
@@ -270,12 +303,23 @@ def verify_release_archives(
     version: str,
     dist_dir: Path,
     artifact_manifest_path: Path | None = None,
+    *,
+    require_signed: bool = False,
+    trust_json_path: Path | None = None,
 ) -> list[str]:
     """
     Verifies release archives, outer manifest.json, SHA256SUMS.txt, and inner ADR-005 manifests.
     Returns a list of error strings (empty list means all checks passed).
     """
     clean_version = version.lstrip("vV")
+    trust_path = trust_json_path or REPO_ROOT / "research" / "trust.json"
+    trust = json.loads(trust_path.read_text(encoding="utf-8"))
+    constitution_sha256 = trust["constitution_sha256"]
+    trusted_public_keys = [
+        bytes.fromhex(key["public_hex"])
+        for key in trust["keys"]
+        if not key.get("revoked", False)
+    ]
     manifest_src = artifact_manifest_path or DEFAULT_ARTIFACT_MANIFEST
     required_paths, forbidden_paths = _load_artifact_manifest(manifest_src)
 
@@ -358,7 +402,16 @@ def verify_release_archives(
 
     # Verify contents and inner manifest of both archives
     for name in archive_names:
-        _verify_single_archive(dist_dir / name, required_paths, forbidden_paths, errors)
+        _verify_single_archive(
+            dist_dir / name,
+            required_paths,
+            forbidden_paths,
+            errors,
+            expected_version=clean_version,
+            constitution_sha256=constitution_sha256,
+            trusted_public_keys=trusted_public_keys,
+            require_signed=require_signed,
+        )
 
     return errors
 
@@ -382,6 +435,11 @@ def main() -> int:
         default=str(DEFAULT_ARTIFACT_MANIFEST),
         help="Path to shared release_artifacts.json manifest",
     )
+    parser.add_argument(
+        "--require-signed",
+        action="store_true",
+        help="Require a valid rel-1 manifest.sig in both release archives.",
+    )
     args = parser.parse_args()
 
     dist_dir = Path(args.dist_dir)
@@ -392,7 +450,9 @@ def main() -> int:
         manifest_path = REPO_ROOT / manifest_path
 
     try:
-        errors = verify_release_archives(args.version, dist_dir, manifest_path)
+        errors = verify_release_archives(
+            args.version, dist_dir, manifest_path, require_signed=args.require_signed
+        )
     except ReleaseVerificationError as exc:
         errors = exc.errors
 
