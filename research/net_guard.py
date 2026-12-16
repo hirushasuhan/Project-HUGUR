@@ -15,9 +15,11 @@ Rules enforced before ANY connection:
 
 from __future__ import annotations
 
+import http.client
 import ipaddress
 import os
 import socket
+import ssl
 import urllib.parse
 import urllib.request
 from typing import Any, Callable, FrozenSet, List, Optional, Tuple, Union
@@ -298,6 +300,267 @@ def _origin_tuple(url: str) -> Tuple[str, str, int]:
     return (scheme, host, port)
 
 
+_PINNED_IPS_ATTR = "_net_guard_pinned_ips"
+
+
+def _extract_validated_ips(validation_result: Any) -> Optional[List[str]]:
+    """Extract a non-empty list of validated IP strings from validate_url or test-mock return values."""
+    if isinstance(validation_result, tuple) and len(validation_result) >= 2:
+        candidate = validation_result[1]
+        if isinstance(candidate, (list, tuple)):
+            ips = [str(ip) for ip in candidate if ip]
+            return ips or None
+    elif isinstance(validation_result, list):
+        ips = [str(ip) for ip in validation_result if ip]
+        return ips or None
+    elif isinstance(validation_result, str) and validation_result:
+        return [validation_result]
+    return None
+
+
+def _attach_pinned_ips(req: urllib.request.Request, validated_ips: Optional[List[str]]) -> None:
+    """Attach validated IPs scoped to the exact request URL."""
+    if validated_ips:
+        setattr(req, _PINNED_IPS_ATTR, (req.full_url, list(validated_ips)))
+
+
+def _get_pinned_ips(req: urllib.request.Request) -> Optional[List[str]]:
+    """Return pinned IPs if attached for the exact current request URL."""
+    pinned = getattr(req, _PINNED_IPS_ATTR, None)
+    if (
+        isinstance(pinned, tuple)
+        and len(pinned) == 2
+        and pinned[0] == req.full_url
+        and isinstance(pinned[1], list)
+        and pinned[1]
+    ):
+        return list(pinned[1])
+    return None
+
+
+def _connect_pinned_ip(
+    ip_str: str,
+    port: int,
+    timeout: Any = socket._GLOBAL_DEFAULT_TIMEOUT,
+    source_address: Optional[Tuple[str, int]] = None,
+) -> socket.socket:
+    """Open a TCP socket directly to a validated IPv4/IPv6 literal without invoking getaddrinfo."""
+    ip_obj = ipaddress.ip_address(ip_str.strip("[]"))
+    if ip_obj.version == 6:
+        family = socket.AF_INET6
+        sockaddr: Any = (str(ip_obj), port, 0, 0)
+    else:
+        family = socket.AF_INET
+        sockaddr = (str(ip_obj), port)
+
+    sock = socket.socket(family, socket.SOCK_STREAM)
+    try:
+        if timeout is not socket._GLOBAL_DEFAULT_TIMEOUT:
+            sock.settimeout(timeout)
+        if source_address:
+            sock.bind(source_address)
+        sock.connect(sockaddr)
+        return sock
+    except BaseException:
+        sock.close()
+        raise
+
+
+def _connect_pinned_ips(
+    ips: List[str],
+    port: int,
+    timeout: Any = socket._GLOBAL_DEFAULT_TIMEOUT,
+    source_address: Optional[Tuple[str, int]] = None,
+) -> socket.socket:
+    """Connect to the first reachable validated IP without performing a second DNS lookup."""
+    if not ips:
+        raise UrlRejected("no validated IP addresses available for pinned connection")
+    last_err: Optional[OSError] = None
+    for ip_str in ips:
+        try:
+            return _connect_pinned_ip(ip_str, port, timeout=timeout, source_address=source_address)
+        except OSError as exc:
+            last_err = exc
+    assert last_err is not None
+    raise last_err
+
+
+class _PinnedHTTPConnection(http.client.HTTPConnection):
+    """HTTPConnection that connects directly to validated IPs while preserving the Host header."""
+
+    def __init__(
+        self,
+        host: str,
+        port: Optional[int] = None,
+        timeout: Any = socket._GLOBAL_DEFAULT_TIMEOUT,
+        source_address: Optional[Tuple[str, int]] = None,
+        blocksize: int = 8192,
+        *,
+        pinned_ips: List[str],
+    ) -> None:
+        super().__init__(
+            host,
+            port=port,
+            timeout=timeout,
+            source_address=source_address,
+            blocksize=blocksize,
+        )
+        self._pinned_ips = list(pinned_ips)
+
+    def connect(self) -> None:
+        self.sock = _connect_pinned_ips(
+            self._pinned_ips,
+            self.port,
+            timeout=self.timeout,
+            source_address=self.source_address,
+        )
+        if self._tunnel_host:
+            self._tunnel()
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    """HTTPSConnection that connects directly to validated IPs while preserving Host and TLS SNI/verification."""
+
+    def __init__(
+        self,
+        host: str,
+        port: Optional[int] = None,
+        *,
+        timeout: Any = socket._GLOBAL_DEFAULT_TIMEOUT,
+        source_address: Optional[Tuple[str, int]] = None,
+        context: Optional[ssl.SSLContext] = None,
+        blocksize: int = 8192,
+        pinned_ips: List[str],
+    ) -> None:
+        super().__init__(
+            host,
+            port=port,
+            timeout=timeout,
+            source_address=source_address,
+            context=context,
+            blocksize=blocksize,
+        )
+        self._pinned_ips = list(pinned_ips)
+
+    def connect(self) -> None:
+        raw_sock = _connect_pinned_ips(
+            self._pinned_ips,
+            self.port,
+            timeout=self.timeout,
+            source_address=self.source_address,
+        )
+        self.sock = raw_sock
+        if self._tunnel_host:
+            self._tunnel()
+            server_hostname = self._tunnel_host
+        else:
+            server_hostname = self.host
+        try:
+            self.sock = self._context.wrap_socket(self.sock, server_hostname=server_hostname)
+        except BaseException:
+            try:
+                raw_sock.close()
+            except OSError:
+                pass
+            self.sock = None
+            raise
+
+
+class PinnedHTTPHandler(urllib.request.HTTPHandler):
+    """HTTPHandler that connects directly to validated IPs without re-resolving DNS."""
+
+    def __init__(
+        self,
+        debuglevel: int = 0,
+        *,
+        allow_private: bool = False,
+        allow_loopback: bool = False,
+        validator: Optional[Callable[..., Any]] = None,
+    ) -> None:
+        super().__init__(debuglevel=debuglevel)
+        self.allow_private = bool(allow_private)
+        self.allow_loopback = bool(allow_loopback)
+        self._validator = validator
+
+    def _resolve_pinned_ips(self, req: urllib.request.Request) -> List[str]:
+        pinned = _get_pinned_ips(req)
+        if pinned:
+            return pinned
+        if not is_internet_enabled() and not (self.allow_loopback and is_loopback_url(req.full_url)):
+            raise OfflineModeRejected(
+                "Internet access is disabled (offline mode): outbound network request blocked"
+            )
+        validation_result = _call_validator(
+            self._validator or validate_url,
+            req.full_url,
+            allow_private=self.allow_private,
+            allow_loopback=self.allow_loopback,
+        )
+        validated_ips = _extract_validated_ips(validation_result)
+        if not validated_ips:
+            raise UrlRejected("no validated IP addresses returned by URL validator")
+        _attach_pinned_ips(req, validated_ips)
+        return validated_ips
+
+    def http_open(self, req: urllib.request.Request) -> Any:
+        pinned_ips = self._resolve_pinned_ips(req)
+
+        def _conn_factory(host: str, **kwargs: Any) -> _PinnedHTTPConnection:
+            return _PinnedHTTPConnection(host, pinned_ips=pinned_ips, **kwargs)
+
+        return self.do_open(_conn_factory, req)
+
+
+class PinnedHTTPSHandler(urllib.request.HTTPSHandler):
+    """HTTPSHandler that connects directly to validated IPs while preserving TLS SNI and hostname checks."""
+
+    def __init__(
+        self,
+        debuglevel: Optional[int] = None,
+        context: Optional[ssl.SSLContext] = None,
+        check_hostname: Optional[bool] = None,
+        *,
+        allow_private: bool = False,
+        allow_loopback: bool = False,
+        validator: Optional[Callable[..., Any]] = None,
+    ) -> None:
+        if debuglevel is None:
+            super().__init__(context=context, check_hostname=check_hostname)
+        else:
+            super().__init__(debuglevel=debuglevel, context=context, check_hostname=check_hostname)
+        self.allow_private = bool(allow_private)
+        self.allow_loopback = bool(allow_loopback)
+        self._validator = validator
+
+    def _resolve_pinned_ips(self, req: urllib.request.Request) -> List[str]:
+        pinned = _get_pinned_ips(req)
+        if pinned:
+            return pinned
+        if not is_internet_enabled() and not (self.allow_loopback and is_loopback_url(req.full_url)):
+            raise OfflineModeRejected(
+                "Internet access is disabled (offline mode): outbound network request blocked"
+            )
+        validation_result = _call_validator(
+            self._validator or validate_url,
+            req.full_url,
+            allow_private=self.allow_private,
+            allow_loopback=self.allow_loopback,
+        )
+        validated_ips = _extract_validated_ips(validation_result)
+        if not validated_ips:
+            raise UrlRejected("no validated IP addresses returned by URL validator")
+        _attach_pinned_ips(req, validated_ips)
+        return validated_ips
+
+    def https_open(self, req: urllib.request.Request) -> Any:
+        pinned_ips = self._resolve_pinned_ips(req)
+
+        def _conn_factory(host: str, **kwargs: Any) -> _PinnedHTTPSConnection:
+            return _PinnedHTTPSConnection(host, pinned_ips=pinned_ips, **kwargs)
+
+        return self.do_open(_conn_factory, req, context=self._context)
+
+
 class GuardedRedirectHandler(urllib.request.HTTPRedirectHandler):
     """Redirect handler that re-validates every hop with net_guard and protects credentials."""
 
@@ -320,7 +583,8 @@ class GuardedRedirectHandler(urllib.request.HTTPRedirectHandler):
             raise OfflineModeRejected(
                 "Internet access is disabled (offline mode): outbound redirect blocked"
             )
-        validate_url(newurl, allow_private=self.allow_private)
+        validation_result = validate_url(newurl, allow_private=self.allow_private)
+        validated_ips = _extract_validated_ips(validation_result)
         orig_origin = _origin_tuple(req.full_url)
         next_origin = _origin_tuple(newurl)
         cross_origin = orig_origin != next_origin
@@ -330,10 +594,12 @@ class GuardedRedirectHandler(urllib.request.HTTPRedirectHandler):
                 f"to {next_origin[0]}://{next_origin[1]}:{next_origin[2]} is blocked by policy"
             )
         new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
-        if new_req is not None and cross_origin and self.strip_auth_on_cross_origin:
-            for hdr_name, _ in list(new_req.header_items()):
-                if hdr_name.lower() in _SENSITIVE_REDIRECT_HEADERS:
-                    new_req.remove_header(hdr_name)
+        if new_req is not None:
+            _attach_pinned_ips(new_req, validated_ips)
+            if cross_origin and self.strip_auth_on_cross_origin:
+                for hdr_name, _ in list(new_req.header_items()):
+                    if hdr_name.lower() in _SENSITIVE_REDIRECT_HEADERS:
+                        new_req.remove_header(hdr_name)
         return new_req
 
 
@@ -343,14 +609,17 @@ def build_safe_opener(
     strip_auth_on_cross_origin: bool = True,
     allow_cross_origin: bool = True,
 ) -> urllib.request.OpenerDirector:
-    """Build a urllib OpenerDirector with GuardedRedirectHandler enforcing net_guard on every hop."""
+    """Build a proxy-free, IP-pinned urllib OpenerDirector enforcing net_guard on every hop."""
     return urllib.request.build_opener(
+        urllib.request.ProxyHandler({}),
+        PinnedHTTPHandler(allow_private=allow_private),
+        PinnedHTTPSHandler(allow_private=allow_private),
         GuardedRedirectHandler(
             allow_private=allow_private,
             max_redirections=max_redirections,
             strip_auth_on_cross_origin=strip_auth_on_cross_origin,
             allow_cross_origin=allow_cross_origin,
-        )
+        ),
     )
 
 
@@ -384,22 +653,24 @@ class GuardedRedirect(urllib.request.HTTPRedirectHandler):
     def _resolve_validator(self) -> Callable[..., Any]:
         return self._validator or validate_url
 
-    def _validate_target(self, url: str) -> None:
+    def _validate_target(self, url: str) -> Optional[List[str]]:
         if not is_internet_enabled() and not (self.allow_loopback and is_loopback_url(url)):
             raise OfflineModeRejected(
                 "Internet access is disabled (offline mode): outbound redirect blocked"
             )
-        _call_validator(
+        validation_result = _call_validator(
             self._resolve_validator(),
             url,
             allow_private=self.allow_private,
             allow_loopback=self.allow_loopback,
         )
+        return _extract_validated_ips(validation_result)
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        self._validate_target(newurl)
+        validated_ips = self._validate_target(newurl)
         new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
         if new_req is not None:
+            _attach_pinned_ips(new_req, validated_ips)
             orig_origin = (
                 urllib.parse.urlsplit(req.full_url).scheme.lower(),
                 urllib.parse.urlsplit(req.full_url).netloc.lower(),
@@ -446,13 +717,13 @@ def guarded_urlopen(
     validator: Optional[Callable[..., Any]] = None,
     opener: Optional[urllib.request.OpenerDirector] = None,
 ) -> Any:
-    """Enforce offline air-gap + net_guard validation before opening, preserving mocked urlopen."""
+    """Enforce offline air-gap + net_guard validation + IP pinning before opening, preserving mocked urlopen."""
     target_url = req_or_url.full_url if isinstance(req_or_url, urllib.request.Request) else str(req_or_url)
     if not is_internet_enabled() and not (allow_loopback and is_loopback_url(target_url)):
         raise OfflineModeRejected(
             "Internet access is disabled (offline mode): outbound network request blocked"
         )
-    _call_validator(
+    validation_result = _call_validator(
         validator or validate_url,
         target_url,
         allow_private=allow_private,
@@ -460,6 +731,9 @@ def guarded_urlopen(
     )
     if getattr(urllib.request.urlopen, "__module__", None) != "urllib.request":
         return urllib.request.urlopen(req_or_url, timeout=timeout)
+    validated_ips = _extract_validated_ips(validation_result)
+    req = req_or_url if isinstance(req_or_url, urllib.request.Request) else urllib.request.Request(target_url)
+    _attach_pinned_ips(req, validated_ips)
     if opener is None:
         handler = (
             GuardedRedirect(
@@ -470,5 +744,18 @@ def guarded_urlopen(
             if allow_redirects
             else NoRedirect()
         )
-        opener = urllib.request.build_opener(handler)
-    return opener.open(req_or_url, timeout=timeout)
+        opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}),
+            PinnedHTTPHandler(
+                allow_private=allow_private,
+                allow_loopback=allow_loopback,
+                validator=validator,
+            ),
+            PinnedHTTPSHandler(
+                allow_private=allow_private,
+                allow_loopback=allow_loopback,
+                validator=validator,
+            ),
+            handler,
+        )
+    return opener.open(req, timeout=timeout)

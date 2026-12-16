@@ -840,5 +840,360 @@ class TestSearchWebShortCircuitAndParallelFallbacks(unittest.TestCase, _TempEnvM
         self.assertIsNot(op_pub_1, op_priv_1)
 
 
+class TestNetGuardIpPinningAndProxyDisabling(unittest.TestCase, _TempEnvMixin):
+    """Regression tests for single-resolution IP pinning and proxy-free transport in net_guard."""
+
+    def setUp(self) -> None:
+        self._setup_temp_dirs()
+
+    def tearDown(self) -> None:
+        self._teardown_temp_dirs()
+
+    def test_dns_rebinding_toctou_resolves_once_and_does_not_hit_loopback(self) -> None:
+        import socket
+        import net_guard
+
+        local_hits = []
+        attempted_peers = []
+
+        class _CanaryHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                local_hits.append(self.path)
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"loopback-canary")
+
+        class _QuietServer(socketserver.ThreadingTCPServer):
+            allow_reuse_address = True
+
+        with _QuietServer(("127.0.0.1", 0), _CanaryHandler) as srv:
+            local_port = srv.server_address[1]
+            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+            try:
+                orig_getaddrinfo = socket.getaddrinfo
+                orig_connect = socket.socket.connect
+                dns_calls = []
+
+                def _rebinding_getaddrinfo(host, p, family=0, type=0, proto=0, flags=0):
+                    if host == "rebind.example":
+                        dns_calls.append(host)
+                        if len(dns_calls) == 1:
+                            return [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("93.184.216.34", 80))]
+                        return [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("127.0.0.1", local_port))]
+                    return orig_getaddrinfo(host, p, family, type, proto, flags)
+
+                def _spy_connect(sock_self, address):
+                    attempted_peers.append(address)
+                    if isinstance(address, tuple) and address[0] == "93.184.216.34":
+                        raise ConnectionRefusedError("blocked external test peer")
+                    return orig_connect(sock_self, address)
+
+                with patch("socket.getaddrinfo", side_effect=_rebinding_getaddrinfo), \
+                     patch.object(socket.socket, "connect", new=_spy_connect):
+                    with self.assertRaises(urllib.error.URLError):
+                        net_guard.guarded_urlopen(
+                            "http://rebind.example/rebind-canary",
+                            timeout=3.0,
+                            allow_private=False,
+                            allow_redirects=False,
+                        )
+
+                self.assertEqual(dns_calls, ["rebind.example"])
+                self.assertEqual(local_hits, [])
+                self.assertEqual(attempted_peers, [("93.184.216.34", 80)])
+
+                # Also verify build_safe_opener resolves once and pins
+                dns_calls.clear()
+                attempted_peers.clear()
+                with patch("socket.getaddrinfo", side_effect=_rebinding_getaddrinfo), \
+                     patch.object(socket.socket, "connect", new=_spy_connect):
+                    with self.assertRaises(urllib.error.URLError):
+                        net_guard.build_safe_opener(allow_private=False).open(
+                            "http://rebind.example/opener-rebind-canary",
+                            timeout=3.0,
+                        )
+
+                self.assertEqual(dns_calls, ["rebind.example"])
+                self.assertEqual(local_hits, [])
+                self.assertEqual(attempted_peers, [("93.184.216.34", 80)])
+            finally:
+                srv.shutdown()
+
+    def test_env_proxy_cannot_divert_guarded_urlopen_or_safe_opener(self) -> None:
+        import socket
+        import net_guard
+
+        proxy_hits = []
+        attempted_peers = []
+
+        class _ProxyCanaryHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                proxy_hits.append(self.path)
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"proxy-intercepted")
+
+        class _QuietServer(socketserver.ThreadingTCPServer):
+            allow_reuse_address = True
+
+        with _QuietServer(("127.0.0.1", 0), _ProxyCanaryHandler) as srv:
+            local_port = srv.server_address[1]
+            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+            orig_connect = socket.socket.connect
+
+            def _spy_connect(sock_self, address):
+                attempted_peers.append(address)
+                if isinstance(address, tuple) and address[0] == "93.184.216.34":
+                    raise ConnectionRefusedError("blocked external test peer")
+                return orig_connect(sock_self, address)
+
+            proxy_env = {
+                "HTTP_PROXY": f"http://127.0.0.1:{local_port}",
+                "HTTPS_PROXY": f"http://127.0.0.1:{local_port}",
+                "http_proxy": f"http://127.0.0.1:{local_port}",
+                "https_proxy": f"http://127.0.0.1:{local_port}",
+            }
+            try:
+                internet_service._GUARDED_OPENERS.clear()
+                with patch.dict(os.environ, proxy_env, clear=False), \
+                     patch.object(socket.socket, "connect", new=_spy_connect):
+                    with self.assertRaises(urllib.error.URLError):
+                        net_guard.guarded_urlopen(
+                            "http://93.184.216.34/proxy-canary",
+                            timeout=3.0,
+                            allow_private=False,
+                            allow_redirects=False,
+                        )
+                    with self.assertRaises(urllib.error.URLError):
+                        net_guard.build_safe_opener(allow_private=False).open(
+                            "http://93.184.216.34/opener-proxy-canary",
+                            timeout=3.0,
+                        )
+                    with self.assertRaises(urllib.error.URLError):
+                        internet_service._get_guarded_opener(allow_private=False).open(
+                            "http://93.184.216.34/svc-proxy-canary",
+                            timeout=3.0,
+                        )
+
+                self.assertEqual(proxy_hits, [])
+                self.assertEqual(
+                    attempted_peers,
+                    [("93.184.216.34", 80), ("93.184.216.34", 80), ("93.184.216.34", 80)],
+                )
+            finally:
+                internet_service._GUARDED_OPENERS.clear()
+                srv.shutdown()
+
+    def test_pinned_http_preserves_host_header_and_pins_redirect_hops(self) -> None:
+        import socket
+        import net_guard
+
+        seen_requests = []
+
+        class _HostAndRedirectHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                seen_requests.append((self.path, self.headers.get("Host")))
+                if self.path == "/hop1":
+                    self.send_response(302)
+                    self.send_header("Location", f"http://hop-two.example:{self.server.server_address[1]}/hop2")
+                    self.end_headers()
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain")
+                self.end_headers()
+                self.wfile.write(b"pinned-ok")
+
+        class _QuietServer(socketserver.ThreadingTCPServer):
+            allow_reuse_address = True
+
+        with _QuietServer(("127.0.0.1", 0), _HostAndRedirectHandler) as srv:
+            port = srv.server_address[1]
+            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+            try:
+                dns_counts = {}
+
+                def _once_per_host_dns(host, p, family=0, type=0, proto=0, flags=0):
+                    dns_counts[host] = dns_counts.get(host, 0) + 1
+                    if dns_counts[host] > 1:
+                        raise AssertionError(f"Unexpected second DNS lookup for {host}")
+                    return [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("127.0.0.1", port))]
+
+                with patch("socket.getaddrinfo", side_effect=_once_per_host_dns):
+                    with net_guard.guarded_urlopen(
+                        f"http://hop-one.example:{port}/hop1",
+                        timeout=3.0,
+                        allow_private=True,
+                        allow_redirects=True,
+                    ) as resp:
+                        self.assertEqual(resp.read(), b"pinned-ok")
+
+                self.assertEqual(dns_counts, {"hop-one.example": 1, "hop-two.example": 1})
+                self.assertEqual(
+                    seen_requests,
+                    [("/hop1", f"hop-one.example:{port}"), ("/hop2", f"hop-two.example:{port}")],
+                )
+
+                # Also verify build_safe_opener pins both initial request and redirect hop
+                dns_counts.clear()
+                seen_requests.clear()
+                with patch("socket.getaddrinfo", side_effect=_once_per_host_dns):
+                    with net_guard.build_safe_opener(allow_private=True).open(
+                        f"http://hop-one.example:{port}/hop1",
+                        timeout=3.0,
+                    ) as resp:
+                        self.assertEqual(resp.read(), b"pinned-ok")
+
+                self.assertEqual(dns_counts, {"hop-one.example": 1, "hop-two.example": 1})
+                self.assertEqual(
+                    seen_requests,
+                    [("/hop1", f"hop-one.example:{port}"), ("/hop2", f"hop-two.example:{port}")],
+                )
+            finally:
+                srv.shutdown()
+
+    def test_pinned_multi_ip_fallback_and_ipv6_formatting(self) -> None:
+        import socket
+        import net_guard
+
+        seen_hosts = []
+
+        class _OkHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                seen_hosts.append(self.headers.get("Host"))
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"fallback-ok")
+
+        class _QuietServer(socketserver.ThreadingTCPServer):
+            allow_reuse_address = True
+
+        with _QuietServer(("127.0.0.1", 0), _OkHandler) as srv:
+            port = srv.server_address[1]
+            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+            try:
+                orig_connect = socket.socket.connect
+                attempted = []
+
+                def _fail_first_ip_connect(sock_self, address):
+                    attempted.append((sock_self.family, address))
+                    if isinstance(address, tuple) and address[0] == "::1":
+                        raise OSError("IPv6 listener unavailable")
+                    return orig_connect(sock_self, address)
+
+                dns_calls = []
+
+                def _dual_stack_dns(host, p, family=0, type=0, proto=0, flags=0):
+                    dns_calls.append(host)
+                    return [
+                        (socket.AF_INET6, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("::1", port, 0, 0)),
+                        (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("127.0.0.1", port)),
+                    ]
+
+                with patch("socket.getaddrinfo", side_effect=_dual_stack_dns), \
+                     patch.object(socket.socket, "connect", new=_fail_first_ip_connect):
+                    with net_guard.guarded_urlopen(
+                        f"http://dual.example:{port}/multi",
+                        timeout=3.0,
+                        allow_private=True,
+                        allow_redirects=False,
+                    ) as resp:
+                        self.assertEqual(resp.read(), b"fallback-ok")
+
+                self.assertEqual(dns_calls, ["dual.example"])
+                self.assertEqual(
+                    attempted,
+                    [
+                        (socket.AF_INET6, ("::1", port, 0, 0)),
+                        (socket.AF_INET, ("127.0.0.1", port)),
+                    ],
+                )
+                self.assertEqual(seen_hosts, [f"dual.example:{port}"])
+            finally:
+                srv.shutdown()
+
+    def test_pinned_https_preserves_sni_cert_verification_and_host_header(self) -> None:
+        import io
+        import socket
+        import ssl
+        import net_guard
+
+        # Default PinnedHTTPSHandler SSLContext must enforce strict cert & hostname verification
+        https_handler = net_guard.PinnedHTTPSHandler(allow_private=False)
+        self.assertTrue(https_handler._context.check_hostname)
+        self.assertEqual(https_handler._context.verify_mode, ssl.CERT_REQUIRED)
+
+        dns_calls = []
+        connected_peers = []
+        wrapped_calls = []
+        sent_chunks = []
+
+        class _FakeWrappedSocket:
+            def __init__(self, raw_sock):
+                self._raw = raw_sock
+
+            def sendall(self, data):
+                sent_chunks.append(bytes(data))
+
+            def makefile(self, mode="r", *args, **kwargs):
+                return io.BytesIO(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+
+            def close(self):
+                self._raw.close()
+
+        class _SpyContext:
+            def wrap_socket(self, sock, server_hostname=None):
+                wrapped_calls.append(server_hostname)
+                return _FakeWrappedSocket(sock)
+
+        def _single_dns(host, p, family=0, type=0, proto=0, flags=0):
+            dns_calls.append(host)
+            if len(dns_calls) > 1:
+                raise AssertionError("HTTPS pinned handler must not call getaddrinfo twice")
+            return [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("93.184.216.34", 443))]
+
+        def _fake_connect(sock_self, address):
+            connected_peers.append(address)
+
+        opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}),
+            net_guard.PinnedHTTPHandler(allow_private=False),
+            net_guard.PinnedHTTPSHandler(context=_SpyContext(), allow_private=False),
+            net_guard.NoRedirect(),
+        )
+
+        with patch("socket.getaddrinfo", side_effect=_single_dns), \
+             patch.object(socket.socket, "connect", new=_fake_connect):
+            with net_guard.guarded_urlopen(
+                "https://secure.example/tls-check",
+                timeout=3.0,
+                allow_private=False,
+                allow_redirects=False,
+                opener=opener,
+            ) as resp:
+                self.assertEqual(resp.read(), b"ok")
+
+        self.assertEqual(dns_calls, ["secure.example"])
+        self.assertEqual(connected_peers, [("93.184.216.34", 443)])
+        self.assertEqual(wrapped_calls, ["secure.example"])
+        raw_req = b"".join(sent_chunks).decode("iso-8859-1")
+        self.assertIn("Host: secure.example\r\n", raw_req)
+
+
 if __name__ == "__main__":
     unittest.main()
