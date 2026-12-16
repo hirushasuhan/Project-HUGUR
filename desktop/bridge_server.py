@@ -1235,23 +1235,49 @@ _mcp_apps_host.register_tool("refresh_hardware_deep_status", destructive=False, 
 _mcp_apps_host.register_tool("reclaim_idle_memory", destructive=True, handler=_mcp_tool_reclaim_mem)
 
 
+class _WorkspaceAccessError(PermissionError):
+    """Raised when a workspace path fails centralized workspace_guard checks."""
+
+    def __init__(self, status_code: int, message: str):
+        super().__init__(message)
+        self.status_code = int(status_code)
+        self.message = str(message)
+
+
+def _resolve_registered_workspace(
+    candidate_path: str,
+    *,
+    require_existing_dir: bool = True,
+) -> Tuple[Optional[Path], int, Optional[str]]:
+    """Resolve candidate_path via workspace_guard against registered projects and connected folders."""
+    return workspace_guard.resolve_registered_workspace(
+        candidate_path,
+        load_projects_fn=load_projects_data,
+        connected_folders_mgr=_connected_folders_mgr,
+        require_existing_dir=require_existing_dir,
+    )
+
+
 def _get_workspace_graph_bridge(project_path: str) -> Optional[WorkspaceGraphBridge]:
-    """Returns a cached WorkspaceGraphBridge for safe local workspace roots (T49)."""
+    """Returns a cached WorkspaceGraphBridge for registered local workspace roots (T49)."""
     if os.environ.get("HUGUR_GRAPHIFY_ENABLE", "1").strip() == "0":
         return None
     raw = str(project_path or "").strip()
     if not raw:
         return None
-    p = Path(raw)
-    if not p.is_dir() or ingest._is_symlink_or_reparse(str(p)):
-        return None
-    key = str(p.resolve())
+    resolved, ws_status, ws_err = _resolve_registered_workspace(raw, require_existing_dir=True)
+    if resolved is None:
+        raise _WorkspaceAccessError(
+            ws_status,
+            ws_err or "Access denied: path is outside registered project workspaces and connected folders.",
+        )
+    key = workspace_guard._norm_key(resolved)
     with _GRAPH_BRIDGE_LOCK:
         bridge = _GRAPH_BRIDGE_CACHE.get(key)
         if bridge is None:
             if len(_GRAPH_BRIDGE_CACHE) >= 8:
                 _GRAPH_BRIDGE_CACHE.pop(next(iter(_GRAPH_BRIDGE_CACHE)))
-            bridge = WorkspaceGraphBridge(Path(key))
+            bridge = WorkspaceGraphBridge(resolved)
             _GRAPH_BRIDGE_CACHE[key] = bridge
         return bridge
 
@@ -5239,7 +5265,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._handle_team_office_control(query_params)
         elif path == "/api/graph/overview":
             proj_q = query_params.get("project_path", [""])[0].strip()
-            gb = _get_workspace_graph_bridge(proj_q)
+            try:
+                gb = _get_workspace_graph_bridge(proj_q)
+            except _WorkspaceAccessError as ws_exc:
+                self._send_json({"success": False, "error": ws_exc.message}, status=ws_exc.status_code)
+                return
             if gb is None:
                 self._send_json({"success": False, "error": "Invalid or unavailable workspace path."}, status=400)
             else:
@@ -5266,6 +5296,15 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         elif path == "/api/skills/read":
             sid = query_params.get("id", [""])[0].strip()
             proj_q = query_params.get("project_path", [""])[0].strip()
+            if proj_q:
+                resolved_ws, ws_status, ws_err = _resolve_registered_workspace(proj_q, require_existing_dir=True)
+                if resolved_ws is None:
+                    self._send_json(
+                        {"success": False, "error": ws_err or "Access denied: path is outside registered project workspaces and connected folders."},
+                        status=ws_status,
+                    )
+                    return
+                proj_q = str(resolved_ws)
             detail = _plugin_mgr.read_skill_bundle_detail(sid, project_path=proj_q, include_external=True) if sid else None
             if detail is None:
                 self._send_json({"success": False, "error": f"Skill '{sid}' not found."}, status=404)
@@ -5410,13 +5449,34 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._send_json({"success": True, **github_tools.get_github_token_status()})
         elif path == "/api/github/status":
             proj = query_params.get("project_path", [""])[0].strip()
-            self._send_json(github_tools.get_git_status_report(proj))
+            resolved_ws, ws_status, ws_err = _resolve_registered_workspace(proj, require_existing_dir=True)
+            if resolved_ws is None:
+                self._send_json(
+                    {"success": False, "error": ws_err or "Access denied: path is outside registered project workspaces and connected folders."},
+                    status=ws_status,
+                )
+                return
+            self._send_json(github_tools.get_git_status_report(str(resolved_ws)))
         elif path == "/api/github/ci":
             proj = query_params.get("project_path", [""])[0].strip()
-            self._send_json(github_tools.get_github_ci_report(proj))
+            resolved_ws, ws_status, ws_err = _resolve_registered_workspace(proj, require_existing_dir=True)
+            if resolved_ws is None:
+                self._send_json(
+                    {"success": False, "error": ws_err or "Access denied: path is outside registered project workspaces and connected folders."},
+                    status=ws_status,
+                )
+                return
+            self._send_json(github_tools.get_github_ci_report(str(resolved_ws)))
         elif path == "/api/github/prs":
             proj = query_params.get("project_path", [""])[0].strip()
-            self._send_json(github_tools.get_github_prs_report(proj))
+            resolved_ws, ws_status, ws_err = _resolve_registered_workspace(proj, require_existing_dir=True)
+            if resolved_ws is None:
+                self._send_json(
+                    {"success": False, "error": ws_err or "Access denied: path is outside registered project workspaces and connected folders."},
+                    status=ws_status,
+                )
+                return
+            self._send_json(github_tools.get_github_prs_report(str(resolved_ws)))
         elif path == "/api/cowork/runbooks":
             self._send_json({"success": True, "runbooks": list(NEXUS_RUNBOOKS.values())})
         # 11. Doctor / Hardware telemetry
@@ -6082,7 +6142,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         elif path == "/api/team/para_memory":
             self._handle_team_para_memory(body)
         elif path == "/api/graph/query":
-            gb = _get_workspace_graph_bridge(str(body.get("project_path") or ""))
+            try:
+                gb = _get_workspace_graph_bridge(str(body.get("project_path") or ""))
+            except _WorkspaceAccessError as ws_exc:
+                self._send_json({"success": False, "error": ws_exc.message}, status=ws_exc.status_code)
+                return
             if gb is None:
                 self._send_json({"success": False, "error": "Invalid workspace path for Graphify query."}, status=400)
             else:
@@ -6096,7 +6160,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 )
                 self._send_json({"success": True, "pack": _safe_asdict(pack)})
         elif path == "/api/graph/affected":
-            gb = _get_workspace_graph_bridge(str(body.get("project_path") or ""))
+            try:
+                gb = _get_workspace_graph_bridge(str(body.get("project_path") or ""))
+            except _WorkspaceAccessError as ws_exc:
+                self._send_json({"success": False, "error": ws_exc.message}, status=ws_exc.status_code)
+                return
             if gb is None:
                 self._send_json({"success": False, "error": "Invalid workspace path."}, status=400)
             else:
@@ -6107,7 +6175,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 )
                 self._send_json({"success": True, "affected": _safe_asdict(aff)})
         elif path == "/api/graph/reflect":
-            gb = _get_workspace_graph_bridge(str(body.get("project_path") or ""))
+            try:
+                gb = _get_workspace_graph_bridge(str(body.get("project_path") or ""))
+            except _WorkspaceAccessError as ws_exc:
+                self._send_json({"success": False, "error": ws_exc.message}, status=ws_exc.status_code)
+                return
             if gb is None:
                 self._send_json({"success": False, "error": "Invalid workspace path."}, status=400)
             else:
@@ -6442,7 +6514,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 self._send_json({"success": True, "structuredContent": {"aborted": True}})
                 return
             if t_name == "graph_affected":
-                gb = _get_workspace_graph_bridge(str(t_args.get("project_path") or get_current_project_path() or ""))
+                try:
+                    gb = _get_workspace_graph_bridge(str(t_args.get("project_path") or get_current_project_path() or ""))
+                except _WorkspaceAccessError as ws_exc:
+                    self._send_json({"success": False, "error": ws_exc.message}, status=ws_exc.status_code)
+                    return
                 if gb is None:
                     self._send_json({"success": False, "error": "No workspace path active."}, status=400)
                     return
@@ -6454,7 +6530,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 if not is_confirm:
                     self._send_json({"success": False, "needs_confirmation": True, "error": "confirm required"}, status=403)
                     return
-                gb = _get_workspace_graph_bridge(str(t_args.get("project_path") or get_current_project_path() or ""))
+                try:
+                    gb = _get_workspace_graph_bridge(str(t_args.get("project_path") or get_current_project_path() or ""))
+                except _WorkspaceAccessError as ws_exc:
+                    self._send_json({"success": False, "error": ws_exc.message}, status=ws_exc.status_code)
+                    return
                 if gb is None:
                     self._send_json({"success": False, "error": "No workspace path active."}, status=400)
                     return
@@ -6744,6 +6824,16 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         elif path == "/api/plugins/delete":
             p_id = body.get("id", "").strip()
             proj_p = str(body.get("project_path") or "").strip()
+            resolved_ws: Optional[Path] = None
+            if proj_p:
+                resolved_ws, ws_status, ws_err = _resolve_registered_workspace(proj_p, require_existing_dir=True)
+                if resolved_ws is None:
+                    self._send_json(
+                        {"success": False, "error": ws_err or "Access denied: path is outside registered project workspaces and connected folders."},
+                        status=ws_status,
+                    )
+                    return
+                proj_p = str(resolved_ws)
             cfg_p = get_plugins_config_path()
             curr = []
             if cfg_p.is_file():
@@ -6759,13 +6849,12 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     bundle_dir = _plugin_mgr.bundles_dir / safe_pid
                     if bundle_dir.is_dir():
                         shutil.rmtree(bundle_dir, ignore_errors=True)
-                    if proj_p and p_id.startswith("proj_") and os.path.isdir(proj_p) and not ingest._is_symlink_or_reparse(proj_p):
-                        ws_root = Path(proj_p).resolve()
+                    if resolved_ws is not None and p_id.startswith("proj_"):
                         slug_part = sanitize_skill_slug(p_id[len("proj_"):].replace("_", "-"))
-                        ws_skill_dir = ws_root / ".hugur" / "skills" / slug_part
-                        if ws_skill_dir.is_dir() and not ingest._is_symlink_or_reparse(ws_skill_dir):
+                        ws_skill_dir = resolved_ws / ".hugur" / "skills" / slug_part
+                        if ws_skill_dir.is_dir() and not workspace_guard.has_symlink_component(ws_skill_dir, root=resolved_ws):
                             try:
-                                if ws_skill_dir.resolve().is_relative_to(ws_root):
+                                if ws_skill_dir.resolve().is_relative_to(resolved_ws):
                                     shutil.rmtree(ws_skill_dir, ignore_errors=True)
                             except Exception:
                                 _log.debug('PAIBridgeHandler.do_POST (line 5763) suppressed exception', exc_info=True)
@@ -6824,6 +6913,16 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         # 18c. Save Reviewed Distilled Skill (Global or Workspace .hugur/skills)
         elif path == "/api/skills/save_distilled":
             proj_p = str(body.get("project_path") or "").strip()
+            scope_val = str(body.get("scope") or "global").strip().lower()
+            if scope_val == "project" or proj_p:
+                resolved_ws, ws_status, ws_err = _resolve_registered_workspace(proj_p, require_existing_dir=True)
+                if resolved_ws is None:
+                    self._send_json(
+                        {"success": False, "error": ws_err or "Access denied: path is outside registered project workspaces and connected folders."},
+                        status=ws_status,
+                    )
+                    return
+                proj_p = str(resolved_ws)
             res_save = _skill_learner.save_distilled_skill(
                 skill_id=str(body.get("id") or "").strip(),
                 name=str(body.get("name") or "").strip(),
@@ -6832,7 +6931,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 skill_md=str(body.get("skill_md") or "").strip(),
                 category=str(body.get("category") or "Workflow Skill").strip(),
                 tags=body.get("tags") if isinstance(body.get("tags"), list) else None,
-                scope=str(body.get("scope") or "global").strip().lower(),
+                scope=scope_val,
                 project_path=proj_p,
             )
             if res_save.get("success"):
@@ -6843,6 +6942,16 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             sid = str(body.get("id") or "").strip()
             new_md = str(body.get("skill_md") or "").strip()
             proj_p = str(body.get("project_path") or "").strip()
+            req_scope = str(body.get("scope") or "").strip().lower()
+            if req_scope == "project" or proj_p:
+                resolved_ws, ws_status, ws_err = _resolve_registered_workspace(proj_p, require_existing_dir=True)
+                if resolved_ws is None:
+                    self._send_json(
+                        {"success": False, "error": ws_err or "Access denied: path is outside registered project workspaces and connected folders."},
+                        status=ws_status,
+                    )
+                    return
+                proj_p = str(resolved_ws)
             existing = _plugin_mgr.read_skill_bundle_detail(sid, project_path=proj_p, include_external=True) if sid else None
             if not existing:
                 self._send_json({"success": False, "error": f"Skill '{sid}' not found."}, status=404)
@@ -6851,6 +6960,12 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 if existing.get("workspace_source") and existing["workspace_source"] != ".hugur/skills":
                     # Promoting/updating an external workspace skill writes a trusted copy to .hugur/skills
                     target_scope = "project" if proj_p else "global"
+                if target_scope == "project" and not proj_p:
+                    self._send_json(
+                        {"success": False, "error": "Registered workspace project_path is required for project scope."},
+                        status=400,
+                    )
+                    return
                 upd_res = _skill_learner.save_distilled_skill(
                     skill_id=existing.get("id", sid),
                     name=str(body.get("name") or existing.get("name") or sid),
@@ -6867,10 +6982,19 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 self._send_json(upd_res, status=200 if upd_res.get("success") else 400)
         # 18e. Legacy / Fast Save Skill from Chat Turn
         elif path == "/api/skills/learn_from_chat":
-            u_prompt = body.get("prompt", "").strip()
-            a_reply = body.get("response", "").strip()
-            sess_id = body.get("session_id", "").strip()
-            proj_p = body.get("project_path", "").strip()
+            u_prompt = str(body.get("prompt") or "").strip()
+            a_reply = str(body.get("response") or "").strip()
+            sess_id = str(body.get("session_id") or "").strip()
+            proj_p = str(body.get("project_path") or "").strip()
+            if proj_p:
+                resolved_ws, ws_status, ws_err = _resolve_registered_workspace(proj_p, require_existing_dir=True)
+                if resolved_ws is None:
+                    self._send_json(
+                        {"success": False, "error": ws_err or "Access denied: path is outside registered project workspaces and connected folders."},
+                        status=ws_status,
+                    )
+                    return
+                proj_p = str(resolved_ws)
             if not u_prompt or not a_reply:
                 self._send_json({"success": False, "error": "Prompt and response required to learn a skill."}, status=400)
             else:
@@ -8115,7 +8239,16 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             return
         if action == "trigger_check":
             ws_str = str(body.get("project_dir") or "").strip()
-            ws = Path(ws_str).resolve() if ws_str and Path(ws_str).is_dir() else None
+            ws: Optional[Path] = None
+            if ws_str:
+                resolved_ws, ws_status, ws_err = _resolve_registered_workspace(ws_str, require_existing_dir=True)
+                if resolved_ws is None:
+                    self._send_json(
+                        {"success": False, "error": ws_err or "Access denied: path is outside registered project workspaces and connected folders."},
+                        status=ws_status,
+                    )
+                    return
+                ws = resolved_ws
             res = _office_control.check_and_mark_routine_due(rid, workspace_dir=ws, force=bool(body.get("force", False)))
             ok_rt = res.get("routine") is not None
             self._send_json({"success": ok_rt, **res, "routines": _office_control.load_routines()}, status=200 if ok_rt else 404)
@@ -9666,7 +9799,10 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         is_regenerate_req = bool(body.get("regenerate", False))
 
         topic_isolation_enabled = os.environ.get("HUGUR_TOPIC_ISOLATION", "1").strip() != "0"
-        active_graph_bridge = _get_workspace_graph_bridge(project_path) if project_path else None
+        try:
+            active_graph_bridge = _get_workspace_graph_bridge(project_path) if project_path else None
+        except _WorkspaceAccessError:
+            active_graph_bridge = None
         graph_symbols_hint = active_graph_bridge.all_symbol_names() if (active_graph_bridge and active_graph_bridge.nodes) else None
         session_dag = None
         if session_id_val and (topic_isolation_enabled or has_explicit_parent or explicit_topic_id):

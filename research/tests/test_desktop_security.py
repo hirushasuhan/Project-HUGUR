@@ -2146,6 +2146,447 @@ class TestWorkspaceGuardsAndSensitiveRoutes(unittest.TestCase):
                 self.assertEqual(st_save, 403)
                 self.assertEqual((out_dir / "secret.txt").read_text(encoding="utf-8"), "outside data\n")
 
+    def test_graph_and_mcp_routes_enforce_registered_workspace_guard(self):
+        from desktop import workspace_guard
+
+        with tempfile.TemporaryDirectory() as td_reg, \
+             tempfile.TemporaryDirectory() as td_cf, \
+             tempfile.TemporaryDirectory() as td_unreg:
+            reg = Path(td_reg)
+            cf_dir = Path(td_cf)
+            unreg = Path(td_unreg)
+            for ws in (reg, cf_dir, unreg):
+                (ws / "app.py").write_text("def hello():\n    return 1\n", encoding="utf-8")
+
+            link_path = reg / "unreg_symlink"
+            symlink_supported = True
+            try:
+                os.symlink(str(unreg), str(link_path), target_is_directory=True)
+            except (OSError, NotImplementedError):
+                symlink_supported = False
+
+            fake_projects = {"active_project": str(reg), "projects": [{"name": "RegApp", "path": str(reg)}]}
+            fake_folder = MagicMock()
+            fake_folder.host_path = str(cf_dir)
+            fake_cf = MagicMock()
+            fake_cf.list_folders.return_value = [fake_folder]
+
+            with bridge_server._GRAPH_BRIDGE_LOCK:
+                bridge_server._GRAPH_BRIDGE_CACHE.clear()
+            try:
+                with patch.object(bridge_server, "load_projects_data", return_value=fake_projects), \
+                     patch.object(bridge_server, "_connected_folders_mgr", fake_cf):
+                    bad_paths = [str(unreg)] + ([str(link_path)] if symlink_supported else [])
+                    for bad_p in bad_paths:
+                        st_ov, d_ov = self._request_json(
+                            "GET",
+                            f"/api/graph/overview?{urllib.parse.urlencode({'project_path': bad_p})}",
+                        )
+                        self.assertEqual(st_ov, 403)
+                        self.assertNotIn(bad_p, json.dumps(d_ov))
+
+                        st_q, d_q = self._request_json(
+                            "POST",
+                            "/api/graph/query",
+                            {"project_path": bad_p, "question": "hello"},
+                        )
+                        self.assertEqual(st_q, 403)
+                        self.assertNotIn(bad_p, json.dumps(d_q))
+
+                        st_aff, d_aff = self._request_json(
+                            "POST",
+                            "/api/graph/affected",
+                            {"project_path": bad_p, "changed_files": ["app.py"]},
+                        )
+                        self.assertEqual(st_aff, 403)
+                        self.assertNotIn(bad_p, json.dumps(d_aff))
+
+                        st_ref, d_ref = self._request_json(
+                            "POST",
+                            "/api/graph/reflect",
+                            {"project_path": bad_p, "outcome": "useful", "note": "canary", "code_node_ids": ["app.py::hello"]},
+                        )
+                        self.assertEqual(st_ref, 403)
+                        self.assertNotIn(bad_p, json.dumps(d_ref))
+
+                        st_m1, d_m1 = self._request_json(
+                            "POST",
+                            "/api/mcp_apps/call",
+                            {"name": "graph_affected", "arguments": {"project_path": bad_p, "files": ["app.py"]}},
+                        )
+                        self.assertEqual(st_m1, 403)
+                        self.assertNotIn(bad_p, json.dumps(d_m1))
+
+                        st_m2, d_m2 = self._request_json(
+                            "POST",
+                            "/api/mcp_apps/call",
+                            {
+                                "name": "graph_reflect_annotate",
+                                "confirm": True,
+                                "arguments": {"project_path": bad_p, "outcome": "useful", "note": "canary", "code_node_ids": ["app.py::hello"]},
+                            },
+                        )
+                        self.assertEqual(st_m2, 403)
+                        self.assertNotIn(bad_p, json.dumps(d_m2))
+
+                    # Zero filesystem side effects inside unregistered canary directory
+                    self.assertFalse((unreg / ".hugur").exists())
+
+                    # Positive controls: registered project and connected folder succeed with HTTP 200
+                    for good_ws in (reg, cf_dir):
+                        st_ov_ok, d_ov_ok = self._request_json(
+                            "GET",
+                            f"/api/graph/overview?{urllib.parse.urlencode({'project_path': str(good_ws)})}",
+                        )
+                        self.assertEqual(st_ov_ok, 200)
+                        self.assertTrue(d_ov_ok.get("success"))
+
+                        st_q_ok, d_q_ok = self._request_json(
+                            "POST",
+                            "/api/graph/query",
+                            {"project_path": str(good_ws), "question": "hello"},
+                        )
+                        self.assertEqual(st_q_ok, 200)
+                        self.assertTrue(d_q_ok.get("success"))
+
+                        st_aff_ok, d_aff_ok = self._request_json(
+                            "POST",
+                            "/api/graph/affected",
+                            {"project_path": str(good_ws), "changed_files": ["app.py"]},
+                        )
+                        self.assertEqual(st_aff_ok, 200)
+                        self.assertTrue(d_aff_ok.get("success"))
+
+                        st_ref_ok, d_ref_ok = self._request_json(
+                            "POST",
+                            "/api/graph/reflect",
+                            {"project_path": str(good_ws), "outcome": "useful", "note": "verified", "code_node_ids": ["app.py::hello"]},
+                        )
+                        self.assertEqual(st_ref_ok, 200)
+                        self.assertTrue(d_ref_ok.get("success"))
+
+                        st_m1_ok, d_m1_ok = self._request_json(
+                            "POST",
+                            "/api/mcp_apps/call",
+                            {"name": "graph_affected", "arguments": {"project_path": str(good_ws), "files": ["app.py"]}},
+                        )
+                        self.assertEqual(st_m1_ok, 200)
+                        self.assertTrue(d_m1_ok.get("success"))
+
+                        st_m2_ok, d_m2_ok = self._request_json(
+                            "POST",
+                            "/api/mcp_apps/call",
+                            {
+                                "name": "graph_reflect_annotate",
+                                "confirm": True,
+                                "arguments": {"project_path": str(good_ws), "outcome": "useful", "note": "ok", "code_node_ids": ["app.py::hello"]},
+                            },
+                        )
+                        self.assertEqual(st_m2_ok, 200)
+                        self.assertTrue(d_m2_ok.get("success"))
+
+                    with bridge_server._GRAPH_BRIDGE_LOCK:
+                        self.assertIn(workspace_guard._norm_key(reg.resolve()), bridge_server._GRAPH_BRIDGE_CACHE)
+                        self.assertIn(workspace_guard._norm_key(cf_dir.resolve()), bridge_server._GRAPH_BRIDGE_CACHE)
+            finally:
+                with bridge_server._GRAPH_BRIDGE_LOCK:
+                    bridge_server._GRAPH_BRIDGE_CACHE.clear()
+
+    def test_skills_and_plugins_routes_enforce_workspace_guard_and_preserve_global_scope(self):
+        with tempfile.TemporaryDirectory() as td_reg, \
+             tempfile.TemporaryDirectory() as td_unreg, \
+             tempfile.TemporaryDirectory() as td_cfg:
+            reg = Path(td_reg)
+            unreg = Path(td_unreg)
+            cfg_dir = Path(td_cfg)
+
+            # Seed canary workspace skill in unregistered dir that must NOT be read or deleted
+            canary_skill_dir = unreg / ".hugur" / "skills" / "canary-del"
+            canary_skill_dir.mkdir(parents=True, exist_ok=True)
+            (canary_skill_dir / "SKILL.md").write_text("---\nname: canary-del\ndescription: canary\n---\n# Canary\n", encoding="utf-8")
+
+            link_path = reg / "unreg_symlink"
+            symlink_supported = True
+            try:
+                os.symlink(str(unreg), str(link_path), target_is_directory=True)
+            except (OSError, NotImplementedError):
+                symlink_supported = False
+
+            plugins_json = cfg_dir / "plugins.json"
+            bundles_dir = cfg_dir / "plugins"
+            temp_plugin_mgr = bridge_server.PluginBundleManager(plugins_json_path=plugins_json, bundles_dir=bundles_dir)
+            temp_skill_learner = bridge_server.SkillDistiller(plugin_mgr=temp_plugin_mgr)
+
+            fake_projects = {"active_project": str(reg), "projects": [{"name": "RegApp", "path": str(reg)}]}
+            fake_cf = MagicMock()
+            fake_cf.list_folders.return_value = []
+
+            with patch.object(bridge_server, "load_projects_data", return_value=fake_projects), \
+                 patch.object(bridge_server, "_connected_folders_mgr", fake_cf), \
+                 patch.object(bridge_server, "get_plugins_config_path", return_value=plugins_json), \
+                 patch.object(bridge_server, "_plugin_mgr", temp_plugin_mgr), \
+                 patch.object(bridge_server, "_skill_learner", temp_skill_learner):
+                bad_paths = [str(unreg)] + ([str(link_path)] if symlink_supported else [])
+                for bad_p in bad_paths:
+                    # /api/skills/read
+                    st_read, d_read = self._request_json(
+                        "GET",
+                        f"/api/skills/read?{urllib.parse.urlencode({'id': 'proj_canary_del', 'project_path': bad_p})}",
+                    )
+                    self.assertEqual(st_read, 403)
+                    self.assertNotIn(bad_p, json.dumps(d_read))
+
+                    # /api/skills/save_distilled (both project scope and global scope with non-empty unregistered path)
+                    for scope_val in ("project", "global"):
+                        st_save, d_save = self._request_json(
+                            "POST",
+                            "/api/skills/save_distilled",
+                            {
+                                "name": "Canary Write Skill",
+                                "slug": "canary-write",
+                                "skill_md": "# Canary\nInert test.",
+                                "scope": scope_val,
+                                "project_path": bad_p,
+                            },
+                        )
+                        self.assertEqual(st_save, 403)
+                        self.assertNotIn(bad_p, json.dumps(d_save))
+
+                    # /api/skills/update
+                    st_upd, d_upd = self._request_json(
+                        "POST",
+                        "/api/skills/update",
+                        {
+                            "id": "proj_canary_del",
+                            "skill_md": "# Mutated\nShould not write.",
+                            "scope": "project",
+                            "project_path": bad_p,
+                        },
+                    )
+                    self.assertEqual(st_upd, 403)
+                    self.assertNotIn(bad_p, json.dumps(d_upd))
+
+                    # /api/skills/learn_from_chat
+                    st_learn, d_learn = self._request_json(
+                        "POST",
+                        "/api/skills/learn_from_chat",
+                        {
+                            "prompt": "Build a clean Python helper",
+                            "response": "```python\ndef add(a, b):\n    return a + b\n```",
+                            "project_path": bad_p,
+                        },
+                    )
+                    self.assertEqual(st_learn, 403)
+                    self.assertNotIn(bad_p, json.dumps(d_learn))
+
+                    # /api/plugins/delete
+                    st_del, d_del = self._request_json(
+                        "POST",
+                        "/api/plugins/delete",
+                        {"id": "proj_canary_del", "project_path": bad_p},
+                    )
+                    self.assertEqual(st_del, 403)
+                    self.assertNotIn(bad_p, json.dumps(d_del))
+
+                # Verify zero writes/deletions inside unregistered canary dir
+                self.assertFalse((unreg / ".hugur" / "skills" / "canary-write" / "SKILL.md").is_file())
+                self.assertTrue(canary_skill_dir.is_dir())
+                self.assertIn("canary", (canary_skill_dir / "SKILL.md").read_text(encoding="utf-8"))
+
+                # scope == "project" with omitted/empty project_path must fail closed
+                st_proj_empty, _ = self._request_json(
+                    "POST",
+                    "/api/skills/save_distilled",
+                    {
+                        "name": "Missing Workspace Skill",
+                        "slug": "missing-ws",
+                        "skill_md": "# Missing\nNeeds workspace.",
+                        "scope": "project",
+                        "project_path": "",
+                    },
+                )
+                self.assertEqual(st_proj_empty, 400)
+
+                # Positive control 1: global-scope skill flows work when project_path is omitted
+                st_g_save, d_g_save = self._request_json(
+                    "POST",
+                    "/api/skills/save_distilled",
+                    {
+                        "name": "Global Helper Skill",
+                        "slug": "global-helper",
+                        "skill_md": "# Global Helper\nUse concise Python tests.",
+                        "scope": "global",
+                    },
+                )
+                self.assertEqual(st_g_save, 200)
+                self.assertTrue(d_g_save.get("success"))
+                g_id = d_g_save["skill"]["id"]
+
+                st_g_read, d_g_read = self._request_json(
+                    "GET",
+                    f"/api/skills/read?{urllib.parse.urlencode({'id': g_id})}",
+                )
+                self.assertEqual(st_g_read, 200)
+                self.assertTrue(d_g_read.get("success"))
+
+                st_g_upd, d_g_upd = self._request_json(
+                    "POST",
+                    "/api/skills/update",
+                    {"id": g_id, "skill_md": "# Global Helper\nUpdated guidance.", "scope": "global"},
+                )
+                self.assertEqual(st_g_upd, 200)
+                self.assertTrue(d_g_upd.get("success"))
+
+                st_g_learn, d_g_learn = self._request_json(
+                    "POST",
+                    "/api/skills/learn_from_chat",
+                    {
+                        "prompt": "Always build clean self-contained Python tests",
+                        "response": "```python\ndef test_clean():\n    assert 1 + 1 == 2\n```",
+                    },
+                )
+                self.assertEqual(st_g_learn, 200)
+                self.assertTrue(d_g_learn.get("success"))
+
+                st_g_del, d_g_del = self._request_json("POST", "/api/plugins/delete", {"id": g_id})
+                self.assertEqual(st_g_del, 200)
+                self.assertTrue(d_g_del.get("success"))
+
+                # Positive control 2: registered project workspace skill save/read/update/learn/delete succeed with 200
+                st_p_save, d_p_save = self._request_json(
+                    "POST",
+                    "/api/skills/save_distilled",
+                    {
+                        "name": "Project Skill",
+                        "slug": "proj-helper",
+                        "skill_md": "# Project Skill\nRegistered workspace test.",
+                        "scope": "project",
+                        "project_path": str(reg),
+                    },
+                )
+                self.assertEqual(st_p_save, 200)
+                self.assertTrue(d_p_save.get("success"))
+                self.assertTrue((reg / ".hugur" / "skills" / "proj-helper" / "SKILL.md").is_file())
+                p_id = d_p_save["skill"]["id"]
+
+                st_p_read, d_p_read = self._request_json(
+                    "GET",
+                    f"/api/skills/read?{urllib.parse.urlencode({'id': p_id, 'project_path': str(reg)})}",
+                )
+                self.assertEqual(st_p_read, 200)
+                self.assertTrue(d_p_read.get("success"))
+
+                st_p_upd, d_p_upd = self._request_json(
+                    "POST",
+                    "/api/skills/update",
+                    {"id": p_id, "skill_md": "# Project Skill\nUpdated.", "scope": "project", "project_path": str(reg)},
+                )
+                self.assertEqual(st_p_upd, 200)
+                self.assertTrue(d_p_upd.get("success"))
+
+                st_p_learn, d_p_learn = self._request_json(
+                    "POST",
+                    "/api/skills/learn_from_chat",
+                    {
+                        "prompt": "Build a clean Python helper for this project",
+                        "response": "```python\ndef mul(a, b):\n    return a * b\n```",
+                        "project_path": str(reg),
+                    },
+                )
+                self.assertEqual(st_p_learn, 200)
+                self.assertTrue(d_p_learn.get("success"))
+
+                st_p_del, d_p_del = self._request_json(
+                    "POST",
+                    "/api/plugins/delete",
+                    {"id": p_id, "project_path": str(reg)},
+                )
+                self.assertEqual(st_p_del, 200)
+                self.assertTrue(d_p_del.get("success"))
+                self.assertFalse((reg / ".hugur" / "skills" / "proj-helper").exists())
+
+    def test_github_and_team_routine_routes_enforce_registered_workspace_guard(self):
+        with tempfile.TemporaryDirectory() as td_reg, \
+             tempfile.TemporaryDirectory() as td_cf, \
+             tempfile.TemporaryDirectory() as td_unreg:
+            reg = Path(td_reg)
+            cf_dir = Path(td_cf)
+            unreg = Path(td_unreg)
+
+            link_path = reg / "unreg_symlink"
+            symlink_supported = True
+            try:
+                os.symlink(str(unreg), str(link_path), target_is_directory=True)
+            except (OSError, NotImplementedError):
+                symlink_supported = False
+
+            fake_projects = {"active_project": str(reg), "projects": [{"name": "RegApp", "path": str(reg)}]}
+            fake_folder = MagicMock()
+            fake_folder.host_path = str(cf_dir)
+            fake_cf = MagicMock()
+            fake_cf.list_folders.return_value = [fake_folder]
+
+            with patch.object(bridge_server, "load_projects_data", return_value=fake_projects), \
+                 patch.object(bridge_server, "_connected_folders_mgr", fake_cf), \
+                 patch.object(bridge_server.github_tools, "get_git_status_report", return_value={"success": True, "kind": "github"}) as mock_st, \
+                 patch.object(bridge_server.github_tools, "get_github_ci_report", return_value={"success": True, "kind": "github"}) as mock_ci, \
+                 patch.object(bridge_server.github_tools, "get_github_prs_report", return_value={"success": True, "kind": "github"}) as mock_prs, \
+                 patch.object(
+                     bridge_server._office_control,
+                     "check_and_mark_routine_due",
+                     return_value={"allowed": True, "skipped_quiet": False, "routine": {"id": "rt-1"}},
+                 ) as mock_rt, \
+                 patch.object(bridge_server._office_control, "load_routines", return_value=[{"id": "rt-1"}]):
+                bad_paths = [str(unreg)] + ([str(link_path)] if symlink_supported else [])
+                for bad_p in bad_paths:
+                    for ep in ("/api/github/status", "/api/github/ci", "/api/github/prs"):
+                        st_gh, d_gh = self._request_json(
+                            "GET",
+                            f"{ep}?{urllib.parse.urlencode({'project_path': bad_p})}",
+                        )
+                        self.assertEqual(st_gh, 403, f"Expected 403 for {ep} with {bad_p}")
+                        self.assertNotIn(bad_p, json.dumps(d_gh))
+
+                    st_r, d_r = self._request_json(
+                        "POST",
+                        "/api/team/routine",
+                        {"action": "trigger_check", "routine_id": "rt-1", "project_dir": bad_p, "force": True},
+                    )
+                    self.assertEqual(st_r, 403)
+                    self.assertNotIn(bad_p, json.dumps(d_r))
+
+                mock_st.assert_not_called()
+                mock_ci.assert_not_called()
+                mock_prs.assert_not_called()
+                mock_rt.assert_not_called()
+
+                # Positive controls: registered project and connected folder succeed with HTTP 200
+                for good_ws in (reg, cf_dir):
+                    for ep in ("/api/github/status", "/api/github/ci", "/api/github/prs"):
+                        st_ok, d_ok = self._request_json(
+                            "GET",
+                            f"{ep}?{urllib.parse.urlencode({'project_path': str(good_ws)})}",
+                        )
+                        self.assertEqual(st_ok, 200)
+                        self.assertTrue(d_ok.get("success"))
+
+                    st_rt_ok, d_rt_ok = self._request_json(
+                        "POST",
+                        "/api/team/routine",
+                        {"action": "trigger_check", "routine_id": "rt-1", "project_dir": str(good_ws), "force": True},
+                    )
+                    self.assertEqual(st_rt_ok, 200)
+                    self.assertTrue(d_rt_ok.get("success"))
+
+                # Omitted project_dir on trigger_check preserves workspace-optional routine checks
+                st_rt_none, d_rt_none = self._request_json(
+                    "POST",
+                    "/api/team/routine",
+                    {"action": "trigger_check", "routine_id": "rt-1", "force": True},
+                )
+                self.assertEqual(st_rt_none, 200)
+                self.assertTrue(d_rt_none.get("success"))
+
 
 class TestBridgeRouteSecurityAudit(unittest.TestCase):
     """CI route-coverage audit: ensures security-sensitive /api/* routes have auth and automated guard tests."""
@@ -2157,6 +2598,20 @@ class TestBridgeRouteSecurityAudit(unittest.TestCase):
         ("POST", "/api/projects/validate_path"),
         ("POST", "/api/desktop/open_preview"),
         ("POST", "/api/antigravity/run"),
+        ("GET", "/api/graph/overview"),
+        ("POST", "/api/graph/query"),
+        ("POST", "/api/graph/affected"),
+        ("POST", "/api/graph/reflect"),
+        ("POST", "/api/mcp_apps/call"),
+        ("GET", "/api/skills/read"),
+        ("POST", "/api/plugins/delete"),
+        ("POST", "/api/skills/save_distilled"),
+        ("POST", "/api/skills/update"),
+        ("POST", "/api/skills/learn_from_chat"),
+        ("GET", "/api/github/status"),
+        ("GET", "/api/github/ci"),
+        ("GET", "/api/github/prs"),
+        ("POST", "/api/team/routine"),
     }
 
     SENSITIVE_PREFIXES = (
