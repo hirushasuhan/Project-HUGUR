@@ -220,13 +220,26 @@ class TestMasterRulesetAndDocs(unittest.TestCase):
         includes = set(data["conditions"]["ref_name"]["include"])
         self.assertIn("refs/heads/master", includes)
         self.assertIn("refs/heads/build-stage", includes)
-        self.assertEqual(data["bypass_actors"], [])
+        self.assertEqual(
+            data["bypass_actors"],
+            [
+                {
+                    "actor_id": 5,
+                    "actor_type": "RepositoryRole",
+                    "bypass_mode": "pull_request",
+                }
+            ],
+        )
 
         rules_by_type = {rule["type"]: rule for rule in data["rules"]}
         self.assertIn("deletion", rules_by_type)
         self.assertIn("non_fast_forward", rules_by_type)
         self.assertIn("pull_request", rules_by_type)
         self.assertIn("required_status_checks", rules_by_type)
+
+        pr_params = rules_by_type["pull_request"]["parameters"]
+        self.assertTrue(pr_params["require_code_owner_review"])
+        self.assertEqual(pr_params["required_approving_review_count"], 0)
 
         status_params = rules_by_type["required_status_checks"]["parameters"]
         self.assertTrue(status_params["strict_required_status_checks_policy"])

@@ -112,12 +112,14 @@ Look for issues tagged `good first issue` or `help wanted`, or propose improveme
 5. Wait for the required `ci-gate` status check (aggregating `python-research`, `rust-core`, `linux-portability`, and `packaging-ci`) to pass on the latest head commit.
 
 ### Protected Branch Ruleset Policy (`master` and `build-stage`)
-The repository enforces a GitHub Repository Ruleset (tracked in `.github/rulesets/master-ci-gate.json`) targeting `master` and `build-stage`:
-- **Pull requests required:** Direct pushes, force pushes, and branch deletions are blocked.
-- **Required status check (`ci-gate`):** Merges stay blocked when `ci-gate` fails, is pending, or has zero check runs on the head commit.
+The repository tracks a GitHub Repository Ruleset in `.github/rulesets/master-ci-gate.json` targeting `master` and `build-stage`:
+- **Pull requests and code-owner review required:** Direct pushes, force pushes, and branch deletions are blocked, and `require_code_owner_review` is set to `true` so external or automated pull requests modifying any security boundary in `.github/CODEOWNERS` require approval from `@hirushasuhan`.
+- **Required status check (`ci-gate`):** Merges stay blocked when `ci-gate` (aggregating `python-lint`, `trust-root-guard`, `codeowners-parity`, `python-research`, `rust-core`, `linux-portability`, and `packaging-ci`) fails, is pending, or has zero check runs on the head commit.
 - **Strict up-to-date branch enforcement:** After another pull request merges to `master`, open pull requests must update with the latest `master` head and pass a fresh `ci-gate` run before merging.
-- **Administrator enforcement and break-glass policy:** `bypass_actors` is empty so the ruleset applies to repository administrators as well as contributors. Any emergency break-glass override requires temporarily editing the ruleset in GitHub Settings and documenting the incident, commit SHA, and follow-up PR.
-- **Applying or auditing the ruleset:** Repository maintainers can import `.github/rulesets/master-ci-gate.json` directly under **Settings -> Rules -> Rulesets -> New ruleset -> Import a ruleset**.
+- **Solo-maintainer admin bypass policy:** `required_approving_review_count` remains `0` (aligned with team size) and `bypass_actors` explicitly authorizes Repository Admins (`actor_type: "RepositoryRole"`, `actor_id: 5`, `bypass_mode: "pull_request"`) so `@hirushasuhan` can merge self-authored pull requests after CI passes without waiting for a nonexistent second reviewer, while external and automated pull requests still require code-owner approval.
+- **Activating or auditing the live ruleset (repository administrator required):** Importing or activating the ruleset requires repository administrator permissions in GitHub outside Git commits:
+  1. In GitHub, open **Settings -> Rules -> Rulesets -> New ruleset -> Import a ruleset** and select `.github/rulesets/master-ci-gate.json` (or apply via CLI: `gh api --method POST repos/hirushasuhan/Project-HUGUR/rulesets --input .github/rulesets/master-ci-gate.json`).
+  2. Verify activation with `gh api repos/hirushasuhan/Project-HUGUR/rulesets` and confirm enforcement is `active` for `master` and `build-stage` with `require_code_owner_review: true`.
 
 ---
 

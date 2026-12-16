@@ -128,6 +128,27 @@ jobs:
             --base "${{ github.event.pull_request.base.sha }}" \
             --head "${{ github.event.pull_request.head.sha }}"
 
+  codeowners-parity:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'  # Pinned CI Python runtime (Finding DZ)
+
+      - name: Run CODEOWNERS Parity Gate Unit Tests (Negative Controls)
+        run: |
+          python tools/test_check_codeowners_parity.py -v
+
+      - name: Verify CODEOWNERS Security-Boundary Parity
+        run: |
+          python tools/check_codeowners_parity.py
+
   python-research:
     runs-on: windows-latest
     timeout-minutes: 30
@@ -668,7 +689,7 @@ jobs:
   ci-gate:
     name: ci-gate
     runs-on: ubuntu-latest
-    needs: [python-lint, release-preflight, trust-root-guard, threat-model-sync, python-research, rust-core, linux-portability, packaging-ci]
+    needs: [python-lint, release-preflight, trust-root-guard, threat-model-sync, codeowners-parity, python-research, rust-core, linux-portability, packaging-ci]
     if: always()
     steps:
       - name: Verify all required CI jobs succeeded
