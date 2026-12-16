@@ -13812,6 +13812,28 @@ function setColorMode(mode, save = true) {
   }
 }
 
+let currentMotionMode = "auto"; // "auto" | "reduce" | "full"
+
+function setMotionMode(mode, save = true) {
+  const normalized = (mode === "reduce" || mode === "full" || mode === "auto") ? mode : "auto";
+  currentMotionMode = normalized;
+  let reduced = false;
+  if (normalized === "reduce") {
+    reduced = true;
+  } else if (normalized === "auto") {
+    reduced = Boolean(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+  }
+
+  document.documentElement.setAttribute("data-reduced-motion", reduced ? "true" : "false");
+
+  const radio = document.querySelector(`input[name="setting-motion-mode"][value="${normalized}"]`);
+  if (radio) radio.checked = true;
+
+  if (save) {
+    localStorage.setItem("pai_reduced_motion", normalized);
+  }
+}
+
 // 11. Settings & Appearance View
 function setupSettings() {
   const btnThemeModeToggle = document.getElementById("btn-theme-mode-toggle");
@@ -13834,6 +13856,14 @@ function setupSettings() {
     });
   });
 
+  document.querySelectorAll('input[name="setting-motion-mode"]').forEach((r) => {
+    r.addEventListener("change", (e) => {
+      setMotionMode(e.target.value);
+      const labels = { auto: "Follow System OS", reduce: "Reduced Motion", full: "Full Motion" };
+      showToast(`Motion preference set to ${labels[e.target.value] || e.target.value}`, "info");
+    });
+  });
+
   try {
     window.matchMedia("(prefers-color-scheme: light)").addEventListener("change", (e) => {
       if (currentColorMode === "auto") {
@@ -13842,13 +13872,23 @@ function setupSettings() {
     });
   } catch (_) {}
 
+  try {
+    window.matchMedia("(prefers-reduced-motion: reduce)").addEventListener("change", () => {
+      if (currentMotionMode === "auto") {
+        setMotionMode("auto", false);
+      }
+    });
+  } catch (_) {}
+
   btnResetSettings?.addEventListener("click", () => {
     if (settingFontFamily) settingFontFamily.value = "jetbrains";
     if (settingFontSize) settingFontSize.value = "13px";
     setColorMode("dark");
+    setMotionMode("auto");
     applySettings({ font: "jetbrains", size: "13px" });
     localStorage.removeItem("pai_settings");
     localStorage.removeItem("pai_color_mode");
+    localStorage.removeItem("pai_reduced_motion");
     showToast("Settings reset to defaults", "info");
   });
 
@@ -13856,10 +13896,12 @@ function setupSettings() {
     const font = settingFontFamily ? settingFontFamily.value : "jetbrains";
     const size = settingFontSize ? settingFontSize.value : "13px";
     const colorMode = document.querySelector('input[name="setting-color-mode"]:checked')?.value || currentColorMode;
+    const motionMode = document.querySelector('input[name="setting-motion-mode"]:checked')?.value || currentMotionMode;
     const closeBehavior = document.querySelector('input[name="setting-close-behavior"]:checked')?.value || "tray";
     const notifyComplete = document.getElementById("setting-notify-complete") ? document.getElementById("setting-notify-complete").checked : true;
 
     setColorMode(colorMode);
+    setMotionMode(motionMode);
     applySettings({ font, size });
     localStorage.setItem("pai_settings", JSON.stringify({ font, size }));
     localStorage.setItem("pai_close_behavior", closeBehavior);
@@ -13907,6 +13949,9 @@ function applyStoredSettings() {
     document.body.classList.remove("theme-pai-cyber", "theme-electric-cyan", "theme-neon-purple", "theme-monokai-matrix");
     const savedColorMode = localStorage.getItem("pai_color_mode") || "dark";
     setColorMode(savedColorMode, false);
+
+    const savedMotionMode = localStorage.getItem("pai_reduced_motion") || "auto";
+    setMotionMode(savedMotionMode, false);
 
     const stored = localStorage.getItem("pai_settings");
     if (stored) {
