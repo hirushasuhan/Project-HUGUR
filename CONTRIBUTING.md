@@ -18,6 +18,9 @@ git clone https://github.com/hirushasuhan/Project-HUGUR.git
 cd Project-HUGUR
 .\install.bat
 hugur doctor --skip-smoke
+pip install ruff==0.17.6 pre-commit
+pre-commit install
+git config blame.ignoreRevsFile .git-blame-ignore-revs
 ```
 
 ---
@@ -48,6 +51,13 @@ All pull requests are expected to satisfy the repository architectural invariant
 
 ## 3. Running Verification Suites Before Submitting a PR
 
+### Python Lint, Formatting & Pre-Commit (from Repository Root)
+```powershell
+ruff check .
+ruff format --check .
+pre-commit run --all-files
+```
+
 ### Python Research & Policy Suites
 ```powershell
 cd research
@@ -73,13 +83,15 @@ python tools/check_pins.py
 python tools/test_shadow_ba_gate.py
 ```
 
-### Enforced CI Merge Gate (`Windows CI` / `ci-gate`)
-Local verification suites supplement—and do not replace—the automated GitHub Actions pipeline in `.github/workflows/windows-ci.yml`:
-- Every pull request targeting `master` or `build-stage` executes four required upstream jobs: `python-research`, `rust-core`, `linux-portability`, and `packaging-ci`.
-- The `ci-gate` aggregator job (`runs-on: ubuntu-latest`, `if: always()`) depends on all four upstream jobs and exits non-zero if any job fails, cancels, or skips.
+### Enforced CI Merge Gates (`Windows CI` / `ci-gate` and `Desktop CI` / `Desktop CI Gate`)
+Local verification suites supplement—and do not replace—the automated GitHub Actions pipelines in `.github/workflows/windows-ci.yml` and `.github/workflows/desktop-ci.yml`:
+- Every pull request targeting `master` or `build-stage` must pass two required status checks: `ci-gate` (from `.github/workflows/windows-ci.yml`) and `Desktop CI Gate` (from `.github/workflows/desktop-ci.yml`).
+- `ci-gate` (`runs-on: ubuntu-latest`, `if: always()`) aggregates all upstream jobs in `.github/workflows/windows-ci.yml`, including `python-lint`, `trust-root-guard` (which also executes `tools/test_ci_gate_workflow.py` and `tools/test_check_ruleset_drift.py`), `threat-model-sync`, `python-research`, `rust-core`, `linux-portability`, and `packaging-ci`.
+- On `pull_request` events, `ci-gate` requires `threat-model-sync` to return `success` (it may return `skipped` only on `push` or `workflow_call` events).
+- `Desktop CI Gate` (`desktop-ci-gate`, `runs-on: ubuntu-latest`, `if: always()`) runs on every pull request and push targeting `master` or `build-stage`, evaluating path filters via `changes` and enforcing `desktop-build` (`Desktop Build (Reusable)`), `desktop-checks` (`Desktop Rust Lint & Unit Tests`), and `desktop-frontend-and-config` (`OpenUI Bundle & Tauri Config Validation`) whenever desktop-relevant paths change (and skipping heavy desktop jobs cleanly with exit `0` when no desktop paths change).
 - The informational live-network step in `python-research` remains `continue-on-error: true` so external network outages do not block unrelated merges.
 - Workflow concurrency automatically cancels superseded in-progress runs for older commits on the same pull request while preserving in-progress runs on `master` and `build-stage`.
-- Any new CI job added to `.github/workflows/windows-ci.yml` must be registered in `ci-gate`'s `needs` list so it is enforced without editing GitHub Ruleset check names.
+- Any new CI job added to `.github/workflows/windows-ci.yml` or `.github/workflows/desktop-ci.yml` must be registered in its respective gate's `needs` list (`ci-gate` or `Desktop CI Gate`) so it is enforced without editing GitHub Ruleset check names.
 
 ---
 
@@ -99,15 +111,17 @@ Look for issues tagged `good first issue` or `help wanted`, or propose improveme
 2. Keep commits focused and descriptive using Conventional Commit prefixes (`feat:`, `fix:`, `docs:`, `security:`, `test:`).
 3. Verify all relevant Python, Rust, claims-lint, and secret checks pass locally.
 4. Open a Pull Request targeting `master` and complete every item in `.github/PULL_REQUEST_TEMPLATE.md`.
-5. Wait for the required `ci-gate` status check (aggregating `python-research`, `rust-core`, `linux-portability`, and `packaging-ci`) to pass on the latest head commit.
+5. Wait for both required status checks—`ci-gate` (aggregating `python-research`, `rust-core`, `linux-portability`, `packaging-ci`, `python-lint`, `trust-root-guard`, and `threat-model-sync`) and `Desktop CI Gate` (aggregating `changes`, `desktop-build`, `desktop-checks`, and `desktop-frontend-and-config`)—to pass on the latest head commit.
 
 ### Protected Branch Ruleset Policy (`master` and `build-stage`)
-The repository enforces a GitHub Repository Ruleset (tracked in `.github/rulesets/master-ci-gate.json`) targeting `master` and `build-stage`:
+The repository tracks its protected-branch specification in `.github/rulesets/master-ci-gate.json` targeting `master` and `build-stage`:
 - **Pull requests required:** Direct pushes, force pushes, and branch deletions are blocked.
-- **Required status check (`ci-gate`):** Merges stay blocked when `ci-gate` fails, is pending, or has zero check runs on the head commit.
-- **Strict up-to-date branch enforcement:** After another pull request merges to `master`, open pull requests must update with the latest `master` head and pass a fresh `ci-gate` run before merging.
-- **Administrator enforcement and break-glass policy:** `bypass_actors` is empty so the ruleset applies to repository administrators as well as contributors. Any emergency break-glass override requires temporarily editing the ruleset in GitHub Settings and documenting the incident, commit SHA, and follow-up PR.
-- **Applying or auditing the ruleset:** Repository maintainers can import `.github/rulesets/master-ci-gate.json` directly under **Settings -> Rules -> Rulesets -> New ruleset -> Import a ruleset**.
+- **Required status checks (`ci-gate` and `Desktop CI Gate`):** Merges stay blocked when either `ci-gate` or `Desktop CI Gate` fails, is pending, or has zero check runs on the head commit.
+- **Strict up-to-date branch enforcement:** After another pull request merges to `master` or `build-stage`, open pull requests must update with the latest base branch head and pass fresh `ci-gate` and `Desktop CI Gate` runs before merging.
+- **CODEOWNERS review policy (`require_code_owner_review` and `dismiss_stale_reviews_on_push`):** Pull requests modifying paths in `.github/CODEOWNERS` (trust-root and CI governance files) require approving code-owner review, and new pushes dismiss stale approvals. Because GitHub blocks pull request authors from approving their own pull requests, maintainers must ensure `.github/CODEOWNERS` includes a second reviewer or team for governance paths before activating `require_code_owner_review: true` with empty `bypass_actors` so solo maintainers are not deadlocked.
+- **Administrator enforcement and break-glass policy:** `bypass_actors` is empty so the ruleset applies to repository administrators as well as contributors, and legacy `non_admins` branch protection on `master` must be removed so no stale context list remains active. Any emergency break-glass override requires temporarily editing the ruleset in GitHub Settings and documenting the incident, commit SHA, and follow-up PR.
+- **Applying the ruleset and removing legacy protection:** Repository maintainers can import `.github/rulesets/master-ci-gate.json` under **Settings -> Rules -> Rulesets -> New ruleset -> Import a ruleset** (or via `gh api --method POST repos/hirushasuhan/Project-HUGUR/rulesets --input .github/rulesets/master-ci-gate.json`) and remove legacy branch protection on `master` (`gh api --method DELETE repos/hirushasuhan/Project-HUGUR/branches/master/protection`).
+- **Scheduled read-only drift audit:** `.github/workflows/ruleset-drift-audit.yml` runs on a daily schedule and via `workflow_dispatch` using `tools/check_ruleset_drift.py` and a minimal read-only `RULESET_AUDIT_TOKEN` secret (`Administration: Read-only` only, never mutating live settings) to detect any divergence from `.github/rulesets/master-ci-gate.json`.
 
 ---
 

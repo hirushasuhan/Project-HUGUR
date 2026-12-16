@@ -31,27 +31,29 @@ if str(REPO_ROOT) not in sys.path:
 if str(RESEARCH_DIR) not in sys.path:
     sys.path.insert(0, str(RESEARCH_DIR))
 
-import desktop.bridge_server as bridge_server
-from desktop.bridge_server import PAI_BRIDGE_TOKEN, PAIBridgeHandler
+import desktop.bridge_server as bridge_server  # noqa: E402
+from desktop.bridge_server import PAI_BRIDGE_TOKEN, PAIBridgeHandler  # noqa: E402
 
-EXPECTED_ASSISTANT_KEYS = frozenset({
-    "role",
-    "text",
-    "thinking",
-    "grounding",
-    "factcheck",
-    "applied_skills",
-    "summoned_agents",
-    "learned_skill",
-    "workflow_worthy",
-    "topic_id",
-    "workspace_attached",
-    "model",
-    "openui_profile",
-    "inference_telemetry",
-    "context_telemetry",
-    "timestamp",
-})
+EXPECTED_ASSISTANT_KEYS = frozenset(
+    {
+        "role",
+        "text",
+        "thinking",
+        "grounding",
+        "factcheck",
+        "applied_skills",
+        "summoned_agents",
+        "learned_skill",
+        "workflow_worthy",
+        "topic_id",
+        "workspace_attached",
+        "model",
+        "openui_profile",
+        "inference_telemetry",
+        "context_telemetry",
+        "timestamp",
+    }
+)
 
 
 def _make_rich_pipeline_result(**overrides: Any) -> Dict[str, Any]:
@@ -59,8 +61,15 @@ def _make_rich_pipeline_result(**overrides: Any) -> Dict[str, Any]:
         "success": True,
         "response": "Use a partial composite index on pending orders.",
         "thinking": "Evaluating selectivity and write amplification.",
-        "grounding": [{"title": "PostgreSQL Docs", "url": "https://www.postgresql.org/docs/"}],
-        "factcheck": {"claims": [], "report": "verified", "score": 0.95, "fidelity": 95},
+        "grounding": [
+            {"title": "PostgreSQL Docs", "url": "https://www.postgresql.org/docs/"}
+        ],
+        "factcheck": {
+            "claims": [],
+            "report": "verified",
+            "score": 0.95,
+            "fidelity": 95,
+        },
         "applied_skills": ["sql-tuning"],
         "summoned_agents": [{"slug": "backend-architect", "name": "Backend Architect"}],
         "learned_skill": {"name": "partial-index-pattern", "status": "candidate"},
@@ -73,7 +82,11 @@ def _make_rich_pipeline_result(**overrides: Any) -> Dict[str, Any]:
         },
         "model": "qwen2.5-coder:7b",
         "openui_profile": "compact",
-        "inference_telemetry": {"tokens_per_sec": 42.5, "ttft_ms": 310, "completion_tokens": 128},
+        "inference_telemetry": {
+            "tokens_per_sec": 42.5,
+            "ttft_ms": 310,
+            "completion_tokens": 128,
+        },
         "context_telemetry": {"used_tokens": 2048, "num_ctx": 8192, "fill_pct": 25.0},
     }
     res.update(overrides)
@@ -119,7 +132,9 @@ class TestChatTurnPersistenceParity(unittest.TestCase):
         except urllib.error.HTTPError as err:
             return err.code, json.loads(err.read().decode("utf-8"))
 
-    def _wait_for_job_terminal(self, task_id: str, timeout: float = 5.0) -> Dict[str, Any]:
+    def _wait_for_job_terminal(
+        self, task_id: str, timeout: float = 5.0
+    ) -> Dict[str, Any]:
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             job = bridge_server._chat_job_manager.get_job(task_id)
@@ -128,7 +143,9 @@ class TestChatTurnPersistenceParity(unittest.TestCase):
             time.sleep(0.02)
         self.fail(f"Timed out waiting for chat job {task_id} to reach terminal state")
 
-    def test_chat_and_chat_submit_persist_identical_14_key_assistant_rec_and_dag_meta(self) -> None:
+    def test_chat_and_chat_submit_persist_identical_14_key_assistant_rec_and_dag_meta(
+        self,
+    ) -> None:
         captured: List[Tuple[str, Dict[str, Any], Dict[str, Any], Dict[str, Any]]] = []
         real_save = bridge_server._chat_job_manager.save_turn_to_session_disk
 
@@ -141,16 +158,18 @@ class TestChatTurnPersistenceParity(unittest.TestCase):
             topic_id: str = "",
             regenerate: bool = False,
         ) -> Dict[str, Any]:
-            captured.append((
-                session_id,
-                copy.deepcopy(user_record),
-                copy.deepcopy(assistant_record),
-                {
-                    "parent_turn_id": parent_turn_id,
-                    "topic_id": topic_id,
-                    "regenerate": regenerate,
-                },
-            ))
+            captured.append(
+                (
+                    session_id,
+                    copy.deepcopy(user_record),
+                    copy.deepcopy(assistant_record),
+                    {
+                        "parent_turn_id": parent_turn_id,
+                        "topic_id": topic_id,
+                        "regenerate": regenerate,
+                    },
+                )
+            )
             return real_save(
                 session_id,
                 user_record,
@@ -160,24 +179,40 @@ class TestChatTurnPersistenceParity(unittest.TestCase):
                 regenerate=regenerate,
             )
 
-        def fake_pipeline(self_handler: PAIBridgeHandler, body: Dict[str, Any], task_id: Optional[str] = None) -> Dict[str, Any]:
+        def fake_pipeline(
+            self_handler: PAIBridgeHandler,
+            body: Dict[str, Any],
+            task_id: Optional[str] = None,
+        ) -> Dict[str, Any]:
             return _make_rich_pipeline_result()
 
         with (
-            mock.patch.object(PAIBridgeHandler, "_execute_chat_pipeline_sync", new=fake_pipeline),
-            mock.patch.object(bridge_server._chat_job_manager, "save_turn_to_session_disk", side_effect=spy_save),
+            mock.patch.object(
+                PAIBridgeHandler, "_execute_chat_pipeline_sync", new=fake_pipeline
+            ),
+            mock.patch.object(
+                bridge_server._chat_job_manager,
+                "save_turn_to_session_disk",
+                side_effect=spy_save,
+            ),
             mock.patch.object(bridge_server.time, "strftime", return_value="10:15 AM"),
         ):
             status_sync, res_sync = self._post_json(
                 "/api/chat",
-                {"session_id": "parity_sync_sess", "prompt": "How to optimize pending orders query?"},
+                {
+                    "session_id": "parity_sync_sess",
+                    "prompt": "How to optimize pending orders query?",
+                },
             )
             self.assertEqual(status_sync, 200)
             self.assertTrue(res_sync["success"])
 
             status_submit, submit_ack = self._post_json(
                 "/api/chat/submit",
-                {"session_id": "parity_submit_sess", "prompt": "How to optimize pending orders query?"},
+                {
+                    "session_id": "parity_submit_sess",
+                    "prompt": "How to optimize pending orders query?",
+                },
             )
             self.assertEqual(status_submit, 200)
             self.assertTrue(submit_ack["success"])
@@ -217,13 +252,25 @@ class TestChatTurnPersistenceParity(unittest.TestCase):
             self.assertIsInstance(payload["topic_routing"].get("branches"), list)
             self.assertEqual(len(payload["topic_routing"]["branches"]), 1)
 
-    def test_empty_session_id_skipped_in_chat_but_generated_in_chat_submit(self) -> None:
-        def fake_pipeline(self_handler: PAIBridgeHandler, body: Dict[str, Any], task_id: Optional[str] = None) -> Dict[str, Any]:
+    def test_empty_session_id_skipped_in_chat_but_generated_in_chat_submit(
+        self,
+    ) -> None:
+        def fake_pipeline(
+            self_handler: PAIBridgeHandler,
+            body: Dict[str, Any],
+            task_id: Optional[str] = None,
+        ) -> Dict[str, Any]:
             return _make_rich_pipeline_result()
 
         with (
-            mock.patch.object(PAIBridgeHandler, "_execute_chat_pipeline_sync", new=fake_pipeline),
-            mock.patch.object(bridge_server._chat_job_manager, "save_turn_to_session_disk", return_value={}) as mock_save,
+            mock.patch.object(
+                PAIBridgeHandler, "_execute_chat_pipeline_sync", new=fake_pipeline
+            ),
+            mock.patch.object(
+                bridge_server._chat_job_manager,
+                "save_turn_to_session_disk",
+                return_value={},
+            ) as mock_save,
         ):
             status_sync, res_sync = self._post_json(
                 "/api/chat",
@@ -266,18 +313,34 @@ class TestChatTurnPersistenceParity(unittest.TestCase):
             return res
 
         with (
-            mock.patch.object(PAIBridgeHandler, "_execute_chat_pipeline_sync", new=fake_pipeline_no_model),
-            mock.patch.object(bridge_server._chat_job_manager, "save_turn_to_session_disk", side_effect=spy_save),
+            mock.patch.object(
+                PAIBridgeHandler,
+                "_execute_chat_pipeline_sync",
+                new=fake_pipeline_no_model,
+            ),
+            mock.patch.object(
+                bridge_server._chat_job_manager,
+                "save_turn_to_session_disk",
+                side_effect=spy_save,
+            ),
         ):
             status_sync, _ = self._post_json(
                 "/api/chat",
-                {"session_id": "model_sync_sess", "prompt": "Hello", "model": "requested-model:7b"},
+                {
+                    "session_id": "model_sync_sess",
+                    "prompt": "Hello",
+                    "model": "requested-model:7b",
+                },
             )
             self.assertEqual(status_sync, 200)
 
             status_submit, submit_ack = self._post_json(
                 "/api/chat/submit",
-                {"session_id": "model_submit_sess", "prompt": "Hello", "model": "requested-model:7b"},
+                {
+                    "session_id": "model_submit_sess",
+                    "prompt": "Hello",
+                    "model": "requested-model:7b",
+                },
             )
             self.assertEqual(status_submit, 200)
             job = self._wait_for_job_terminal(submit_ack["task_id"])
@@ -286,7 +349,9 @@ class TestChatTurnPersistenceParity(unittest.TestCase):
         # _handle_chat uses default fallback_model="", _handle_chat_submit passes fallback_model=model
         self.assertEqual(captured_models, ["", "requested-model:7b"])
 
-    def test_body_topic_id_override_explicit_parent_turn_id_and_missing_topic_routing(self) -> None:
+    def test_body_topic_id_override_explicit_parent_turn_id_and_missing_topic_routing(
+        self,
+    ) -> None:
         fake_dag_meta = {
             "topic_id": "body_topic_override",
             "user_turn_id": "turn_u_1",
@@ -356,8 +421,14 @@ class TestChatTurnPersistenceParity(unittest.TestCase):
             return {"success": False, "error": "Simulated pipeline failure"}
 
         with (
-            mock.patch.object(PAIBridgeHandler, "_execute_chat_pipeline_sync", new=fake_failed_pipeline),
-            mock.patch.object(bridge_server._chat_job_manager, "save_turn_to_session_disk") as mock_save,
+            mock.patch.object(
+                PAIBridgeHandler,
+                "_execute_chat_pipeline_sync",
+                new=fake_failed_pipeline,
+            ),
+            mock.patch.object(
+                bridge_server._chat_job_manager, "save_turn_to_session_disk"
+            ) as mock_save,
         ):
             status_sync, res_sync = self._post_json(
                 "/api/chat",
