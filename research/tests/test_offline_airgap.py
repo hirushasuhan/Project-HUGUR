@@ -409,6 +409,8 @@ class TestOfflineAirGapDirect(unittest.TestCase):
                 self.assertEqual(status, 200)
                 _, kwargs = mock_open.call_args
                 self.assertTrue(kwargs.get("allow_loopback"))
+                self.assertTrue(kwargs.get("redirect_allow_loopback"))
+                self.assertEqual(kwargs.get("allowed_loopback_ports"), (11434, 3001))
                 self.assertFalse(kwargs.get("redirect_allow_private"))
 
             with patch.object(
@@ -422,6 +424,10 @@ class TestOfflineAirGapDirect(unittest.TestCase):
                 self.assertTrue(ok_probe)
                 _, probe_kwargs = mock_probe_open.call_args
                 self.assertTrue(probe_kwargs.get("allow_loopback"))
+                self.assertTrue(probe_kwargs.get("redirect_allow_loopback"))
+                self.assertEqual(
+                    probe_kwargs.get("allowed_loopback_ports"), (11434, 3001)
+                )
                 self.assertFalse(probe_kwargs.get("redirect_allow_private"))
 
             mock_dns.assert_not_called()
