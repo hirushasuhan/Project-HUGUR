@@ -13,10 +13,10 @@ Implements:
 from __future__ import annotations
 
 import html
-from html.parser import HTMLParser
 import json
 import re
 from dataclasses import asdict, dataclass, field
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import urlparse
@@ -30,6 +30,18 @@ else:
 MCP_APP_MIME = "text/html;profile=mcp-app"
 MAX_RESOURCE_BYTES = 10 * 1024 * 1024
 _UI_URI_RE = re.compile(r"^ui://[a-z0-9][a-z0-9\-_]*/[a-z0-9][a-z0-9\-_/.]*$", re.IGNORECASE)
+_ALLOWED_CSP_SCHEMES = frozenset({"http", "https", "ws", "wss"})
+_ALLOWED_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost"})
+_FORBIDDEN_CSP_DOMAIN_CHARS = frozenset({";", ",", "'", '"', "\\", "*", "@", "?", "#"})
+_CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
+DEFAULT_CSP_HEADER = (
+    "default-src 'none'; "
+    "script-src 'unsafe-inline'; "
+    "style-src 'unsafe-inline'; "
+    "img-src 'self' data:; "
+    "connect-src 'none'; "
+    "frame-src 'none';"
+)
 
 
 @dataclass
@@ -66,42 +78,60 @@ class McpUiResource:
         }
 
 
-_CSP_FORBIDDEN_CHARS_RE = re.compile(r"[\s;,\"'<>\\]|[\x00-\x1f\x7f]")
-_LOOPBACK_ORIGIN_RE = re.compile(
-    r"\A(https?)://(127\.0\.0\.1|localhost)(?::([1-9][0-9]{0,4}))?\Z",
-    re.IGNORECASE,
-)
+def normalize_loopback_csp_origin(domain: Any) -> str:
+    """Validates and normalizes a CSP domain entry to a canonical loopback origin (T50).
 
+    Accepts only http/https/ws/wss schemes (or bare host[:port], normalized to https)
+    for 127.0.0.1 or localhost with optional numeric ports 1..65535 (no leading zeroes).
+    Rejects whitespace, control characters, directive/token delimiters, userinfo, paths,
+    query strings, or fragments.
+    """
+    if not isinstance(domain, str) or not domain:
+        raise ValueError(f"Invalid empty or non-string CSP domain '{domain!r}'.")
+    if any(ch.isspace() for ch in domain) or _CONTROL_CHAR_RE.search(domain):
+        raise ValueError(f"Blocked CSP domain '{domain!r}': whitespace and control characters are not allowed (T50).")
+    if any(ch in _FORBIDDEN_CSP_DOMAIN_CHARS for ch in domain):
+        raise ValueError(f"Blocked CSP domain '{domain!r}': forbidden delimiter or wildcard character (T50).")
 
-def canonicalize_loopback_origin(raw_origin: str) -> str:
-    """Validates and canonicalizes a loopback origin to `scheme://host[:port]` (`T50`)."""
-    if not isinstance(raw_origin, str) or not raw_origin:
-        raise ValueError(f"Blocked empty or non-string CSP origin '{raw_origin}'.")
-    if "*" in raw_origin:
-        raise ValueError(f"Blocked wildcard CSP domain '{raw_origin}'.")
-    if _CSP_FORBIDDEN_CHARS_RE.search(raw_origin):
-        raise ValueError(f"Blocked CSP origin with forbidden characters '{raw_origin}'.")
-    parsed = urlparse(raw_origin)
-    if parsed.scheme.lower() not in ("http", "https"):
-        raise ValueError(f"Blocked CSP origin '{raw_origin}': only http and https schemes are allowed.")
+    candidate = domain if "://" in domain else f"https://{domain}"
+    parsed = urlparse(candidate)
+
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in _ALLOWED_CSP_SCHEMES:
+        raise ValueError(f"Blocked CSP domain '{domain}': unsupported scheme '{parsed.scheme}' (T50).")
     if parsed.username is not None or parsed.password is not None:
-        raise ValueError(f"Blocked CSP origin '{raw_origin}': credentials are not allowed.")
-    if parsed.path or parsed.params or parsed.query or parsed.fragment:
-        raise ValueError(f"Blocked CSP origin '{raw_origin}': paths, queries, and fragments are not allowed.")
-    match = _LOOPBACK_ORIGIN_RE.match(raw_origin)
-    if not match:
-        raise ValueError(
-            f"Blocked external or malformed CSP domain '{raw_origin}' outside local loopback allowlist (T50)."
-        )
-    scheme = match.group(1).lower()
-    host = match.group(2).lower()
-    port_str = match.group(3)
-    if port_str is not None:
-        port = int(port_str)
-        if not (1 <= port <= 65535):
-            raise ValueError(f"Blocked CSP origin '{raw_origin}': port {port} out of range (1..65535).")
-        return f"{scheme}://{host}:{port}"
+        raise ValueError(f"Blocked CSP domain '{domain}': userinfo credentials are not allowed (T50).")
+    if parsed.path != "" or parsed.params != "" or parsed.query != "" or parsed.fragment != "":
+        raise ValueError(f"Blocked CSP domain '{domain}': paths, query strings, and fragments are not allowed (T50).")
+
+    netloc = parsed.netloc
+    if not netloc or "/" in netloc:
+        raise ValueError(f"Blocked CSP domain '{domain}': invalid host/port authority (T50).")
+
+    if ":" in netloc:
+        parts = netloc.split(":")
+        if len(parts) != 2:
+            raise ValueError(f"Blocked CSP domain '{domain}': malformed host:port (T50).")
+        raw_host, port_str = parts
+        if not port_str or not port_str.isascii() or not port_str.isdigit() or port_str.startswith("0"):
+            raise ValueError(f"Blocked CSP domain '{domain}': invalid port '{port_str}' (T50).")
+        port_num = int(port_str)
+        if port_num < 1 or port_num > 65535:
+            raise ValueError(f"Blocked CSP domain '{domain}': port {port_num} out of range 1..65535 (T50).")
+    else:
+        raw_host = netloc
+        port_num = None
+
+    host = raw_host.lower()
+    if host not in _ALLOWED_LOOPBACK_HOSTS or (parsed.hostname or "").lower() != host:
+        raise ValueError(f"Blocked external CSP domain '{domain}' outside local loopback allowlist (T50).")
+
+    if port_num is not None:
+        return f"{scheme}://{host}:{port_num}"
     return f"{scheme}://{host}"
+
+
+canonicalize_loopback_origin = normalize_loopback_csp_origin
 
 
 def validate_ui_resource(res: McpUiResource) -> Tuple[bool, str]:
@@ -115,9 +145,9 @@ def validate_ui_resource(res: McpUiResource) -> Tuple[bool, str]:
         return False, f"MCP App HTML size ({raw_bytes} bytes) violates (0, {MAX_RESOURCE_BYTES}] cap."
     if res.csp.frame_domains:
         return False, "Blocked CSP configuration: external frameDomains are not allowed in sandboxed MCP Apps."
-    for dom in res.csp.connect_domains + res.csp.resource_domains:
+    for dom in list(res.csp.connect_domains) + list(res.csp.resource_domains):
         try:
-            canonicalize_loopback_origin(dom)
+            normalize_loopback_csp_origin(dom)
         except ValueError as exc:
             return False, str(exc)
     return True, ""
@@ -126,98 +156,141 @@ def validate_ui_resource(res: McpUiResource) -> Tuple[bool, str]:
 def build_csp_header(csp: McpAppCspConfig) -> str:
     if csp.frame_domains:
         raise ValueError("Blocked CSP configuration: external frameDomains are not allowed in sandboxed MCP Apps.")
-    canonical_connect = [canonicalize_loopback_origin(dom) for dom in csp.connect_domains]
-    canonical_resource = [canonicalize_loopback_origin(dom) for dom in csp.resource_domains]
-    conn = " ".join(["'none'"] if not canonical_connect else canonical_connect)
-    res_d = " ".join(["'self' data:"] + canonical_resource)
+    norm_connect = [normalize_loopback_csp_origin(dom) for dom in csp.connect_domains]
+    norm_resource = [normalize_loopback_csp_origin(dom) for dom in csp.resource_domains]
+    conn = " ".join(["'none'"] if not norm_connect else norm_connect)
+    res_d = " ".join(["'self' data:"] + norm_resource)
     return (
         "default-src 'none'; "
-        f"script-src 'unsafe-inline'; "
-        f"style-src 'unsafe-inline'; "
+        "script-src 'unsafe-inline'; "
+        "style-src 'unsafe-inline'; "
         f"img-src {res_d}; "
         f"connect-src {conn}; "
         "frame-src 'none';"
     )
 
 
-def _is_csp_meta_attrs(attrs: Sequence[Tuple[str, Optional[str]]]) -> bool:
-    for name, value in attrs:
-        if (name or "").strip().lower() == "http-equiv" and value is not None:
-            norm = value.strip().lower()
-            if "content-security-policy" in norm:
-                return True
+def _is_csp_http_equiv(attrs: Sequence[Tuple[str, Optional[str]]]) -> bool:
+    for attr_name, attr_val in attrs:
+        if (attr_name or "").strip().lower() != "http-equiv":
+            continue
+        decoded = html.unescape(attr_val or "").strip().lower()
+        if (
+            decoded in ("content-security-policy", "content-security-policy-report-only")
+            or "content-security-policy" in decoded
+        ):
+            return True
     return False
 
 
-class _CspMetaHtmlScanner(HTMLParser):
-    """HTMLParser scanner that ignores comments/raw-text elements while locating real CSP meta and head tags."""
+class _CspHtmlScanner(HTMLParser):
+    """Stdlib HTMLParser pass locating real document insertion anchors and CSP meta spans.
+
+    Treats script, style, title, textarea, and legacy raw-text elements as CDATA so fake
+    <head>/<html>/<meta> tags inside comments, raw-text blocks, or attribute values are ignored.
+    """
+
+    CDATA_CONTENT_ELEMENTS = (
+        "script",
+        "style",
+        "title",
+        "textarea",
+        "noscript",
+        "xmp",
+        "iframe",
+        "noembed",
+        "noframes",
+    )
+    _INERT_CONTAINER_ELEMENTS = frozenset({"template", "svg", "math"})
 
     def __init__(self, raw_html: str) -> None:
-        super().__init__(convert_charrefs=True)
-        self._raw_html = raw_html
-        # HTMLParser.updatepos counts '\n' strictly, so compute line starts on '\n' only.
+        super().__init__(convert_charrefs=False)
+        self._raw = raw_html
         self._line_starts: List[int] = [0]
         idx = raw_html.find("\n")
         while idx != -1:
             self._line_starts.append(idx + 1)
             idx = raw_html.find("\n", idx + 1)
+        self._inert_depth = 0
         self.remove_spans: List[Tuple[int, int]] = []
         self.first_head_end: Optional[int] = None
         self.first_html_end: Optional[int] = None
         self.first_doctype_end: Optional[int] = None
 
-    def _current_offset(self) -> int:
+    def _pos_to_index(self) -> int:
         lineno, col = self.getpos()
-        if 1 <= lineno <= len(self._line_starts):
-            return self._line_starts[lineno - 1] + col
-        return len(self._raw_html)
+        line_idx = max(0, min(lineno - 1, len(self._line_starts) - 1))
+        return self._line_starts[line_idx] + col
 
-    def _record_meta_if_csp(self, attrs: Sequence[Tuple[str, Optional[str]]]) -> None:
-        if not _is_csp_meta_attrs(attrs):
-            return
+    def _tag_span(self) -> Optional[Tuple[int, int]]:
         tag_text = self.get_starttag_text()
         if not tag_text:
-            return
-        start = self._current_offset()
+            return None
+        start = self._pos_to_index()
         end = start + len(tag_text)
-        if 0 <= start < end <= len(self._raw_html):
-            self.remove_spans.append((start, end))
+        if end > len(self._raw):
+            return None
+        return start, end
 
-    def handle_starttag(self, tag: str, attrs: List[Tuple[str, Optional[str]]]) -> None:
-        low_tag = tag.lower()
-        if low_tag == "meta":
-            self._record_meta_if_csp(attrs)
+    def _record_tag(self, tag: str, attrs: List[Tuple[str, Optional[str]]], *, is_self_closing: bool) -> None:
+        low = tag.lower()
+        if low in self._INERT_CONTAINER_ELEMENTS:
+            if not is_self_closing:
+                self._inert_depth += 1
             return
-        tag_text = self.get_starttag_text()
-        if not tag_text:
+        if self._inert_depth > 0:
             return
-        end = self._current_offset() + len(tag_text)
-        if low_tag == "head" and self.first_head_end is None:
+        span = self._tag_span()
+        if span is None:
+            return
+        start, end = span
+        if low == "meta" and _is_csp_http_equiv(attrs):
+            self.remove_spans.append((start, end))
+        elif low == "head" and self.first_head_end is None:
             self.first_head_end = end
-        elif low_tag == "html" and self.first_html_end is None:
+        elif low == "html" and self.first_html_end is None:
             self.first_html_end = end
 
+    def handle_starttag(self, tag: str, attrs: List[Tuple[str, Optional[str]]]) -> None:
+        self._record_tag(tag, attrs, is_self_closing=False)
+
     def handle_startendtag(self, tag: str, attrs: List[Tuple[str, Optional[str]]]) -> None:
-        if tag.lower() == "meta":
-            self._record_meta_if_csp(attrs)
+        self._record_tag(tag, attrs, is_self_closing=True)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag.lower() in self._INERT_CONTAINER_ELEMENTS and self._inert_depth > 0:
+            self._inert_depth -= 1
 
     def handle_decl(self, decl: str) -> None:
-        if self.first_doctype_end is None and decl.lstrip().lower().startswith("doctype"):
-            start = self._current_offset()
-            gt_idx = self._raw_html.find(">", start)
-            if gt_idx != -1:
-                self.first_doctype_end = gt_idx + 1
+        if self.first_doctype_end is not None:
+            return
+        if not (decl or "").lstrip().lower().startswith("doctype"):
+            return
+        start = self._pos_to_index()
+        end = start + 2 + len(decl) + 1
+        if end <= len(self._raw) and self._raw[end - 1] == ">":
+            self.first_doctype_end = end
+        else:
+            gt = self._raw.find(">", start)
+            if gt != -1:
+                self.first_doctype_end = gt + 1
 
 
 def inject_csp_meta(html_content: str, csp_header: str) -> str:
     """Strips existing CSP meta tags and injects a single host-controlled CSP meta tag (T50)."""
     raw_html = str(html_content or "")
-    scanner = _CspMetaHtmlScanner(raw_html)
+    raw_policy = csp_header if isinstance(csp_header, str) else ""
+    if not raw_policy.strip() or _CONTROL_CHAR_RE.search(raw_policy):
+        policy = DEFAULT_CSP_HEADER
+    else:
+        policy = raw_policy.strip()
+
+    scanner = _CspHtmlScanner(raw_html)
     scanner.feed(raw_html)
     scanner.close()
 
     escaped_csp = (
-        str(csp_header or "")
+        policy
         .replace("&", "&amp;")
         .replace('"', "&quot;")
         .replace("<", "&lt;")
@@ -225,27 +298,42 @@ def inject_csp_meta(html_content: str, csp_header: str) -> str:
     )
     meta_tag = f'<meta http-equiv="Content-Security-Policy" content="{escaped_csp}" />'
 
-    edits: List[Tuple[int, int, str]] = [(s, e, "") for s, e in scanner.remove_spans]
     if scanner.first_head_end is not None:
-        edits.append((scanner.first_head_end, scanner.first_head_end, f"\n{meta_tag}"))
+        insert_pos = scanner.first_head_end
+        insert_text = f"\n{meta_tag}"
     elif scanner.first_html_end is not None:
-        edits.append((scanner.first_html_end, scanner.first_html_end, f"\n<head>{meta_tag}</head>"))
+        insert_pos = scanner.first_html_end
+        insert_text = f"\n<head>{meta_tag}</head>"
     elif scanner.first_doctype_end is not None:
-        edits.append((scanner.first_doctype_end, scanner.first_doctype_end, f"\n<head>{meta_tag}</head>"))
+        insert_pos = scanner.first_doctype_end
+        insert_text = f"\n<head>{meta_tag}</head>"
     else:
-        edits.append((0, 0, f"<head>{meta_tag}</head>\n"))
+        insert_pos = 0
+        insert_text = f"{meta_tag}\n"
 
-    edits.sort(key=lambda item: (item[0], item[1]))
-    parts: List[str] = []
+    chunks: List[str] = []
     cursor = 0
-    for start, end, replacement in edits:
+    inserted = False
+    for start, end in sorted(scanner.remove_spans):
         if start < cursor:
             continue
-        parts.append(raw_html[cursor:start])
-        parts.append(replacement)
-        cursor = max(cursor, end)
-    parts.append(raw_html[cursor:])
-    return "".join(parts)
+        if not inserted and insert_pos <= start:
+            chunks.append(raw_html[cursor:insert_pos])
+            chunks.append(insert_text)
+            chunks.append(raw_html[insert_pos:start])
+            inserted = True
+        else:
+            chunks.append(raw_html[cursor:start])
+        cursor = end
+
+    if not inserted:
+        chunks.append(raw_html[cursor:insert_pos])
+        chunks.append(insert_text)
+        chunks.append(raw_html[insert_pos:])
+    else:
+        chunks.append(raw_html[cursor:])
+
+    return "".join(chunks)
 
 
 def _thinking_graph_explorer_html() -> str:
