@@ -23,6 +23,7 @@ jobs:
   build-desktop:
     name: Build Desktop Studio (${{ inputs.build-profile }})
     runs-on: windows-latest
+    timeout-minutes: 45
     steps:
       - name: Validate build-profile input
         shell: pwsh

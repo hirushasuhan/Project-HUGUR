@@ -28,6 +28,7 @@ concurrency:
 jobs:
   python-lint:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -53,6 +54,7 @@ jobs:
   release-preflight:
     if: ${{ inputs.run_release_preflight || inputs.release_version != '' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -79,6 +81,7 @@ jobs:
 
   trust-root-guard:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -107,6 +110,7 @@ jobs:
   threat-model-sync:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -668,6 +672,7 @@ jobs:
   ci-gate:
     name: ci-gate
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     needs: [python-lint, release-preflight, trust-root-guard, threat-model-sync, python-research, rust-core, linux-portability, packaging-ci]
     if: always()
     steps:

@@ -94,6 +94,7 @@ jobs:
     name: Build & Publish Release
     needs: [verify, build-desktop]
     runs-on: windows-latest
+    timeout-minutes: 45
     permissions:
       contents: write
     env:
