@@ -4,7 +4,7 @@
 //! - `--conformance <dir>` runner and `--differential <file>` tester (VS2)
 //! - `--telemetry [--json]` native Win32 hardware telemetry inspection (VS3)
 
-#![deny(unsafe_code)]
+#![forbid(unsafe_code)]
 
 use std::env;
 use std::path::{Path, PathBuf};
@@ -25,6 +25,7 @@ fn print_help() {
     println!("                             (defaults to ../research/conformance if omitted)");
     println!("    --differential <FILE>    Run differential fuzz validation dataset from FILE");
     println!("    --bridge, --json-bridge  Run JSON-in/JSON-out IPC bridge reading stdin, writing stdout");
+    println!("    --bridge-stream          Run persistent NDJSON IPC worker reading stdin, writing stdout");
     println!(
         "    --verify-release <DIR>   Verify signed release directory against embedded trust root"
     );
@@ -97,6 +98,7 @@ pub fn run_cli() {
     let mut telemetry_mode = false;
     let mut json_output = false;
     let mut bridge_mode = false;
+    let mut bridge_stream_mode = false;
 
     while i < args.len() {
         match args[i].as_str() {
@@ -110,6 +112,9 @@ pub fn run_cli() {
             }
             "--bridge" | "--json-bridge" => {
                 bridge_mode = true;
+            }
+            "--bridge-stream" => {
+                bridge_stream_mode = true;
             }
             "--telemetry" => {
                 telemetry_mode = true;
@@ -159,6 +164,14 @@ pub fn run_cli() {
             }
         }
         i += 1;
+    }
+
+    if bridge_stream_mode {
+        if let Err(e) = crate::bridge::run_bridge_stream() {
+            eprintln!("Error running bridge stream: {}", e);
+            process::exit(1);
+        }
+        return;
     }
 
     if let Some(ref rel_dir) = verify_release_dir {

@@ -24,6 +24,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "pai-core-ext"
+version = "0.1.0"
+dependencies = [
+ "pai-core",
+ "serde_json",
+]
+
+[[package]]
 name = "proc-macro2"
 version = "1.0.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"

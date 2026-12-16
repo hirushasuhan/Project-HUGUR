@@ -10,20 +10,20 @@ Fails closed if the platform boundary cannot be created or verified.
 
 import os
 import sys
-from typing import Any, Optional, Tuple
+from typing import Optional, Tuple
 
 _DIR = os.path.dirname(os.path.abspath(__file__))
 if _DIR not in sys.path:
     sys.path.insert(0, _DIR)
 
 if sys.platform == "win32":
+    from sandbox_win32 import SandboxResult
     from sandbox_win32 import Win32Sandbox as PlatformSandbox
     from sandbox_win32 import probe_win32_boundary as _probe_boundary
-    from sandbox_win32 import SandboxResult
 elif sys.platform.startswith("linux"):
     from sandbox_linux import LinuxSandbox as PlatformSandbox
-    from sandbox_linux import probe_linux_boundary as _probe_boundary
     from sandbox_linux import SandboxResult
+    from sandbox_linux import probe_linux_boundary as _probe_boundary
 else:
     PlatformSandbox = None
     _probe_boundary = None
@@ -49,15 +49,8 @@ def get_sandbox(
 ):
     """Returns the platform-specific sandbox instance."""
     if PlatformSandbox is None:
-        raise NotImplementedError(f"No sandbox runner available for platform: {sys.platform}")
-    if sys.platform == "win32":
-        return PlatformSandbox(
-            memory_mb=memory_mb,
-            timeout_sec=timeout_sec,
-            scratch_dir=scratch_dir,
-            max_output_bytes=max_output_bytes,
-            extra_writable_dirs=extra_writable_dirs,
-            max_processes=max_processes,
+        raise NotImplementedError(
+            f"No sandbox runner available for platform: {sys.platform}"
         )
     return PlatformSandbox(
         memory_mb=memory_mb,
@@ -65,6 +58,7 @@ def get_sandbox(
         scratch_dir=scratch_dir,
         max_output_bytes=max_output_bytes,
         extra_writable_dirs=extra_writable_dirs,
+        max_processes=max_processes,
     )
 
 
@@ -74,7 +68,10 @@ def probe_system_boundary() -> Tuple[bool, str]:
     Returns (True, message) if boundary containment is verified, or (False, reason) if probe fails.
     """
     if _probe_boundary is None:
-        return False, f"Unsupported operating system for sandbox containment: {sys.platform}"
+        return (
+            False,
+            f"Unsupported operating system for sandbox containment: {sys.platform}",
+        )
     return _probe_boundary()
 
 

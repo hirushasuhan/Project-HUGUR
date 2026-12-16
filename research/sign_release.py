@@ -21,18 +21,26 @@ def _crypto():
     try:
         from cryptography.hazmat.primitives import serialization
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
         return serialization, Ed25519PrivateKey
     except ImportError:
-        sys.exit("signing requires the 'cryptography' package: pip install cryptography")
+        sys.exit(
+            "signing requires the 'cryptography' package: pip install cryptography"
+        )
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     ap.add_argument("--gen-key", metavar="FILE")
     ap.add_argument("--dir")
     ap.add_argument("--version")
     ap.add_argument("--product", default="pai-core")
-    ap.add_argument("--constitution", help="path of the Constitution file whose SHA-256 is pinned in the trust root")
+    ap.add_argument(
+        "--constitution",
+        help="path of the Constitution file whose SHA-256 is pinned in the trust root",
+    )
     ap.add_argument("--key", help="private seed file (hex)")
     a = ap.parse_args(argv)
     serialization, Ed25519PrivateKey = _crypto()
@@ -44,11 +52,17 @@ def main(argv=None) -> int:
         if parent:
             os.makedirs(parent, exist_ok=True)
         k = Ed25519PrivateKey.generate()
-        seed = k.private_bytes(serialization.Encoding.Raw, serialization.PrivateFormat.Raw, serialization.NoEncryption())
+        seed = k.private_bytes(
+            serialization.Encoding.Raw,
+            serialization.PrivateFormat.Raw,
+            serialization.NoEncryption(),
+        )
         fd = os.open(a.gen_key, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "w") as f:
             f.write(seed.hex())
-        pub = k.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+        pub = k.public_key().public_bytes(
+            serialization.Encoding.Raw, serialization.PublicFormat.Raw
+        )
         print("PUBLIC KEY (put in trust.json):", pub.hex())
         return 0
 
