@@ -29,7 +29,6 @@ if str(REPO_ROOT / "tools") not in sys.path:
 
 import check_threat_model_sync as ctms  # noqa: E402
 
-
 COMMIT_21507CD_FILES = [
     "README.md",
     "research/openui_tools.py",
@@ -204,7 +203,9 @@ class TestExemptions(unittest.TestCase):
             self.assertIn("Comment and helper rename only; no boundary change.", out)
             summary_text = summary_file.read_text(encoding="utf-8")
             self.assertIn("Audited Exemption Applied", summary_text)
-            self.assertIn("Comment and helper rename only; no boundary change.", summary_text)
+            self.assertIn(
+                "Comment and helper rename only; no boundary change.", summary_text
+            )
 
     def test_valid_label_plus_reason_in_github_event_json_passes(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -229,7 +230,10 @@ class TestExemptions(unittest.TestCase):
             )
             self.assertEqual(code, 0, out)
             self.assertIn("Typo fix in docstring only.", out)
-            self.assertIn("PR label (threat-model-exempt)", summary_file.read_text(encoding="utf-8"))
+            self.assertIn(
+                "PR label (threat-model-exempt)",
+                summary_file.read_text(encoding="utf-8"),
+            )
 
     def test_negative_control_empty_pr_body_exemption_fails_closed(self) -> None:
         code, out, _ = _run_cli(
@@ -324,9 +328,15 @@ class TestGitDiffAndHeaderSync(unittest.TestCase):
         (repo / "desktop" / "ui").mkdir(parents=True, exist_ok=True)
         (repo / "docs").mkdir(parents=True, exist_ok=True)
 
-        (repo / "research" / "openui_tools.py").write_text("TOOLS = []\n", encoding="utf-8")
-        (repo / "desktop" / "ui" / "style.css").write_text("body { color: #111; }\n", encoding="utf-8")
-        self._write_threat_docs(repo, "2026-12-01", "2026-12-01", "2026-12-01", "Baseline row.")
+        (repo / "research" / "openui_tools.py").write_text(
+            "TOOLS = []\n", encoding="utf-8"
+        )
+        (repo / "desktop" / "ui" / "style.css").write_text(
+            "body { color: #111; }\n", encoding="utf-8"
+        )
+        self._write_threat_docs(
+            repo, "2026-12-01", "2026-12-01", "2026-12-01", "Baseline row."
+        )
 
         self._git(repo, ["add", "."])
         self._git(repo, ["commit", "-m", "initial baseline"])
@@ -372,7 +382,11 @@ class TestGitDiffAndHeaderSync(unittest.TestCase):
                 "TOOLS = ['hugur_diag']\n", encoding="utf-8"
             )
             self._write_threat_docs(
-                repo, "2026-12-12", "2026-12-12", "2026-12-12", "Added hugur_diag boundary note."
+                repo,
+                "2026-12-12",
+                "2026-12-12",
+                "2026-12-12",
+                "Added hugur_diag boundary note.",
             )
             self._git(repo, ["add", "."])
             self._git(repo, ["commit", "-m", "add tool and sync docs"])
@@ -391,7 +405,11 @@ class TestGitDiffAndHeaderSync(unittest.TestCase):
                 "TOOLS = ['hugur_diag']\n", encoding="utf-8"
             )
             self._write_threat_docs(
-                repo, "2026-12-12", "2026-12-12", "2026-12-03", "Added hugur_diag boundary note."
+                repo,
+                "2026-12-12",
+                "2026-12-12",
+                "2026-12-03",
+                "Added hugur_diag boundary note.",
             )
             self._git(repo, ["add", "."])
             self._git(repo, ["commit", "-m", "stale threat model header date"])
@@ -437,7 +455,14 @@ class TestGitDiffAndHeaderSync(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             repo = self._init_temp_repo(tmpdir)
             code, _, err = _run_cli(
-                ["--repo-root", str(repo), "--base", "nonexistent-ref", "--head", "HEAD"]
+                [
+                    "--repo-root",
+                    str(repo),
+                    "--base",
+                    "nonexistent-ref",
+                    "--head",
+                    "HEAD",
+                ]
             )
             self.assertEqual(code, 1)
             self.assertIn("failed closed", err)

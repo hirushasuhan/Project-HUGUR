@@ -93,7 +93,9 @@ def run_jsonrpc_stdio_loop(
         try:
             req = json.loads(raw)
         except json.JSONDecodeError as exc:
-            error_msg = f"Parse error: {exc}" if include_parse_error_detail else "Parse error"
+            error_msg = (
+                f"Parse error: {exc}" if include_parse_error_detail else "Parse error"
+            )
             resp: dict[str, Any] | None = {
                 "jsonrpc": "2.0",
                 "id": None,

@@ -8,11 +8,11 @@ import sys
 import tempfile
 import threading
 import unittest
-from unittest import mock
 import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+from unittest import mock
 
 RESEARCH_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = RESEARCH_DIR.parent
@@ -21,10 +21,10 @@ if str(REPO_ROOT) not in sys.path:
 if str(RESEARCH_DIR) not in sys.path:
     sys.path.insert(0, str(RESEARCH_DIR))
 
-import conversation_dag
-import desktop.bridge_server as bridge_server
-from desktop.bridge_server import ChatJobManager, PAIBridgeHandler, PAI_BRIDGE_TOKEN
+import conversation_dag  # noqa: E402
 
+import desktop.bridge_server as bridge_server  # noqa: E402
+from desktop.bridge_server import PAI_BRIDGE_TOKEN, ChatJobManager, PAIBridgeHandler  # noqa: E402
 
 RICH_ASSISTANT_KEYS = (
     "thinking",
@@ -50,7 +50,12 @@ def _make_rich_assistant_record(text: str, idx: int = 0) -> dict:
         "text": text,
         "thinking": f"Step-by-step reasoning trace #{idx}",
         "grounding": [{"title": f"Doc {idx}", "url": f"https://example.com/{idx}"}],
-        "factcheck": {"claims": [f"claim-{idx}"], "report": "verified", "score": 0.95, "fidelity": 95},
+        "factcheck": {
+            "claims": [f"claim-{idx}"],
+            "report": "verified",
+            "score": 0.95,
+            "fidelity": 95,
+        },
         "applied_skills": [f"skill_{idx}"],
         "summoned_agents": ["researcher"],
         "learned_skill": {"name": f"learned_{idx}", "version": 1},
@@ -64,7 +69,9 @@ def _make_rich_assistant_record(text: str, idx: int = 0) -> dict:
 class TestSessionPersistenceAndLocks(unittest.TestCase):
     """Unit and concurrency tests for ChatJobManager session disk persistence."""
 
-    def test_single_and_multi_turn_save_preserves_all_ten_rich_assistant_keys_with_single_flat_write(self) -> None:
+    def test_single_and_multi_turn_save_preserves_all_ten_rich_assistant_keys_with_single_flat_write(
+        self,
+    ) -> None:
         with tempfile.TemporaryDirectory() as td:
             mgr = ChatJobManager()
             self.addCleanup(mgr.executor.shutdown, wait=False)
@@ -80,10 +87,18 @@ class TestSessionPersistenceAndLocks(unittest.TestCase):
                     flat_replace_count["count"] += 1
                 return real_replace(src, dst)
 
-            user_rec_1 = {"role": "user", "text": "Explain B-Tree indexes", "timestamp": "09:00 PM"}
-            asst_rec_1 = _make_rich_assistant_record("B-Tree indexes maintain sorted keys.", idx=1)
+            user_rec_1 = {
+                "role": "user",
+                "text": "Explain B-Tree indexes",
+                "timestamp": "09:00 PM",
+            }
+            asst_rec_1 = _make_rich_assistant_record(
+                "B-Tree indexes maintain sorted keys.", idx=1
+            )
 
-            with mock.patch.object(bridge_server.os, "replace", side_effect=counting_replace):
+            with mock.patch.object(
+                bridge_server.os, "replace", side_effect=counting_replace
+            ):
                 meta1 = mgr.save_turn_to_session_disk(sid, user_rec_1, asst_rec_1)
 
             # Flat session file must be written exactly once per turn (after DAG save)
@@ -95,14 +110,26 @@ class TestSessionPersistenceAndLocks(unittest.TestCase):
             self.assertEqual(data1["messages"][0]["timestamp"], "09:00 PM")
             saved_asst_1 = data1["messages"][1]
             for key in RICH_ASSISTANT_KEYS:
-                self.assertIn(key, saved_asst_1, f"Missing rich key {key} after first turn")
+                self.assertIn(
+                    key, saved_asst_1, f"Missing rich key {key} after first turn"
+                )
                 self.assertEqual(saved_asst_1[key], asst_rec_1[key])
 
             # Save second turn and ensure first turn's metadata is preserved alongside second turn's metadata
-            user_rec_2 = {"role": "user", "text": "What about write amplification?", "timestamp": "09:01 PM"}
-            asst_rec_2 = _make_rich_assistant_record("More indexes increase write amplification.", idx=2)
-            with mock.patch.object(bridge_server.os, "replace", side_effect=counting_replace):
-                mgr.save_turn_to_session_disk(sid, user_rec_2, asst_rec_2, topic_id=meta1["topic_id"])
+            user_rec_2 = {
+                "role": "user",
+                "text": "What about write amplification?",
+                "timestamp": "09:01 PM",
+            }
+            asst_rec_2 = _make_rich_assistant_record(
+                "More indexes increase write amplification.", idx=2
+            )
+            with mock.patch.object(
+                bridge_server.os, "replace", side_effect=counting_replace
+            ):
+                mgr.save_turn_to_session_disk(
+                    sid, user_rec_2, asst_rec_2, topic_id=meta1["topic_id"]
+                )
 
             self.assertEqual(flat_replace_count["count"], 2)
             data2 = json.loads(flat_path.read_text(encoding="utf-8"))
@@ -111,7 +138,9 @@ class TestSessionPersistenceAndLocks(unittest.TestCase):
                 for key in RICH_ASSISTANT_KEYS:
                     self.assertEqual(data2["messages"][idx_msg][key], expected[key])
 
-    def test_sync_flat_session_fallback_matches_legacy_messages_without_turn_id(self) -> None:
+    def test_sync_flat_session_fallback_matches_legacy_messages_without_turn_id(
+        self,
+    ) -> None:
         with tempfile.TemporaryDirectory() as td:
             mgr = ChatJobManager()
             self.addCleanup(mgr.executor.shutdown, wait=False)
@@ -120,14 +149,20 @@ class TestSessionPersistenceAndLocks(unittest.TestCase):
             flat_path = Path(td) / f"{sid}.json"
             legacy_asst = _make_rich_assistant_record("Legacy rich answer", idx=7)
             flat_path.write_text(
-                json.dumps({
-                    "id": sid,
-                    "title": "Legacy Rich",
-                    "messages": [
-                        {"role": "user", "text": "Legacy rich question", "timestamp": "08:00 PM"},
-                        legacy_asst,
-                    ],
-                }),
+                json.dumps(
+                    {
+                        "id": sid,
+                        "title": "Legacy Rich",
+                        "messages": [
+                            {
+                                "role": "user",
+                                "text": "Legacy rich question",
+                                "timestamp": "08:00 PM",
+                            },
+                            legacy_asst,
+                        ],
+                    }
+                ),
                 encoding="utf-8",
             )
 
@@ -142,7 +177,9 @@ class TestSessionPersistenceAndLocks(unittest.TestCase):
             for key in RICH_ASSISTANT_KEYS:
                 self.assertEqual(reloaded["messages"][1][key], legacy_asst[key])
 
-    def test_twelve_concurrent_turns_across_four_workers_persist_all_24_messages(self) -> None:
+    def test_twelve_concurrent_turns_across_four_workers_persist_all_24_messages(
+        self,
+    ) -> None:
         with tempfile.TemporaryDirectory() as td:
             mgr = ChatJobManager()
             self.addCleanup(mgr.executor.shutdown, wait=False)
@@ -162,9 +199,19 @@ class TestSessionPersistenceAndLocks(unittest.TestCase):
                 metas = []
                 for step in range(3):
                     idx = worker_id * 3 + step
-                    u_rec = {"role": "user", "text": f"Worker {worker_id} turn {step} prompt #{idx}", "timestamp": f"10:{idx:02d} PM"}
-                    a_rec = _make_rich_assistant_record(f"Worker {worker_id} turn {step} answer #{idx}", idx=idx)
-                    metas.append(mgr.save_turn_to_session_disk(sid, u_rec, a_rec, topic_id=shared_tid))
+                    u_rec = {
+                        "role": "user",
+                        "text": f"Worker {worker_id} turn {step} prompt #{idx}",
+                        "timestamp": f"10:{idx:02d} PM",
+                    }
+                    a_rec = _make_rich_assistant_record(
+                        f"Worker {worker_id} turn {step} answer #{idx}", idx=idx
+                    )
+                    metas.append(
+                        mgr.save_turn_to_session_disk(
+                            sid, u_rec, a_rec, topic_id=shared_tid
+                        )
+                    )
                 return metas
 
             with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
@@ -176,24 +223,32 @@ class TestSessionPersistenceAndLocks(unittest.TestCase):
                 self.assertTrue(m.get("user_turn_id"))
                 self.assertTrue(m.get("assistant_turn_id"))
 
-            flat_data = json.loads((Path(td) / f"{sid}.json").read_text(encoding="utf-8"))
+            flat_data = json.loads(
+                (Path(td) / f"{sid}.json").read_text(encoding="utf-8")
+            )
             dag_loaded = conversation_dag.ConversationDAG.load(mgr.sessions_dir, sid)
 
             self.assertEqual(len(flat_data["messages"]), 24)
             self.assertEqual(len(dag_loaded.turns), 24)
             self.assertEqual(len(dag_loaded.get_active_path()), 24)
 
-            assistant_msgs = [m for m in flat_data["messages"] if m.get("role") == "assistant"]
+            assistant_msgs = [
+                m for m in flat_data["messages"] if m.get("role") == "assistant"
+            ]
             self.assertEqual(len(assistant_msgs), 12)
             for msg in assistant_msgs:
                 for key in RICH_ASSISTANT_KEYS:
-                    self.assertIn(key, msg, f"Missing {key} in concurrent assistant message")
+                    self.assertIn(
+                        key, msg, f"Missing {key} in concurrent assistant message"
+                    )
 
             # No leftover temp files
             leftover_tmps = [p for p in Path(td).iterdir() if p.name.endswith(".tmp")]
             self.assertEqual(leftover_tmps, [])
 
-    def test_per_session_lock_does_not_block_unrelated_sessions_and_survives_sessions_dir_swap(self) -> None:
+    def test_per_session_lock_does_not_block_unrelated_sessions_and_survives_sessions_dir_swap(
+        self,
+    ) -> None:
         with tempfile.TemporaryDirectory() as td1, tempfile.TemporaryDirectory() as td2:
             mgr = ChatJobManager()
             self.addCleanup(mgr.executor.shutdown, wait=False)
@@ -226,13 +281,18 @@ class TestSessionPersistenceAndLocks(unittest.TestCase):
             with lock_a:
                 t = threading.Thread(target=write_beta, daemon=True)
                 t.start()
-                self.assertTrue(done_event.wait(timeout=10.0), "Write to unrelated session blocked by sess_alpha lock")
+                self.assertTrue(
+                    done_event.wait(timeout=10.0),
+                    "Write to unrelated session blocked by sess_alpha lock",
+                )
                 t.join(timeout=5.0)
 
             self.assertEqual(errors, [])
             self.assertTrue((Path(td2) / "sess_beta.json").is_file())
 
-    def test_atomic_write_retries_transient_permission_error_and_cleans_up_on_permanent_failure(self) -> None:
+    def test_atomic_write_retries_transient_permission_error_and_cleans_up_on_permanent_failure(
+        self,
+    ) -> None:
         with tempfile.TemporaryDirectory() as td:
             target = Path(td) / "retry_sess.json"
             real_replace = bridge_server.os.replace
@@ -246,13 +306,24 @@ class TestSessionPersistenceAndLocks(unittest.TestCase):
                     raise PermissionError("simulated transient file lock")
                 return real_replace(src, dst)
 
-            with mock.patch.object(bridge_server.os, "replace", side_effect=flaky_replace):
-                ChatJobManager._atomic_write_json(target, {"id": "retry_sess", "messages": []})
+            with mock.patch.object(
+                bridge_server.os, "replace", side_effect=flaky_replace
+            ):
+                ChatJobManager._atomic_write_json(
+                    target, {"id": "retry_sess", "messages": []}
+                )
 
             self.assertEqual(calls["count"], 3)
             self.assertTrue(target.is_file())
-            self.assertTrue(all(name.startswith(".") and name.endswith(".tmp") for name in seen_tmp_names))
-            self.assertEqual([p for p in Path(td).iterdir() if p.name.endswith(".tmp")], [])
+            self.assertTrue(
+                all(
+                    name.startswith(".") and name.endswith(".tmp")
+                    for name in seen_tmp_names
+                )
+            )
+            self.assertEqual(
+                [p for p in Path(td).iterdir() if p.name.endswith(".tmp")], []
+            )
 
             # Permanent PermissionError must exhaust 4 attempts, clean up temp file, and raise
             perm_calls = {"count": 0}
@@ -261,12 +332,22 @@ class TestSessionPersistenceAndLocks(unittest.TestCase):
                 perm_calls["count"] += 1
                 raise PermissionError("permanent lock")
 
-            with mock.patch.object(bridge_server.os, "replace", side_effect=always_fail_replace):
+            with mock.patch.object(
+                bridge_server.os, "replace", side_effect=always_fail_replace
+            ):
                 with self.assertRaises(PermissionError):
-                    ChatJobManager._atomic_write_json(target, {"id": "retry_sess", "messages": [{"role": "user", "text": "x"}]})
+                    ChatJobManager._atomic_write_json(
+                        target,
+                        {
+                            "id": "retry_sess",
+                            "messages": [{"role": "user", "text": "x"}],
+                        },
+                    )
 
             self.assertEqual(perm_calls["count"], 4)
-            self.assertEqual([p for p in Path(td).iterdir() if p.name.endswith(".tmp")], [])
+            self.assertEqual(
+                [p for p in Path(td).iterdir() if p.name.endswith(".tmp")], []
+            )
 
     def test_t48_secret_block_prevents_both_dag_and_flat_writes(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -305,10 +386,14 @@ class TestConcurrentSessionHttpAndWorkerMutations(unittest.TestCase):
         bridge_server._chat_job_manager.sessions_dir = cls._orig_sessions_dir
         cls._tmp.cleanup()
 
-    def _request(self, method: str, path: str, body: dict | None = None) -> tuple[int, dict]:
+    def _request(
+        self, method: str, path: str, body: dict | None = None
+    ) -> tuple[int, dict]:
         headers = {"Content-Type": "application/json", "X-PAI-Token": PAI_BRIDGE_TOKEN}
         data = json.dumps(body).encode("utf-8") if body is not None else None
-        req = urllib.request.Request(f"{self.base_url}{path}", data=data, headers=headers, method=method)
+        req = urllib.request.Request(
+            f"{self.base_url}{path}", data=data, headers=headers, method=method
+        )
         try:
             with urllib.request.urlopen(req, timeout=20) as resp:
                 return resp.status, json.loads(resp.read().decode("utf-8"))
@@ -324,7 +409,9 @@ class TestConcurrentSessionHttpAndWorkerMutations(unittest.TestCase):
             asst,
         )
         # Drop a stray dot-prefixed temp file to confirm /api/sessions ignores it
-        (bridge_server._chat_job_manager.sessions_dir / f".{sid}.json.deadbeef.tmp").write_text("{partial", encoding="utf-8")
+        (
+            bridge_server._chat_job_manager.sessions_dir / f".{sid}.json.deadbeef.tmp"
+        ).write_text("{partial", encoding="utf-8")
 
         # PATCH edit in place and confirm rich metadata is still preserved on the edited turn
         status_p, patched = self._request(
@@ -345,7 +432,9 @@ class TestConcurrentSessionHttpAndWorkerMutations(unittest.TestCase):
         for key in RICH_ASSISTANT_KEYS:
             self.assertEqual(edited_msg[key], asst[key])
 
-    def test_concurrent_branch_ops_edits_deletes_and_turn_saves_have_no_corruption_or_lost_updates(self) -> None:
+    def test_concurrent_branch_ops_edits_deletes_and_turn_saves_have_no_corruption_or_lost_updates(
+        self,
+    ) -> None:
         sid = "http_concurrent_sess"
         m1 = bridge_server._chat_job_manager.save_turn_to_session_disk(
             sid,
@@ -376,7 +465,9 @@ class TestConcurrentSessionHttpAndWorkerMutations(unittest.TestCase):
                     meta = bridge_server._chat_job_manager.save_turn_to_session_disk(
                         sid,
                         {"role": "user", "text": f"Concurrent user {i}"},
-                        _make_rich_assistant_record(f"Concurrent answer {i}", idx=10 + i),
+                        _make_rich_assistant_record(
+                            f"Concurrent answer {i}", idx=10 + i
+                        ),
                         topic_id=main_tid,
                     )
                     if not meta.get("assistant_turn_id"):
@@ -404,7 +495,10 @@ class TestConcurrentSessionHttpAndWorkerMutations(unittest.TestCase):
                 st, payload = self._request(
                     "POST",
                     f"/api/sessions/{sid}/branches/fork",
-                    body={"turn_id": m1["assistant_turn_id"], "label": "Concurrent Fork"},
+                    body={
+                        "turn_id": m1["assistant_turn_id"],
+                        "label": "Concurrent Fork",
+                    },
                 )
                 if st != 200 or not payload.get("success"):
                     errors.append(f"fork failed: {st} {payload}")
@@ -448,7 +542,9 @@ class TestConcurrentSessionHttpAndWorkerMutations(unittest.TestCase):
             t.start()
         for t in threads:
             t.join(timeout=30)
-            self.assertFalse(t.is_alive(), "Concurrent session mutation worker timed out")
+            self.assertFalse(
+                t.is_alive(), "Concurrent session mutation worker timed out"
+            )
 
         self.assertEqual(errors, [])
 
