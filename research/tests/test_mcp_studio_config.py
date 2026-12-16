@@ -14,7 +14,6 @@ from pathlib import Path
 from unittest import mock
 
 import _bootstrap  # noqa: F401
-
 import mcp_client
 import mcp_hub
 from capabilities import Risk
@@ -48,7 +47,10 @@ class _FakeInspectorTransport(mcp_client.MCPTransport):
                 "description": "Crawl a website recursively with bounded depth.",
                 "inputSchema": {
                     "type": "object",
-                    "properties": {"url": {"type": "string"}, "limit": {"type": "integer"}},
+                    "properties": {
+                        "url": {"type": "string"},
+                        "limit": {"type": "integer"},
+                    },
                     "required": ["url"],
                 },
                 "annotations": {"readOnlyHint": True},
@@ -101,19 +103,25 @@ class TestMCPJsonConversionAndVaultResolution(unittest.TestCase):
         gh = canonical["mcpServers"]["github-mcp"]
         self.assertEqual(gh["command"], "github-mcp-server")
         self.assertEqual(gh["args"], ["stdio"])
-        self.assertEqual(gh["env"]["GITHUB_PERSONAL_ACCESS_TOKEN"], "${VAULT:github_token}")
+        self.assertEqual(
+            gh["env"]["GITHUB_PERSONAL_ACCESS_TOKEN"], "${VAULT:github_token}"
+        )
         self.assertTrue(gh["readOnly"])
         self.assertTrue(gh["lockdownGuard"])
 
         rem = canonical["mcpServers"]["remote-sse"]
         self.assertEqual(rem["url"], "https://mcp.deepwiki.com/mcp")
-        self.assertEqual(rem["headers"]["Authorization"], "Bearer ${VAULT:deepwiki_key}")
+        self.assertEqual(
+            rem["headers"]["Authorization"], "Bearer ${VAULT:deepwiki_key}"
+        )
         self.assertTrue(rem["disabled"])
 
         roundtripped = mcp_hub.mcp_json_to_servers_list(canonical, allow_unpinned=True)
         by_name = {s["name"]: s for s in roundtripped}
         self.assertEqual(by_name["github-mcp"]["credential_ref"], "github_token")
-        self.assertEqual(by_name["github-mcp"]["secret_env_var"], "GITHUB_PERSONAL_ACCESS_TOKEN")
+        self.assertEqual(
+            by_name["github-mcp"]["secret_env_var"], "GITHUB_PERSONAL_ACCESS_TOKEN"
+        )
         self.assertTrue(by_name["github-mcp"]["read_only"])
         self.assertFalse(by_name["remote-sse"]["enabled"])
         self.assertEqual(by_name["remote-sse"]["credential_ref"], "deepwiki_key")
@@ -196,8 +204,12 @@ class TestMCPJsonConversionAndVaultResolution(unittest.TestCase):
                 self.assertNotIn("FIRECRAWL_API_KEY", scrubbed)
                 return _FakeInspectorTransport()
 
-            with mock.patch.object(mcp_client, "StdioMCPTransport", side_effect=_fake_stdio_init):
-                info = hub.connect_server_config(cfg, confirm_fn=lambda _r: True, allow_unpinned=True)
+            with mock.patch.object(
+                mcp_client, "StdioMCPTransport", side_effect=_fake_stdio_init
+            ):
+                info = hub.connect_server_config(
+                    cfg, confirm_fn=lambda _r: True, allow_unpinned=True
+                )
 
             self.assertTrue(info["connected"])
             self.assertEqual(info["tools_count"], 2)
@@ -205,9 +217,13 @@ class TestMCPJsonConversionAndVaultResolution(unittest.TestCase):
             self.assertEqual(captured["vaulted_env"], {"FIRECRAWL_API_KEY": secret_val})
 
             # Missing vault ref must fail closed
-            cfg_missing = dict(cfg, env={"FIRECRAWL_API_KEY": "${VAULT:does_not_exist}"})
+            cfg_missing = dict(
+                cfg, env={"FIRECRAWL_API_KEY": "${VAULT:does_not_exist}"}
+            )
             with self.assertRaises(ValueError):
-                hub.connect_server_config(cfg_missing, confirm_fn=lambda _r: True, allow_unpinned=True)
+                hub.connect_server_config(
+                    cfg_missing, confirm_fn=lambda _r: True, allow_unpinned=True
+                )
 
     def test_search_tools_include_schema_and_read_only_probe(self):
         hub = mcp_hub.MCPHubManager()
@@ -221,11 +237,15 @@ class TestMCPJsonConversionAndVaultResolution(unittest.TestCase):
         client.list_tools(apply_policy=True)
         hub.register_client_for_session(client)
 
-        compact = hub.tool_index.search_tools(query="scrape", server="firecrawl-web", include_schema=False)
+        compact = hub.tool_index.search_tools(
+            query="scrape", server="firecrawl-web", include_schema=False
+        )
         self.assertEqual(len(compact), 1)
         self.assertNotIn("input_schema", compact[0])
 
-        full = hub.tool_index.search_tools(query="scrape", server="firecrawl-web", include_schema=True)
+        full = hub.tool_index.search_tools(
+            query="scrape", server="firecrawl-web", include_schema=True
+        )
         self.assertEqual(len(full), 1)
         self.assertEqual(full[0]["tool"], "fetch_firecrawl_scrape")
         self.assertEqual(full[0]["risk"], Risk.READ.name)
@@ -235,7 +255,11 @@ class TestMCPJsonConversionAndVaultResolution(unittest.TestCase):
         probe_tr = _FakeInspectorTransport()
         with mock.patch.object(mcp_client, "StdioMCPTransport", return_value=probe_tr):
             probe_res = hub.probe_server_config(
-                {"name": "transient-srv", "transport": "stdio", "command": "npx -y firecrawl-mcp"},
+                {
+                    "name": "transient-srv",
+                    "transport": "stdio",
+                    "command": "npx -y firecrawl-mcp",
+                },
                 confirm_fn=lambda _r: True,
                 allow_unpinned=True,
             )
@@ -247,14 +271,45 @@ class TestMCPJsonConversionAndVaultResolution(unittest.TestCase):
 
     def test_diff_mcp_server_configs(self):
         old_list = [
-            {"name": "keep-me", "command": "uvx mcp-server-git", "transport": "stdio", "enabled": True},
-            {"name": "edit-me", "command": "uvx mcp-server-fetch", "transport": "stdio", "enabled": True},
-            {"name": "drop-me", "command": "npx -y @modelcontextprotocol/server-memory", "transport": "stdio", "enabled": True},
+            {
+                "name": "keep-me",
+                "command": "uvx mcp-server-git",
+                "transport": "stdio",
+                "enabled": True,
+            },
+            {
+                "name": "edit-me",
+                "command": "uvx mcp-server-fetch",
+                "transport": "stdio",
+                "enabled": True,
+            },
+            {
+                "name": "drop-me",
+                "command": "npx -y @modelcontextprotocol/server-memory",
+                "transport": "stdio",
+                "enabled": True,
+            },
         ]
         new_list = [
-            {"name": "keep-me", "command": "uvx mcp-server-git", "transport": "stdio", "enabled": True},
-            {"name": "edit-me", "command": "uvx mcp-server-fetch", "transport": "stdio", "read_only": True, "enabled": True},
-            {"name": "add-me", "command": "npx -y firecrawl-mcp", "transport": "stdio", "enabled": True},
+            {
+                "name": "keep-me",
+                "command": "uvx mcp-server-git",
+                "transport": "stdio",
+                "enabled": True,
+            },
+            {
+                "name": "edit-me",
+                "command": "uvx mcp-server-fetch",
+                "transport": "stdio",
+                "read_only": True,
+                "enabled": True,
+            },
+            {
+                "name": "add-me",
+                "command": "npx -y firecrawl-mcp",
+                "transport": "stdio",
+                "enabled": True,
+            },
         ]
         diff = mcp_hub.diff_mcp_server_configs(old_list, new_list)
         self.assertEqual(diff["added"], ["add-me"])
@@ -263,7 +318,10 @@ class TestMCPJsonConversionAndVaultResolution(unittest.TestCase):
         self.assertEqual(diff["unchanged"], ["keep-me"])
 
     def test_windows_command_string_roundtrip_with_spaces_and_apostrophe(self):
-        with mock.patch.object(mcp_hub.os, "name", "nt"), mock.patch.object(mcp_client.os, "name", "nt"):
+        with (
+            mock.patch.object(mcp_hub.os, "name", "nt"),
+            mock.patch.object(mcp_client.os, "name", "nt"),
+        ):
             cfg = {
                 "mcpServers": {
                     "win-py": {
@@ -274,7 +332,9 @@ class TestMCPJsonConversionAndVaultResolution(unittest.TestCase):
             }
             servers = mcp_hub.mcp_json_to_servers_list(cfg, allow_unpinned=True)
             self.assertEqual(len(servers), 1)
-            parsed = mcp_client.parse_mcp_command_string(servers[0]["command"], allow_unpinned=True)
+            parsed = mcp_client.parse_mcp_command_string(
+                servers[0]["command"], allow_unpinned=True
+            )
             self.assertEqual(
                 parsed,
                 [
@@ -303,14 +363,18 @@ class TestMCPStudioBridgeEndpoints(unittest.TestCase):
         cls._orig_hub = bridge_server._mcp_hub
 
         bridge_server.get_mcp_config_path = lambda: cls._cfg_path
-        bridge_server._mcp_vault = bridge_server.MCPVaultManager(vault_path=cls._vault_path)
+        bridge_server._mcp_vault = bridge_server.MCPVaultManager(
+            vault_path=cls._vault_path
+        )
         bridge_server._mcp_hub = bridge_server.MCPHubManager(
             config_path=cls._cfg_path,
             vault=bridge_server._mcp_vault,
             offline_check_fn=lambda: True,
         )
 
-        cls._server = bridge_server.ThreadingHTTPServer(("127.0.0.1", 0), bridge_server.PAIBridgeHandler)
+        cls._server = bridge_server.ThreadingHTTPServer(
+            ("127.0.0.1", 0), bridge_server.PAIBridgeHandler
+        )
         cls._port = cls._server.server_address[1]
         cls._thread = threading.Thread(target=cls._server.serve_forever, daemon=True)
         cls._thread.start()
@@ -344,26 +408,34 @@ class TestMCPStudioBridgeEndpoints(unittest.TestCase):
     def test_config_json_vault_secret_probe_and_selective_reconnect(self):
         # 1. Seed legacy array config on disk and verify GET /api/mcp/config_json translates it
         self._cfg_path.write_text(
-            json.dumps([
-                {
-                    "name": "filesystem-mcp",
-                    "command": "npx -y @modelcontextprotocol/server-filesystem ./",
-                    "transport": "stdio",
-                    "read_only": True,
-                    "enabled": True,
-                }
-            ]),
+            json.dumps(
+                [
+                    {
+                        "name": "filesystem-mcp",
+                        "command": "npx -y @modelcontextprotocol/server-filesystem ./",
+                        "transport": "stdio",
+                        "read_only": True,
+                        "enabled": True,
+                    }
+                ]
+            ),
             encoding="utf-8",
         )
         st, data = self._req("GET", "/api/mcp/config_json")
         self.assertEqual(st, 200)
         self.assertTrue(data["success"])
         self.assertIn("filesystem-mcp", data["config"]["mcpServers"])
-        self.assertEqual(data["config"]["mcpServers"]["filesystem-mcp"]["command"], "npx")
+        self.assertEqual(
+            data["config"]["mcpServers"]["filesystem-mcp"]["command"], "npx"
+        )
 
         # 2. Vault a secret via POST /api/mcp/vault_secret (never echoes secret back)
         secret_tok = "fc-" + "bridgeVault" + "0011223344"
-        st, vdata = self._req("POST", "/api/mcp/vault_secret", {"ref": "firecrawl_api_key", "value": secret_tok})
+        st, vdata = self._req(
+            "POST",
+            "/api/mcp/vault_secret",
+            {"ref": "firecrawl_api_key", "value": secret_tok},
+        )
         self.assertEqual(st, 200)
         self.assertTrue(vdata["success"])
         self.assertEqual(vdata["placeholder"], "${VAULT:firecrawl_api_key}")
@@ -379,7 +451,9 @@ class TestMCPStudioBridgeEndpoints(unittest.TestCase):
                 }
             }
         }
-        st, err_data = self._req("POST", "/api/mcp/config_json", {"config": bad_cfg, "confirm": True})
+        st, err_data = self._req(
+            "POST", "/api/mcp/config_json", {"config": bad_cfg, "confirm": True}
+        )
         self.assertEqual(st, 400)
         self.assertFalse(err_data["success"])
         self.assertTrue(err_data.get("secret_findings"))
@@ -396,7 +470,9 @@ class TestMCPStudioBridgeEndpoints(unittest.TestCase):
                 },
             }
         }
-        st, dry = self._req("POST", "/api/mcp/config_json", {"config": good_cfg, "dry_run": True})
+        st, dry = self._req(
+            "POST", "/api/mcp/config_json", {"config": good_cfg, "dry_run": True}
+        )
         self.assertEqual(st, 200)
         self.assertEqual(dry["diff"]["added"], ["firecrawl-web"])
         self.assertEqual(dry["diff"]["unchanged"], ["filesystem-mcp"])
@@ -423,12 +499,17 @@ class TestMCPStudioBridgeEndpoints(unittest.TestCase):
                         "toolset": "default",
                         "risk": "READ",
                         "description": "Scrape URL",
-                        "input_schema": {"type": "object", "properties": {"url": {"type": "string"}}},
+                        "input_schema": {
+                            "type": "object",
+                            "properties": {"url": {"type": "string"}},
+                        },
                     }
                 ],
             },
         ) as m_probe:
-            st, pdata = self._req("POST", "/api/mcp/probe", {"config": good_cfg, "confirm": True})
+            st, pdata = self._req(
+                "POST", "/api/mcp/probe", {"config": good_cfg, "confirm": True}
+            )
             self.assertEqual(st, 200)
             self.assertTrue(pdata["success"])
             self.assertEqual(pdata["probed_count"], 1)
@@ -444,15 +525,21 @@ class TestMCPStudioBridgeEndpoints(unittest.TestCase):
             client = self.bs.mcp_client.MCPClient(
                 name=srv_cfg["name"],
                 transport=_FakeInspectorTransport(),
-                policy=self.bs.mcp_client.MCPServerPolicy(read_only=True, lockdown_mode=True),
+                policy=self.bs.mcp_client.MCPServerPolicy(
+                    read_only=True, lockdown_mode=True
+                ),
             )
             client.initialize()
             client.list_tools(apply_policy=True)
             self.bs._mcp_hub.register_client_for_session(client)
             return {"name": srv_cfg["name"], "connected": True, "tools_count": 2}
 
-        with mock.patch.object(self.bs._mcp_hub, "connect_server_config", side_effect=_fake_connect):
-            st, adata = self._req("POST", "/api/mcp/config_json", {"config": good_cfg, "confirm": True})
+        with mock.patch.object(
+            self.bs._mcp_hub, "connect_server_config", side_effect=_fake_connect
+        ):
+            st, adata = self._req(
+                "POST", "/api/mcp/config_json", {"config": good_cfg, "confirm": True}
+            )
         self.assertEqual(st, 200)
         self.assertTrue(adata["success"])
         self.assertEqual(reconnected, ["firecrawl-web"])

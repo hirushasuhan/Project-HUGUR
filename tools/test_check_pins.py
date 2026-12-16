@@ -23,9 +23,11 @@ if str(REPO_ROOT) not in sys.path:
 if str(REPO_ROOT / "tools") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "tools"))
 
-import check_pins
-from check_pins import check_pin_consistency, main as check_pins_main
-from packaging.build_payload import (
+import check_pins  # noqa: E402
+from check_pins import check_pin_consistency  # noqa: E402
+from check_pins import main as check_pins_main  # noqa: E402
+
+from packaging.build_payload import (  # noqa: E402
     EXPECTED_BINARY_SHA256,
     EXPECTED_CORE_TREE,
     EXPECTED_RESEARCH_TREE,
@@ -54,6 +56,7 @@ class TestCheckPins(unittest.TestCase):
             if "pai-core" in p_self.name:
                 return EXPECTED_BINARY_SHA256.lower()
             import hashlib
+
             return hashlib.sha256(p_self.read_bytes()).hexdigest()
 
         with (
@@ -99,7 +102,9 @@ class TestCheckPins(unittest.TestCase):
         ):
             passed, lines = check_pin_consistency(ref="HEAD", require_binary=False)
         report = "\n".join(lines)
-        self.assertFalse(passed, f"Expected FAIL on drifted core tree, got report:\n{report}")
+        self.assertFalse(
+            passed, f"Expected FAIL on drifted core tree, got report:\n{report}"
+        )
         self.assertIn("1. CORE TREE INVARIANT: FAIL", report)
         self.assertIn("2. RESEARCH TREE INVARIANT: PASS", report)
         self.assertIn("OVERALL PIN AUDIT VERDICT: FAIL", report)
@@ -119,7 +124,10 @@ class TestCheckPins(unittest.TestCase):
         ):
             passed, lines = check_pin_consistency(ref="HEAD", require_binary=False)
             report = "\n".join(lines)
-            self.assertTrue(passed, f"Expected PASS with NOTE when binary missing without --require-binary:\n{report}")
+            self.assertTrue(
+                passed,
+                f"Expected PASS with NOTE when binary missing without --require-binary:\n{report}",
+            )
             self.assertIn("binary file not found, file hash not checked", report)
             self.assertIn("[NOTE    ]", report)
             self.assertIn("3. CORE BINARY SHA-256 INVARIANT: PASS", report)
@@ -140,7 +148,10 @@ class TestCheckPins(unittest.TestCase):
         ):
             passed, lines = check_pin_consistency(ref="HEAD", require_binary=True)
             report = "\n".join(lines)
-            self.assertFalse(passed, f"Expected FAIL when binary missing with --require-binary:\n{report}")
+            self.assertFalse(
+                passed,
+                f"Expected FAIL when binary missing with --require-binary:\n{report}",
+            )
             self.assertIn("binary file not found, file hash not checked", report)
             self.assertIn("[FAIL    ]", report)
             self.assertIn("3. CORE BINARY SHA-256 INVARIANT: FAIL", report)
@@ -159,7 +170,9 @@ class TestCheckPins(unittest.TestCase):
         sys.stdout = io.StringIO()
         try:
             with (
-                patch.object(check_pins, "get_git_tree_hash", _fake_matching_git_tree_hash),
+                patch.object(
+                    check_pins, "get_git_tree_hash", _fake_matching_git_tree_hash
+                ),
                 patch.object(Path, "is_file", fake_is_file),
             ):
                 rc = check_pins_main(["--require-binary"])
@@ -180,13 +193,16 @@ class TestCheckPins(unittest.TestCase):
             if "pai-core" in p_self.name:
                 return EXPECTED_BINARY_SHA256.lower()
             import hashlib
+
             return hashlib.sha256(p_self.read_bytes()).hexdigest()
 
         old_stdout = sys.stdout
         sys.stdout = io.StringIO()
         try:
             with (
-                patch.object(check_pins, "get_git_tree_hash", _fake_matching_git_tree_hash),
+                patch.object(
+                    check_pins, "get_git_tree_hash", _fake_matching_git_tree_hash
+                ),
                 patch.object(Path, "is_file", fake_is_file),
                 patch.object(check_pins, "sha256_file", fake_sha256),
             ):
@@ -208,7 +224,9 @@ class TestCheckPins(unittest.TestCase):
         sys.stdout = io.StringIO()
         try:
             with (
-                patch.object(check_pins, "get_git_tree_hash", _fake_matching_git_tree_hash),
+                patch.object(
+                    check_pins, "get_git_tree_hash", _fake_matching_git_tree_hash
+                ),
                 patch.object(Path, "is_file", fake_is_file),
             ):
                 rc = check_pins_main([])
