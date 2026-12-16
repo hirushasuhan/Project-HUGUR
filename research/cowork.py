@@ -16,15 +16,19 @@ Implements Anthropic's flagship Cowork paradigm:
 from __future__ import annotations
 
 import json
-import os
+import os  # noqa: F401
 import re
-import tempfile
 import threading
 import time
 import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+
+if __package__:
+    from .atomic_io import atomic_write_json
+else:
+    from atomic_io import atomic_write_json
 
 
 @dataclass
@@ -326,29 +330,8 @@ class CoworkOrchestrator:
 
     def _save_task(self, task: CoworkTask) -> None:
         with self._lock:
-            self.storage_dir.mkdir(parents=True, exist_ok=True)
             target = self.storage_dir / f"task_{task.task_id}.json"
-            payload = json.dumps(asdict(task), indent=2, ensure_ascii=False)
-            tmp_path: Optional[str] = None
-            try:
-                with tempfile.NamedTemporaryFile(
-                    mode="w",
-                    encoding="utf-8",
-                    dir=str(self.storage_dir),
-                    prefix=f".task_{task.task_id}.",
-                    suffix=".tmp",
-                    delete=False,
-                ) as tmp_file:
-                    tmp_path = tmp_file.name
-                    tmp_file.write(payload)
-                os.replace(tmp_path, str(target))
-            except Exception:
-                if tmp_path:
-                    try:
-                        os.unlink(tmp_path)
-                    except OSError:
-                        pass
-                raise
+            atomic_write_json(target, asdict(task), indent=2, ensure_ascii=False)
 
     def start_task(
         self,

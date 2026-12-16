@@ -12,7 +12,6 @@ mechanics directly into HUGUR AI's `ParaMemoryStore` and `WorkspaceGraphBridge`:
 from __future__ import annotations
 
 import json
-import os
 import re
 import threading
 import time
@@ -23,9 +22,11 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Set
 
 if __package__ == "research":
     from research import ingest
+    from research.atomic_io import atomic_write_text
     from research.office_control_plane import ParaMemoryStore
 else:
     import ingest
+    from atomic_io import atomic_write_text
     from office_control_plane import ParaMemoryStore
 
 
@@ -152,11 +153,7 @@ class ReflectionStore:
                 f"Blocked secret-bearing reflection persistence ({secret_hit})."
             )
         with _REFLECT_LOCK:
-            tmp = self.sidecar_path.with_name(
-                f".{self.sidecar_path.name}.{uuid.uuid4().hex[:8]}.tmp"
-            )
-            tmp.write_text(raw_json, encoding="utf-8")
-            os.replace(tmp, self.sidecar_path)
+            atomic_write_text(self.sidecar_path, raw_json)
             self._write_lessons_md()
 
     def _write_lessons_md(self) -> None:
@@ -189,11 +186,7 @@ class ReflectionStore:
                 f"- **{badge}** (weight={rec.effective_weight(now):.2f}, n={rec.corroborations}, role={rec.author_role}) [{nodes_str}]: {rec.note}"
             )
         content = "\n".join(lines) + "\n"
-        tmp = self.lessons_path.with_name(
-            f".{self.lessons_path.name}.{uuid.uuid4().hex[:8]}.tmp"
-        )
-        tmp.write_text(content, encoding="utf-8")
-        os.replace(tmp, self.lessons_path)
+        atomic_write_text(self.lessons_path, content)
 
     def record_outcome(
         self,
