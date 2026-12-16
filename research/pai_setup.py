@@ -66,6 +66,11 @@ try:
 except ImportError:
     ed25519_ref = None  # Handled fail-closed during verification if missing
 
+if __package__ == "research":
+    from research import net_guard
+else:
+    import net_guard
+
 
 # -----------------------------------------------------------------------------
 # Exceptions
@@ -1237,10 +1242,16 @@ def delete_ollama_model(endpoint: str, model_id: str, timeout: float = 10.0) -> 
     Sends DELETE /api/delete with {"name": model_id}.
     Note: If a model with this name existed prior to the pull, it will be deleted.
     """
-    clean_ep = endpoint.rstrip("/")
+    clean_ep = str(endpoint or "").rstrip("/")
     url = f"{clean_ep}/api/delete"
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
+        if not net_guard.is_loopback_url(url):
+            raise net_guard.UrlRejected(f"Non-loopback Ollama endpoint rejected: {clean_ep}")
+        net_guard.validate_url(url, allow_loopback=True)
+        opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}),
+            net_guard.NoRedirect(),
+        )
         req = urllib.request.Request(
             url,
             data=json.dumps({"name": model_id}).encode("utf-8"),
@@ -1293,6 +1304,14 @@ def pull_model_stream(
       - Thread-safe cancellation via CancelToken with responsive backoff wait checking (Finding CV).
       - Error detection: DISK_FULL, REGISTRY_ERROR, DIGEST_MISMATCH, DIGEST_UNAVAILABLE, MODEL_NOT_FOUND, CLIENT_ERROR, CANCELLED, PULL_FAILED.
     """
+    if not net_guard.is_internet_enabled():
+        msg = "Internet access is disabled (Offline Mode active). Enable Internet to pull Ollama models."
+        if emitter:
+            emitter.emit("error", model=model_id, code="OFFLINE_MODE", message=msg)
+        if show_console_bar:
+            ConsoleProgressBar(model_id=model_id).finish(success=False, message=msg)
+        raise ModelPullError("OFFLINE_MODE", msg)
+
     if endpoint is None:
         env_host = os.environ.get("OLLAMA_HOST")
         if env_host:
@@ -1306,6 +1325,18 @@ def pull_model_stream(
             endpoint = OLLAMA_DEFAULT_URL
 
     url = f"{endpoint.rstrip('/')}/api/pull"
+    try:
+        if not net_guard.is_loopback_url(url):
+            raise net_guard.UrlRejected(f"Non-loopback Ollama endpoint rejected: {endpoint}")
+        net_guard.validate_url(url, allow_loopback=True)
+    except net_guard.UrlRejected as exc:
+        msg = f"Invalid Ollama pull endpoint '{endpoint}': {exc}"
+        if emitter:
+            emitter.emit("error", model=model_id, code="INVALID_ENDPOINT", message=msg)
+        if show_console_bar:
+            ConsoleProgressBar(model_id=model_id).finish(success=False, message=msg)
+        raise ModelPullError("INVALID_ENDPOINT", msg) from exc
+
     tracker = PullProgressTracker(model_id=model_id, known_total_bytes=total_bytes)
     bar = ConsoleProgressBar(model_id=model_id) if show_console_bar else None
 
@@ -1332,7 +1363,10 @@ def pull_model_stream(
                 headers={"Content-Type": "application/json", "User-Agent": "PAI-Setup/1.0"},
                 method="POST",
             )
-            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            opener = urllib.request.build_opener(
+                urllib.request.ProxyHandler({}),
+                net_guard.NoRedirect(),
+            )
 
             with opener.open(req, timeout=read_timeout) as resp:
                 if resp.status != 200:
@@ -1482,6 +1516,14 @@ def pull_model_stream(
             )
             _sleep_with_cancel_check(backoff, cancel_token)
             backoff *= 2.0
+
+        except net_guard.UrlRejected as exc:
+            msg = f"Ollama pull blocked by net_guard policy: {exc}"
+            if emitter:
+                emitter.emit("error", model=model_id, code="REDIRECT_BLOCKED", message=msg)
+            if bar:
+                bar.finish(success=False, message=msg)
+            raise ModelPullError("REDIRECT_BLOCKED", msg) from exc
 
         except urllib.error.HTTPError as err:
             if cancel_token and cancel_token.is_cancelled():

@@ -16,7 +16,6 @@ Security Invariants:
 
 from __future__ import annotations
 
-import hashlib
 import http.client
 import json
 import os
@@ -39,6 +38,11 @@ except ModuleNotFoundError:
     import ingest
     import local_sidecars
     import net_guard
+
+if __package__:
+    from .hash_utils import sha256_file
+else:
+    from hash_utils import sha256_file
 
 
 ALLOWED_PROVISION_HOSTS = (
@@ -73,17 +77,6 @@ def validate_safe_storage_path(raw_path: Optional[str | Path]) -> Optional[Path]
     return p.resolve()
 
 
-def _sha256_file(file_path: Path) -> str:
-    h = hashlib.sha256()
-    with open(file_path, "rb") as f:
-        while True:
-            blk = f.read(1024 * 1024)
-            if not blk:
-                break
-            h.update(blk)
-    return h.hexdigest()
-
-
 def _is_allowed_provision_host(url: str) -> bool:
     host = (urllib.parse.urlsplit(url).hostname or "").strip().lower()
     if not host:
@@ -91,24 +84,30 @@ def _is_allowed_provision_host(url: str) -> bool:
     return any(host == h or host.endswith("." + h) for h in ALLOWED_PROVISION_HOSTS)
 
 
-class _SafeProvisionRedirectHandler(urllib.request.HTTPRedirectHandler):
+class _SafeProvisionRedirectHandler(net_guard.GuardedRedirectHandler):
     """Validates redirect targets with net_guard and host allowlist while stripping tokens cross-origin."""
 
     max_redirections = 5
 
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        net_guard.validate_url(newurl, allow_private=False)
-        if not _is_allowed_provision_host(newurl):
-            raise net_guard.UrlRejected(f"Disallowed redirect host during model provision: {newurl}")
-        new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
-        if new_req is not None:
-            orig_host = (urllib.parse.urlsplit(req.full_url).hostname or "").lower()
-            next_host = (urllib.parse.urlsplit(newurl).hostname or "").lower()
-            if orig_host != next_host and not next_host.endswith("huggingface.co"):
-                for h_name, _ in list(new_req.header_items()):
-                    if h_name.lower() in ("authorization", "cookie"):
-                        new_req.remove_header(h_name)
-        return new_req
+    def __init__(self) -> None:
+        super().__init__(allow_private=False, max_redirections=5)
+
+    def _validate_target(self, url: str) -> None:
+        super()._validate_target(url)
+        if not _is_allowed_provision_host(url):
+            raise net_guard.UrlRejected(f"Disallowed redirect host during model provision: {url}")
+
+    def _should_strip_headers(
+        self,
+        orig_origin: Tuple[str, str, int],
+        next_origin: Tuple[str, str, int],
+    ) -> bool:
+        next_host = next_origin[1]
+        if next_origin[0] == "https" and (
+            next_host == "huggingface.co" or next_host.endswith(".huggingface.co")
+        ):
+            return False
+        return super()._should_strip_headers(orig_origin, next_origin)
 
 
 def _validated_open(url: str, headers: Optional[Dict[str, str]] = None, timeout: float = 30.0):
@@ -116,7 +115,7 @@ def _validated_open(url: str, headers: Optional[Dict[str, str]] = None, timeout:
     if not _is_allowed_provision_host(url):
         raise ValueError(f"Host not in trusted runtime/model provision allowlist: {url}")
     req = urllib.request.Request(url, headers=headers or {"User-Agent": "PAI-Provisioner/1.0"})
-    opener = urllib.request.build_opener(_SafeProvisionRedirectHandler())
+    opener = net_guard.build_safe_opener(redirect_handler=_SafeProvisionRedirectHandler())
     return opener.open(req, timeout=timeout)
 
 
@@ -312,7 +311,7 @@ def _stream_download_resumable(
         raise ValueError(f"Refusing symlink/reparse target file: {dest_file}")
     if dest_file.is_file() and dest_file.stat().st_size > 1024:
         size = dest_file.stat().st_size
-        if expected_sha256 and _sha256_file(dest_file) != expected_sha256:
+        if expected_sha256 and sha256_file(dest_file) != expected_sha256:
             dest_file.unlink(missing_ok=True)
         else:
             if progress_cb:
@@ -419,7 +418,7 @@ def _stream_download_resumable(
             time.sleep(wait_s)
 
     if expected_sha256:
-        actual = _sha256_file(part_file)
+        actual = sha256_file(part_file)
         if actual != expected_sha256:
             part_file.unlink(missing_ok=True)
             raise ValueError(f"SHA-256 mismatch on '{dest_file.name}' (expected {expected_sha256[:12]}..., got {actual[:12]}...).")
@@ -646,7 +645,7 @@ def provision_runtime_and_model(
         )
         if dest_f.is_file():
             prior_bytes += dest_f.stat().st_size
-            file_hashes[fname] = _sha256_file(dest_f)
+            file_hashes[fname] = sha256_file(dest_f)
 
     manifest = {
         "name": spec["name"],

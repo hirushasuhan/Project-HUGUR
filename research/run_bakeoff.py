@@ -9,7 +9,6 @@ Measures: RAM Delta, Footprint, Latency, pass@1, Singlish score, Doc accuracy, T
 
 import json
 import os
-import re
 import sys
 import time
 from typing import Any, Dict, List, Optional, Tuple
@@ -19,22 +18,10 @@ from eval_sets.hidden_tests.test_coding_tasks import HIDDEN_TESTS
 from hardware_telemetry import HardwareBudget, HardwareTelemetry
 from reasoner import LocalLLMReasoner, TemplateReasoner
 
-
-def extract_python_code(raw_text: str) -> str:
-    """Extracts python code from markdown code fences or returns raw text."""
-    py_matches = re.findall(r"```(?:python|py)\s*\n?([\s\S]*?)```", raw_text, re.IGNORECASE)
-    if py_matches:
-        valid_blocks = [m.strip() for m in py_matches if m.strip()]
-        if valid_blocks:
-            return max(valid_blocks, key=len)
-
-    generic_matches = re.findall(r"```(?:\w+)?\s*\n?([\s\S]*?)```", raw_text)
-    for m in generic_matches:
-        cleaned = m.strip()
-        if cleaned and cleaned.lower() not in ("markdown", "python", "py"):
-            return cleaned
-
-    return raw_text.strip()
+if __package__:
+    from .code_extraction import extract_python_code
+else:
+    from code_extraction import extract_python_code
 
 
 from safe_code_runner import run_isolated_task_eval

@@ -18,6 +18,7 @@ import json
 import os
 import re
 import sys
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -84,6 +85,21 @@ except ModuleNotFoundError:
         TicketBoard = None  # type: ignore
 
 
+_DEFAULT_SKILL_DISTILLER_LOCK = threading.Lock()
+_DEFAULT_SKILL_DISTILLER: Optional[Any] = None
+
+
+def _get_default_skill_distiller() -> Optional[Any]:
+    """Returns a shared default SkillDistiller so PluginBundleManager caches stay warm across team runs."""
+    global _DEFAULT_SKILL_DISTILLER
+    if SkillDistiller is None:
+        return None
+    with _DEFAULT_SKILL_DISTILLER_LOCK:
+        if _DEFAULT_SKILL_DISTILLER is None or not isinstance(_DEFAULT_SKILL_DISTILLER, SkillDistiller):
+            _DEFAULT_SKILL_DISTILLER = SkillDistiller()
+        return _DEFAULT_SKILL_DISTILLER
+
+
 def _is_internet_allowed_safely() -> bool:
     """Return current internet toggle cleanly (fail-closed False on error)."""
     try:
@@ -114,9 +130,9 @@ def _has_usable_cloud_models() -> bool:
             from research.cloud_ai import CLOUD_PROVIDERS, has_usable_cloud_keys, load_cloud_config
         except ModuleNotFoundError:
             from cloud_ai import CLOUD_PROVIDERS, has_usable_cloud_keys, load_cloud_config
-        if has_usable_cloud_keys():
-            return True
         cfg = load_cloud_config() or {}
+        if has_usable_cloud_keys(cfg=cfg):
+            return True
         if cfg.get("configured_models"):
             return True
         return any(bool(meta.get("zero_key", False)) for meta in CLOUD_PROVIDERS.values())
@@ -2424,7 +2440,9 @@ class MultiAgentTeam:
         effective_skills_ctx = learned_skills_context
         if not effective_skills_ctx and SkillDistiller is not None:
             try:
-                effective_skills_ctx, _ = SkillDistiller().build_skills_context(query=task_prompt, max_chars=1400)
+                distiller = _get_default_skill_distiller()
+                if distiller is not None:
+                    effective_skills_ctx, _ = distiller.build_skills_context(query=task_prompt, max_chars=1400)
             except Exception:
                 effective_skills_ctx = ""
         if summoned_ctx_xml:
@@ -3183,13 +3201,14 @@ class MultiAgentTeam:
 
         if SkillDistiller is not None and results["code_updates"] and not self._service_offline:
             try:
-                learned = SkillDistiller().learn_from_sprint(
+                distiller = _get_default_skill_distiller()
+                learned = distiller.learn_from_sprint(
                     task_prompt=task_prompt,
                     code_updates=results["code_updates"],
                     qa_verdict=qa_out,
                     plan=plan_out,
                     workspace_dir=str(active_project_dir or ""),
-                )
+                ) if distiller is not None else None
                 if learned is not None:
                     results["learned_skill"] = {
                         "skill_id": learned.skill_id,

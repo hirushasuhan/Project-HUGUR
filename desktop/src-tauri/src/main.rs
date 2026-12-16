@@ -98,6 +98,7 @@ fn attach_child_to_kill_on_close_job(child: &Child) -> Option<BridgeJobObject> {
     }
 
     const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS: u32 = 9;
+    const JOB_OBJECT_LIMIT_BREAKAWAY_OK: u32 = 0x0000_0800;
     const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
 
     unsafe {
@@ -106,7 +107,8 @@ fn attach_child_to_kill_on_close_job(child: &Child) -> Option<BridgeJobObject> {
             return None;
         }
         let mut info: JobObjectExtendedLimitInformation = std::mem::zeroed();
-        info.basic_limit_information.limit_flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        info.basic_limit_information.limit_flags =
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
         let ok_info = SetInformationJobObject(
             job,
             JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS,
@@ -145,6 +147,37 @@ struct AppState {
     bridge_port: Mutex<u16>,
     bridge_token: Mutex<String>,
     main_revealed: AtomicBool,
+}
+
+const EVENT_WINDOW_HIDDEN: &str = "hugur://window-hidden";
+const EVENT_WINDOW_SHOWN: &str = "hugur://window-shown";
+
+#[cfg(test)]
+fn is_valid_tauri_event_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'/' | b':' | b'_'))
+}
+
+fn emit_window_hidden<E: Emitter<tauri::Wry>>(target: &E, source: &str) {
+    let _ = target.emit(
+        EVENT_WINDOW_HIDDEN,
+        serde_json::json!({
+            "visible": false,
+            "source": source,
+        }),
+    );
+}
+
+fn emit_window_shown<E: Emitter<tauri::Wry>>(target: &E, source: &str) {
+    let _ = target.emit(
+        EVENT_WINDOW_SHOWN,
+        serde_json::json!({
+            "visible": true,
+            "source": source,
+        }),
+    );
 }
 
 fn generate_token_with_rng<F, E>(fill_bytes: F) -> Result<String, String>
@@ -354,6 +387,7 @@ fn app_window_unminimize(window: tauri::Window) {
     let _ = window.show();
     let _ = window.unminimize();
     let _ = window.set_focus();
+    emit_window_shown(&window, "app_window_unminimize");
 }
 
 #[tauri::command]
@@ -372,6 +406,7 @@ fn app_window_close(window: tauri::Window, state: tauri::State<AppState>) {
     let to_tray = state.close_to_tray.lock().map(|l| *l).unwrap_or(true);
     if to_tray {
         let _ = window.hide();
+        emit_window_hidden(&window, "app_window_close");
     } else {
         if let Ok(mut lock) = state.bridge_child.lock() {
             if let Some(mut child) = lock.take() {
@@ -399,6 +434,7 @@ fn reveal_main_and_close_splash(app: &tauri::AppHandle) {
         let _ = main_win.show();
         let _ = main_win.unminimize();
         let _ = main_win.set_focus();
+        emit_window_shown(&main_win, "reveal_main_and_close_splash");
     }
     if let Some(splash_win) = app.get_webview_window("splash") {
         let _ = splash_win.close();
@@ -674,6 +710,7 @@ fn main() {
                 let _ = window.show();
                 let _ = window.unminimize();
                 let _ = window.set_focus();
+                emit_window_shown(&window, "single_instance");
             }
         }))
         .manage(AppState {
@@ -718,10 +755,10 @@ fn main() {
             if let Some(window) = app.get_webview_window("main") {
                 apply_native_titlebar_theme(&window, true);
             }
-            // Fail-safe startup watchdog: reveal main window after 14s even if frontend resource gate stalls
+            // Fail-safe startup watchdog: reveal main window after 6s even if frontend resource gate stalls
             let watchdog_handle = app.handle().clone();
             std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_secs(14));
+                std::thread::sleep(Duration::from_secs(6));
                 let state = watchdog_handle.state::<AppState>();
                 if !state.main_revealed.load(Ordering::SeqCst) {
                     reveal_main_and_close_splash(&watchdog_handle);
@@ -751,6 +788,7 @@ fn main() {
                             let _ = window.show();
                             let _ = window.unminimize();
                             let _ = window.set_focus();
+                            emit_window_shown(&window, "tray_menu_show");
                         }
                     }
                     "quit" => {
@@ -776,6 +814,7 @@ fn main() {
                             let _ = window.show();
                             let _ = window.unminimize();
                             let _ = window.set_focus();
+                            emit_window_shown(&window, "tray_left_click");
                         }
                     }
                 });
@@ -815,6 +854,7 @@ fn main() {
                     if to_tray {
                         api.prevent_close();
                         let _ = window.hide();
+                        emit_window_hidden(window, "close_requested");
                     } else {
                         let lock_res = state.bridge_child.lock();
                         if let Ok(mut lock) = lock_res {
@@ -958,5 +998,23 @@ mod tests {
         let val = serde_json::to_value(&cfg).expect("serialize BridgeConfig");
         assert_eq!(val["port"], 9123);
         assert_eq!(val["token"], "test-token");
+    }
+
+    #[test]
+    fn test_window_lifecycle_event_names_are_valid() {
+        assert_eq!(EVENT_WINDOW_HIDDEN, "hugur://window-hidden");
+        assert_eq!(EVENT_WINDOW_SHOWN, "hugur://window-shown");
+        assert!(
+            is_valid_tauri_event_name(EVENT_WINDOW_HIDDEN),
+            "window-hidden event name must be valid for Tauri Emitter"
+        );
+        assert!(
+            is_valid_tauri_event_name(EVENT_WINDOW_SHOWN),
+            "window-shown event name must be valid for Tauri Emitter"
+        );
+        assert!(
+            !is_valid_tauri_event_name("invalid event name"),
+            "spaces must be rejected by Tauri event name validation"
+        );
     }
 }

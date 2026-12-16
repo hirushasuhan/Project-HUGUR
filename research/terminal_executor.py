@@ -266,7 +266,23 @@ class _LoopbackRedirectBlocked(ValueError):
     """Raised when a loopback preview target or redirect leaves the loopback allowlist."""
 
 
-def _validate_loopback_preview_url(raw_url: str) -> str:
+def _preview_origin(parsed: urllib.parse.SplitResult) -> Tuple[str, str, int]:
+    scheme = (parsed.scheme or "").lower()
+    host = (parsed.hostname or "").lower()
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise _LoopbackRedirectBlocked("Invalid port in preview URL.") from exc
+    if port is None:
+        port = 443 if scheme == "https" else 80
+    return (scheme, host, int(port))
+
+
+def _validate_loopback_preview_url(
+    raw_url: str,
+    *,
+    expected_origin: Optional[Tuple[str, str, int]] = None,
+) -> str:
     """Validate that a preview URL uses http:// on a strictly allowlisted loopback host."""
     candidate = str(raw_url or "").strip()
     if not candidate:
@@ -281,19 +297,28 @@ def _validate_loopback_preview_url(raw_url: str) -> str:
         raise _LoopbackRedirectBlocked(
             f"Web preview inspection is restricted strictly to loopback dev servers (blocked '{host or 'unknown'}')."
         )
-    net_guard.validate_url(candidate, allow_private=True)
+    if expected_origin is not None and _preview_origin(parsed) != expected_origin:
+        raise _LoopbackRedirectBlocked(
+            "Web preview redirect across origin or port boundaries is blocked."
+        )
+    net_guard.validate_url(candidate, allow_loopback=True)
     return candidate
 
 
 class _LoopbackOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """Re-validates every HTTP 3xx redirect target against the loopback preview allowlist."""
+    """Re-validates every HTTP 3xx redirect target against the same-origin loopback preview allowlist."""
 
     max_redirections = _MAX_PREVIEW_REDIRECTS
     max_repeats = _MAX_PREVIEW_REDIRECTS + 1
 
-    def __init__(self, max_hops: int = _MAX_PREVIEW_REDIRECTS) -> None:
+    def __init__(
+        self,
+        max_hops: int = _MAX_PREVIEW_REDIRECTS,
+        expected_origin: Optional[Tuple[str, str, int]] = None,
+    ) -> None:
         self._max_hops = max(0, int(max_hops))
         self._hops = 0
+        self._expected_origin = expected_origin
 
     def http_error_302(self, req, fp, code, msg, headers):
         raw_loc = headers.get("location") or headers.get("uri")
@@ -307,7 +332,7 @@ class _LoopbackOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
                 )
             resolved_url = urllib.parse.urljoin(req.full_url, str(raw_loc).strip())
             try:
-                _validate_loopback_preview_url(resolved_url)
+                _validate_loopback_preview_url(resolved_url, expected_origin=self._expected_origin)
             except Exception:
                 if fp is not None:
                     fp.close()
@@ -318,7 +343,7 @@ class _LoopbackOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         resolved_url = urllib.parse.urljoin(req.full_url, str(newurl or "").strip())
-        _validate_loopback_preview_url(resolved_url)
+        _validate_loopback_preview_url(resolved_url, expected_origin=self._expected_origin)
         return super().redirect_request(req, fp, code, msg, headers, resolved_url)
 
 
@@ -329,14 +354,15 @@ def inspect_loopback_web_preview(url: str, timeout: float = 2.5) -> Dict[str, An
         return {"ok": False, "error": "No URL to inspect."}
     try:
         _validate_loopback_preview_url(clean_url)
+        expected_origin = _preview_origin(urllib.parse.urlsplit(clean_url))
         req = urllib.request.Request(clean_url, headers={"User-Agent": "HUGUR-WebPreview/1.0"})
         opener = urllib.request.build_opener(
             urllib.request.ProxyHandler({}),
-            _LoopbackOnlyRedirectHandler(),
+            _LoopbackOnlyRedirectHandler(expected_origin=expected_origin),
         )
         with opener.open(req, timeout=timeout) as resp:
             final_url = str(getattr(resp, "geturl", lambda: clean_url)() or clean_url)
-            _validate_loopback_preview_url(final_url)
+            _validate_loopback_preview_url(final_url, expected_origin=expected_origin)
             status = int(getattr(resp, "status", 200) or 200)
             raw_html = resp.read(32768).decode("utf-8", errors="replace")
         m_title = re.search(r"<title[^>]*>([\s\S]*?)</title>", raw_html, re.IGNORECASE)
@@ -344,7 +370,7 @@ def inspect_loopback_web_preview(url: str, timeout: float = 2.5) -> Dict[str, An
         has_canvas = bool(re.search(r"<canvas\b", raw_html, re.IGNORECASE))
         has_script = bool(re.search(r"<script\b", raw_html, re.IGNORECASE))
         return {
-            "ok": 200 <= status < 400,
+            "ok": 200 <= status < 300,
             "url": clean_url,
             "status_code": status,
             "title": title[:120],
