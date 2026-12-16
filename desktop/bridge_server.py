@@ -44,7 +44,7 @@ from dataclasses import asdict, is_dataclass
 from functools import partial
 from http.server import BaseHTTPRequestHandler, SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 _log = logging.getLogger(__name__)
 
@@ -9590,13 +9590,16 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         payload = _execute_sprint()
         self._send_json(payload)
 
-    def _handle_team_explore(self, body: Dict[str, Any]) -> None:
-        query = body.get("query", "").strip()
-        project_dir_str = body.get("project_dir", "").strip()
-        async_mode = bool(body.get("async_mode", False))
-        if not query:
-            self._send_json({"error": "Exploration query required."}, status=400)
-            return
+    def _dispatch_async_team_task(
+        self,
+        project_dir_str: str,
+        async_mode: bool,
+        run_id_prefix: str,
+        task_label: str,
+        thread_prefix: str,
+        workflow_fn: Callable[[Any, Optional[Path]], Dict[str, Any]],
+        result_fields_fn: Callable[[Dict[str, Any]], Dict[str, Any]],
+    ) -> None:
         ensure_ollama_server()
         p_dir = Path(project_dir_str).resolve() if project_dir_str and Path(project_dir_str).is_dir() else None
         try:
@@ -9606,29 +9609,29 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
 
         if not async_mode:
             team = MultiAgentTeam()
-            res = team.run_code_exploration(query=query, project_dir=p_dir)
+            res = workflow_fn(team, p_dir)
             self._send_json({"success": True, **res})
             return
 
-        run_id = f"explore_{secrets.token_hex(6)}"
+        run_id = f"{run_id_prefix}_{secrets.token_hex(6)}"
         cancel_ev = threading.Event()
         init_snap = _build_idle_office_state()
-        init_snap.update({"run_id": run_id, "task": f"Scout: {query}", "status": "RUNNING", "overall_progress_pct": 6, "active_role": "project_manager"})
+        init_snap.update({"run_id": run_id, "task": task_label, "status": "RUNNING", "overall_progress_pct": 6, "active_role": "project_manager"})
         with _TEAM_RUNS_LOCK:
             _TEAM_CANCEL_EVENTS[run_id] = cancel_ev
         _store_team_run_snapshot(run_id, init_snap)
 
-        def _run_exp() -> None:
+        def _run_task() -> None:
             logs: List[str] = []
             def _on_evt(snap: Dict[str, Any]) -> None:
-                snap["task"] = f"Scout: {query}"
+                snap["task"] = task_label
                 deliv = snap.pop("deliverables", None)
                 if isinstance(deliv, dict):
                     snap.update({k: v for k, v in deliv.items() if v})
                 _store_team_run_snapshot(run_id, snap)
             try:
                 team = MultiAgentTeam(output_fn=lambda m: logs.append(str(m)), event_callback=_on_evt, cancel_event=cancel_ev)
-                res = team.run_code_exploration(query=query, project_dir=p_dir)
+                res = workflow_fn(team, p_dir)
                 off = res.get("office_state") or team.get_office_snapshot()
                 _store_team_run_snapshot(run_id, {
                     "run_id": run_id,
@@ -9638,17 +9641,36 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     "active_role": off.get("active_role", "project_manager"),
                     "current_handoff": off.get("current_handoff"),
                     "roles": off.get("roles", {}),
-                    "explorer_findings": res.get("findings", ""),
-                    "citations": res.get("citations", []),
-                    "scanned_files": res.get("scanned_files", []),
+                    **result_fields_fn(res),
                     "messages": [{"id": m.msg_id, "sender": m.sender_role, "sender_model": m.sender_model, "recipient": m.recipient_role, "performative": m.performative, "content": m.content, "timestamp": m.timestamp} for m in team.conversation_log],
                     "raw_log": "\n".join(logs),
                 })
             except Exception as exc:
                 _store_team_run_snapshot(run_id, {"run_id": run_id, "success": False, "status": "FAILED", "error": f"{type(exc).__name__}: {exc}"})
 
-        threading.Thread(target=_run_exp, name=f"HUGURScout-{run_id}", daemon=True).start()
+        threading.Thread(target=_run_task, name=f"{thread_prefix}-{run_id}", daemon=True).start()
         self._send_json({"success": True, "async": True, "run_id": run_id, **init_snap})
+
+    def _handle_team_explore(self, body: Dict[str, Any]) -> None:
+        query = body.get("query", "").strip()
+        project_dir_str = body.get("project_dir", "").strip()
+        async_mode = bool(body.get("async_mode", False))
+        if not query:
+            self._send_json({"error": "Exploration query required."}, status=400)
+            return
+        self._dispatch_async_team_task(
+            project_dir_str=project_dir_str,
+            async_mode=async_mode,
+            run_id_prefix="explore",
+            task_label=f"Scout: {query}",
+            thread_prefix="HUGURScout",
+            workflow_fn=lambda team, p_dir: team.run_code_exploration(query=query, project_dir=p_dir),
+            result_fields_fn=lambda res: {
+                "explorer_findings": res.get("findings", ""),
+                "citations": res.get("citations", []),
+                "scanned_files": res.get("scanned_files", []),
+            },
+        )
 
     def _handle_team_plan(self, body: Dict[str, Any]) -> None:
         task = body.get("task", "").strip()
@@ -9674,58 +9696,21 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         if not bug:
             self._send_json({"error": "Bug description required for debugging."}, status=400)
             return
-        ensure_ollama_server()
-        p_dir = Path(project_dir_str).resolve() if project_dir_str and Path(project_dir_str).is_dir() else None
-        try:
-            from research.multi_agent import MultiAgentTeam
-        except ImportError:
-            from multi_agent import MultiAgentTeam
-
-        if not async_mode:
-            team = MultiAgentTeam()
-            res = team.run_debug_workflow(bug_description=bug, project_dir=p_dir, test_cmd=test_cmd or None)
-            self._send_json({"success": True, **res})
-            return
-
-        run_id = f"debug_{secrets.token_hex(6)}"
-        cancel_ev = threading.Event()
-        init_snap = _build_idle_office_state()
-        init_snap.update({"run_id": run_id, "task": f"Debug: {bug}", "status": "RUNNING", "overall_progress_pct": 6, "active_role": "project_manager"})
-        with _TEAM_RUNS_LOCK:
-            _TEAM_CANCEL_EVENTS[run_id] = cancel_ev
-        _store_team_run_snapshot(run_id, init_snap)
-
-        def _run_dbg() -> None:
-            logs: List[str] = []
-            def _on_evt(snap: Dict[str, Any]) -> None:
-                snap["task"] = f"Debug: {bug}"
-                deliv = snap.pop("deliverables", None)
-                if isinstance(deliv, dict):
-                    snap.update({k: v for k, v in deliv.items() if v})
-                _store_team_run_snapshot(run_id, snap)
-            try:
-                team = MultiAgentTeam(output_fn=lambda m: logs.append(str(m)), event_callback=_on_evt, cancel_event=cancel_ev)
-                res = team.run_debug_workflow(bug_description=bug, project_dir=p_dir, test_cmd=test_cmd or None)
-                off = res.get("office_state") or team.get_office_snapshot()
-                _store_team_run_snapshot(run_id, {
-                    "run_id": run_id,
-                    "success": True,
-                    "status": "CANCELLED" if cancel_ev.is_set() else "COMPLETED",
-                    "overall_progress_pct": 100,
-                    "active_role": off.get("active_role", "project_manager"),
-                    "current_handoff": off.get("current_handoff"),
-                    "roles": off.get("roles", {}),
-                    "debug_report": res,
-                    "code_updates": res.get("code_updates", {}),
-                    "qa_verdict": res.get("qa_verdict", ""),
-                    "messages": [{"id": m.msg_id, "sender": m.sender_role, "sender_model": m.sender_model, "recipient": m.recipient_role, "performative": m.performative, "content": m.content, "timestamp": m.timestamp} for m in team.conversation_log],
-                    "raw_log": "\n".join(logs),
-                })
-            except Exception as exc:
-                _store_team_run_snapshot(run_id, {"run_id": run_id, "success": False, "status": "FAILED", "error": f"{type(exc).__name__}: {exc}"})
-
-        threading.Thread(target=_run_dbg, name=f"HUGURDebug-{run_id}", daemon=True).start()
-        self._send_json({"success": True, "async": True, "run_id": run_id, **init_snap})
+        self._dispatch_async_team_task(
+            project_dir_str=project_dir_str,
+            async_mode=async_mode,
+            run_id_prefix="debug",
+            task_label=f"Debug: {bug}",
+            thread_prefix="HUGURDebug",
+            workflow_fn=lambda team, p_dir: team.run_debug_workflow(
+                bug_description=bug, project_dir=p_dir, test_cmd=test_cmd or None
+            ),
+            result_fields_fn=lambda res: {
+                "debug_report": res,
+                "code_updates": res.get("code_updates", {}),
+                "qa_verdict": res.get("qa_verdict", ""),
+            },
+        )
 
     def _handle_skills_list(self, query_params: Optional[Dict[str, List[str]]] = None) -> None:
         qp = query_params or {}
