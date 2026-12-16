@@ -76,11 +76,6 @@ for p in [str(CURR_DIR), str(RESEARCH_DIR), str(REPO_ROOT), str(CURR_DIR / "rese
     if p not in sys.path:
         sys.path.insert(0, p)
 
-try:
-    from research.subprocess_win32 import no_window_kwargs
-except ImportError:
-    from subprocess_win32 import no_window_kwargs  # type: ignore[no-redef]
-
 # Guard against None stdio when running under pythonw.exe on Windows
 if sys.stdout is None:
     try:
@@ -368,6 +363,8 @@ def _create_thread_pool(max_workers: int, thread_name_prefix: str) -> Any:
 
 
 workspace_guard = _LazyModuleProxy("workspace_guard", loader=_import_desktop_module)
+_subprocess_win32_mod = _LazyModuleProxy("subprocess_win32")
+no_window_kwargs = _LazySymbolProxy(_subprocess_win32_mod, "no_window_kwargs")
 _cloud_ai_mod = _LazyModuleProxy("cloud_ai")
 _service_manager_mod = _LazyModuleProxy("service_manager")
 OLLAMA_LOOPBACK_ENDPOINT = _LazySymbolProxy(

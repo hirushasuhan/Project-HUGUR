@@ -20,10 +20,20 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, Tuple
 
-try:
-    from research.subprocess_win32 import no_window_kwargs
-except ImportError:
-    from subprocess_win32 import no_window_kwargs  # type: ignore[no-redef]
+
+def no_window_kwargs(kwargs: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    """Lazily delegate to ``research.subprocess_win32.no_window_kwargs``.
+
+    Deferred import keeps cold startup of ``desktop.bridge_server`` free of
+    eager ``research.*`` imports.
+    """
+    try:
+        from research.subprocess_win32 import no_window_kwargs as _no_window_kwargs
+    except ImportError:
+        from subprocess_win32 import no_window_kwargs as _no_window_kwargs  # type: ignore[no-redef]
+
+    return _no_window_kwargs(kwargs)
+
 
 _log = logging.getLogger("hugur.platform_ops")
 
