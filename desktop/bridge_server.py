@@ -2555,6 +2555,10 @@ def load_plugins_list(project_path: str = "", include_external: bool = False) ->
     all_plugins = []
     for s in SKILLS_CATALOG:
         enriched = dict(s)
+        if enriched.get("id") == "internet":
+            enriched["enabled"] = is_internet_enabled()
+        elif enriched.get("id") == "factcheck":
+            enriched["enabled"] = is_factcheck_enabled()
         enriched.setdefault("trust_score", 100)
         enriched.setdefault("trust_badge", "CORE")
         enriched.setdefault("scope", "core")
@@ -2571,8 +2575,108 @@ def save_custom_plugin(plugin: Dict[str, Any]) -> bool:
     return ok
 
 
+_DESKTOP_CONFIG_LOCK = threading.Lock()
+
+
 def get_pai_config_path() -> Path:
     return _pai_state_dir() / "desktop_config.json"
+
+
+def _load_desktop_config() -> Dict[str, Any]:
+    """Read desktop_config.json safely, returning an empty dict if missing or unreadable."""
+    cfg_path = get_pai_config_path()
+    if not cfg_path.is_file():
+        return {}
+    try:
+        raw = json.loads(cfg_path.read_text(encoding="utf-8"))
+        return raw if isinstance(raw, dict) else {}
+    except Exception:
+        _log.debug("_load_desktop_config failed to read %s", cfg_path, exc_info=True)
+        return {}
+
+
+def _save_desktop_config(updates: Dict[str, Any]) -> bool:
+    """Atomically merge and persist updates into desktop_config.json using os.replace."""
+    cfg_path = get_pai_config_path()
+    tmp_path: Optional[str] = None
+    with _DESKTOP_CONFIG_LOCK:
+        try:
+            cfg_path.parent.mkdir(parents=True, exist_ok=True)
+            data = _load_desktop_config()
+            data.update(updates)
+            fd, tmp_path = tempfile.mkstemp(
+                prefix=".desktop_config_",
+                suffix=".tmp",
+                dir=str(cfg_path.parent),
+            )
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as tmp_file:
+                    json.dump(data, tmp_file, indent=2)
+                    tmp_file.flush()
+                    os.fsync(tmp_file.fileno())
+            except Exception:
+                _log.debug("_save_desktop_config failed while writing temp file", exc_info=True)
+                raise
+            os.replace(tmp_path, cfg_path)
+            tmp_path = None
+            return True
+        except Exception:
+            _log.debug("_save_desktop_config failed to persist %s", cfg_path, exc_info=True)
+            if tmp_path:
+                try:
+                    os.unlink(tmp_path)
+                except Exception:
+                    _log.debug("_save_desktop_config failed to clean up temp file %s", tmp_path, exc_info=True)
+            return False
+
+
+def _sync_privacy_skills_catalog() -> None:
+    """Synchronize SKILLS_CATALOG internet/factcheck entries with live runtime state."""
+    internet_on = is_internet_enabled()
+    factcheck_on = is_factcheck_enabled()
+    for s in SKILLS_CATALOG:
+        if s.get("id") == "internet":
+            s["enabled"] = internet_on
+        elif s.get("id") == "factcheck":
+            s["enabled"] = factcheck_on
+
+
+def _persist_privacy_preferences(internet_enabled: bool, factcheck_enabled: bool) -> bool:
+    """Persist privacy toggle states atomically to desktop_config.json."""
+    eff_internet = bool(internet_enabled)
+    eff_factcheck = bool(factcheck_enabled) if eff_internet else False
+    _sync_privacy_skills_catalog()
+    return _save_desktop_config({
+        "internet_enabled": eff_internet,
+        "factcheck_enabled": eff_factcheck,
+    })
+
+
+def init_desktop_privacy_state() -> Tuple[bool, bool]:
+    """Initialize fail-closed desktop privacy defaults on bridge startup.
+
+    Precedence:
+      1. Explicit PAI_INTERNET_ENABLED environment variable override (if non-empty).
+      2. Persisted boolean preferences in ~/.pai/desktop_config.json.
+      3. Fail-closed defaults: internet_enabled=False, factcheck_enabled=False.
+    """
+    cfg = _load_desktop_config()
+    env_internet = os.environ.get("PAI_INTERNET_ENABLED")
+    if env_internet is not None and env_internet.strip() != "":
+        internet_on = is_internet_enabled()
+    else:
+        saved_internet = cfg.get("internet_enabled")
+        internet_on = saved_internet if isinstance(saved_internet, bool) else False
+        set_internet_enabled(internet_on)
+
+    if not internet_on:
+        factcheck_on = False
+    else:
+        saved_factcheck = cfg.get("factcheck_enabled")
+        factcheck_on = saved_factcheck if isinstance(saved_factcheck, bool) else False
+    set_factcheck_enabled(factcheck_on)
+    _sync_privacy_skills_catalog()
+    return is_internet_enabled(), is_factcheck_enabled()
 
 
 def _is_ephemeral_temp_path(path_str: str) -> bool:
@@ -6146,6 +6250,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                             new_model = "llama3.2:3b"
                         set_current_model(new_model)
                         switched_to_local = True
+                _persist_privacy_preferences(is_internet_enabled(), is_factcheck_enabled())
                 self._send_json({
                     "success": True,
                     "internet_enabled": is_internet_enabled(),
@@ -6162,6 +6267,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     }, status=400)
                 else:
                     set_factcheck_enabled(val)
+                    _persist_privacy_preferences(is_internet_enabled(), is_factcheck_enabled())
                     self._send_json({"success": True, "factcheck_enabled": is_factcheck_enabled()})
             else:
                 self._send_json({"success": False, "error": f"Unknown feature: {feature}"}, status=400)
@@ -8583,14 +8689,18 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     installed_names = [m.get("name") for m in installed_local if m.get("name")]
                     new_model = installed_names[0] if installed_names else "llama3.2:3b"
                     set_current_model(new_model)
+            _persist_privacy_preferences(is_internet_enabled(), is_factcheck_enabled())
         elif s_id == "factcheck":
             if val and not is_internet_enabled():
                 self._send_json({"success": False, "error": "Factcheck requires internet.", "enabled": False}, status=400)
                 return
             set_factcheck_enabled(val)
+            _persist_privacy_preferences(is_internet_enabled(), is_factcheck_enabled())
         for s in SKILLS_CATALOG:
             if s["id"] == s_id:
                 s["enabled"] = val
+        if s_id in ("internet", "factcheck"):
+            _sync_privacy_skills_catalog()
         # Update custom plugins config if applicable
         p_cfg = get_plugins_config_path()
         if p_cfg.is_file():
@@ -12194,6 +12304,9 @@ def run_bridge_server():
     )
     args, _unknown = parser.parse_known_args()
     PORT = args.port
+
+    # Fail-closed local-first defaults (respects explicit PAI_INTERNET_ENABLED env override or saved desktop_config.json)
+    init_desktop_privacy_state()
 
     try:
         server = ThreadingHTTPServer((HOST, PORT), PAIBridgeHandler)
