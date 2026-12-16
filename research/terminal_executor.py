@@ -17,14 +17,18 @@ Error handling convention: assessment functions (`assess_terminal_command`,
 
 from __future__ import annotations
 
+import collections
 import json
 import logging
+import os
 import re
+import signal
 import socket
 import subprocess
 import sys
 import threading
 import time
+import urllib.parse
 import urllib.request
 import uuid
 from dataclasses import dataclass
@@ -47,8 +51,6 @@ _FORBIDDEN_SINGLE_CHARS = frozenset({"&", ";", ">", "<", "`", "{", "}", "^", "%"
 _FORBIDDEN_MULTI_TOKENS = ("$(", "@(", "${", "||")
 _UNICODE_LINE_SEPS = frozenset({"\u0085", "\u2028", "\u2029"})
 _SAFE_CMD_ARGS_RE = re.compile(r"^[A-Za-z0-9 \t_./:=,-]+$")
-
-_MULTI_TOKEN_PREFIX_TOOLS = frozenset({"npm", "pnpm", "yarn", "cargo", "git"})
 
 _SAFE_PS_PIPE_STAGES = frozenset({
     "select-object", "select",
@@ -140,15 +142,6 @@ def _parse_terminal_command(command: str, *, allow_pipes: bool = False) -> _Pars
     return _ParsedCommand(ok=True, stages=tuple(stages))
 
 
-def _normalize_exe_stem(token: str) -> str:
-    raw = (token or "").strip().strip("\"'").rstrip(".")
-    base = raw.replace("\\", "/").rsplit("/", 1)[-1].lower()
-    for ext in (".exe", ".cmd", ".bat", ".com", ".ps1"):
-        if base.endswith(ext):
-            return base[: -len(ext)].rstrip(".")
-    return base
-
-
 def _is_safe_ps_readonly_stage(stage: Tuple[str, ...], *, is_first: bool) -> bool:
     if not stage:
         return False
@@ -199,7 +192,12 @@ def _probe_tcp_open(port: int, host: str = "127.0.0.1", timeout: float = 0.25) -
         return False
 
 
-def _detect_descendant_listening_url(root_pid: int, raw_out: str, work_dir: Path) -> str:
+def _detect_descendant_listening_url(
+    root_pid: int,
+    raw_out: str,
+    work_dir: Path,
+    probe_timeout: float = 2.0,
+) -> str:
     """Detect local URL from server stdout, listening descendant TCP sockets, or open dev port hints."""
     m_url = _DEV_URL_RE.search(raw_out or "")
     if m_url:
@@ -213,7 +211,7 @@ def _detect_descendant_listening_url(root_pid: int, raw_out: str, work_dir: Path
         except Exception:
             _log.debug("descendant port hint check failed", exc_info=True)
 
-    if sys.platform == "win32" and root_pid > 0:
+    if sys.platform == "win32" and root_pid > 0 and probe_timeout > 0.0:
         try:
             ps_cmd = (
                 f"$root = {int(root_pid)}; "
@@ -230,7 +228,7 @@ def _detect_descendant_listening_url(root_pid: int, raw_out: str, work_dir: Path
             )
             proc = subprocess.run(
                 ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", ps_cmd],
-                **no_window_kwargs({"capture_output": True, "text": True, "timeout": 2.0, "check": False}),
+                **no_window_kwargs({"capture_output": True, "text": True, "timeout": probe_timeout, "check": False}),
             )
             if proc.returncode == 0 and proc.stdout:
                 for tok in proc.stdout.split():
@@ -244,19 +242,85 @@ def _detect_descendant_listening_url(root_pid: int, raw_out: str, work_dir: Path
     return ""
 
 
+_LOOPBACK_PREVIEW_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+_MAX_PREVIEW_REDIRECTS = 3
+
+
+class _LoopbackRedirectBlocked(ValueError):
+    """Raised when a loopback preview target or redirect leaves the loopback allowlist."""
+
+
+def _validate_loopback_preview_url(raw_url: str) -> str:
+    """Validate that a preview URL uses http:// on a strictly allowlisted loopback host."""
+    candidate = str(raw_url or "").strip()
+    if not candidate:
+        raise _LoopbackRedirectBlocked("Empty preview URL.")
+    parsed = urllib.parse.urlsplit(candidate)
+    if parsed.scheme.lower() != "http":
+        raise _LoopbackRedirectBlocked(
+            "Web preview inspection is restricted strictly to loopback dev servers."
+        )
+    host = (parsed.hostname or "").lower()
+    if host not in _LOOPBACK_PREVIEW_HOSTS:
+        raise _LoopbackRedirectBlocked(
+            f"Web preview inspection is restricted strictly to loopback dev servers (blocked '{host or 'unknown'}')."
+        )
+    net_guard.validate_url(candidate, allow_private=True)
+    return candidate
+
+
+class _LoopbackOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Re-validates every HTTP 3xx redirect target against the loopback preview allowlist."""
+
+    max_redirections = _MAX_PREVIEW_REDIRECTS
+    max_repeats = _MAX_PREVIEW_REDIRECTS + 1
+
+    def __init__(self, max_hops: int = _MAX_PREVIEW_REDIRECTS) -> None:
+        self._max_hops = max(0, int(max_hops))
+        self._hops = 0
+
+    def http_error_302(self, req, fp, code, msg, headers):
+        raw_loc = headers.get("location") or headers.get("uri")
+        if raw_loc is not None:
+            self._hops += 1
+            if self._hops > self._max_hops:
+                if fp is not None:
+                    fp.close()
+                raise _LoopbackRedirectBlocked(
+                    f"Preview redirect limit exceeded (max {self._max_hops} hops)."
+                )
+            resolved_url = urllib.parse.urljoin(req.full_url, str(raw_loc).strip())
+            try:
+                _validate_loopback_preview_url(resolved_url)
+            except Exception:
+                if fp is not None:
+                    fp.close()
+                raise
+        return super().http_error_302(req, fp, code, msg, headers)
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved_url = urllib.parse.urljoin(req.full_url, str(newurl or "").strip())
+        _validate_loopback_preview_url(resolved_url)
+        return super().redirect_request(req, fp, code, msg, headers, resolved_url)
+
+
 def inspect_loopback_web_preview(url: str, timeout: float = 2.5) -> Dict[str, Any]:
     """Fetch a loopback URL safely to verify HTTP status, page title, and script/canvas presence."""
     clean_url = _normalize_dev_url(url)
     if not clean_url:
         return {"ok": False, "error": "No URL to inspect."}
-    parsed = clean_url.lower()
-    if not (parsed.startswith("http://127.0.0.1:") or parsed.startswith("http://localhost:")):
-        return {"ok": False, "error": "Web preview inspection is restricted strictly to loopback dev servers."}
     try:
-        net_guard.validate_url(clean_url, allow_private=True)
+        _validate_loopback_preview_url(clean_url)
         req = urllib.request.Request(clean_url, headers={"User-Agent": "HUGUR-WebPreview/1.0"})
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}),
+            _LoopbackOnlyRedirectHandler(),
+        )
         with opener.open(req, timeout=timeout) as resp:
+            final_url = str(getattr(resp, "geturl", lambda: clean_url)() or clean_url)
+            _validate_loopback_preview_url(final_url)
             status = int(getattr(resp, "status", 200) or 200)
             raw_html = resp.read(32768).decode("utf-8", errors="replace")
         m_title = re.search(r"<title[^>]*>([\s\S]*?)</title>", raw_html, re.IGNORECASE)
@@ -272,6 +336,8 @@ def inspect_loopback_web_preview(url: str, timeout: float = 2.5) -> Dict[str, An
             "has_script": has_script,
             "bytes_read": len(raw_html),
         }
+    except (_LoopbackRedirectBlocked, net_guard.UrlRejected) as exc:
+        return {"ok": False, "url": clean_url, "error": str(exc), "blocked": True}
     except Exception as exc:
         return {"ok": False, "url": clean_url, "error": str(exc)}
 
@@ -338,15 +404,6 @@ _GIT_LOG_SAFE_FLAGS = frozenset({
 })
 
 _PYTHON_INTERPRETER_RE = re.compile(r"^(?:python(?:\d+(?:\.\d+)*)?|py)$")
-_PYTHONW_INTERPRETER_RE = re.compile(r"^(?:pythonw(?:\d+(?:\.\d+)*)?|pyw)$")
-_SAFE_PYTHON_MODULES = frozenset({"pytest", "unittest"})
-_DISALLOWED_SESSION_INTERPRETERS_AND_SHELLS = frozenset({
-    "python", "python3", "py",
-    "node", "nodejs", "deno", "bun",
-    "bash", "sh", "zsh", "dash", "ksh", "csh", "tcsh", "fish",
-    "cmd", "powershell", "pwsh", "wsl",
-    "perl", "ruby", "php", "lua", "wscript", "cscript", "mshta",
-})
 
 
 def _is_valid_short_flag_cluster(token: str, allowed_chars: frozenset[str]) -> bool:
@@ -431,45 +488,146 @@ def _norm_cwd_key(cwd: Optional[str]) -> str:
         return str(cwd).replace("\\", "/").lower()
 
 
+_ALLOWLISTED_STANDALONE_RUNNERS = frozenset({
+    "pytest",
+    "vitest",
+    "jest",
+    "ruff",
+    "mypy",
+    "eslint",
+    "tsc",
+    "uvicorn",
+    "vite",
+})
+_ALLOWLISTED_JS_SUBCOMMANDS = frozenset({
+    "run",
+    "test",
+    "start",
+    "dev",
+    "build",
+    "lint",
+    "typecheck",
+    "check",
+    "preview",
+    "serve",
+    "ci",
+    "install",
+    "add",
+    "update",
+    "audit",
+    "outdated",
+    "list",
+    "ls",
+    "info",
+    "view",
+    "version",
+})
+_ALLOWLISTED_CARGO_SUBCOMMANDS = frozenset({
+    "build",
+    "check",
+    "test",
+    "clippy",
+    "fmt",
+    "doc",
+    "bench",
+    "run",
+    "clean",
+    "metadata",
+    "tree",
+    "update",
+    "fetch",
+    "verify-project",
+})
+_ALLOWLISTED_SAFE_GIT_SUBCOMMANDS = frozenset({
+    "status",
+    "diff",
+    "log",
+    "branch",
+    "show",
+    "rev-parse",
+    "ls-files",
+    "remote",
+    "tag",
+    "blame",
+    "shortlog",
+    "describe",
+    "grep",
+    "fetch",
+    "add",
+    "commit",
+    "switch",
+    "stash",
+})
+_ALLOWLISTED_PYTHON_MODULES = frozenset({
+    "unittest",
+    "pytest",
+    "venv",
+})
+_SAFE_SCRIPT_TOKEN_RE = re.compile(r"^[a-z0-9][a-z0-9:._-]*$")
+
+
+def _normalize_executable_name(token: str) -> str:
+    """Normalizes an executable token by stripping quotes, path prefixes, trailing dots, and wrapper extensions."""
+    cleaned = (token or "").strip().strip("\"'").rstrip(".")
+    if not cleaned:
+        return ""
+    base = re.split(r"[/\\]", cleaned)[-1].lower()
+    for ext in (".exe", ".cmd", ".bat", ".com", ".ps1"):
+        if base.endswith(ext):
+            base = base[: -len(ext)].rstrip(".")
+            break
+    return base
+
+
 def extract_permission_prefix(command: str) -> str:
-    """Extracts a narrow non-chained prefix (e.g. 'npm run dev', 'pytest') for session approval."""
+    """Extracts a narrow non-chained prefix (e.g. 'npm run dev', 'pytest') from a positive allowlist."""
     parsed = _parse_terminal_command(command, allow_pipes=False)
     if not parsed.ok or len(parsed.stages) != 1:
         return ""
     parts = parsed.stages[0]
     if not parts:
         return ""
-    head_stem = _normalize_exe_stem(parts[0])
-    if not head_stem:
+    head = _normalize_executable_name(parts[0])
+    if not head:
         return ""
-
-    if _PYTHONW_INTERPRETER_RE.fullmatch(head_stem):
-        return ""
-
-    if _PYTHON_INTERPRETER_RE.fullmatch(head_stem):
-        if len(parts) >= 3 and parts[1] == "-m" and parts[2].lower() in _SAFE_PYTHON_MODULES:
-            return f"{head_stem} -m {parts[2].lower()}"
-        return ""
-
-    if head_stem in _DISALLOWED_SESSION_INTERPRETERS_AND_SHELLS:
-        return ""
-
-    if head_stem in _MULTI_TOKEN_PREFIX_TOOLS:
-        if len(parts) < 2:
-            return ""
+    if head in _ALLOWLISTED_STANDALONE_RUNNERS:
+        return head
+    if head in ("npm", "pnpm", "yarn") and len(parts) >= 2:
         sub = parts[1].lower()
         if sub == "run":
-            if len(parts) >= 3 and not parts[2].startswith("-"):
-                return f"{head_stem} run {parts[2].lower()}"
+            if len(parts) >= 3:
+                script = parts[2].lower()
+                if _SAFE_SCRIPT_TOKEN_RE.fullmatch(script):
+                    return f"{head} run {script}"
             return ""
-        return f"{head_stem} {sub}"
+        if sub in _ALLOWLISTED_JS_SUBCOMMANDS:
+            return f"{head} {sub}"
+        return ""
+    if head == "cargo" and len(parts) >= 2:
+        sub = parts[1].lower()
+        if sub in _ALLOWLISTED_CARGO_SUBCOMMANDS:
+            return f"cargo {sub}"
+        return ""
+    if head == "git" and len(parts) >= 2:
+        sub = parts[1].lower()
+        if sub in _ALLOWLISTED_SAFE_GIT_SUBCOMMANDS:
+            return f"git {sub}"
+        return ""
+    if _PYTHON_INTERPRETER_RE.fullmatch(head) and len(parts) >= 3 and parts[1] == "-m":
+        mod = parts[2].lower()
+        if mod in _ALLOWLISTED_PYTHON_MODULES:
+            return f"{head} -m {mod}"
+        return ""
+    return ""
 
-    return head_stem
 
-
-def allow_prefix_for_session(cwd: Optional[str], command: str) -> Optional[str]:
+def allow_prefix_for_session(
+    cwd: Optional[str],
+    command: str,
+    shell_kind: str = "powershell",
+) -> Optional[str]:
     """Registers a validated command prefix for the active workspace session (never bypasses blocked list)."""
-    tier, _ = assess_terminal_command("powershell", command, cwd=cwd)
+    tier, _ = assess_terminal_command(shell_kind, command, cwd=cwd)
     if tier == "blocked":
         return None
     pref = extract_permission_prefix(command)
@@ -601,44 +759,136 @@ def start_dev_server_task(
         }
         if sys.platform == "win32":
             kwargs["creationflags"] = _NO_WINDOW
+        else:
+            kwargs["start_new_session"] = True
         proc = subprocess.Popen(argv, **kwargs)
 
-        lines: List[str] = []
+        lines: collections.deque[str] = collections.deque(maxlen=200)
+        server_lock = threading.Lock()
+        url_state: Dict[str, str] = {"url": ""}
+        url_evt = threading.Event()
         done_evt = threading.Event()
+        wake_evt = threading.Event()
 
         def _reader() -> None:
             try:
                 if proc.stdout:
                     for raw_ln in proc.stdout:
-                        lines.append(raw_ln.rstrip("\r\n"))
-                        if len(lines) >= 80:
-                            break
+                        line = raw_ln.rstrip("\r\n")
+                        captured_now = False
+                        with server_lock:
+                            lines.append(line)
+                            need_url = not url_state["url"]
+                        if need_url:
+                            m_url = _DEV_URL_RE.search(line)
+                            if m_url:
+                                candidate = _normalize_dev_url(m_url.group(0))
+                                if candidate:
+                                    with server_lock:
+                                        if not url_state["url"]:
+                                            url_state["url"] = candidate
+                                            captured_now = True
+                        if captured_now:
+                            url_evt.set()
+                            wake_evt.set()
             except Exception:
                 _log.debug("dev server stdout reader error", exc_info=True)
             finally:
+                if proc.stdout:
+                    try:
+                        proc.stdout.close()
+                    except Exception:
+                        _log.debug("dev server stdout close error", exc_info=True)
                 done_evt.set()
+                wake_evt.set()
 
         t = threading.Thread(target=_reader, daemon=True)
         t.start()
 
-        deadline = time.monotonic() + max(1.2, min(startup_wait, 4.5))
+        def _probe_with_budget(raw_snapshot: str, *, allow_pid_probe: bool) -> str:
+            rem = max(0.0, deadline - time.monotonic())
+            if allow_pid_probe and rem >= 0.2:
+                return _detect_descendant_listening_url(
+                    proc.pid, raw_snapshot, work_dir, probe_timeout=min(2.0, rem)
+                )
+            return _detect_descendant_listening_url(0, raw_snapshot, work_dir, probe_timeout=0.0)
+
+        def _reap_if_exiting() -> Optional[int]:
+            rc_now = proc.poll()
+            if rc_now is not None:
+                return rc_now
+            try:
+                return proc.wait(timeout=0.5)
+            except Exception:
+                _log.debug("dev server still running after stdout EOF", exc_info=True)
+                return proc.poll()
+
+        wait_budget = max(1.2, min(startup_wait, 4.5))
+        start_ts = time.monotonic()
+        deadline = start_ts + wait_budget
+        pid_probe_after = start_ts + min(1.5, wait_budget * 0.6)
+        pid_probe_attempted = False
         detected_url = ""
-        while time.monotonic() < deadline:
-            if done_evt.wait(timeout=0.45):
+        while True:
+            with server_lock:
+                detected_url = url_state["url"]
+                snapshot = list(lines)
+            if detected_url:
                 break
-            detected_url = _detect_descendant_listening_url(proc.pid, "\n".join(lines), work_dir)
+            if done_evt.is_set():
+                exited_rc = _reap_if_exiting()
+                detected_url = _probe_with_budget("\n".join(snapshot), allow_pid_probe=(exited_rc is None))
+                break
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            wake_evt.wait(timeout=min(0.45, remaining))
+            with server_lock:
+                detected_url = url_state["url"]
+                snapshot = list(lines)
+            if detected_url:
+                break
+            if done_evt.is_set():
+                exited_rc = _reap_if_exiting()
+                detected_url = _probe_with_budget("\n".join(snapshot), allow_pid_probe=(exited_rc is None))
+                break
+            now_ts = time.monotonic()
+            should_pid_probe = (
+                not pid_probe_attempted
+                and proc.poll() is None
+                and now_ts >= pid_probe_after
+                and (deadline - now_ts) >= 0.5
+            )
+            if should_pid_probe:
+                pid_probe_attempted = True
+            detected_url = _probe_with_budget("\n".join(snapshot), allow_pid_probe=should_pid_probe)
             if detected_url:
                 break
 
-        raw_out = "\n".join(lines[-25:])
-        if not detected_url and proc.poll() is None:
-            detected_url = _detect_descendant_listening_url(proc.pid, raw_out, work_dir)
+        with server_lock:
+            if not detected_url:
+                detected_url = url_state["url"]
+            elif not url_state["url"]:
+                url_state["url"] = detected_url
+            snapshot = list(lines)
+
+        full_out = "\n".join(snapshot)
+        raw_out = "\n".join(snapshot[-25:])
+        rc = proc.poll()
+        if rc is None and done_evt.is_set():
+            rc = _reap_if_exiting()
+        if not detected_url and rc is None and not pid_probe_attempted:
+            detected_url = _probe_with_budget(full_out, allow_pid_probe=True)
+            if detected_url:
+                with server_lock:
+                    if not url_state["url"]:
+                        url_state["url"] = detected_url
 
         clean_out = _sanitize_output(raw_out, max_chars=2500)
-        rc = proc.poll()
         preview_info = inspect_loopback_web_preview(detected_url) if detected_url else {}
 
         if rc is not None and rc != 0:
+            t.join(timeout=0.5)
             return {
                 "success": False,
                 "kind": "terminal",
@@ -664,7 +914,10 @@ def start_dev_server_task(
                 "command": command,
                 "cwd": str(work_dir),
                 "url": detected_url,
+                "url_state": url_state,
+                "lock": server_lock,
                 "lines": lines,
+                "reader_thread": t,
                 "started_at": time.time(),
             }
 
@@ -704,14 +957,29 @@ def get_dev_server_status(server_id: str) -> Dict[str, Any]:
         return {"success": False, "error": f"Dev server '{server_id}' not found."}
     proc = rec["proc"]
     running = proc.poll() is None
-    raw_out = "\n".join(list(rec.get("lines") or [])[-25:])
-    url = rec.get("url") or ""
+    server_lock = rec.get("lock")
+    url_state = rec.get("url_state")
+    if server_lock is not None:
+        with server_lock:
+            snapshot = list(rec.get("lines") or ())
+            captured_url = (url_state.get("url") or "") if isinstance(url_state, dict) else ""
+    else:
+        snapshot = list(rec.get("lines") or ())
+        captured_url = (url_state.get("url") or "") if isinstance(url_state, dict) else ""
+
+    full_out = "\n".join(snapshot)
+    raw_out = "\n".join(snapshot[-25:])
+    url = captured_url or rec.get("url") or ""
     if running and not url:
-        url = _detect_descendant_listening_url(rec["pid"], raw_out, Path(rec["cwd"]))
-        if url:
-            with _DEV_SERVER_LOCK:
-                if server_id in _ACTIVE_DEV_SERVERS:
-                    _ACTIVE_DEV_SERVERS[server_id]["url"] = url
+        url = _detect_descendant_listening_url(rec["pid"], full_out, Path(rec["cwd"]))
+    if url:
+        if server_lock is not None and isinstance(url_state, dict):
+            with server_lock:
+                if not url_state.get("url"):
+                    url_state["url"] = url
+        with _DEV_SERVER_LOCK:
+            if server_id in _ACTIVE_DEV_SERVERS:
+                _ACTIVE_DEV_SERVERS[server_id]["url"] = url
     preview = inspect_loopback_web_preview(url) if (running and url) else {}
     return {
         "success": True,
@@ -735,14 +1003,34 @@ def stop_dev_server(server_id: str) -> Dict[str, Any]:
             if sys.platform == "win32":
                 subprocess.run(
                     ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
-                    **no_window_kwargs({"capture_output": True, "timeout": 4.0, "check": False}),
+                    **no_window_kwargs({"capture_output": True, "timeout": 6.0, "check": False}),
                 )
-            else:
-                proc.terminate()
                 try:
                     proc.wait(timeout=3.0)
                 except Exception:
-                    proc.kill()
+                    _log.debug("dev server wait after taskkill timed out", exc_info=True)
+            else:
+                try:
+                    os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+                except Exception:
+                    _log.debug("dev server killpg SIGTERM failed; falling back to proc.terminate()", exc_info=True)
+                    proc.terminate()
+                try:
+                    proc.wait(timeout=3.0)
+                except Exception:
+                    _log.debug("dev server did not exit after SIGTERM; escalating to SIGKILL", exc_info=True)
+                    try:
+                        os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                    except Exception:
+                        _log.debug("dev server killpg SIGKILL failed; falling back to proc.kill()", exc_info=True)
+                        proc.kill()
+                    try:
+                        proc.wait(timeout=2.0)
+                    except Exception:
+                        _log.debug("dev server wait after SIGKILL timed out", exc_info=True)
+        reader_thread = rec.get("reader_thread")
+        if isinstance(reader_thread, threading.Thread) and reader_thread.is_alive():
+            reader_thread.join(timeout=2.0)
         return {"success": True, "server_id": server_id, "summary": f"Stopped dev server `{rec['command']}`."}
     except Exception as exc:
         return {"success": False, "error": str(exc)}
@@ -753,16 +1041,26 @@ def list_dev_servers() -> List[Dict[str, Any]]:
         dead = [k for k, v in _ACTIVE_DEV_SERVERS.items() if v["proc"].poll() is not None]
         for dk in dead:
             _ACTIVE_DEV_SERVERS.pop(dk, None)
-        return [
+        records = list(_ACTIVE_DEV_SERVERS.values())
+    result: List[Dict[str, Any]] = []
+    for v in records:
+        server_lock = v.get("lock")
+        url_state = v.get("url_state")
+        if server_lock is not None and isinstance(url_state, dict):
+            with server_lock:
+                url = url_state.get("url") or v.get("url") or ""
+        else:
+            url = v.get("url") or ""
+        result.append(
             {
                 "server_id": v["server_id"],
                 "pid": v["pid"],
                 "command": v["command"],
                 "cwd": v["cwd"],
-                "url": v["url"],
+                "url": url,
             }
-            for v in _ACTIVE_DEV_SERVERS.values()
-        ]
+        )
+    return result
 
 
 def run_terminal_task(
