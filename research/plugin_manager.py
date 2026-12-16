@@ -37,33 +37,153 @@ _PLUGIN_INJECTION_PATTERNS = (
     re.compile(r"\[\[SRC:"),
 )
 
-_SKILL_QUERY_STOPWORDS = frozenset({
-    "the", "and", "for", "with", "that", "this", "from", "into", "about", "what", "who", "whom",
-    "whose", "when", "where", "which", "why", "how", "are", "was", "were", "been", "being", "aye",
-    "you", "your", "yours", "can", "could", "would", "should", "will", "shall", "may", "might",
-    "must", "does", "did", "done", "has", "have", "had", "not", "but", "yet", "also", "very",
-    "just", "only", "more", "most", "some", "any", "all", "one", "two", "its", "it's", "hey",
-    "hello", "hi", "thanks", "thank", "please", "tell", "give", "show", "explain", "mean",
-    # Singlish grammatical / conversational stopwords
-    "meka", "meya", "eeka", "eka", "ekak", "oyaa", "oyage", "oya", "mage", "api", "apita",
-    "mokakda", "mokadda", "kawda", "kauda", "kohomada", "koheda", "kiyanna", "denna",
-    "balanna", "thiyena", "thiyenawa", "inna", "wela", "wage", "nisa", "nathuwa", "hari",
-    "poddak", "tikak", "hodai", "hoda", "karanna", "pulwanda", "puluwan", "wenna", "oni", "one",
-})
+_SKILL_QUERY_STOPWORDS = frozenset(
+    {
+        "the",
+        "and",
+        "for",
+        "with",
+        "that",
+        "this",
+        "from",
+        "into",
+        "about",
+        "what",
+        "who",
+        "whom",
+        "whose",
+        "when",
+        "where",
+        "which",
+        "why",
+        "how",
+        "are",
+        "was",
+        "were",
+        "been",
+        "being",
+        "aye",
+        "you",
+        "your",
+        "yours",
+        "can",
+        "could",
+        "would",
+        "should",
+        "will",
+        "shall",
+        "may",
+        "might",
+        "must",
+        "does",
+        "did",
+        "done",
+        "has",
+        "have",
+        "had",
+        "not",
+        "but",
+        "yet",
+        "also",
+        "very",
+        "just",
+        "only",
+        "more",
+        "most",
+        "some",
+        "any",
+        "all",
+        "one",
+        "two",
+        "its",
+        "it's",
+        "hey",
+        "hello",
+        "hi",
+        "thanks",
+        "thank",
+        "please",
+        "tell",
+        "give",
+        "show",
+        "explain",
+        "mean",
+        # Singlish grammatical / conversational stopwords
+        "meka",
+        "meya",
+        "eeka",
+        "eka",
+        "ekak",
+        "oyaa",
+        "oyage",
+        "oya",
+        "mage",
+        "api",
+        "apita",
+        "mokakda",
+        "mokadda",
+        "kawda",
+        "kauda",
+        "kohomada",
+        "koheda",
+        "kiyanna",
+        "denna",
+        "balanna",
+        "thiyena",
+        "thiyenawa",
+        "inna",
+        "wela",
+        "wage",
+        "nisa",
+        "nathuwa",
+        "hari",
+        "poddak",
+        "tikak",
+        "hodai",
+        "hoda",
+        "karanna",
+        "pulwanda",
+        "puluwan",
+        "wenna",
+        "oni",
+        "one",
+    }
+)
 
-_SHORT_TECH_TOKENS = frozenset({"ui", "ux", "js", "ts", "py", "rs", "go", "ci", "cd", "pr", "qa", "db", "ai", "ml"})
+_SHORT_TECH_TOKENS = frozenset(
+    {"ui", "ux", "js", "ts", "py", "rs", "go", "ci", "cd", "pr", "qa", "db", "ai", "ml"}
+)
 _TOKEN_RE = re.compile(r"[a-zA-Z0-9_]{2,}")
 _TAG_SPLIT_RE = re.compile(r"[-_\s]+")
-_PINNED_BUILD_TOKENS = frozenset({"build", "create", "code", "html", "css", "app", "ui", "script", "workflow", "project"})
+_PINNED_BUILD_TOKENS = frozenset(
+    {
+        "build",
+        "create",
+        "code",
+        "html",
+        "css",
+        "app",
+        "ui",
+        "script",
+        "workflow",
+        "project",
+    }
+)
 _SEMANTIC_SYNONYM_MAP: Dict[str, frozenset[str]] = {
-    "webapp": frozenset({"web", "html", "css", "javascript", "frontend", "ui", "website", "app"}),
+    "webapp": frozenset(
+        {"web", "html", "css", "javascript", "frontend", "ui", "website", "app"}
+    ),
     "website": frozenset({"web", "html", "css", "javascript", "frontend", "ui"}),
     "html": frozenset({"web", "webapp", "css", "javascript", "frontend", "dom"}),
     "hadanna": frozenset({"build", "create", "develop", "app", "web", "workflow"}),
     "hadamu": frozenset({"build", "create", "develop", "app", "web", "workflow"}),
-    "api": frozenset({"backend", "fastapi", "rest", "endpoint", "server", "database", "sql"}),
+    "api": frozenset(
+        {"backend", "fastapi", "rest", "endpoint", "server", "database", "sql"}
+    ),
     "game": frozenset({"canvas", "threejs", "animation", "loop", "audio", "physics"}),
-    "security": frozenset({"audit", "auth", "secret", "xss", "sqli", "hardening", "owasp"}),
+    "security": frozenset(
+        {"audit", "auth", "secret", "xss", "sqli", "hardening", "owasp"}
+    ),
     "bug": frozenset({"debug", "fix", "error", "trace", "qa", "test"}),
     "error": frozenset({"debug", "fix", "bug", "qa"}),
     "ui": frozenset({"ux", "css", "design", "frontend", "responsive", "accessibility"}),
@@ -143,27 +263,29 @@ def parse_skill_md_frontmatter(skill_text: str) -> tuple[Dict[str, str], str]:
         val = v.strip().strip('"').strip("'").strip()
         if key:
             meta[key] = val
-    body = "\n".join(lines[end_idx + 1:]).strip()
+    body = "\n".join(lines[end_idx + 1 :]).strip()
     return meta, body
 
 
 _SKILL_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$")
-_CORE_SKILL_IDS = frozenset({
-    "factcheck",
-    "internet",
-    "ai_team",
-    "project_workspace",
-    "image_gen",
-    "antigravity",
-    "router",
-})
+_CORE_SKILL_IDS = frozenset(
+    {
+        "factcheck",
+        "internet",
+        "ai_team",
+        "project_workspace",
+        "image_gen",
+        "antigravity",
+        "router",
+    }
+)
 
 
 def sanitize_skill_slug(raw: str) -> str:
     """Normalizes a skill identifier into safe kebab-case (max 56 chars)."""
     s = re.sub(r"[^a-zA-Z0-9\-]+", "-", str(raw or "").strip().lower()).strip("-")
     s = re.sub(r"-{2,}", "-", s)
-    return (s[:56].strip("-") or "custom-workflow")
+    return s[:56].strip("-") or "custom-workflow"
 
 
 def validate_skill_id(raw_id: Any) -> Optional[str]:
@@ -171,7 +293,11 @@ def validate_skill_id(raw_id: Any) -> Optional[str]:
     if not isinstance(raw_id, str):
         return None
     candidate = raw_id.strip()
-    if not candidate or candidate in _CORE_SKILL_IDS or not _SKILL_ID_RE.fullmatch(candidate):
+    if (
+        not candidate
+        or candidate in _CORE_SKILL_IDS
+        or not _SKILL_ID_RE.fullmatch(candidate)
+    ):
         return None
     return candidate
 
@@ -204,7 +330,11 @@ _ECC_COMMANDS_CACHE: Optional[List[Dict[str, Any]]] = None
 
 def _find_catalog_file(filename: str) -> Optional[Path]:
     here = Path(__file__).resolve().parent
-    for cand in (here / filename, here / "research" / filename, here.parent / "research" / filename):
+    for cand in (
+        here / filename,
+        here / "research" / filename,
+        here.parent / "research" / filename,
+    ):
         if cand.is_file():
             return cand
     return None
@@ -214,7 +344,11 @@ def load_ecc_skills_catalog(force_reload: bool = False) -> List[Dict[str, Any]]:
     """Loads curated ECC skills compiled from affaan-m/ECC (cached with precomputed token index)."""
     global _ECC_SKILLS_CACHE, _ECC_SKILLS_INDEX
     with _ECC_CACHE_LOCK:
-        if _ECC_SKILLS_CACHE is not None and _ECC_SKILLS_INDEX is not None and not force_reload:
+        if (
+            _ECC_SKILLS_CACHE is not None
+            and _ECC_SKILLS_INDEX is not None
+            and not force_reload
+        ):
             return _ECC_SKILLS_CACHE
         path = _find_catalog_file("ecc_skills_catalog.json")
         if path is None:
@@ -223,7 +357,11 @@ def load_ecc_skills_catalog(force_reload: bool = False) -> List[Dict[str, Any]]:
             return _ECC_SKILLS_CACHE
         try:
             raw = json.loads(path.read_text(encoding="utf-8", errors="replace"))
-            skills = [s for s in (raw.get("skills") or []) if isinstance(s, dict) and s.get("id")]
+            skills = [
+                s
+                for s in (raw.get("skills") or [])
+                if isinstance(s, dict) and s.get("id")
+            ]
             _ECC_SKILLS_CACHE = skills
             _ECC_SKILLS_INDEX = [_precompute_skill_index(s) for s in skills]
         except Exception:
@@ -243,7 +381,11 @@ def load_ecc_commands_catalog(force_reload: bool = False) -> List[Dict[str, Any]
         return []
     try:
         raw = json.loads(path.read_text(encoding="utf-8", errors="replace"))
-        _ECC_COMMANDS_CACHE = [c for c in (raw.get("commands") or []) if isinstance(c, dict) and c.get("cmd")]
+        _ECC_COMMANDS_CACHE = [
+            c
+            for c in (raw.get("commands") or [])
+            if isinstance(c, dict) and c.get("cmd")
+        ]
     except Exception:
         _ECC_COMMANDS_CACHE = []
     return _ECC_COMMANDS_CACHE
@@ -262,7 +404,9 @@ def resolve_ecc_slash_command(raw_prompt: str) -> Optional[Dict[str, str]]:
         alias = str(item.get("alias") or "").lower()
         if head == cmd or (alias and head == alias):
             tmpl = str(item.get("template") or "").strip()
-            rendered = tmpl.replace("$ARGUMENTS", args if args else "(current workspace / conversation)")
+            rendered = tmpl.replace(
+                "$ARGUMENTS", args if args else "(current workspace / conversation)"
+            )
             return {
                 "id": str(item.get("id") or head.lstrip("/")),
                 "cmd": str(item.get("cmd") or head),
@@ -293,13 +437,15 @@ class PluginScanner:
         findings: List[str] = []
         critical_block = False
 
-        combined_text = "\n".join([
-            str(manifest.get("id", "")),
-            str(manifest.get("name", "")),
-            str(manifest.get("description", "")),
-            str(manifest.get("skill_prompt", "")),
-            str(skill_text or ""),
-        ])
+        combined_text = "\n".join(
+            [
+                str(manifest.get("id", "")),
+                str(manifest.get("name", "")),
+                str(manifest.get("description", "")),
+                str(manifest.get("skill_prompt", "")),
+                str(skill_text or ""),
+            ]
+        )
 
         # 1. Secret leak scan
         secret_hit = ingest.scan_secret_content(combined_text)
@@ -313,12 +459,19 @@ class PluginScanner:
             if pat.search(combined_text):
                 score -= 45
                 critical_block = True
-                findings.append(f"CRITICAL: Unsafe instruction override/script pattern matched ({pat.pattern[:48]}).")
+                findings.append(
+                    f"CRITICAL: Unsafe instruction override/script pattern matched ({pat.pattern[:48]})."
+                )
 
-        if ingest.UNTRUSTED_BEGIN_MARKER in combined_text or ingest.UNTRUSTED_END_MARKER in combined_text:
+        if (
+            ingest.UNTRUSTED_BEGIN_MARKER in combined_text
+            or ingest.UNTRUSTED_END_MARKER in combined_text
+        ):
             score -= 40
             critical_block = True
-            findings.append("CRITICAL: Forged untrusted-envelope delimiter found inside plugin instructions.")
+            findings.append(
+                "CRITICAL: Forged untrusted-envelope delimiter found inside plugin instructions."
+            )
 
         # 3. Bundled MCP server command / URL checks
         bundled_mcps = manifest.get("mcp_servers") or []
@@ -335,7 +488,9 @@ class PluginScanner:
                         if not mcp_client._is_loopback_http_url(cmd):
                             score -= 35
                             critical_block = True
-                            findings.append(f"CRITICAL: Bundled MCP URL blocked by SSRF policy ({exc}).")
+                            findings.append(
+                                f"CRITICAL: Bundled MCP URL blocked by SSRF policy ({exc})."
+                            )
                         else:
                             score -= 10
                             findings.append("NOTE: Uses loopback HTTP MCP endpoint.")
@@ -345,7 +500,9 @@ class PluginScanner:
                     except Exception as exc:
                         score -= 30
                         critical_block = True
-                        findings.append(f"CRITICAL: Bundled MCP command failed hygiene check ({exc}).")
+                        findings.append(
+                            f"CRITICAL: Bundled MCP command failed hygiene check ({exc})."
+                        )
 
         # 4. Outbound domain allowlist check
         perms = manifest.get("permissions") or {}
@@ -355,7 +512,9 @@ class PluginScanner:
                 if d_str in ("*", "0.0.0.0", "127.0.0.1", "169.254.169.254"):
                     score -= 25
                     critical_block = True
-                    findings.append(f"CRITICAL: Over-permissive/unsafe domain grant '{d_str}'.")
+                    findings.append(
+                        f"CRITICAL: Over-permissive/unsafe domain grant '{d_str}'."
+                    )
 
         # 5. Hygiene & completeness advisories
         if not str(manifest.get("description", "")).strip():
@@ -375,7 +534,9 @@ class PluginScanner:
             badge = "SCOPED"
         else:
             badge = "REVIEW"
-        return PluginScanResult(trust_score=score, trust_badge=badge, blocked=blocked, findings=findings)
+        return PluginScanResult(
+            trust_score=score, trust_badge=badge, blocked=blocked, findings=findings
+        )
 
 
 class PluginBundleManager:
@@ -386,14 +547,22 @@ class PluginBundleManager:
         plugins_json_path: Optional[Path] = None,
         bundles_dir: Optional[Path] = None,
     ) -> None:
-        self.plugins_json_path = plugins_json_path or (Path.home() / ".pai" / "plugins.json")
+        self.plugins_json_path = plugins_json_path or (
+            Path.home() / ".pai" / "plugins.json"
+        )
         self.bundles_dir = bundles_dir or (Path.home() / ".pai" / "plugins")
         self._cache_lock = threading.RLock()
-        self._legacy_cache: Optional[Tuple[Optional[Tuple[int, int, int]], List[Dict[str, Any]]]] = None
+        self._legacy_cache: Optional[
+            Tuple[Optional[Tuple[int, int, int]], List[Dict[str, Any]]]
+        ] = None
         self._bundle_dir_cache: Dict[Tuple[str, str, str, str], _CachedBundleEntry] = {}
-        self._bundle_index_map: Dict[int, Tuple[Dict[str, Any], _PrecomputedSkillIndex]] = {}
+        self._bundle_index_map: Dict[
+            int, Tuple[Dict[str, Any], _PrecomputedSkillIndex]
+        ] = {}
 
-    def _register_precomputed(self, plugin: Dict[str, Any], index: _PrecomputedSkillIndex) -> None:
+    def _register_precomputed(
+        self, plugin: Dict[str, Any], index: _PrecomputedSkillIndex
+    ) -> None:
         self._bundle_index_map[id(plugin)] = (plugin, index)
 
     def _unregister_precomputed(self, plugin: Dict[str, Any]) -> None:
@@ -453,7 +622,18 @@ class PluginBundleManager:
         try:
             with os.scandir(sub) as it:
                 entries = sorted(
-                    (e for e in it if e.name in ("pai-plugin.json", "SKILL.md", "references", "scripts", "assets")),
+                    (
+                        e
+                        for e in it
+                        if e.name
+                        in (
+                            "pai-plugin.json",
+                            "SKILL.md",
+                            "references",
+                            "scripts",
+                            "assets",
+                        )
+                    ),
                     key=lambda e: e.name,
                 )
         except OSError:
@@ -470,12 +650,20 @@ class PluginBundleManager:
                     return None
                 if stat.S_ISREG(est.st_mode):
                     has_core_file = True
-                parts.append((name, est.st_mode, est.st_mtime_ns, est.st_size, est.st_ino))
+                parts.append(
+                    (name, est.st_mode, est.st_mtime_ns, est.st_size, est.st_ino)
+                )
             else:
-                if self._stat_is_symlink_or_reparse(est) or not stat.S_ISDIR(est.st_mode):
-                    parts.append((name, "skip", est.st_mode, est.st_mtime_ns, est.st_ino))
+                if self._stat_is_symlink_or_reparse(est) or not stat.S_ISDIR(
+                    est.st_mode
+                ):
+                    parts.append(
+                        (name, "skip", est.st_mode, est.st_mtime_ns, est.st_ino)
+                    )
                 else:
-                    parts.append((name, est.st_mode, est.st_mtime_ns, est.st_size, est.st_ino))
+                    parts.append(
+                        (name, est.st_mode, est.st_mtime_ns, est.st_size, est.st_ino)
+                    )
                     level3_dirs.append((name, entry.path))
 
         if not has_core_file:
@@ -489,7 +677,15 @@ class PluginBundleManager:
                             est = entry.stat(follow_symlinks=False)
                         except OSError:
                             continue
-                        parts.append((f"{sub_name}/{entry.name}", est.st_mode, est.st_mtime_ns, est.st_size, est.st_ino))
+                        parts.append(
+                            (
+                                f"{sub_name}/{entry.name}",
+                                est.st_mode,
+                                est.st_mtime_ns,
+                                est.st_size,
+                                est.st_ino,
+                            )
+                        )
             except OSError:
                 continue
 
@@ -535,7 +731,9 @@ class PluginBundleManager:
             old = self._bundle_dir_cache.get(cache_key)
             if old is not None:
                 self._unregister_precomputed(old.plugin)
-            self._bundle_dir_cache[cache_key] = _CachedBundleEntry(fingerprint=fp, plugin=item, index=idx)
+            self._bundle_dir_cache[cache_key] = _CachedBundleEntry(
+                fingerprint=fp, plugin=item, index=idx
+            )
             self._register_precomputed(item, idx)
         return item
 
@@ -551,7 +749,8 @@ class PluginBundleManager:
         root_str = str(root_boundary)
         with self._cache_lock:
             stale = [
-                k for k in self._bundle_dir_cache
+                k
+                for k in self._bundle_dir_cache
                 if k[1] == root_str
                 and k[2] == default_scope
                 and k[3] == workspace_source
@@ -568,7 +767,11 @@ class PluginBundleManager:
             return []
         try:
             data = json.loads(self.plugins_json_path.read_text(encoding="utf-8"))
-            return [x for x in data if isinstance(x, dict)] if isinstance(data, list) else []
+            return (
+                [x for x in data if isinstance(x, dict)]
+                if isinstance(data, list)
+                else []
+            )
         except Exception:
             return []
 
@@ -602,12 +805,18 @@ class PluginBundleManager:
             raw_name = str(item.get("name") or "").strip()
             if not str(raw_id or "").strip() and not raw_slug and not raw_name:
                 continue
-            scan = PluginScanner.scan(item, skill_text=str(item.get("skill_prompt", "")))
+            scan = PluginScanner.scan(
+                item, skill_text=str(item.get("skill_prompt", ""))
+            )
             scope = str(item.get("scope") or "global")
             valid_raw_id = validate_skill_id(raw_id)
             slug_seed = (
                 raw_slug
-                or (valid_raw_id.replace("learned_", "").replace("_", "-") if valid_raw_id else "")
+                or (
+                    valid_raw_id.replace("learned_", "").replace("_", "-")
+                    if valid_raw_id
+                    else ""
+                )
                 or raw_name
                 or str(raw_id or "")
             )
@@ -636,7 +845,9 @@ class PluginBundleManager:
                 self._register_precomputed(p, idx)
         return scanned_list
 
-    def _list_bundle_resources(self, bundle_dir: Path, root_boundary: Optional[Path] = None) -> List[str]:
+    def _list_bundle_resources(
+        self, bundle_dir: Path, root_boundary: Optional[Path] = None
+    ) -> List[str]:
         """Lists Level 3 scripts/ and references/ relative paths safely without traversal or symlinks."""
         rels: List[str] = []
         try:
@@ -695,12 +906,22 @@ class PluginBundleManager:
                 if not isinstance(raw_m, dict):
                     return None
                 manifest = dict(raw_m)
-            raw_skill_text = skill_md_path.read_text(encoding="utf-8", errors="replace") if skill_md_path.is_file() else ""
+            raw_skill_text = (
+                skill_md_path.read_text(encoding="utf-8", errors="replace")
+                if skill_md_path.is_file()
+                else ""
+            )
             fm, body_without_fm = parse_skill_md_frontmatter(raw_skill_text)
-            effective_body = body_without_fm or raw_skill_text or str(manifest.get("skill_prompt") or "")
+            effective_body = (
+                body_without_fm
+                or raw_skill_text
+                or str(manifest.get("skill_prompt") or "")
+            )
 
             slug = sanitize_skill_slug(
-                fm.get("name") or manifest.get("slug") or sub.name.replace("learned_", "").replace("_", "-")
+                fm.get("name")
+                or manifest.get("slug")
+                or sub.name.replace("learned_", "").replace("_", "-")
             )
             raw_manifest_id = manifest.get("id")
             normalized_id = normalize_skill_id(
@@ -716,26 +937,40 @@ class PluginBundleManager:
             if not manifest.get("description") and fm.get("description"):
                 manifest["description"] = fm["description"]
             if not manifest.get("category"):
-                manifest["category"] = "Workspace Skill" if default_scope == "project" else "Workflow Skill"
-            manifest.setdefault("icon", "layers" if default_scope == "project" else "zap")
+                manifest["category"] = (
+                    "Workspace Skill"
+                    if default_scope == "project"
+                    else "Workflow Skill"
+                )
+            manifest.setdefault(
+                "icon", "layers" if default_scope == "project" else "zap"
+            )
             manifest.setdefault("enabled", True)
 
-            slash_cmd = fm.get("slash_command") or manifest.get("slash_command") or f"/{slug}"
+            slash_cmd = (
+                fm.get("slash_command") or manifest.get("slash_command") or f"/{slug}"
+            )
             if not str(slash_cmd).startswith("/"):
                 slash_cmd = f"/{slash_cmd}"
             manifest["slash_command"] = str(slash_cmd).lower()
-            manifest["scope"] = fm.get("scope") or manifest.get("scope") or default_scope
+            manifest["scope"] = (
+                fm.get("scope") or manifest.get("scope") or default_scope
+            )
             if workspace_source:
                 manifest["workspace_source"] = workspace_source
                 if default_scope == "project" and workspace_source != ".hugur/skills":
                     manifest["external_discovered"] = True
             manifest["skill_dir"] = str(sub_real)
-            manifest["level3_files"] = self._list_bundle_resources(sub_real, root_boundary=root_real)
+            manifest["level3_files"] = self._list_bundle_resources(
+                sub_real, root_boundary=root_real
+            )
 
             scan_manifest = dict(manifest)
             if raw_manifest_id is not None:
                 scan_manifest["id"] = raw_manifest_id
-            scan = PluginScanner.scan(scan_manifest, skill_text=raw_skill_text or effective_body)
+            scan = PluginScanner.scan(
+                scan_manifest, skill_text=raw_skill_text or effective_body
+            )
             manifest["skill_prompt"] = effective_body.strip()
             manifest["raw_skill_md"] = raw_skill_text.strip() or effective_body.strip()
             manifest["trust_score"] = scan.trust_score
@@ -755,10 +990,14 @@ class PluginBundleManager:
         active_subs: set[str] = set()
         for sub in sorted(self.bundles_dir.iterdir()):
             active_subs.add(str(sub))
-            item = self._get_or_hydrate_bundle(sub, root_boundary=self.bundles_dir, default_scope="global")
+            item = self._get_or_hydrate_bundle(
+                sub, root_boundary=self.bundles_dir, default_scope="global"
+            )
             if item is not None:
                 out.append(item)
-        self._prune_bundle_cache_for_parent(self.bundles_dir, self.bundles_dir, "global", "", active_subs)
+        self._prune_bundle_cache_for_parent(
+            self.bundles_dir, self.bundles_dir, "global", "", active_subs
+        )
         return out
 
     def load_workspace_skills(
@@ -777,19 +1016,25 @@ class PluginBundleManager:
         except Exception:
             return []
 
-        roots_to_scan: List[tuple[Path, str]] = [(ws_root / ".hugur" / "skills", ".hugur/skills")]
+        roots_to_scan: List[tuple[Path, str]] = [
+            (ws_root / ".hugur" / "skills", ".hugur/skills")
+        ]
         if include_external:
-            roots_to_scan.extend([
-                (ws_root / ".claude" / "skills", ".claude/skills"),
-                (ws_root / ".cursor" / "skills", ".cursor/skills"),
-                (ws_root / ".agent" / "skills", ".agent/skills"),
-            ])
+            roots_to_scan.extend(
+                [
+                    (ws_root / ".claude" / "skills", ".claude/skills"),
+                    (ws_root / ".cursor" / "skills", ".cursor/skills"),
+                    (ws_root / ".agent" / "skills", ".agent/skills"),
+                ]
+            )
 
         out: List[Dict[str, Any]] = []
         seen_slugs: set[str] = set()
         for skills_root, src_label in roots_to_scan:
             if not skills_root.is_dir() or ingest._is_symlink_or_reparse(skills_root):
-                self._prune_bundle_cache_for_parent(skills_root, ws_root, "project", src_label, set())
+                self._prune_bundle_cache_for_parent(
+                    skills_root, ws_root, "project", src_label, set()
+                )
                 continue
             try:
                 if not skills_root.resolve(strict=True).is_relative_to(ws_root):
@@ -812,7 +1057,9 @@ class PluginBundleManager:
                     continue
                 seen_slugs.add(slug)
                 out.append(item)
-            self._prune_bundle_cache_for_parent(skills_root, ws_root, "project", src_label, active_subs)
+            self._prune_bundle_cache_for_parent(
+                skills_root, ws_root, "project", src_label, active_subs
+            )
         return out
 
     def load_all_custom_plugins(
@@ -833,7 +1080,9 @@ class PluginBundleManager:
                 merged[pid] = b
 
         if project_path:
-            for ws_skill in self.load_workspace_skills(project_path, include_external=include_external):
+            for ws_skill in self.load_workspace_skills(
+                project_path, include_external=include_external
+            ):
                 pid = validate_skill_id(ws_skill.get("id"))
                 if pid:
                     merged[pid] = ws_skill
@@ -848,7 +1097,10 @@ class PluginBundleManager:
         """Reads a plugin/skill's full SKILL.md, metadata, and Level 3 resources safely."""
         target = next(
             (
-                p for p in self.load_all_custom_plugins(project_path=project_path, include_external=include_external)
+                p
+                for p in self.load_all_custom_plugins(
+                    project_path=project_path, include_external=include_external
+                )
                 if p.get("id") == skill_id or p.get("slug") == skill_id
             ),
             None,
@@ -874,7 +1126,9 @@ class PluginBundleManager:
             "skill_dir": target.get("skill_dir", ""),
         }
 
-    def save_workspace_skill(self, workspace_dir: str | Path, plugin: Dict[str, Any]) -> Tuple[bool, PluginScanResult]:
+    def save_workspace_skill(
+        self, workspace_dir: str | Path, plugin: Dict[str, Any]
+    ) -> Tuple[bool, PluginScanResult]:
         """Saves a project-scoped SKILL.md bundle safely under <workspace>/.hugur/skills/<slug>/."""
         skill_text = str(plugin.get("raw_skill_md") or plugin.get("skill_prompt") or "")
         scan = PluginScanner.scan(plugin, skill_text=skill_text)
@@ -886,10 +1140,14 @@ class PluginBundleManager:
                 trust_score=0,
                 trust_badge="BLOCKED",
                 blocked=True,
-                findings=["CRITICAL: Invalid or symlinked workspace directory rejected."],
+                findings=[
+                    "CRITICAL: Invalid or symlinked workspace directory rejected."
+                ],
             )
         ws_root = ws_path.resolve(strict=True)
-        slug = sanitize_skill_slug(plugin.get("slug") or plugin.get("name") or plugin.get("id") or "workflow")
+        slug = sanitize_skill_slug(
+            plugin.get("slug") or plugin.get("name") or plugin.get("id") or "workflow"
+        )
         skills_root = ws_root / ".hugur" / "skills"
         skills_root.mkdir(parents=True, exist_ok=True)
         if ingest._is_symlink_or_reparse(skills_root):
@@ -901,7 +1159,9 @@ class PluginBundleManager:
             )
         target_dir = skills_root / slug
         target_dir.mkdir(parents=True, exist_ok=True)
-        if ingest._is_symlink_or_reparse(target_dir) or not target_dir.resolve(strict=True).is_relative_to(ws_root):
+        if ingest._is_symlink_or_reparse(target_dir) or not target_dir.resolve(
+            strict=True
+        ).is_relative_to(ws_root):
             return False, PluginScanResult(
                 trust_score=0,
                 trust_badge="BLOCKED",
@@ -921,14 +1181,24 @@ class PluginBundleManager:
         clean_item["trust_score"] = scan.trust_score
         clean_item["trust_badge"] = scan.trust_badge
         clean_item["scan_findings"] = scan.findings
-        manifest_copy = {k: v for k, v in clean_item.items() if k not in ("skill_prompt", "raw_skill_md")}
-        (target_dir / "pai-plugin.json").write_text(json.dumps(manifest_copy, indent=2), encoding="utf-8")
+        manifest_copy = {
+            k: v
+            for k, v in clean_item.items()
+            if k not in ("skill_prompt", "raw_skill_md")
+        }
+        (target_dir / "pai-plugin.json").write_text(
+            json.dumps(manifest_copy, indent=2), encoding="utf-8"
+        )
         if skill_text.strip():
-            (target_dir / "SKILL.md").write_text(skill_text.strip() + "\n", encoding="utf-8")
+            (target_dir / "SKILL.md").write_text(
+                skill_text.strip() + "\n", encoding="utf-8"
+            )
         self._invalidate_bundle_dir(target_dir)
         return True, scan
 
-    def save_plugin(self, plugin: Dict[str, Any], save_bundle_dir: bool = False) -> Tuple[bool, PluginScanResult]:
+    def save_plugin(
+        self, plugin: Dict[str, Any], save_bundle_dir: bool = False
+    ) -> Tuple[bool, PluginScanResult]:
         """Validates with PluginScanner (rejecting unsafe plugins) and saves safely."""
         skill_text = str(plugin.get("raw_skill_md") or plugin.get("skill_prompt") or "")
         scan = PluginScanner.scan(plugin, skill_text=skill_text)
@@ -939,7 +1209,9 @@ class PluginBundleManager:
         clean_item.setdefault("scope", "global")
         if not clean_item.get("slug"):
             clean_item["slug"] = sanitize_skill_slug(
-                str(clean_item.get("id") or clean_item.get("name") or "custom").replace("learned_", "").replace("_", "-")
+                str(clean_item.get("id") or clean_item.get("name") or "custom")
+                .replace("learned_", "")
+                .replace("_", "-")
             )
         clean_item["id"] = normalize_skill_id(
             clean_item.get("id"),
@@ -953,13 +1225,23 @@ class PluginBundleManager:
         clean_item["scan_findings"] = scan.findings
 
         if save_bundle_dir:
-            pid = re.sub(r"[^a-zA-Z0-9_\-]", "_", str(clean_item.get("id") or "custom_plugin"))
+            pid = re.sub(
+                r"[^a-zA-Z0-9_\-]", "_", str(clean_item.get("id") or "custom_plugin")
+            )
             target_dir = self.bundles_dir / pid
             target_dir.mkdir(parents=True, exist_ok=True)
-            manifest_copy = {k: v for k, v in clean_item.items() if k not in ("skill_prompt", "raw_skill_md")}
-            (target_dir / "pai-plugin.json").write_text(json.dumps(manifest_copy, indent=2), encoding="utf-8")
+            manifest_copy = {
+                k: v
+                for k, v in clean_item.items()
+                if k not in ("skill_prompt", "raw_skill_md")
+            }
+            (target_dir / "pai-plugin.json").write_text(
+                json.dumps(manifest_copy, indent=2), encoding="utf-8"
+            )
             if skill_text.strip():
-                (target_dir / "SKILL.md").write_text(skill_text.strip() + "\n", encoding="utf-8")
+                (target_dir / "SKILL.md").write_text(
+                    skill_text.strip() + "\n", encoding="utf-8"
+                )
             self._invalidate_bundle_dir(target_dir)
             return True, scan
 
@@ -977,8 +1259,10 @@ class PluginBundleManager:
         q_low = (query or "").lower()
         raw_tokens = _TOKEN_RE.findall(q_low)
         tokens = {
-            tok for tok in raw_tokens
-            if tok not in _SKILL_QUERY_STOPWORDS and (len(tok) >= 3 or tok in _SHORT_TECH_TOKENS)
+            tok
+            for tok in raw_tokens
+            if tok not in _SKILL_QUERY_STOPWORDS
+            and (len(tok) >= 3 or tok in _SHORT_TECH_TOKENS)
         }
         expanded = set(tokens)
         for tok in list(tokens):
@@ -998,12 +1282,22 @@ class PluginBundleManager:
         force_skill_ids: Optional[Sequence[str]] = None,
     ) -> List[Dict[str, Any]]:
         """Ranks and selects active custom/learned/workspace/ECC skills using stopword-filtered matching & 3-stage disclosure."""
-        all_custom = self.load_all_custom_plugins(project_path=project_path, include_external=False)
+        all_custom = self.load_all_custom_plugins(
+            project_path=project_path, include_external=False
+        )
         candidates: List[Dict[str, Any]] = []
         q_tokens = self._expand_semantic_tokens(query)
-        q_eligible = {tok for tok in q_tokens if len(tok) >= 3 or tok in _SHORT_TECH_TOKENS} if q_tokens else set()
-        has_pinned_build_intent = bool(q_tokens & _PINNED_BUILD_TOKENS) if q_tokens else False
-        forced_set = {str(fid).strip() for fid in (force_skill_ids or []) if str(fid).strip()}
+        q_eligible = (
+            {tok for tok in q_tokens if len(tok) >= 3 or tok in _SHORT_TECH_TOKENS}
+            if q_tokens
+            else set()
+        )
+        has_pinned_build_intent = (
+            bool(q_tokens & _PINNED_BUILD_TOKENS) if q_tokens else False
+        )
+        forced_set = {
+            str(fid).strip() for fid in (force_skill_ids or []) if str(fid).strip()
+        }
 
         indexed_skills: List[Tuple[Dict[str, Any], _PrecomputedSkillIndex]] = [
             (p, self._lookup_precomputed(p)) for p in all_custom
@@ -1011,10 +1305,16 @@ class PluginBundleManager:
         if q_tokens or forced_set:
             ecc_skills = load_ecc_skills_catalog()
             with _ECC_CACHE_LOCK:
-                if ecc_skills is _ECC_SKILLS_CACHE and _ECC_SKILLS_INDEX is not None and len(_ECC_SKILLS_INDEX) == len(ecc_skills):
+                if (
+                    ecc_skills is _ECC_SKILLS_CACHE
+                    and _ECC_SKILLS_INDEX is not None
+                    and len(_ECC_SKILLS_INDEX) == len(ecc_skills)
+                ):
                     indexed_skills.extend(zip(ecc_skills, _ECC_SKILLS_INDEX))
                 else:
-                    indexed_skills.extend((p, _precompute_skill_index(p)) for p in ecc_skills)
+                    indexed_skills.extend(
+                        (p, _precompute_skill_index(p)) for p in ecc_skills
+                    )
 
         for p, idx in indexed_skills:
             pid = str(p.get("id") or "")
@@ -1056,21 +1356,23 @@ class PluginBundleManager:
                 + usage_bonus
             )
             body_limit = 1800 if is_forced else 750
-            candidates.append({
-                "id": pid,
-                "slug": str(p.get("slug") or ""),
-                "slash_command": str(p.get("slash_command") or ""),
-                "scope": str(p.get("scope") or "global"),
-                "score": score,
-                "forced": is_forced,
-                "name": str(p.get("name", pid or "plugin")),
-                "category": str(p.get("category", "Extension")),
-                "description": idx.clean_desc,
-                "auto_learned": is_learned,
-                "usage_count": usage_count,
-                "body": idx.clean_body[:body_limit],
-                "level3_files": list(p.get("level3_files") or []),
-            })
+            candidates.append(
+                {
+                    "id": pid,
+                    "slug": str(p.get("slug") or ""),
+                    "slash_command": str(p.get("slash_command") or ""),
+                    "scope": str(p.get("scope") or "global"),
+                    "score": score,
+                    "forced": is_forced,
+                    "name": str(p.get("name", pid or "plugin")),
+                    "category": str(p.get("category", "Extension")),
+                    "description": idx.clean_desc,
+                    "auto_learned": is_learned,
+                    "usage_count": usage_count,
+                    "body": idx.clean_body[:body_limit],
+                    "level3_files": list(p.get("level3_files") or []),
+                }
+            )
 
         if base_catalog:
             active_builtin_names = [
@@ -1079,15 +1381,19 @@ class PluginBundleManager:
                 if item.get("enabled") and item.get("name")
             ]
             if active_builtin_names:
-                candidates.insert(0, {
-                    "id": "_core_capabilities",
-                    "score": 999,
-                    "name": "Active Core Capabilities",
-                    "category": "Core",
-                    "auto_learned": False,
-                    "usage_count": 0,
-                    "body": "Enabled built-in capabilities: " + ", ".join(active_builtin_names[:8]),
-                })
+                candidates.insert(
+                    0,
+                    {
+                        "id": "_core_capabilities",
+                        "score": 999,
+                        "name": "Active Core Capabilities",
+                        "category": "Core",
+                        "auto_learned": False,
+                        "usage_count": 0,
+                        "body": "Enabled built-in capabilities: "
+                        + ", ".join(active_builtin_names[:8]),
+                    },
+                )
 
         candidates.sort(key=lambda c: -int(c["score"]))
         return candidates[:max_items]
@@ -1119,13 +1425,19 @@ class PluginBundleManager:
             is_core = c.get("id") == "_core_capabilities"
             if is_core or c.get("forced") or expanded_skills < 3:
                 l3 = c.get("level3_files") or []
-                l3_note = f"\n  (Level-3 resources available: {', '.join(l3[:5])})" if l3 else ""
+                l3_note = (
+                    f"\n  (Level-3 resources available: {', '.join(l3[:5])})"
+                    if l3
+                    else ""
+                )
                 entry = f"- [{c['category']}] {c['name']}: {c['body']}{l3_note}"
                 if not is_core:
                     expanded_skills += 1
             else:
                 # Level 1 Progressive Disclosure: concise name + "Use when..." description
-                short_summary = str(c.get("description") or c["body"]).split(".")[0].strip()[:120]
+                short_summary = (
+                    str(c.get("description") or c["body"]).split(".")[0].strip()[:120]
+                )
                 entry = f"- [Index: {c['category']}] {c['name']} ({short_summary})"
             if used + len(entry) + 1 > max_chars:
                 break
@@ -1141,43 +1453,64 @@ class PluginBundleManager:
         """Exports custom/learned/workspace skill `/slug` commands plus curated ECC slash commands."""
         cmds: List[Dict[str, str]] = []
         seen_cmds: set[str] = set()
-        for p in self.load_all_custom_plugins(project_path=project_path, include_external=include_external):
+        for p in self.load_all_custom_plugins(
+            project_path=project_path, include_external=include_external
+        ):
             if not p.get("enabled", True) or p.get("scan_blocked"):
                 continue
-            scope_lbl = "Workspace Skill" if p.get("scope") == "project" else "Workflow Skill"
+            scope_lbl = (
+                "Workspace Skill" if p.get("scope") == "project" else "Workflow Skill"
+            )
             slug = str(p.get("slug") or "").strip()
-            skill_cmd = str(p.get("slash_command") or (f"/{slug}" if slug else "")).strip().lower()
+            skill_cmd = (
+                str(p.get("slash_command") or (f"/{slug}" if slug else ""))
+                .strip()
+                .lower()
+            )
             if skill_cmd and skill_cmd not in seen_cmds:
                 seen_cmds.add(skill_cmd)
-                cmds.append({
-                    "cmd": skill_cmd,
-                    "desc": str(p.get("description") or f"Run {p.get('name', slug)} workflow")[:120],
-                    "cat": scope_lbl,
-                    "skill_id": str(p.get("id") or ""),
-                    "template": "",
-                })
-            for sc in (p.get("slash_commands") or []):
+                cmds.append(
+                    {
+                        "cmd": skill_cmd,
+                        "desc": str(
+                            p.get("description")
+                            or f"Run {p.get('name', slug)} workflow"
+                        )[:120],
+                        "cat": scope_lbl,
+                        "skill_id": str(p.get("id") or ""),
+                        "template": "",
+                    }
+                )
+            for sc in p.get("slash_commands") or []:
                 if isinstance(sc, dict) and sc.get("cmd"):
                     cmd_str = str(sc["cmd"])
                     if cmd_str not in seen_cmds:
                         seen_cmds.add(cmd_str)
-                        cmds.append({
-                            "cmd": cmd_str,
-                            "desc": str(sc.get("desc") or p.get("description") or "Plugin command"),
-                            "cat": f"Plugin:{p.get('name', p.get('id', 'custom'))}",
-                            "skill_id": str(p.get("id") or ""),
-                            "template": str(sc.get("template") or ""),
-                        })
+                        cmds.append(
+                            {
+                                "cmd": cmd_str,
+                                "desc": str(
+                                    sc.get("desc")
+                                    or p.get("description")
+                                    or "Plugin command"
+                                ),
+                                "cat": f"Plugin:{p.get('name', p.get('id', 'custom'))}",
+                                "skill_id": str(p.get("id") or ""),
+                                "template": str(sc.get("template") or ""),
+                            }
+                        )
         for ec in load_ecc_commands_catalog():
             cmd_str = str(ec.get("cmd") or "").strip()
             if cmd_str and cmd_str not in seen_cmds:
                 seen_cmds.add(cmd_str)
-                cmds.append({
-                    "cmd": cmd_str,
-                    "desc": str(ec.get("desc") or f"ECC command {cmd_str}"),
-                    "cat": str(ec.get("cat") or "ECC Workflow"),
-                    "template": "",
-                })
+                cmds.append(
+                    {
+                        "cmd": cmd_str,
+                        "desc": str(ec.get("desc") or f"ECC command {cmd_str}"),
+                        "cat": str(ec.get("cat") or "ECC Workflow"),
+                        "template": "",
+                    }
+                )
         return cmds
 
 
@@ -1200,14 +1533,16 @@ def resolve_skill_slash_command(
         target_slug = sub_parts[0].lower().lstrip("/")
         rest = sub_parts[1].strip() if len(sub_parts) > 1 else ""
     elif head.startswith("/skill:"):
-        target_slug = head[len("/skill:"):].strip().lstrip("/")
+        target_slug = head[len("/skill:") :].strip().lstrip("/")
     else:
         target_slug = head.lstrip("/")
 
     if not target_slug:
         return None
 
-    plugins = plugin_mgr.load_all_custom_plugins(project_path=project_path, include_external=False)
+    plugins = plugin_mgr.load_all_custom_plugins(
+        project_path=project_path, include_external=False
+    )
     for p in plugins:
         if p.get("scan_blocked") or not p.get("enabled", True):
             continue

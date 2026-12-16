@@ -33,18 +33,18 @@ import re
 import secrets
 import stat
 import sys
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple, Union
 
 # -----------------------------------------------------------------------------
 # Ingestion Limits & Defaults
 # -----------------------------------------------------------------------------
-DEFAULT_MAX_FILE_SIZE: int = 1_048_576      # 1 MB per file
-DEFAULT_MAX_TOTAL_BYTES: int = 10_485_760   # 10 MB per run
-DEFAULT_MAX_FILE_COUNT: int = 500           # 500 files per run
-DEFAULT_MAX_DEPTH: int = 10                 # 10 subfolder levels
-DEFAULT_MAX_LINE_LENGTH: int = 4096         # 4096 chars per line
-DEFAULT_MAX_REJECTIONS_PER_REASON: int = 20 # Bounded rejections per reason code
-DEFAULT_MAX_TOTAL_REJECTIONS: int = 500     # Bounded total rejections list size
+DEFAULT_MAX_FILE_SIZE: int = 1_048_576  # 1 MB per file
+DEFAULT_MAX_TOTAL_BYTES: int = 10_485_760  # 10 MB per run
+DEFAULT_MAX_FILE_COUNT: int = 500  # 500 files per run
+DEFAULT_MAX_DEPTH: int = 10  # 10 subfolder levels
+DEFAULT_MAX_LINE_LENGTH: int = 4096  # 4096 chars per line
+DEFAULT_MAX_REJECTIONS_PER_REASON: int = 20  # Bounded rejections per reason code
+DEFAULT_MAX_TOTAL_REJECTIONS: int = 500  # Bounded total rejections list size
 
 DEFAULT_SECRET_DENY_PATTERNS: Tuple[str, ...] = (
     ".env",
@@ -273,7 +273,9 @@ def sanitize_terminal_output(text: str) -> str:
     return t
 
 
-def sanitize_text_content(raw_bytes: bytes, max_line_length: int = DEFAULT_MAX_LINE_LENGTH) -> str:
+def sanitize_text_content(
+    raw_bytes: bytes, max_line_length: int = DEFAULT_MAX_LINE_LENGTH
+) -> str:
     """
     Decodes raw bytes with explicit UTF-8 replacement policy, normalizes newlines,
     strips control characters (except newline and tab), and enforces line length caps.
@@ -326,16 +328,34 @@ def is_secret_file(
         if fnmatch.fnmatch(base, pat_lower):
             return True
         if "/" in pat_lower:
-            if norm == pat_lower or norm.endswith("/" + pat_lower) or fnmatch.fnmatch(norm, f"*{pat_lower}*"):
+            if (
+                norm == pat_lower
+                or norm.endswith("/" + pat_lower)
+                or fnmatch.fnmatch(norm, f"*{pat_lower}*")
+            ):
                 return True
     return False
 
 
 _SECRET_CONTENT_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
-    ("pem_private_key", re.compile(r"-----BEGIN (?:RSA |DSA |EC |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY-----")),
+    (
+        "pem_private_key",
+        re.compile(
+            r"-----BEGIN (?:RSA |DSA |EC |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY-----"
+        ),
+    ),
     ("aws_access_key", re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b", re.ASCII)),
-    ("github_token", re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36}\b|\bgithub_pat_[A-Za-z0-9_]{22,}\b", re.ASCII)),
-    ("api_secret_key", re.compile(r"\bsk-(?:proj-|ant-api03-)?[A-Za-z0-9_-]{20,}\b", re.ASCII)),
+    (
+        "github_token",
+        re.compile(
+            r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36}\b|\bgithub_pat_[A-Za-z0-9_]{22,}\b",
+            re.ASCII,
+        ),
+    ),
+    (
+        "api_secret_key",
+        re.compile(r"\bsk-(?:proj-|ant-api03-)?[A-Za-z0-9_-]{20,}\b", re.ASCII),
+    ),
     ("slack_token", re.compile(r"\bxox[baprs]-[0-9A-Za-z-]{10,}\b", re.ASCII)),
     ("google_api_key", re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b", re.ASCII)),
 )
@@ -400,41 +420,43 @@ _DB_URL_PASSWORD_RE = re.compile(
     re.IGNORECASE | re.ASCII,
 )
 
-_BENIGN_CREDENTIAL_VALUES = frozenset({
-    "none",
-    "null",
-    "true",
-    "false",
-    "changeme",
-    "password",
-    "secret",
-    "apikey",
-    "api_key",
-    "your_api_key",
-    "your-api-key",
-    "your_password",
-    "your-password",
-    "your_secret",
-    "your_token",
-    "example",
-    "dummy",
-    "placeholder",
-    "redacted",
-    "todo",
-    "fixme",
-    "test",
-    "testing",
-    "mock",
-    "sample",
-    "default",
-    "empty",
-    "unknown",
-    "unverified",
-    "postgres",
-    "admin",
-    "guest",
-    "root",
-})
+_BENIGN_CREDENTIAL_VALUES = frozenset(
+    {
+        "none",
+        "null",
+        "true",
+        "false",
+        "changeme",
+        "password",
+        "secret",
+        "apikey",
+        "api_key",
+        "your_api_key",
+        "your-api-key",
+        "your_password",
+        "your-password",
+        "your_secret",
+        "your_token",
+        "example",
+        "dummy",
+        "placeholder",
+        "redacted",
+        "todo",
+        "fixme",
+        "test",
+        "testing",
+        "mock",
+        "sample",
+        "default",
+        "empty",
+        "unknown",
+        "unverified",
+        "postgres",
+        "admin",
+        "guest",
+        "root",
+    }
+)
 
 _BENIGN_CREDENTIAL_PREFIXES = (
     "os.environ",
@@ -504,7 +526,13 @@ def _is_benign_credential_rhs(raw_val: str, min_len: int = 6) -> bool:
         return True
     if any(v_low.startswith(p) for p in _BENIGN_CREDENTIAL_PREFIXES):
         return True
-    if (v.startswith("<") and v.endswith(">")) or set(v_low) <= {"*", "x", ".", "-", "_"}:
+    if (v.startswith("<") and v.endswith(">")) or set(v_low) <= {
+        "*",
+        "x",
+        ".",
+        "-",
+        "_",
+    }:
         return True
     return False
 
@@ -520,7 +548,9 @@ def _is_literal_like_unquoted_rhs(raw_val: str) -> bool:
     # Pure ASCII alphabetic/underscore identifiers or dotted identifier chains without digits/symbols
     # (e.g. `user_input_password`, `userInput`, `getpass.getpass`, `user.password`) are code identifiers.
     parts = v.split(".")
-    if all(p.isascii() and p.isidentifier() for p in parts) and not any(ch in "0123456789" for ch in v):
+    if all(p.isascii() and p.isidentifier() for p in parts) and not any(
+        ch in "0123456789" for ch in v
+    ):
         return False
     return True
 
@@ -612,9 +642,7 @@ def _find_credential_line_ranges(
         for m in _CRED_CORE_KEYWORD_RE.finditer(text):
             cur_line_start = text.rfind("\n", 0, m.start()) + 1
             prev_line_start = (
-                text.rfind("\n", 0, cur_line_start - 1) + 1
-                if cur_line_start > 0
-                else 0
+                text.rfind("\n", 0, cur_line_start - 1) + 1 if cur_line_start > 0 else 0
             )
             nl_pos = text.find("\n", m.end())
             line_end = nl_pos + 1 if nl_pos != -1 else text_len
@@ -697,7 +725,9 @@ def scan_secret_content(text: str, file_path: Optional[str] = None) -> Optional[
     return None
 
 
-def is_junk_dir(dirname: str, junk_patterns: Tuple[str, ...] = DEFAULT_JUNK_DIR_PATTERNS) -> bool:
+def is_junk_dir(
+    dirname: str, junk_patterns: Tuple[str, ...] = DEFAULT_JUNK_DIR_PATTERNS
+) -> bool:
     """Returns True if dirname matches any junk directory pattern (platform-independent)."""
     norm = dirname.replace("\\", "/").rstrip("/")
     base = norm.rsplit("/", 1)[-1].lower()
@@ -714,7 +744,9 @@ def defang_envelope_markers(text: str, nonce: Optional[str] = None) -> str:
     """
     sanitized = text.replace(UNTRUSTED_BEGIN_MARKER, "[STRIPPED_MARKER]")
     sanitized = sanitized.replace(UNTRUSTED_END_MARKER, "[STRIPPED_MARKER]")
-    sanitized = re.sub(r"---\s*UNTRUSTED DATA (BEGIN|END).*?---", "[STRIPPED_MARKER]", sanitized)
+    sanitized = re.sub(
+        r"---\s*UNTRUSTED DATA (BEGIN|END).*?---", "[STRIPPED_MARKER]", sanitized
+    )
     if nonce:
         sanitized = sanitized.replace(f"[{nonce}]", "[STRIPPED_NONCE]")
         sanitized = sanitized.replace(nonce, "[STRIPPED_NONCE]")
@@ -746,11 +778,51 @@ def wrap_untrusted_envelope(
 
 
 _QUESTION_STOP_WORDS: Set[str] = {
-    "what", "are", "the", "main", "and", "in", "of", "to", "for", "how",
-    "is", "with", "from", "that", "this", "does", "why", "which", "when",
-    "where", "who", "by", "on", "at", "an", "as", "be", "or", "it", "can",
-    "explain", "describe", "tell", "me", "about", "defined", "used",
-    "ekak", "eke", "eka", "gana", "monawada", "kohomada", "kiyanna", "thiyena",
+    "what",
+    "are",
+    "the",
+    "main",
+    "and",
+    "in",
+    "of",
+    "to",
+    "for",
+    "how",
+    "is",
+    "with",
+    "from",
+    "that",
+    "this",
+    "does",
+    "why",
+    "which",
+    "when",
+    "where",
+    "who",
+    "by",
+    "on",
+    "at",
+    "an",
+    "as",
+    "be",
+    "or",
+    "it",
+    "can",
+    "explain",
+    "describe",
+    "tell",
+    "me",
+    "about",
+    "defined",
+    "used",
+    "ekak",
+    "eke",
+    "eka",
+    "gana",
+    "monawada",
+    "kohomada",
+    "kiyanna",
+    "thiyena",
 }
 
 
@@ -839,7 +911,9 @@ def assemble_untrusted_context(
     run_nonce = nonce or generate_envelope_nonce()
     manifest_lines = []
     if include_manifest and report.items:
-        manifest_lines.append(f"=== COMPLETE FILE MANIFEST ({len(report.items)} files) ===")
+        manifest_lines.append(
+            f"=== COMPLETE FILE MANIFEST ({len(report.items)} files) ==="
+        )
         for it in report.items:
             clean_p = sanitize_header(it.path)
             manifest_lines.append(f"- {clean_p} ({it.bytes_read} bytes)")
@@ -865,13 +939,20 @@ def assemble_untrusted_context(
     for item in ordered_items:
         clean_item_path = sanitize_header(item.path)
         item_header = f"File: {clean_item_path} (SHA-256: {item.sha256[:16]}...)"
-        wrapped = wrap_untrusted_envelope(item.text, header=item_header, nonce=run_nonce)
+        wrapped = wrap_untrusted_envelope(
+            item.text, header=item_header, nonce=run_nonce
+        )
 
         if current_chars + len(wrapped) > effective_budget:
             remaining = effective_budget - current_chars
             if remaining > 200 and not included_files:
-                truncated_text = item.text[: max(0, remaining - 150)] + "\n... [CONTEXT_BUDGET_TRUNCATED]"
-                wrapped_trunc = wrap_untrusted_envelope(truncated_text, header=item_header, nonce=run_nonce)
+                truncated_text = (
+                    item.text[: max(0, remaining - 150)]
+                    + "\n... [CONTEXT_BUDGET_TRUNCATED]"
+                )
+                wrapped_trunc = wrap_untrusted_envelope(
+                    truncated_text, header=item_header, nonce=run_nonce
+                )
                 sections.append(wrapped_trunc)
                 current_chars += len(wrapped_trunc)
                 included_files.append(item.path)
@@ -947,9 +1028,28 @@ def _lossy_utf8(s: str) -> str:
 
 
 RESERVED_DEVICE_NAMES: Set[str] = {
-    "CON", "PRN", "AUX", "NUL",
-    "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
-    "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    "CON",
+    "PRN",
+    "AUX",
+    "NUL",
+    "COM1",
+    "COM2",
+    "COM3",
+    "COM4",
+    "COM5",
+    "COM6",
+    "COM7",
+    "COM8",
+    "COM9",
+    "LPT1",
+    "LPT2",
+    "LPT3",
+    "LPT4",
+    "LPT5",
+    "LPT6",
+    "LPT7",
+    "LPT8",
+    "LPT9",
 }
 
 
@@ -1020,7 +1120,12 @@ def ingest_file(
     # 0. Fast-path filename validity check (reject lone surrogates, unencodable UTF-8, or NTFS ADS colons)
     # Must run before os.path.realpath/os.path.abspath because on POSIX (Linux), os.path.realpath
     # encodes filenames using strict UTF-8 and crashes with UnicodeEncodeError on lone surrogates.
-    if _is_invalid_filename(basename) or _is_invalid_filename(file_path) or has_ads_colon(basename) or has_ads_colon(file_path):
+    if (
+        _is_invalid_filename(basename)
+        or _is_invalid_filename(file_path)
+        or has_ads_colon(basename)
+        or has_ads_colon(file_path)
+    ):
         rel_display = file_path
         if root_path is not None and os.path.isabs(file_path):
             try:
@@ -1080,7 +1185,8 @@ def ingest_file(
             cwd_candidate = os.path.abspath(file_path)
             try:
                 is_under_root = (
-                    os.path.commonpath([canonical_root, cwd_candidate]) == canonical_root
+                    os.path.commonpath([canonical_root, cwd_candidate])
+                    == canonical_root
                 )
             except ValueError:
                 is_under_root = False
@@ -1169,7 +1275,11 @@ def ingest_file(
         )
 
     # 5. Secrets hygiene check
-    if is_secret_file(file_path, deny_patterns) or is_secret_file(abs_target, deny_patterns) or is_secret_file(real_target, deny_patterns):
+    if (
+        is_secret_file(file_path, deny_patterns)
+        or is_secret_file(abs_target, deny_patterns)
+        or is_secret_file(real_target, deny_patterns)
+    ):
         return None, IngestionRejection(
             path=rel_path,
             reason_code="SECRET_FILE",
@@ -1186,14 +1296,21 @@ def ingest_file(
                     reason_code="SPECIAL_FILE",
                     message=f"Target resolves to a non-regular file (mode {oct(st_handle.st_mode)})",
                 )
-            if hasattr(st_handle, "st_ino") and hasattr(st, "st_ino") and st_handle.st_ino != 0:
+            if (
+                hasattr(st_handle, "st_ino")
+                and hasattr(st, "st_ino")
+                and st_handle.st_ino != 0
+            ):
                 if (st_handle.st_dev, st_handle.st_ino) != (st.st_dev, st.st_ino):
                     return None, IngestionRejection(
                         path=rel_path,
                         reason_code="STAT_ERROR",
                         message=f"Failed to inspect file status: {os.path.basename(file_path)}",
                     )
-                if not stat.S_ISLNK(lst.st_mode) and (st_handle.st_dev, st_handle.st_ino) != (lst.st_dev, lst.st_ino):
+                if not stat.S_ISLNK(lst.st_mode) and (
+                    st_handle.st_dev,
+                    st_handle.st_ino,
+                ) != (lst.st_dev, lst.st_ino):
                     return None, IngestionRejection(
                         path=rel_path,
                         reason_code="STAT_ERROR",
@@ -1202,8 +1319,12 @@ def ingest_file(
             if sys.platform == "win32":
                 try:
                     post_lst = os.lstat(abs_target)
-                    is_reparse = bool(getattr(post_lst, "st_file_attributes", 0) & 0x400)
-                    if not stat.S_ISLNK(lst.st_mode) and (stat.S_ISLNK(post_lst.st_mode) or is_reparse):
+                    is_reparse = bool(
+                        getattr(post_lst, "st_file_attributes", 0) & 0x400
+                    )
+                    if not stat.S_ISLNK(lst.st_mode) and (
+                        stat.S_ISLNK(post_lst.st_mode) or is_reparse
+                    ):
                         return None, IngestionRejection(
                             path=rel_path,
                             reason_code="STAT_ERROR",

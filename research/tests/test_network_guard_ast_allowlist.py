@@ -33,29 +33,33 @@ SCAN_SUBDIRS: Tuple[str, ...] = ("research", "desktop")
 EXEMPT_MODULES: FrozenSet[str] = frozenset({"research/net_guard.py"})
 
 # Recognized redirect guard handler class names accepted inside urllib.request.build_opener(...)
-APPROVED_REDIRECT_GUARDS: FrozenSet[str] = frozenset({
-    "NoRedirect",
-    "_NoRedirect",
-    "GuardedRedirect",
-    "_GuardedRedirect",
-    "GuardedRedirectHandler",
-    "_LoopbackOnlyRedirectHandler",
-    "_SafeProvisionRedirectHandler",
-    "_PinnedReleaseRedirectHandler",
-})
+APPROVED_REDIRECT_GUARDS: FrozenSet[str] = frozenset(
+    {
+        "NoRedirect",
+        "_NoRedirect",
+        "GuardedRedirect",
+        "_GuardedRedirect",
+        "GuardedRedirectHandler",
+        "_LoopbackOnlyRedirectHandler",
+        "_SafeProvisionRedirectHandler",
+        "_PinnedReleaseRedirectHandler",
+    }
+)
 
 # Raw socket network APIs subject to allowlist enforcement
-RAW_SOCKET_CALLS: FrozenSet[str] = frozenset({
-    "socket",
-    "create_connection",
-    "create_server",
-    "getaddrinfo",
-    "gethostbyname",
-    "gethostbyname_ex",
-    "gethostbyaddr",
-    "getfqdn",
-    "socketpair",
-})
+RAW_SOCKET_CALLS: FrozenSet[str] = frozenset(
+    {
+        "socket",
+        "create_connection",
+        "create_server",
+        "getaddrinfo",
+        "gethostbyname",
+        "gethostbyname_ex",
+        "gethostbyaddr",
+        "getfqdn",
+        "socketpair",
+    }
+)
 
 # Audited legacy allowlists (repo-relative POSIX path -> security audit reason).
 # Adding any new entry requires security review. Prefer research/net_guard.py
@@ -125,7 +129,9 @@ def _attr_chain(node: ast.AST) -> Optional[Tuple[str, ...]]:
     return None
 
 
-def _collect_import_bindings(tree: ast.AST) -> Tuple[Dict[str, str], Dict[str, Tuple[str, str]]]:
+def _collect_import_bindings(
+    tree: ast.AST,
+) -> Tuple[Dict[str, str], Dict[str, Tuple[str, str]]]:
     """
     Collect local module and symbol bindings from import statements.
     Returns:
@@ -262,10 +268,18 @@ def scan_repository(
             continue
         for root, dirs, files in os.walk(base):
             rel_root_parts = Path(root).relative_to(repo_root).parts
-            if "tests" in rel_root_parts or "__pycache__" in rel_root_parts or ".git" in rel_root_parts:
+            if (
+                "tests" in rel_root_parts
+                or "__pycache__" in rel_root_parts
+                or ".git" in rel_root_parts
+            ):
                 dirs[:] = []
                 continue
-            dirs[:] = sorted(d for d in dirs if d not in ("tests", "__pycache__", ".git", "target", "node_modules"))
+            dirs[:] = sorted(
+                d
+                for d in dirs
+                if d not in ("tests", "__pycache__", ".git", "target", "node_modules")
+            )
             for fname in sorted(files):
                 if not fname.endswith(".py") or fname.startswith("test_"):
                     continue
@@ -275,7 +289,9 @@ def scan_repository(
                     src = fpath.read_text(encoding="utf-8")
                 except Exception:
                     continue
-                violations.extend(scan_python_source(src, rel_path, allowlists=allowlists))
+                violations.extend(
+                    scan_python_source(src, rel_path, allowlists=allowlists)
+                )
     return violations
 
 
@@ -304,8 +320,12 @@ class TestNetworkGuardAstAllowlist(unittest.TestCase):
                     f"Allowlist entry {rel_path} in {category} must include an audit reason",
                 )
 
-    def test_terminal_executor_and_pai_setup_not_in_unguarded_opener_allowlist(self) -> None:
-        self.assertNotIn("research/terminal_executor.py", APPROVED_UNGUARDED_OPENER_MODULES)
+    def test_terminal_executor_and_pai_setup_not_in_unguarded_opener_allowlist(
+        self,
+    ) -> None:
+        self.assertNotIn(
+            "research/terminal_executor.py", APPROVED_UNGUARDED_OPENER_MODULES
+        )
         self.assertNotIn("research/pai_setup.py", APPROVED_UNGUARDED_OPENER_MODULES)
 
     def test_fixture_rejects_unapproved_urllib_urlopen(self) -> None:
@@ -320,10 +340,14 @@ class TestNetworkGuardAstAllowlist(unittest.TestCase):
                 violations = scan_python_source(src, "research/unapproved_demo.py")
                 self.assertEqual(len(violations), 1)
                 self.assertEqual(violations[0].category, "urllib.request.urlopen")
-                self.assertIn("research/unapproved_demo.py", violations[0].format_message())
+                self.assertIn(
+                    "research/unapproved_demo.py", violations[0].format_message()
+                )
                 self.assertIn("net_guard", violations[0].format_message())
 
-    def test_fixture_rejects_unguarded_build_opener_and_allows_guarded_opener(self) -> None:
+    def test_fixture_rejects_unguarded_build_opener_and_allows_guarded_opener(
+        self,
+    ) -> None:
         bad_samples = [
             "import urllib.request\nurllib.request.build_opener()\n",
             "import urllib.request\nurllib.request.build_opener(urllib.request.ProxyHandler({}))\n",
@@ -333,7 +357,9 @@ class TestNetworkGuardAstAllowlist(unittest.TestCase):
             with self.subTest(bad_sample=idx):
                 violations = scan_python_source(src, "research/unapproved_opener.py")
                 self.assertEqual(len(violations), 1)
-                self.assertEqual(violations[0].category, "unguarded urllib.request.build_opener")
+                self.assertEqual(
+                    violations[0].category, "unguarded urllib.request.build_opener"
+                )
                 self.assertIn("net_guard", violations[0].format_message())
 
         good_samples = [
@@ -346,7 +372,9 @@ class TestNetworkGuardAstAllowlist(unittest.TestCase):
                 violations = scan_python_source(src, "research/approved_style.py")
                 self.assertEqual(violations, [])
 
-    def test_fixture_rejects_http_client_connections_but_allows_exception_imports(self) -> None:
+    def test_fixture_rejects_http_client_connections_but_allows_exception_imports(
+        self,
+    ) -> None:
         bad_samples = [
             "import http.client\nhttp.client.HTTPConnection('example.com', 80)\n",
             "import http.client as hc\nhc.HTTPSConnection('example.com', 443)\n",
@@ -354,10 +382,14 @@ class TestNetworkGuardAstAllowlist(unittest.TestCase):
         ]
         for idx, src in enumerate(bad_samples):
             with self.subTest(bad_sample=idx):
-                violations = scan_python_source(src, "desktop/unapproved_http_client.py")
+                violations = scan_python_source(
+                    src, "desktop/unapproved_http_client.py"
+                )
                 self.assertEqual(len(violations), 1)
                 self.assertEqual(violations[0].category, "http.client connection")
-                self.assertIn("desktop/unapproved_http_client.py", violations[0].format_message())
+                self.assertIn(
+                    "desktop/unapproved_http_client.py", violations[0].format_message()
+                )
 
         exc_only = "import http.client\ntry:\n    pass\nexcept http.client.IncompleteRead:\n    pass\n"
         self.assertEqual(scan_python_source(exc_only, "research/exc_only.py"), [])
@@ -386,7 +418,9 @@ class TestNetworkGuardAstAllowlist(unittest.TestCase):
             violations = scan_repository(tmp_root)
             paths = [v.rel_path for v in violations]
             self.assertEqual(paths, ["research/rogue_sock.py", "desktop/rogue_raw.py"])
-            self.assertTrue(all(v.category == "socket network call" for v in violations))
+            self.assertTrue(
+                all(v.category == "socket network call" for v in violations)
+            )
 
 
 if __name__ == "__main__":

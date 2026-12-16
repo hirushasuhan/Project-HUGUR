@@ -82,7 +82,9 @@ class TestDevServerPipeDrainAndUrlCapture(unittest.TestCase):
             self._server_ids.append(sid)
         return res
 
-    def test_verbose_startup_url_preserved_and_continuous_logging_no_pipe_deadlock(self) -> None:
+    def test_verbose_startup_url_preserved_and_continuous_logging_no_pipe_deadlock(
+        self,
+    ) -> None:
         script = """\
             import http.server
             import sys
@@ -114,7 +116,9 @@ class TestDevServerPipeDrainAndUrlCapture(unittest.TestCase):
             srv.serve_forever()
         """
         td_path = self._make_temp_dir()
-        res = self._start_script_server(td_path, "verbose_server.py", script, startup_wait=3.5)
+        res = self._start_script_server(
+            td_path, "verbose_server.py", script, startup_wait=3.5
+        )
         self.assertTrue(res.get("success"), f"start_dev_server_task failed: {res}")
         sid = res["server_id"]
         url = res.get("url", "")
@@ -136,7 +140,9 @@ class TestDevServerPipeDrainAndUrlCapture(unittest.TestCase):
                 conn.request("GET", f"/ping/{idx}")
                 resp = conn.getresponse()
                 body = resp.read()
-                self.assertEqual(resp.status, 200, f"Request {idx} failed with status {resp.status}")
+                self.assertEqual(
+                    resp.status, 200, f"Request {idx} failed with status {resp.status}"
+                )
                 self.assertIn(b"Pipe Drain Test", body)
             finally:
                 conn.close()
@@ -158,7 +164,10 @@ class TestDevServerPipeDrainAndUrlCapture(unittest.TestCase):
         self._server_ids.remove(sid)
         if reader_thread is not None:
             reader_thread.join(timeout=2.0)
-            self.assertFalse(reader_thread.is_alive(), "Reader thread should reach EOF after stop_dev_server")
+            self.assertFalse(
+                reader_thread.is_alive(),
+                "Reader thread should reach EOF after stop_dev_server",
+            )
 
     def test_late_url_captured_after_startup_wait(self) -> None:
         script = """\
@@ -191,7 +200,9 @@ class TestDevServerPipeDrainAndUrlCapture(unittest.TestCase):
             srv.serve_forever()
         """
         td_path = self._make_temp_dir()
-        res = self._start_script_server(td_path, "late_url_server.py", script, startup_wait=1.2)
+        res = self._start_script_server(
+            td_path, "late_url_server.py", script, startup_wait=1.2
+        )
         self.assertTrue(res.get("success"), res)
         sid = res["server_id"]
         self.assertEqual(res.get("url"), "")
@@ -226,7 +237,10 @@ class TestDevServerPipeDrainAndUrlCapture(unittest.TestCase):
         self._server_ids.remove(sid)
         if reader_thread is not None:
             reader_thread.join(timeout=2.0)
-            self.assertFalse(reader_thread.is_alive(), "Reader thread should reach EOF after stop_dev_server")
+            self.assertFalse(
+                reader_thread.is_alive(),
+                "Reader thread should reach EOF after stop_dev_server",
+            )
 
     def test_early_exit_before_url_breaks_startup_wait(self) -> None:
         script = """\
@@ -236,12 +250,18 @@ class TestDevServerPipeDrainAndUrlCapture(unittest.TestCase):
         """
         td_path = self._make_temp_dir()
         t0 = time.monotonic()
-        res = self._start_script_server(td_path, "failing_server.py", script, startup_wait=4.5)
+        res = self._start_script_server(
+            td_path, "failing_server.py", script, startup_wait=4.5
+        )
         elapsed = time.monotonic() - t0
         self.assertFalse(res.get("success"), res)
         self.assertEqual(res.get("exit_code"), 2)
         self.assertIn("fatal: missing config file", res.get("stdout") or "")
-        self.assertLess(elapsed, 3.8, f"Startup wait should break promptly on done_evt; took {elapsed:.2f}s")
+        self.assertLess(
+            elapsed,
+            3.8,
+            f"Startup wait should break promptly on done_evt; took {elapsed:.2f}s",
+        )
 
     def test_stop_dev_server_terminates_process_tree_and_reaches_eof(self) -> None:
         script = """\
@@ -267,7 +287,9 @@ class TestDevServerPipeDrainAndUrlCapture(unittest.TestCase):
             srv.serve_forever()
         """
         td_path = self._make_temp_dir()
-        res = self._start_script_server(td_path, "tree_server.py", script, startup_wait=3.5)
+        res = self._start_script_server(
+            td_path, "tree_server.py", script, startup_wait=3.5
+        )
         self.assertTrue(res.get("success"), res)
         sid = res["server_id"]
         self.assertTrue(res.get("url", "").startswith("http://127.0.0.1:"))
@@ -292,7 +314,9 @@ class TestDevServerPipeDrainAndUrlCapture(unittest.TestCase):
         probe_calls: list[tuple[int, float]] = []
         orig_detect = terminal_executor._detect_descendant_listening_url
 
-        def spy_detect(root_pid: int, raw_out: str, work_dir: Path, probe_timeout: float = 2.0) -> str:
+        def spy_detect(
+            root_pid: int, raw_out: str, work_dir: Path, probe_timeout: float = 2.0
+        ) -> str:
             probe_calls.append((root_pid, probe_timeout))
             return orig_detect(root_pid, raw_out, work_dir, probe_timeout=probe_timeout)
 
@@ -302,11 +326,20 @@ class TestDevServerPipeDrainAndUrlCapture(unittest.TestCase):
             sys.exit(3)
         """
         td_path = self._make_temp_dir()
-        with patch.object(terminal_executor, "_detect_descendant_listening_url", side_effect=spy_detect):
-            res = self._start_script_server(td_path, "early_exit_spy.py", script, startup_wait=4.5)
+        with patch.object(
+            terminal_executor,
+            "_detect_descendant_listening_url",
+            side_effect=spy_detect,
+        ):
+            res = self._start_script_server(
+                td_path, "early_exit_spy.py", script, startup_wait=4.5
+            )
         self.assertFalse(res.get("success"), res)
         self.assertEqual(res.get("exit_code"), 3)
-        self.assertTrue(len(probe_calls) >= 1, f"Expected at least one probe call, got: {probe_calls}")
+        self.assertTrue(
+            len(probe_calls) >= 1,
+            f"Expected at least one probe call, got: {probe_calls}",
+        )
         self.assertEqual(
             probe_calls[-1],
             (0, 0.0),

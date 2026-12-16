@@ -18,9 +18,8 @@ import os
 import subprocess
 import sys
 import time
-import urllib.request
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 try:
     from research import local_sidecars, memory_probe
@@ -29,6 +28,7 @@ try:
         evict_ollama_model,
         fetch_ollama_ps,
     )
+    from research.subprocess_win32 import no_window_kwargs
 except ModuleNotFoundError:
     import local_sidecars
     import memory_probe
@@ -37,13 +37,18 @@ except ModuleNotFoundError:
         evict_ollama_model,
         fetch_ollama_ps,
     )
+    from subprocess_win32 import no_window_kwargs
 
 
-def _read_linux_ram_stats(meminfo_path: Path = Path("/proc/meminfo")) -> Optional[Dict[str, float]]:
+def _read_linux_ram_stats(
+    meminfo_path: Path = Path("/proc/meminfo"),
+) -> Optional[Dict[str, float]]:
     """Parses Linux /proc/meminfo for physical RAM, load %, and swap availability."""
     try:
         info: Dict[str, int] = {}
-        for line in meminfo_path.read_text(encoding="ascii", errors="ignore").splitlines():
+        for line in meminfo_path.read_text(
+            encoding="ascii", errors="ignore"
+        ).splitlines():
             k, _, rest = line.partition(":")
             parts = rest.split()
             if parts and parts[0].isdigit():
@@ -55,7 +60,11 @@ def _read_linux_ram_stats(meminfo_path: Path = Path("/proc/meminfo")) -> Optiona
         swap_free_kb = info.get("SwapFree", 0)
         total_mb = round(total_kb / 1024.0, 1)
         avail_mb = round(avail_kb / 1024.0, 1)
-        load_pct = round(((total_kb - avail_kb) / total_kb) * 100.0, 1) if total_kb > 0 else 0.0
+        load_pct = (
+            round(((total_kb - avail_kb) / total_kb) * 100.0, 1)
+            if total_kb > 0
+            else 0.0
+        )
         return {
             "total_ram_mb": total_mb,
             "avail_ram_mb": avail_mb,
@@ -82,7 +91,11 @@ def get_host_ram_stats() -> Dict[str, float]:
             except ModuleNotFoundError:
                 import hardware_deep_probe
             mem_info = hardware_deep_probe.read_memory_commit_info()
-            if isinstance(mem_info, dict) and mem_info.get("available") and mem_info.get("total_phys_mb"):
+            if (
+                isinstance(mem_info, dict)
+                and mem_info.get("available")
+                and mem_info.get("total_phys_mb")
+            ):
                 return {
                     "total_ram_mb": float(mem_info.get("total_phys_mb") or 0.0),
                     "avail_ram_mb": float(mem_info.get("avail_phys_mb") or 0.0),
@@ -121,12 +134,18 @@ def list_loaded_ollama_models(timeout: float = 1.2) -> List[str]:
             timeout=timeout,
             headers={"User-Agent": "PAI-MemOpt/1.0"},
         )
-        return [str(m.get("name") or m.get("model") or "").strip() for m in data.get("models", []) if m]
+        return [
+            str(m.get("name") or m.get("model") or "").strip()
+            for m in data.get("models", [])
+            if m
+        ]
     except Exception:
         return []
 
 
-def evict_ollama_loaded_models(except_model: Optional[str] = None, timeout: float = 2.0) -> List[str]:
+def evict_ollama_loaded_models(
+    except_model: Optional[str] = None, timeout: float = 2.0
+) -> List[str]:
     """Evicts resident Ollama models from VRAM/RAM immediately using keep_alive=0."""
     loaded = list_loaded_ollama_models(timeout=1.0)
     evicted: List[str] = []
@@ -189,14 +208,18 @@ def _get_linux_top_external_memory_consumers(
         if pid == own_pid:
             continue
         try:
-            statm_parts = (entry / "statm").read_text(encoding="ascii", errors="ignore").split()
+            statm_parts = (
+                (entry / "statm").read_text(encoding="ascii", errors="ignore").split()
+            )
             if len(statm_parts) < 2:
                 continue
             rss_pages = int(statm_parts[1])
             if rss_pages <= 0:
                 continue
             rss_mb = (rss_pages * page_size) / (1024.0 * 1024.0)
-            comm = (entry / "comm").read_text(encoding="utf-8", errors="replace").strip()
+            comm = (
+                (entry / "comm").read_text(encoding="utf-8", errors="replace").strip()
+            )
             if not comm:
                 continue
             # Sanitize basename only (never cmdline)
@@ -232,11 +255,14 @@ def get_top_external_memory_consumers(limit: int = 5) -> List[Dict[str, Any]]:
     try:
         proc = subprocess.run(
             ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_cmd],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=3.5,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
+            **no_window_kwargs(
+                {
+                    "stdin": subprocess.DEVNULL,
+                    "capture_output": True,
+                    "text": True,
+                    "timeout": 3.5,
+                }
+            ),
         )
         if proc.returncode == 0 and proc.stdout.strip():
             raw = json.loads(proc.stdout)
@@ -261,8 +287,16 @@ def prepare_memory_for_engine(
     mgr = sidecar_mgr or local_sidecars.SidecarRuntimeManager()
 
     # 1. Mutual-exclusion swap between llama.cpp, stable-diffusion.cpp, and Ollama
-    if stop_all_sidecars or target_engine in ("sd.cpp", "stable-diffusion.cpp", "ollama", "manual"):
-        if mgr.is_llama_server_running(timeout=0.4) or getattr(mgr, "_llama_proc", None) is not None:
+    if stop_all_sidecars or target_engine in (
+        "sd.cpp",
+        "stable-diffusion.cpp",
+        "ollama",
+        "manual",
+    ):
+        if (
+            mgr.is_llama_server_running(timeout=0.4)
+            or getattr(mgr, "_llama_proc", None) is not None
+        ):
             mgr.stop_llama_server()
             actions.append("Stopped idle llama.cpp sidecar server")
 
