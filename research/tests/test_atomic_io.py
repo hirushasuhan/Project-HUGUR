@@ -173,6 +173,22 @@ class TestAtomicIO(unittest.TestCase):
             atomic_io.atomic_write_text(target, '{"secret": true}', mode=0o600)
             self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
 
+    def test_atomic_write_tolerates_patched_os_name(self) -> None:
+        """Patching os.name (e.g. simulating POSIX on Windows) must not break Path coercion."""
+        other_os = "posix" if os.name == "nt" else "nt"
+        path_target = self.tmp / "patched_os" / "as_path.txt"
+        str_target = str(self.tmp / "patched_os" / "as_str.bin")
+        with (
+            mock.patch.object(atomic_io.os, "name", other_os),
+            mock.patch.object(atomic_io.os, "chmod"),
+        ):
+            atomic_io.atomic_write_text(path_target, "ok", mode=0o600)
+            atomic_io.atomic_write_bytes(str_target, b"ok", mode=0o600)
+
+        self.assertEqual(path_target.read_text(encoding="utf-8"), "ok")
+        self.assertEqual(Path(str_target).read_bytes(), b"ok")
+        self.assertEqual(list((self.tmp / "patched_os").glob("*.tmp")), [])
+
     def test_symlink_and_directory_rejection(self) -> None:
         # Directory target rejection
         dir_target = self.tmp / "existing_dir"

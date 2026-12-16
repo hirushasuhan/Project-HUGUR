@@ -25,6 +25,19 @@ DEFAULT_RETRY_BASE_DELAY = 0.02
 
 PathLike = Union[str, Path]
 
+# Capture the host OS concrete Path class (WindowsPath on nt, PosixPath on posix)
+# at import time so tests that patch `os.name` (e.g., simulating POSIX mode checks
+# on Windows) do not cause `Path(path)` to instantiate a foreign Path subclass and
+# raise `NotImplementedError` on `.parent` / path operations.
+_HOST_PATH_CLS = type(Path())
+
+
+def _to_path(path: PathLike) -> Path:
+    """Return `path` as a concrete host `Path` without consulting patched `os.name`."""
+    if isinstance(path, Path):
+        return path
+    return _HOST_PATH_CLS(path)
+
 
 def _is_symlink_or_reparse(path: PathLike) -> bool:
     """Return True if path is a POSIX symlink or Windows reparse point / junction."""
@@ -123,7 +136,7 @@ def atomic_write_bytes(
     retry_delay: float = DEFAULT_RETRY_BASE_DELAY,
 ) -> Path:
     """Atomically write raw bytes to `path` with fsync, retry, and error cleanup."""
-    target = Path(path)
+    target = _to_path(path)
     target_str = str(target)
     if reject_symlinks:
         _check_symlink_preconditions(target)
@@ -182,7 +195,7 @@ def atomic_write_text(
     retry_delay: float = DEFAULT_RETRY_BASE_DELAY,
 ) -> Path:
     """Atomically write text to `path` with fsync, retry, and error cleanup."""
-    target = Path(path)
+    target = _to_path(path)
     target_str = str(target)
     if reject_symlinks:
         _check_symlink_preconditions(target)
