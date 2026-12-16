@@ -37,7 +37,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 from urllib.parse import urlsplit
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -121,6 +121,9 @@ def _guarded_urlopen(
     allow_redirects: bool = True,
     redirect_allow_private: Optional[bool] = None,
     allow_loopback: bool = False,
+    *,
+    redirect_allow_loopback: bool = False,
+    allowed_loopback_ports: Optional[Iterable[int]] = None,
 ) -> Any:
     """Validate URL via net_guard and enforce offline air-gap policy before opening."""
     return guarded_urlopen(
@@ -131,6 +134,8 @@ def _guarded_urlopen(
         redirect_allow_private=redirect_allow_private,
         allow_loopback=allow_loopback,
         validator=validate_url,
+        redirect_allow_loopback=redirect_allow_loopback,
+        allowed_loopback_ports=allowed_loopback_ports,
     )
 
 
@@ -2115,6 +2120,8 @@ def _execute_single_cloud_request(
             allow_private=allow_private or is_vetted_loopback,
             redirect_allow_private=False,
             allow_loopback=is_vetted_loopback,
+            redirect_allow_loopback=is_vetted_loopback,
+            allowed_loopback_ports=(11434, 3001) if is_vetted_loopback else None,
         ) as resp:
             ctype = str(getattr(resp, "headers", {}).get("Content-Type") or "").lower()
             if use_stream and "event-stream" in ctype and hasattr(resp, "readline"):
@@ -2458,6 +2465,8 @@ def _probe_image_or_models_endpoint(
             allow_private=allow_private or is_vetted_loopback,
             redirect_allow_private=False,
             allow_loopback=is_vetted_loopback,
+            redirect_allow_loopback=is_vetted_loopback,
+            allowed_loopback_ports=(11434, 3001) if is_vetted_loopback else None,
         ) as resp:
             _read_bounded(resp, 128 * 1024)
             elapsed = round(time.time() - t0, 3)
