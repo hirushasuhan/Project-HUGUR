@@ -18,6 +18,9 @@ flowchart TB
         CLOUD["3rd-Party Cloud AI APIs and Custom Endpoints"]
         EXT_MCP["External MCP Servers (HTTP / STDIO)"]
         STITCH["Stitch Loop Workspace"]
+    end
+
+    subgraph Z_SIGNER["Owner Offline Signing Zone"]
         OFFLINE_SIGNER["Owner Offline rel-1 Release Signer"]
     end
 
