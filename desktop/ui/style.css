@@ -6613,7 +6613,7 @@ body.light-theme .cid-option-btn.tone-decline { color: #dc2626; }
   cursor: pointer;
   white-space: nowrap;
   flex-shrink: 0;
-  transition: all var(--trans-fast);
+  transition: color var(--trans-fast), border-color var(--trans-fast), background var(--trans-fast);
 }
 .btn-toggle-branches:hover {
   border-color: var(--border-glow);
@@ -6621,15 +6621,23 @@ body.light-theme .cid-option-btn.tone-decline { color: #dc2626; }
   background: var(--bg-card-hover);
 }
 .btn-toggle-branches.active,
-.btn-toggle-branches[aria-pressed="true"] {
+.btn-toggle-branches[aria-expanded="true"] {
   background: var(--btn-primary-bg);
   color: var(--btn-primary-fg);
   border-color: var(--btn-primary-bg);
 }
 .btn-toggle-branches.active:hover,
-.btn-toggle-branches[aria-pressed="true"]:hover {
+.btn-toggle-branches[aria-expanded="true"]:hover {
   background: var(--btn-primary-hover);
   color: var(--btn-primary-fg);
+}
+
+.btn-toggle-branches:focus-visible,
+.btn-close-branches-drawer:focus-visible,
+.branches-drawer-list:focus-visible,
+.branch-card:focus-visible {
+  outline: 2px solid var(--text-main);
+  outline-offset: 2px;
 }
 
 .branches-drawer {
@@ -6652,7 +6660,28 @@ body.light-theme .cid-option-btn.tone-decline { color: #dc2626; }
   max-width: 0 !important;
   border-left: none;
   opacity: 0;
+  visibility: hidden;
   pointer-events: none;
+}
+
+@media (max-width: 768px) {
+  .branches-drawer {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: min(280px, 100%);
+    min-width: 0;
+    max-width: 100%;
+    z-index: 25;
+    box-shadow: -8px 0 24px rgba(0, 0, 0, 0.45);
+  }
+}
+
+@media (max-width: 540px) {
+  .branches-drawer {
+    width: 100%;
+  }
 }
 
 .branches-drawer-header {
@@ -6695,7 +6724,7 @@ body.light-theme .cid-option-btn.tone-decline { color: #dc2626; }
   color: var(--text-dim);
   cursor: pointer;
   flex-shrink: 0;
-  transition: all var(--trans-fast);
+  transition: color var(--trans-fast), border-color var(--trans-fast), background var(--trans-fast);
 }
 .btn-close-branches-drawer:hover {
   color: var(--text-main);
