@@ -31,7 +31,7 @@ if str(REPO_ROOT) not in sys.path:
 if str(RESEARCH_DIR) not in sys.path:
     sys.path.insert(0, str(RESEARCH_DIR))
 
-import desktop.bridge_server as bridge_server
+import desktop.bridge_server as bridge_server  # noqa: E402
 
 BRIDGE_SERVER_PATH = REPO_ROOT / "desktop" / "bridge_server.py"
 
@@ -52,7 +52,9 @@ class TestBridgeLazyImportIsolation(unittest.TestCase):
         "desktop_control",
     )
 
-    def test_fresh_import_does_not_load_heavy_optional_modules_until_accessed(self) -> None:
+    def test_fresh_import_does_not_load_heavy_optional_modules_until_accessed(
+        self,
+    ) -> None:
         script = f"""
 import json, sys
 import desktop.bridge_server as bs
@@ -89,11 +91,29 @@ print(json.dumps({{
             timeout=30,
         )
         data = json.loads(out.strip().splitlines()[-1])
-        self.assertEqual(data["before_all_research"], [], f"Eager research imports detected: {data['before_all_research']}")
-        self.assertEqual(data["before_heavy"], [], f"Heavy optional modules loaded on import: {data['before_heavy']}")
-        self.assertFalse(data["preset_done_before"], "Agency preset seeding should not run during module import")
-        self.assertTrue(data["after_humanizer_loaded"], "Accessing AIDetector should lazily load humanizer_engine")
-        self.assertEqual(data["still_unloaded"], [], f"Unrelated modules loaded unexpectedly: {data['still_unloaded']}")
+        self.assertEqual(
+            data["before_all_research"],
+            [],
+            f"Eager research imports detected: {data['before_all_research']}",
+        )
+        self.assertEqual(
+            data["before_heavy"],
+            [],
+            f"Heavy optional modules loaded on import: {data['before_heavy']}",
+        )
+        self.assertFalse(
+            data["preset_done_before"],
+            "Agency preset seeding should not run during module import",
+        )
+        self.assertTrue(
+            data["after_humanizer_loaded"],
+            "Accessing AIDetector should lazily load humanizer_engine",
+        )
+        self.assertEqual(
+            data["still_unloaded"],
+            [],
+            f"Unrelated modules loaded unexpectedly: {data['still_unloaded']}",
+        )
 
     def test_health_endpoint_does_not_trigger_research_imports(self) -> None:
         script = """
@@ -134,7 +154,11 @@ print(json.dumps({"status": status, "body": body, "loaded": loaded}))
         data = json.loads(out.strip().splitlines()[-1])
         self.assertEqual(data["status"], 200)
         self.assertTrue(data["body"].get("ok"))
-        self.assertEqual(data["loaded"], [], f"/api/health triggered research imports: {data['loaded']}")
+        self.assertEqual(
+            data["loaded"],
+            [],
+            f"/api/health triggered research imports: {data['loaded']}",
+        )
 
 
 class TestBridgeLazyProxySemantics(unittest.TestCase):
@@ -148,7 +172,9 @@ class TestBridgeLazyProxySemantics(unittest.TestCase):
                 raise ImportError(f"Simulated flat deployment: {name}")
             return orig_import(name, package)
 
-        spec = importlib.util.spec_from_file_location("bridge_server_lazy_mode2_test", str(BRIDGE_SERVER_PATH))
+        spec = importlib.util.spec_from_file_location(
+            "bridge_server_lazy_mode2_test", str(BRIDGE_SERVER_PATH)
+        )
         mod = importlib.util.module_from_spec(spec)
         with patch("importlib.import_module", side_effect=fake_import):
             spec.loader.exec_module(mod)
@@ -168,7 +194,9 @@ class TestBridgeLazyProxySemantics(unittest.TestCase):
         )
         self.assertIsInstance(claim, bridge_server.FactualClaim)
         self.assertTrue(bridge_server.is_dataclass(claim))
-        self.assertEqual(bridge_server.asdict(claim)["statement"], "Water boils at 100C.")
+        self.assertEqual(
+            bridge_server.asdict(claim)["statement"], "Water boils at 100C."
+        )
 
         policy = bridge_server.BudgetPolicy(calls_limit=10, token_budget=5000)
         self.assertIsInstance(policy, bridge_server.BudgetPolicy)
@@ -189,15 +217,24 @@ class TestBridgeLazyProxySemantics(unittest.TestCase):
 
         # patch.object on lazy singleton method restores cleanly
         orig_snap_fn = bridge_server._office_control.snapshot
-        with patch.object(bridge_server._office_control, "snapshot", return_value={"mocked": True}) as m_snap:
+        with patch.object(
+            bridge_server._office_control, "snapshot", return_value={"mocked": True}
+        ) as m_snap:
             self.assertEqual(bridge_server._office_control.snapshot(), {"mocked": True})
             m_snap.assert_called_once()
-        self.assertEqual(bridge_server._office_control.snapshot.__func__, orig_snap_fn.__func__)
+        self.assertEqual(
+            bridge_server._office_control.snapshot.__func__, orig_snap_fn.__func__
+        )
 
         # patch.object on lazy module function restores cleanly
         orig_validate = bridge_server.net_guard.validate_url
-        with patch.object(bridge_server.net_guard, "validate_url", return_value="93.184.216.34") as m_val:
-            self.assertEqual(bridge_server.net_guard.validate_url("https://example.com"), "93.184.216.34")
+        with patch.object(
+            bridge_server.net_guard, "validate_url", return_value="93.184.216.34"
+        ) as m_val:
+            self.assertEqual(
+                bridge_server.net_guard.validate_url("https://example.com"),
+                "93.184.216.34",
+            )
             m_val.assert_called_once()
         self.assertIs(bridge_server.net_guard.validate_url, orig_validate)
 
@@ -289,8 +326,12 @@ class TestBridgeServerLiveStartup(unittest.TestCase):
                         f"Missing PAI_BRIDGE_READY, got: {ready_line!r} "
                         f"(rc={proc.poll()}, stderr={stderr_snippet!r})"
                     )
-                self.assertNotIn(token, ready_line, "Bridge token must never be logged in PAI_BRIDGE_READY")
-                marker = json.loads(ready_line[len("PAI_BRIDGE_READY "):])
+                self.assertNotIn(
+                    token,
+                    ready_line,
+                    "Bridge token must never be logged in PAI_BRIDGE_READY",
+                )
+                marker = json.loads(ready_line[len("PAI_BRIDGE_READY ") :])
                 port = int(marker["port"])
                 self.assertGreater(port, 0)
 

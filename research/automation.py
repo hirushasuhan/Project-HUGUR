@@ -88,8 +88,18 @@ _APP_ALLOWLIST: Dict[str, Tuple[str, List[str]]] = {
     "slack": ("Slack", ["slack.exe"]),
     "whatsapp": ("WhatsApp", ["explorer.exe", "whatsapp:"]),
     "whatsapp desktop": ("WhatsApp", ["explorer.exe", "whatsapp:"]),
-    "antigravity": ("Antigravity IDE", ["C:\\Users\\hp\\AppData\\Local\\Programs\\Antigravity IDE\\Antigravity IDE.exe"]),
-    "antigravity ide": ("Antigravity IDE", ["C:\\Users\\hp\\AppData\\Local\\Programs\\Antigravity IDE\\Antigravity IDE.exe"]),
+    "antigravity": (
+        "Antigravity IDE",
+        [
+            "C:\\Users\\hp\\AppData\\Local\\Programs\\Antigravity IDE\\Antigravity IDE.exe"
+        ],
+    ),
+    "antigravity ide": (
+        "Antigravity IDE",
+        [
+            "C:\\Users\\hp\\AppData\\Local\\Programs\\Antigravity IDE\\Antigravity IDE.exe"
+        ],
+    ),
 }
 
 _FOLDER_MAP: Dict[str, str] = {
@@ -170,7 +180,8 @@ def format_automation_help() -> str:
         "  whatsapp eke Kasun ta Hello kiyala yawanna\n"
         "  notepad open karala Hello Hirusha type karanna\n"
         "  open calculator | open downloads | copy Hello World to clipboard\n"
-        "Allowed desktop apps: " + ", ".join(sorted({label for label, _ in _APP_ALLOWLIST.values()}))
+        "Allowed desktop apps: "
+        + ", ".join(sorted({label for label, _ in _APP_ALLOWLIST.values()}))
     )
 
 
@@ -224,7 +235,13 @@ def copy_to_clipboard(text: str) -> bool:
         if sys.platform.startswith("win") or os.name == "nt":
             ps_script = "$t = [Console]::In.ReadToEnd(); Set-Clipboard -Value $t"
             proc = subprocess.run(
-                ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", ps_script],
+                [
+                    "powershell.exe",
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    ps_script,
+                ],
                 **no_window_kwargs(
                     {
                         "input": text,
@@ -248,7 +265,10 @@ def copy_to_clipboard(text: str) -> bool:
                 check=False,
             )
             return proc.returncode == 0
-        for cmd in (["xclip", "-selection", "clipboard"], ["xsel", "--clipboard", "--input"]):
+        for cmd in (
+            ["xclip", "-selection", "clipboard"],
+            ["xsel", "--clipboard", "--input"],
+        ):
             if shutil.which(cmd[0]):
                 proc = subprocess.run(
                     cmd,
@@ -279,8 +299,14 @@ def parse_email_intent(prompt: str) -> Dict[str, str]:
     elif "mailto" in lower or "default mail" in lower:
         provider = "mailto"
 
-    subj_match = re.search(r"(?:subject|sub|title)\s*[:=]\s*[\"']?([^\"'\n;]+)", text, re.IGNORECASE)
-    body_match = re.search(r"(?:body|message|msg|content)\s*[:=]\s*[\"']?(.+)$", text, re.IGNORECASE | re.DOTALL)
+    subj_match = re.search(
+        r"(?:subject|sub|title)\s*[:=]\s*[\"']?([^\"'\n;]+)", text, re.IGNORECASE
+    )
+    body_match = re.search(
+        r"(?:body|message|msg|content)\s*[:=]\s*[\"']?(.+)$",
+        text,
+        re.IGNORECASE | re.DOTALL,
+    )
 
     explicit_subject = subj_match.group(1).strip() if subj_match else ""
     explicit_body = body_match.group(1).strip() if body_match else ""
@@ -293,7 +319,18 @@ def parse_email_intent(prompt: str) -> Dict[str, str]:
             text,
             re.IGNORECASE,
         )
-        reserved_roles = ("mail", "email", "send", "write", "compose", "me", "tomorrow", "today", "leave", "office")
+        reserved_roles = (
+            "mail",
+            "email",
+            "send",
+            "write",
+            "compose",
+            "me",
+            "tomorrow",
+            "today",
+            "leave",
+            "office",
+        )
         if m_role and m_role.group(1).lower() not in reserved_roles:
             recipient_role = m_role.group(1).strip().title()
 
@@ -302,7 +339,12 @@ def parse_email_intent(prompt: str) -> Dict[str, str]:
     if email_match:
         topic = topic.replace(email_match.group(0), " ")
     if recipient_role:
-        topic = re.sub(rf"\b(?:to\s+(?:my\s+)?)?{re.escape(recipient_role)}\b", " ", topic, flags=re.IGNORECASE)
+        topic = re.sub(
+            rf"\b(?:to\s+(?:my\s+)?)?{re.escape(recipient_role)}\b",
+            " ",
+            topic,
+            flags=re.IGNORECASE,
+        )
     topic = re.sub(
         r"\b(can you|could you|please|pls|mata|oni|one|open|my|mail\s*box|mailbox|mail ekak|email ekak|e-mail|email|mail|danna|yawanna|send|write|compose|karanna|type|auto|browser|eke|wela|ta|to|kiyala|and|a|an)\b",
         " ",
@@ -342,7 +384,18 @@ def _build_fallback_email(prompt: str, parsed: Dict[str, str]) -> Tuple[str, str
 
     # Check for leave / out-of-office intent
     topic_lower = topic.lower()
-    is_leave = any(w in topic_lower for w in ("leave", "niwadu", "vacation", "day off", "absent", "off tomorrow", "leave tomorrow"))
+    is_leave = any(
+        w in topic_lower
+        for w in (
+            "leave",
+            "niwadu",
+            "vacation",
+            "day off",
+            "absent",
+            "off tomorrow",
+            "leave tomorrow",
+        )
+    )
     if is_leave:
         subject = explicit_subj or "Leave Request - Tomorrow"
         body = explicit_body or (
@@ -359,7 +412,11 @@ def _build_fallback_email(prompt: str, parsed: Dict[str, str]) -> Tuple[str, str
     elif topic:
         words = topic.split()
         short_topic = " ".join(words[:7])
-        subject = short_topic[:1].upper() + short_topic[1:] if len(words) > 0 else "Quick Update"
+        subject = (
+            short_topic[:1].upper() + short_topic[1:]
+            if len(words) > 0
+            else "Quick Update"
+        )
     else:
         subject = "Quick Update"
 
@@ -461,7 +518,10 @@ def compose_email_with_model(
         buf_out = io.StringIO()
         buf_err = io.StringIO()
         try:
-            with contextlib.redirect_stdout(buf_out), contextlib.redirect_stderr(buf_err):
+            with (
+                contextlib.redirect_stdout(buf_out),
+                contextlib.redirect_stderr(buf_err),
+            ):
                 rc = executor(["chat", "--", ai_prompt])
             combined = buf_out.getvalue()
             if rc == 0:
@@ -508,7 +568,11 @@ def open_email_compose(
             except Exception as exc:
                 return False, f"Could not launch browser compose window: {exc}"
 
-    target_display = to or (f"{recipient_hint} (fill in email address)" if recipient_hint else "(fill in recipient)")
+    target_display = to or (
+        f"{recipient_hint} (fill in email address)"
+        if recipient_hint
+        else "(fill in recipient)"
+    )
     summary_lines = [
         f"Opened {provider.capitalize()} compose in browser:",
         f"  To      : {target_display}",
@@ -517,7 +581,9 @@ def open_email_compose(
     ]
     if copied:
         summary_lines.append("  Clipboard: Email body copied to clipboard as backup.")
-    summary_lines.append("Review the pre-filled email in your browser and click Send when ready.")
+    summary_lines.append(
+        "Review the pre-filled email in your browser and click Send when ready."
+    )
     msg = "\n".join(summary_lines)
     _emit(stream, msg)
     return bool(opened), msg
@@ -528,7 +594,14 @@ def _resolve_executable(cmd_args: List[str]) -> List[str]:
     if not cmd_args:
         return cmd_args
     exe = cmd_args[0]
-    if os.path.isabs(exe) or exe.lower() in ("explorer.exe", "wt.exe", "calc.exe", "notepad.exe", "mspaint.exe", "cmd.exe"):
+    if os.path.isabs(exe) or exe.lower() in (
+        "explorer.exe",
+        "wt.exe",
+        "calc.exe",
+        "notepad.exe",
+        "mspaint.exe",
+        "cmd.exe",
+    ):
         return cmd_args
     found = shutil.which(exe)
     if found:
@@ -550,8 +623,12 @@ def _resolve_executable(cmd_args: List[str]) -> List[str]:
             os.path.join(prog_files, r"Microsoft\Edge\Application\msedge.exe"),
         ],
         "brave.exe": [
-            os.path.join(prog_files, r"BraveSoftware\Brave-Browser\Application\brave.exe"),
-            os.path.join(local_app_data, r"BraveSoftware\Brave-Browser\Application\brave.exe"),
+            os.path.join(
+                prog_files, r"BraveSoftware\Brave-Browser\Application\brave.exe"
+            ),
+            os.path.join(
+                local_app_data, r"BraveSoftware\Brave-Browser\Application\brave.exe"
+            ),
         ],
         "firefox.exe": [
             os.path.join(prog_files, r"Mozilla Firefox\firefox.exe"),
@@ -581,7 +658,9 @@ def _resolve_executable(cmd_args: List[str]) -> List[str]:
         ],
         "powerpnt.exe": [
             os.path.join(prog_files, r"Microsoft Office\root\Office16\POWERPNT.EXE"),
-            os.path.join(prog_files_x86, r"Microsoft Office\root\Office16\POWERPNT.EXE"),
+            os.path.join(
+                prog_files_x86, r"Microsoft Office\root\Office16\POWERPNT.EXE"
+            ),
         ],
     }
     for cand in candidates_map.get(exe.lower(), []):
@@ -594,7 +673,10 @@ def _launch_app(app_key: str) -> Tuple[bool, str]:
     """Launch an allowlisted desktop app via subprocess (never shell=True)."""
     entry = _APP_ALLOWLIST.get(app_key)
     if not entry:
-        return False, f"Application '{app_key}' is not in the safe automation allowlist."
+        return (
+            False,
+            f"Application '{app_key}' is not in the safe automation allowlist.",
+        )
     label, cmd = entry
     resolved_cmd = _resolve_executable(cmd)
     try:
@@ -635,7 +717,15 @@ def _open_notepad_and_type(text: str) -> Tuple[bool, str]:
         )
         try:
             subprocess.Popen(
-                ["powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps_paste],
+                [
+                    "powershell.exe",
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-WindowStyle",
+                    "Hidden",
+                    "-Command",
+                    ps_paste,
+                ],
                 **no_window_kwargs(
                     {
                         "stdout": subprocess.DEVNULL,
@@ -661,9 +751,17 @@ def _open_user_folder(folder_key: str) -> Tuple[bool, str]:
         if sys.platform.startswith("win") or os.name == "nt":
             os.startfile(str(target))  # type: ignore[attr-defined]
         elif sys.platform == "darwin":
-            subprocess.Popen(["open", str(target)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.Popen(
+                ["open", str(target)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
         else:
-            subprocess.Popen(["xdg-open", str(target)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.Popen(
+                ["xdg-open", str(target)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
         return True, f"Opened folder: {target}"
     except Exception as exc:
         return False, f"Could not open folder {target}: {exc}"
@@ -726,19 +824,19 @@ def _extract_messaging_fields(
     quote_match = re.search(r'["\']([^"\']+)["\']', text)
     if quote_match:
         explicit_message = quote_match.group(1).strip()
-        text = text[:quote_match.start()] + " " + text[quote_match.end():]
+        text = text[: quote_match.start()] + " " + text[quote_match.end() :]
 
     username = ""
     user_match = re.search(r"(?<!\S)@([A-Za-z0-9_]{3,32})\b", text)
     if user_match:
         username = user_match.group(1).strip()
-        text = text[:user_match.start()] + " " + text[user_match.end():]
+        text = text[: user_match.start()] + " " + text[user_match.end() :]
 
     phone = ""
     phone_match = re.search(r"(\+?\d[\d -]{7,15}\d)", text)
     if phone_match:
         phone = re.sub(r"[- ]", "", phone_match.group(1))
-        text = text[:phone_match.start()] + " " + text[phone_match.end():]
+        text = text[: phone_match.start()] + " " + text[phone_match.end() :]
 
     contact = ""
     if not phone and not username:
@@ -746,15 +844,17 @@ def _extract_messaging_fields(
         m_to = re.search(r"\bto\s+([A-Za-z0-9_-]{2,25})\b", text, flags=re.IGNORECASE)
         if m_to and m_to.group(1).lower() not in reserved_words:
             contact = m_to.group(1).strip()
-            text = text[:m_to.start()] + " " + text[m_to.end():]
+            text = text[: m_to.start()] + " " + text[m_to.end() :]
         elif m_ta and m_ta.group(1).lower() not in reserved_words:
             contact = m_ta.group(1).strip()
-            text = text[:m_ta.start()] + " " + text[m_ta.end():]
+            text = text[: m_ta.start()] + " " + text[m_ta.end() :]
 
     if explicit_message:
         msg = explicit_message
     else:
-        m_saying = re.search(r"\b(?:saying|telling|that)\s+(.+)$", text, flags=re.IGNORECASE)
+        m_saying = re.search(
+            r"\b(?:saying|telling|that)\s+(.+)$", text, flags=re.IGNORECASE
+        )
         if m_saying:
             msg = m_saying.group(1).strip()
         else:
@@ -775,7 +875,19 @@ def parse_whatsapp_intent(prompt: str) -> Dict[str, str]:
     res = _extract_messaging_fields(
         prompt,
         slash_pattern=r"^/(?:whatsapp|wa)\b\s*",
-        reserved_words=("whatsapp", "msg", "message", "mail", "email", "desktop", "web", "app", "me", "chat", "send"),
+        reserved_words=(
+            "whatsapp",
+            "msg",
+            "message",
+            "mail",
+            "email",
+            "desktop",
+            "web",
+            "app",
+            "me",
+            "chat",
+            "send",
+        ),
         filler_words=r"\b(can you|could you|please|pls|open|whatsapp|wa|and|send|a|message|msg|ekak|eke|karala|karanna|yawanna|danna|reply|kiyala|type|tell)\b",
     )
     return {
@@ -791,7 +903,20 @@ def parse_telegram_intent(prompt: str) -> Dict[str, str]:
     return _extract_messaging_fields(
         prompt,
         slash_pattern=r"^/(?:telegram|tg)\b\s*",
-        reserved_words=("telegram", "tg", "msg", "message", "mail", "email", "desktop", "web", "app", "me", "chat", "send"),
+        reserved_words=(
+            "telegram",
+            "tg",
+            "msg",
+            "message",
+            "mail",
+            "email",
+            "desktop",
+            "web",
+            "app",
+            "me",
+            "chat",
+            "send",
+        ),
         filler_words=r"\b(can you|could you|please|pls|open|telegram|tg|and|send|a|message|msg|ekak|eke|karala|karanna|yawanna|danna|reply|kiyala|type|tell)\b",
     )
 
@@ -860,7 +985,12 @@ def open_whatsapp(
             return False, f"Failed to open WhatsApp: {exc}"
 
     # If opened on desktop and contact name is present, trigger safe background search
-    if opened and used_desktop and contact and (sys.platform.startswith("win") or os.name == "nt"):
+    if (
+        opened
+        and used_desktop
+        and contact
+        and (sys.platform.startswith("win") or os.name == "nt")
+    ):
         b64_contact = base64.b64encode(contact.encode("utf-8")).decode("ascii")
         ps_find_contact = (
             "$ws = New-Object -ComObject WScript.Shell; "
@@ -880,14 +1010,26 @@ def open_whatsapp(
             "}"
         )
         try:
-            win_flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            win_flags = getattr(subprocess, "DETACHED_PROCESS", 0)
             subprocess.Popen(
-                ["powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps_find_contact],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                stdin=subprocess.DEVNULL,
-                close_fds=True,
-                creationflags=win_flags,
+                [
+                    "powershell.exe",
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-WindowStyle",
+                    "Hidden",
+                    "-Command",
+                    ps_find_contact,
+                ],
+                **no_window_kwargs(
+                    {
+                        "stdout": subprocess.DEVNULL,
+                        "stderr": subprocess.DEVNULL,
+                        "stdin": subprocess.DEVNULL,
+                        "close_fds": True,
+                        "creationflags": win_flags,
+                    }
+                ),
             )
         except Exception:
             pass
@@ -899,7 +1041,9 @@ def open_whatsapp(
     if phone:
         summary_lines.append(f"  Phone   : {phone}")
     if message:
-        summary_lines.append(f"  Message : {message[:80]}{'...' if len(message) > 80 else ''}")
+        summary_lines.append(
+            f"  Message : {message[:80]}{'...' if len(message) > 80 else ''}"
+        )
     if copied:
         summary_lines.append("  Clipboard: Message copied to clipboard as backup.")
     msg = "\n".join(summary_lines)
@@ -927,23 +1071,36 @@ def open_telegram(
         enc = urllib.parse.quote(message)
         desktop_uri = f"tg://msg?text={enc}"
 
-    web_url = f"https://t.me/{urllib.parse.quote(username)}" if username else "https://web.telegram.org/"
+    web_url = (
+        f"https://t.me/{urllib.parse.quote(username)}"
+        if username
+        else "https://web.telegram.org/"
+    )
 
     opened = False
     used_desktop = False
 
     # 1. Try installed Telegram Desktop executable first when no specific deep-link needed
     resolved_exe = _resolve_executable(["telegram.exe"])
-    if resolved_exe and os.path.isabs(resolved_exe[0]) and os.path.isfile(resolved_exe[0]) and not username:
+    if (
+        resolved_exe
+        and os.path.isabs(resolved_exe[0])
+        and os.path.isfile(resolved_exe[0])
+        and not username
+    ):
         try:
-            win_flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            win_flags = getattr(subprocess, "DETACHED_PROCESS", 0)
             subprocess.Popen(
                 resolved_exe,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                stdin=subprocess.DEVNULL,
-                close_fds=True,
-                creationflags=win_flags,
+                **no_window_kwargs(
+                    {
+                        "stdout": subprocess.DEVNULL,
+                        "stderr": subprocess.DEVNULL,
+                        "stdin": subprocess.DEVNULL,
+                        "close_fds": True,
+                        "creationflags": win_flags,
+                    }
+                ),
             )
             opened = True
             used_desktop = True
@@ -969,7 +1126,13 @@ def open_telegram(
         except Exception as exc:
             return False, f"Failed to open Telegram: {exc}"
 
-    if opened and used_desktop and trigger_ui_search and contact and (sys.platform.startswith("win") or os.name == "nt"):
+    if (
+        opened
+        and used_desktop
+        and trigger_ui_search
+        and contact
+        and (sys.platform.startswith("win") or os.name == "nt")
+    ):
         b64_contact = base64.b64encode(contact.encode("utf-8")).decode("ascii")
         ps_find_contact = (
             "$ws = New-Object -ComObject WScript.Shell; "
@@ -989,14 +1152,26 @@ def open_telegram(
             "}"
         )
         try:
-            win_flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            win_flags = getattr(subprocess, "DETACHED_PROCESS", 0)
             subprocess.Popen(
-                ["powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps_find_contact],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                stdin=subprocess.DEVNULL,
-                close_fds=True,
-                creationflags=win_flags,
+                [
+                    "powershell.exe",
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-WindowStyle",
+                    "Hidden",
+                    "-Command",
+                    ps_find_contact,
+                ],
+                **no_window_kwargs(
+                    {
+                        "stdout": subprocess.DEVNULL,
+                        "stderr": subprocess.DEVNULL,
+                        "stdin": subprocess.DEVNULL,
+                        "close_fds": True,
+                        "creationflags": win_flags,
+                    }
+                ),
             )
         except Exception:
             pass
@@ -1008,7 +1183,9 @@ def open_telegram(
     if contact:
         summary_lines.append(f"  Contact  : {contact}")
     if message:
-        summary_lines.append(f"  Message  : {message[:80]}{'...' if len(message) > 80 else ''}")
+        summary_lines.append(
+            f"  Message  : {message[:80]}{'...' if len(message) > 80 else ''}"
+        )
     if copied:
         summary_lines.append("  Clipboard: Message copied to clipboard as backup.")
     msg = "\n".join(summary_lines)
@@ -1016,7 +1193,9 @@ def open_telegram(
     return bool(opened), msg
 
 
-def parse_automation_intent(prompt: str, sub_action: Optional[str] = None) -> Optional[Dict[str, Any]]:
+def parse_automation_intent(
+    prompt: str, sub_action: Optional[str] = None
+) -> Optional[Dict[str, Any]]:
     """Detect whether a prompt should trigger computer/browser automation.
 
     Returns an intent dict {'kind': ...} or None if the prompt is normal chat/coding.
@@ -1052,7 +1231,9 @@ def parse_automation_intent(prompt: str, sub_action: Optional[str] = None) -> Op
         for app_key in sorted(_APP_ALLOWLIST, key=len, reverse=True):
             if re.search(rf"\b{re.escape(app_key)}\b", lower):
                 return {"kind": "open_app", "app": app_key}
-        for site_key, site_url in sorted(_WEB_SHORTCUTS.items(), key=lambda kv: len(kv[0]), reverse=True):
+        for site_key, site_url in sorted(
+            _WEB_SHORTCUTS.items(), key=lambda kv: len(kv[0]), reverse=True
+        ):
             if re.search(rf"\b{re.escape(site_key)}\b", lower):
                 return {"kind": "open_url", "url": site_url, "label": site_key.title()}
         url_open_m = _URL_RE.search(raw)
@@ -1107,9 +1288,9 @@ def parse_automation_intent(prompt: str, sub_action: Optional[str] = None) -> Op
         "hi ",
         "hello ",
     )
-    is_weather_chat_or_code = any(guard in lower for guard in _CODE_OR_QUESTION_GUARD) or any(
-        guard in lower for guard in _weather_chat_or_analysis_guard
-    )
+    is_weather_chat_or_code = any(
+        guard in lower for guard in _CODE_OR_QUESTION_GUARD
+    ) or any(guard in lower for guard in _weather_chat_or_analysis_guard)
     has_explicit_weather_browser = explicit_auto or any(
         k in lower
         for k in (
@@ -1139,7 +1320,10 @@ def parse_automation_intent(prompt: str, sub_action: Optional[str] = None) -> Op
         or lower.startswith(("/antigravity", "/agy"))
     )
     if is_agy_mention:
-        is_info_query = any(lower.startswith(q) for q in ("what is ", "how does ", "explain ", "define "))
+        is_info_query = any(
+            lower.startswith(q)
+            for q in ("what is ", "how does ", "explain ", "define ")
+        )
         if not is_info_query:
             return {"kind": "antigravity", "prompt": raw}
 
@@ -1152,11 +1336,15 @@ def parse_automation_intent(prompt: str, sub_action: Optional[str] = None) -> Op
             return None
 
     # Telegram automation ("open telegram", "telegram eke Kasun ta Hello kiyala yawanna", "/tg @kasun Hi")
-    if any(k in lower for k in ("telegram", "/telegram")) or re.search(r"\btg\b", lower):
+    if any(k in lower for k in ("telegram", "/telegram")) or re.search(
+        r"\btg\b", lower
+    ):
         return {"kind": "telegram", "prompt": raw}
 
     # WhatsApp automation ("open whatsapp", "whatsapp eke Kasun ta Hello kiyala yawanna", "/wa 07123... Hi")
-    if any(k in lower for k in ("whatsapp", "/whatsapp")) or re.search(r"\bwa\b", lower):
+    if any(k in lower for k in ("whatsapp", "/whatsapp")) or re.search(
+        r"\bwa\b", lower
+    ):
         return {"kind": "whatsapp", "prompt": raw}
 
     # 1. Email automation ("mail ekak danna", "email ekak yawanna", "send email to ...")
@@ -1200,18 +1388,44 @@ def parse_automation_intent(prompt: str, sub_action: Optional[str] = None) -> Op
             lower,
         )
     )
-    if email_phrase or email_action_re or (_EMAIL_RE.search(raw) and any(k in lower for k in ("mail", "email", "yawanna", "danna", "hadanna", "send", "write"))):
+    if (
+        email_phrase
+        or email_action_re
+        or (
+            _EMAIL_RE.search(raw)
+            and any(
+                k in lower
+                for k in (
+                    "mail",
+                    "email",
+                    "yawanna",
+                    "danna",
+                    "hadanna",
+                    "send",
+                    "write",
+                )
+            )
+        )
+    ):
         return {"kind": "email", "prompt": raw}
 
     # 2. Clipboard copy
     if "clipboard" in lower and any(k in lower for k in ("copy", "danna", "save")):
-        m = re.search(r"copy\s+[\"']?(.+?)[\"']?\s+(?:to|ekata)\s+clipboard", raw, re.IGNORECASE)
-        clip_text = m.group(1).strip() if m else re.sub(r"(?i)\b(copy|to|clipboard|ekata|danna)\b", "", raw).strip()
+        m = re.search(
+            r"copy\s+[\"']?(.+?)[\"']?\s+(?:to|ekata)\s+clipboard", raw, re.IGNORECASE
+        )
+        clip_text = (
+            m.group(1).strip()
+            if m
+            else re.sub(r"(?i)\b(copy|to|clipboard|ekata|danna)\b", "", raw).strip()
+        )
         if clip_text:
             return {"kind": "clipboard", "text": clip_text}
 
     # 3. Notepad + typing ("notepad open karala hello type karanna")
-    if "notepad" in lower and any(k in lower for k in ("type", "write", "liyan", "paste", "danna")):
+    if "notepad" in lower and any(
+        k in lower for k in ("type", "write", "liyan", "paste", "danna")
+    ):
         m = re.search(
             r"(?:notepad\s+(?:open\s+karala|open\s+and|eka\s+open\s+karala)?\s*)(.+?)(?:\s+(?:type|write|paste)\s*(?:karanna)?$)",
             raw,
@@ -1237,29 +1451,78 @@ def parse_automation_intent(prompt: str, sub_action: Optional[str] = None) -> Op
     # 4. Web searches (YouTube / Google / Web)
     is_yt_slash = lower.startswith(("/youtube", "/yt"))
     is_yt = "youtube" in lower or re.search(r"\byt\b", lower)
-    if is_yt_slash or (is_yt and (explicit_auto or any(k in lower for k in ("search", "play", "balanna", "hoyanna", "find", "dala", "danna", "ahanna", "open", "sindu", "song", "video", "music", "load", "denna")))):
+    if is_yt_slash or (
+        is_yt
+        and (
+            explicit_auto
+            or any(
+                k in lower
+                for k in (
+                    "search",
+                    "play",
+                    "balanna",
+                    "hoyanna",
+                    "find",
+                    "dala",
+                    "danna",
+                    "ahanna",
+                    "open",
+                    "sindu",
+                    "song",
+                    "video",
+                    "music",
+                    "load",
+                    "denna",
+                )
+            )
+        )
+    ):
         q = _extract_search_query(raw, "youtube")
-        if any(g == q.lower() for g in ("monawa hari", "something", "anything", "sinduwak", "song ekak")):
+        if any(
+            g == q.lower()
+            for g in ("monawa hari", "something", "anything", "sinduwak", "song ekak")
+        ):
             q = ""
         return {"kind": "web_search", "engine": "youtube", "query": q}
 
     is_google = "google" in lower or lower.startswith(("/google", "/search"))
-    is_web = ("web eke" in lower or "internet eke" in lower or lower.startswith("/web")) and any(k in lower for k in ("search", "hoyanna", "find", "lookup", "balanna", "karanna", "denna"))
+    is_web = (
+        "web eke" in lower or "internet eke" in lower or lower.startswith("/web")
+    ) and any(
+        k in lower
+        for k in ("search", "hoyanna", "find", "lookup", "balanna", "karanna", "denna")
+    )
     if is_google or is_web:
         clean_kw = "google" if is_google else ("web" if "web" in lower else "internet")
         q = _extract_search_query(raw, clean_kw)
-        if any(g == q.lower() for g in ("monawa hari", "something", "anything", "search")):
+        if any(
+            g == q.lower() for g in ("monawa hari", "something", "anything", "search")
+        ):
             q = ""
         return {"kind": "web_search", "engine": "google", "query": q or "latest news"}
 
     # 5. Explicit URL opening
     url_m = _URL_RE.search(raw)
-    if url_m and (explicit_auto or any(k in lower for k in ("open", "browse", "visit", "yanna", "load"))):
+    if url_m and (
+        explicit_auto
+        or any(k in lower for k in ("open", "browse", "visit", "yanna", "load"))
+    ):
         return {"kind": "open_url", "url": url_m.group(1)}
 
     # 6. Action verb required for implicit app/web/folder opens so normal questions never trigger
     has_open_action = explicit_auto or any(
-        k in lower for k in ("open ", "open karanna", "launch ", "start ", "run ", "aranna", "arinna", "patanganna", "eka open")
+        k in lower
+        for k in (
+            "open ",
+            "open karanna",
+            "launch ",
+            "start ",
+            "run ",
+            "aranna",
+            "arinna",
+            "patanganna",
+            "eka open",
+        )
     )
     if has_open_action:
         for folder_key in sorted(_FOLDER_MAP, key=len, reverse=True):
@@ -1268,7 +1531,9 @@ def parse_automation_intent(prompt: str, sub_action: Optional[str] = None) -> Op
         for app_key in sorted(_APP_ALLOWLIST, key=len, reverse=True):
             if re.search(rf"\b{re.escape(app_key)}\b", lower):
                 return {"kind": "open_app", "app": app_key}
-        for site_key, site_url in sorted(_WEB_SHORTCUTS.items(), key=lambda kv: len(kv[0]), reverse=True):
+        for site_key, site_url in sorted(
+            _WEB_SHORTCUTS.items(), key=lambda kv: len(kv[0]), reverse=True
+        ):
             if re.search(rf"\b{re.escape(site_key)}\b", lower):
                 return {"kind": "open_url", "url": site_url, "label": site_key.title()}
 
@@ -1291,7 +1556,9 @@ def parse_automation_intent(prompt: str, sub_action: Optional[str] = None) -> Op
         "press enter",
         "press tab",
     )
-    if any(p in lower for p in desktop_ui_phrases) or lower.startswith(("/desktop ", "/mouse ", "/ui ")):
+    if any(p in lower for p in desktop_ui_phrases) or lower.startswith(
+        ("/desktop ", "/mouse ", "/ui ")
+    ):
         return {"kind": "desktop_control", "prompt": raw}
 
     if explicit_auto:
@@ -1308,14 +1575,19 @@ def execute_automation_task(
 ) -> Tuple[bool, str]:
     """Execute a computer or browser automation instruction safely."""
     raw = (prompt or "").strip()
-    if (not raw and sub_action not in ("youtube", "yt", "mail", "weather")) or raw.lower() in ("help", "--help", "-h", "?"):
+    if (
+        not raw and sub_action not in ("youtube", "yt", "mail", "weather")
+    ) or raw.lower() in ("help", "--help", "-h", "?"):
         help_txt = format_automation_help()
         _emit(stream, help_txt)
         return True, help_txt
 
     intent = parse_automation_intent(raw, sub_action=sub_action)
     if intent is None:
-        help_txt = "Could not recognize a supported automation action.\n\n" + format_automation_help()
+        help_txt = (
+            "Could not recognize a supported automation action.\n\n"
+            + format_automation_help()
+        )
         _emit(stream, help_txt)
         return False, help_txt
 
@@ -1346,7 +1618,9 @@ def execute_automation_task(
         except ModuleNotFoundError:
             from antigravity_driver import run_antigravity_continuous_task
         clean_prompt = intent["prompt"]
-        clean_prompt = re.sub(r"^/(?:antigravity|agy)\b\s*", "", clean_prompt, flags=re.IGNORECASE).strip()
+        clean_prompt = re.sub(
+            r"^/(?:antigravity|agy)\b\s*", "", clean_prompt, flags=re.IGNORECASE
+        ).strip()
         return run_antigravity_continuous_task(
             clean_prompt,
             stream=stream,
@@ -1439,7 +1713,11 @@ def execute_automation_task(
 
     if kind == "clipboard":
         ok = copy_to_clipboard(intent["text"])
-        msg = "Copied text to clipboard." if ok else "Clipboard copy is unavailable on this environment."
+        msg = (
+            "Copied text to clipboard."
+            if ok
+            else "Clipboard copy is unavailable on this environment."
+        )
         _emit(stream, msg)
         return ok, msg
 

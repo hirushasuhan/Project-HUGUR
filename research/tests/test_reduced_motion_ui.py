@@ -63,9 +63,15 @@ class TestReducedMotionStylesheets(unittest.TestCase):
     def test_desktop_style_css_reduced_motion_and_attribute_overrides(self):
         css = STYLE_CSS.read_text(encoding="utf-8")
         match = REDUCED_MOTION_MEDIA_RE.search(css)
-        self.assertIsNotNone(match, "desktop/ui/style.css missing @media (prefers-reduced-motion: reduce)")
+        self.assertIsNotNone(
+            match,
+            "desktop/ui/style.css missing @media (prefers-reduced-motion: reduce)",
+        )
         media_block = _extract_brace_block(css, match.end() - 1)
-        self.assertTrue(media_block, "Unbalanced @media (prefers-reduced-motion: reduce) block in style.css")
+        self.assertTrue(
+            media_block,
+            "Unbalanced @media (prefers-reduced-motion: reduce) block in style.css",
+        )
 
         required_selectors = [
             ".pulse-indicator",
@@ -82,11 +88,15 @@ class TestReducedMotionStylesheets(unittest.TestCase):
             ".office-working-dots::after",
         ]
         for selector in required_selectors:
-            self.assertIn(selector, media_block, f"Missing {selector} in @media reduced-motion block")
+            self.assertIn(
+                selector,
+                media_block,
+                f"Missing {selector} in @media reduced-motion block",
+            )
             self.assertIn(
                 f'html[data-reduced-motion="true"] {selector}',
                 css,
-                f"Missing html[data-reduced-motion=\"true\"] override for {selector}",
+                f'Missing html[data-reduced-motion="true"] override for {selector}',
             )
 
         self.assertIn("animation: none", media_block)
@@ -100,7 +110,10 @@ class TestReducedMotionStylesheets(unittest.TestCase):
     def test_splash_html_reduced_motion_and_aria_hidden(self):
         html = SPLASH_HTML.read_text(encoding="utf-8")
         match = REDUCED_MOTION_MEDIA_RE.search(html)
-        self.assertIsNotNone(match, "desktop/ui/splash.html missing @media (prefers-reduced-motion: reduce)")
+        self.assertIsNotNone(
+            match,
+            "desktop/ui/splash.html missing @media (prefers-reduced-motion: reduce)",
+        )
         media_block = _extract_brace_block(html, match.end() - 1)
         self.assertIn(".pulse-dot", media_block)
         self.assertIn("animation: none", media_block)
@@ -114,7 +127,9 @@ class TestReducedMotionStylesheets(unittest.TestCase):
     def test_website_index_html_reduced_motion(self):
         html = WEBSITE_INDEX_HTML.read_text(encoding="utf-8")
         match = REDUCED_MOTION_MEDIA_RE.search(html)
-        self.assertIsNotNone(match, "website/index.html missing @media (prefers-reduced-motion: reduce)")
+        self.assertIsNotNone(
+            match, "website/index.html missing @media (prefers-reduced-motion: reduce)"
+        )
         media_block = _extract_brace_block(html, match.end() - 1)
         self.assertIn("body", media_block)
         self.assertIn(".btn", media_block)
