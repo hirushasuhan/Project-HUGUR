@@ -22,7 +22,6 @@ import os
 import re
 import ssl
 import subprocess
-import sys
 import threading
 import time
 import urllib.error
@@ -34,10 +33,12 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 try:
     from research import ingest, local_sidecars, net_guard
+    from research.subprocess_win32 import no_window_kwargs
 except ModuleNotFoundError:
     import ingest
     import local_sidecars
     import net_guard
+    from subprocess_win32 import no_window_kwargs
 
 if __package__:
     from .hash_utils import sha256_file
@@ -275,14 +276,16 @@ def _verify_binary_runnable(exe_path: Path) -> bool:
         return False
     if local_sidecars._has_missing_cuda_runtime_dlls(exe_path.parent):
         return False
-    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
     try:
         proc = subprocess.run(
             [str(exe_path), "--help"],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            timeout=5.0,
-            creationflags=flags,
+            **no_window_kwargs(
+                {
+                    "stdin": subprocess.DEVNULL,
+                    "capture_output": True,
+                    "timeout": 5.0,
+                }
+            ),
         )
         return proc.returncode not in _WIN_STATUS_DLL_NOT_FOUND
     except (OSError, subprocess.SubprocessError):

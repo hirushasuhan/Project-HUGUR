@@ -25,13 +25,14 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 try:
     from research import hardware_telemetry, ingest, memory_probe
+    from research.subprocess_win32 import no_window_kwargs
 except ModuleNotFoundError:
     import hardware_telemetry
     import ingest
     import memory_probe
+    from subprocess_win32 import no_window_kwargs
 
 
-_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
 _LOAD_LIBRARY_SEARCH_SYSTEM32 = 0x00000800
 MiB = 1024 * 1024
 
@@ -520,11 +521,14 @@ def _query_static_host_metadata() -> Dict[str, Any]:
         try:
             proc = subprocess.run(
                 ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_script],
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                timeout=6.0,
-                creationflags=_NO_WINDOW,
+                **no_window_kwargs(
+                    {
+                        "stdin": subprocess.DEVNULL,
+                        "capture_output": True,
+                        "text": True,
+                        "timeout": 6.0,
+                    }
+                ),
             )
             if proc.returncode == 0 and proc.stdout.strip():
                 raw = proc.stdout.strip()
@@ -1136,12 +1140,16 @@ def _query_gpus_via_nvidia_smi() -> Optional[Dict[str, Any]]:
                 "--query-gpu=index,name,memory.total,memory.used,memory.free,utilization.gpu,temperature.gpu,power.draw,power.limit,clocks.sm,clocks.mem",
                 "--format=csv,noheader,nounits",
             ],
-            shell=False,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=2.5,
-            creationflags=_NO_WINDOW if sys.platform == "win32" else 0,
+            **no_window_kwargs(
+                {
+                    "shell": False,
+                    "stdin": subprocess.DEVNULL,
+                    "capture_output": True,
+                    "text": True,
+                    "timeout": 2.5,
+                    "creationflags": 0,
+                }
+            ),
         )
         if proc.returncode != 0 or not proc.stdout.strip():
             return None
