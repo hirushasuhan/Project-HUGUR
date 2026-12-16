@@ -607,6 +607,8 @@ def build_payload(
     tag: str = DEFAULT_TAG,
     binary_path: Optional[str | Path] = None,
     expected_binary_sha256: Optional[str] = None,
+    core_ext_path: Optional[str | Path] = None,
+    expected_core_ext_sha256: Optional[str] = None,
     expected_core_tree: Optional[str] = None,
     expected_research_tree: Optional[str] = None,
     constitution_path: Optional[str | Path] = None,
@@ -649,6 +651,13 @@ def build_payload(
         binary_path = repo / "core" / "target" / "release" / bin_name
     actual_bin_sha = verify_binary(binary_path, expected_sha256=expected_binary_sha256, platform=platform)
 
+    # Step 2b: Optional native Python extension shared library verification (PE/ELF + SHA-256)
+    actual_core_ext_sha: Optional[str] = None
+    if core_ext_path is not None:
+        actual_core_ext_sha = verify_binary(
+            core_ext_path, expected_sha256=expected_core_ext_sha256, platform=platform
+        )
+
     # Prepare output directory
     if clean and out.exists():
         shutil.rmtree(out)
@@ -661,12 +670,16 @@ def build_payload(
     # Step 4: Verify extracted research tree blob integrity against git records
     verify_extracted_integrity(repo, tag, out, subpath="research")
 
-    # Step 5: Stage core binary into bin/
+    # Step 5: Stage core binary (and optional native extension) into bin/
     bin_dir = out / "bin"
     bin_dir.mkdir(parents=True, exist_ok=True)
     bin_name = Path(binary_path).name
     dest_bin = bin_dir / bin_name
     shutil.copy2(str(binary_path), str(dest_bin))
+
+    if core_ext_path is not None:
+        ext_name = "pai_core_ext.dll" if platform == "win-x64" else "libpai_core_ext.so"
+        shutil.copy2(str(core_ext_path), str(bin_dir / ext_name))
 
     # Step 6: Stage trust root and constitution if present
     # Ensure trust.json is available in payload root if research/trust.json exists
@@ -918,6 +931,7 @@ def build_payload(
             "research": res_tree_sha,
         },
         "binary_sha256": actual_bin_sha,
+        "core_ext_sha256": actual_core_ext_sha,
         "manifest_path": str(manifest_p),
         "manifest": doc,
         "manifest_bytes": manifest_bytes,
@@ -944,6 +958,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     )
     parser.add_argument("--binary", default=None, help="Path to pai-core binary (default: core/target/release/...)")
     parser.add_argument("--expected-binary-sha256", default=None, help="Expected binary SHA-256 (optional pin override)")
+    parser.add_argument("--core-ext", default=None, help="Optional path to native pai_core_ext shared library (.dll/.so)")
+    parser.add_argument("--expected-core-ext-sha256", default=None, help="Expected native extension SHA-256 (optional pin override)")
     parser.add_argument("--expected-core-tree", default=None, help="Expected core/ tree SHA-1 (default: from release_pins.json)")
     parser.add_argument("--expected-research-tree", default=None, help="Expected research/ tree SHA-1 (default: from release_pins.json)")
     parser.add_argument("--version", default=None, help="Release version (e.g. 1.0.0)")
@@ -970,6 +986,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             tag=args.tag,
             binary_path=args.binary,
             expected_binary_sha256=args.expected_binary_sha256,
+            core_ext_path=args.core_ext,
+            expected_core_ext_sha256=args.expected_core_ext_sha256,
             expected_core_tree=args.expected_core_tree,
             expected_research_tree=args.expected_research_tree,
             constitution_path=args.constitution,
