@@ -8632,8 +8632,8 @@ function renderDeliverableTab(tab) {
     if (hyps.length > 0) {
       html += `<h4>Hypothesis Evaluation Table:</h4><table class="data-table mb-3"><thead><tr><th>ID</th><th>Falsifiable Hypothesis</th><th>Status</th></tr></thead><tbody>`;
       hyps.forEach(h => {
-        const badgeColor = h.status === "CONFIRMED" ? "color:#4ade80;" : "color:#f87171;";
-        html += `<tr><td><strong>${escapeHtml(h.id)}</strong></td><td>${escapeHtml(h.hypothesis)}</td><td style="${badgeColor}"><strong>${escapeHtml(h.status)}</strong></td></tr>`;
+        const badgeClass = h.status === "CONFIRMED" ? "text-success" : "text-danger";
+        html += `<tr><td><strong>${escapeHtml(h.id)}</strong></td><td>${escapeHtml(h.hypothesis)}</td><td class="${badgeClass}"><strong>${escapeHtml(h.status)}</strong></td></tr>`;
       });
       html += `</tbody></table>`;
     }
@@ -12093,7 +12093,7 @@ function openApiKeyModal(pId, pData) {
   if (helpEl) {
     const linkInfo = PROVIDER_KEY_LINKS[pId.toLowerCase()] || (pData?.signup_url ? { name: pData?.name || pId, url: pData.signup_url } : null);
     if (linkInfo && linkInfo.url) {
-      helpEl.innerHTML = `Need a key? Get one for free at <a href="${escapeHtml(linkInfo.url)}" target="_blank" rel="noopener noreferrer" style="color: #38bdf8; text-decoration: underline;">${escapeHtml(linkInfo.name)}</a>.`;
+      helpEl.innerHTML = `Need a key? Get one for free at <a href="${escapeHtml(linkInfo.url)}" target="_blank" rel="noopener noreferrer" style="color: var(--accent-blue); text-decoration: underline;">${escapeHtml(linkInfo.name)}</a>.`;
     } else {
       helpEl.textContent = "Your API key is encrypted and stored in your local HUGUR configuration.";
     }
@@ -14914,7 +14914,8 @@ function getUpdateVerificationMeta(mode) {
         floatingReady: "ADR-005 Ed25519 Verified • Restart to finish",
         badgeClass: "badge-success",
         pillToneClass: "tone-verified",
-        accentColor: "#10b981",
+        textToneClass: "text-success",
+        accentColor: "var(--accent-green)",
       };
     case "sha256_only":
       return {
@@ -14923,7 +14924,8 @@ function getUpdateVerificationMeta(mode) {
         floatingReady: "SHA-256 Verified (Unsigned) • Restart to finish",
         badgeClass: "badge-warn",
         pillToneClass: "tone-warn",
-        accentColor: "#f59e0b",
+        textToneClass: "text-warning",
+        accentColor: "var(--accent-amber)",
       };
     case "simulated":
       return {
@@ -14932,7 +14934,8 @@ function getUpdateVerificationMeta(mode) {
         floatingReady: "Simulated Test Update • Restart to finish",
         badgeClass: "badge-info",
         pillToneClass: "tone-simulated",
-        accentColor: "#94a3b8",
+        textToneClass: "text-muted",
+        accentColor: "var(--text-muted)",
       };
     default:
       return {
@@ -14941,7 +14944,8 @@ function getUpdateVerificationMeta(mode) {
         floatingReady: "Unverified Release • Restart to finish",
         badgeClass: "badge-warn",
         pillToneClass: "tone-warn",
-        accentColor: "#f59e0b",
+        textToneClass: "text-warning",
+        accentColor: "var(--accent-amber)",
       };
   }
 }
@@ -15234,6 +15238,7 @@ async function startSoftwareUpdateDownload(options = {}) {
   const floatingPct = document.getElementById("floating-update-pct");
   const floatingBytes = document.getElementById("floating-update-bytes");
   const floatingTitle = document.getElementById("floating-update-title");
+  const floatingPulse = document.getElementById("floating-update-pulse");
   const headerPill = document.getElementById("header-update-pill");
   const progressBar = document.getElementById("update-progress-bar");
   const modalProgressBar = document.getElementById("modal-progress-bar");
@@ -15267,8 +15272,19 @@ async function startSoftwareUpdateDownload(options = {}) {
 
   // Immediate responsive UI feedback so user never sees a stuck 0% state
   if (floatingTitle) floatingTitle.textContent = `Downloading HUGUR v${targetVer}...`;
-  if (floatingPct) floatingPct.textContent = "3%";
-  if (floatingBar) floatingBar.style.width = "3%";
+  if (floatingPct) {
+    floatingPct.textContent = "3%";
+    floatingPct.classList.remove("text-accent", "text-success", "text-warning", "text-muted");
+    floatingPct.style.color = "";
+  }
+  if (floatingBar) {
+    floatingBar.style.width = "3%";
+    floatingBar.style.background = "";
+  }
+  if (floatingPulse) {
+    floatingPulse.style.background = "";
+    floatingPulse.style.animation = "";
+  }
   if (floatingBytes) floatingBytes.textContent = "Connecting... • ~2.3 MB";
   if (progressBar) progressBar.style.width = "3%";
   if (modalProgressBar) modalProgressBar.style.width = "3%";
@@ -15370,6 +15386,15 @@ function applySoftwareUpdateState(state) {
     isSoftwareUpdatePaused = false;
     updatePauseUI(false);
     if (floatingTitle) floatingTitle.textContent = `Downloading HUGUR v${targetVer}...`;
+    if (floatingPct) {
+      floatingPct.classList.remove("text-accent", "text-success", "text-warning", "text-muted");
+      floatingPct.style.color = "";
+    }
+    if (floatingBar) floatingBar.style.background = "";
+    if (floatingPulse) {
+      floatingPulse.style.background = "";
+      floatingPulse.style.animation = "";
+    }
     if (headerText) headerText.textContent = `HUGUR Update: ${pct}%`;
     if (headerPill) headerPill.classList.remove("hidden");
     if (floatingWidget && !floatingWidget.dataset.dismissed) floatingWidget.classList.remove("hidden");
@@ -15421,7 +15446,9 @@ function applySoftwareUpdateState(state) {
     }
     if (floatingPct) {
       floatingPct.textContent = "100%";
-      floatingPct.style.color = verifMeta.accentColor;
+      floatingPct.classList.remove("text-accent", "text-success", "text-warning", "text-muted");
+      if (verifMeta.textToneClass) floatingPct.classList.add(verifMeta.textToneClass);
+      floatingPct.style.color = "";
     }
     if (floatingBytes) floatingBytes.textContent = verifMeta.floatingReady;
     if (floatingRestartBtn) floatingRestartBtn.classList.remove("hidden");
