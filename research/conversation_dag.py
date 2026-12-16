@@ -20,7 +20,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 if __package__ == "research":
     from research import ingest
@@ -74,6 +74,210 @@ _UNSET = object()
 _ROOT_PARENT_KEY = "__root__"
 
 
+class _TrackedList(list):
+    """List subclass that notifies its owning DAG record on any in-place mutation."""
+
+    __slots__ = ("_on_mutate",)
+
+    def __init__(
+        self,
+        iterable: Sequence[Any] = (),
+        on_mutate: Optional[Callable[[], None]] = None,
+    ) -> None:
+        super().__init__(iterable)
+        self._on_mutate = on_mutate
+
+    def _notify(self) -> None:
+        cb = self._on_mutate
+        if cb is not None:
+            cb()
+
+    def __setitem__(self, index: Any, value: Any) -> None:
+        super().__setitem__(index, value)
+        self._notify()
+
+    def __delitem__(self, index: Any) -> None:
+        super().__delitem__(index)
+        self._notify()
+
+    def append(self, item: Any) -> None:
+        super().append(item)
+        self._notify()
+
+    def extend(self, iterable: Any) -> None:
+        super().extend(iterable)
+        self._notify()
+
+    def insert(self, index: int, item: Any) -> None:
+        super().insert(index, item)
+        self._notify()
+
+    def pop(self, index: int = -1) -> Any:
+        res = super().pop(index)
+        self._notify()
+        return res
+
+    def remove(self, value: Any) -> None:
+        super().remove(value)
+        self._notify()
+
+    def clear(self) -> None:
+        if len(self):
+            super().clear()
+            self._notify()
+
+    def reverse(self) -> None:
+        super().reverse()
+        self._notify()
+
+    def sort(self, *args: Any, **kwargs: Any) -> None:
+        super().sort(*args, **kwargs)
+        self._notify()
+
+    def __iadd__(self, other: Any) -> "_TrackedList":
+        res = super().__iadd__(other)
+        self._notify()
+        return res
+
+    def __imul__(self, value: int) -> "_TrackedList":
+        res = super().__imul__(value)
+        self._notify()
+        return res
+
+
+class _TrackedDict(dict):
+    """Dict subclass that notifies its owning DAG record on any in-place mutation."""
+
+    __slots__ = ("_on_mutate",)
+
+    def __init__(
+        self,
+        mapping: Any = (),
+        on_mutate: Optional[Callable[[], None]] = None,
+    ) -> None:
+        super().__init__(mapping)
+        self._on_mutate = on_mutate
+
+    def _notify(self) -> None:
+        cb = self._on_mutate
+        if cb is not None:
+            cb()
+
+    def __setitem__(self, key: Any, value: Any) -> None:
+        super().__setitem__(key, value)
+        self._notify()
+
+    def __delitem__(self, key: Any) -> None:
+        super().__delitem__(key)
+        self._notify()
+
+    def pop(self, *args: Any) -> Any:
+        sentinel = object()
+        had_key = len(args) >= 1 and args[0] in self
+        res = super().pop(*args) if len(args) != 1 else super().pop(args[0], sentinel)
+        if res is sentinel:
+            raise KeyError(args[0])
+        if had_key:
+            self._notify()
+        return res
+
+    def popitem(self) -> Tuple[Any, Any]:
+        res = super().popitem()
+        self._notify()
+        return res
+
+    def clear(self) -> None:
+        if len(self):
+            super().clear()
+            self._notify()
+
+    def update(self, *args: Any, **kwargs: Any) -> None:
+        super().update(*args, **kwargs)
+        self._notify()
+
+    def setdefault(self, key: Any, default: Any = None) -> Any:
+        missing = key not in self
+        res = super().setdefault(key, default)
+        if missing:
+            self._notify()
+        return res
+
+    def __ior__(self, other: Any) -> "_TrackedDict":
+        res = super().__ior__(other)
+        self._notify()
+        return res
+
+
+class _RecordMap(dict):
+    """Dict subclass for ConversationDAG.branches / .turns that tracks dirty and deleted IDs."""
+
+    __slots__ = ("_dag", "_is_branch")
+
+    def __init__(self, dag: "ConversationDAG", is_branch: bool) -> None:
+        super().__init__()
+        self._dag = dag
+        self._is_branch = is_branch
+
+    def _attach_and_dirty(self, key: str, value: Any) -> None:
+        if hasattr(value, "_attach_dag"):
+            value._attach_dag(self._dag, key, is_branch=self._is_branch)
+        if self._is_branch:
+            self._dag._deleted_branch_ids.discard(key)
+            self._dag._dirty_branch_ids.add(key)
+        else:
+            self._dag._deleted_turn_ids.discard(key)
+            self._dag._dirty_turn_ids.add(key)
+
+    def _record_delete(self, key: str) -> None:
+        if self._is_branch:
+            self._dag._dirty_branch_ids.discard(key)
+            self._dag._verified_branch_digests.pop(key, None)
+            self._dag._verified_branch_ids.discard(key)
+            self._dag._deleted_branch_ids.add(key)
+        else:
+            self._dag._dirty_turn_ids.discard(key)
+            self._dag._verified_turn_digests.pop(key, None)
+            self._dag._verified_turn_ids.discard(key)
+            self._dag._deleted_turn_ids.add(key)
+
+    def _set_clean_unchecked(self, key: str, value: Any) -> None:
+        super().__setitem__(key, value)
+        if hasattr(value, "_attach_dag"):
+            value._attach_dag(self._dag, key, is_branch=self._is_branch)
+
+    def _del_unchecked(self, key: str) -> None:
+        super().pop(key, None)
+
+    def __setitem__(self, key: str, value: Any) -> None:
+        super().__setitem__(key, value)
+        self._attach_and_dirty(key, value)
+
+    def __delitem__(self, key: str) -> None:
+        super().__delitem__(key)
+        self._record_delete(key)
+
+    def pop(self, *args: Any) -> Any:
+        sentinel = object()
+        had_key = len(args) >= 1 and args[0] in self
+        res = super().pop(*args) if len(args) != 1 else super().pop(args[0], sentinel)
+        if res is sentinel:
+            raise KeyError(args[0])
+        if had_key:
+            self._record_delete(args[0])
+        return res
+
+    def clear(self) -> None:
+        keys = list(self.keys())
+        super().clear()
+        for k in keys:
+            self._record_delete(k)
+
+    def update(self, *args: Any, **kwargs: Any) -> None:
+        other = dict(*args, **kwargs)
+        for k, v in other.items():
+            self[k] = v
+
+
 @dataclass
 class ChatTurnNode:
     turn_id: str
@@ -87,6 +291,52 @@ class ChatTurnNode:
     created_at: float = field(default_factory=time.time)
     updated_at: Optional[float] = None
     edited: bool = False
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "_dirty", True)
+        object.__setattr__(self, "_cached_json", None)
+        object.__setattr__(self, "_cached_digest", None)
+        object.__setattr__(self, "_owner_dag", None)
+        object.__setattr__(self, "_owner_key", None)
+
+    def _attach_dag(
+        self,
+        dag: Optional["ConversationDAG"],
+        key: Optional[str] = None,
+        *,
+        is_branch: bool = False,
+    ) -> None:
+        object.__setattr__(self, "_owner_dag", dag)
+        object.__setattr__(self, "_owner_key", key or self.__dict__.get("turn_id"))
+
+    def _mark_dirty(self) -> None:
+        object.__setattr__(self, "_dirty", True)
+        object.__setattr__(self, "_cached_json", None)
+        object.__setattr__(self, "_cached_digest", None)
+        owner = self.__dict__.get("_owner_dag")
+        if owner is not None:
+            tid = self.__dict__.get("_owner_key") or self.__dict__.get("turn_id")
+            if tid:
+                owner._dirty_turn_ids.add(tid)
+            object.__setattr__(owner, "_cached_serialized_path", None)
+
+    def _mark_clean(
+        self, compact_json: Optional[str] = None, digest: Optional[str] = None
+    ) -> None:
+        object.__setattr__(self, "_dirty", False)
+        if compact_json is not None:
+            object.__setattr__(self, "_cached_json", compact_json)
+        if digest is not None:
+            object.__setattr__(self, "_cached_digest", digest)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        if name.startswith("_"):
+            object.__setattr__(self, name, value)
+            return
+        if name in ("key_entities", "touched_files"):
+            value = _TrackedList(value or (), self._mark_dirty)
+        object.__setattr__(self, name, value)
+        self._mark_dirty()
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -120,6 +370,85 @@ class TopicBranch:
     active_leaf_turn_id: Optional[str] = None
     selected_children: Dict[str, str] = field(default_factory=dict)
 
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "_dirty", True)
+        object.__setattr__(self, "_cached_json", None)
+        object.__setattr__(self, "_cached_digest", None)
+        object.__setattr__(self, "_owner_dag", None)
+        object.__setattr__(self, "_owner_key", None)
+        object.__setattr__(self, "_wal_base_persisted", False)
+        object.__setattr__(self, "_wal_appended_turn_ids", [])
+        object.__setattr__(self, "_wal_put_selected_children", {})
+        object.__setattr__(self, "_path_synced", False)
+
+    def _attach_dag(
+        self,
+        dag: Optional["ConversationDAG"],
+        key: Optional[str] = None,
+        *,
+        is_branch: bool = True,
+    ) -> None:
+        object.__setattr__(self, "_owner_dag", dag)
+        object.__setattr__(self, "_owner_key", key or self.__dict__.get("topic_id"))
+
+    def _mark_dirty(self, *, preserve_wal_base: bool = False) -> None:
+        object.__setattr__(self, "_dirty", True)
+        object.__setattr__(self, "_cached_json", None)
+        object.__setattr__(self, "_cached_digest", None)
+        if not preserve_wal_base:
+            object.__setattr__(self, "_wal_base_persisted", False)
+            object.__setattr__(self, "_wal_appended_turn_ids", [])
+            object.__setattr__(self, "_wal_put_selected_children", {})
+            object.__setattr__(self, "_path_synced", False)
+        owner = self.__dict__.get("_owner_dag")
+        if owner is not None:
+            tid = self.__dict__.get("_owner_key") or self.__dict__.get("topic_id")
+            if tid:
+                owner._dirty_branch_ids.add(tid)
+            if not preserve_wal_base:
+                object.__setattr__(owner, "_cached_serialized_path", None)
+
+    def _mark_clean(
+        self,
+        compact_json: Optional[str] = None,
+        digest: Optional[str] = None,
+        *,
+        wal_base_persisted: bool = True,
+    ) -> None:
+        object.__setattr__(self, "_dirty", False)
+        if compact_json is not None:
+            object.__setattr__(self, "_cached_json", compact_json)
+        if digest is not None:
+            object.__setattr__(self, "_cached_digest", digest)
+        if wal_base_persisted:
+            object.__setattr__(self, "_wal_base_persisted", True)
+        object.__setattr__(self, "_wal_appended_turn_ids", [])
+        object.__setattr__(self, "_wal_put_selected_children", {})
+
+    def _fast_append_turn_link(self, parent_key: str, turn_id: str) -> None:
+        """Fast-path append for linear turn additions preserving incremental WAL branch patches."""
+        list.append(self.turn_ids, turn_id)
+        dict.__setitem__(self.selected_children, parent_key, turn_id)
+        if self.__dict__.get("_wal_base_persisted", False):
+            self.__dict__["_wal_appended_turn_ids"].append(turn_id)
+            self.__dict__["_wal_put_selected_children"][parent_key] = turn_id
+        self._mark_dirty(preserve_wal_base=True)
+
+    def _set_scalar_preserving_wal_base(self, name: str, value: Any) -> None:
+        object.__setattr__(self, name, value)
+        self._mark_dirty(preserve_wal_base=True)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        if name.startswith("_"):
+            object.__setattr__(self, name, value)
+            return
+        if name in ("centroid_terms", "turn_ids"):
+            value = _TrackedList(value or (), self._mark_dirty)
+        elif name == "selected_children":
+            value = _TrackedDict(value or {}, self._mark_dirty)
+        object.__setattr__(self, name, value)
+        self._mark_dirty(preserve_wal_base=False)
+
     def to_dict(self) -> Dict[str, Any]:
         return {
             "topic_id": self.topic_id,
@@ -146,16 +475,31 @@ class ConversationDAG:
             re.sub(r"[^a-zA-Z0-9_\-]", "_", (session_id or "default").strip())
             or "default"
         )
+        object.__setattr__(self, "_dirty_branch_ids", set())
+        object.__setattr__(self, "_dirty_turn_ids", set())
+        object.__setattr__(self, "_deleted_branch_ids", set())
+        object.__setattr__(self, "_deleted_turn_ids", set())
+        object.__setattr__(self, "_verified_branch_ids", set())
+        object.__setattr__(self, "_verified_turn_ids", set())
+        object.__setattr__(self, "_meta_dirty", True)
+        object.__setattr__(self, "_cached_serialized_path", None)
         self.session_id: str = clean_sid
         self.active_topic_id: Optional[str] = None
-        self.branches: Dict[str, TopicBranch] = {}
-        self.turns: Dict[str, ChatTurnNode] = {}
+        self.branches: Dict[str, TopicBranch] = _RecordMap(self, is_branch=True)
+        self.turns: Dict[str, ChatTurnNode] = _RecordMap(self, is_branch=False)
         self._last_timestamp: float = 0.0
         self._children_by_parent: Dict[str, List[str]] = {}
         self._turn_order: Dict[str, int] = {}
         self._turn_order_counter: int = 0
         self._verified_turn_digests: Dict[str, str] = {}
         self._verified_branch_digests: Dict[str, str] = {}
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        object.__setattr__(self, name, value)
+        if name in ("active_topic_id", "session_id"):
+            object.__setattr__(self, "_meta_dirty", True)
+            if name == "active_topic_id":
+                object.__setattr__(self, "_cached_serialized_path", None)
 
     def _next_timestamp(self) -> float:
         """Returns a strictly monotonic wall-clock timestamp within this DAG.
@@ -195,15 +539,18 @@ class ConversationDAG:
         return hashlib.sha256(raw_json.encode("utf-8")).hexdigest()
 
     def _seed_verified_digests(self) -> None:
-        """Records digests for records already persisted on disk so incremental saves skip rescanning them."""
-        self._verified_branch_digests = {
-            tid: self._record_digest(self._serialize_compact(b.to_dict()))
-            for tid, b in self.branches.items()
-        }
-        self._verified_turn_digests = {
-            tid: self._record_digest(self._serialize_compact(t.to_dict()))
-            for tid, t in self.turns.items()
-        }
+        """Marks records loaded from disk as verified clean without re-hashing every record."""
+        self._verified_branch_ids = set(self.branches.keys())
+        self._verified_turn_ids = set(self.turns.keys())
+        self._dirty_branch_ids.clear()
+        self._dirty_turn_ids.clear()
+        self._deleted_branch_ids.clear()
+        self._deleted_turn_ids.clear()
+        self._meta_dirty = False
+        for b in self.branches.values():
+            b._mark_clean()
+        for t in self.turns.values():
+            t._mark_clean()
 
     def get_active_branch(self) -> Optional[TopicBranch]:
         if self.active_topic_id and self.active_topic_id in self.branches:
@@ -256,13 +603,23 @@ class ConversationDAG:
     def switch_active_branch(self, topic_id: str) -> Optional[TopicBranch]:
         if topic_id not in self.branches:
             return None
-        if self.active_topic_id and self.active_topic_id in self.branches:
-            self.branches[self.active_topic_id].status = "dormant"
+        if (
+            self.active_topic_id
+            and self.active_topic_id != topic_id
+            and self.active_topic_id in self.branches
+        ):
+            self.branches[self.active_topic_id]._set_scalar_preserving_wal_base(
+                "status", "dormant"
+            )
         target = self.branches[topic_id]
-        target.status = "active"
-        target.last_active_at = self._next_timestamp()
-        self.active_topic_id = topic_id
-        self._sync_branch_path(target)
+        if target.status != "active":
+            target._set_scalar_preserving_wal_base("status", "active")
+        target._set_scalar_preserving_wal_base("last_active_at", self._next_timestamp())
+        if self.active_topic_id != topic_id:
+            self.active_topic_id = topic_id
+            self._sync_branch_path(target)
+        elif not target.__dict__.get("_path_synced", False):
+            self._sync_branch_path(target)
         return target
 
     def get_path_to_turn(self, turn_id: Optional[str]) -> List[ChatTurnNode]:
@@ -281,19 +638,33 @@ class ConversationDAG:
         return path
 
     def _sync_branch_path(self, branch: TopicBranch) -> List[ChatTurnNode]:
-        """Keeps branch.turn_ids aligned with the branch's active leaf path."""
+        """Keeps branch.turn_ids aligned with the branch's active leaf path without dirtying unchanged branches."""
         if branch.active_leaf_turn_id and branch.active_leaf_turn_id in self.turns:
+            if branch.__dict__.get("_path_synced", False):
+                tids = branch.turn_ids
+                if tids and tids[-1] == branch.active_leaf_turn_id:
+                    return [self.turns[tid] for tid in tids if tid in self.turns]
             path = self.get_path_to_turn(branch.active_leaf_turn_id)
-            branch.turn_ids = [n.turn_id for n in path]
+            new_ids = [n.turn_id for n in path]
+            if list(branch.turn_ids) != new_ids:
+                branch.turn_ids = new_ids
+            object.__setattr__(branch, "_path_synced", True)
             return path
         # Legacy fallback: derive path from existing turn_ids
         valid_nodes = [self.turns[tid] for tid in branch.turn_ids if tid in self.turns]
         if valid_nodes:
-            branch.active_leaf_turn_id = valid_nodes[-1].turn_id
-            branch.turn_ids = [n.turn_id for n in valid_nodes]
+            new_leaf = valid_nodes[-1].turn_id
+            new_ids = [n.turn_id for n in valid_nodes]
+            if branch.active_leaf_turn_id != new_leaf:
+                branch.active_leaf_turn_id = new_leaf
+            if list(branch.turn_ids) != new_ids:
+                branch.turn_ids = new_ids
         else:
-            branch.active_leaf_turn_id = None
-            branch.turn_ids = []
+            if branch.active_leaf_turn_id is not None:
+                branch.active_leaf_turn_id = None
+            if branch.turn_ids:
+                branch.turn_ids = []
+        object.__setattr__(branch, "_path_synced", True)
         return valid_nodes
 
     def get_active_path(self, topic_id: Optional[str] = None) -> List[ChatTurnNode]:
@@ -657,7 +1028,6 @@ class ConversationDAG:
         )
         self.turns[turn.turn_id] = turn
         self._index_turn(turn.turn_id, resolved_parent_id)
-        branch.active_leaf_turn_id = turn.turn_id
         can_fast_append = resolved_parent_id == prev_leaf_id and (
             (
                 resolved_parent_id is not None
@@ -666,29 +1036,52 @@ class ConversationDAG:
             )
             or (resolved_parent_id is None and not branch.turn_ids)
         )
+        parent_key = self._parent_key(resolved_parent_id)
         if can_fast_append:
-            branch.turn_ids.append(turn.turn_id)
-            branch.selected_children[self._parent_key(resolved_parent_id)] = (
-                turn.turn_id
-            )
+            branch._set_scalar_preserving_wal_base("active_leaf_turn_id", turn.turn_id)
+            branch._fast_append_turn_link(parent_key, turn.turn_id)
+            object.__setattr__(branch, "_path_synced", True)
         else:
+            branch.active_leaf_turn_id = turn.turn_id
             path = self._sync_branch_path(branch)
             self._record_path_selections(branch, path)
-        branch.last_active_at = turn.created_at
-        if uses_workspace is True:
-            branch.uses_workspace = True
+            object.__setattr__(self, "_cached_serialized_path", None)
+        branch._set_scalar_preserving_wal_base("last_active_at", turn.created_at)
+        if uses_workspace is True and not branch.uses_workspace:
+            branch._set_scalar_preserving_wal_base("uses_workspace", True)
 
         # Update rolling centroid entities without duplicates
-        seen = {t.lower() for t in branch.centroid_terms}
-        for ent in entities:
-            if ent.lower() not in seen and len(branch.centroid_terms) < 16:
-                seen.add(ent.lower())
-                branch.centroid_terms.append(ent)
+        if len(branch.centroid_terms) < 16:
+            seen = {t.lower() for t in branch.centroid_terms}
+            added_centroid = False
+            for ent in entities:
+                if ent.lower() not in seen and len(branch.centroid_terms) < 16:
+                    seen.add(ent.lower())
+                    list.append(branch.centroid_terms, ent)
+                    added_centroid = True
+            if added_centroid:
+                branch._mark_dirty(preserve_wal_base=True)
 
         if safe_conclusion:
-            branch.branch_summary = safe_conclusion
+            branch._set_scalar_preserving_wal_base("branch_summary", safe_conclusion)
         elif role_norm == "user" and not branch.branch_summary:
-            branch.branch_summary = safe_content[:220]
+            branch._set_scalar_preserving_wal_base("branch_summary", safe_content[:220])
+
+        # Maintain O(1) cached serialized active path on linear appends
+        cached_path = self.__dict__.get("_cached_serialized_path")
+        if (
+            can_fast_append
+            and cached_path is not None
+            and cached_path[0] == topic_id
+            and len(self._children_by_parent.get(parent_key, ())) == 1
+        ):
+            item = turn.to_dict()
+            item["sibling_index"] = 0
+            item["sibling_count"] = 1
+            item["sibling_ids"] = [turn.turn_id]
+            cached_path[1].append(item)
+        elif cached_path is not None:
+            object.__setattr__(self, "_cached_serialized_path", None)
         return turn
 
     def get_branch_history(
@@ -727,14 +1120,17 @@ class ConversationDAG:
         for tid, b in sorted(
             self.branches.items(), key=lambda kv: kv[1].last_active_at, reverse=True
         ):
-            path = self._sync_branch_path(b)
+            if b.__dict__.get("_path_synced", False):
+                turn_count = len(b.turn_ids)
+            else:
+                turn_count = len(self._sync_branch_path(b))
             cards.append(
                 {
                     "topic_id": tid,
                     "label": b.label,
                     "status": "active" if tid == self.active_topic_id else b.status,
                     "domain": b.domain,
-                    "turn_count": len(path),
+                    "turn_count": turn_count,
                     "uses_workspace": b.uses_workspace,
                     "centroid_terms": b.centroid_terms[:6],
                     "summary": b.branch_summary[:180],
@@ -745,31 +1141,46 @@ class ConversationDAG:
             )
         return cards
 
-    def serialize_tree_response(self) -> Dict[str, Any]:
+    def serialize_tree_response(self, *, include_turns: bool = True) -> Dict[str, Any]:
         """Serializes the active path with sibling metadata and branch cards for the UI."""
-        active_path = self.get_active_path()
-        serialized_path: List[Dict[str, Any]] = []
-        for node in active_path:
-            siblings = self.get_siblings(node.turn_id, topic_id=self.active_topic_id)
-            sibling_ids = [s.turn_id for s in siblings]
-            try:
-                sibling_index = sibling_ids.index(node.turn_id)
-            except ValueError:
-                sibling_index = 0
-                sibling_ids = [node.turn_id]
-            item = node.to_dict()
-            item["sibling_index"] = sibling_index
-            item["sibling_count"] = len(sibling_ids)
-            item["sibling_ids"] = sibling_ids
-            serialized_path.append(item)
-        return {
+        cached_path = self.__dict__.get("_cached_serialized_path")
+        active_tid = self.active_topic_id
+        if (
+            cached_path is not None
+            and active_tid is not None
+            and cached_path[0] == active_tid
+        ):
+            serialized_path = list(cached_path[1])
+        else:
+            active_path = self.get_active_path()
+            serialized_path = []
+            for node in active_path:
+                siblings = self.get_siblings(node.turn_id, topic_id=active_tid)
+                sibling_ids = [s.turn_id for s in siblings]
+                try:
+                    sibling_index = sibling_ids.index(node.turn_id)
+                except ValueError:
+                    sibling_index = 0
+                    sibling_ids = [node.turn_id]
+                item = node.to_dict()
+                item["sibling_index"] = sibling_index
+                item["sibling_count"] = len(sibling_ids)
+                item["sibling_ids"] = sibling_ids
+                serialized_path.append(item)
+            if active_tid is not None:
+                object.__setattr__(
+                    self, "_cached_serialized_path", (active_tid, list(serialized_path))
+                )
+        out: Dict[str, Any] = {
             "success": True,
             "session_id": self.session_id,
-            "active_topic_id": self.active_topic_id,
+            "active_topic_id": active_tid,
             "branches": self.list_branch_cards(),
             "active_path": serialized_path,
-            "turns": {tid: t.to_dict() for tid, t in self.turns.items()},
         }
+        if include_turns:
+            out["turns"] = {tid: t.to_dict() for tid, t in self.turns.items()}
+        return out
 
     @classmethod
     def from_legacy_messages(
@@ -895,7 +1306,216 @@ class ConversationDAG:
             dag._sync_branch_path(b)
         return dag
 
-    def save(self, sessions_dir: Path) -> Path:
+    @staticmethod
+    def _clean_session_id(session_id: str) -> str:
+        return (
+            re.sub(r"[^a-zA-Z0-9_\-]", "_", (session_id or "default").strip())
+            or "default"
+        )
+
+    @classmethod
+    def wal_path(cls, sessions_dir: Path, session_id: str) -> Path:
+        clean_sid = cls._clean_session_id(session_id)
+        base = Path(sessions_dir).resolve()
+        target = (base / f"{clean_sid}_dag.wal.jsonl").resolve()
+        if not target.is_relative_to(base) or ingest._is_symlink_or_reparse(
+            str(target)
+        ):
+            raise ValueError("Unsafe DAG WAL session path rejected.")
+        return target
+
+    def _collect_and_screen_dirty_records(
+        self, *, allow_branch_patches: bool = False
+    ) -> Tuple[
+        List[Tuple[str, str, str]],
+        List[Tuple[str, str]],
+        List[Tuple[str, str, str]],
+    ]:
+        """Screens metadata plus dirty/unverified branches and turns fail-closed (T48).
+
+        Returns `(staged_full_branches, staged_branch_patches, staged_turns)` without
+        mutating clean flags so failures remain strictly fail-closed.
+        """
+        meta_json = self._serialize_compact(
+            {"session_id": self.session_id, "active_topic_id": self.active_topic_id}
+        )
+        meta_hit = ingest.scan_secret_content(meta_json)
+        if meta_hit:
+            raise ValueError(f"Blocked secret-bearing DAG write ({meta_hit}).")
+
+        staged_branches: List[Tuple[str, str, str]] = []
+        staged_branch_patches: List[Tuple[str, str]] = []
+        for tid in list(self._dirty_branch_ids):
+            branch = self.branches.get(tid)
+            if branch is None:
+                continue
+            if allow_branch_patches and branch.__dict__.get(
+                "_wal_base_persisted", False
+            ):
+                patch_dict = {
+                    "topic_id": branch.topic_id,
+                    "label": branch.label,
+                    "status": branch.status,
+                    "parent_topic_id": branch.parent_topic_id,
+                    "domain": branch.domain,
+                    "centroid_terms": list(branch.centroid_terms),
+                    "branch_summary": branch.branch_summary,
+                    "uses_workspace": branch.uses_workspace,
+                    "last_active_at": branch.last_active_at,
+                    "root_turn_id": branch.root_turn_id,
+                    "active_leaf_turn_id": branch.active_leaf_turn_id,
+                    "append_turn_ids": list(
+                        branch.__dict__.get("_wal_appended_turn_ids") or ()
+                    ),
+                    "put_selected_children": dict(
+                        branch.__dict__.get("_wal_put_selected_children") or {}
+                    ),
+                }
+                p_json = self._serialize_compact(patch_dict)
+                secret_hit = ingest.scan_secret_content(p_json)
+                if secret_hit:
+                    raise ValueError(
+                        f"Blocked secret-bearing DAG write ({secret_hit})."
+                    )
+                staged_branch_patches.append((tid, p_json))
+                continue
+
+            b_json = self._serialize_compact(branch.to_dict())
+            b_digest = self._record_digest(b_json)
+            if self._verified_branch_digests.get(
+                tid
+            ) != b_digest or branch.__dict__.get("_dirty", True):
+                secret_hit = ingest.scan_secret_content(b_json)
+                if secret_hit:
+                    raise ValueError(
+                        f"Blocked secret-bearing DAG write ({secret_hit})."
+                    )
+            staged_branches.append((tid, b_json, b_digest))
+
+        staged_turns: List[Tuple[str, str, str]] = []
+        for tid in list(self._dirty_turn_ids):
+            turn = self.turns.get(tid)
+            if turn is None:
+                continue
+            t_json = self._serialize_compact(turn.to_dict())
+            t_digest = self._record_digest(t_json)
+            if self._verified_turn_digests.get(tid) != t_digest or turn.__dict__.get(
+                "_dirty", True
+            ):
+                secret_hit = ingest.scan_secret_content(t_json)
+                if secret_hit:
+                    raise ValueError(
+                        f"Blocked secret-bearing DAG write ({secret_hit})."
+                    )
+            staged_turns.append((tid, t_json, t_digest))
+
+        return staged_branches, staged_branch_patches, staged_turns
+
+    def _commit_staged_clean(
+        self,
+        staged_branches: Sequence[Tuple[str, str, str]],
+        staged_turns: Sequence[Tuple[str, str, str]],
+        staged_branch_patches: Sequence[Tuple[str, str]] = (),
+    ) -> None:
+        for tid, b_json, b_digest in staged_branches:
+            branch = self.branches.get(tid)
+            if branch is not None:
+                branch._mark_clean(b_json, b_digest, wal_base_persisted=True)
+            self._verified_branch_digests[tid] = b_digest
+            self._verified_branch_ids.add(tid)
+            self._dirty_branch_ids.discard(tid)
+        for tid, _p_json in staged_branch_patches:
+            branch = self.branches.get(tid)
+            if branch is not None:
+                branch._mark_clean(None, None, wal_base_persisted=True)
+            self._verified_branch_ids.add(tid)
+            self._dirty_branch_ids.discard(tid)
+        for tid, t_json, t_digest in staged_turns:
+            turn = self.turns.get(tid)
+            if turn is not None:
+                turn._mark_clean(t_json, t_digest)
+            self._verified_turn_digests[tid] = t_digest
+            self._verified_turn_ids.add(tid)
+            self._dirty_turn_ids.discard(tid)
+        self._deleted_branch_ids.clear()
+        self._deleted_turn_ids.clear()
+        self._meta_dirty = False
+
+    def append_wal_delta(
+        self,
+        sessions_dir: Path,
+        *,
+        flat_records: Optional[Dict[str, Dict[str, Any]]] = None,
+        title: Optional[str] = None,
+        updated_at: Optional[str] = None,
+    ) -> Tuple[Path, int]:
+        """Appends one secret-screened O(1) JSONL delta entry to `{session_id}_dag.wal.jsonl`."""
+        base = Path(sessions_dir).resolve()
+        base.mkdir(parents=True, exist_ok=True)
+        wal = self.wal_path(base, self.session_id)
+
+        (
+            staged_branches,
+            staged_branch_patches,
+            staged_turns,
+        ) = self._collect_and_screen_dirty_records(allow_branch_patches=True)
+
+        parts: List[str] = [
+            f'"v":1,"session_id":{json.dumps(self.session_id, ensure_ascii=False)}',
+            f'"active_topic_id":{json.dumps(self.active_topic_id, ensure_ascii=False)}',
+        ]
+        if staged_branches:
+            b_str = ",".join(
+                f"{json.dumps(tid, ensure_ascii=False)}:{b_json}"
+                for tid, b_json, _ in staged_branches
+            )
+            parts.append(f'"branches":{{{b_str}}}')
+        if staged_branch_patches:
+            bp_str = ",".join(
+                f"{json.dumps(tid, ensure_ascii=False)}:{p_json}"
+                for tid, p_json in staged_branch_patches
+            )
+            parts.append(f'"branch_patches":{{{bp_str}}}')
+        if self._deleted_branch_ids:
+            parts.append(
+                f'"deleted_branches":{self._serialize_compact(sorted(self._deleted_branch_ids))}'
+            )
+        if staged_turns:
+            t_str = ",".join(
+                f"{json.dumps(tid, ensure_ascii=False)}:{t_json}"
+                for tid, t_json, _ in staged_turns
+            )
+            parts.append(f'"turns":{{{t_str}}}')
+        if self._deleted_turn_ids:
+            parts.append(
+                f'"deleted_turns":{self._serialize_compact(sorted(self._deleted_turn_ids))}'
+            )
+        if flat_records:
+            parts.append(f'"flat_records":{self._serialize_compact(flat_records)}')
+        if title is not None:
+            parts.append(f'"title":{json.dumps(title, ensure_ascii=False)}')
+        if updated_at is not None:
+            parts.append(f'"updated_at":{json.dumps(updated_at, ensure_ascii=False)}')
+
+        line = "{" + ",".join(parts) + "}\n"
+        line_bytes = line.encode("utf-8")
+
+        with _DAG_LOCK:
+            for attempt in range(4):
+                try:
+                    with open(wal, "ab") as fh:
+                        fh.write(line_bytes)
+                        fh.flush()
+                    break
+                except PermissionError:
+                    if attempt == 3:
+                        raise
+                    time.sleep(0.02 * (attempt + 1))
+
+        self._commit_staged_clean(staged_branches, staged_turns, staged_branch_patches)
+        return wal, len(line_bytes)
+
+    def save(self, sessions_dir: Path, *, remove_wal: bool = True) -> Path:
         base = Path(sessions_dir).resolve()
         base.mkdir(parents=True, exist_ok=True)
         target = (base / f"{self.session_id}_dag.json").resolve()
@@ -904,44 +1524,33 @@ class ConversationDAG:
         ):
             raise ValueError("Unsafe DAG session path rejected.")
 
-        # Screen top-level metadata fail-closed (T48)
-        meta_json = self._serialize_compact(
-            {"session_id": self.session_id, "active_topic_id": self.active_topic_id}
+        staged_branches, _, staged_turns = self._collect_and_screen_dirty_records(
+            allow_branch_patches=False
         )
-        meta_hit = ingest.scan_secret_content(meta_json)
-        if meta_hit:
-            raise ValueError(f"Blocked secret-bearing DAG write ({meta_hit}).")
+        staged_branch_map = {tid: b_json for tid, b_json, _ in staged_branches}
+        staged_turn_map = {tid: t_json for tid, t_json, _ in staged_turns}
 
-        # Incrementally screen only new or mutated branch and turn records (T48)
         branch_entries: List[Tuple[str, str]] = []
-        new_branch_digests: Dict[str, str] = {}
         for tid, branch in self.branches.items():
-            b_json = self._serialize_compact(branch.to_dict())
-            b_digest = self._record_digest(b_json)
-            if self._verified_branch_digests.get(tid) != b_digest:
-                secret_hit = ingest.scan_secret_content(b_json)
-                if secret_hit:
-                    raise ValueError(
-                        f"Blocked secret-bearing DAG write ({secret_hit})."
-                    )
-            new_branch_digests[tid] = b_digest
+            b_json = staged_branch_map.get(tid)
+            if b_json is None:
+                b_json = branch.__dict__.get("_cached_json")
+                if b_json is None:
+                    b_json = self._serialize_compact(branch.to_dict())
+                    branch._mark_clean(b_json)
             branch_entries.append((tid, b_json))
 
         turn_entries: List[Tuple[str, str]] = []
-        new_turn_digests: Dict[str, str] = {}
         for tid, turn in self.turns.items():
-            t_json = self._serialize_compact(turn.to_dict())
-            t_digest = self._record_digest(t_json)
-            if self._verified_turn_digests.get(tid) != t_digest:
-                secret_hit = ingest.scan_secret_content(t_json)
-                if secret_hit:
-                    raise ValueError(
-                        f"Blocked secret-bearing DAG write ({secret_hit})."
-                    )
-            new_turn_digests[tid] = t_digest
+            t_json = staged_turn_map.get(tid)
+            if t_json is None:
+                t_json = turn.__dict__.get("_cached_json")
+                if t_json is None:
+                    t_json = self._serialize_compact(turn.to_dict())
+                    turn._mark_clean(t_json)
             turn_entries.append((tid, t_json))
 
-        # Assemble compact v2 JSON payload without re-serializing individual records
+        # Assemble compact v2 JSON payload without re-serializing clean records
         header = self._serialize_compact(
             {
                 "version": 2,
@@ -959,9 +1568,6 @@ class ConversationDAG:
         )
         raw_json = f'{header},"branches":{{{branches_str}}},"turns":{{{turns_str}}}}}'
 
-        self._verified_branch_digests = new_branch_digests
-        self._verified_turn_digests = new_turn_digests
-
         with _DAG_LOCK:
             tmp = target.with_name(f".{target.name}.{uuid.uuid4().hex[:8]}.tmp")
             tmp.write_text(raw_json, encoding="utf-8")
@@ -977,28 +1583,326 @@ class ConversationDAG:
                             pass
                         raise
                     time.sleep(0.02 * (attempt + 1))
+
+            if remove_wal:
+                try:
+                    wal = self.wal_path(base, self.session_id)
+                    if wal.is_file():
+                        for attempt in range(4):
+                            try:
+                                wal.unlink(missing_ok=True)
+                                break
+                            except PermissionError:
+                                if attempt == 3:
+                                    break
+                                time.sleep(0.02 * (attempt + 1))
+                except (ValueError, OSError):
+                    pass
+
+        self._commit_staged_clean(staged_branches, staged_turns)
+        # Drop stale verified digests for deleted records
+        self._verified_branch_digests = {
+            tid: d
+            for tid, d in self._verified_branch_digests.items()
+            if tid in self.branches
+        }
+        self._verified_turn_digests = {
+            tid: d
+            for tid, d in self._verified_turn_digests.items()
+            if tid in self.turns
+        }
+        self._verified_branch_ids = set(self.branches.keys())
+        self._verified_turn_ids = set(self.turns.keys())
         return target
+
+    def _apply_wal_entry(
+        self,
+        entry: Dict[str, Any],
+        flat_records_out: Optional[Dict[str, Dict[str, Any]]] = None,
+        wal_meta_out: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        """Applies one parsed WAL delta entry onto this DAG in place."""
+        max_ts = self._last_timestamp
+
+        for tid in entry.get("deleted_turns") or ():
+            tid_s = str(tid)
+            old = self.turns.get(tid_s)
+            if old is not None:
+                pkey = self._parent_key(old.parent_turn_id)
+                children = self._children_by_parent.get(pkey)
+                if children is not None:
+                    children[:] = [c for c in children if c != tid_s]
+                    if not children:
+                        self._children_by_parent.pop(pkey, None)
+            self._children_by_parent.pop(tid_s, None)
+            self._turn_order.pop(tid_s, None)
+            if isinstance(self.turns, _RecordMap):
+                self.turns._del_unchecked(tid_s)
+            else:
+                self.turns.pop(tid_s, None)
+            if flat_records_out is not None:
+                flat_records_out.pop(tid_s, None)
+
+        for bid in entry.get("deleted_branches") or ():
+            bid_s = str(bid)
+            if isinstance(self.branches, _RecordMap):
+                self.branches._del_unchecked(bid_s)
+            else:
+                self.branches.pop(bid_s, None)
+
+        for tid, raw_t in (entry.get("turns") or {}).items():
+            if not isinstance(raw_t, dict):
+                continue
+            tid_s = str(raw_t.get("turn_id") or tid)
+            old = self.turns.get(tid_s)
+            if old is not None:
+                old_pkey = self._parent_key(old.parent_turn_id)
+                old_children = self._children_by_parent.get(old_pkey)
+                if old_children is not None:
+                    old_children[:] = [c for c in old_children if c != tid_s]
+                    if not old_children:
+                        self._children_by_parent.pop(old_pkey, None)
+            created_at = float(raw_t.get("created_at") or 0.0)
+            updated_at = (
+                float(raw_t["updated_at"])
+                if raw_t.get("updated_at") is not None
+                else None
+            )
+            if created_at > max_ts:
+                max_ts = created_at
+            if updated_at is not None and updated_at > max_ts:
+                max_ts = updated_at
+            node = ChatTurnNode(
+                turn_id=tid_s,
+                parent_turn_id=raw_t.get("parent_turn_id"),
+                topic_id=str(raw_t.get("topic_id") or ""),
+                role=str(raw_t.get("role") or "user"),
+                content=str(raw_t.get("content") or ""),
+                distilled_conclusion=str(raw_t.get("distilled_conclusion") or ""),
+                key_entities=list(raw_t.get("key_entities") or []),
+                touched_files=list(raw_t.get("touched_files") or []),
+                created_at=created_at,
+                updated_at=updated_at,
+                edited=bool(raw_t.get("edited", False)),
+            )
+            if isinstance(self.turns, _RecordMap):
+                self.turns._set_clean_unchecked(tid_s, node)
+            else:
+                self.turns[tid_s] = node
+            self._index_turn(tid_s, node.parent_turn_id)
+
+        for bid, raw_b in (entry.get("branches") or {}).items():
+            if not isinstance(raw_b, dict):
+                continue
+            bid_s = str(raw_b.get("topic_id") or bid)
+            turn_ids = list(raw_b.get("turn_ids") or [])
+            active_leaf = raw_b.get("active_leaf_turn_id") or (
+                turn_ids[-1] if turn_ids else None
+            )
+            sel_children = raw_b.get("selected_children")
+            last_active = float(raw_b.get("last_active_at") or 0.0)
+            if last_active > max_ts:
+                max_ts = last_active
+            branch = TopicBranch(
+                topic_id=bid_s,
+                label=str(raw_b.get("label") or "Topic"),
+                status=str(raw_b.get("status") or "dormant"),
+                parent_topic_id=raw_b.get("parent_topic_id"),
+                domain=str(raw_b.get("domain") or "general_knowledge"),
+                centroid_terms=list(raw_b.get("centroid_terms") or []),
+                turn_ids=turn_ids,
+                branch_summary=str(raw_b.get("branch_summary") or ""),
+                uses_workspace=bool(raw_b.get("uses_workspace", False)),
+                last_active_at=last_active,
+                root_turn_id=raw_b.get("root_turn_id"),
+                active_leaf_turn_id=active_leaf,
+                selected_children=dict(sel_children)
+                if isinstance(sel_children, dict)
+                else {},
+            )
+            if isinstance(self.branches, _RecordMap):
+                self.branches._set_clean_unchecked(bid_s, branch)
+            else:
+                self.branches[bid_s] = branch
+
+        for bid, raw_p in (entry.get("branch_patches") or {}).items():
+            if not isinstance(raw_p, dict):
+                continue
+            bid_s = str(raw_p.get("topic_id") or bid)
+            last_active = float(raw_p.get("last_active_at") or 0.0)
+            if last_active > max_ts:
+                max_ts = last_active
+            existing_b = self.branches.get(bid_s)
+            if existing_b is not None:
+                object.__setattr__(
+                    existing_b, "label", str(raw_p.get("label") or existing_b.label)
+                )
+                object.__setattr__(
+                    existing_b, "status", str(raw_p.get("status") or existing_b.status)
+                )
+                object.__setattr__(
+                    existing_b, "parent_topic_id", raw_p.get("parent_topic_id")
+                )
+                object.__setattr__(
+                    existing_b, "domain", str(raw_p.get("domain") or existing_b.domain)
+                )
+                object.__setattr__(
+                    existing_b,
+                    "centroid_terms",
+                    _TrackedList(
+                        list(raw_p.get("centroid_terms") or ()),
+                        existing_b._mark_dirty,
+                    ),
+                )
+                object.__setattr__(
+                    existing_b,
+                    "branch_summary",
+                    str(raw_p.get("branch_summary") or ""),
+                )
+                object.__setattr__(
+                    existing_b,
+                    "uses_workspace",
+                    bool(raw_p.get("uses_workspace", existing_b.uses_workspace)),
+                )
+                object.__setattr__(existing_b, "last_active_at", last_active)
+                object.__setattr__(
+                    existing_b, "root_turn_id", raw_p.get("root_turn_id")
+                )
+                object.__setattr__(
+                    existing_b,
+                    "active_leaf_turn_id",
+                    raw_p.get("active_leaf_turn_id"),
+                )
+                append_ids = raw_p.get("append_turn_ids") or ()
+                if append_ids:
+                    if len(existing_b.turn_ids) > 64:
+                        present = set(existing_b.turn_ids)
+                        for app_tid in append_ids:
+                            app_tid_s = str(app_tid)
+                            if app_tid_s not in present:
+                                list.append(existing_b.turn_ids, app_tid_s)
+                                present.add(app_tid_s)
+                    else:
+                        for app_tid in append_ids:
+                            app_tid_s = str(app_tid)
+                            if app_tid_s not in existing_b.turn_ids:
+                                list.append(existing_b.turn_ids, app_tid_s)
+                put_sel = raw_p.get("put_selected_children")
+                if isinstance(put_sel, dict):
+                    for pk, cid in put_sel.items():
+                        dict.__setitem__(
+                            existing_b.selected_children, str(pk), str(cid)
+                        )
+            else:
+                turn_ids = [str(x) for x in (raw_p.get("append_turn_ids") or ())]
+                sel_children = raw_p.get("put_selected_children")
+                branch = TopicBranch(
+                    topic_id=bid_s,
+                    label=str(raw_p.get("label") or "Topic"),
+                    status=str(raw_p.get("status") or "dormant"),
+                    parent_topic_id=raw_p.get("parent_topic_id"),
+                    domain=str(raw_p.get("domain") or "general_knowledge"),
+                    centroid_terms=list(raw_p.get("centroid_terms") or []),
+                    turn_ids=turn_ids,
+                    branch_summary=str(raw_p.get("branch_summary") or ""),
+                    uses_workspace=bool(raw_p.get("uses_workspace", False)),
+                    last_active_at=last_active,
+                    root_turn_id=raw_p.get("root_turn_id"),
+                    active_leaf_turn_id=raw_p.get("active_leaf_turn_id")
+                    or (turn_ids[-1] if turn_ids else None),
+                    selected_children=dict(sel_children)
+                    if isinstance(sel_children, dict)
+                    else {},
+                )
+                if isinstance(self.branches, _RecordMap):
+                    self.branches._set_clean_unchecked(bid_s, branch)
+                else:
+                    self.branches[bid_s] = branch
+
+        if "active_topic_id" in entry:
+            object.__setattr__(self, "active_topic_id", entry.get("active_topic_id"))
+
+        self._last_timestamp = max_ts
+
+        if flat_records_out is not None and isinstance(entry.get("flat_records"), dict):
+            for tid, rec in entry["flat_records"].items():
+                if isinstance(rec, dict):
+                    flat_records_out[str(tid)] = dict(rec)
+
+        if wal_meta_out is not None:
+            if entry.get("title"):
+                wal_meta_out["title"] = str(entry["title"])
+            if entry.get("updated_at"):
+                wal_meta_out["updatedAt"] = str(entry["updated_at"])
+
+    @classmethod
+    def load_with_wal_metadata(
+        cls, sessions_dir: Path, session_id: str
+    ) -> Tuple["ConversationDAG", Dict[str, Dict[str, Any]], Dict[str, Any], int, int]:
+        """Loads `{session_id}_dag.json` and replays `{session_id}_dag.wal.jsonl`.
+
+        Returns `(dag, wal_flat_records, wal_meta, wal_entry_count, wal_byte_size)`.
+        Incomplete or corrupted trailing WAL lines are safely ignored.
+        """
+        clean_sid = cls._clean_session_id(session_id)
+        base = Path(sessions_dir).resolve()
+        target = (base / f"{clean_sid}_dag.json").resolve()
+        if not target.is_relative_to(base) or ingest._is_symlink_or_reparse(
+            str(target)
+        ):
+            return cls(session_id=clean_sid), {}, {}, 0, 0
+
+        dag = cls(session_id=clean_sid)
+        if target.is_file():
+            try:
+                payload = json.loads(target.read_text(encoding="utf-8"))
+                if isinstance(payload, dict):
+                    dag = cls.from_dict(payload, session_id=clean_sid)
+            except Exception:
+                dag = cls(session_id=clean_sid)
+
+        flat_records: Dict[str, Dict[str, Any]] = {}
+        wal_meta: Dict[str, Any] = {}
+        wal_entries = 0
+        wal_bytes = 0
+
+        try:
+            wal = cls.wal_path(base, clean_sid)
+        except ValueError:
+            wal = None
+
+        if wal is not None and wal.is_file():
+            try:
+                raw_bytes = wal.read_bytes()
+                wal_bytes = len(raw_bytes)
+                raw_text = raw_bytes.decode("utf-8", errors="replace")
+                for line in raw_text.splitlines():
+                    stripped = line.strip()
+                    if not stripped:
+                        continue
+                    try:
+                        entry = json.loads(stripped)
+                    except json.JSONDecodeError:
+                        # Crash-safe recovery: ignore incomplete/corrupted trailing WAL line
+                        break
+                    if isinstance(entry, dict):
+                        dag._apply_wal_entry(
+                            entry,
+                            flat_records_out=flat_records,
+                            wal_meta_out=wal_meta,
+                        )
+                        wal_entries += 1
+            except OSError:
+                pass
+
+        if dag.active_topic_id not in dag.branches and dag.branches:
+            object.__setattr__(dag, "active_topic_id", next(iter(dag.branches)))
+        for b in dag.branches.values():
+            dag._sync_branch_path(b)
+        dag._seed_verified_digests()
+        return dag, flat_records, wal_meta, wal_entries, wal_bytes
 
     @classmethod
     def load(cls, sessions_dir: Path, session_id: str) -> "ConversationDAG":
-        clean_sid = (
-            re.sub(r"[^a-zA-Z0-9_\-]", "_", (session_id or "default").strip())
-            or "default"
-        )
-        base = Path(sessions_dir).resolve()
-        target = (base / f"{clean_sid}_dag.json").resolve()
-        if (
-            not target.is_relative_to(base)
-            or ingest._is_symlink_or_reparse(str(target))
-            or not target.is_file()
-        ):
-            return cls(session_id=clean_sid)
-        try:
-            payload = json.loads(target.read_text(encoding="utf-8"))
-            if isinstance(payload, dict):
-                dag = cls.from_dict(payload, session_id=clean_sid)
-                dag._seed_verified_digests()
-                return dag
-        except Exception:
-            pass
-        return cls(session_id=clean_sid)
+        dag, _, _, _, _ = cls.load_with_wal_metadata(sessions_dir, session_id)
+        return dag

@@ -801,6 +801,141 @@ class TestConversationDAGScalingAndIncrementalScreening(unittest.TestCase):
                 reloaded.branches[forked.topic_id].root_turn_id, u1.turn_id
             )
 
+    def test_in_memory_tampering_blocks_wal_append_fail_closed_without_writing_bytes(
+        self,
+    ) -> None:
+        """T48 negative control: direct attribute or container tampering blocks WAL appends fail-closed."""
+        dag = conversation_dag.ConversationDAG(session_id="wal_tamper_test")
+        branch = dag.spawn_branch("Clean WAL Topic")
+        u1 = dag.append_turn(branch.topic_id, "user", "Clean user prompt")
+        a1 = dag.append_turn(branch.topic_id, "assistant", "Clean assistant reply")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir)
+            dag.save(base)
+            wal_file = conversation_dag.ConversationDAG.wal_path(
+                base, "wal_tamper_test"
+            )
+            self.assertFalse(wal_file.exists())
+
+            # 1. Direct turn.content mutation
+            u1.content = f"Leaked {_fake_secret_token()}"
+            with self.assertRaises(ValueError):
+                dag.append_wal_delta(base)
+            self.assertFalse(wal_file.exists())
+            u1.content = "Clean user prompt"
+
+            # 2. Direct turn.distilled_conclusion mutation
+            a1.distilled_conclusion = f"Summary {_fake_secret_token()}"
+            with self.assertRaises(ValueError):
+                dag.append_wal_delta(base)
+            self.assertFalse(wal_file.exists())
+            a1.distilled_conclusion = "Clean assistant reply"
+
+            # 3. Direct container mutation on turn.key_entities
+            u1.key_entities.append(_fake_secret_token())
+            with self.assertRaises(ValueError):
+                dag.append_wal_delta(base)
+            self.assertFalse(wal_file.exists())
+            u1.key_entities.pop()
+
+            # 4. Direct branch.label and branch.branch_summary mutations
+            branch.label = f"Topic {_fake_secret_token()}"
+            with self.assertRaises(ValueError):
+                dag.append_wal_delta(base)
+            self.assertFalse(wal_file.exists())
+            branch.label = "Clean WAL Topic"
+
+            branch.branch_summary = f"Summary {_fake_secret_token()}"
+            with self.assertRaises(ValueError):
+                dag.append_wal_delta(base)
+            self.assertFalse(wal_file.exists())
+            branch.branch_summary = "Clean assistant reply"
+
+            # 5. Direct container mutation on branch.centroid_terms and selected_children
+            branch.centroid_terms.append(_fake_secret_token())
+            with self.assertRaises(ValueError):
+                dag.append_wal_delta(base)
+            self.assertFalse(wal_file.exists())
+            branch.centroid_terms.pop()
+
+            branch.selected_children["tampered_key"] = _fake_secret_token()
+            with self.assertRaises(ValueError):
+                dag.append_wal_delta(base)
+            self.assertFalse(wal_file.exists())
+            branch.selected_children.pop("tampered_key")
+
+            # 6. Top-level active_topic_id tampering
+            orig_active = dag.active_topic_id
+            dag.active_topic_id = _fake_secret_token()
+            with self.assertRaises(ValueError):
+                dag.append_wal_delta(base)
+            self.assertFalse(wal_file.exists())
+            dag.active_topic_id = orig_active
+
+            # Clean append still succeeds after reverting tampering
+            dag.append_turn(branch.topic_id, "user", "Second clean prompt")
+            wal_written, nbytes = dag.append_wal_delta(base)
+            self.assertTrue(wal_written.is_file())
+            self.assertGreater(nbytes, 0)
+            self.assertNotIn(
+                _fake_secret_token(), wal_written.read_text(encoding="utf-8")
+            )
+
+    def test_wal_cold_replay_and_truncated_trailing_line_crash_recovery(self) -> None:
+        """Verifies cold WAL replay across restarts and safe recovery from truncated trailing lines."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir)
+            dag = conversation_dag.ConversationDAG(session_id="wal_recovery_test")
+            b1 = dag.spawn_branch("Primary Thread")
+            u1 = dag.append_turn(b1.topic_id, "user", "Turn 1 user")
+            a1 = dag.append_turn(b1.topic_id, "assistant", "Turn 1 assistant")
+            dag.save(base)
+
+            # Append two WAL deltas (turn 2 + edit turn 1 + turn 3)
+            u2 = dag.append_turn(b1.topic_id, "user", "Turn 2 user")
+            a2 = dag.append_turn(b1.topic_id, "assistant", "Turn 2 assistant")
+            wal_path, _ = dag.append_wal_delta(base)
+
+            dag.edit_turn_in_place(a1.turn_id, "Turn 1 assistant edited")
+            dag.append_wal_delta(base)
+
+            u3 = dag.append_turn(b1.topic_id, "user", "Turn 3 user")
+            a3 = dag.append_turn(b1.topic_id, "assistant", "Turn 3 assistant")
+            dag.append_wal_delta(base)
+
+            # Simulate mid-write crash by appending an incomplete truncated JSON line
+            with open(wal_path, "ab") as fh:
+                fh.write(
+                    b'{"v":1,"session_id":"wal_recovery_test","turns":{"turn_corrupt":'
+                )
+
+            reloaded = conversation_dag.ConversationDAG.load(base, "wal_recovery_test")
+            self.assertEqual(len(reloaded.turns), 6)
+            self.assertEqual(
+                [n.turn_id for n in reloaded.get_active_path()],
+                [
+                    u1.turn_id,
+                    a1.turn_id,
+                    u2.turn_id,
+                    a2.turn_id,
+                    u3.turn_id,
+                    a3.turn_id,
+                ],
+            )
+            self.assertEqual(
+                reloaded.turns[a1.turn_id].content, "Turn 1 assistant edited"
+            )
+            self.assertTrue(reloaded.turns[a1.turn_id].edited)
+
+            # Explicit dag.save() compacts snapshot and removes the WAL file
+            reloaded.save(base)
+            self.assertFalse(wal_path.exists())
+            reloaded_after = conversation_dag.ConversationDAG.load(
+                base, "wal_recovery_test"
+            )
+            self.assertEqual(len(reloaded_after.turns), 6)
+
 
 if __name__ == "__main__":
     unittest.main()
