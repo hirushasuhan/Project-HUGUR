@@ -3023,7 +3023,9 @@ def get_rag_char_budget(override: Any = None) -> int:
             if cfg_budget is not None and int(cfg_budget) > 0:
                 return int(cfg_budget)
     except Exception:
-        _log.debug("get_rag_char_budget: failed reading desktop_config.json", exc_info=True)
+        _log.debug(
+            "get_rag_char_budget: failed reading desktop_config.json", exc_info=True
+        )
     return default_budget
 
 
@@ -9043,7 +9045,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             else:
                 parsed_max_chars = None
 
-            res = parse_uploaded_file_content(fname, raw_bytes, max_chars=parsed_max_chars)
+            res = parse_uploaded_file_content(
+                fname, raw_bytes, max_chars=parsed_max_chars
+            )
             if (
                 res.get("success")
                 and res.get("type") != "image"
@@ -11248,7 +11252,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             import base64
 
             col_id = str(body.get("collection_id") or "").strip()
-            fname = str(body.get("name") or body.get("filename") or "document.txt").strip()
+            fname = str(
+                body.get("name") or body.get("filename") or "document.txt"
+            ).strip()
             if not col_id:
                 self._send_json(
                     {"success": False, "error": "collection_id is required."},
@@ -14139,9 +14145,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             max(len((a.get("content") or "").strip()), int(a.get("char_count") or 0))
             for a in doc_attachments
         )
-        should_use_rag = bool(active_collection_ids) or any(
-            str(a.get("rag_doc_id") or "").strip() for a in doc_attachments
-        ) or (total_doc_chars > rag_char_budget)
+        should_use_rag = (
+            bool(active_collection_ids)
+            or any(str(a.get("rag_doc_id") or "").strip() for a in doc_attachments)
+            or (total_doc_chars > rag_char_budget)
+        )
 
         if should_use_rag and (doc_attachments or active_collection_ids):
             rag_doc_ids: List[str] = []
