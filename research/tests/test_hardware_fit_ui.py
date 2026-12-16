@@ -33,9 +33,21 @@ class TestUnifiedHardwareFitUI(unittest.TestCase):
         cls.settings_section = _extract_section(cls.html, "view-settings")
 
     def test_kv_profile_and_tier_moved_to_model_manager(self) -> None:
-        for elem_id in ("setting-hw-profile", "hw-compute-tier-badge", "hw-inline-advisory"):
-            self.assertIn(f'id="{elem_id}"', self.models_section, f"#{elem_id} must be inside #view-models")
-            self.assertNotIn(f'id="{elem_id}"', self.settings_section, f"#{elem_id} must not remain in #view-settings")
+        for elem_id in (
+            "setting-hw-profile",
+            "hw-compute-tier-badge",
+            "hw-inline-advisory",
+        ):
+            self.assertIn(
+                f'id="{elem_id}"',
+                self.models_section,
+                f"#{elem_id} must be inside #view-models",
+            )
+            self.assertNotIn(
+                f'id="{elem_id}"',
+                self.settings_section,
+                f"#{elem_id} must not remain in #view-settings",
+            )
 
     def test_settings_removes_duplicate_reclaim_and_inline_matrix(self) -> None:
         self.assertNotIn('id="btn-reclaim-hw-mem"', self.html)
