@@ -95,6 +95,8 @@ python -m unittest tools/test_sign_catalog.py -v
 python -m unittest tools/test_check_pins.py -v
 python -m unittest tools/test_check_n_plus_1.py -v
 python -m unittest tests/e2e_security/test_harness_smoke.py -v
+python tools/verify_release_archive.py --version <version> --dist-dir dist  # Release zip & manifest verification gate
+python -m unittest discover -s tools -p "test_release_packaging.py" -v      # Release packaging & verifier negative controls
 ```
 
 ### Differential Rust-vs-Python Integration Suites (from `research/`)
