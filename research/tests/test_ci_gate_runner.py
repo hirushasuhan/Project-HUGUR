@@ -23,7 +23,7 @@ TOOLS_DIR = REPO_ROOT / "tools"
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
-import ci_gate_runner
+import ci_gate_runner  # noqa: E402
 
 
 def _make_result(
@@ -81,7 +81,10 @@ class TestCIGateRunnerValidation(unittest.TestCase):
             tests_run=950,
             skipped=[
                 ("test_sandbox_linux", "Linux sandbox tests run only on Linux"),
-                ("test_sandbox_linux_unit", "Linux sandbox unit tests run only on Linux"),
+                (
+                    "test_sandbox_linux_unit",
+                    "Linux sandbox unit tests run only on Linux",
+                ),
             ],
         )
         ok, msg = ci_gate_runner.validate_test_result(
@@ -117,10 +120,22 @@ class TestCIGateRunnerValidation(unittest.TestCase):
         res = _make_result(
             tests_run=1096,
             skipped=[
-                ("test_sandbox_linux.TestLinuxSandboxUnit", "Linux sandbox unit tests run only on Linux"),
-                ("test_t53_rejects_symlink_escaping_trusted_roots", "POSIX symlink test runs on Linux/POSIX"),
-                ("test_posix_process_group_teardown", "POSIX process-group teardown test requires POSIX"),
-                ("test_detect_system_hardware_uses_root_drive_on_linux", "Linux root drive check"),
+                (
+                    "test_sandbox_linux.TestLinuxSandboxUnit",
+                    "Linux sandbox unit tests run only on Linux",
+                ),
+                (
+                    "test_t53_rejects_symlink_escaping_trusted_roots",
+                    "POSIX symlink test runs on Linux/POSIX",
+                ),
+                (
+                    "test_posix_process_group_teardown",
+                    "POSIX process-group teardown test requires POSIX",
+                ),
+                (
+                    "test_detect_system_hardware_uses_root_drive_on_linux",
+                    "Linux root drive check",
+                ),
             ],
         )
         ok, msg = ci_gate_runner.validate_test_result(
@@ -216,37 +231,59 @@ class TestCIGateRunnerModes(unittest.TestCase):
     def test_sandbox_suite_rejects_skip_with_nonzero_exit(self):
         fake_res = _make_result(tests_run=10, skipped=[("test_x", "skipped on host")])
         with (
-            mock.patch.object(unittest.TestLoader, "loadTestsFromName", return_value=unittest.TestSuite()),
+            mock.patch.object(
+                unittest.TestLoader,
+                "loadTestsFromName",
+                return_value=unittest.TestSuite(),
+            ),
             mock.patch.object(unittest.TextTestRunner, "run", return_value=fake_res),
         ):
-            rc = ci_gate_runner.main(["sandbox-suite", "--platform", "win32", "--verbosity", "0"])
+            rc = ci_gate_runner.main(
+                ["sandbox-suite", "--platform", "win32", "--verbosity", "0"]
+            )
         self.assertNotEqual(rc, 0)
 
     def test_full_suite_rejects_unauthorized_skip_with_nonzero_exit(self):
-        fake_res = _make_result(tests_run=950, skipped=[("test_x", "unexpected reason")])
+        fake_res = _make_result(
+            tests_run=950, skipped=[("test_x", "unexpected reason")]
+        )
         with (
-            mock.patch.object(unittest.TestLoader, "discover", return_value=unittest.TestSuite()),
+            mock.patch.object(
+                unittest.TestLoader, "discover", return_value=unittest.TestSuite()
+            ),
             mock.patch.object(unittest.TextTestRunner, "run", return_value=fake_res),
         ):
-            rc = ci_gate_runner.main(["full-suite", "--platform", "linux", "--verbosity", "0"])
+            rc = ci_gate_runner.main(
+                ["full-suite", "--platform", "linux", "--verbosity", "0"]
+            )
         self.assertNotEqual(rc, 0)
 
     def test_full_suite_rejects_sub_floor_with_nonzero_exit(self):
         fake_res = _make_result(tests_run=50)
         with (
-            mock.patch.object(unittest.TestLoader, "discover", return_value=unittest.TestSuite()),
+            mock.patch.object(
+                unittest.TestLoader, "discover", return_value=unittest.TestSuite()
+            ),
             mock.patch.object(unittest.TextTestRunner, "run", return_value=fake_res),
         ):
-            rc = ci_gate_runner.main(["full-suite", "--platform", "win32", "--verbosity", "0"])
+            rc = ci_gate_runner.main(
+                ["full-suite", "--platform", "win32", "--verbosity", "0"]
+            )
         self.assertNotEqual(rc, 0)
 
     def test_differential_rejects_sub_floor_with_nonzero_exit(self):
         fake_res = _make_result(tests_run=20)
         with (
-            mock.patch.object(unittest.TestLoader, "loadTestsFromName", return_value=unittest.TestSuite()),
+            mock.patch.object(
+                unittest.TestLoader,
+                "loadTestsFromName",
+                return_value=unittest.TestSuite(),
+            ),
             mock.patch.object(unittest.TextTestRunner, "run", return_value=fake_res),
         ):
-            rc = ci_gate_runner.main(["differential", "--platform", "linux", "--verbosity", "0"])
+            rc = ci_gate_runner.main(
+                ["differential", "--platform", "linux", "--verbosity", "0"]
+            )
         self.assertNotEqual(rc, 0)
 
     def test_differential_passes_both_flag_values_when_valid(self):
@@ -260,16 +297,23 @@ class TestCIGateRunnerModes(unittest.TestCase):
             )
 
         with (
-            mock.patch.object(unittest.TestLoader, "loadTestsFromName", return_value=unittest.TestSuite()),
+            mock.patch.object(
+                unittest.TestLoader,
+                "loadTestsFromName",
+                return_value=unittest.TestSuite(),
+            ),
             mock.patch.object(unittest.TextTestRunner, "run", new=fake_run),
         ):
-            rc = ci_gate_runner.main(["differential", "--platform", "linux", "--verbosity", "0"])
+            rc = ci_gate_runner.main(
+                ["differential", "--platform", "linux", "--verbosity", "0"]
+            )
         self.assertEqual(rc, 0)
         self.assertEqual(seen_flags, ["0", "1"])
 
     def test_full_suite_fails_closed_on_bridge_flag_drift(self):
         import io
         from contextlib import redirect_stderr
+
         ci_gate_runner.ensure_research_paths()
         import pai_core_bridge
 
@@ -278,13 +322,19 @@ class TestCIGateRunnerModes(unittest.TestCase):
             return _make_result(tests_run=950)
 
         stderr_buf = io.StringIO()
-        with pai_core_bridge.scoped_bridge_flags(use_rust_core=True, require_rust_core=True):
+        with pai_core_bridge.scoped_bridge_flags(
+            use_rust_core=True, require_rust_core=True
+        ):
             with (
-                mock.patch.object(unittest.TestLoader, "discover", return_value=unittest.TestSuite()),
+                mock.patch.object(
+                    unittest.TestLoader, "discover", return_value=unittest.TestSuite()
+                ),
                 mock.patch.object(unittest.TextTestRunner, "run", new=mutating_run),
                 redirect_stderr(stderr_buf),
             ):
-                rc = ci_gate_runner.main(["full-suite", "--platform", "linux", "--verbosity", "0"])
+                rc = ci_gate_runner.main(
+                    ["full-suite", "--platform", "linux", "--verbosity", "0"]
+                )
 
         self.assertEqual(rc, 1)
         self.assertIn("bridge flag state drift", stderr_buf.getvalue())
@@ -293,6 +343,7 @@ class TestCIGateRunnerModes(unittest.TestCase):
     def test_differential_fails_closed_on_bridge_flag_drift(self):
         import io
         from contextlib import redirect_stderr
+
         ci_gate_runner.ensure_research_paths()
         import pai_core_bridge
 
@@ -304,11 +355,17 @@ class TestCIGateRunnerModes(unittest.TestCase):
         stderr_buf = io.StringIO()
         with pai_core_bridge.scoped_bridge_flags(use_rust_core=True):
             with (
-                mock.patch.object(unittest.TestLoader, "loadTestsFromName", return_value=unittest.TestSuite()),
+                mock.patch.object(
+                    unittest.TestLoader,
+                    "loadTestsFromName",
+                    return_value=unittest.TestSuite(),
+                ),
                 mock.patch.object(unittest.TextTestRunner, "run", new=mutating_run),
                 redirect_stderr(stderr_buf),
             ):
-                rc = ci_gate_runner.main(["differential", "--platform", "linux", "--verbosity", "0"])
+                rc = ci_gate_runner.main(
+                    ["differential", "--platform", "linux", "--verbosity", "0"]
+                )
 
         self.assertEqual(rc, 1)
         self.assertIn("bridge flag state drift", stderr_buf.getvalue())
@@ -321,10 +378,18 @@ class TestCIGateRunnerModes(unittest.TestCase):
         fake_res = _make_result(tests_run=10)
         with pai_core_bridge.scoped_bridge_flags(use_rust_core=True):
             with (
-                mock.patch.object(unittest.TestLoader, "loadTestsFromName", return_value=unittest.TestSuite()),
-                mock.patch.object(unittest.TextTestRunner, "run", return_value=fake_res),
+                mock.patch.object(
+                    unittest.TestLoader,
+                    "loadTestsFromName",
+                    return_value=unittest.TestSuite(),
+                ),
+                mock.patch.object(
+                    unittest.TextTestRunner, "run", return_value=fake_res
+                ),
             ):
-                rc = ci_gate_runner.main(["differential", "--platform", "linux", "--verbosity", "0"])
+                rc = ci_gate_runner.main(
+                    ["differential", "--platform", "linux", "--verbosity", "0"]
+                )
             self.assertEqual(rc, 1)
             self.assertTrue(pai_core_bridge.PAI_USE_RUST_CORE)
             self.assertTrue(pai_core_bridge.HUGUR_USE_RUST_CORE)

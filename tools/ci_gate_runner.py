@@ -26,7 +26,7 @@ import sys
 import unittest
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Dict, Iterable, Iterator, List, Optional, Sequence, Tuple
+from typing import Dict, Iterator, List, Optional, Sequence, Tuple
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 RESEARCH_DIR = REPO_ROOT / "research"
@@ -97,9 +97,7 @@ DIFFERENTIAL_ALLOWED_SKIPS: Dict[str, Tuple[str, ...]] = {
         "mklink /J not permitted in current environment",
         "mklink /J failed",
     ),
-    "linux": (
-        "Directory junctions are Windows-specific",
-    ),
+    "linux": ("Directory junctions are Windows-specific",),
 }
 
 # Default suite timeout budgets (seconds) per gate mode.
@@ -145,6 +143,7 @@ def _get_bridge_module():
     try:
         ensure_research_paths()
         import pai_core_bridge as mod  # type: ignore[import-not-found]
+
         return mod
     except Exception:
         return None
@@ -227,7 +226,9 @@ def validate_test_result(
     skipped = list(getattr(result, "skipped", []))
     if not allow_any_skips:
         if skipped:
-            details = "; ".join(f"{tc}: {str(reason).strip()}" for tc, reason in skipped)
+            details = "; ".join(
+                f"{tc}: {str(reason).strip()}" for tc, reason in skipped
+            )
             return (
                 False,
                 f"FATAL: {gate_label} recorded {len(skipped)} skipped test(s), "
@@ -262,17 +263,26 @@ def run_sandbox_probe(platform_name: Optional[str] = None) -> int:
         try:
             from sandbox_win32 import probe_win32_boundary
         except Exception as exc:
-            print(f"FATAL: Failed to import probe_win32_boundary on Windows: {exc}", file=sys.stderr)
+            print(
+                f"FATAL: Failed to import probe_win32_boundary on Windows: {exc}",
+                file=sys.stderr,
+            )
             return 1
 
         try:
             ok, msg = probe_win32_boundary()
         except Exception as exc:
-            print(f"FATAL: probe_win32_boundary() raised exception: {exc}", file=sys.stderr)
+            print(
+                f"FATAL: probe_win32_boundary() raised exception: {exc}",
+                file=sys.stderr,
+            )
             return 1
 
         if not ok:
-            print(f"FATAL: probe_win32_boundary() failed on Windows CI: {msg}", file=sys.stderr)
+            print(
+                f"FATAL: probe_win32_boundary() failed on Windows CI: {msg}",
+                file=sys.stderr,
+            )
             return 1
 
         print(f"SUCCESS: Win32 AppContainer boundary probe verified: {msg}")
@@ -286,12 +296,18 @@ def run_sandbox_probe(platform_name: Optional[str] = None) -> int:
                 probe_linux_boundary,
             )
         except Exception as exc:
-            print(f"FATAL: Failed to import Linux sandbox probe functions: {exc}", file=sys.stderr)
+            print(
+                f"FATAL: Failed to import Linux sandbox probe functions: {exc}",
+                file=sys.stderr,
+            )
             return 1
 
         try:
             if not is_bwrap_available():
-                print("FATAL: bwrap executable not found in PATH on Linux CI", file=sys.stderr)
+                print(
+                    "FATAL: bwrap executable not found in PATH on Linux CI",
+                    file=sys.stderr,
+                )
                 return 1
             if not is_bwrap_functional():
                 print(
@@ -302,17 +318,24 @@ def run_sandbox_probe(platform_name: Optional[str] = None) -> int:
                 return 1
             ok, msg = probe_linux_boundary()
         except Exception as exc:
-            print(f"FATAL: Linux boundary probe raised exception: {exc}", file=sys.stderr)
+            print(
+                f"FATAL: Linux boundary probe raised exception: {exc}", file=sys.stderr
+            )
             return 1
 
         if not ok:
-            print(f"FATAL: probe_linux_boundary() failed on Linux CI: {msg}", file=sys.stderr)
+            print(
+                f"FATAL: probe_linux_boundary() failed on Linux CI: {msg}",
+                file=sys.stderr,
+            )
             return 1
 
         print(f"SUCCESS: Bubblewrap sandbox and behavioural probe verified: {msg}")
         return 0
 
-    print(f"FATAL: sandbox-probe is not supported on platform '{plat}'", file=sys.stderr)
+    print(
+        f"FATAL: sandbox-probe is not supported on platform '{plat}'", file=sys.stderr
+    )
     return 1
 
 
@@ -341,7 +364,9 @@ def _suite_timeout_guard(timeout_seconds: int) -> Iterator[None]:
             sys.stderr.fileno()
         except Exception:
             if sys.__stderr__ is not None:
-                faulthandler.dump_traceback_later(timeout_seconds, exit=True, file=sys.__stderr__)
+                faulthandler.dump_traceback_later(
+                    timeout_seconds, exit=True, file=sys.__stderr__
+                )
                 armed = True
         else:
             faulthandler.dump_traceback_later(timeout_seconds, exit=True)
@@ -385,7 +410,10 @@ def run_sandbox_suite(
         module_name = "tests.test_sandbox_linux"
         label = "Linux sandbox suite"
     else:
-        print(f"FATAL: sandbox-suite is not supported on platform '{plat}'", file=sys.stderr)
+        print(
+            f"FATAL: sandbox-suite is not supported on platform '{plat}'",
+            file=sys.stderr,
+        )
         return 1
 
     effective_timeout = (
@@ -400,7 +428,9 @@ def run_sandbox_suite(
         )
         return 1
 
-    floor = min_tests if min_tests is not None else DEFAULT_MIN_TESTS["sandbox-suite"][plat]
+    floor = (
+        min_tests if min_tests is not None else DEFAULT_MIN_TESTS["sandbox-suite"][plat]
+    )
     orig_cwd = os.getcwd()
     try:
         os.chdir(str(RESEARCH_DIR))
@@ -436,7 +466,10 @@ def run_full_suite(
     """Runs full research/tests unittest discovery with minimum test floor and skip allowlist."""
     plat = normalize_platform(platform_name)
     if plat not in FULL_SUITE_ALLOWED_SKIPS:
-        print(f"FATAL: full-suite has no configured policy for platform '{plat}'", file=sys.stderr)
+        print(
+            f"FATAL: full-suite has no configured policy for platform '{plat}'",
+            file=sys.stderr,
+        )
         return 1
 
     effective_timeout = (
@@ -452,7 +485,9 @@ def run_full_suite(
         return 1
 
     ensure_research_paths()
-    floor = min_tests if min_tests is not None else DEFAULT_MIN_TESTS["full-suite"][plat]
+    floor = (
+        min_tests if min_tests is not None else DEFAULT_MIN_TESTS["full-suite"][plat]
+    )
     allowlist = list(FULL_SUITE_ALLOWED_SKIPS[plat])
     if extra_allowed_skips:
         allowlist.extend(extra_allowed_skips)
@@ -470,7 +505,10 @@ def run_full_suite(
             result = runner.run(suite)
         after_bridge_state = snapshot_bridge_state()
     except Exception as exc:
-        print(f"FATAL: Failed to discover or execute full test suite: {exc}", file=sys.stderr)
+        print(
+            f"FATAL: Failed to discover or execute full test suite: {exc}",
+            file=sys.stderr,
+        )
         return 1
     finally:
         os.chdir(orig_cwd)
@@ -487,7 +525,8 @@ def run_full_suite(
     drift = diff_bridge_state(before_bridge_state, after_bridge_state)
     if drift:
         print(
-            f"FATAL: {gate_label} detected bridge flag state drift: " + "; ".join(drift),
+            f"FATAL: {gate_label} detected bridge flag state drift: "
+            + "; ".join(drift),
             file=sys.stderr,
         )
         return 1
@@ -505,7 +544,10 @@ def run_differential(
     """Runs differential Rust-vs-Python suites for PAI_USE_RUST_CORE=0 and PAI_USE_RUST_CORE=1."""
     plat = normalize_platform(platform_name)
     if plat not in DIFFERENTIAL_ALLOWED_SKIPS:
-        print(f"FATAL: differential has no configured policy for platform '{plat}'", file=sys.stderr)
+        print(
+            f"FATAL: differential has no configured policy for platform '{plat}'",
+            file=sys.stderr,
+        )
         return 1
 
     effective_timeout = (
@@ -521,7 +563,9 @@ def run_differential(
         return 1
 
     ensure_research_paths()
-    floor = min_tests if min_tests is not None else DEFAULT_MIN_TESTS["differential"][plat]
+    floor = (
+        min_tests if min_tests is not None else DEFAULT_MIN_TESTS["differential"][plat]
+    )
     allowlist = list(DIFFERENTIAL_ALLOWED_SKIPS[plat])
     if extra_allowed_skips:
         allowlist.extend(extra_allowed_skips)
@@ -530,7 +574,11 @@ def run_differential(
     orig_env = {k: os.environ.get(k) for k in BRIDGE_ENV_KEYS}
     bridge_mod = _get_bridge_module()
     orig_attrs = (
-        {attr: getattr(bridge_mod, attr) for attr in BRIDGE_ATTR_KEYS if hasattr(bridge_mod, attr)}
+        {
+            attr: getattr(bridge_mod, attr)
+            for attr in BRIDGE_ATTR_KEYS
+            if hasattr(bridge_mod, attr)
+        }
         if bridge_mod is not None
         else {}
     )
@@ -544,15 +592,19 @@ def run_differential(
                 os.environ.pop("HUGUR_REQUIRE_RUST_CORE", None)
             else:
                 if orig_env["PAI_REQUIRE_RUST_CORE"] is not None:
-                    os.environ["PAI_REQUIRE_RUST_CORE"] = orig_env["PAI_REQUIRE_RUST_CORE"]
+                    os.environ["PAI_REQUIRE_RUST_CORE"] = orig_env[
+                        "PAI_REQUIRE_RUST_CORE"
+                    ]
                 if orig_env["HUGUR_REQUIRE_RUST_CORE"] is not None:
-                    os.environ["HUGUR_REQUIRE_RUST_CORE"] = orig_env["HUGUR_REQUIRE_RUST_CORE"]
+                    os.environ["HUGUR_REQUIRE_RUST_CORE"] = orig_env[
+                        "HUGUR_REQUIRE_RUST_CORE"
+                    ]
 
             bridge_mod = _get_bridge_module()
             if bridge_mod is not None:
-                bridge_mod.PAI_USE_RUST_CORE = (flag_val == "1")
+                bridge_mod.PAI_USE_RUST_CORE = flag_val == "1"
                 if hasattr(bridge_mod, "HUGUR_USE_RUST_CORE"):
-                    bridge_mod.HUGUR_USE_RUST_CORE = (flag_val == "1")
+                    bridge_mod.HUGUR_USE_RUST_CORE = flag_val == "1"
 
             print(
                 f"=== RUNNING DIFFERENTIAL SUITES ({plat}) WITH PAI_USE_RUST_CORE={flag_val} ==="
@@ -578,7 +630,8 @@ def run_differential(
             drift = diff_bridge_state(before_bridge_state, after_bridge_state)
             if drift:
                 print(
-                    f"FATAL: {gate_label} detected bridge flag state drift: " + "; ".join(drift),
+                    f"FATAL: {gate_label} detected bridge flag state drift: "
+                    + "; ".join(drift),
                     file=sys.stderr,
                 )
                 return 1
