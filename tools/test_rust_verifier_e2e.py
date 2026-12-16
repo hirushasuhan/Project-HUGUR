@@ -55,17 +55,25 @@ def _populate_windows_mock_python(dest_py_dir: Path) -> None:
     pins_path = REPO_ROOT / "packaging" / "release_pins.json"
     if pins_path.is_file():
         try:
-            py_pins = json.loads(pins_path.read_text(encoding="utf-8")).get("python_embed", {})
+            py_pins = json.loads(pins_path.read_text(encoding="utf-8")).get(
+                "python_embed", {}
+            )
             ver = py_pins.get("version", "")
             expected_sha = py_pins.get("sha256", "").lower()
             cached_zip = Path(tempfile.gettempdir()) / f"python-{ver}-embed-amd64.zip"
-            if ver and cached_zip.is_file() and (not expected_sha or sha256_file(cached_zip) == expected_sha):
+            if (
+                ver
+                and cached_zip.is_file()
+                and (not expected_sha or sha256_file(cached_zip) == expected_sha)
+            ):
                 with zipfile.ZipFile(cached_zip, "r") as zf:
                     zf.extractall(dest_py_dir)
                 for pth in dest_py_dir.glob("*._pth"):
                     text = pth.read_text(encoding="utf-8")
                     if "..\\research" not in text:
-                        pth.write_text(text.rstrip() + "\n..\\research\n", encoding="utf-8")
+                        pth.write_text(
+                            text.rstrip() + "\n..\\research\n", encoding="utf-8"
+                        )
                 return
         except Exception:
             pass
@@ -120,13 +128,17 @@ class TestRustVerifierAndLauncherE2E(unittest.TestCase):
         cls.secret = os.urandom(32)
         pub_hex = ed25519_ref.secret_to_public(cls.secret).hex()
 
-        prod_trust = json.loads((RESEARCH_DIR / "trust.json").read_text(encoding="utf-8"))
+        prod_trust = json.loads(
+            (RESEARCH_DIR / "trust.json").read_text(encoding="utf-8")
+        )
         cls.constitution_sha256 = prod_trust["constitution_sha256"]
         cls.test_trust_path = cls.class_tmp / "test_trust.json"
         cls.test_trust_path.write_text(
             json.dumps(
                 {
-                    "keys": [{"id": "e2e-test-1", "public_hex": pub_hex, "revoked": False}],
+                    "keys": [
+                        {"id": "e2e-test-1", "public_hex": pub_hex, "revoked": False}
+                    ],
                     "constitution_sha256": cls.constitution_sha256,
                 },
                 indent=2,
@@ -158,7 +170,9 @@ class TestRustVerifierAndLauncherE2E(unittest.TestCase):
             text=True,
         )
         if proc.returncode != 0:
-            raise RuntimeError(f"Failed to build test-trust Rust binaries:\n{proc.stdout}\n{proc.stderr}")
+            raise RuntimeError(
+                f"Failed to build test-trust Rust binaries:\n{proc.stdout}\n{proc.stderr}"
+            )
 
         cls.core_bin = target_dir / "release" / f"pai-core{EXE_SUFFIX}"
         cls.launcher_bin = target_dir / "release" / f"pai-launcher{EXE_SUFFIX}"
@@ -219,10 +233,15 @@ class TestRustVerifierAndLauncherE2E(unittest.TestCase):
                 # Write a small regular executable wrapper so it is not a symlink and works on any Linux venv/sys python
                 py_wrapper = rel_dir / "python" / "python3"
                 py_wrapper.write_text(
-                    f"#!/bin/sh\nexec \"{sys.executable}\" \"$@\"\n",
+                    f'#!/bin/sh\nexec "{sys.executable}" "$@"\n',
                     encoding="utf-8",
                 )
-                py_wrapper.chmod(py_wrapper.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+                py_wrapper.chmod(
+                    py_wrapper.stat().st_mode
+                    | stat.S_IXUSR
+                    | stat.S_IXGRP
+                    | stat.S_IXOTH
+                )
 
         files_map: Dict[str, Dict[str, object]] = {}
         for root, _, filenames in os.walk(rel_dir):
@@ -256,7 +275,11 @@ class TestRustVerifierAndLauncherE2E(unittest.TestCase):
             capture_output=True,
             text=True,
         )
-        self.assertEqual(proc_txt.returncode, 0, f"--verify-release failed:\n{proc_txt.stdout}\n{proc_txt.stderr}")
+        self.assertEqual(
+            proc_txt.returncode,
+            0,
+            f"--verify-release failed:\n{proc_txt.stdout}\n{proc_txt.stderr}",
+        )
         self.assertIn("1.0.0", proc_txt.stdout)
 
         proc = subprocess.run(
@@ -264,7 +287,11 @@ class TestRustVerifierAndLauncherE2E(unittest.TestCase):
             capture_output=True,
             text=True,
         )
-        self.assertEqual(proc.returncode, 0, f"--verify-release --json failed:\n{proc.stdout}\n{proc.stderr}")
+        self.assertEqual(
+            proc.returncode,
+            0,
+            f"--verify-release --json failed:\n{proc.stdout}\n{proc.stderr}",
+        )
         out = json.loads(proc.stdout)
         self.assertEqual(out["version"], "1.0.0")
         self.assertEqual(out["key_id"], "e2e-test-1")
@@ -350,7 +377,9 @@ class TestRustVerifierAndLauncherE2E(unittest.TestCase):
         manifest_p = rel_dir / "manifest.json"
         doc = json.loads(manifest_p.read_text(encoding="utf-8"))
         doc["files"]["../escape.txt"] = {"sha256": "0" * 64, "size": 0}
-        manifest_p.write_text(json.dumps(doc, indent=2, sort_keys=True), encoding="utf-8")
+        manifest_p.write_text(
+            json.dumps(doc, indent=2, sort_keys=True), encoding="utf-8"
+        )
         sign_manifest(rel_dir, self.secret)
         proc_trav = subprocess.run(
             [str(self.core_bin), "--verify-release", str(rel_dir)],
@@ -366,7 +395,9 @@ class TestRustVerifierAndLauncherE2E(unittest.TestCase):
         hugur_bin = rel_dir / "bin" / f"hugur{EXE_SUFFIX}"
 
         # --version for pai and hugur
-        p_ver = subprocess.run([str(pai_bin), "--version"], capture_output=True, text=True)
+        p_ver = subprocess.run(
+            [str(pai_bin), "--version"], capture_output=True, text=True
+        )
         self.assertEqual(p_ver.returncode, 0, p_ver.stderr)
         self.assertEqual(p_ver.stdout.strip(), "pai v1.0.0-rc1")
 
@@ -392,7 +423,9 @@ class TestRustVerifierAndLauncherE2E(unittest.TestCase):
             capture_output=True,
             text=True,
         )
-        self.assertEqual(proc.returncode, 0, f"Launcher exec failed:\n{proc.stdout}\n{proc.stderr}")
+        self.assertEqual(
+            proc.returncode, 0, f"Launcher exec failed:\n{proc.stdout}\n{proc.stderr}"
+        )
         res = json.loads(proc.stdout)
         self.assertEqual(res["script"], "pai.py")
         self.assertEqual(Path(res["cwd"]).resolve(), caller_cwd.resolve())
@@ -402,12 +435,20 @@ class TestRustVerifierAndLauncherE2E(unittest.TestCase):
         self.assertIsNone(res["PYTHONSTARTUP"])
         self.assertEqual(res["PYTHONDONTWRITEBYTECODE"], "1")
         self.assertTrue(res["dont_write_bytecode"])
-        self.assertEqual(Path(res["PAI_CORE_BIN"]).resolve(), (rel_dir / "bin" / f"pai-core{EXE_SUFFIX}").resolve())
+        self.assertEqual(
+            Path(res["PAI_CORE_BIN"]).resolve(),
+            (rel_dir / "bin" / f"pai-core{EXE_SUFFIX}").resolve(),
+        )
         self.assertEqual(res["PAI_CORE_SHA256"], core_sha)
         self.assertEqual(Path(res["PAI_INSTALL_DIR"]).resolve(), rel_dir.resolve())
 
         # Hugur binary routes to hugur.py
-        proc_h = subprocess.run([str(hugur_bin), "status"], cwd=str(caller_cwd), capture_output=True, text=True)
+        proc_h = subprocess.run(
+            [str(hugur_bin), "status"],
+            cwd=str(caller_cwd),
+            capture_output=True,
+            text=True,
+        )
         self.assertEqual(proc_h.returncode, 0, proc_h.stderr)
         res_h = json.loads(proc_h.stdout)
         self.assertEqual(res_h["script"], "hugur.py")
@@ -426,7 +467,9 @@ class TestRustVerifierAndLauncherE2E(unittest.TestCase):
         raw = bytearray(bytes.fromhex(sig_p.read_text(encoding="utf-8").strip()))
         raw[0] ^= 0xFF
         sig_p.write_text(bytes(raw).hex() + "\n", encoding="utf-8")
-        proc_forged = subprocess.run([str(pai_bin), "--version"], capture_output=True, text=True)
+        proc_forged = subprocess.run(
+            [str(pai_bin), "--version"], capture_output=True, text=True
+        )
         self.assertEqual(proc_forged.returncode, 1)
 
         # Restore valid signature, then tamper each protected artifact in turn
@@ -438,7 +481,9 @@ class TestRustVerifierAndLauncherE2E(unittest.TestCase):
         tampered_core = bytearray(orig_core)
         tampered_core[-1] ^= 0x01
         core_p.write_bytes(bytes(tampered_core))
-        proc_core = subprocess.run([str(pai_bin), "status"], capture_output=True, text=True)
+        proc_core = subprocess.run(
+            [str(pai_bin), "status"], capture_output=True, text=True
+        )
         self.assertEqual(proc_core.returncode, 1)
         self.assertIn("sha-256", proc_core.stderr.lower())
         core_p.write_bytes(orig_core)
@@ -447,7 +492,9 @@ class TestRustVerifierAndLauncherE2E(unittest.TestCase):
         entry_p = rel_dir / "research" / "pai.py"
         orig_entry = entry_p.read_bytes()
         entry_p.write_bytes(orig_entry + b"\n# evil\n")
-        proc_entry = subprocess.run([str(pai_bin), "status"], capture_output=True, text=True)
+        proc_entry = subprocess.run(
+            [str(pai_bin), "status"], capture_output=True, text=True
+        )
         self.assertEqual(proc_entry.returncode, 1)
         entry_p.write_bytes(orig_entry)
 
@@ -457,7 +504,9 @@ class TestRustVerifierAndLauncherE2E(unittest.TestCase):
         tampered_py = bytearray(orig_py)
         tampered_py[-1] ^= 0x01
         py_p.write_bytes(bytes(tampered_py))
-        proc_py = subprocess.run([str(pai_bin), "status"], capture_output=True, text=True)
+        proc_py = subprocess.run(
+            [str(pai_bin), "status"], capture_output=True, text=True
+        )
         self.assertEqual(proc_py.returncode, 1)
         self.assertIn("sha-256", proc_py.stderr.lower())
 
@@ -467,13 +516,17 @@ class TestRustVerifierAndLauncherE2E(unittest.TestCase):
 
         env_closed = os.environ.copy()
         env_closed.pop("PAI_ALLOW_SYSTEM_PYTHON", None)
-        proc_closed = subprocess.run([str(pai_bin), "status"], env=env_closed, capture_output=True, text=True)
+        proc_closed = subprocess.run(
+            [str(pai_bin), "status"], env=env_closed, capture_output=True, text=True
+        )
         self.assertEqual(proc_closed.returncode, 1)
         self.assertIn("Embedded Python runtime not found", proc_closed.stderr)
 
         env_optin = os.environ.copy()
         env_optin["PAI_ALLOW_SYSTEM_PYTHON"] = "1"
-        proc_optin = subprocess.run([str(pai_bin), "status"], env=env_optin, capture_output=True, text=True)
+        proc_optin = subprocess.run(
+            [str(pai_bin), "status"], env=env_optin, capture_output=True, text=True
+        )
         self.assertEqual(proc_optin.returncode, 0, proc_optin.stderr)
         res = json.loads(proc_optin.stdout)
         self.assertEqual(res["argv"], ["status"])
@@ -488,7 +541,11 @@ class TestRustVerifierAndLauncherE2E(unittest.TestCase):
             capture_output=True,
             text=True,
         )
-        self.assertNotEqual(proc.returncode, 0, "Production pai-core must reject manifest signed by unknown test key")
+        self.assertNotEqual(
+            proc.returncode,
+            0,
+            "Production pai-core must reject manifest signed by unknown test key",
+        )
         self.assertIn("signature", proc.stderr.lower())
 
 

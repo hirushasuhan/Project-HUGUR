@@ -76,13 +76,21 @@ def make_dummy_token(kind: str) -> str:
     """
     k = kind.strip().lower()
     if k in ("gemini", "google"):
-        return dynamic_secret("".join(("AI", "za")), "SyD9xQ2mK7pL4vR8tW1nZ6cB3fH5jM0qT9X")
+        return dynamic_secret(
+            "".join(("AI", "za")), "SyD9xQ2mK7pL4vR8tW1nZ6cB3fH5jM0qT9X"
+        )
     if k in ("openai", "sk"):
-        return dynamic_secret("".join(("sk", "-")), "T9xQp2mK7vL4rW8nZ6cB3fH5jM0qT1yR4uV8wX2z")
+        return dynamic_secret(
+            "".join(("sk", "-")), "T9xQp2mK7vL4rW8nZ6cB3fH5jM0qT1yR4uV8wX2z"
+        )
     if k == "groq":
-        return dynamic_secret("".join(("gsk", "_")), "A9xQp2mK7vL4rW8nZ6cB3fH5jM0qT1yR4uV8wX2z7B")
+        return dynamic_secret(
+            "".join(("gsk", "_")), "A9xQp2mK7vL4rW8nZ6cB3fH5jM0qT1yR4uV8wX2z7B"
+        )
     if k == "github":
-        return dynamic_secret("".join(("ghp", "_")), "9xQp2mK7vL4rW8nZ6cB3fH5jM0qT1yR4uV8w")
+        return dynamic_secret(
+            "".join(("ghp", "_")), "9xQp2mK7vL4rW8nZ6cB3fH5jM0qT1yR4uV8w"
+        )
     if k == "aws":
         return dynamic_secret("".join(("AK", "IA")), "7X9Q2M4P8R1T6W3Z")
     if k == "slack":
@@ -90,7 +98,9 @@ def make_dummy_token(kind: str) -> str:
     if k == "pem":
         header = "".join(("-----BEGIN ", "RSA PRIVATE ", "KEY-----"))
         footer = "".join(("-----END ", "RSA PRIVATE ", "KEY-----"))
-        return "\n".join((header, "MIIEowIBAAKCAQEA7xTestSyntheticMaterialOnly99", footer))
+        return "\n".join(
+            (header, "MIIEowIBAAKCAQEA7xTestSyntheticMaterialOnly99", footer)
+        )
     raise ValueError(f"Unsupported dummy token kind: {kind!r}")
 
 
@@ -195,7 +205,11 @@ class IsolatedPaiHome:
             if cls is not None:
                 self._save_and_set_attr(cls, "_global_instance", None)
 
-        for mod_name in ("bridge_server", "desktop.bridge_server", "research.desktop.bridge_server"):
+        for mod_name in (
+            "bridge_server",
+            "desktop.bridge_server",
+            "research.desktop.bridge_server",
+        ):
             mod = sys.modules.get(mod_name)
             if mod is None:
                 continue
@@ -212,13 +226,17 @@ class IsolatedPaiHome:
                 self._save_and_set_attr(amm, "base_dir", self.memory_dir)
             cfm = getattr(mod, "_connected_folders_mgr", None)
             if cfm is not None:
-                self._save_and_set_attr(cfm, "config_path", self.cowork_dir / "connected_folders.json")
+                self._save_and_set_attr(
+                    cfm, "config_path", self.cowork_dir / "connected_folders.json"
+                )
             co = getattr(mod, "_cowork_orchestrator", None)
             if co is not None:
                 self._save_and_set_attr(co, "storage_dir", self.cowork_tasks_dir)
                 fm = getattr(co, "folders_manager", None)
                 if fm is not None:
-                    self._save_and_set_attr(fm, "config_path", self.cowork_dir / "connected_folders.json")
+                    self._save_and_set_attr(
+                        fm, "config_path", self.cowork_dir / "connected_folders.json"
+                    )
 
     def __enter__(self) -> "IsolatedPaiHome":
         if self._entered:
@@ -578,11 +596,18 @@ class BridgeTestServer:
         if not self.port:
             raise RuntimeError("BridgeTestServer is not running")
 
-        with socket.create_connection(("127.0.0.1", self.port), timeout=timeout) as sock:
+        with socket.create_connection(
+            ("127.0.0.1", self.port), timeout=timeout
+        ) as sock:
             sock.settimeout(timeout)
             try:
                 sock.sendall(raw_bytes)
-            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+            except (
+                BrokenPipeError,
+                ConnectionResetError,
+                ConnectionAbortedError,
+                OSError,
+            ):
                 # Server may respond (e.g. 413) and close before full payload drains on Winsock.
                 pass
 
@@ -609,7 +634,9 @@ class BridgeTestServer:
                     idx = buf.find(b"\r\n\r\n")
                     if idx != -1:
                         header_end = idx
-                        head_text = bytes(buf[:header_end]).decode("latin-1", errors="replace")
+                        head_text = bytes(buf[:header_end]).decode(
+                            "latin-1", errors="replace"
+                        )
                         for line in head_text.split("\r\n")[1:]:
                             if ":" in line:
                                 hk, hv = line.split(":", 1)
@@ -658,7 +685,9 @@ class RecordedRequest:
     body: bytes
 
 
-RouteHandler = Callable[[str, str, Dict[str, str], bytes], Tuple[int, Dict[str, str], bytes]]
+RouteHandler = Callable[
+    [str, str, Dict[str, str], bytes], Tuple[int, Dict[str, str], bytes]
+]
 
 
 class LocalMockHTTPServer:
@@ -694,7 +723,9 @@ class LocalMockHTTPServer:
         hdrs = dict(headers or {})
         if isinstance(body, (dict, list)):
             payload = json.dumps(body).encode("utf-8")
-            hdrs.setdefault("Content-Type", content_type or "application/json; charset=utf-8")
+            hdrs.setdefault(
+                "Content-Type", content_type or "application/json; charset=utf-8"
+            )
         elif isinstance(body, str):
             payload = body.encode("utf-8")
             hdrs.setdefault("Content-Type", content_type or "text/plain; charset=utf-8")
@@ -736,15 +767,25 @@ class LocalMockHTTPServer:
                             body=req_body,
                         )
                     )
-                    cb = parent._callbacks.get(self.path) or parent._callbacks.get(req_path)
-                    route = parent._routes.get(self.path) or parent._routes.get(req_path)
+                    cb = parent._callbacks.get(self.path) or parent._callbacks.get(
+                        req_path
+                    )
+                    route = parent._routes.get(self.path) or parent._routes.get(
+                        req_path
+                    )
 
                 if cb is not None:
-                    status, resp_hdrs, resp_body = cb(method, self.path, hdr_map, req_body)
+                    status, resp_hdrs, resp_body = cb(
+                        method, self.path, hdr_map, req_body
+                    )
                 elif route is not None:
                     status, resp_hdrs, resp_body = route
                 else:
-                    status, resp_hdrs, resp_body = 404, {"Content-Type": "text/plain"}, b"Not Found"
+                    status, resp_hdrs, resp_body = (
+                        404,
+                        {"Content-Type": "text/plain"},
+                        b"Not Found",
+                    )
 
                 self.send_response(status)
                 for k, v in resp_hdrs.items():
@@ -829,7 +870,9 @@ def build_signed_update_bundle(
     trust_dir.mkdir(parents=True, exist_ok=True)
     release_dir.mkdir(parents=True, exist_ok=True)
 
-    eff_version = "0.1.0" if (variant == "rolled_back" and version == "1.5.0") else version
+    eff_version = (
+        "0.1.0" if (variant == "rolled_back" and version == "1.5.0") else version
+    )
     t_seed = trust_seed if trust_seed is not None else bytes(range(32))
     t_pub = ed25519_ref.secret_to_public(t_seed)
 
@@ -842,7 +885,9 @@ def build_signed_update_bundle(
         c_bytes = constitution_bytes
     else:
         const_path = REPO_ROOT / "docs" / "CONSTITUTION.md"
-        c_bytes = const_path.read_bytes() if const_path.is_file() else b"1. Privacy first.\n"
+        c_bytes = (
+            const_path.read_bytes() if const_path.is_file() else b"1. Privacy first.\n"
+        )
 
     trust_const_sha = trust_constitution_sha256 or hashlib.sha256(c_bytes).hexdigest()
     trust_doc = {
@@ -881,7 +926,9 @@ def build_signed_update_bundle(
         if variant == "altered_constitution"
         else trust_const_sha
     )
-    manifest_bytes = build_manifest(str(release_dir), product, eff_version, manifest_const_sha)
+    manifest_bytes = build_manifest(
+        str(release_dir), product, eff_version, manifest_const_sha
+    )
 
     if variant == "path_traversal_in_manifest":
         m_doc = json.loads(manifest_bytes.decode("utf-8"))
@@ -962,7 +1009,9 @@ def make_zip_bomb_bytes(
         payload = filler
 
     buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+    with zipfile.ZipFile(
+        buf, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9
+    ) as zf:
         zf.writestr(entry_name, payload)
     return buf.getvalue()
 
@@ -1046,4 +1095,6 @@ def assert_no_unfalsifiable_claims_compliant(
             raise FileNotFoundError(f"Claims check target does not exist: {item}")
 
     if offenders:
-        raise AssertionError("Unfalsifiable security claims detected:\n" + "\n".join(offenders))
+        raise AssertionError(
+            "Unfalsifiable security claims detected:\n" + "\n".join(offenders)
+        )

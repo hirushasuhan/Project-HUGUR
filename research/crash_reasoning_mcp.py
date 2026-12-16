@@ -52,6 +52,7 @@ VALID_PURPOSES = (
 @dataclass
 class CrashStep:
     """Single CRASH reasoning trajectory entry."""
+
     step_number: int
     estimated_total: int
     purpose: str
@@ -85,7 +86,9 @@ class CRASHTracker:
         graph: Optional[ThoughtGraph] = None,
     ) -> None:
         self.goal = sanitize_thought_text(goal)
-        self.graph: ThoughtGraph = graph or ThoughtGraph(goal=self.goal or "CRASH Reasoning")
+        self.graph: ThoughtGraph = graph or ThoughtGraph(
+            goal=self.goal or "CRASH Reasoning"
+        )
         self.steps: List[CrashStep] = []
         self._step_to_node: Dict[int, str] = {}
         self._revised_steps: set[int] = set()
@@ -107,8 +110,14 @@ class CRASHTracker:
         citations: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         """Records a CRASH reasoning step, updates ThoughtGraph, and checks confidence invariants."""
-        next_num = int(step_number) if step_number is not None else (len(self.steps) + 1)
-        clean_purpose = purpose.strip().lower() if purpose.strip().lower() in VALID_PURPOSES else "analysis"
+        next_num = (
+            int(step_number) if step_number is not None else (len(self.steps) + 1)
+        )
+        clean_purpose = (
+            purpose.strip().lower()
+            if purpose.strip().lower() in VALID_PURPOSES
+            else "analysis"
+        )
         conf = max(0.0, min(1.0, float(confidence)))
         est = max(next_num, int(estimated_total))
 
@@ -123,15 +132,23 @@ class CRASHTracker:
             if last_node:
                 parent_ids.append(last_node)
 
-        node_type = "revision" if revises_step is not None else (
-            "synthesis" if is_final_step or clean_purpose == "synthesis" else "thought"
+        node_type = (
+            "revision"
+            if revises_step is not None
+            else (
+                "synthesis"
+                if is_final_step or clean_purpose == "synthesis"
+                else "thought"
+            )
         )
         verdict = "PENDING" if conf < self.LOW_CONFIDENCE_THRESHOLD else "CONFIRMED"
 
         s_context = sanitize_thought_text(context)
         s_thought = sanitize_thought_text(thought)
         s_outcome = sanitize_thought_text(outcome)
-        s_rev_reason = sanitize_thought_text(revision_reason) if revision_reason else None
+        s_rev_reason = (
+            sanitize_thought_text(revision_reason) if revision_reason else None
+        )
 
         content = (
             f"[CRASH Step {next_num}/{est} | {clean_purpose} | conf={conf:.2f}]\n"
@@ -189,7 +206,8 @@ class CRASHTracker:
         unresolved_low = [
             s.step_number
             for s in self.steps
-            if s.confidence < self.LOW_CONFIDENCE_THRESHOLD and s.step_number not in self._revised_steps
+            if s.confidence < self.LOW_CONFIDENCE_THRESHOLD
+            and s.step_number not in self._revised_steps
         ]
         if is_final_step and unresolved_low and not needs_revision:
             # Allow final step warning if earlier low-confidence steps were never revised
@@ -314,6 +332,7 @@ class CrashMCPServer:
 
     def handle_request(self, req: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         """Handles a single JSON-RPC 2.0 request object."""
+
         def _call_tool(tool_name: str, args: Dict[str, Any]) -> Dict[str, Any]:
             ok, payload = self._dispatch_tool(tool_name, args)
             return {
@@ -329,11 +348,19 @@ class CrashMCPServer:
             protocol_version=MCP_PROTOCOL_VERSION,
         )
 
-    def _dispatch_tool(self, tool_name: str, args: Dict[str, Any]) -> Tuple[bool, Dict[str, Any]]:
+    def _dispatch_tool(
+        self, tool_name: str, args: Dict[str, Any]
+    ) -> Tuple[bool, Dict[str, Any]]:
         if tool_name == "crash_think":
-            missing = [k for k in ("purpose", "context", "thought", "outcome", "confidence") if k not in args]
+            missing = [
+                k
+                for k in ("purpose", "context", "thought", "outcome", "confidence")
+                if k not in args
+            ]
             if missing:
-                return False, {"error": f"Missing required argument(s): {', '.join(missing)}"}
+                return False, {
+                    "error": f"Missing required argument(s): {', '.join(missing)}"
+                }
             try:
                 res = self.tracker.record_step(
                     purpose=str(args["purpose"]),
@@ -342,10 +369,18 @@ class CrashMCPServer:
                     outcome=str(args["outcome"]),
                     confidence=float(args["confidence"]),
                     estimated_total=int(args.get("estimated_total", 5)),
-                    step_number=int(args["step_number"]) if args.get("step_number") is not None else None,
-                    revises_step=int(args["revises_step"]) if args.get("revises_step") is not None else None,
-                    revision_reason=str(args["revision_reason"]) if args.get("revision_reason") is not None else None,
-                    branch_from=int(args["branch_from"]) if args.get("branch_from") is not None else None,
+                    step_number=int(args["step_number"])
+                    if args.get("step_number") is not None
+                    else None,
+                    revises_step=int(args["revises_step"])
+                    if args.get("revises_step") is not None
+                    else None,
+                    revision_reason=str(args["revision_reason"])
+                    if args.get("revision_reason") is not None
+                    else None,
+                    branch_from=int(args["branch_from"])
+                    if args.get("branch_from") is not None
+                    else None,
                     branch_id=str(args.get("branch_id", "main")),
                     is_final_step=bool(args.get("is_final_step", False)),
                 )
@@ -362,7 +397,9 @@ class CrashMCPServer:
 def run_stdio_server() -> int:  # pragma: no cover
     """Runs the CRASH MCP server over newline-delimited JSON-RPC STDIO."""
     server = CrashMCPServer()
-    return run_jsonrpc_stdio_loop(server.handle_request, include_parse_error_detail=True)
+    return run_jsonrpc_stdio_loop(
+        server.handle_request, include_parse_error_detail=True
+    )
 
 
 if __name__ == "__main__":  # pragma: no cover
