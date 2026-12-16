@@ -1389,12 +1389,12 @@ def _query_intel_gpus_via_sysfs(
         vram_used: Optional[float] = None
         vram_free: Optional[float] = None
         if dev_dir.is_dir():
-            tot_b = _read_int_file(dev_dir / "mem_info_vram_total") or _read_int_file(
-                dev_dir / "lmem_total_bytes"
-            )
-            used_b = _read_int_file(dev_dir / "mem_info_vram_used") or _read_int_file(
-                dev_dir / "lmem_used_bytes"
-            )
+            tot_b = _read_int_file(dev_dir / "mem_info_vram_total")
+            if tot_b is None or tot_b <= 0:
+                tot_b = _read_int_file(dev_dir / "lmem_total_bytes")
+            used_b = _read_int_file(dev_dir / "mem_info_vram_used")
+            if used_b is None:
+                used_b = _read_int_file(dev_dir / "lmem_used_bytes")
             if tot_b is not None and tot_b > 0:
                 vram_tot = round(tot_b / MiB, 1)
                 if used_b is not None and used_b >= 0:
