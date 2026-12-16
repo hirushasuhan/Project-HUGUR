@@ -63,6 +63,17 @@ HUGUR AI (PAI) uses a multi-tier architecture:
 
 ## 4. Build, Lint & Verification Commands
 
+### Python Lint, Formatting & Pre-Commit (run from repo root)
+```powershell
+pip install ruff==0.17.6 pre-commit
+pre-commit install
+git config blame.ignoreRevsFile .git-blame-ignore-revs
+
+ruff check .                                         # Strict repo-wide E,F,W,I lint (matches CI python-lint)
+ruff format --check .                                # Strict repo-wide format check (matches CI python-lint)
+pre-commit run --all-files                           # Run ruff-check, ruff-format, check_secrets, and core/ Rust hooks
+```
+
 ### Python Research & Policy Suites (run from `research/` unless noted)
 ```powershell
 cd research

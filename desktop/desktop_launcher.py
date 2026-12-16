@@ -14,7 +14,6 @@ import sys
 import threading
 import time
 import urllib.request
-import webbrowser
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from typing import Optional, Tuple
@@ -94,7 +93,10 @@ def resolve_bridge_script(pai_dir: Optional[Path] = None) -> Optional[Path]:
     if callable(resolve_active_release_dir):
         rel_dir = resolve_active_release_dir(root)
         if rel_dir is not None:
-            for cand in (rel_dir / "bridge_server.py", rel_dir / "desktop" / "bridge_server.py"):
+            for cand in (
+                rel_dir / "bridge_server.py",
+                rel_dir / "desktop" / "bridge_server.py",
+            ):
                 if cand.is_file():
                     return cand
 
@@ -157,11 +159,17 @@ def resolve_active_version(pai_dir: Optional[Path] = None) -> str:
     return ""
 
 
-def _load_bridge_module_from_script(script_path: Path, release_dir: Optional[Path] = None):
+def _load_bridge_module_from_script(
+    script_path: Path, release_dir: Optional[Path] = None
+):
     """Load bridge_server.py from a specific release slot path."""
     import importlib.util
 
-    for extra_path in (script_path.parent, release_dir, (release_dir / "research") if release_dir else None):
+    for extra_path in (
+        script_path.parent,
+        release_dir,
+        (release_dir / "research") if release_dir else None,
+    ):
         if extra_path is not None and extra_path.is_dir():
             s = str(extra_path)
             if s not in sys.path:
@@ -181,7 +189,9 @@ def kill_stale_port_8765() -> None:
     if sys.platform == "win32":
         try:
             flags = 0x08000000  # CREATE_NO_WINDOW
-            out = subprocess.check_output(["netstat", "-ano", "-p", "tcp"], creationflags=flags, text=True)
+            out = subprocess.check_output(
+                ["netstat", "-ano", "-p", "tcp"], creationflags=flags, text=True
+            )
             pids = set()
             for line in out.splitlines():
                 parts = line.strip().split()
@@ -193,7 +203,11 @@ def kill_stale_port_8765() -> None:
                     except ValueError:
                         pass
             for pid in pids:
-                subprocess.run(["taskkill", "/F", "/PID", str(pid)], creationflags=flags, capture_output=True)
+                subprocess.run(
+                    ["taskkill", "/F", "/PID", str(pid)],
+                    creationflags=flags,
+                    capture_output=True,
+                )
             time.sleep(0.3)
         except Exception:
             pass
@@ -210,6 +224,7 @@ def is_bridge_server_running(timeout: float = 0.8) -> bool:
             if resp.status != 200:
                 return False
             import json
+
             data = json.loads(resp.read().decode("utf-8"))
             if data.get("version", "1.0.0") < "1.3.0":
                 return False
@@ -225,28 +240,45 @@ def is_bridge_server_running(timeout: float = 0.8) -> bool:
         return False
 
 
-def _start_bridge_once(pai_dir: Path) -> Tuple[bool, Optional[ThreadingHTTPServer], int, str]:
+def _start_bridge_once(
+    pai_dir: Path,
+) -> Tuple[bool, Optional[ThreadingHTTPServer], int, str]:
     """Attempt to start the bridge server from the active release slot (or legacy fallback)."""
-    active_rel = resolve_active_release_dir(pai_dir) if callable(resolve_active_release_dir) else None
+    active_rel = (
+        resolve_active_release_dir(pai_dir)
+        if callable(resolve_active_release_dir)
+        else None
+    )
     if active_rel is not None:
         os.environ["PAI_ACTIVE_RELEASE_DIR"] = str(active_rel)
         script_path = None
-        for cand in (active_rel / "bridge_server.py", active_rel / "desktop" / "bridge_server.py"):
+        for cand in (
+            active_rel / "bridge_server.py",
+            active_rel / "desktop" / "bridge_server.py",
+        ):
             if cand.is_file():
                 script_path = cand
                 break
         if script_path is None:
-            raise FileNotFoundError(f"Active release slot {active_rel} is missing bridge_server.py")
-        bridge_mod = _load_bridge_module_from_script(script_path, release_dir=active_rel)
+            raise FileNotFoundError(
+                f"Active release slot {active_rel} is missing bridge_server.py"
+            )
+        bridge_mod = _load_bridge_module_from_script(
+            script_path, release_dir=active_rel
+        )
         host = getattr(bridge_mod, "HOST")
         handler = getattr(bridge_mod, "PAIBridgeHandler")
         token = getattr(bridge_mod, "PAI_BRIDGE_TOKEN", "")
     else:
         os.environ.pop("PAI_ACTIVE_RELEASE_DIR", None)
         try:
-            from desktop.bridge_server import HOST as host, PAIBridgeHandler as handler, PAI_BRIDGE_TOKEN as token
+            from desktop.bridge_server import HOST as host
+            from desktop.bridge_server import PAI_BRIDGE_TOKEN as token
+            from desktop.bridge_server import PAIBridgeHandler as handler
         except ImportError:
-            from bridge_server import HOST as host, PAIBridgeHandler as handler, PAI_BRIDGE_TOKEN as token
+            from bridge_server import HOST as host
+            from bridge_server import PAI_BRIDGE_TOKEN as token
+            from bridge_server import PAIBridgeHandler as handler
 
     server = ThreadingHTTPServer((host, 0), handler)
     bound_port = server.server_address[1]
@@ -256,7 +288,9 @@ def _start_bridge_once(pai_dir: Path) -> Tuple[bool, Optional[ThreadingHTTPServe
     return True, server, bound_port, token
 
 
-def start_bridge_server(pai_dir: Optional[Path] = None) -> Tuple[bool, Optional[ThreadingHTTPServer], int, str]:
+def start_bridge_server(
+    pai_dir: Optional[Path] = None,
+) -> Tuple[bool, Optional[ThreadingHTTPServer], int, str]:
     """Start bridge server from active release slot with automatic rollback on failed boot."""
     root = _resolve_install_dir(pai_dir)
     os.environ.setdefault("PAI_APP_PID", str(os.getpid()))
@@ -272,11 +306,17 @@ def start_bridge_server(pai_dir: Optional[Path] = None) -> Tuple[bool, Optional[
                         pass
                 return True, server, bound_port, token
         except Exception as exc:
-            print(f"[WARN] Failed to start ephemeral bridge (attempt {attempt + 1}): {exc}", file=sys.stderr)
+            print(
+                f"[WARN] Failed to start ephemeral bridge (attempt {attempt + 1}): {exc}",
+                file=sys.stderr,
+            )
             if attempt == 0 and callable(rollback_release):
                 reverted = rollback_release(root)
                 if reverted:
-                    print(f"[ROLLBACK] Retrying bridge boot from previous release v{reverted}...", file=sys.stderr)
+                    print(
+                        f"[ROLLBACK] Retrying bridge boot from previous release v{reverted}...",
+                        file=sys.stderr,
+                    )
                     continue
             break
 
@@ -287,15 +327,31 @@ def find_native_desktop_executable() -> Optional[str]:
     """Find native HUGUR Studio Tauri release binary (preferring hugur-desktop.exe, fallback pai-desktop.exe)."""
     cand_paths = [
         _CURR_DIR / "src-tauri" / "target" / "release" / "hugur-desktop.exe",
-        _INSTALL_ROOT / "desktop" / "src-tauri" / "target" / "release" / "hugur-desktop.exe",
+        _INSTALL_ROOT
+        / "desktop"
+        / "src-tauri"
+        / "target"
+        / "release"
+        / "hugur-desktop.exe",
         _CURR_DIR / "hugur-desktop.exe",
         _INSTALL_ROOT / "hugur-desktop.exe",
-        Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "HUGUR" / "hugur-desktop.exe",
+        Path(os.environ.get("LOCALAPPDATA", ""))
+        / "Programs"
+        / "HUGUR"
+        / "hugur-desktop.exe",
         _CURR_DIR / "src-tauri" / "target" / "release" / "pai-desktop.exe",
-        _INSTALL_ROOT / "desktop" / "src-tauri" / "target" / "release" / "pai-desktop.exe",
+        _INSTALL_ROOT
+        / "desktop"
+        / "src-tauri"
+        / "target"
+        / "release"
+        / "pai-desktop.exe",
         _CURR_DIR / "pai-desktop.exe",
         _INSTALL_ROOT / "pai-desktop.exe",
-        Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "PAI" / "pai-desktop.exe",
+        Path(os.environ.get("LOCALAPPDATA", ""))
+        / "Programs"
+        / "PAI"
+        / "pai-desktop.exe",
     ]
     for p in cand_paths:
         if p.is_file() and p.stat().st_size > 0:
@@ -319,7 +375,14 @@ def find_browser_app_executable() -> Optional[str]:
         if os.path.isfile(p):
             return p
 
-    for candidate in ("chrome", "chrome.exe", "msedge", "msedge.exe", "brave", "brave.exe"):
+    for candidate in (
+        "chrome",
+        "chrome.exe",
+        "msedge",
+        "msedge.exe",
+        "brave",
+        "brave.exe",
+    ):
         found = shutil.which(candidate)
         if found:
             return found
@@ -372,11 +435,16 @@ def launch_desktop_app(wait_for_exit: bool = False) -> Tuple[bool, str]:
     # 2. Fallback to Browser App Mode (Edge or Chrome)
     browser_exe = find_browser_app_executable()
     if not browser_exe:
-        return False, "Neither Google Chrome nor Microsoft Edge was found to launch HUGUR Studio in App Mode."
+        return (
+            False,
+            "Neither Google Chrome nor Microsoft Edge was found to launch HUGUR Studio in App Mode.",
+        )
 
     bname = os.path.basename(browser_exe).lower()
     profile_name = "chrome_app_profile" if "chrome" in bname else "edge_app_profile"
-    profile_dir = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "HUGUR" / profile_name
+    profile_dir = (
+        Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "HUGUR" / profile_name
+    )
     profile_dir.mkdir(parents=True, exist_ok=True)
 
     # Standalone Application Window arguments (No browser tabs, no URL bar, no browser controls)

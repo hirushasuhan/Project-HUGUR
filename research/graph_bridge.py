@@ -31,9 +31,9 @@ import threading
 import time
 import uuid
 from collections import defaultdict, deque
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 if __package__ == "research":
     from research import ingest
@@ -49,33 +49,144 @@ _STAT_CACHE_SAFETY_WINDOW_NS = 2_000_000_000
 _PARALLEL_PYTHON_THRESHOLD = 24
 _MAX_PARSE_WORKERS = 4
 _POP_SCOPE = object()
-_LEAF_NODE_TYPES = frozenset({
-    ast.Constant, ast.Name, ast.Load, ast.Store, ast.Del,
-    ast.Add, ast.Sub, ast.Mult, ast.MatMult, ast.Div, ast.Mod, ast.Pow,
-    ast.LShift, ast.RShift, ast.BitOr, ast.BitXor, ast.BitAnd, ast.FloorDiv,
-    ast.Invert, ast.Not, ast.UAdd, ast.USub,
-    ast.And, ast.Or,
-    ast.Eq, ast.NotEq, ast.Lt, ast.LtE, ast.Gt, ast.GtE, ast.Is, ast.IsNot, ast.In, ast.NotIn,
-    ast.Pass, ast.Break, ast.Continue, ast.Global, ast.Nonlocal, ast.alias,
-})
+_LEAF_NODE_TYPES = frozenset(
+    {
+        ast.Constant,
+        ast.Name,
+        ast.Load,
+        ast.Store,
+        ast.Del,
+        ast.Add,
+        ast.Sub,
+        ast.Mult,
+        ast.MatMult,
+        ast.Div,
+        ast.Mod,
+        ast.Pow,
+        ast.LShift,
+        ast.RShift,
+        ast.BitOr,
+        ast.BitXor,
+        ast.BitAnd,
+        ast.FloorDiv,
+        ast.Invert,
+        ast.Not,
+        ast.UAdd,
+        ast.USub,
+        ast.And,
+        ast.Or,
+        ast.Eq,
+        ast.NotEq,
+        ast.Lt,
+        ast.LtE,
+        ast.Gt,
+        ast.GtE,
+        ast.Is,
+        ast.IsNot,
+        ast.In,
+        ast.NotIn,
+        ast.Pass,
+        ast.Break,
+        ast.Continue,
+        ast.Global,
+        ast.Nonlocal,
+        ast.alias,
+    }
+)
 _TRY_STAR_TYPE = getattr(ast, "TryStar", None)
 _MATCH_TYPE = getattr(ast, "Match", None)
 _MATCH_CASE_TYPE = getattr(ast, "match_case", None)
-_EXCLUDED_DIRS = frozenset({
-    ".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build",
-    "target", ".pai", ".hugur", ".idea", ".vscode", "coverage", ".pytest_cache",
-})
-_CODE_EXTS = frozenset({".py", ".js", ".ts", ".tsx", ".jsx", ".rs", ".go", ".c", ".cpp", ".h", ".md", ".html"})
-_BUILTIN_NOISE_LABELS = frozenset({
-    "dict", "list", "set", "tuple", "str", "int", "float", "bool", "len", "print",
-    "range", "enumerate", "isinstance", "hasattr", "getattr", "setattr", "super",
-    "open", "Exception", "ValueError", "TypeError", "KeyError", "RuntimeError",
-    "tostring", "console", "log", "json", "math", "object", "array", "string", "number",
-})
-_RELATIONAL_INTENT_VERBS = frozenset({
-    "call", "calls", "called", "use", "uses", "used", "import", "imports", "imported",
-    "depend", "depends", "affect", "affects", "affected", "trace", "path", "between",
-})
+_EXCLUDED_DIRS = frozenset(
+    {
+        ".git",
+        "node_modules",
+        "__pycache__",
+        ".venv",
+        "venv",
+        "dist",
+        "build",
+        "target",
+        ".pai",
+        ".hugur",
+        ".idea",
+        ".vscode",
+        "coverage",
+        ".pytest_cache",
+    }
+)
+_CODE_EXTS = frozenset(
+    {
+        ".py",
+        ".js",
+        ".ts",
+        ".tsx",
+        ".jsx",
+        ".rs",
+        ".go",
+        ".c",
+        ".cpp",
+        ".h",
+        ".md",
+        ".html",
+    }
+)
+_BUILTIN_NOISE_LABELS = frozenset(
+    {
+        "dict",
+        "list",
+        "set",
+        "tuple",
+        "str",
+        "int",
+        "float",
+        "bool",
+        "len",
+        "print",
+        "range",
+        "enumerate",
+        "isinstance",
+        "hasattr",
+        "getattr",
+        "setattr",
+        "super",
+        "open",
+        "Exception",
+        "ValueError",
+        "TypeError",
+        "KeyError",
+        "RuntimeError",
+        "tostring",
+        "console",
+        "log",
+        "json",
+        "math",
+        "object",
+        "array",
+        "string",
+        "number",
+    }
+)
+_RELATIONAL_INTENT_VERBS = frozenset(
+    {
+        "call",
+        "calls",
+        "called",
+        "use",
+        "uses",
+        "used",
+        "import",
+        "imports",
+        "imported",
+        "depend",
+        "depends",
+        "affect",
+        "affects",
+        "affected",
+        "trace",
+        "path",
+        "between",
+    }
+)
 _GENERIC_FN_RE = re.compile(
     r"^\s*(?:export\s+(?:default\s+)?)?(?:async\s+)?(?:function|class|const|fn|struct|impl|interface|type)\s+([A-Za-z_][A-Za-z0-9_]*)",
     re.MULTILINE,
@@ -99,7 +210,9 @@ def _max_graph_bytes_limit() -> int:
 
 def _atomic_write_json(path: Path, payload: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    raw_bytes = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    raw_bytes = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode(
+        "utf-8"
+    )
     if len(raw_bytes) > _max_graph_bytes_limit():
         raise ValueError("Graph payload exceeds configured max graph byte limit.")
     tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex[:8]}.tmp")
@@ -111,42 +224,61 @@ def _topology_hash(nodes: Iterable[str], edges: Iterable[Tuple[str, str, str]]) 
     """Order-independent XOR SHA-256 fingerprint (matching `graphify/cluster.py`)."""
     acc = 0
     for nid in nodes:
-        h = int.from_bytes(hashlib.sha256(f"N:{nid}".encode("utf-8")).digest()[:16], "big")
+        h = int.from_bytes(
+            hashlib.sha256(f"N:{nid}".encode("utf-8")).digest()[:16], "big"
+        )
         acc ^= h
     for u, v, rel in edges:
         a, b = (u, v) if u <= v else (v, u)
-        h = int.from_bytes(hashlib.sha256(f"E:{a}|{b}|{rel}".encode("utf-8")).digest()[:16], "big")
+        h = int.from_bytes(
+            hashlib.sha256(f"E:{a}|{b}|{rel}".encode("utf-8")).digest()[:16], "big"
+        )
         acc ^= h
     return f"{acc:032x}"
 
 
-def _extract_generic_file_text(rel_path: str, text: str, lang: str = "text") -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+def _extract_generic_file_text(
+    rel_path: str, text: str, lang: str = "text"
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     file_nid = f"file::{rel_path}"
-    nodes: List[Dict[str, Any]] = [{
-        "id": file_nid,
-        "label": Path(rel_path).name,
-        "kind": "doc" if rel_path.endswith(".md") else "file",
-        "source_file": rel_path,
-        "line": 1,
-        "lang": lang,
-    }]
+    nodes: List[Dict[str, Any]] = [
+        {
+            "id": file_nid,
+            "label": Path(rel_path).name,
+            "kind": "doc" if rel_path.endswith(".md") else "file",
+            "source_file": rel_path,
+            "line": 1,
+            "lang": lang,
+        }
+    ]
     edges: List[Dict[str, Any]] = []
     if rel_path.endswith(".md"):
         for m in _MD_HEADING_RE.finditer(text[:24000]):
             title = m.group(2).strip()[:80]
             if not title:
                 continue
-            sec_nid = f"{rel_path}#{re.sub(r'[^a-z0-9]+', '-', title.lower()).strip('-')}"
+            sec_nid = (
+                f"{rel_path}#{re.sub(r'[^a-z0-9]+', '-', title.lower()).strip('-')}"
+            )
             line_no = text[: m.start()].count("\n") + 1
-            nodes.append({
-                "id": sec_nid,
-                "label": title,
-                "kind": "doc_section",
-                "source_file": rel_path,
-                "line": line_no,
-                "lang": "markdown",
-            })
-            edges.append({"source": file_nid, "target": sec_nid, "relation": "contains_doc", "confidence": "EXTRACTED"})
+            nodes.append(
+                {
+                    "id": sec_nid,
+                    "label": title,
+                    "kind": "doc_section",
+                    "source_file": rel_path,
+                    "line": line_no,
+                    "lang": "markdown",
+                }
+            )
+            edges.append(
+                {
+                    "source": file_nid,
+                    "target": sec_nid,
+                    "relation": "contains_doc",
+                    "confidence": "EXTRACTED",
+                }
+            )
     else:
         for m in _GENERIC_FN_RE.finditer(text[:48000]):
             name = m.group(1)
@@ -154,38 +286,53 @@ def _extract_generic_file_text(rel_path: str, text: str, lang: str = "text") -> 
                 continue
             line_no = text[: m.start()].count("\n") + 1
             sym_nid = f"{rel_path}::{name}"
-            nodes.append({
-                "id": sym_nid,
-                "label": name,
-                "kind": "symbol",
-                "source_file": rel_path,
-                "line": line_no,
-                "lang": lang,
-            })
-            edges.append({"source": file_nid, "target": sym_nid, "relation": "defines", "confidence": "EXTRACTED"})
+            nodes.append(
+                {
+                    "id": sym_nid,
+                    "label": name,
+                    "kind": "symbol",
+                    "source_file": rel_path,
+                    "line": line_no,
+                    "lang": lang,
+                }
+            )
+            edges.append(
+                {
+                    "source": file_nid,
+                    "target": sym_nid,
+                    "relation": "defines",
+                    "confidence": "EXTRACTED",
+                }
+            )
         for m in _GENERIC_IMPORT_RE.finditer(text[:24000]):
             mod = m.group(1) or m.group(2) or m.group(3)
             if mod:
-                edges.append({
-                    "source": file_nid,
-                    "target": f"mod::{mod}",
-                    "target_name": mod,
-                    "relation": "imports",
-                    "confidence": "EXTRACTED",
-                })
+                edges.append(
+                    {
+                        "source": file_nid,
+                        "target": f"mod::{mod}",
+                        "target_name": mod,
+                        "relation": "imports",
+                        "confidence": "EXTRACTED",
+                    }
+                )
     return nodes, edges
 
 
-def _extract_python_file_ast(rel_path: str, text: str) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+def _extract_python_file_ast(
+    rel_path: str, text: str
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     file_nid = f"file::{rel_path}"
-    nodes: List[Dict[str, Any]] = [{
-        "id": file_nid,
-        "label": Path(rel_path).name,
-        "kind": "file",
-        "source_file": rel_path,
-        "line": 1,
-        "lang": "python",
-    }]
+    nodes: List[Dict[str, Any]] = [
+        {
+            "id": file_nid,
+            "label": Path(rel_path).name,
+            "kind": "file",
+            "source_file": rel_path,
+            "line": 1,
+            "lang": "python",
+        }
+    ]
     edges: List[Dict[str, Any]] = []
     try:
         tree = ast.parse(text, filename=rel_path)
@@ -273,15 +420,24 @@ def _extract_python_file_ast(rel_path: str, text: str) -> Tuple[List[Dict[str, A
 
         if ntype is fn_type or ntype is async_fn_type:
             sym_nid = f"{rel_path}::{node.name}"
-            nodes_append({
-                "id": sym_nid,
-                "label": node.name,
-                "kind": "function",
-                "source_file": rel_path,
-                "line": int(getattr(node, "lineno", 1) or 1),
-                "lang": "python",
-            })
-            edges_append({"source": file_nid, "target": sym_nid, "relation": "defines", "confidence": "EXTRACTED"})
+            nodes_append(
+                {
+                    "id": sym_nid,
+                    "label": node.name,
+                    "kind": "function",
+                    "source_file": rel_path,
+                    "line": int(getattr(node, "lineno", 1) or 1),
+                    "lang": "python",
+                }
+            )
+            edges_append(
+                {
+                    "source": file_nid,
+                    "target": sym_nid,
+                    "relation": "defines",
+                    "confidence": "EXTRACTED",
+                }
+            )
             scope_stack.append(sym_nid)
             stack_append(pop_sentinel)
             type_params = getattr(node, "type_params", None)
@@ -304,15 +460,24 @@ def _extract_python_file_ast(rel_path: str, text: str) -> Tuple[List[Dict[str, A
 
         if ntype is class_type:
             sym_nid = f"{rel_path}::{node.name}"
-            nodes_append({
-                "id": sym_nid,
-                "label": node.name,
-                "kind": "class",
-                "source_file": rel_path,
-                "line": int(getattr(node, "lineno", 1) or 1),
-                "lang": "python",
-            })
-            edges_append({"source": file_nid, "target": sym_nid, "relation": "defines", "confidence": "EXTRACTED"})
+            nodes_append(
+                {
+                    "id": sym_nid,
+                    "label": node.name,
+                    "kind": "class",
+                    "source_file": rel_path,
+                    "line": int(getattr(node, "lineno", 1) or 1),
+                    "lang": "python",
+                }
+            )
+            edges_append(
+                {
+                    "source": file_nid,
+                    "target": sym_nid,
+                    "relation": "defines",
+                    "confidence": "EXTRACTED",
+                }
+            )
             scope_stack.append(sym_nid)
             stack_append(pop_sentinel)
             type_params = getattr(node, "type_params", None)
@@ -335,36 +500,50 @@ def _extract_python_file_ast(rel_path: str, text: str) -> Tuple[List[Dict[str, A
 
         if ntype is import_type:
             for alias in node.names:
-                edges_append({
-                    "source": file_nid,
-                    "target": f"mod::{alias.name}",
-                    "target_name": alias.name,
-                    "relation": "imports",
-                    "confidence": "EXTRACTED",
-                })
+                edges_append(
+                    {
+                        "source": file_nid,
+                        "target": f"mod::{alias.name}",
+                        "target_name": alias.name,
+                        "relation": "imports",
+                        "confidence": "EXTRACTED",
+                    }
+                )
             continue
 
         if ntype is import_from_type:
             if node.module:
-                edges_append({
-                    "source": file_nid,
-                    "target": f"mod::{node.module}",
-                    "target_name": node.module,
-                    "relation": "imports",
-                    "confidence": "EXTRACTED",
-                })
+                edges_append(
+                    {
+                        "source": file_nid,
+                        "target": f"mod::{node.module}",
+                        "target_name": node.module,
+                        "relation": "imports",
+                        "confidence": "EXTRACTED",
+                    }
+                )
             continue
 
         if not scope_stack:
             # Module level: traverse only statement suites (body, handlers, orelse, finalbody, cases).
-            if ntype is if_type or ntype is for_type or ntype is async_for_type or ntype is while_type:
+            if (
+                ntype is if_type
+                or ntype is for_type
+                or ntype is async_for_type
+                or ntype is while_type
+            ):
                 for stmt in reversed(node.orelse):
                     if type(stmt) not in leaf_types:
                         stack_append(stmt)
                 for stmt in reversed(node.body):
                     if type(stmt) not in leaf_types:
                         stack_append(stmt)
-            elif ntype is with_type or ntype is async_with_type or ntype is except_handler_type or ntype is match_case_type:
+            elif (
+                ntype is with_type
+                or ntype is async_with_type
+                or ntype is except_handler_type
+                or ntype is match_case_type
+            ):
                 for stmt in reversed(node.body):
                     if type(stmt) not in leaf_types:
                         stack_append(stmt)
@@ -389,7 +568,11 @@ def _extract_python_file_ast(rel_path: str, text: str) -> Tuple[List[Dict[str, A
         if ntype is call_type:
             func = node.func
             ftype = type(func)
-            callee = func.id if ftype is name_type else (func.attr if ftype is attr_type else "")
+            callee = (
+                func.id
+                if ftype is name_type
+                else (func.attr if ftype is attr_type else "")
+            )
             if callee and len(callee) >= 2:
                 callee_low = callee.lower()
                 if callee_low not in noise:
@@ -397,13 +580,15 @@ def _extract_python_file_ast(rel_path: str, text: str) -> Tuple[List[Dict[str, A
                         call_key = (enclosing_sym_nid, callee_low)
                         if call_key not in seen_calls:
                             seen_add(call_key)
-                            edges_append({
-                                "source": enclosing_sym_nid,
-                                "target": f"sym::{callee}",
-                                "target_name": callee,
-                                "relation": "calls",
-                                "confidence": "EXTRACTED",
-                            })
+                            edges_append(
+                                {
+                                    "source": enclosing_sym_nid,
+                                    "target": f"sym::{callee}",
+                                    "target_name": callee,
+                                    "relation": "calls",
+                                    "confidence": "EXTRACTED",
+                                }
+                            )
             for kw in reversed(node.keywords):
                 val = kw.value
                 if type(val) not in leaf_types:
@@ -415,7 +600,14 @@ def _extract_python_file_ast(rel_path: str, text: str) -> Tuple[List[Dict[str, A
                 stack_append(func)
             continue
 
-        if ntype is attr_type or ntype is expr_type or ntype is keyword_type or ntype is await_type or ntype is yield_from_type or ntype is starred_type:
+        if (
+            ntype is attr_type
+            or ntype is expr_type
+            or ntype is keyword_type
+            or ntype is await_type
+            or ntype is yield_from_type
+            or ntype is starred_type
+        ):
             val = node.value
             if type(val) not in leaf_types:
                 stack_append(val)
@@ -568,7 +760,11 @@ def _extract_python_file_ast(rel_path: str, text: str) -> Tuple[List[Dict[str, A
                 if type(d) not in leaf_types:
                     stack_append(d)
             kwarg = node.kwarg
-            if kwarg is not None and kwarg.annotation is not None and type(kwarg.annotation) not in leaf_types:
+            if (
+                kwarg is not None
+                and kwarg.annotation is not None
+                and type(kwarg.annotation) not in leaf_types
+            ):
                 stack_append(kwarg.annotation)
             for kd in reversed(node.kw_defaults):
                 if kd is not None and type(kd) not in leaf_types:
@@ -578,7 +774,11 @@ def _extract_python_file_ast(rel_path: str, text: str) -> Tuple[List[Dict[str, A
                 if ann is not None and type(ann) not in leaf_types:
                     stack_append(ann)
             vararg = node.vararg
-            if vararg is not None and vararg.annotation is not None and type(vararg.annotation) not in leaf_types:
+            if (
+                vararg is not None
+                and vararg.annotation is not None
+                and type(vararg.annotation) not in leaf_types
+            ):
                 stack_append(vararg.annotation)
             for a in reversed(node.args):
                 ann = a.annotation
@@ -684,7 +884,10 @@ def _partition_python_tasks(
     buckets: List[List[Tuple[int, str, str]]] = [[] for _ in range(bucket_count)]
     weights = [0] * bucket_count
     indexed = sorted(
-        ((idx, rel_path, text) for idx, (rel_path, text, _m, _s, _d) in enumerate(tasks)),
+        (
+            (idx, rel_path, text)
+            for idx, (rel_path, text, _m, _s, _d) in enumerate(tasks)
+        ),
         key=lambda item: len(item[2]),
         reverse=True,
     )
@@ -733,7 +936,9 @@ class WorkspaceGraphBridge:
     def __init__(self, workspace_path: Path) -> None:
         self.root = Path(workspace_path).resolve()
         if ingest._is_symlink_or_reparse(str(self.root)):
-            raise ValueError("Workspace root cannot be a symlink or reparse point (T49).")
+            raise ValueError(
+                "Workspace root cannot be a symlink or reparse point (T49)."
+            )
         self.storage_dir = (self.root / ".hugur" / "graphify").resolve()
         self.graph_path = self.storage_dir / "graph.json"
         self.cache_path = self.storage_dir / "file_cache.json"
@@ -760,17 +965,28 @@ class WorkspaceGraphBridge:
         if not resolved.is_relative_to(self.root):
             return None
         rel = resolved.relative_to(self.root).as_posix()
-        if ingest.is_secret_file(rel) or candidate.name.lower() in (".env", "cloud_ai.json", "credentials.json", "tokens.json"):
+        if ingest.is_secret_file(rel) or candidate.name.lower() in (
+            ".env",
+            "cloud_ai.json",
+            "credentials.json",
+            "tokens.json",
+        ):
             return None
         return rel
 
-    def _extract_python_file(self, rel_path: str, text: str) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    def _extract_python_file(
+        self, rel_path: str, text: str
+    ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
         return _extract_python_file_ast(rel_path, text)
 
-    def _extract_generic_file(self, rel_path: str, text: str, lang: str = "text") -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    def _extract_generic_file(
+        self, rel_path: str, text: str, lang: str = "text"
+    ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
         return _extract_generic_file_text(rel_path, text, lang=lang)
 
-    def ensure_index(self, incremental: bool = True, max_files: int = 1200) -> GraphBuildReport:
+    def ensure_index(
+        self, incremental: bool = True, max_files: int = 1200
+    ) -> GraphBuildReport:
         """Builds or incrementally updates AST + doc graph with SHA-256 cache."""
         t0 = time.perf_counter()
         if not self.root.is_dir():
@@ -780,10 +996,16 @@ class WorkspaceGraphBridge:
         if incremental:
             with self._lock:
                 if not self._file_cache_loaded:
-                    if self.cache_path.is_file() and not ingest._is_symlink_or_reparse(str(self.cache_path)):
+                    if self.cache_path.is_file() and not ingest._is_symlink_or_reparse(
+                        str(self.cache_path)
+                    ):
                         try:
-                            loaded = json.loads(self.cache_path.read_text(encoding="utf-8"))
-                            self._file_cache = loaded if isinstance(loaded, dict) else {}
+                            loaded = json.loads(
+                                self.cache_path.read_text(encoding="utf-8")
+                            )
+                            self._file_cache = (
+                                loaded if isinstance(loaded, dict) else {}
+                            )
                         except Exception:
                             self._file_cache = {}
                     else:
@@ -798,7 +1020,8 @@ class WorkspaceGraphBridge:
 
         for walk_root, dirs, files in os.walk(self.root, followlinks=False):
             dirs[:] = [
-                d for d in sorted(dirs)
+                d
+                for d in sorted(dirs)
                 if d.lower() not in _EXCLUDED_DIRS
                 and not d.startswith(".")
                 and not ingest.is_junk_dir(d)
@@ -877,9 +1100,13 @@ class WorkspaceGraphBridge:
                 if suffix == ".py":
                     # Reserve deterministic walk-order slot before batched extraction.
                     new_cache[rel] = None
-                    pending_py_tasks.append((rel, text, st.st_mtime_ns, st.st_size, digest))
+                    pending_py_tasks.append(
+                        (rel, text, st.st_mtime_ns, st.st_size, digest)
+                    )
                 else:
-                    f_nodes, f_edges = self._extract_generic_file(rel, text, lang=suffix.lstrip("."))
+                    f_nodes, f_edges = self._extract_generic_file(
+                        rel, text, lang=suffix.lstrip(".")
+                    )
                     parsed_cnt += 1
                     new_cache[rel] = {
                         "mtime_ns": st.st_mtime_ns,
@@ -891,16 +1118,26 @@ class WorkspaceGraphBridge:
                     }
 
         if pending_py_tasks:
-            py_results: Optional[List[Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]]] = None
+            py_results: Optional[
+                List[Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]]
+            ] = None
             worker_count = min(_MAX_PARSE_WORKERS, os.cpu_count() or 1)
-            is_daemon = bool(getattr(multiprocessing.current_process(), "daemon", False))
-            if len(pending_py_tasks) >= _PARALLEL_PYTHON_THRESHOLD and worker_count > 1 and not is_daemon:
+            is_daemon = bool(
+                getattr(multiprocessing.current_process(), "daemon", False)
+            )
+            if (
+                len(pending_py_tasks) >= _PARALLEL_PYTHON_THRESHOLD
+                and worker_count > 1
+                and not is_daemon
+            ):
                 chunks = _partition_python_tasks(pending_py_tasks, worker_count * 2)
                 try:
-                    ordered_results: List[Optional[Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]]] = [
-                        None
-                    ] * len(pending_py_tasks)
-                    with concurrent.futures.ProcessPoolExecutor(max_workers=worker_count) as pool:
+                    ordered_results: List[
+                        Optional[Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]]
+                    ] = [None] * len(pending_py_tasks)
+                    with concurrent.futures.ProcessPoolExecutor(
+                        max_workers=worker_count
+                    ) as pool:
                         for chunk_out in pool.map(_extract_python_batch_worker, chunks):
                             for idx, f_nodes, f_edges in chunk_out:
                                 ordered_results[idx] = (f_nodes, f_edges)
@@ -924,7 +1161,9 @@ class WorkspaceGraphBridge:
                     for rel, text, _mtime_ns, _size, _digest in pending_py_tasks
                 ]
 
-            for (rel, _text, mtime_ns, size, digest), (f_nodes, f_edges) in zip(pending_py_tasks, py_results):
+            for (rel, _text, mtime_ns, size, digest), (f_nodes, f_edges) in zip(
+                pending_py_tasks, py_results
+            ):
                 parsed_cnt += 1
                 new_cache[rel] = {
                     "mtime_ns": mtime_ns,
@@ -991,31 +1230,47 @@ class WorkspaceGraphBridge:
                     key = (src, h, rel_kind)
                     if key not in edge_dedup:
                         edge_dedup.add(key)
-                        resolved_edges.append({
-                            "source": src,
-                            "target": h,
-                            "relation": rel_kind,
-                            "confidence": conf if len(hits) == 1 else "AMBIGUOUS",
-                        })
+                        resolved_edges.append(
+                            {
+                                "source": src,
+                                "target": h,
+                                "relation": rel_kind,
+                                "confidence": conf if len(hits) == 1 else "AMBIGUOUS",
+                            }
+                        )
             elif tgt.startswith("mod::"):
-                mname = str(ed.get("target_name") or tgt[5:]).lstrip("./").replace("/", ".").lower()
+                mname = (
+                    str(ed.get("target_name") or tgt[5:])
+                    .lstrip("./")
+                    .replace("/", ".")
+                    .lower()
+                )
                 stem = mname.split(".")[-1]
                 hit_file = file_by_stem.get(mname) or file_by_stem.get(stem)
                 if hit_file and hit_file != src:
                     key = (src, hit_file, rel_kind)
                     if key not in edge_dedup:
                         edge_dedup.add(key)
-                        resolved_edges.append({
-                            "source": src,
-                            "target": hit_file,
-                            "relation": rel_kind,
-                            "confidence": conf,
-                        })
+                        resolved_edges.append(
+                            {
+                                "source": src,
+                                "target": hit_file,
+                                "relation": rel_kind,
+                                "confidence": conf,
+                            }
+                        )
             elif tgt in all_nodes:
                 key = (src, tgt, rel_kind)
                 if key not in edge_dedup:
                     edge_dedup.add(key)
-                    resolved_edges.append({"source": src, "target": tgt, "relation": rel_kind, "confidence": conf})
+                    resolved_edges.append(
+                        {
+                            "source": src,
+                            "target": tgt,
+                            "relation": rel_kind,
+                            "confidence": conf,
+                        }
+                    )
 
         with self._lock:
             self.nodes = all_nodes
@@ -1053,11 +1308,19 @@ class WorkspaceGraphBridge:
             self.nodes.keys(),
             ((e["source"], e["target"], e["relation"]) for e in self.edges),
         )
-        if self.partition_cache_path.is_file() and not ingest._is_symlink_or_reparse(str(self.partition_cache_path)):
+        if self.partition_cache_path.is_file() and not ingest._is_symlink_or_reparse(
+            str(self.partition_cache_path)
+        ):
             try:
                 pc = json.loads(self.partition_cache_path.read_text(encoding="utf-8"))
-                if pc.get("topology_hash") == topo and isinstance(pc.get("partition"), dict):
-                    return {str(k): int(v) for k, v in pc["partition"].items() if k in self.nodes}
+                if pc.get("topology_hash") == topo and isinstance(
+                    pc.get("partition"), dict
+                ):
+                    return {
+                        str(k): int(v)
+                        for k, v in pc["partition"].items()
+                        if k in self.nodes
+                    }
             except Exception:
                 pass
 
@@ -1071,7 +1334,9 @@ class WorkspaceGraphBridge:
             for ed in self.edges:
                 G.add_edge(ed["source"], ed["target"])
             comms = nx.community.louvain_communities(G, seed=42)
-            for cid, members in enumerate(sorted(comms, key=lambda c: (-len(c), min(c)))):
+            for cid, members in enumerate(
+                sorted(comms, key=lambda c: (-len(c), min(c)))
+            ):
                 for m in members:
                     partition[m] = cid
         except Exception:
@@ -1085,7 +1350,10 @@ class WorkspaceGraphBridge:
                     partition[m] = cid
 
         try:
-            _atomic_write_json(self.partition_cache_path, {"topology_hash": topo, "partition": partition})
+            _atomic_write_json(
+                self.partition_cache_path,
+                {"topology_hash": topo, "partition": partition},
+            )
         except Exception:
             pass
         return partition
@@ -1097,24 +1365,31 @@ class WorkspaceGraphBridge:
             {
                 "version": 1,
                 "workspace": str(self.root),
-                "nodes": [{"id": nid, **nd, "community": self.communities.get(nid, 0)} for nid, nd in self.nodes.items()],
+                "nodes": [
+                    {"id": nid, **nd, "community": self.communities.get(nid, 0)}
+                    for nid, nd in self.nodes.items()
+                ],
                 "links": self.edges,
             },
         )
 
     def _load_existing(self) -> None:
-        if not self.graph_path.is_file() or ingest._is_symlink_or_reparse(str(self.graph_path)):
+        if not self.graph_path.is_file() or ingest._is_symlink_or_reparse(
+            str(self.graph_path)
+        ):
             return
         try:
             if self.graph_path.stat().st_size > _max_graph_bytes_limit():
                 return
             data = json.loads(self.graph_path.read_text(encoding="utf-8"))
-            for raw in (data.get("nodes") or []):
+            for raw in data.get("nodes") or []:
                 nid = str(raw.get("id") or "")
                 if nid:
                     self.nodes[nid] = dict(raw)
                     self.communities[nid] = int(raw.get("community") or 0)
-            self.edges = [dict(e) for e in (data.get("links") or []) if isinstance(e, dict)]
+            self.edges = [
+                dict(e) for e in (data.get("links") or []) if isinstance(e, dict)
+            ]
             self._rebuild_adjacency()
         except Exception:
             self.nodes = {}
@@ -1131,7 +1406,10 @@ class WorkspaceGraphBridge:
         ranked: List[Tuple[int, str, Dict[str, Any]]] = []
         for nid, nd in self.nodes.items():
             lbl = str(nd.get("label") or "")
-            if lbl.lower() in _BUILTIN_NOISE_LABELS or nd.get("kind") in ("file", "doc"):
+            if lbl.lower() in _BUILTIN_NOISE_LABELS or nd.get("kind") in (
+                "file",
+                "doc",
+            ):
                 continue
             deg = len(self.adj_out.get(nid, ())) + len(self.adj_in.get(nid, ()))
             if deg > 0:
@@ -1158,14 +1436,16 @@ class WorkspaceGraphBridge:
             cu = self.communities.get(u, -1)
             cv = self.communities.get(v, -1)
             if cu != cv and cu >= 0 and cv >= 0:
-                bridges.append({
-                    "source": u,
-                    "target": v,
-                    "relation": ed["relation"],
-                    "source_community": cu,
-                    "target_community": cv,
-                    "confidence": ed.get("confidence", "EXTRACTED"),
-                })
+                bridges.append(
+                    {
+                        "source": u,
+                        "target": v,
+                        "relation": ed["relation"],
+                        "source_community": cu,
+                        "target_community": cv,
+                        "confidence": ed.get("confidence", "EXTRACTED"),
+                    }
+                )
         return bridges[:limit]
 
     def find_import_cycles(self, limit: int = 6) -> List[List[str]]:
@@ -1197,11 +1477,15 @@ class WorkspaceGraphBridge:
 
     def affected(self, changed_files: Sequence[str], hops: int = 2) -> AffectedReport:
         """Traces blast-radius impact across callers, importers, and test modules."""
-        norm_targets = {str(f).replace("\\", "/").lstrip("./").lower() for f in changed_files if f}
+        norm_targets = {
+            str(f).replace("\\", "/").lstrip("./").lower() for f in changed_files if f
+        }
         seeds: List[str] = []
         for nid, nd in self.nodes.items():
             sf = str(nd.get("source_file") or "").lower()
-            if sf in norm_targets or any(sf.endswith("/" + t) or sf == t for t in norm_targets):
+            if sf in norm_targets or any(
+                sf.endswith("/" + t) or sf == t for t in norm_targets
+            ):
                 seeds.append(nid)
 
         visited: Set[str] = set(seeds)
@@ -1210,12 +1494,20 @@ class WorkspaceGraphBridge:
             cur, dist = q.popleft()
             if dist >= hops:
                 continue
-            for nxt, _rel in list(self.adj_in.get(cur) or ()) + list(self.adj_out.get(cur) or ()):
+            for nxt, _rel in list(self.adj_in.get(cur) or ()) + list(
+                self.adj_out.get(cur) or ()
+            ):
                 if nxt not in visited:
                     visited.add(nxt)
                     q.append((nxt, dist + 1))
 
-        aff_files = sorted({str(self.nodes[n].get("source_file") or "") for n in visited if n in self.nodes})
+        aff_files = sorted(
+            {
+                str(self.nodes[n].get("source_file") or "")
+                for n in visited
+                if n in self.nodes
+            }
+        )
         aff_tests = [f for f in aff_files if "test" in f.lower()]
         return AffectedReport(
             seeds=seeds,
@@ -1267,7 +1559,9 @@ class WorkspaceGraphBridge:
             seed_ids = [nid for nid, _ in ranked[:6]]
 
         if not seed_ids:
-            return GraphQueryPack(text="", query_ms=round((time.perf_counter() - t0) * 1000.0, 2))
+            return GraphQueryPack(
+                text="", query_ms=round((time.perf_counter() - t0) * 1000.0, 2)
+            )
 
         visited: Dict[str, int] = {s: 0 for s in seed_ids}
         frontier: deque[str] = deque(seed_ids)
@@ -1276,7 +1570,9 @@ class WorkspaceGraphBridge:
             d = visited[cur]
             if d >= depth:
                 continue
-            for nxt, _rel in list(self.adj_out.get(cur) or ()) + list(self.adj_in.get(cur) or ()):
+            for nxt, _rel in list(self.adj_out.get(cur) or ()) + list(
+                self.adj_in.get(cur) or ()
+            ):
                 if nxt not in visited:
                     visited[nxt] = d + 1
                     frontier.append(nxt)
@@ -1287,7 +1583,12 @@ class WorkspaceGraphBridge:
         char_budget = max(450, int(token_budget) * 3)
         ordered = sorted(
             visited.keys(),
-            key=lambda n: (visited[n], -scores.get(n, 0.0), -(len(self.adj_in.get(n, ())) + len(self.adj_out.get(n, ()))), n),
+            key=lambda n: (
+                visited[n],
+                -scores.get(n, 0.0),
+                -(len(self.adj_in.get(n, ())) + len(self.adj_out.get(n, ()))),
+                n,
+            ),
         )
 
         lines: List[str] = ["[WORKSPACE STRUCTURAL GRAPH]"]
@@ -1306,7 +1607,11 @@ class WorkspaceGraphBridge:
             cid = self.communities.get(nid, 0)
             cluster_ids.add(cid)
             entry = f"- NODE `{nd.get('label')}` ({nd.get('kind')}, c={cid}) @ {sf}:{nd.get('line', 1)}"
-            out_rels = [f"->{self.nodes[v].get('label')}({r})" for v, r in self.adj_out.get(nid, ())[:3] if v in self.nodes]
+            out_rels = [
+                f"->{self.nodes[v].get('label')}({r})"
+                for v, r in self.adj_out.get(nid, ())[:3]
+                if v in self.nodes
+            ]
             if out_rels:
                 entry += " | " + ", ".join(out_rels)
             notes = overlay.get(nid)
@@ -1339,11 +1644,24 @@ class WorkspaceGraphBridge:
             f"[GRAPHIFY ARCHITECTURE OVERVIEW: {len(self.nodes)} nodes, {len(self.edges)} edges, {len(set(self.communities.values()))} clusters]"
         ]
         if gods:
-            parts.append("God Nodes: " + ", ".join(f"{g['label']} ({g['source_file']}:{g['line']}, deg={g['degree']})" for g in gods))
+            parts.append(
+                "God Nodes: "
+                + ", ".join(
+                    f"{g['label']} ({g['source_file']}:{g['line']}, deg={g['degree']})"
+                    for g in gods
+                )
+            )
         if bridges:
-            parts.append("Cross-Module Bridges: " + "; ".join(f"{b['source']} -[{b['relation']}]-> {b['target']}" for b in bridges))
+            parts.append(
+                "Cross-Module Bridges: "
+                + "; ".join(
+                    f"{b['source']} -[{b['relation']}]-> {b['target']}" for b in bridges
+                )
+            )
         if cycles:
-            parts.append("Import Cycles Warning: " + "; ".join(" -> ".join(c) for c in cycles))
+            parts.append(
+                "Import Cycles Warning: " + "; ".join(" -> ".join(c) for c in cycles)
+            )
         out = "\n".join(parts)
         return out[: token_budget * 3]
 
@@ -1362,10 +1680,16 @@ class WorkspaceGraphWatcher:
         count = 0
         latest = 0.0
         for r, dirs, files in os.walk(self.bridge.root, followlinks=False):
-            dirs[:] = [d for d in dirs if d.lower() not in _EXCLUDED_DIRS and not d.startswith(".")]
+            dirs[:] = [
+                d
+                for d in dirs
+                if d.lower() not in _EXCLUDED_DIRS and not d.startswith(".")
+            ]
             for fn in files:
                 p = Path(r) / fn
-                if p.suffix.lower() not in _CODE_EXTS or ingest._is_symlink_or_reparse(str(p)):
+                if p.suffix.lower() not in _CODE_EXTS or ingest._is_symlink_or_reparse(
+                    str(p)
+                ):
                     continue
                 try:
                     st = p.stat()
@@ -1381,7 +1705,9 @@ class WorkspaceGraphWatcher:
             return
         self._stop.clear()
         self._last_sig = self._workspace_mtime_sig()
-        self._thread = threading.Thread(target=self._loop, daemon=True, name="hugur_graph_watcher")
+        self._thread = threading.Thread(
+            target=self._loop, daemon=True, name="hugur_graph_watcher"
+        )
         self._thread.start()
 
     def stop(self) -> None:

@@ -26,8 +26,8 @@ if _DIR not in sys.path:
 if _PARENT not in sys.path:
     sys.path.insert(0, _PARENT)
 
-import _bootstrap  # noqa: F401
-import pai
+import _bootstrap  # noqa: E402, F401
+import pai  # noqa: E402
 
 FIXTURES_DIR = os.path.join(_PARENT, "eval_sets", "forecast_series")
 

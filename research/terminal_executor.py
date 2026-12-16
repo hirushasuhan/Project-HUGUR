@@ -18,11 +18,9 @@ Error handling convention: assessment functions (`assess_terminal_command`,
 from __future__ import annotations
 
 import collections
-import json
 import logging
 import os
 import re
-import shlex
 import signal
 import socket
 import subprocess
@@ -47,26 +45,62 @@ else:
     from subprocess_win32 import no_window_kwargs
 
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
-_CHAIN_TOKENS = ("&&", "&", "||", ";", ">", "<", "`", "$(", "@(", "${", "{", "}", "^", "%", "!", "\n", "\r", "\0")
+_CHAIN_TOKENS = (
+    "&&",
+    "&",
+    "||",
+    ";",
+    ">",
+    "<",
+    "`",
+    "$(",
+    "@(",
+    "${",
+    "{",
+    "}",
+    "^",
+    "%",
+    "!",
+    "\n",
+    "\r",
+    "\0",
+)
 _FORBIDDEN_SINGLE_CHARS = frozenset({"&", ";", ">", "<", "`", "{", "}", "^", "%", "!"})
 _FORBIDDEN_MULTI_TOKENS = ("$(", "@(", "${", "||")
 _UNICODE_LINE_SEPS = frozenset({"\u0085", "\u2028", "\u2029"})
 _SAFE_CMD_ARGS_RE = re.compile(r"^[A-Za-z0-9 \t_./:=,-]+$")
 
-_BARE_INTERPRETERS = frozenset({
-    "python", "python3", "py", "node", "powershell", "pwsh", "cmd", "sh", "bash",
-})
+_BARE_INTERPRETERS = frozenset(
+    {
+        "python",
+        "python3",
+        "py",
+        "node",
+        "powershell",
+        "pwsh",
+        "cmd",
+        "sh",
+        "bash",
+    }
+)
 _PYTHON_INTERPRETERS = frozenset({"python", "python3", "py"})
 _MULTI_TOKEN_PREFIX_TOOLS = frozenset({"npm", "pnpm", "yarn", "cargo", "git"})
 _VALID_PY_MODULE_RE = re.compile(r"^[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*$")
 
-_SAFE_PS_PIPE_STAGES = frozenset({
-    "select-object", "select",
-    "sort-object", "sort",
-    "format-table", "ft",
-    "format-list", "fl",
-    "where-object", "where",
-})
+_SAFE_PS_PIPE_STAGES = frozenset(
+    {
+        "select-object",
+        "select",
+        "sort-object",
+        "sort",
+        "format-table",
+        "ft",
+        "format-list",
+        "fl",
+        "where-object",
+        "where",
+    }
+)
 _PS_UNSAFE_STAGE_CHARS = frozenset({"(", ")", "{", "}", "@", "$", '"', "'"})
 
 
@@ -77,7 +111,9 @@ class _ParsedCommand:
     reason: str = ""
 
 
-def _parse_terminal_command(command: str, *, allow_pipes: bool = False) -> _ParsedCommand:
+def _parse_terminal_command(
+    command: str, *, allow_pipes: bool = False
+) -> _ParsedCommand:
     """Fail-closed tokenizer for CMD/PowerShell commands used by policy & prefix checks."""
     if not isinstance(command, str):
         return _ParsedCommand(ok=False, reason="Non-string terminal command.")
@@ -85,7 +121,9 @@ def _parse_terminal_command(command: str, *, allow_pipes: bool = False) -> _Pars
     for ch in command:
         code = ord(ch)
         if code < 0x20 or code == 0x7F or ch in _UNICODE_LINE_SEPS:
-            return _ParsedCommand(ok=False, reason="Control or newline characters are not permitted.")
+            return _ParsedCommand(
+                ok=False, reason="Control or newline characters are not permitted."
+            )
 
     cmd = command.strip()
     if not cmd:
@@ -93,10 +131,14 @@ def _parse_terminal_command(command: str, *, allow_pipes: bool = False) -> _Pars
 
     for ch in cmd:
         if ch in _FORBIDDEN_SINGLE_CHARS:
-            return _ParsedCommand(ok=False, reason=f"Disallowed shell metacharacter '{ch}'.")
+            return _ParsedCommand(
+                ok=False, reason=f"Disallowed shell metacharacter '{ch}'."
+            )
     for seq in _FORBIDDEN_MULTI_TOKENS:
         if seq in cmd:
-            return _ParsedCommand(ok=False, reason=f"Disallowed shell operator '{seq}'.")
+            return _ParsedCommand(
+                ok=False, reason=f"Disallowed shell operator '{seq}'."
+            )
 
     if not allow_pipes and "|" in cmd:
         return _ParsedCommand(ok=False, reason="Pipe operator '|' is not permitted.")
@@ -154,7 +196,7 @@ def _normalize_exe_stem(token: str) -> str:
     base = (token or "").lower().replace("\\", "/").rsplit("/", 1)[-1]
     for ext in (".exe", ".cmd", ".bat"):
         if base.endswith(ext):
-            return base[:-len(ext)]
+            return base[: -len(ext)]
     return base
 
 
@@ -177,6 +219,7 @@ def _is_safe_ps_readonly_stage(stage: Tuple[str, ...], *, is_first: bool) -> boo
                 return False
     return True
 
+
 _SESSION_ALLOW_LOCK = threading.Lock()
 _SESSION_ALLOWED_PREFIXES: Dict[str, set[str]] = {}
 
@@ -188,8 +231,13 @@ _DEV_SERVER_RE = re.compile(
     r"npx\s+(?:vite|next|astro|remix)|vite\b|next\s+dev\b|uvicorn\b|python\s+-m\s+http\.server\b|flask\s+run\b)"
 )
 
-_DEV_URL_RE = re.compile(r"https?://(?:127\.0\.0\.1|localhost|0\.0\.0\.0):\d{2,5}(?:/[^\s\"'<>]*)?", re.IGNORECASE)
-_PORT_HINT_RE = re.compile(r"(?i)(?:listening\s+(?:on\s+)?(?:port\s+)?|localhost:|127\.0\.0\.1:|0\.0\.0\.0:|port\s*[:=]\s*)(\d{2,5})\b")
+_DEV_URL_RE = re.compile(
+    r"https?://(?:127\.0\.0\.1|localhost|0\.0\.0\.0):\d{2,5}(?:/[^\s\"'<>]*)?",
+    re.IGNORECASE,
+)
+_PORT_HINT_RE = re.compile(
+    r"(?i)(?:listening\s+(?:on\s+)?(?:port\s+)?|localhost:|127\.0\.0\.1:|0\.0\.0\.0:|port\s*[:=]\s*)(\d{2,5})\b"
+)
 
 
 def _normalize_dev_url(raw_url: str) -> str:
@@ -244,7 +292,14 @@ def _detect_descendant_listening_url(
             )
             proc = subprocess.run(
                 ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", ps_cmd],
-                **no_window_kwargs({"capture_output": True, "text": True, "timeout": probe_timeout, "check": False}),
+                **no_window_kwargs(
+                    {
+                        "capture_output": True,
+                        "text": True,
+                        "timeout": probe_timeout,
+                        "check": False,
+                    }
+                ),
             )
             if proc.returncode == 0 and proc.stdout:
                 for tok in proc.stdout.split():
@@ -332,7 +387,9 @@ class _LoopbackOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
                 )
             resolved_url = urllib.parse.urljoin(req.full_url, str(raw_loc).strip())
             try:
-                _validate_loopback_preview_url(resolved_url, expected_origin=self._expected_origin)
+                _validate_loopback_preview_url(
+                    resolved_url, expected_origin=self._expected_origin
+                )
             except Exception:
                 if fp is not None:
                     fp.close()
@@ -343,7 +400,9 @@ class _LoopbackOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         resolved_url = urllib.parse.urljoin(req.full_url, str(newurl or "").strip())
-        _validate_loopback_preview_url(resolved_url, expected_origin=self._expected_origin)
+        _validate_loopback_preview_url(
+            resolved_url, expected_origin=self._expected_origin
+        )
         return super().redirect_request(req, fp, code, msg, headers, resolved_url)
 
 
@@ -355,7 +414,9 @@ def inspect_loopback_web_preview(url: str, timeout: float = 2.5) -> Dict[str, An
     try:
         _validate_loopback_preview_url(clean_url)
         expected_origin = _preview_origin(urllib.parse.urlsplit(clean_url))
-        req = urllib.request.Request(clean_url, headers={"User-Agent": "HUGUR-WebPreview/1.0"})
+        req = urllib.request.Request(
+            clean_url, headers={"User-Agent": "HUGUR-WebPreview/1.0"}
+        )
         opener = urllib.request.build_opener(
             urllib.request.ProxyHandler({}),
             _LoopbackOnlyRedirectHandler(expected_origin=expected_origin),
@@ -366,7 +427,9 @@ def inspect_loopback_web_preview(url: str, timeout: float = 2.5) -> Dict[str, An
             status = int(getattr(resp, "status", 200) or 200)
             raw_html = resp.read(32768).decode("utf-8", errors="replace")
         m_title = re.search(r"<title[^>]*>([\s\S]*?)</title>", raw_html, re.IGNORECASE)
-        title = re.sub(r"\s+", " ", m_title.group(1)).strip() if m_title else "(no title)"
+        title = (
+            re.sub(r"\s+", " ", m_title.group(1)).strip() if m_title else "(no title)"
+        )
         has_canvas = bool(re.search(r"<canvas\b", raw_html, re.IGNORECASE))
         has_script = bool(re.search(r"<script\b", raw_html, re.IGNORECASE))
         return {
@@ -383,78 +446,197 @@ def inspect_loopback_web_preview(url: str, timeout: float = 2.5) -> Dict[str, An
     except Exception as exc:
         return {"ok": False, "url": clean_url, "error": str(exc)}
 
+
 # Strictly blocked catastrophic / credential-extraction / remote-cradle patterns
 _CATASTROPHIC_PATTERNS = (
     re.compile(r"(?i)\bnetsh\b.*\bkey\s*=\s*clear\b"),
     re.compile(r"(?i)\b(?:format(?!-(?:table|list)\b)|diskpart|bcdedit)\b"),
     re.compile(r"(?i)\bcipher\s+/w\b"),
     re.compile(r"(?i)\breg\s+(?:save|export)\s+hklm\\(?:sam|security|system)\b"),
-    re.compile(r"(?i)(?:iex|invoke-expression)\s*\(.*(?:iwr|invoke-webrequest|curl|wget|net\.webclient)"),
-    re.compile(r"(?i)(?:remove-item|rm|del|rmdir|rd)\s+.*?(?:[A-Za-z]:\\(?:\s|$|\*)|-recurse\s+[A-Za-z]:\\Windows)"),
+    re.compile(
+        r"(?i)(?:iex|invoke-expression)\s*\(.*(?:iwr|invoke-webrequest|curl|wget|net\.webclient)"
+    ),
+    re.compile(
+        r"(?i)(?:remove-item|rm|del|rmdir|rd)\s+.*?(?:[A-Za-z]:\\(?:\s|$|\*)|-recurse\s+[A-Za-z]:\\Windows)"
+    ),
     re.compile(r"(?i)\b(?:mimikatz|procdump|lsass)\b"),
 )
 
 _SAFE_PS_PREFIXES = (
-    "get-process", "get-service", "get-netadapter", "get-netipaddress",
-    "get-netipconfiguration", "get-volume", "get-disk", "get-computerinfo",
-    "get-ciminstance", "get-date", "get-location", "get-uptime",
+    "get-process",
+    "get-service",
+    "get-netadapter",
+    "get-netipaddress",
+    "get-netipconfiguration",
+    "get-volume",
+    "get-disk",
+    "get-computerinfo",
+    "get-ciminstance",
+    "get-date",
+    "get-location",
+    "get-uptime",
 )
 
 _SAFE_CMD_EXACT_PREFIXES = (
-    "ipconfig", "systeminfo", "tasklist", "whoami", "hostname", "ver",
-    "netstat -ano", "netstat -an", "arp -a", "route print", "getmac",
-    "python --version", "pip list", "node -v", "npm -v", "cargo --version",
-    "rustc --version", "ollama list", "ollama ps", "git --version",
+    "ipconfig",
+    "systeminfo",
+    "tasklist",
+    "whoami",
+    "hostname",
+    "ver",
+    "netstat -ano",
+    "netstat -an",
+    "arp -a",
+    "route print",
+    "getmac",
+    "python --version",
+    "pip list",
+    "node -v",
+    "npm -v",
+    "cargo --version",
+    "rustc --version",
+    "ollama list",
+    "ollama ps",
+    "git --version",
 )
 
 _GIT_STATUS_SAFE_SHORT_FLAGS = frozenset({"s", "b", "v", "z"})
-_GIT_STATUS_SAFE_LONG_FLAGS = frozenset({
-    "--short", "--long", "--porcelain", "--porcelain=v1", "--porcelain=v2",
-    "--porcelain=1", "--porcelain=2", "--branch", "--no-branch",
-    "--show-stash", "--ahead-behind", "--no-ahead-behind",
-    "--renames", "--no-renames", "--ignored", "--ignored=traditional",
-    "--ignored=no", "--ignored=matching", "--untracked-files",
-    "--untracked-files=no", "--untracked-files=normal", "--untracked-files=all",
-    "--verbose", "--column", "--no-column",
-})
+_GIT_STATUS_SAFE_LONG_FLAGS = frozenset(
+    {
+        "--short",
+        "--long",
+        "--porcelain",
+        "--porcelain=v1",
+        "--porcelain=v2",
+        "--porcelain=1",
+        "--porcelain=2",
+        "--branch",
+        "--no-branch",
+        "--show-stash",
+        "--ahead-behind",
+        "--no-ahead-behind",
+        "--renames",
+        "--no-renames",
+        "--ignored",
+        "--ignored=traditional",
+        "--ignored=no",
+        "--ignored=matching",
+        "--untracked-files",
+        "--untracked-files=no",
+        "--untracked-files=normal",
+        "--untracked-files=all",
+        "--verbose",
+        "--column",
+        "--no-column",
+    }
+)
 _GIT_STATUS_UNTRACKED_SHORT_FLAGS = frozenset({"-u", "-uno", "-unormal", "-uall"})
 
 _GIT_BRANCH_SAFE_SHORT_FLAGS = frozenset({"a", "r", "v", "i"})
-_GIT_BRANCH_SAFE_LONG_FLAGS = frozenset({
-    "--list", "--all", "--remotes", "--verbose", "--show-current",
-    "--merged", "--no-merged", "--abbrev", "--no-abbrev",
-    "--color", "--no-color", "--color=never", "--color=always", "--color=auto",
-    "--ignore-case",
-})
+_GIT_BRANCH_SAFE_LONG_FLAGS = frozenset(
+    {
+        "--list",
+        "--all",
+        "--remotes",
+        "--verbose",
+        "--show-current",
+        "--merged",
+        "--no-merged",
+        "--abbrev",
+        "--no-abbrev",
+        "--color",
+        "--no-color",
+        "--color=never",
+        "--color=always",
+        "--color=auto",
+        "--ignore-case",
+    }
+)
 _GIT_ABBREV_FLAG_RE = re.compile(r"^--abbrev=\d+$")
 
-_GIT_LOG_SAFE_FLAGS = frozenset({
-    "--oneline", "--stat", "--shortstat", "--numstat",
-    "--name-only", "--name-status", "--graph",
-    "--decorate", "--no-decorate", "--decorate=short", "--decorate=full",
-    "--decorate=auto", "--decorate=no",
-    "--abbrev-commit", "--no-abbrev-commit",
-    "--all", "--merges", "--no-merges", "--first-parent", "--reverse",
-    "--no-patch", "-s",
-    "--color=never", "--color=always", "--color=auto", "--no-color",
-    "--date=short", "--date=iso", "--date=iso-strict", "--date=relative",
-    "--date=local", "--date=unix", "--date=raw",
-    "--pretty=oneline", "--pretty=short", "--pretty=medium",
-    "--pretty=full", "--pretty=fuller", "--pretty=reference",
-    "--format=oneline", "--format=short", "--format=medium",
-    "--format=full", "--format=fuller", "--format=reference",
-})
+_GIT_LOG_SAFE_FLAGS = frozenset(
+    {
+        "--oneline",
+        "--stat",
+        "--shortstat",
+        "--numstat",
+        "--name-only",
+        "--name-status",
+        "--graph",
+        "--decorate",
+        "--no-decorate",
+        "--decorate=short",
+        "--decorate=full",
+        "--decorate=auto",
+        "--decorate=no",
+        "--abbrev-commit",
+        "--no-abbrev-commit",
+        "--all",
+        "--merges",
+        "--no-merges",
+        "--first-parent",
+        "--reverse",
+        "--no-patch",
+        "-s",
+        "--color=never",
+        "--color=always",
+        "--color=auto",
+        "--no-color",
+        "--date=short",
+        "--date=iso",
+        "--date=iso-strict",
+        "--date=relative",
+        "--date=local",
+        "--date=unix",
+        "--date=raw",
+        "--pretty=oneline",
+        "--pretty=short",
+        "--pretty=medium",
+        "--pretty=full",
+        "--pretty=fuller",
+        "--pretty=reference",
+        "--format=oneline",
+        "--format=short",
+        "--format=medium",
+        "--format=full",
+        "--format=fuller",
+        "--format=reference",
+    }
+)
 
 _PYTHON_INTERPRETER_RE = re.compile(r"^(?:python(?:\d+(?:\.\d+)*)?|py)$")
 _PYTHONW_INTERPRETER_RE = re.compile(r"^(?:pythonw(?:\d+(?:\.\d+)*)?|pyw)$")
 _SAFE_PYTHON_MODULES = frozenset({"pytest", "unittest"})
-_DISALLOWED_SESSION_INTERPRETERS_AND_SHELLS = frozenset({
-    "python", "python3", "py",
-    "node", "nodejs", "deno", "bun",
-    "bash", "sh", "zsh", "dash", "ksh", "csh", "tcsh", "fish",
-    "cmd", "powershell", "pwsh", "wsl",
-    "perl", "ruby", "php", "lua", "wscript", "cscript", "mshta",
-})
+_DISALLOWED_SESSION_INTERPRETERS_AND_SHELLS = frozenset(
+    {
+        "python",
+        "python3",
+        "py",
+        "node",
+        "nodejs",
+        "deno",
+        "bun",
+        "bash",
+        "sh",
+        "zsh",
+        "dash",
+        "ksh",
+        "csh",
+        "tcsh",
+        "fish",
+        "cmd",
+        "powershell",
+        "pwsh",
+        "wsl",
+        "perl",
+        "ruby",
+        "php",
+        "lua",
+        "wscript",
+        "cscript",
+        "mshta",
+    }
+)
 
 
 def _is_valid_short_flag_cluster(token: str, allowed_chars: frozenset[str]) -> bool:
@@ -479,7 +661,10 @@ def _is_safe_git_readonly_command(cmd: str) -> bool:
 
     if sub == "status":
         for tok in args:
-            if tok in _GIT_STATUS_SAFE_LONG_FLAGS or tok in _GIT_STATUS_UNTRACKED_SHORT_FLAGS:
+            if (
+                tok in _GIT_STATUS_SAFE_LONG_FLAGS
+                or tok in _GIT_STATUS_UNTRACKED_SHORT_FLAGS
+            ):
                 continue
             if _is_valid_short_flag_cluster(tok, _GIT_STATUS_SAFE_SHORT_FLAGS):
                 continue
@@ -508,7 +693,9 @@ def _is_safe_git_readonly_command(cmd: str) -> bool:
             if len(args) < 2 or not args[1].isdigit() or int(args[1]) <= 0:
                 return False
             rest = args[2:]
-        elif args[0].startswith("-n") and args[0][2:].isdigit() and int(args[0][2:]) > 0:
+        elif (
+            args[0].startswith("-n") and args[0][2:].isdigit() and int(args[0][2:]) > 0
+        ):
             rest = args[1:]
         else:
             return False
@@ -539,81 +726,91 @@ def _norm_cwd_key(cwd: Optional[str]) -> str:
         return str(cwd).replace("\\", "/").lower()
 
 
-_ALLOWLISTED_STANDALONE_RUNNERS = frozenset({
-    "pytest",
-    "vitest",
-    "jest",
-    "ruff",
-    "mypy",
-    "eslint",
-    "tsc",
-    "uvicorn",
-    "vite",
-})
-_ALLOWLISTED_JS_SUBCOMMANDS = frozenset({
-    "run",
-    "test",
-    "start",
-    "dev",
-    "build",
-    "lint",
-    "typecheck",
-    "check",
-    "preview",
-    "serve",
-    "ci",
-    "install",
-    "add",
-    "update",
-    "audit",
-    "outdated",
-    "list",
-    "ls",
-    "info",
-    "view",
-    "version",
-})
-_ALLOWLISTED_CARGO_SUBCOMMANDS = frozenset({
-    "build",
-    "check",
-    "test",
-    "clippy",
-    "fmt",
-    "doc",
-    "bench",
-    "run",
-    "clean",
-    "metadata",
-    "tree",
-    "update",
-    "fetch",
-    "verify-project",
-})
-_ALLOWLISTED_SAFE_GIT_SUBCOMMANDS = frozenset({
-    "status",
-    "diff",
-    "log",
-    "branch",
-    "show",
-    "rev-parse",
-    "ls-files",
-    "remote",
-    "tag",
-    "blame",
-    "shortlog",
-    "describe",
-    "grep",
-    "fetch",
-    "add",
-    "commit",
-    "switch",
-    "stash",
-})
-_ALLOWLISTED_PYTHON_MODULES = frozenset({
-    "unittest",
-    "pytest",
-    "venv",
-})
+_ALLOWLISTED_STANDALONE_RUNNERS = frozenset(
+    {
+        "pytest",
+        "vitest",
+        "jest",
+        "ruff",
+        "mypy",
+        "eslint",
+        "tsc",
+        "uvicorn",
+        "vite",
+    }
+)
+_ALLOWLISTED_JS_SUBCOMMANDS = frozenset(
+    {
+        "run",
+        "test",
+        "start",
+        "dev",
+        "build",
+        "lint",
+        "typecheck",
+        "check",
+        "preview",
+        "serve",
+        "ci",
+        "install",
+        "add",
+        "update",
+        "audit",
+        "outdated",
+        "list",
+        "ls",
+        "info",
+        "view",
+        "version",
+    }
+)
+_ALLOWLISTED_CARGO_SUBCOMMANDS = frozenset(
+    {
+        "build",
+        "check",
+        "test",
+        "clippy",
+        "fmt",
+        "doc",
+        "bench",
+        "run",
+        "clean",
+        "metadata",
+        "tree",
+        "update",
+        "fetch",
+        "verify-project",
+    }
+)
+_ALLOWLISTED_SAFE_GIT_SUBCOMMANDS = frozenset(
+    {
+        "status",
+        "diff",
+        "log",
+        "branch",
+        "show",
+        "rev-parse",
+        "ls-files",
+        "remote",
+        "tag",
+        "blame",
+        "shortlog",
+        "describe",
+        "grep",
+        "fetch",
+        "add",
+        "commit",
+        "switch",
+        "stash",
+    }
+)
+_ALLOWLISTED_PYTHON_MODULES = frozenset(
+    {
+        "unittest",
+        "pytest",
+        "venv",
+    }
+)
 _SAFE_SCRIPT_TOKEN_RE = re.compile(r"^[a-z0-9][a-z0-9:._-]*$")
 
 
@@ -691,7 +888,9 @@ def allow_prefix_for_session(
     return pref
 
 
-def is_session_allowed(shell_kind: str, command: str, cwd: Optional[str] = None) -> bool:
+def is_session_allowed(
+    shell_kind: str, command: str, cwd: Optional[str] = None
+) -> bool:
     """Checks if a safe, non-chained command matches a user-approved prefix for the workspace."""
     _ = shell_kind
     pref = extract_permission_prefix(command)
@@ -721,7 +920,9 @@ def is_dev_server_command(command: str) -> bool:
     return bool(_DEV_SERVER_RE.search(canonical))
 
 
-def assess_terminal_command(shell_kind: str, command: str, cwd: Optional[str] = None) -> Tuple[str, str]:
+def assess_terminal_command(
+    shell_kind: str, command: str, cwd: Optional[str] = None
+) -> Tuple[str, str]:
     """Returns ('blocked'|'readonly'|'session_allowed'|'confirm_required', reason)."""
     raw_cmd = command if isinstance(command, str) else ""
     cmd = raw_cmd.strip()
@@ -729,7 +930,10 @@ def assess_terminal_command(shell_kind: str, command: str, cwd: Optional[str] = 
         return "blocked", "Empty terminal command."
     for pat in _CATASTROPHIC_PATTERNS:
         if pat.search(raw_cmd):
-            return "blocked", f"Blocked unsafe system or credential-extraction command pattern ({pat.pattern[:48]})."
+            return (
+                "blocked",
+                f"Blocked unsafe system or credential-extraction command pattern ({pat.pattern[:48]}).",
+            )
 
     is_ps = (shell_kind or "").lower() == "powershell"
     parsed = _parse_terminal_command(raw_cmd, allow_pipes=is_ps)
@@ -748,7 +952,7 @@ def assess_terminal_command(shell_kind: str, command: str, cwd: Optional[str] = 
                 canonical == p
                 or (
                     canonical.startswith(p + " ")
-                    and bool(_SAFE_CMD_ARGS_RE.fullmatch(canonical[len(p):]))
+                    and bool(_SAFE_CMD_ARGS_RE.fullmatch(canonical[len(p) :]))
                 )
                 for p in _SAFE_CMD_EXACT_PREFIXES
             )
@@ -756,15 +960,28 @@ def assess_terminal_command(shell_kind: str, command: str, cwd: Optional[str] = 
             return "readonly", "Allowlisted read-only diagnostic command."
         if _is_safe_git_readonly_command(raw_cmd):
             return "readonly", "Allowlisted read-only git diagnostic command."
-        if is_ps and not has_quotes and _is_safe_ps_readonly_stage(stage0, is_first=True):
+        if (
+            is_ps
+            and not has_quotes
+            and _is_safe_ps_readonly_stage(stage0, is_first=True)
+        ):
             return "readonly", "Read-only PowerShell Get-* cmdlet."
         if is_session_allowed(shell_kind, raw_cmd, cwd=cwd):
             return "session_allowed", "Approved for this workspace session."
-    elif is_ps and not has_quotes and _is_safe_ps_readonly_stage(parsed.stages[0], is_first=True):
-        if all(_is_safe_ps_readonly_stage(st, is_first=False) for st in parsed.stages[1:]):
+    elif (
+        is_ps
+        and not has_quotes
+        and _is_safe_ps_readonly_stage(parsed.stages[0], is_first=True)
+    ):
+        if all(
+            _is_safe_ps_readonly_stage(st, is_first=False) for st in parsed.stages[1:]
+        ):
             return "readonly", "Read-only PowerShell inspection pipeline."
 
-    return "confirm_required", "Mutating or general terminal execution requires user approval."
+    return (
+        "confirm_required",
+        "Mutating or general terminal execution requires user approval.",
+    )
 
 
 def start_dev_server_task(
@@ -788,12 +1005,26 @@ def start_dev_server_task(
             "reason": reason,
         }
 
-    work_dir = Path(cwd).resolve() if (cwd and Path(cwd).is_dir()) else Path.cwd().resolve()
+    work_dir = (
+        Path(cwd).resolve() if (cwd and Path(cwd).is_dir()) else Path.cwd().resolve()
+    )
     if shell_kind == "cmd":
-        argv = ["cmd.exe", "/d", "/s", "/c", command] if sys.platform == "win32" else ["sh", "-c", command]
+        argv = (
+            ["cmd.exe", "/d", "/s", "/c", command]
+            if sys.platform == "win32"
+            else ["sh", "-c", command]
+        )
     else:
         argv = (
-            ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", command]
+            [
+                "powershell.exe",
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                command,
+            ]
             if sys.platform == "win32"
             else ["pwsh", "-NoProfile", "-NonInteractive", "-Command", command]
         )
@@ -862,7 +1093,9 @@ def start_dev_server_task(
                 return _detect_descendant_listening_url(
                     proc.pid, raw_snapshot, work_dir, probe_timeout=min(2.0, rem)
                 )
-            return _detect_descendant_listening_url(0, raw_snapshot, work_dir, probe_timeout=0.0)
+            return _detect_descendant_listening_url(
+                0, raw_snapshot, work_dir, probe_timeout=0.0
+            )
 
         def _reap_if_exiting() -> Optional[int]:
             rc_now = proc.poll()
@@ -888,7 +1121,9 @@ def start_dev_server_task(
                 break
             if done_evt.is_set():
                 exited_rc = _reap_if_exiting()
-                detected_url = _probe_with_budget("\n".join(snapshot), allow_pid_probe=(exited_rc is None))
+                detected_url = _probe_with_budget(
+                    "\n".join(snapshot), allow_pid_probe=(exited_rc is None)
+                )
                 break
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -901,7 +1136,9 @@ def start_dev_server_task(
                 break
             if done_evt.is_set():
                 exited_rc = _reap_if_exiting()
-                detected_url = _probe_with_budget("\n".join(snapshot), allow_pid_probe=(exited_rc is None))
+                detected_url = _probe_with_budget(
+                    "\n".join(snapshot), allow_pid_probe=(exited_rc is None)
+                )
                 break
             now_ts = time.monotonic()
             should_pid_probe = (
@@ -912,7 +1149,9 @@ def start_dev_server_task(
             )
             if should_pid_probe:
                 pid_probe_attempted = True
-            detected_url = _probe_with_budget("\n".join(snapshot), allow_pid_probe=should_pid_probe)
+            detected_url = _probe_with_budget(
+                "\n".join(snapshot), allow_pid_probe=should_pid_probe
+            )
             if detected_url:
                 break
 
@@ -936,7 +1175,9 @@ def start_dev_server_task(
                         url_state["url"] = detected_url
 
         clean_out = _sanitize_output(raw_out, max_chars=2500)
-        preview_info = inspect_loopback_web_preview(detected_url) if detected_url else {}
+        preview_info = (
+            inspect_loopback_web_preview(detected_url) if detected_url else {}
+        )
 
         if rc is not None and rc != 0:
             t.join(timeout=0.5)
@@ -955,7 +1196,11 @@ def start_dev_server_task(
         server_id = f"srv_{uuid.uuid4().hex[:8]}"
         with _DEV_SERVER_LOCK:
             # Prune exited servers & keep max 4 live handles
-            dead = [k for k, v in _ACTIVE_DEV_SERVERS.items() if v["proc"].poll() is not None]
+            dead = [
+                k
+                for k, v in _ACTIVE_DEV_SERVERS.items()
+                if v["proc"].poll() is not None
+            ]
             for dk in dead:
                 _ACTIVE_DEV_SERVERS.pop(dk, None)
             _ACTIVE_DEV_SERVERS[server_id] = {
@@ -972,7 +1217,11 @@ def start_dev_server_task(
                 "started_at": time.time(),
             }
 
-        url_note = f"\n- **Local URL**: [{detected_url}]({detected_url})" if detected_url else "\n- **Port Check**: Listening port is initializing; click **Check Link / Refresh** or **Open Preview**."
+        url_note = (
+            f"\n- **Local URL**: [{detected_url}]({detected_url})"
+            if detected_url
+            else "\n- **Port Check**: Listening port is initializing; click **Check Link / Refresh** or **Open Preview**."
+        )
         preview_note = (
             f"\n- **Live Page Check**: HTTP {preview_info.get('status_code')} · Title `{preview_info.get('title')}`"
             if preview_info.get("ok")
@@ -989,7 +1238,8 @@ def start_dev_server_task(
             "shell": shell_kind,
             "cwd": str(work_dir),
             "stdout": clean_out,
-            "summary": f"Dev server running (PID {proc.pid})" + (f" at {detected_url}" if detected_url else ""),
+            "summary": f"Dev server running (PID {proc.pid})"
+            + (f" at {detected_url}" if detected_url else ""),
             "markdown": (
                 f"### Dev Server Running (`{command}`)\n\n"
                 f"- **PID**: `{proc.pid}` | **Workspace**: `{work_dir}`{url_note}{preview_note}\n\n"
@@ -1013,10 +1263,14 @@ def get_dev_server_status(server_id: str) -> Dict[str, Any]:
     if server_lock is not None:
         with server_lock:
             snapshot = list(rec.get("lines") or ())
-            captured_url = (url_state.get("url") or "") if isinstance(url_state, dict) else ""
+            captured_url = (
+                (url_state.get("url") or "") if isinstance(url_state, dict) else ""
+            )
     else:
         snapshot = list(rec.get("lines") or ())
-        captured_url = (url_state.get("url") or "") if isinstance(url_state, dict) else ""
+        captured_url = (
+            (url_state.get("url") or "") if isinstance(url_state, dict) else ""
+        )
 
     full_out = "\n".join(snapshot)
     raw_out = "\n".join(snapshot[-25:])
@@ -1047,49 +1301,73 @@ def stop_dev_server(server_id: str) -> Dict[str, Any]:
     with _DEV_SERVER_LOCK:
         rec = _ACTIVE_DEV_SERVERS.pop(server_id, None)
     if not rec:
-        return {"success": False, "error": f"Dev server '{server_id}' not found or already stopped."}
+        return {
+            "success": False,
+            "error": f"Dev server '{server_id}' not found or already stopped.",
+        }
     proc = rec["proc"]
     try:
         if proc.poll() is None:
             if sys.platform == "win32":
                 subprocess.run(
                     ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
-                    **no_window_kwargs({"capture_output": True, "timeout": 6.0, "check": False}),
+                    **no_window_kwargs(
+                        {"capture_output": True, "timeout": 6.0, "check": False}
+                    ),
                 )
                 try:
                     proc.wait(timeout=3.0)
                 except Exception:
-                    _log.debug("dev server wait after taskkill timed out", exc_info=True)
+                    _log.debug(
+                        "dev server wait after taskkill timed out", exc_info=True
+                    )
             else:
                 try:
                     os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
                 except Exception:
-                    _log.debug("dev server killpg SIGTERM failed; falling back to proc.terminate()", exc_info=True)
+                    _log.debug(
+                        "dev server killpg SIGTERM failed; falling back to proc.terminate()",
+                        exc_info=True,
+                    )
                     proc.terminate()
                 try:
                     proc.wait(timeout=3.0)
                 except Exception:
-                    _log.debug("dev server did not exit after SIGTERM; escalating to SIGKILL", exc_info=True)
+                    _log.debug(
+                        "dev server did not exit after SIGTERM; escalating to SIGKILL",
+                        exc_info=True,
+                    )
                     try:
                         os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
                     except Exception:
-                        _log.debug("dev server killpg SIGKILL failed; falling back to proc.kill()", exc_info=True)
+                        _log.debug(
+                            "dev server killpg SIGKILL failed; falling back to proc.kill()",
+                            exc_info=True,
+                        )
                         proc.kill()
                     try:
                         proc.wait(timeout=2.0)
                     except Exception:
-                        _log.debug("dev server wait after SIGKILL timed out", exc_info=True)
+                        _log.debug(
+                            "dev server wait after SIGKILL timed out", exc_info=True
+                        )
         reader_thread = rec.get("reader_thread")
         if isinstance(reader_thread, threading.Thread) and reader_thread.is_alive():
             reader_thread.join(timeout=2.0)
-        return {"success": True, "server_id": server_id, "summary": f"Stopped dev server `{rec['command']}`."}
+        return {
+            "success": True,
+            "server_id": server_id,
+            "summary": f"Stopped dev server `{rec['command']}`.",
+        }
     except Exception as exc:
         return {"success": False, "error": str(exc)}
 
 
 def list_dev_servers() -> List[Dict[str, Any]]:
     with _DEV_SERVER_LOCK:
-        dead = [k for k, v in _ACTIVE_DEV_SERVERS.items() if v["proc"].poll() is not None]
+        dead = [
+            k for k, v in _ACTIVE_DEV_SERVERS.items() if v["proc"].poll() is not None
+        ]
         for dk in dead:
             _ACTIVE_DEV_SERVERS.pop(dk, None)
         records = list(_ACTIVE_DEV_SERVERS.values())
@@ -1150,12 +1428,26 @@ def run_terminal_task(
             approved=True,
         )
 
-    work_dir = Path(cwd).resolve() if (cwd and Path(cwd).is_dir()) else Path.cwd().resolve()
+    work_dir = (
+        Path(cwd).resolve() if (cwd and Path(cwd).is_dir()) else Path.cwd().resolve()
+    )
     if shell_kind == "cmd":
-        argv = ["cmd.exe", "/d", "/s", "/c", command] if sys.platform == "win32" else ["sh", "-c", command]
+        argv = (
+            ["cmd.exe", "/d", "/s", "/c", command]
+            if sys.platform == "win32"
+            else ["sh", "-c", command]
+        )
     else:
         argv = (
-            ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", command]
+            [
+                "powershell.exe",
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                command,
+            ]
             if sys.platform == "win32"
             else ["pwsh", "-NoProfile", "-NonInteractive", "-Command", command]
         )
@@ -1226,24 +1518,55 @@ def detect_terminal_intent(prompt: str) -> Optional[Dict[str, str]]:
     low = raw.lower()
 
     if low.startswith(("/ps ", "/ps\n")):
-        return {"shell": "powershell", "command": raw[len("/ps"):].strip()}
+        return {"shell": "powershell", "command": raw[len("/ps") :].strip()}
     if low.startswith(("/powershell ", "/powershell\n")):
-        return {"shell": "powershell", "command": raw[len("/powershell"):].strip()}
+        return {"shell": "powershell", "command": raw[len("/powershell") :].strip()}
     if low.startswith(("/cmd ", "/cmd\n")):
-        return {"shell": "cmd", "command": raw[len("/cmd"):].strip()}
+        return {"shell": "cmd", "command": raw[len("/cmd") :].strip()}
     if low.startswith(("/terminal ", "/terminal\n")):
-        cmd = raw[len("/terminal"):].strip()
-        return {"shell": "powershell" if "get-" in cmd.lower() else "cmd", "command": cmd}
+        cmd = raw[len("/terminal") :].strip()
+        return {
+            "shell": "powershell" if "get-" in cmd.lower() else "cmd",
+            "command": cmd,
+        }
 
     # Natural language: quoted/backticked command OR direct CLI tool run intent (English + Singlish)
-    if re.search(r"^(?:how\s+to|how\s+do|what\s+is|explain|write\s+(?:a\s+)?(?:python|js|code|script))", low):
+    if re.search(
+        r"^(?:how\s+to|how\s+do|what\s+is|explain|write\s+(?:a\s+)?(?:python|js|code|script))",
+        low,
+    ):
         return None
-    if any(k in low for k in ("powershell", "terminal eke", "terminal eken", "cmd eken", "cmd command")):
-        if any(v in low for v in ("run ", "execute", "run karanna", "execute karanna", "ganna", "balanna", "check", "start")):
+    if any(
+        k in low
+        for k in (
+            "powershell",
+            "terminal eke",
+            "terminal eken",
+            "cmd eken",
+            "cmd command",
+        )
+    ):
+        if any(
+            v in low
+            for v in (
+                "run ",
+                "execute",
+                "run karanna",
+                "execute karanna",
+                "ganna",
+                "balanna",
+                "check",
+                "start",
+            )
+        ):
             m = re.search(r"`([^`]+)`", raw) or re.search(r"[\"']([^\"']+)[\"']", raw)
             if m:
                 cmd_txt = m.group(1).strip()
-                sh = "powershell" if ("powershell" in low or "get-" in cmd_txt.lower()) else "cmd"
+                sh = (
+                    "powershell"
+                    if ("powershell" in low or "get-" in cmd_txt.lower())
+                    else "cmd"
+                )
                 return {"shell": sh, "command": cmd_txt}
 
     # Explicit project test/dev CLI runs like "npm run dev run karanna", "run pytest", "start npm run dev"
@@ -1252,12 +1575,16 @@ def detect_terminal_intent(prompt: str) -> Optional[Dict[str, str]]:
         raw,
         re.IGNORECASE,
     )
-    if cli_m and re.search(r"\b(?:run|execute|start|test|karanna|karamu|ganna|balanna)\b", low):
+    if cli_m and re.search(
+        r"\b(?:run|execute|start|test|karanna|karamu|ganna|balanna)\b", low
+    ):
         return {"shell": "powershell", "command": cli_m.group(1).strip()}
     return None
 
 
-def extract_proposed_terminal_command(reply_text: str, has_project: bool = False) -> Tuple[str, Optional[Dict[str, str]]]:
+def extract_proposed_terminal_command(
+    reply_text: str, has_project: bool = False
+) -> Tuple[str, Optional[Dict[str, str]]]:
     """Parses and strips <propose_terminal> tags (or explicit workspace run directives) safely."""
     clean = str(reply_text or "")
     tag_re = re.compile(

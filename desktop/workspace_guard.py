@@ -36,7 +36,9 @@ def validate_path_syntax(path_str: str) -> Optional[str]:
         return "Control characters rejected in path."
     if ingest.has_ads_colon(path_str):
         return "Alternate data stream path rejected."
-    norm_parts = [pt for pt in path_str.replace("\\", "/").split("/") if pt not in ("", ".")]
+    norm_parts = [
+        pt for pt in path_str.replace("\\", "/").split("/") if pt not in ("", ".")
+    ]
     for pt in norm_parts:
         # Skip Windows drive prefix like "C:"
         if len(pt) == 2 and pt[1] == ":" and pt[0].isalpha():
@@ -79,7 +81,9 @@ def has_symlink_component(target: Path, root: Optional[Path] = None) -> bool:
         except ValueError:
             # Try against non-resolved root
             try:
-                rel_parts = raw_norm.relative_to(Path(os.path.normpath(str(root)))).parts
+                rel_parts = raw_norm.relative_to(
+                    Path(os.path.normpath(str(root)))
+                ).parts
             except ValueError:
                 return False
         cur = root_res
@@ -130,7 +134,9 @@ def collect_registered_workspace_roots(
             expanded = Path(os.path.expanduser(raw))
             if not expanded.is_absolute():
                 continue
-            if os.path.lexists(str(expanded)) and ingest._is_symlink_or_reparse(str(expanded)):
+            if os.path.lexists(str(expanded)) and ingest._is_symlink_or_reparse(
+                str(expanded)
+            ):
                 continue
             resolved = expanded.resolve()
             if not resolved.is_dir():
@@ -178,9 +184,15 @@ def resolve_registered_workspace(
             break
 
     if matched_root is None:
-        return None, 403, "Access denied: path is outside registered project workspaces and connected folders."
+        return (
+            None,
+            403,
+            "Access denied: path is outside registered project workspaces and connected folders.",
+        )
 
-    if has_symlink_component(raw_path, root=matched_root) or has_symlink_component(resolved, root=matched_root):
+    if has_symlink_component(raw_path, root=matched_root) or has_symlink_component(
+        resolved, root=matched_root
+    ):
         return None, 403, "Symlink or junction component rejected inside workspace."
 
     if require_existing_dir and not resolved.is_dir():

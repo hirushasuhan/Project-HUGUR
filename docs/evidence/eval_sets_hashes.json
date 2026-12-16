@@ -3,16 +3,16 @@
   "frozen_date": "2026-10-07",
   "file_hashes_sha256": {
     "research/eval_sets/coding_tasks.json": "df026a8b472c3eb2af8103c21e6f3b53db7baddca54df8b85826e7b274c9a56e",
-    "research/eval_sets/hidden_tests/test_coding_tasks.py": "63e1e839ca4715e7bee944f1e3e3f528a3bef4a38c0d654a147599474369f1b1",
+    "research/eval_sets/hidden_tests/test_coding_tasks.py": "a79361f55f9501307278123be8bcf86e46402801f5438aabfb4d13310d04a8c7",
     "research/eval_sets/singlish_prompts.json": "b502c1ef8930402c76a2b5a148079630120f7e13171111942aea35559139afb4",
     "research/eval_sets/doc_analysis_tasks.json": "cc320004121f76ca84222611a33bda0b1f89d9853b4199c94fdc1c1384ee2cbd",
     "research/eval_sets/router_golden_vectors.json": "69f885ec8f332e20176378c65b0b458961c8b8de0993396950d6c3572b1195bd",
     "research/eval_sets/coding_tasks_singlish.json": "0dac2393a659d9a6b32899ffb96ded361c6d9ea02e7c2111939a40295e63dc69",
     "research/eval_sets/coding_tasks_holdout.json": "2ee27e0769ad2af6f45b4a9f8774835f6e54e836ade51da7b45b8e86c979733b",
     "research/eval_sets/coding_tasks_holdout_singlish.json": "f2c1c0b322fff045b9941c05dfd083acb2e5b553d10339289e5c0449a364e340",
-    "research/eval_sets/hidden_tests/test_coding_tasks_holdout.py": "6b21096fb142ed8971327b3299468cef71ea239596bf34cdd90d8f370f9b7a59",
-    "research/eval_sets/mutants.py": "aec0e86dad6a5b096d08f226819ed7886470298b27906c685edab25cf721bec5",
-    "research/eval_sets/mutants_holdout.py": "ce159eb6f51bce4c7d9c1b28f6556f196f4797929db6f0052c81ca25e549103b",
+    "research/eval_sets/hidden_tests/test_coding_tasks_holdout.py": "e83143422a23a4e95a4e64ea9333f53eb7e7929526463e5b0a064e3f37625285",
+    "research/eval_sets/mutants.py": "ffd6a9d29e14e78d54523b258fae8a710116f162bbe2c4904aafa54bf3b2f96e",
+    "research/eval_sets/mutants_holdout.py": "643fb3dea30fa7a625d374f9cbe6d929bf5d72213d319a625cbdc2421f77d8d6",
     "research/eval_sets/analyze_docs_questions.json": "0ba352dcbfe2aba865ddc45cc32ee51f3dcfbd9a08eb507bc9daec4256400801",
     "research/eval_sets/singlish_quality_gate.json": "c9e373a9680dd9dbb0afe91724e7259a4bd03f2386310fa604b813443475f195"
   }

@@ -11,7 +11,6 @@ mechanics directly into HUGUR AI's `ParaMemoryStore` and `WorkspaceGraphBridge`:
 
 from __future__ import annotations
 
-import datetime
 import json
 import os
 import re
@@ -20,7 +19,7 @@ import time
 import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Set
 
 if __package__ == "research":
     from research import ingest
@@ -41,7 +40,9 @@ _OVERRIDE_RE = re.compile(
 )
 
 
-def compute_decay_factor(age_days: float, half_life_days: float = HALF_LIFE_DAYS) -> float:
+def compute_decay_factor(
+    age_days: float, half_life_days: float = HALF_LIFE_DAYS
+) -> float:
     """Exponential time decay matching `graphify/reflect.py` (30-day half-life)."""
     if age_days <= 0.0:
         return 1.0
@@ -69,7 +70,7 @@ def _sanitize_reflection_text(text: str, max_len: int = 800) -> str:
 @dataclass
 class ReflectionRecord:
     record_id: str
-    outcome: str                     # "useful" | "dead_end" | "corrected"
+    outcome: str  # "useful" | "dead_end" | "corrected"
     note: str
     code_node_ids: List[str] = field(default_factory=list)
     community_ids: List[int] = field(default_factory=list)
@@ -81,7 +82,9 @@ class ReflectionRecord:
 
     def effective_weight(self, now: Optional[float] = None) -> float:
         ref_ts = now if now is not None else time.time()
-        age_days = max(0.0, (ref_ts - float(self.updated_at or self.created_at)) / 86400.0)
+        age_days = max(
+            0.0, (ref_ts - float(self.updated_at or self.created_at)) / 86400.0
+        )
         return round(float(self.corroborations) * compute_decay_factor(age_days), 4)
 
     def to_dict(self) -> Dict[str, Any]:
@@ -104,11 +107,13 @@ class ReflectionStore:
             raise ValueError("Refusing symlink/reparse graph reflection directory.")
 
     def _load(self) -> None:
-        if not self.sidecar_path.is_file() or ingest._is_symlink_or_reparse(str(self.sidecar_path)):
+        if not self.sidecar_path.is_file() or ingest._is_symlink_or_reparse(
+            str(self.sidecar_path)
+        ):
             return
         try:
             data = json.loads(self.sidecar_path.read_text(encoding="utf-8"))
-            for raw in (data.get("records") or []):
+            for raw in data.get("records") or []:
                 if not isinstance(raw, dict):
                     continue
                 rid = str(raw.get("record_id") or "").strip()
@@ -143,9 +148,13 @@ class ReflectionStore:
         raw_json = json.dumps(payload, indent=2, ensure_ascii=False)
         secret_hit = ingest.scan_secret_content(raw_json)
         if secret_hit:
-            raise ValueError(f"Blocked secret-bearing reflection persistence ({secret_hit}).")
+            raise ValueError(
+                f"Blocked secret-bearing reflection persistence ({secret_hit})."
+            )
         with _REFLECT_LOCK:
-            tmp = self.sidecar_path.with_name(f".{self.sidecar_path.name}.{uuid.uuid4().hex[:8]}.tmp")
+            tmp = self.sidecar_path.with_name(
+                f".{self.sidecar_path.name}.{uuid.uuid4().hex[:8]}.tmp"
+            )
             tmp.write_text(raw_json, encoding="utf-8")
             os.replace(tmp, self.sidecar_path)
             self._write_lessons_md()
@@ -159,18 +168,30 @@ class ReflectionStore:
             "",
         ]
         active = sorted(
-            (r for r in self.records.values() if r.effective_weight(now) >= MIN_EFFECTIVE_WEIGHT),
+            (
+                r
+                for r in self.records.values()
+                if r.effective_weight(now) >= MIN_EFFECTIVE_WEIGHT
+            ),
             key=lambda r: (1 if r.preferred else 0, r.effective_weight(now)),
             reverse=True,
         )
         for rec in active[:60]:
-            badge = "DEAD END" if rec.outcome == "dead_end" else ("[Preferred]" if rec.preferred else rec.outcome.upper())
-            nodes_str = ", ".join(f"`{n}`" for n in rec.code_node_ids[:4]) or "workspace"
+            badge = (
+                "DEAD END"
+                if rec.outcome == "dead_end"
+                else ("[Preferred]" if rec.preferred else rec.outcome.upper())
+            )
+            nodes_str = (
+                ", ".join(f"`{n}`" for n in rec.code_node_ids[:4]) or "workspace"
+            )
             lines.append(
                 f"- **{badge}** (weight={rec.effective_weight(now):.2f}, n={rec.corroborations}, role={rec.author_role}) [{nodes_str}]: {rec.note}"
             )
         content = "\n".join(lines) + "\n"
-        tmp = self.lessons_path.with_name(f".{self.lessons_path.name}.{uuid.uuid4().hex[:8]}.tmp")
+        tmp = self.lessons_path.with_name(
+            f".{self.lessons_path.name}.{uuid.uuid4().hex[:8]}.tmp"
+        )
         tmp.write_text(content, encoding="utf-8")
         os.replace(tmp, self.lessons_path)
 
@@ -184,9 +205,13 @@ class ReflectionStore:
     ) -> ReflectionRecord:
         kind = str(outcome or "").strip().lower()
         if kind not in OUTCOME_TYPES:
-            raise ValueError(f"Unsupported reflection outcome '{outcome}'. Expected one of {sorted(OUTCOME_TYPES)}.")
+            raise ValueError(
+                f"Unsupported reflection outcome '{outcome}'. Expected one of {sorted(OUTCOME_TYPES)}."
+            )
         safe_note = _sanitize_reflection_text(note, max_len=800)
-        nodes = sorted({str(n).strip() for n in (code_node_ids or ()) if str(n).strip()})[:12]
+        nodes = sorted(
+            {str(n).strip() for n in (code_node_ids or ()) if str(n).strip()}
+        )[:12]
         comms = sorted({int(c) for c in (community_ids or ())})[:6]
         now = time.time()
 
@@ -198,7 +223,10 @@ class ReflectionStore:
                 if rec_norm == norm_key or (norm_key and norm_key in rec_norm):
                     rec.corroborations += 1
                     rec.updated_at = now
-                    rec.preferred = rec.corroborations >= MIN_CORROBORATION and rec.outcome in ("useful", "corrected")
+                    rec.preferred = (
+                        rec.corroborations >= MIN_CORROBORATION
+                        and rec.outcome in ("useful", "corrected")
+                    )
                     self._persist()
                     return rec
 
@@ -248,11 +276,19 @@ class ReflectionStore:
         """Maps node_id -> compact warning/preferred annotations for GraphQueryPack rendering."""
         ref_ts = now if now is not None else time.time()
         overlay: Dict[str, List[str]] = {}
-        for rec in sorted(self.records.values(), key=lambda r: r.effective_weight(ref_ts), reverse=True):
+        for rec in sorted(
+            self.records.values(),
+            key=lambda r: r.effective_weight(ref_ts),
+            reverse=True,
+        ):
             w = rec.effective_weight(ref_ts)
             if w < MIN_EFFECTIVE_WEIGHT:
                 continue
-            tag = "DEAD END" if rec.outcome == "dead_end" else ("Preferred" if rec.preferred else rec.outcome.upper())
+            tag = (
+                "DEAD END"
+                if rec.outcome == "dead_end"
+                else ("Preferred" if rec.preferred else rec.outcome.upper())
+            )
             line = f"[{tag} w={w:.2f}] {rec.note[:140]}"
             for nid in rec.code_node_ids:
                 if known_node_ids is not None and nid not in known_node_ids:
@@ -262,7 +298,9 @@ class ReflectionStore:
                     bucket.append(line)
         return overlay
 
-    def sync_to_para_store(self, para_store: Optional[ParaMemoryStore] = None, max_items: int = 8) -> int:
+    def sync_to_para_store(
+        self, para_store: Optional[ParaMemoryStore] = None, max_items: int = 8
+    ) -> int:
         """Promotes top corroborated lessons and recurring dead-end warnings to PARA tacit MEMORY.md."""
         store = para_store or ParaMemoryStore()
         now = time.time()
@@ -278,9 +316,16 @@ class ReflectionStore:
         )[:max_items]
         synced = 0
         for rec in candidates:
-            prefix = "Avoid dead-end" if rec.outcome == "dead_end" else "Preferred pattern"
+            prefix = (
+                "Avoid dead-end" if rec.outcome == "dead_end" else "Preferred pattern"
+            )
             target = ", ".join(rec.code_node_ids[:2]) or "workspace"
-            res = store.save_entry("tacit", "graphify", f"{prefix} ({target}): {rec.note}", author_role=rec.author_role)
+            res = store.save_entry(
+                "tacit",
+                "graphify",
+                f"{prefix} ({target}): {rec.note}",
+                author_role=rec.author_role,
+            )
             if res.get("success"):
                 synced += 1
         return synced

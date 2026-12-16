@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import shutil
 import struct
 import subprocess
@@ -32,19 +31,18 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from packaging.build_launcher import build_launcher, verify_launcher_pe
-from packaging.build_payload import (
-    DEFAULT_PLATFORM,
+from packaging.build_launcher import build_launcher, verify_launcher_pe  # noqa: E402
+from packaging.build_payload import (  # noqa: E402
     DEFAULT_TAG,
     PINNED_PYTHON_VERSION,
+    PINNED_PYTHON_ZIP_CHECKED_ON,
     PINNED_PYTHON_ZIP_SHA256,
     PINNED_PYTHON_ZIP_URL,
-    PINNED_PYTHON_ZIP_CHECKED_ON,
     PayloadBuildError,
     build_payload,
     sha256_file,
 )
-from packaging.build_portable_zip import (
+from packaging.build_portable_zip import (  # noqa: E402
     ZipSecurityError,
     build_portable_zip,
     create_deterministic_zip,
@@ -62,7 +60,9 @@ def _make_ephemeral_signer(tmp_dir: Path, repo_root: Path) -> Tuple[bytes, Path]
     """Generate an ephemeral Ed25519 test keypair and trust.json for end-to-end verification tests."""
     secret = os.urandom(32)
     pub_hex = ed25519_ref.secret_to_public(secret).hex()
-    prod_trust = json.loads((repo_root / "research" / "trust.json").read_text(encoding="utf-8"))
+    prod_trust = json.loads(
+        (repo_root / "research" / "trust.json").read_text(encoding="utf-8")
+    )
     test_trust = {
         "keys": [{"id": "test-rel-1", "public_hex": pub_hex, "revoked": False}],
         "constitution_sha256": prod_trust["constitution_sha256"],
@@ -188,7 +188,9 @@ class TestLauncherAndZipP2(unittest.TestCase):
             )
         cls.signed_core_binary = signed_target / "release" / "pai-core.exe"
         if not cls.signed_core_binary.is_file():
-            raise RuntimeError(f"Expected test-trust binary at {cls.signed_core_binary}")
+            raise RuntimeError(
+                f"Expected test-trust binary at {cls.signed_core_binary}"
+            )
         cls.signed_core_sha256 = sha256_file(cls.signed_core_binary)
 
     @classmethod
@@ -212,7 +214,10 @@ class TestLauncherAndZipP2(unittest.TestCase):
         embed_zip = None
         allow_unpinned = False
         if with_embedded_python:
-            official_zip = Path(tempfile.gettempdir()) / f"python-{PINNED_PYTHON_VERSION}-embed-amd64.zip"
+            official_zip = (
+                Path(tempfile.gettempdir())
+                / f"python-{PINNED_PYTHON_VERSION}-embed-amd64.zip"
+            )
             if official_zip.is_file():
                 embed_zip = official_zip
             else:
@@ -234,7 +239,9 @@ class TestLauncherAndZipP2(unittest.TestCase):
                         if cand.is_file():
                             shutil.copy2(cand, embed_dir / dll_name)
                             break
-                (embed_dir / f"python{ver_tag}._pth").write_text(".\n..\\research\n", encoding="utf-8")
+                (embed_dir / f"python{ver_tag}._pth").write_text(
+                    ".\n..\\research\n", encoding="utf-8"
+                )
                 allow_unpinned = True
 
         build_payload(
@@ -250,7 +257,9 @@ class TestLauncherAndZipP2(unittest.TestCase):
             extra_files={
                 "install.bat": self.repo_root / "packaging" / "install.bat",
                 "uninstall.bat": self.repo_root / "packaging" / "uninstall.bat",
-                "tools/update_path.ps1": self.repo_root / "packaging" / "update_path.ps1",
+                "tools/update_path.ps1": self.repo_root
+                / "packaging"
+                / "update_path.ps1",
             },
         )
         if sign_manifest:
@@ -266,7 +275,9 @@ class TestLauncherAndZipP2(unittest.TestCase):
             "sha256": sha256_file(target),
             "size": target.stat().st_size,
         }
-        manifest_p.write_text(json.dumps(doc, indent=2, sort_keys=True), encoding="utf-8")
+        manifest_p.write_text(
+            json.dumps(doc, indent=2, sort_keys=True), encoding="utf-8"
+        )
         _sign_manifest_dir(inst, self.test_secret)
 
     def test_01_launcher_pe_properties_and_hardening(self) -> None:
@@ -290,16 +301,25 @@ class TestLauncherAndZipP2(unittest.TestCase):
         inst = self._setup_test_install(with_embedded_python=False)
         pai_exe = inst / "bin" / "pai.exe"
 
-        proc_ver = subprocess.run([str(pai_exe), "--version"], capture_output=True, text=True)
-        self.assertEqual(proc_ver.returncode, 0, f"pai --version failed: {proc_ver.stderr}")
+        proc_ver = subprocess.run(
+            [str(pai_exe), "--version"], capture_output=True, text=True
+        )
+        self.assertEqual(
+            proc_ver.returncode, 0, f"pai --version failed: {proc_ver.stderr}"
+        )
         self.assertEqual(proc_ver.stdout.strip(), f"pai {DEFAULT_TAG}")
 
         proc_v = subprocess.run([str(pai_exe), "-v"], capture_output=True, text=True)
         self.assertEqual(proc_v.returncode, 0, f"pai -v failed: {proc_v.stderr}")
         self.assertEqual(proc_v.stdout.strip(), f"pai {DEFAULT_TAG}")
 
-    def _assert_doctor_success_or_ram_admission(self, proc: subprocess.CompletedProcess) -> dict:
-        self.assertTrue(proc.stdout.strip(), f"pai doctor returned empty stdout. stderr: {proc.stderr}")
+    def _assert_doctor_success_or_ram_admission(
+        self, proc: subprocess.CompletedProcess
+    ) -> dict:
+        self.assertTrue(
+            proc.stdout.strip(),
+            f"pai doctor returned empty stdout. stderr: {proc.stderr}",
+        )
         data = json.loads(proc.stdout)
         if proc.returncode != 0:
             checks = data.get("checks", [])
@@ -307,7 +327,11 @@ class TestLauncherAndZipP2(unittest.TestCase):
             if failing and all(c.get("check") == "ram_admission" for c in failing):
                 pass
             else:
-                self.assertEqual(proc.returncode, 0, f"pai doctor failed:\nstdout: {proc.stdout}\nstderr: {proc.stderr}")
+                self.assertEqual(
+                    proc.returncode,
+                    0,
+                    f"pai doctor failed:\nstdout: {proc.stdout}\nstderr: {proc.stderr}",
+                )
         return data
 
     def test_03_launcher_subcommand_forwarding(self) -> None:
@@ -339,7 +363,9 @@ class TestLauncherAndZipP2(unittest.TestCase):
 
         user_work_dir = Path(self.tmp_dir) / "user_work_dir"
         user_work_dir.mkdir(parents=True, exist_ok=True)
-        (user_work_dir / "my_note.txt").write_text("Hello User Workspace", encoding="utf-8")
+        (user_work_dir / "my_note.txt").write_text(
+            "Hello User Workspace", encoding="utf-8"
+        )
 
         # Create a test probe inside research/ that dumps cwd and argv
         probe_py = inst / "research" / "test_probe_cwd.py"
@@ -354,7 +380,9 @@ class TestLauncherAndZipP2(unittest.TestCase):
         )
 
         orig_pai_py = (inst / "research" / "pai.py").read_bytes()
-        (inst / "research" / "pai.py").write_text("import test_probe_cwd\n", encoding="utf-8")
+        (inst / "research" / "pai.py").write_text(
+            "import test_probe_cwd\n", encoding="utf-8"
+        )
         self._update_manifest_entry_and_resign(inst, "research/pai.py")
 
         env = os.environ.copy()
@@ -369,13 +397,18 @@ class TestLauncherAndZipP2(unittest.TestCase):
 
         try:
             cmd = [str(pai_exe)] + test_args
-            proc = subprocess.run(cmd, cwd=str(user_work_dir), capture_output=True, text=True, env=env)
+            proc = subprocess.run(
+                cmd, cwd=str(user_work_dir), capture_output=True, text=True, env=env
+            )
             self.assertEqual(proc.returncode, 0, f"Probe run failed: {proc.stderr}")
             res = json.loads(proc.stdout)
 
             # Assert working directory is caller's working directory, NOT install_root
             self.assertEqual(Path(res["cwd"]).resolve(), user_work_dir.resolve())
-            self.assertTrue(res["relative_file_exists"], "Relative file in caller working dir must resolve")
+            self.assertTrue(
+                res["relative_file_exists"],
+                "Relative file in caller working dir must resolve",
+            )
             # Assert all arguments, spaces, and quotes were preserved verbatim
             self.assertEqual(res["argv"], test_args)
         finally:
@@ -413,11 +446,15 @@ class TestLauncherAndZipP2(unittest.TestCase):
         )
 
         orig_pai_py = (inst / "research" / "pai.py").read_bytes()
-        (inst / "research" / "pai.py").write_text("import test_probe_env\n", encoding="utf-8")
+        (inst / "research" / "pai.py").write_text(
+            "import test_probe_env\n", encoding="utf-8"
+        )
         self._update_manifest_entry_and_resign(inst, "research/pai.py")
 
         try:
-            proc = subprocess.run([str(pai_exe)], capture_output=True, text=True, env=poison_env)
+            proc = subprocess.run(
+                [str(pai_exe)], capture_output=True, text=True, env=poison_env
+            )
             self.assertEqual(proc.returncode, 0, f"Probe run failed: {proc.stderr}")
             env_seen = json.loads(proc.stdout)
 
@@ -426,9 +463,13 @@ class TestLauncherAndZipP2(unittest.TestCase):
             self.assertIsNone(env_seen["PYTHONSTARTUP"])
 
             expected_core_bin = (inst / "bin" / "pai-core.exe").resolve()
-            self.assertEqual(Path(env_seen["PAI_CORE_BIN"]).resolve(), expected_core_bin)
+            self.assertEqual(
+                Path(env_seen["PAI_CORE_BIN"]).resolve(), expected_core_bin
+            )
             self.assertEqual(env_seen["PAI_CORE_SHA256"], self.signed_core_sha256)
-            self.assertEqual(Path(env_seen["PAI_INSTALL_DIR"]).resolve(), inst.resolve())
+            self.assertEqual(
+                Path(env_seen["PAI_INSTALL_DIR"]).resolve(), inst.resolve()
+            )
         finally:
             (inst / "research" / "pai.py").write_bytes(orig_pai_py)
             probe_py.unlink(missing_ok=True)
@@ -445,7 +486,12 @@ class TestLauncherAndZipP2(unittest.TestCase):
         env.pop("PAI_ALLOW_SYSTEM_PYTHON", None)
         env["PAI_DIR"] = str(self.isolated_pai_dir)
 
-        proc = subprocess.run([str(pai_exe), "doctor", "--skip-smoke", "--json"], capture_output=True, text=True, env=env)
+        proc = subprocess.run(
+            [str(pai_exe), "doctor", "--skip-smoke", "--json"],
+            capture_output=True,
+            text=True,
+            env=env,
+        )
         data = self._assert_doctor_success_or_ram_admission(proc)
         self.assertIn("telemetry", data)
 
@@ -460,7 +506,9 @@ class TestLauncherAndZipP2(unittest.TestCase):
         env = os.environ.copy()
         env.pop("PAI_ALLOW_SYSTEM_PYTHON", None)
 
-        proc = subprocess.run([str(pai_exe), "doctor"], capture_output=True, text=True, env=env)
+        proc = subprocess.run(
+            [str(pai_exe), "doctor"], capture_output=True, text=True, env=env
+        )
         self.assertEqual(proc.returncode, 1)
         self.assertIn("Embedded Python runtime not found", proc.stderr)
         self.assertIn("PAI_ALLOW_SYSTEM_PYTHON=1", proc.stderr)
@@ -477,7 +525,12 @@ class TestLauncherAndZipP2(unittest.TestCase):
         env["PAI_ALLOW_SYSTEM_PYTHON"] = "1"
         env["PAI_DIR"] = str(self.isolated_pai_dir)
 
-        proc = subprocess.run([str(pai_exe), "doctor", "--skip-smoke", "--json"], capture_output=True, text=True, env=env)
+        proc = subprocess.run(
+            [str(pai_exe), "doctor", "--skip-smoke", "--json"],
+            capture_output=True,
+            text=True,
+            env=env,
+        )
         data = self._assert_doctor_success_or_ram_admission(proc)
         self.assertIn("telemetry", data)
 
@@ -516,17 +569,27 @@ class TestLauncherAndZipP2(unittest.TestCase):
 
         env = os.environ.copy()
         env["PAI_DIR"] = str(self.isolated_pai_dir)
-        proc_unsigned = subprocess.run([str(pai_exe), "--version"], capture_output=True, text=True, env=env)
-        self.assertEqual(proc_unsigned.returncode, 1, "Unsigned/modified manifest must fail closed")
+        proc_unsigned = subprocess.run(
+            [str(pai_exe), "--version"], capture_output=True, text=True, env=env
+        )
+        self.assertEqual(
+            proc_unsigned.returncode, 1, "Unsigned/modified manifest must fail closed"
+        )
 
         # 2. When validly signed, launcher ignores decoy and locates the real core binary hash in "files"
         _sign_manifest_dir(inst, self.test_secret)
-        proc_decoy = subprocess.run([str(pai_exe), "--version"], capture_output=True, text=True, env=env)
-        self.assertEqual(proc_decoy.returncode, 0, f"Signed decoy test failed: {proc_decoy.stderr}")
+        proc_decoy = subprocess.run(
+            [str(pai_exe), "--version"], capture_output=True, text=True, env=env
+        )
+        self.assertEqual(
+            proc_decoy.returncode, 0, f"Signed decoy test failed: {proc_decoy.stderr}"
+        )
         self.assertEqual(proc_decoy.stdout.strip(), f"pai {DEFAULT_TAG}")
 
         # 3. Corrupt manifest missing "files" or "bin/pai-core.exe" entirely fails closed even when signed
-        manifest_p.write_text(json.dumps({"format": 1, "invalid": True}), encoding="utf-8")
+        manifest_p.write_text(
+            json.dumps({"format": 1, "invalid": True}), encoding="utf-8"
+        )
         _sign_manifest_dir(inst, self.test_secret)
         proc_corrupt = subprocess.run([str(pai_exe)], capture_output=True, text=True)
         self.assertEqual(proc_corrupt.returncode, 1)
@@ -583,11 +646,23 @@ class TestLauncherAndZipP2(unittest.TestCase):
         self.assertIn("kernel32.dll", dlls_lower)
 
         for dll in dlls_lower:
-            self.assertNotIn("libgcc", dll, f"Prohibited MinGW runtime DLL imported: {dll}")
-            self.assertNotIn("libwinpthread", dll, f"Prohibited pthread DLL imported: {dll}")
-            self.assertNotIn("libstdc++", dll, f"Prohibited C++ runtime DLL imported: {dll}")
-            self.assertNotIn("vcruntime", dll, f"Prohibited non-static MSVC runtime DLL imported: {dll}")
-            self.assertNotIn("msvcp", dll, f"Prohibited C++ runtime DLL imported: {dll}")
+            self.assertNotIn(
+                "libgcc", dll, f"Prohibited MinGW runtime DLL imported: {dll}"
+            )
+            self.assertNotIn(
+                "libwinpthread", dll, f"Prohibited pthread DLL imported: {dll}"
+            )
+            self.assertNotIn(
+                "libstdc++", dll, f"Prohibited C++ runtime DLL imported: {dll}"
+            )
+            self.assertNotIn(
+                "vcruntime",
+                dll,
+                f"Prohibited non-static MSVC runtime DLL imported: {dll}",
+            )
+            self.assertNotIn(
+                "msvcp", dll, f"Prohibited C++ runtime DLL imported: {dll}"
+            )
 
     def test_14_portable_zip_creation_and_audit(self) -> None:
         """Validates that build_portable_zip produces an audited, self-contained zip."""
@@ -663,7 +738,9 @@ class TestLauncherAndZipP2(unittest.TestCase):
 
         # Initialize test subkey with an unexpanded variable (%USERPROFILE%\bin) as REG_EXPAND_SZ
         key_init = winreg.CreateKey(winreg.HKEY_CURRENT_USER, test_reg_subkey)
-        winreg.SetValueEx(key_init, "Path", 0, winreg.REG_EXPAND_SZ, r"%USERPROFILE%\bin;C:\Windows")
+        winreg.SetValueEx(
+            key_init, "Path", 0, winreg.REG_EXPAND_SZ, r"%USERPROFILE%\bin;C:\Windows"
+        )
         winreg.CloseKey(key_init)
 
         try:
@@ -676,8 +753,14 @@ class TestLauncherAndZipP2(unittest.TestCase):
             env["PAI_DIR"] = str(self.isolated_pai_dir)
 
             # 1. Run the real install.bat
-            proc_inst = subprocess.run([str(install_bat)], capture_output=True, text=True, env=env)
-            self.assertEqual(proc_inst.returncode, 0, f"install.bat failed:\n{proc_inst.stderr}\n{proc_inst.stdout}")
+            proc_inst = subprocess.run(
+                [str(install_bat)], capture_output=True, text=True, env=env
+            )
+            self.assertEqual(
+                proc_inst.returncode,
+                0,
+                f"install.bat failed:\n{proc_inst.stderr}\n{proc_inst.stdout}",
+            )
             self.assertIn("Files installed successfully", proc_inst.stdout)
             self.assertTrue((target_install / "bin" / "pai.exe").is_file())
 
@@ -689,22 +772,36 @@ class TestLauncherAndZipP2(unittest.TestCase):
             val, vtype = winreg.QueryValueEx(key_read, "Path")
             winreg.CloseKey(key_read)
 
-            self.assertEqual(vtype, winreg.REG_EXPAND_SZ, "Must preserve REG_EXPAND_SZ registry type")
-            self.assertIn(r"%USERPROFILE%\bin", val, "Must NOT expand %USERPROFILE% into static path")
-            self.assertIn(str(target_install / "bin"), val, "Must include installed bin folder")
+            self.assertEqual(
+                vtype, winreg.REG_EXPAND_SZ, "Must preserve REG_EXPAND_SZ registry type"
+            )
+            self.assertIn(
+                r"%USERPROFILE%\bin",
+                val,
+                "Must NOT expand %USERPROFILE% into static path",
+            )
+            self.assertIn(
+                str(target_install / "bin"), val, "Must include installed bin folder"
+            )
             self.assertIn("Café", val, "Must preserve non-ASCII characters")
             self.assertIn("PAI%100", val, "Must preserve percent signs")
 
             # 3. Idempotency: run install.bat a second time
-            proc_inst_2 = subprocess.run([str(install_bat)], capture_output=True, text=True, env=env)
+            proc_inst_2 = subprocess.run(
+                [str(install_bat)], capture_output=True, text=True, env=env
+            )
             self.assertEqual(proc_inst_2.returncode, 0)
             self.assertIn("is already in User PATH", proc_inst_2.stdout)
 
             # 4. Run uninstall.bat from target
             uninst_bat = target_install / "uninstall.bat"
             self.assertTrue(uninst_bat.is_file())
-            proc_uninst = subprocess.run([str(uninst_bat)], capture_output=True, text=True, env=env)
-            self.assertEqual(proc_uninst.returncode, 0, f"uninstall.bat failed: {proc_uninst.stderr}")
+            proc_uninst = subprocess.run(
+                [str(uninst_bat)], capture_output=True, text=True, env=env
+            )
+            self.assertEqual(
+                proc_uninst.returncode, 0, f"uninstall.bat failed: {proc_uninst.stderr}"
+            )
 
             # Verify Registry PATH after uninstall:
             # - Must still be REG_EXPAND_SZ
@@ -745,11 +842,20 @@ class TestLauncherAndZipP2(unittest.TestCase):
         env["PAI_REG_SUBKEY"] = "PAI_TEST_Unlisted"
         env["PAI_DIR"] = str(self.isolated_pai_dir)
 
-        proc = subprocess.run([str(install_bat)], capture_output=True, text=True, env=env)
-        self.assertNotEqual(proc.returncode, 0, "install.bat must fail closed when unlisted file exists")
+        proc = subprocess.run(
+            [str(install_bat)], capture_output=True, text=True, env=env
+        )
+        self.assertNotEqual(
+            proc.returncode, 0, "install.bat must fail closed when unlisted file exists"
+        )
         normalized_output = " ".join((proc.stdout + proc.stderr).split())
-        self.assertIn("unlisted file in release: unlisted_trojan.exe", normalized_output)
-        self.assertFalse(target_install.exists(), "Target directory must not be created on verification failure")
+        self.assertIn(
+            "unlisted file in release: unlisted_trojan.exe", normalized_output
+        )
+        self.assertFalse(
+            target_install.exists(),
+            "Target directory must not be created on verification failure",
+        )
 
     def test_18_install_swap_failure_rollback(self) -> None:
         """
@@ -773,14 +879,30 @@ class TestLauncherAndZipP2(unittest.TestCase):
         env["PAI_DIR"] = str(self.isolated_pai_dir)
         env["PAI_TEST_FAIL_SWAP_MOVE"] = "1"
 
-        proc = subprocess.run([str(install_bat)], capture_output=True, text=True, env=env)
-        self.assertNotEqual(proc.returncode, 0, "install.bat must return error on swap failure")
+        proc = subprocess.run(
+            [str(install_bat)], capture_output=True, text=True, env=env
+        )
+        self.assertNotEqual(
+            proc.returncode, 0, "install.bat must return error on swap failure"
+        )
         normalized_output = " ".join((proc.stdout + proc.stderr).split())
-        self.assertIn("[ROLLBACK] Restoring previous installation from backup...", normalized_output)
-        self.assertTrue(target_install.exists(), "Target directory must exist after rollback")
-        self.assertTrue(marker_file.is_file(), "Original installation files must be restored")
-        self.assertEqual(marker_file.read_text(encoding="utf-8"), "v1.0.0-existing-canary")
-        self.assertFalse((target_install.parent / (target_install.name + "_backup")).exists(), "Staged backup must be cleanly removed or swapped")
+        self.assertIn(
+            "[ROLLBACK] Restoring previous installation from backup...",
+            normalized_output,
+        )
+        self.assertTrue(
+            target_install.exists(), "Target directory must exist after rollback"
+        )
+        self.assertTrue(
+            marker_file.is_file(), "Original installation files must be restored"
+        )
+        self.assertEqual(
+            marker_file.read_text(encoding="utf-8"), "v1.0.0-existing-canary"
+        )
+        self.assertFalse(
+            (target_install.parent / (target_install.name + "_backup")).exists(),
+            "Staged backup must be cleanly removed or swapped",
+        )
 
     def test_19_hostile_reg_subkey_rejected(self) -> None:
         """
@@ -798,8 +920,12 @@ class TestLauncherAndZipP2(unittest.TestCase):
         env["PAI_REG_SUBKEY"] = r"Software\Microsoft\Windows\CurrentVersion\Run"
         env["PAI_DIR"] = str(self.isolated_pai_dir)
 
-        proc = subprocess.run([str(install_bat)], capture_output=True, text=True, env=env)
-        self.assertNotEqual(proc.returncode, 0, "Arbitrary PAI_REG_SUBKEY without test prefix must fail")
+        proc = subprocess.run(
+            [str(install_bat)], capture_output=True, text=True, env=env
+        )
+        self.assertNotEqual(
+            proc.returncode, 0, "Arbitrary PAI_REG_SUBKEY without test prefix must fail"
+        )
         normalized_output = " ".join((proc.stdout + proc.stderr).split())
         self.assertIn("Rejected non-test PAI_REG_SUBKEY", normalized_output)
 
@@ -810,7 +936,10 @@ class TestLauncherAndZipP2(unittest.TestCase):
         verifies pinned SHA-256 against python.org SPDX, checks ..\\research in python314._pth,
         verifies python_runtime recorded in manifest.json, and runs pai doctor under isolated PAI_DIR.
         """
-        official_zip = Path(tempfile.gettempdir()) / f"python-{PINNED_PYTHON_VERSION}-embed-amd64.zip"
+        official_zip = (
+            Path(tempfile.gettempdir())
+            / f"python-{PINNED_PYTHON_VERSION}-embed-amd64.zip"
+        )
         if not official_zip.is_file():
             self.skipTest(f"Official Python embed zip not cached at {official_zip}")
 
@@ -834,7 +963,9 @@ class TestLauncherAndZipP2(unittest.TestCase):
             extra_files={
                 "install.bat": self.repo_root / "packaging" / "install.bat",
                 "uninstall.bat": self.repo_root / "packaging" / "uninstall.bat",
-                "tools/update_path.ps1": self.repo_root / "packaging" / "update_path.ps1",
+                "tools/update_path.ps1": self.repo_root
+                / "packaging"
+                / "update_path.ps1",
             },
         )
         _sign_manifest_dir(out_payload, self.test_secret)
@@ -849,7 +980,11 @@ class TestLauncherAndZipP2(unittest.TestCase):
         self.assertEqual(py_meta["checked_on"], PINNED_PYTHON_ZIP_CHECKED_ON)
 
         # 2. Verify ..\research in python314._pth
-        pth_path = out_payload / "python" / f"python{PINNED_PYTHON_VERSION.replace('.', '')[:3]}._pth"
+        pth_path = (
+            out_payload
+            / "python"
+            / f"python{PINNED_PYTHON_VERSION.replace('.', '')[:3]}._pth"
+        )
         self.assertTrue(pth_path.is_file(), f"pth file missing at {pth_path}")
         pth_content = pth_path.read_text(encoding="utf-8")
         self.assertIn("..\\research", pth_content)
@@ -860,7 +995,12 @@ class TestLauncherAndZipP2(unittest.TestCase):
         env["PAI_DIR"] = str(self.isolated_pai_dir)
         env.pop("PAI_ALLOW_SYSTEM_PYTHON", None)
 
-        proc = subprocess.run([str(pai_exe), "doctor", "--skip-smoke", "--json"], capture_output=True, text=True, env=env)
+        proc = subprocess.run(
+            [str(pai_exe), "doctor", "--skip-smoke", "--json"],
+            capture_output=True,
+            text=True,
+            env=env,
+        )
         doc_json = self._assert_doctor_success_or_ram_admission(proc)
         self.assertIn("os", doc_json)
         self.assertEqual(doc_json["os"]["python_version"], PINNED_PYTHON_VERSION)
@@ -870,7 +1010,9 @@ class TestLauncherAndZipP2(unittest.TestCase):
             if chk.get("check") == "ram_admission" and not chk.get("passed"):
                 # Under transient host RAM pressure, ram_admission can fail while all other checks pass
                 continue
-            self.assertTrue(chk.get("passed"), f"Doctor check {chk.get('check')} failed: {chk}")
+            self.assertTrue(
+                chk.get("passed"), f"Doctor check {chk.get('check')} failed: {chk}"
+            )
 
     def test_21_embedded_runtime_sandbox_execution_and_negative_controls(self) -> None:
         """
@@ -879,12 +1021,15 @@ class TestLauncherAndZipP2(unittest.TestCase):
         2. Empty/unpinned Python zip hash is rejected.
         3. Local unpinned Python directory is rejected without explicit flag.
         """
-        official_zip = Path(tempfile.gettempdir()) / f"python-{PINNED_PYTHON_VERSION}-embed-amd64.zip"
+        official_zip = (
+            Path(tempfile.gettempdir())
+            / f"python-{PINNED_PYTHON_VERSION}-embed-amd64.zip"
+        )
         if not official_zip.is_file():
             self.skipTest(f"Official Python embed zip not cached at {official_zip}")
 
         out_payload = Path(self.tmp_dir) / "real_embed_sandbox_payload"
-        res = build_payload(
+        build_payload(
             repo_root=self.repo_root,
             out_dir=out_payload,
             tag=DEFAULT_TAG,
@@ -894,7 +1039,7 @@ class TestLauncherAndZipP2(unittest.TestCase):
             embed_python_zip=official_zip,
         )
 
-        pai_exe = out_payload / "bin" / "pai.exe"
+        out_payload / "bin" / "pai.exe"
         env = os.environ.copy()
         env["PAI_DIR"] = str(self.isolated_pai_dir)
         env.pop("PAI_ALLOW_SYSTEM_PYTHON", None)
@@ -902,23 +1047,39 @@ class TestLauncherAndZipP2(unittest.TestCase):
         # 1. Execute Win32Sandbox boundary probe and script in sandboxed AppContainer (Finding BW)
         embed_py = out_payload / "python" / "python.exe"
         proc_probe = subprocess.run(
-            [str(embed_py), "-c", "import sandbox_win32; ok, msg = sandbox_win32.probe_win32_boundary(); assert ok is True, msg; print('PROBE_SUCCESS')"],
+            [
+                str(embed_py),
+                "-c",
+                "import sandbox_win32; ok, msg = sandbox_win32.probe_win32_boundary(); assert ok is True, msg; print('PROBE_SUCCESS')",
+            ],
             capture_output=True,
             text=True,
             env=env,
         )
-        self.assertEqual(proc_probe.returncode, 0, f"probe_win32_boundary failed:\nstdout: {proc_probe.stdout}\nstderr: {proc_probe.stderr}")
+        self.assertEqual(
+            proc_probe.returncode,
+            0,
+            f"probe_win32_boundary failed:\nstdout: {proc_probe.stdout}\nstderr: {proc_probe.stderr}",
+        )
         self.assertIn("PROBE_SUCCESS", proc_probe.stdout)
 
         script_test = Path(self.tmp_dir) / "sandbox_test_script.py"
         script_test.write_text("print('PAI_SANDBOX_SUCCESS_OK')\n", encoding="utf-8")
         proc_exec = subprocess.run(
-            [str(embed_py), "-c", f"import sandbox_win32; sb = sandbox_win32.Win32Sandbox(); r = sb.execute(r'{script_test}'); print('EXIT:', r.exit_code); print('OUT:', r.stdout.strip())"],
+            [
+                str(embed_py),
+                "-c",
+                f"import sandbox_win32; sb = sandbox_win32.Win32Sandbox(); r = sb.execute(r'{script_test}'); print('EXIT:', r.exit_code); print('OUT:', r.stdout.strip())",
+            ],
             capture_output=True,
             text=True,
             env=env,
         )
-        self.assertEqual(proc_exec.returncode, 0, f"sandbox execute failed:\nstdout: {proc_exec.stdout}\nstderr: {proc_exec.stderr}")
+        self.assertEqual(
+            proc_exec.returncode,
+            0,
+            f"sandbox execute failed:\nstdout: {proc_exec.stdout}\nstderr: {proc_exec.stderr}",
+        )
         self.assertIn("EXIT: 0", proc_exec.stdout)
         self.assertIn("PAI_SANDBOX_SUCCESS_OK", proc_exec.stdout)
 
@@ -955,7 +1116,9 @@ class TestLauncherAndZipP2(unittest.TestCase):
         # 1. Missing manifest.sig rejected by launcher (both --version and normal)
         for args in (["--version"], ["doctor"]):
             proc = subprocess.run([str(pai_exe), *args], capture_output=True, text=True)
-            self.assertEqual(proc.returncode, 1, f"Missing manifest.sig must fail closed for {args}")
+            self.assertEqual(
+                proc.returncode, 1, f"Missing manifest.sig must fail closed for {args}"
+            )
 
         # 2. Missing manifest.sig rejected by install.bat without creating target
         target_missing = Path(self.tmp_dir) / "Target_Missing_Sig"
@@ -963,7 +1126,9 @@ class TestLauncherAndZipP2(unittest.TestCase):
         env["PAI_INSTALL_DIR"] = str(target_missing)
         env["PAI_REG_SUBKEY"] = "PAI_TEST_Missing_Sig"
         env["PAI_DIR"] = str(self.isolated_pai_dir)
-        proc_inst = subprocess.run([str(install_bat)], capture_output=True, text=True, env=env)
+        proc_inst = subprocess.run(
+            [str(install_bat)], capture_output=True, text=True, env=env
+        )
         self.assertNotEqual(proc_inst.returncode, 0)
         self.assertFalse(target_missing.exists())
 
@@ -975,13 +1140,17 @@ class TestLauncherAndZipP2(unittest.TestCase):
         forged[0] ^= 0xFF
         sig_p.write_text(bytes(forged).hex() + "\n", encoding="utf-8")
 
-        proc_forged = subprocess.run([str(pai_exe), "--version"], capture_output=True, text=True)
+        proc_forged = subprocess.run(
+            [str(pai_exe), "--version"], capture_output=True, text=True
+        )
         self.assertEqual(proc_forged.returncode, 1)
         self.assertIn("signature", proc_forged.stderr.lower())
 
         target_forged = Path(self.tmp_dir) / "Target_Forged_Sig"
         env["PAI_INSTALL_DIR"] = str(target_forged)
-        proc_inst_forged = subprocess.run([str(install_bat)], capture_output=True, text=True, env=env)
+        proc_inst_forged = subprocess.run(
+            [str(install_bat)], capture_output=True, text=True, env=env
+        )
         self.assertNotEqual(proc_inst_forged.returncode, 0)
         self.assertFalse(target_forged.exists())
 
@@ -992,10 +1161,13 @@ class TestLauncherAndZipP2(unittest.TestCase):
         pai_exe = inst / "bin" / "pai.exe"
         pai_py = inst / "research" / "pai.py"
         pai_py.write_bytes(pai_py.read_bytes() + b"\n# tampered\n")
-        proc_py = subprocess.run([str(pai_exe), "doctor"], capture_output=True, text=True)
+        proc_py = subprocess.run(
+            [str(pai_exe), "doctor"], capture_output=True, text=True
+        )
         self.assertEqual(proc_py.returncode, 1)
         self.assertTrue(
-            "size mismatch" in proc_py.stderr.lower() or "sha-256" in proc_py.stderr.lower(),
+            "size mismatch" in proc_py.stderr.lower()
+            or "sha-256" in proc_py.stderr.lower(),
             f"Unexpected stderr: {proc_py.stderr}",
         )
 
@@ -1007,11 +1179,15 @@ class TestLauncherAndZipP2(unittest.TestCase):
         raw = bytearray(py_exe.read_bytes())
         raw[-1] ^= 0x01
         py_exe.write_bytes(bytes(raw))
-        proc_bin = subprocess.run([str(inst2 / "bin" / "pai.exe"), "doctor"], capture_output=True, text=True)
+        proc_bin = subprocess.run(
+            [str(inst2 / "bin" / "pai.exe"), "doctor"], capture_output=True, text=True
+        )
         self.assertEqual(proc_bin.returncode, 1)
         self.assertIn("sha-256", proc_bin.stderr.lower())
 
-    def test_24_hostile_unlisted_pyc_and_traversal_rejected_by_install_bat(self) -> None:
+    def test_24_hostile_unlisted_pyc_and_traversal_rejected_by_install_bat(
+        self,
+    ) -> None:
         """Hostile: unlisted .pyc and .. path traversal are rejected by packaging/install.bat."""
         inst = self._setup_test_install(with_embedded_python=True)
         install_bat = inst / "install.bat"
@@ -1026,7 +1202,9 @@ class TestLauncherAndZipP2(unittest.TestCase):
         env["PAI_INSTALL_DIR"] = str(target_pyc)
         env["PAI_REG_SUBKEY"] = "PAI_TEST_Unlisted_Pyc"
         env["PAI_DIR"] = str(self.isolated_pai_dir)
-        proc_pyc = subprocess.run([str(install_bat)], capture_output=True, text=True, env=env)
+        proc_pyc = subprocess.run(
+            [str(install_bat)], capture_output=True, text=True, env=env
+        )
         self.assertNotEqual(proc_pyc.returncode, 0, "Unlisted .pyc must fail closed")
         self.assertFalse(target_pyc.exists())
 
@@ -1035,13 +1213,19 @@ class TestLauncherAndZipP2(unittest.TestCase):
         manifest_p = inst / "manifest.json"
         doc = json.loads(manifest_p.read_text(encoding="utf-8"))
         doc["files"]["../escape.txt"] = {"sha256": "0" * 64, "size": 0}
-        manifest_p.write_text(json.dumps(doc, indent=2, sort_keys=True), encoding="utf-8")
+        manifest_p.write_text(
+            json.dumps(doc, indent=2, sort_keys=True), encoding="utf-8"
+        )
         _sign_manifest_dir(inst, self.test_secret)
 
         target_trav = Path(self.tmp_dir) / "Target_Traversal"
         env["PAI_INSTALL_DIR"] = str(target_trav)
-        proc_trav = subprocess.run([str(install_bat)], capture_output=True, text=True, env=env)
-        self.assertNotEqual(proc_trav.returncode, 0, "Manifest '..' traversal must fail closed")
+        proc_trav = subprocess.run(
+            [str(install_bat)], capture_output=True, text=True, env=env
+        )
+        self.assertNotEqual(
+            proc_trav.returncode, 0, "Manifest '..' traversal must fail closed"
+        )
         self.assertFalse(target_trav.exists())
 
     def test_25_root_install_bat_apostrophe_injection_safe(self) -> None:
@@ -1060,7 +1244,9 @@ class TestLauncherAndZipP2(unittest.TestCase):
 
         test_reg_subkey = "PAI_TEST_Root_Install_Bat"
         key_init = winreg.CreateKey(winreg.HKEY_CURRENT_USER, test_reg_subkey)
-        winreg.SetValueEx(key_init, "Path", 0, winreg.REG_EXPAND_SZ, r"%USERPROFILE%\bin")
+        winreg.SetValueEx(
+            key_init, "Path", 0, winreg.REG_EXPAND_SZ, r"%USERPROFILE%\bin"
+        )
         winreg.CloseKey(key_init)
 
         try:
@@ -1075,17 +1261,30 @@ class TestLauncherAndZipP2(unittest.TestCase):
                 text=True,
                 env=env,
             )
-            self.assertEqual(proc.returncode, 0, f"Root install.bat failed:\n{proc.stdout}\n{proc.stderr}")
-            self.assertFalse(canary_file.exists(), "Injected PowerShell command must NOT execute")
-            self.assertFalse((tricky_dir / canary_file.name).exists(), "Injected PowerShell command must NOT execute")
+            self.assertEqual(
+                proc.returncode,
+                0,
+                f"Root install.bat failed:\n{proc.stdout}\n{proc.stderr}",
+            )
+            self.assertFalse(
+                canary_file.exists(), "Injected PowerShell command must NOT execute"
+            )
+            self.assertFalse(
+                (tricky_dir / canary_file.name).exists(),
+                "Injected PowerShell command must NOT execute",
+            )
 
             key_read = winreg.OpenKey(winreg.HKEY_CURRENT_USER, test_reg_subkey)
             val, vtype = winreg.QueryValueEx(key_read, "Path")
             winreg.CloseKey(key_read)
 
             self.assertEqual(vtype, winreg.REG_EXPAND_SZ, "Must preserve REG_EXPAND_SZ")
-            self.assertIn(r"%USERPROFILE%\bin", val, "Must preserve unexpanded %USERPROFILE%")
-            self.assertIn(str(tricky_dir), val, "Must register tricky directory verbatim in PATH")
+            self.assertIn(
+                r"%USERPROFILE%\bin", val, "Must preserve unexpanded %USERPROFILE%"
+            )
+            self.assertIn(
+                str(tricky_dir), val, "Must register tricky directory verbatim in PATH"
+            )
         finally:
             try:
                 winreg.DeleteKey(winreg.HKEY_CURRENT_USER, test_reg_subkey)

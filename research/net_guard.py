@@ -26,50 +26,52 @@ from typing import Any, Callable, List, Optional, Tuple, Union
 
 ALLOWED_SCHEMES = {"http", "https"}
 ALLOWED_PORTS = {80, 443}
-SENSITIVE_REDIRECT_HEADERS = frozenset({
-    "authorization",
-    "proxy-authorization",
-    "cookie",
-    "mcp-session-id",
-    "x-goog-api-key",
-    "x-api-key",
-})
+SENSITIVE_REDIRECT_HEADERS = frozenset(
+    {
+        "authorization",
+        "proxy-authorization",
+        "cookie",
+        "mcp-session-id",
+        "x-goog-api-key",
+        "x-api-key",
+    }
+)
 
 # Canonical Blocked CIDR Table (docs/NET_POLICY.md)
 BLOCKED_IPV4_NETWORKS = [
-    ipaddress.ip_network("0.0.0.0/8"),          # RFC 1122 This host
-    ipaddress.ip_network("10.0.0.0/8"),         # RFC 1918 Private
-    ipaddress.ip_network("100.64.0.0/10"),      # RFC 6598 Carrier-Grade NAT
-    ipaddress.ip_network("127.0.0.0/8"),        # RFC 1122 Loopback
-    ipaddress.ip_network("169.254.0.0/16"),     # RFC 3927 Link-Local / Metadata
-    ipaddress.ip_network("172.16.0.0/12"),      # RFC 1918 Private
-    ipaddress.ip_network("192.0.0.0/24"),       # RFC 6890 IETF Protocol Assignments
-    ipaddress.ip_network("192.0.2.0/24"),       # RFC 5737 TEST-NET-1
-    ipaddress.ip_network("192.88.99.0/24"),     # RFC 3068 / RFC 7526 6to4 Relay Anycast
-    ipaddress.ip_network("192.168.0.0/16"),     # RFC 1918 Private
-    ipaddress.ip_network("198.18.0.0/15"),      # RFC 2544 Benchmarking
-    ipaddress.ip_network("198.51.100.0/24"),    # RFC 5737 TEST-NET-2
-    ipaddress.ip_network("203.0.113.0/24"),     # RFC 5737 TEST-NET-3
-    ipaddress.ip_network("224.0.0.0/4"),        # RFC 5771 Multicast
-    ipaddress.ip_network("240.0.0.0/4"),        # RFC 1112 Reserved / Class E
-    ipaddress.ip_network("255.255.255.255/32"), # RFC 919 Broadcast
+    ipaddress.ip_network("0.0.0.0/8"),  # RFC 1122 This host
+    ipaddress.ip_network("10.0.0.0/8"),  # RFC 1918 Private
+    ipaddress.ip_network("100.64.0.0/10"),  # RFC 6598 Carrier-Grade NAT
+    ipaddress.ip_network("127.0.0.0/8"),  # RFC 1122 Loopback
+    ipaddress.ip_network("169.254.0.0/16"),  # RFC 3927 Link-Local / Metadata
+    ipaddress.ip_network("172.16.0.0/12"),  # RFC 1918 Private
+    ipaddress.ip_network("192.0.0.0/24"),  # RFC 6890 IETF Protocol Assignments
+    ipaddress.ip_network("192.0.2.0/24"),  # RFC 5737 TEST-NET-1
+    ipaddress.ip_network("192.88.99.0/24"),  # RFC 3068 / RFC 7526 6to4 Relay Anycast
+    ipaddress.ip_network("192.168.0.0/16"),  # RFC 1918 Private
+    ipaddress.ip_network("198.18.0.0/15"),  # RFC 2544 Benchmarking
+    ipaddress.ip_network("198.51.100.0/24"),  # RFC 5737 TEST-NET-2
+    ipaddress.ip_network("203.0.113.0/24"),  # RFC 5737 TEST-NET-3
+    ipaddress.ip_network("224.0.0.0/4"),  # RFC 5771 Multicast
+    ipaddress.ip_network("240.0.0.0/4"),  # RFC 1112 Reserved / Class E
+    ipaddress.ip_network("255.255.255.255/32"),  # RFC 919 Broadcast
 ]
 
 BLOCKED_IPV6_NETWORKS = [
-    ipaddress.ip_network("::/128"),             # RFC 4291 Unspecified
-    ipaddress.ip_network("::1/128"),            # RFC 4291 Loopback
-    ipaddress.ip_network("::/96"),              # RFC 4291 IPv4-compatible (deprecated)
-    ipaddress.ip_network("::ffff:0:0:0/96"),    # RFC 7915 SIIT IPv4-translated
-    ipaddress.ip_network("64:ff9b::/96"),       # RFC 6052 NAT64 Well-Known Prefix
-    ipaddress.ip_network("64:ff9b:1::/48"),     # RFC 8215 Local-Use IPv4/IPv6 Translation
-    ipaddress.ip_network("100::/64"),           # RFC 6666 Discard-Only
-    ipaddress.ip_network("2001::/23"),          # RFC 7450 / RFC 4380 Teredo & Special
-    ipaddress.ip_network("2001:db8::/32"),      # RFC 3849 Documentation
-    ipaddress.ip_network("2002::/16"),          # RFC 3056 6to4 Transition
-    ipaddress.ip_network("fc00::/7"),           # RFC 4193 ULA / Private
-    ipaddress.ip_network("fe80::/10"),          # RFC 4291 Link-Local
-    ipaddress.ip_network("fec0::/10"),          # RFC 3879 Deprecated Site-Local
-    ipaddress.ip_network("ff00::/8"),           # RFC 4291 Multicast
+    ipaddress.ip_network("::/128"),  # RFC 4291 Unspecified
+    ipaddress.ip_network("::1/128"),  # RFC 4291 Loopback
+    ipaddress.ip_network("::/96"),  # RFC 4291 IPv4-compatible (deprecated)
+    ipaddress.ip_network("::ffff:0:0:0/96"),  # RFC 7915 SIIT IPv4-translated
+    ipaddress.ip_network("64:ff9b::/96"),  # RFC 6052 NAT64 Well-Known Prefix
+    ipaddress.ip_network("64:ff9b:1::/48"),  # RFC 8215 Local-Use IPv4/IPv6 Translation
+    ipaddress.ip_network("100::/64"),  # RFC 6666 Discard-Only
+    ipaddress.ip_network("2001::/23"),  # RFC 7450 / RFC 4380 Teredo & Special
+    ipaddress.ip_network("2001:db8::/32"),  # RFC 3849 Documentation
+    ipaddress.ip_network("2002::/16"),  # RFC 3056 6to4 Transition
+    ipaddress.ip_network("fc00::/7"),  # RFC 4193 ULA / Private
+    ipaddress.ip_network("fe80::/10"),  # RFC 4291 Link-Local
+    ipaddress.ip_network("fec0::/10"),  # RFC 3879 Deprecated Site-Local
+    ipaddress.ip_network("ff00::/8"),  # RFC 4291 Multicast
 ]
 
 
@@ -101,7 +103,11 @@ def _is_ipv4_numeric_label(label: str) -> bool:
     if label.isdigit():
         return True
     low = label.lower()
-    return low.startswith("0x") and len(low) > 2 and all(c in "0123456789abcdef" for c in low[2:])
+    return (
+        low.startswith("0x")
+        and len(low) > 2
+        and all(c in "0123456789abcdef" for c in low[2:])
+    )
 
 
 def _parse_literal_ip(
@@ -134,7 +140,9 @@ def is_loopback_url(url: str) -> bool:
     """Return True if URL targets canonical local loopback without performing DNS resolution."""
     if not isinstance(url, str) or "://" not in url:
         return False
-    authority = url.split("://", 1)[1].split("/", 1)[0].split("?", 1)[0].split("#", 1)[0]
+    authority = (
+        url.split("://", 1)[1].split("/", 1)[0].split("?", 1)[0].split("#", 1)[0]
+    )
     if not authority or "@" in authority:
         return False
     if authority.startswith("["):
@@ -170,14 +178,20 @@ def is_ip_blocked(ip: Union[ipaddress.IPv4Address, ipaddress.IPv6Address]) -> bo
     return any(ip in net for net in BLOCKED_IPV4_NETWORKS)
 
 
-def validate_resolved_ips(ips: List[Union[str, ipaddress.IPv4Address, ipaddress.IPv6Address]],
-                          allow_private: bool = False) -> List[str]:
+def validate_resolved_ips(
+    ips: List[Union[str, ipaddress.IPv4Address, ipaddress.IPv6Address]],
+    allow_private: bool = False,
+) -> List[str]:
     """Pure validator for resolved IP addresses."""
     if not ips:
         raise UrlRejected("no addresses resolved")
     out: List[str] = []
     for raw in ips:
-        ip = ipaddress.ip_address(raw) if not isinstance(raw, (ipaddress.IPv4Address, ipaddress.IPv6Address)) else raw
+        ip = (
+            ipaddress.ip_address(raw)
+            if not isinstance(raw, (ipaddress.IPv4Address, ipaddress.IPv6Address))
+            else raw
+        )
         if not allow_private and is_ip_blocked(ip):
             raise UrlRejected(f"address {ip} is blocked by outbound policy")
         if str(ip) not in out:
@@ -211,10 +225,14 @@ def validate_url(
     parts = urllib.parse.urlsplit(url)
     scheme = parts.scheme.lower()
     if scheme not in ALLOWED_SCHEMES:
-        raise UrlRejected(f"scheme '{parts.scheme or '(none)'}' not allowed (http/https only)")
+        raise UrlRejected(
+            f"scheme '{parts.scheme or '(none)'}' not allowed (http/https only)"
+        )
 
     # Validate authority directly to catch non-standard structures before urllib normalization
-    authority = url.split("://", 1)[1].split("/", 1)[0].split("?", 1)[0].split("#", 1)[0]
+    authority = (
+        url.split("://", 1)[1].split("/", 1)[0].split("?", 1)[0].split("#", 1)[0]
+    )
     if not authority:
         raise UrlRejected("URL has no host")
     if "@" in authority:
@@ -226,7 +244,7 @@ def validate_url(
         if closing == -1:
             raise UrlRejected("unmatched '[' in IPv6 authority")
         host_str = authority[1:closing]
-        port_part = authority[closing + 1:]
+        port_part = authority[closing + 1 :]
         if port_part and not port_part.startswith(":"):
             raise UrlRejected("invalid trailing data after ']'")
         port_str = port_part[1:] if port_part.startswith(":") else None
@@ -257,13 +275,16 @@ def validate_url(
 
     # Host validation: IP literal or DNS name (no network/DNS I/O)
     literal_ip = _parse_literal_ip(host_str, is_ipv6)
-    is_loopback_target = (
-        (literal_ip is not None and _is_loopback_ip(literal_ip))
-        or (literal_ip is None and not is_ipv6 and host_str.lower() == "localhost")
+    is_loopback_target = (literal_ip is not None and _is_loopback_ip(literal_ip)) or (
+        literal_ip is None and not is_ipv6 and host_str.lower() == "localhost"
     )
 
     if port_str is not None:
-        if not allow_private and not (allow_loopback and is_loopback_target) and port not in ALLOWED_PORTS:
+        if (
+            not allow_private
+            and not (allow_loopback and is_loopback_target)
+            and port not in ALLOWED_PORTS
+        ):
             raise UrlRejected(f"port {port} not allowed")
 
     # Offline air-gap gate: fail closed BEFORE any non-loopback connection or DNS resolution
@@ -278,7 +299,11 @@ def validate_url(
 
     # If it is an IP literal, validate directly without network/DNS call
     if literal_ip is not None:
-        if not allow_private and not (allow_loopback and is_loopback_target) and is_ip_blocked(literal_ip):
+        if (
+            not allow_private
+            and not (allow_loopback and is_loopback_target)
+            and is_ip_blocked(literal_ip)
+        ):
             raise UrlRejected(f"{host_str} resolves to non-public address {literal_ip}")
         return parts, [str(literal_ip)]
 
@@ -328,7 +353,9 @@ def _extract_validated_ips(validation_result: Any) -> Optional[List[str]]:
     return None
 
 
-def _attach_pinned_ips(req: urllib.request.Request, validated_ips: Optional[List[str]]) -> None:
+def _attach_pinned_ips(
+    req: urllib.request.Request, validated_ips: Optional[List[str]]
+) -> None:
     """Attach validated IPs scoped to the exact request URL."""
     if validated_ips:
         setattr(req, _PINNED_IPS_ATTR, (req.full_url, list(validated_ips)))
@@ -388,7 +415,9 @@ def _connect_pinned_ips(
     last_err: Optional[OSError] = None
     for ip_str in ips:
         try:
-            return _connect_pinned_ip(ip_str, port, timeout=timeout, source_address=source_address)
+            return _connect_pinned_ip(
+                ip_str, port, timeout=timeout, source_address=source_address
+            )
         except OSError as exc:
             last_err = exc
     assert last_err is not None
@@ -466,7 +495,9 @@ class _PinnedHTTPSConnection(http.client.HTTPSConnection):
         else:
             server_hostname = self.host
         try:
-            self.sock = self._context.wrap_socket(self.sock, server_hostname=server_hostname)
+            self.sock = self._context.wrap_socket(
+                self.sock, server_hostname=server_hostname
+            )
         except BaseException:
             try:
                 raw_sock.close()
@@ -496,7 +527,9 @@ class PinnedHTTPHandler(urllib.request.HTTPHandler):
         pinned = _get_pinned_ips(req)
         if pinned:
             return pinned
-        if not is_internet_enabled() and not (self.allow_loopback and is_loopback_url(req.full_url)):
+        if not is_internet_enabled() and not (
+            self.allow_loopback and is_loopback_url(req.full_url)
+        ):
             raise OfflineModeRejected(
                 "Internet access is disabled (offline mode): outbound network request blocked"
             )
@@ -537,7 +570,9 @@ class PinnedHTTPSHandler(urllib.request.HTTPSHandler):
         if debuglevel is None:
             super().__init__(context=context, check_hostname=check_hostname)
         else:
-            super().__init__(debuglevel=debuglevel, context=context, check_hostname=check_hostname)
+            super().__init__(
+                debuglevel=debuglevel, context=context, check_hostname=check_hostname
+            )
         self.allow_private = bool(allow_private)
         self.allow_loopback = bool(allow_loopback)
         self._validator = validator
@@ -546,7 +581,9 @@ class PinnedHTTPSHandler(urllib.request.HTTPSHandler):
         pinned = _get_pinned_ips(req)
         if pinned:
             return pinned
-        if not is_internet_enabled() and not (self.allow_loopback and is_loopback_url(req.full_url)):
+        if not is_internet_enabled() and not (
+            self.allow_loopback and is_loopback_url(req.full_url)
+        ):
             raise OfflineModeRejected(
                 "Internet access is disabled (offline mode): outbound network request blocked"
             )
@@ -570,67 +607,6 @@ class PinnedHTTPSHandler(urllib.request.HTTPSHandler):
 
         return self.do_open(_conn_factory, req, context=self._context)
 
-
-class GuardedRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """Redirect handler that re-validates every hop with net_guard and protects credentials."""
-
-    max_redirections = 3
-
-    def __init__(
-        self,
-        allow_private: bool = False,
-        max_redirections: int = 3,
-        strip_auth_on_cross_origin: bool = True,
-        allow_cross_origin: bool = True,
-    ) -> None:
-        self.allow_private = bool(allow_private)
-        self.max_redirections = max(0, int(max_redirections))
-        self.strip_auth_on_cross_origin = bool(strip_auth_on_cross_origin)
-        self.allow_cross_origin = bool(allow_cross_origin)
-
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        if not is_internet_enabled():
-            raise OfflineModeRejected(
-                "Internet access is disabled (offline mode): outbound redirect blocked"
-            )
-        validation_result = validate_url(newurl, allow_private=self.allow_private)
-        validated_ips = _extract_validated_ips(validation_result)
-        orig_origin = _origin_tuple(req.full_url)
-        next_origin = _origin_tuple(newurl)
-        cross_origin = orig_origin != next_origin
-        if cross_origin and not self.allow_cross_origin:
-            raise UrlRejected(
-                f"cross-origin redirect from {orig_origin[0]}://{orig_origin[1]}:{orig_origin[2]} "
-                f"to {next_origin[0]}://{next_origin[1]}:{next_origin[2]} is blocked by policy"
-            )
-        new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
-        if new_req is not None:
-            _attach_pinned_ips(new_req, validated_ips)
-            if cross_origin and self.strip_auth_on_cross_origin:
-                for hdr_name, _ in list(new_req.header_items()):
-                    if hdr_name.lower() in _SENSITIVE_REDIRECT_HEADERS:
-                        new_req.remove_header(hdr_name)
-        return new_req
-
-
-def build_safe_opener(
-    allow_private: bool = False,
-    max_redirections: int = 3,
-    strip_auth_on_cross_origin: bool = True,
-    allow_cross_origin: bool = True,
-) -> urllib.request.OpenerDirector:
-    """Build a proxy-free, IP-pinned urllib OpenerDirector enforcing net_guard on every hop."""
-    return urllib.request.build_opener(
-        urllib.request.ProxyHandler({}),
-        PinnedHTTPHandler(allow_private=allow_private),
-        PinnedHTTPSHandler(allow_private=allow_private),
-        GuardedRedirectHandler(
-            allow_private=allow_private,
-            max_redirections=max_redirections,
-            strip_auth_on_cross_origin=strip_auth_on_cross_origin,
-            allow_cross_origin=allow_cross_origin,
-        ),
-    )
 
 def _call_validator(
     validator: Callable[..., Any],
@@ -659,7 +635,9 @@ class GuardedRedirectHandler(urllib.request.HTTPRedirectHandler):
         validator: Optional[Callable[..., Any]] = None,
     ) -> None:
         self.allow_private = bool(allow_private)
-        effective_max = self.max_redirections if max_redirections is None else max_redirections
+        effective_max = (
+            self.max_redirections if max_redirections is None else max_redirections
+        )
         self.max_redirections = max(0, int(effective_max))
         self.strip_auth_on_cross_origin = bool(strip_auth_on_cross_origin)
         self.allow_cross_origin = bool(allow_cross_origin)
@@ -670,7 +648,9 @@ class GuardedRedirectHandler(urllib.request.HTTPRedirectHandler):
         return self._validator or validate_url
 
     def _validate_target(self, url: str) -> Optional[List[str]]:
-        if not is_internet_enabled() and not (self.allow_loopback and is_loopback_url(url)):
+        if not is_internet_enabled() and not (
+            self.allow_loopback and is_loopback_url(url)
+        ):
             raise OfflineModeRejected(
                 "Internet access is disabled (offline mode): outbound redirect blocked"
             )
@@ -785,8 +765,14 @@ def guarded_urlopen(
     opener: Optional[urllib.request.OpenerDirector] = None,
 ) -> Any:
     """Enforce offline air-gap + net_guard validation + IP pinning before opening, preserving mocked urlopen."""
-    target_url = req_or_url.full_url if isinstance(req_or_url, urllib.request.Request) else str(req_or_url)
-    if not is_internet_enabled() and not (allow_loopback and is_loopback_url(target_url)):
+    target_url = (
+        req_or_url.full_url
+        if isinstance(req_or_url, urllib.request.Request)
+        else str(req_or_url)
+    )
+    if not is_internet_enabled() and not (
+        allow_loopback and is_loopback_url(target_url)
+    ):
         raise OfflineModeRejected(
             "Internet access is disabled (offline mode): outbound network request blocked"
         )
@@ -799,12 +785,18 @@ def guarded_urlopen(
     if getattr(urllib.request.urlopen, "__module__", None) != "urllib.request":
         return urllib.request.urlopen(req_or_url, timeout=timeout)
     validated_ips = _extract_validated_ips(validation_result)
-    req = req_or_url if isinstance(req_or_url, urllib.request.Request) else urllib.request.Request(target_url)
+    req = (
+        req_or_url
+        if isinstance(req_or_url, urllib.request.Request)
+        else urllib.request.Request(target_url)
+    )
     _attach_pinned_ips(req, validated_ips)
     if opener is None:
         handler = (
             GuardedRedirectHandler(
-                allow_private=allow_private if redirect_allow_private is None else redirect_allow_private,
+                allow_private=allow_private
+                if redirect_allow_private is None
+                else redirect_allow_private,
                 allow_loopback=allow_loopback,
                 validator=validator,
             )

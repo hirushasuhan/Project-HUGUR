@@ -45,8 +45,8 @@ if str(REPO_ROOT) not in sys.path:
 if str(RESEARCH_DIR) not in sys.path:
     sys.path.insert(0, str(RESEARCH_DIR))
 
-from desktop import bridge_server
-from desktop.bridge_server import (
+from desktop import bridge_server  # noqa: E402
+from desktop.bridge_server import (  # noqa: E402
     _MAX_STATUS_SSE_CLIENTS,
     PAI_BRIDGE_TOKEN,
     PAIBridgeHandler,
@@ -71,7 +71,9 @@ def _drain_sse_clients(timeout: float = 2.0) -> None:
     _bridge_event_bus.reset()
 
 
-def _read_next_sse_event(resp: http.client.HTTPResponse, timeout: float = 15.0) -> tuple[str, dict]:
+def _read_next_sse_event(
+    resp: http.client.HTTPResponse, timeout: float = 15.0
+) -> tuple[str, dict]:
     """Read the next non-comment SSE event frame from an open HTTPResponse."""
     deadline = time.monotonic() + timeout
     ev_name = "message"
@@ -170,7 +172,9 @@ class TestMultiplexedStatusSSE(unittest.TestCase):
             _update_manager.download_state = self._orig_download_state
         self._tmp_dir.cleanup()
 
-    def _open_sse(self, path: str, headers: dict[str, str] | None = None) -> tuple[http.client.HTTPConnection, http.client.HTTPResponse]:
+    def _open_sse(
+        self, path: str, headers: dict[str, str] | None = None
+    ) -> tuple[http.client.HTTPConnection, http.client.HTTPResponse]:
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=15)
         req_headers = {"Host": f"127.0.0.1:{self.port}"}
         if headers:
@@ -206,7 +210,9 @@ class TestMultiplexedStatusSSE(unittest.TestCase):
 
             # Trigger Virtual Office state transition -> should push 'office' event
             run_id = f"test_sse_run_{int(time.time() * 1000)}"
-            _store_team_run_snapshot(run_id, {"status": "RUNNING", "overall_progress_pct": 42})
+            _store_team_run_snapshot(
+                run_id, {"status": "RUNNING", "overall_progress_pct": 42}
+            )
             ev_name, office_ev = _read_next_sse_event(resp, timeout=15.0)
             self.assertEqual(ev_name, "office")
             self.assertEqual(office_ev.get("run_id"), run_id)
@@ -238,15 +244,21 @@ class TestMultiplexedStatusSSE(unittest.TestCase):
             self.assertEqual(resp.status, 200)
             # First line should be the : background-ready comment, NOT a snapshot event
             first_line = resp.fp.readline().decode("utf-8", errors="replace").strip()
-            self.assertTrue(first_line.startswith(":"), f"Expected SSE comment, got: {first_line!r}")
+            self.assertTrue(
+                first_line.startswith(":"), f"Expected SSE comment, got: {first_line!r}"
+            )
 
             # Non-background office update should NOT be delivered in background mode;
             # publish office event followed immediately by terminal chat_job event.
-            _store_team_run_snapshot("bg_ignored_run", {"status": "RUNNING", "overall_progress_pct": 10})
+            _store_team_run_snapshot(
+                "bg_ignored_run", {"status": "RUNNING", "overall_progress_pct": 10}
+            )
 
             chat_id = f"chat_bg_{int(time.time() * 1000)}"
             _chat_job_manager.register_job(chat_id, "sess_bg", "hello", "test-model")
-            _chat_job_manager.update_job(chat_id, status="completed", result={"text": "done"})
+            _chat_job_manager.update_job(
+                chat_id, status="completed", result={"text": "done"}
+            )
 
             ev_name, payload = _read_next_sse_event(resp, timeout=15.0)
             self.assertEqual(ev_name, "chat_job")
@@ -259,7 +271,9 @@ class TestMultiplexedStatusSSE(unittest.TestCase):
                 goal="Verify background completion push",
                 mode="solo",
             )
-            self._isolated_cowork.complete_task(cw_task.task_id, summary="All done", deliverables=[])
+            self._isolated_cowork.complete_task(
+                cw_task.task_id, summary="All done", deliverables=[]
+            )
             bridge_server._publish_cowork_event(cw_task.task_id, action="complete")
 
             ev_name2, payload2 = _read_next_sse_event(resp, timeout=15.0)
@@ -300,7 +314,9 @@ class TestMultiplexedStatusSSE(unittest.TestCase):
         for i in range(50):
             _bridge_event_bus.publish("health", {"status": "ready", "tick": i})
         elapsed = time.monotonic() - t0
-        self.assertLess(elapsed, 0.5, f"Publishing 50 events took too long: {elapsed:.3f}s")
+        self.assertLess(
+            elapsed, 0.5, f"Publishing 50 events took too long: {elapsed:.3f}s"
+        )
 
 
 class TestStaticLifecycleAndPollingAudit(unittest.TestCase):
@@ -320,7 +336,9 @@ class TestStaticLifecycleAndPollingAudit(unittest.TestCase):
         self.assertIn("visibilitychange", app_js)
 
     def test_tauri_main_rs_emits_window_hidden_and_shown(self) -> None:
-        main_rs = (REPO_ROOT / "desktop" / "src-tauri" / "src" / "main.rs").read_text(encoding="utf-8")
+        main_rs = (REPO_ROOT / "desktop" / "src-tauri" / "src" / "main.rs").read_text(
+            encoding="utf-8"
+        )
         self.assertIn('"hugur://window-hidden"', main_rs)
         self.assertIn('"hugur://window-shown"', main_rs)
         self.assertGreaterEqual(main_rs.count("emit_window_hidden("), 2)

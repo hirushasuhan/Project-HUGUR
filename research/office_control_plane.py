@@ -36,16 +36,22 @@ except ModuleNotFoundError:
 
 _LOCK = threading.RLock()
 
-TICKET_STATUSES = frozenset({"todo", "in_progress", "in_review", "done", "blocked", "cancelled"})
+TICKET_STATUSES = frozenset(
+    {"todo", "in_progress", "in_review", "done", "blocked", "cancelled"}
+)
 TICKET_PRIORITIES = frozenset({"critical", "high", "medium", "low"})
 LIFECYCLE_STATES = frozenset({"ready", "working", "paused", "blocked", "terminated"})
-PARA_CATEGORIES = frozenset({"projects", "areas", "resources", "archives", "tacit", "daily"})
+PARA_CATEGORIES = frozenset(
+    {"projects", "areas", "resources", "archives", "tacit", "daily"}
+)
 ROUTINE_CADENCES = frozenset({"manual", "hourly", "daily", "weekly"})
 VALID_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_\-]{1,47}$")
 
 
 def _default_office_dir() -> Path:
-    env_dir = (os.environ.get("HUGUR_OFFICE_DIR") or os.environ.get("PAI_CONFIG_DIR") or "").strip()
+    env_dir = (
+        os.environ.get("HUGUR_OFFICE_DIR") or os.environ.get("PAI_CONFIG_DIR") or ""
+    ).strip()
     if env_dir:
         return Path(env_dir) / "office"
     return Path.home() / ".pai" / "office"
@@ -73,7 +79,11 @@ def _sanitize_durable_text(text: str, max_len: int = 4000) -> Tuple[bool, str, s
     clipped = raw[:max_len]
     hit = ingest.scan_secret_content(clipped)
     if hit:
-        return False, "", f"Blocked durable persistence: potential secret detected ({hit})."
+        return (
+            False,
+            "",
+            f"Blocked durable persistence: potential secret detected ({hit}).",
+        )
     safe = ingest.defang_envelope_markers(clipped)
     safe = safe.replace("<script", "&lt;script").replace("</script", "&lt;/script")
     safe = re.sub(
@@ -218,8 +228,14 @@ class TicketBoard:
         with self._lock:
             self._seq += 1
             tid = f"HUG-{self._seq}"
-            blockers = [b for b in (blocked_by or []) if b in self._tickets and b != tid]
-            status = "blocked" if any(self._tickets[b].status != "done" for b in blockers) else "todo"
+            blockers = [
+                b for b in (blocked_by or []) if b in self._tickets and b != tid
+            ]
+            status = (
+                "blocked"
+                if any(self._tickets[b].status != "done" for b in blockers)
+                else "todo"
+            )
             t = SprintTicket(
                 ticket_id=tid,
                 title=clean_title,
@@ -254,12 +270,17 @@ class TicketBoard:
             t = self._tickets[ticket_id]
             if blocker_id not in t.blocked_by:
                 t.blocked_by.append(blocker_id)
-            if self._tickets[blocker_id].status != "done" and t.status not in ("done", "cancelled"):
+            if self._tickets[blocker_id].status != "done" and t.status not in (
+                "done",
+                "cancelled",
+            ):
                 t.status = "blocked"
             t.updated_at = time.time()
             return True, f"{ticket_id} now blocked by {blocker_id}."
 
-    def checkout_ticket(self, ticket_id: str, agent_role: str, run_id: Optional[str] = None) -> Tuple[bool, int, str]:
+    def checkout_ticket(
+        self, ticket_id: str, agent_role: str, run_id: Optional[str] = None
+    ) -> Tuple[bool, int, str]:
         """Atomically claim a ticket for a single agent role (409 conflict if owned elsewhere)."""
         role = (agent_role or "").strip().lower()
         rid = (run_id or self.run_id).strip()
@@ -268,11 +289,26 @@ class TicketBoard:
             if t is None:
                 return False, 404, f"Ticket '{ticket_id}' not found."
             if t.status == "blocked":
-                unresolved = [b for b in t.blocked_by if b in self._tickets and self._tickets[b].status != "done"]
+                unresolved = [
+                    b
+                    for b in t.blocked_by
+                    if b in self._tickets and self._tickets[b].status != "done"
+                ]
                 if unresolved:
-                    return False, 409, f"Ticket '{ticket_id}' is blocked by: {', '.join(unresolved)}."
-            if t.checked_out_by and (t.checked_out_by != role or (t.checkout_run_id and t.checkout_run_id != rid)):
-                return False, 409, f"409 Conflict: Ticket '{ticket_id}' is already checked out by '{t.checked_out_by}'."
+                    return (
+                        False,
+                        409,
+                        f"Ticket '{ticket_id}' is blocked by: {', '.join(unresolved)}.",
+                    )
+            if t.checked_out_by and (
+                t.checked_out_by != role
+                or (t.checkout_run_id and t.checkout_run_id != rid)
+            ):
+                return (
+                    False,
+                    409,
+                    f"409 Conflict: Ticket '{ticket_id}' is already checked out by '{t.checked_out_by}'.",
+                )
             t.checked_out_by = role
             t.checkout_run_id = rid
             if t.status in ("todo", "blocked"):
@@ -301,18 +337,25 @@ class TicketBoard:
                     return False, woken_ids, f"Invalid status '{status}'."
                 t.status = st
             if comment and comment.strip():
-                t.comments.append({
-                    "author": author_role,
-                    "body": comment.strip()[:800],
-                    "run_id": self.run_id,
-                    "timestamp": time.time(),
-                })
+                t.comments.append(
+                    {
+                        "author": author_role,
+                        "body": comment.strip()[:800],
+                        "run_id": self.run_id,
+                        "timestamp": time.time(),
+                    }
+                )
                 t.comments = t.comments[-12:]
             if artifacts:
                 for a in artifacts:
                     if a and a not in t.artifacts:
                         t.artifacts.append(str(a)[:180])
-            if release_checkout and t.status in ("done", "in_review", "blocked", "cancelled"):
+            if release_checkout and t.status in (
+                "done",
+                "in_review",
+                "blocked",
+                "cancelled",
+            ):
                 t.checked_out_by = None
                 t.checkout_run_id = None
             t.updated_at = time.time()
@@ -334,7 +377,9 @@ class TicketBoard:
     def snapshot(self) -> Dict[str, Any]:
         with self._lock:
             rows = [asdict(t) for t in self._tickets.values()]
-            counts = {st: 0 for st in ("todo", "in_progress", "in_review", "done", "blocked")}
+            counts = {
+                st: 0 for st in ("todo", "in_progress", "in_review", "done", "blocked")
+            }
             for t in self._tickets.values():
                 if t.status in counts:
                     counts[t.status] += 1
@@ -359,14 +404,19 @@ class BudgetPolicy:
     paused_hold: bool = False
     hold_reason: str = ""
 
-    def record_usage(self, role: str, prompt_chars: int = 0, output_chars: int = 0) -> Dict[str, Any]:
+    def record_usage(
+        self, role: str, prompt_chars: int = 0, output_chars: int = 0
+    ) -> Dict[str, Any]:
         self.calls_used += 1
         est_tok = max(64, (max(0, prompt_chars) + max(0, output_chars)) // 4)
         self.est_tokens_used += est_tok
         entry = self.role_usage.setdefault(role, {"calls": 0, "tokens": 0})
         entry["calls"] += 1
         entry["tokens"] += est_tok
-        if self.calls_used >= self.calls_limit or self.est_tokens_used >= self.token_budget:
+        if (
+            self.calls_used >= self.calls_limit
+            or self.est_tokens_used >= self.token_budget
+        ):
             self.paused_hold = True
             self.hold_reason = (
                 f"Budget ceiling reached ({self.calls_used}/{self.calls_limit} steps, "
@@ -387,18 +437,34 @@ class BudgetPolicy:
         return "healthy"
 
     def can_admit(self, critical: bool = False) -> Tuple[bool, str]:
-        if self.paused_hold or self.calls_used >= self.calls_limit or self.est_tokens_used >= self.token_budget:
-            return False, self.hold_reason or "Sprint paused: budget limit (100%) reached."
+        if (
+            self.paused_hold
+            or self.calls_used >= self.calls_limit
+            or self.est_tokens_used >= self.token_budget
+        ):
+            return (
+                False,
+                self.hold_reason or "Sprint paused: budget limit (100%) reached.",
+            )
         if self.utilization_pct() >= 80 and not critical:
             return True, "Above 80% budget — prioritizing critical tasks only."
         return True, ""
 
-    def raise_limits(self, calls_limit: Optional[int] = None, token_budget: Optional[int] = None, resume: bool = True) -> None:
+    def raise_limits(
+        self,
+        calls_limit: Optional[int] = None,
+        token_budget: Optional[int] = None,
+        resume: bool = True,
+    ) -> None:
         if calls_limit is not None:
             self.calls_limit = max(4, min(200, int(calls_limit)))
         if token_budget is not None:
             self.token_budget = max(4000, min(2_000_000, int(token_budget)))
-        if resume and self.calls_used < self.calls_limit and self.est_tokens_used < self.token_budget:
+        if (
+            resume
+            and self.calls_used < self.calls_limit
+            and self.est_tokens_used < self.token_budget
+        ):
             self.paused_hold = False
             self.hold_reason = ""
 
@@ -438,7 +504,9 @@ class ParaMemoryStore:
                 "- Run syntax & unit verification before closing QA tickets.\n",
             )
 
-    def save_entry(self, category: str, name: str, content: str, author_role: str = "user") -> Dict[str, Any]:
+    def save_entry(
+        self, category: str, name: str, content: str, author_role: str = "user"
+    ) -> Dict[str, Any]:
         self.ensure_structure()
         cat = (category or "").strip().lower()
         if cat not in PARA_CATEGORIES:
@@ -456,16 +524,39 @@ class ParaMemoryStore:
             if cat == "daily":
                 day_str = datetime.datetime.now().strftime("%Y-%m-%d")
                 fpath = self.daily_dir / f"{day_str}.md"
-                prev = fpath.read_text(encoding="utf-8") if fpath.is_file() else f"# Office Daily Timeline - {day_str}\n\n"
-                _atomic_write_text(fpath, prev.rstrip() + f"\n- [{stamp}] ({author_role}) {safe_content}\n")
-                return {"success": True, "category": cat, "path": str(fpath), "slug": day_str}
+                prev = (
+                    fpath.read_text(encoding="utf-8")
+                    if fpath.is_file()
+                    else f"# Office Daily Timeline - {day_str}\n\n"
+                )
+                _atomic_write_text(
+                    fpath,
+                    prev.rstrip() + f"\n- [{stamp}] ({author_role}) {safe_content}\n",
+                )
+                return {
+                    "success": True,
+                    "category": cat,
+                    "path": str(fpath),
+                    "slug": day_str,
+                }
 
             if cat == "tacit":
-                prev = self.tacit_file.read_text(encoding="utf-8") if self.tacit_file.is_file() else ""
+                prev = (
+                    self.tacit_file.read_text(encoding="utf-8")
+                    if self.tacit_file.is_file()
+                    else ""
+                )
                 line = f"- [{stamp}] ({author_role}) {safe_content}"
                 if line not in prev:
-                    _atomic_write_text(self.tacit_file, prev.rstrip() + "\n" + line + "\n")
-                return {"success": True, "category": cat, "path": str(self.tacit_file), "slug": "MEMORY"}
+                    _atomic_write_text(
+                        self.tacit_file, prev.rstrip() + "\n" + line + "\n"
+                    )
+                return {
+                    "success": True,
+                    "category": cat,
+                    "path": str(self.tacit_file),
+                    "slug": "MEMORY",
+                }
 
             entity_dir = (self.life_dir / cat / slug).resolve()
             if not entity_dir.is_relative_to(self.life_dir.resolve()):
@@ -482,40 +573,71 @@ class ParaMemoryStore:
                         facts = []
                 except Exception:
                     facts = []
-            facts.append({
-                "id": f"fact_{len(facts) + 1}",
-                "status": "active",
-                "author": author_role,
-                "timestamp": stamp,
-                "text": safe_content,
-            })
+            facts.append(
+                {
+                    "id": f"fact_{len(facts) + 1}",
+                    "status": "active",
+                    "author": author_role,
+                    "timestamp": stamp,
+                    "text": safe_content,
+                }
+            )
             facts = facts[-30:]
             _atomic_write_json(facts_path, facts)
 
             summary_lines = [f"# {slug.replace('-', ' ').title()} ({cat})", ""]
             for item in facts[-8:]:
-                summary_lines.append(f"- [{item.get('timestamp', '')}] ({item.get('author', 'team')}) {item.get('text', '')}")
+                summary_lines.append(
+                    f"- [{item.get('timestamp', '')}] ({item.get('author', 'team')}) {item.get('text', '')}"
+                )
             _atomic_write_text(summary_path, "\n".join(summary_lines) + "\n")
-            return {"success": True, "category": cat, "slug": slug, "path": str(summary_path)}
+            return {
+                "success": True,
+                "category": cat,
+                "slug": slug,
+                "path": str(summary_path),
+            }
 
     def get_summary(self, max_items_per_layer: int = 8) -> Dict[str, Any]:
         self.ensure_structure()
-        out: Dict[str, Any] = {"projects": [], "areas": [], "resources": [], "archives": [], "tacit": [], "daily": []}
+        out: Dict[str, Any] = {
+            "projects": [],
+            "areas": [],
+            "resources": [],
+            "archives": [],
+            "tacit": [],
+            "daily": [],
+        }
         for cat in ("projects", "areas", "resources", "archives"):
             cdir = self.life_dir / cat
             if not cdir.is_dir():
                 continue
-            for ent in sorted(cdir.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True)[:max_items_per_layer]:
+            for ent in sorted(
+                cdir.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True
+            )[:max_items_per_layer]:
                 if not ent.is_dir():
                     continue
                 sum_file = ent / "summary.md"
-                txt = sum_file.read_text(encoding="utf-8")[:500] if sum_file.is_file() else ""
+                txt = (
+                    sum_file.read_text(encoding="utf-8")[:500]
+                    if sum_file.is_file()
+                    else ""
+                )
                 out[cat].append({"slug": ent.name, "summary": txt.strip()})
         if self.tacit_file.is_file():
-            lines = [ln.strip("- ").strip() for ln in self.tacit_file.read_text(encoding="utf-8").splitlines() if ln.strip().startswith("- ")]
+            lines = [
+                ln.strip("- ").strip()
+                for ln in self.tacit_file.read_text(encoding="utf-8").splitlines()
+                if ln.strip().startswith("- ")
+            ]
             out["tacit"] = lines[-max_items_per_layer:]
         for df in sorted(self.daily_dir.glob("*.md"), reverse=True)[:3]:
-            out["daily"].append({"date": df.stem, "excerpt": df.read_text(encoding="utf-8")[-500:].strip()})
+            out["daily"].append(
+                {
+                    "date": df.stem,
+                    "excerpt": df.read_text(encoding="utf-8")[-500:].strip(),
+                }
+            )
         return out
 
     def format_context_for_role(self, project_name: str = "") -> str:
@@ -523,12 +645,18 @@ class ParaMemoryStore:
         snap = self.get_summary(max_items_per_layer=4)
         chunks: List[str] = []
         if snap["tacit"]:
-            chunks.append("Tacit Rules:\n" + "\n".join(f"- {x}" for x in snap["tacit"][-4:]))
-        proj_slug = re.sub(r"[^a-z0-9_\-]+", "-", (project_name or "").lower()).strip("-")
+            chunks.append(
+                "Tacit Rules:\n" + "\n".join(f"- {x}" for x in snap["tacit"][-4:])
+            )
+        proj_slug = re.sub(r"[^a-z0-9_\-]+", "-", (project_name or "").lower()).strip(
+            "-"
+        )
         if proj_slug:
             for item in snap["projects"]:
                 if item["slug"] == proj_slug and item["summary"]:
-                    chunks.append(f"Project Memory ({proj_slug}):\n{item['summary'][:400]}")
+                    chunks.append(
+                        f"Project Memory ({proj_slug}):\n{item['summary'][:400]}"
+                    )
                     break
         return "\n\n".join(chunks).strip()
 
@@ -560,14 +688,20 @@ class OfficeControlPlane:
                                 continue
                             if role in base:
                                 merged = {**base[role], **cfg}
-                                if merged.get("lifecycle_state") not in LIFECYCLE_STATES:
+                                if (
+                                    merged.get("lifecycle_state")
+                                    not in LIFECYCLE_STATES
+                                ):
                                     merged["lifecycle_state"] = "ready"
                                 base[role] = merged
                             elif VALID_SLUG_RE.match(role):
                                 cfg_copy = dict(cfg)
                                 cfg_copy["role"] = role
                                 cfg_copy["custom"] = True
-                                if cfg_copy.get("lifecycle_state") not in LIFECYCLE_STATES:
+                                if (
+                                    cfg_copy.get("lifecycle_state")
+                                    not in LIFECYCLE_STATES
+                                ):
                                     cfg_copy["lifecycle_state"] = "ready"
                                 base[role] = cfg_copy
                 except Exception:
@@ -589,7 +723,10 @@ class OfficeControlPlane:
     ) -> Dict[str, Any]:
         raw_role = (role or "").strip().lower()
         if raw_role in ("all", "coordinator") or not VALID_SLUG_RE.match(raw_role):
-            return {"success": False, "error": "Invalid or reserved agent role slug (use 2-48 lowercase letters/digits/_/-)."}
+            return {
+                "success": False,
+                "error": "Invalid or reserved agent role slug (use 2-48 lowercase letters/digits/_/-).",
+            }
         slug = raw_role
         roster = self.load_org_roster()
         if reports_to and reports_to != "user" and reports_to not in roster:
@@ -598,14 +735,24 @@ class OfficeControlPlane:
             return {"success": False, "error": "Agent cannot report to itself."}
 
         existing = roster.get(slug, {})
-        new_title = (title or existing.get("title") or slug.replace("_", " ").title()).strip()[:80]
-        new_charter = (charter or existing.get("charter") or f"Specialist agent owning {new_title}.").strip()
+        new_title = (
+            title or existing.get("title") or slug.replace("_", " ").title()
+        ).strip()[:80]
+        new_charter = (
+            charter
+            or existing.get("charter")
+            or f"Specialist agent owning {new_title}."
+        ).strip()
         ok_ch, safe_charter, err_ch = _sanitize_durable_text(new_charter, max_len=600)
         if not ok_ch:
             return {"success": False, "error": err_ch}
 
         if desired_skills is not None:
-            clean_skills = [re.sub(r"[^a-zA-Z0-9_\-/:.]", "", str(s).strip()) for s in desired_skills if str(s).strip()][:12]
+            clean_skills = [
+                re.sub(r"[^a-zA-Z0-9_\-/:.]", "", str(s).strip())
+                for s in desired_skills
+                if str(s).strip()
+            ][:12]
         else:
             clean_skills = list(existing.get("desired_skills", []))
 
@@ -632,7 +779,10 @@ class OfficeControlPlane:
         if st == "active":
             st = "ready"
         if st not in LIFECYCLE_STATES:
-            return {"success": False, "error": f"Unsupported lifecycle state '{lifecycle_state}'."}
+            return {
+                "success": False,
+                "error": f"Unsupported lifecycle state '{lifecycle_state}'.",
+            }
         roster = self.load_org_roster()
         if role not in roster:
             return {"success": False, "error": f"Unknown office role '{role}'."}
@@ -646,13 +796,19 @@ class OfficeControlPlane:
             if self.budget_file.is_file():
                 try:
                     raw = json.loads(self.budget_file.read_text(encoding="utf-8"))
-                    cfg["calls_limit"] = max(4, min(200, int(raw.get("calls_limit", 28))))
-                    cfg["token_budget"] = max(4000, min(2_000_000, int(raw.get("token_budget", 120_000))))
+                    cfg["calls_limit"] = max(
+                        4, min(200, int(raw.get("calls_limit", 28)))
+                    )
+                    cfg["token_budget"] = max(
+                        4000, min(2_000_000, int(raw.get("token_budget", 120_000)))
+                    )
                 except Exception:
                     pass
         return cfg
 
-    def save_budget_config(self, calls_limit: Optional[int] = None, token_budget: Optional[int] = None) -> Dict[str, int]:
+    def save_budget_config(
+        self, calls_limit: Optional[int] = None, token_budget: Optional[int] = None
+    ) -> Dict[str, int]:
         cfg = self.load_budget_config()
         if calls_limit is not None:
             cfg["calls_limit"] = max(4, min(200, int(calls_limit)))
@@ -742,7 +898,9 @@ class OfficeControlPlane:
         self._save_routines(routines)
         return {"success": True, "routine": item, "routines": routines}
 
-    def toggle_routine(self, routine_id: str, status: Optional[str] = None) -> Dict[str, Any]:
+    def toggle_routine(
+        self, routine_id: str, status: Optional[str] = None
+    ) -> Dict[str, Any]:
         routines = self.load_routines()
         for r in routines:
             if r.get("id") == routine_id:
@@ -763,7 +921,12 @@ class OfficeControlPlane:
         latest = 0.0
         scanned = 0
         for root, dirs, files in os.walk(base):
-            dirs[:] = [d for d in dirs if not d.startswith(".") and d not in ("node_modules", "__pycache__", "target", "dist", "build")]
+            dirs[:] = [
+                d
+                for d in dirs
+                if not d.startswith(".")
+                and d not in ("node_modules", "__pycache__", "target", "dist", "build")
+            ]
             for fn in files:
                 p = Path(root) / fn
                 if ingest._is_symlink_or_reparse(str(p)):
@@ -795,7 +958,12 @@ class OfficeControlPlane:
 
         cur_mtime = self.compute_workspace_mtime(workspace_dir)
         last_mtime = float(target.get("last_workspace_mtime") or 0.0)
-        if not force and target.get("activity_gated", True) and last_mtime > 0.0 and cur_mtime <= last_mtime:
+        if (
+            not force
+            and target.get("activity_gated", True)
+            and last_mtime > 0.0
+            and cur_mtime <= last_mtime
+        ):
             return {
                 "allowed": False,
                 "skipped_quiet": True,

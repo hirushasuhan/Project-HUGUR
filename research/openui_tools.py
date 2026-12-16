@@ -28,8 +28,12 @@ READONLY_BUILTIN_TOOLS: Dict[str, Callable[[Dict[str, Any]], Any]] = {
         limit=max(1, min(25, int((args or {}).get("limit", 10) or 10)))
     ),
     "hugur_wifi_report": lambda _args: pc_diagnostics.get_wifi_full_report(),
-    "hugur_network_adapters_report": lambda _args: pc_diagnostics.get_network_interfaces_report(),
-    "hugur_hardware_snapshot": lambda _args: hardware_deep_probe.get_deep_hardware_snapshot(),
+    "hugur_network_adapters_report": lambda _args: (
+        pc_diagnostics.get_network_interfaces_report()
+    ),
+    "hugur_hardware_snapshot": lambda _args: (
+        hardware_deep_probe.get_deep_hardware_snapshot()
+    ),
 }
 
 
@@ -50,7 +54,9 @@ def _scrub_payload(val: Any, depth: int = 0) -> Any:
     if isinstance(val, list):
         return [_scrub_payload(item, depth + 1) for item in val[:200]]
     if isinstance(val, dict):
-        return {str(k): _scrub_payload(v, depth + 1) for k, v in list(val.items())[:100]}
+        return {
+            str(k): _scrub_payload(v, depth + 1) for k, v in list(val.items())[:100]
+        }
     return val
 
 
@@ -62,7 +68,9 @@ def _normalize_mcp_result(res: Any) -> Any:
         return {
             "content": list(getattr(res, "content", []) or []),
             "is_error": bool(getattr(res, "is_error", False)),
-            "text": str(getattr(res, "sanitized_text", "") or getattr(res, "raw_text", "")),
+            "text": str(
+                getattr(res, "sanitized_text", "") or getattr(res, "raw_text", "")
+            ),
             "sanitized_text": str(getattr(res, "sanitized_text", "")),
             "tainted": bool(getattr(res, "tainted", True)),
             "secret_redacted": bool(getattr(res, "secret_redacted", False)),
@@ -90,15 +98,26 @@ def execute_openui_tool(
     if name in READONLY_BUILTIN_TOOLS:
         try:
             raw_res = READONLY_BUILTIN_TOOLS[name](args)
-            return 200, {"success": True, "tool": name, "result": _scrub_payload(raw_res)}
+            return 200, {
+                "success": True,
+                "tool": name,
+                "result": _scrub_payload(raw_res),
+            }
         except Exception as exc:
-            return 500, {"success": False, "tool": name, "error": f"Tool execution error: {exc}"}
+            return 500, {
+                "success": False,
+                "tool": name,
+                "error": f"Tool execution error: {exc}",
+            }
 
     # 2. MCP Hub tool routing (format: "mcp:<server>:<tool>" or direct MCP lookup)
     if mcp_hub is not None and name.startswith("mcp:"):
         parts = name.split(":", 2)
         if len(parts) != 3 or not parts[1] or not parts[2]:
-            return 400, {"success": False, "error": f"Invalid MCP OpenUI tool identifier '{name}'."}
+            return 400, {
+                "success": False,
+                "error": f"Invalid MCP OpenUI tool identifier '{name}'.",
+            }
         srv_name, mcp_tool = parts[1].strip(), parts[2].strip()
         try:
             is_readonly = False
@@ -116,7 +135,9 @@ def execute_openui_tool(
             confirm_cb = (lambda _req: True) if confirm else None
             res = mcp_hub.execute_tool(srv_name, mcp_tool, args, confirm=confirm_cb)
             scrubbed = _scrub_payload(_normalize_mcp_result(res))
-            is_err = bool(scrubbed.get("is_error")) if isinstance(scrubbed, dict) else False
+            is_err = (
+                bool(scrubbed.get("is_error")) if isinstance(scrubbed, dict) else False
+            )
             return 200, {"success": not is_err, "tool": name, "result": scrubbed}
         except (PermissionDenied, PermissionError) as exc:
             return 403, {

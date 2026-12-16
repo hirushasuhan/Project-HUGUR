@@ -14,9 +14,7 @@ import os
 import re
 import shlex
 import subprocess
-import sys
 import threading
-import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -26,7 +24,6 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 if __package__ == "research":
     from research import ingest, net_guard
-    from research.subprocess_win32 import no_window_kwargs
     from research.capabilities import (
         Grant,
         PermissionDenied,
@@ -35,10 +32,10 @@ if __package__ == "research":
         ToolBroker,
         ToolRequest,
     )
+    from research.subprocess_win32 import no_window_kwargs
 else:
     import ingest
     import net_guard
-    from subprocess_win32 import no_window_kwargs
     from capabilities import (
         Grant,
         PermissionDenied,
@@ -47,6 +44,7 @@ else:
         ToolBroker,
         ToolRequest,
     )
+    from subprocess_win32 import no_window_kwargs
 
 
 SAFE_MCP_ENV_ALLOWLIST: Tuple[str, ...] = (
@@ -68,37 +66,41 @@ _BLOCKED_ENV_KEY_RE = re.compile(
     re.IGNORECASE | re.ASCII,
 )
 
-_SHELL_INTERPRETERS = frozenset({
-    "cmd",
-    "cmd.exe",
-    "powershell",
-    "powershell.exe",
-    "pwsh",
-    "pwsh.exe",
-    "sh",
-    "bash",
-    "zsh",
-    "dash",
-    "ksh",
-    "fish",
-    "wscript",
-    "wscript.exe",
-    "cscript",
-    "cscript.exe",
-})
+_SHELL_INTERPRETERS = frozenset(
+    {
+        "cmd",
+        "cmd.exe",
+        "powershell",
+        "powershell.exe",
+        "pwsh",
+        "pwsh.exe",
+        "sh",
+        "bash",
+        "zsh",
+        "dash",
+        "ksh",
+        "fish",
+        "wscript",
+        "wscript.exe",
+        "cscript",
+        "cscript.exe",
+    }
+)
 
 _SHELL_META_TOKENS = frozenset({"&&", "||", ";", "|"})
 
-_PACKAGE_RUNNERS = frozenset({
-    "npx",
-    "npx.cmd",
-    "npx.exe",
-    "pnpx",
-    "pnpx.cmd",
-    "pnpx.exe",
-    "bunx",
-    "bunx.exe",
-})
+_PACKAGE_RUNNERS = frozenset(
+    {
+        "npx",
+        "npx.cmd",
+        "npx.exe",
+        "pnpx",
+        "pnpx.cmd",
+        "pnpx.exe",
+        "bunx",
+        "bunx.exe",
+    }
+)
 
 _PINNED_NPM_SPEC_RE = re.compile(
     r"^(?:@[A-Za-z0-9._-]+/)?[A-Za-z0-9._-]+@[0-9]+(?:\.[0-9]+)*(?:-[A-Za-z0-9._-]+)?$"
@@ -115,9 +117,17 @@ def make_mcp_broker(
 ) -> ToolBroker:
     """Constructs a ToolBroker configured with Risk.DESTRUCTIVE MCP governance tools."""
     tools = [
-        Tool("mcp_register", Risk.DESTRUCTIVE, lambda name="", transport="", command="": True),
+        Tool(
+            "mcp_register",
+            Risk.DESTRUCTIVE,
+            lambda name="", transport="", command="": True,
+        ),
         Tool("mcp_connect", Risk.DESTRUCTIVE, lambda command=(): True),
-        Tool("mcp_call_tool", Risk.DESTRUCTIVE, lambda server="", tool="", arguments=None: True),
+        Tool(
+            "mcp_call_tool",
+            Risk.DESTRUCTIVE,
+            lambda server="", tool="", arguments=None: True,
+        ),
     ]
     grants: List[Grant] = []
     if allow_register:
@@ -136,7 +146,12 @@ def build_safe_mcp_env(
     """Builds a scrubbed child environment copying only safe allowlisted host variables."""
     allowed_keys: List[str] = list(SAFE_MCP_ENV_ALLOWLIST)
     for extra in extra_allowlist:
-        if not isinstance(extra, str) or not extra or "=" in extra or any(c in extra for c in ("\x00", "\r", "\n")):
+        if (
+            not isinstance(extra, str)
+            or not extra
+            or "=" in extra
+            or any(c in extra for c in ("\x00", "\r", "\n"))
+        ):
             raise ValueError("Invalid extra_allowlist environment key")
         if _BLOCKED_ENV_KEY_RE.match(extra):
             raise ValueError(f"Blocked secret key in extra_allowlist: {extra}")
@@ -160,12 +175,26 @@ def build_safe_mcp_env(
         for k, v in env.items():
             if not isinstance(k, str) or not isinstance(v, str):
                 raise ValueError("MCP environment keys and values must be strings")
-            if not k or "=" in k or any(c in k for c in ("\x00", "\r", "\n")) or any(c in v for c in ("\x00", "\r", "\n")):
-                raise ValueError(f"Invalid MCP environment variable key/value for '{k}'")
+            if (
+                not k
+                or "=" in k
+                or any(c in k for c in ("\x00", "\r", "\n"))
+                or any(c in v for c in ("\x00", "\r", "\n"))
+            ):
+                raise ValueError(
+                    f"Invalid MCP environment variable key/value for '{k}'"
+                )
             if _BLOCKED_ENV_KEY_RE.match(k):
-                raise ValueError(f"Blocked secret environment variable for MCP child process: {k}")
-            if ingest.scan_secret_content(v) is not None or ingest.scan_secret_content(f"{k}={v}", file_path=".env") is not None:
-                raise ValueError(f"Blocked secret value in MCP environment variable: {k}")
+                raise ValueError(
+                    f"Blocked secret environment variable for MCP child process: {k}"
+                )
+            if (
+                ingest.scan_secret_content(v) is not None
+                or ingest.scan_secret_content(f"{k}={v}", file_path=".env") is not None
+            ):
+                raise ValueError(
+                    f"Blocked secret value in MCP environment variable: {k}"
+                )
             if os.name == "nt":
                 for existing_k in [ek for ek in safe_env if ek.lower() == k.lower()]:
                     del safe_env[existing_k]
@@ -189,22 +218,36 @@ def _extract_runner_package_spec(args: Sequence[str]) -> Optional[str]:
     return None
 
 
-def validate_mcp_command(command: Sequence[str], allow_unpinned: bool = False) -> List[str]:
+def validate_mcp_command(
+    command: Sequence[str], allow_unpinned: bool = False
+) -> List[str]:
     """Validates an MCP server command list, rejecting shells, meta-tokens, and unpinned npx -y."""
-    if isinstance(command, (str, bytes)) or not isinstance(command, Sequence) or len(command) == 0:
+    if (
+        isinstance(command, (str, bytes))
+        or not isinstance(command, Sequence)
+        or len(command) == 0
+    ):
         raise ValueError("MCP command must be a non-empty sequence of strings")
 
     validated: List[str] = []
     for arg in command:
-        if not isinstance(arg, str) or not arg or any(c in arg for c in ("\x00", "\r", "\n")):
-            raise ValueError("MCP command arguments must be non-empty NUL/newline-free strings")
+        if (
+            not isinstance(arg, str)
+            or not arg
+            or any(c in arg for c in ("\x00", "\r", "\n"))
+        ):
+            raise ValueError(
+                "MCP command arguments must be non-empty NUL/newline-free strings"
+            )
         if arg in _SHELL_META_TOKENS:
             raise ValueError(f"Shell meta-token '{arg}' is not allowed in MCP command")
         validated.append(arg)
 
     exe_base = os.path.basename(validated[0]).lower()
     if exe_base in _SHELL_INTERPRETERS:
-        raise ValueError(f"Shell interpreter '{exe_base}' is not allowed as an MCP command")
+        raise ValueError(
+            f"Shell interpreter '{exe_base}' is not allowed as an MCP command"
+        )
 
     if exe_base in _PACKAGE_RUNNERS:
         has_auto_yes = any(
@@ -216,19 +259,29 @@ def validate_mcp_command(command: Sequence[str], allow_unpinned: bool = False) -
         pkg_spec = _extract_runner_package_spec(validated[1:])
         is_pinned = bool(pkg_spec and _PINNED_NPM_SPEC_RE.match(pkg_spec))
         if (has_auto_yes or not is_pinned) and not allow_unpinned:
-            raise ValueError("Unpinned or auto-installing package runner MCP command requires explicit confirmation")
+            raise ValueError(
+                "Unpinned or auto-installing package runner MCP command requires explicit confirmation"
+            )
 
     return validated
 
 
 def parse_mcp_command_string(cmd_str: str, allow_unpinned: bool = False) -> List[str]:
     """Splits and validates a command string for MCP server configuration."""
-    if not isinstance(cmd_str, str) or not cmd_str.strip() or any(c in cmd_str for c in ("\x00", "\r", "\n")):
-        raise ValueError("MCP command string must be a non-empty NUL/newline-free string")
+    if (
+        not isinstance(cmd_str, str)
+        or not cmd_str.strip()
+        or any(c in cmd_str for c in ("\x00", "\r", "\n"))
+    ):
+        raise ValueError(
+            "MCP command string must be a non-empty NUL/newline-free string"
+        )
     raw_tokens = shlex.split(cmd_str, posix=(os.name != "nt"))
     if os.name == "nt":
         tokens = [
-            tok[1:-1] if len(tok) >= 2 and tok[0] == tok[-1] and tok[0] in ('"', "'") else tok
+            tok[1:-1]
+            if len(tok) >= 2 and tok[0] == tok[-1] and tok[0] in ('"', "'")
+            else tok
             for tok in raw_tokens
         ]
     else:
@@ -268,6 +321,7 @@ class MCPPromptDefinition:
 @dataclass
 class MCPServerPolicy:
     """Governance policy applied to an MCP server (GitHub MCP + HOL Guard pattern)."""
+
     read_only: bool = False
     lockdown_mode: bool = False
     dynamic_discovery: bool = True
@@ -288,17 +342,60 @@ class MCPToolResult:
 
 
 _READ_TOOL_PREFIXES = (
-    "get_", "list_", "read_", "search_", "find_", "fetch_", "describe_",
-    "inspect_", "state", "screenshot", "view_", "check_", "query_", "diff", "log",
+    "get_",
+    "list_",
+    "read_",
+    "search_",
+    "find_",
+    "fetch_",
+    "describe_",
+    "inspect_",
+    "state",
+    "screenshot",
+    "view_",
+    "check_",
+    "query_",
+    "diff",
+    "log",
 )
 _DESTRUCTIVE_TOOL_TOKENS = (
-    "delete", "remove", "drop", "destroy", "force_push", "merge", "execute_command",
-    "run_shell", "terminate", "kill", "purge", "revoke", "transfer",
+    "delete",
+    "remove",
+    "drop",
+    "destroy",
+    "force_push",
+    "merge",
+    "execute_command",
+    "run_shell",
+    "terminate",
+    "kill",
+    "purge",
+    "revoke",
+    "transfer",
 )
 _WRITE_TOOL_TOKENS = (
-    "create", "update", "write", "edit", "patch", "post", "send", "push",
-    "commit", "comment", "assign", "click", "type", "drag", "move", "launch",
-    "shortcut", "clipboard", "set_", "add_", "save", "insert",
+    "create",
+    "update",
+    "write",
+    "edit",
+    "patch",
+    "post",
+    "send",
+    "push",
+    "commit",
+    "comment",
+    "assign",
+    "click",
+    "type",
+    "drag",
+    "move",
+    "launch",
+    "shortcut",
+    "clipboard",
+    "set_",
+    "add_",
+    "save",
+    "insert",
 )
 _SECRET_ELICIT_FIELD_RE = re.compile(
     r"(?:password|passwd|secret|api[_\-]?key|token|private[_\-]?key|credential|pin|ssn)",
@@ -324,7 +421,9 @@ def infer_mcp_tool_risk(
     low = (name or "").strip().lower().replace("-", "_")
     if any(tok in low for tok in _DESTRUCTIVE_TOOL_TOKENS):
         risk = Risk.DESTRUCTIVE
-    elif any(low.startswith(pref) or low == pref.rstrip("_") for pref in _READ_TOOL_PREFIXES):
+    elif any(
+        low.startswith(pref) or low == pref.rstrip("_") for pref in _READ_TOOL_PREFIXES
+    ):
         risk = Risk.READ
     elif any(tok in low for tok in _WRITE_TOOL_TOKENS):
         risk = Risk.NETWORK_OUT if transport_is_remote else Risk.WRITE
@@ -354,7 +453,9 @@ def is_secret_elicitation_schema(requested_schema: Dict[str, Any]) -> Optional[s
     return None
 
 
-def redact_and_sanitize_mcp_text(text: str, source_label: str = "mcp") -> Tuple[str, bool]:
+def redact_and_sanitize_mcp_text(
+    text: str, source_label: str = "mcp"
+) -> Tuple[str, bool]:
     """Scrubs leaked secrets and neutralizes injection markers in untrusted MCP output."""
     raw = str(text or "")
     secret_hit = ingest.scan_secret_content(raw)
@@ -382,7 +483,10 @@ def _is_loopback_http_url(url: str) -> bool:
 
 class MCPTransport:
     """Base transport interface for Model Context Protocol."""
-    def send_request(self, method: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+
+    def send_request(
+        self, method: str, params: Optional[Dict[str, Any]] = None
+    ) -> Dict[str, Any]:
         raise NotImplementedError
 
     def close(self) -> None:
@@ -402,6 +506,7 @@ class StdioMCPTransport(MCPTransport):
     Communicates via newline-delimited JSON-RPC 2.0 over stdin/stdout using
     background reader threads for ID-based response multiplexing and stderr draining.
     """
+
     def __init__(
         self,
         command: Sequence[str],
@@ -431,18 +536,31 @@ class StdioMCPTransport(MCPTransport):
                 raise PermissionDenied("vaulted_env requires broker or confirm channel")
             for k, v in vaulted_env.items():
                 if not isinstance(k, str) or not isinstance(v, str):
-                    raise ValueError("MCP vaulted environment keys and values must be strings")
-                if not k or "=" in k or any(c in k for c in ("\x00", "\r", "\n")) or any(c in v for c in ("\x00", "\r", "\n")):
-                    raise ValueError(f"Invalid MCP vaulted environment variable key/value for '{k}'")
+                    raise ValueError(
+                        "MCP vaulted environment keys and values must be strings"
+                    )
+                if (
+                    not k
+                    or "=" in k
+                    or any(c in k for c in ("\x00", "\r", "\n"))
+                    or any(c in v for c in ("\x00", "\r", "\n"))
+                ):
+                    raise ValueError(
+                        f"Invalid MCP vaulted environment variable key/value for '{k}'"
+                    )
                 if os.name == "nt":
-                    for existing_k in [ek for ek in scrubbed_env if ek.lower() == k.lower()]:
+                    for existing_k in [
+                        ek for ek in scrubbed_env if ek.lower() == k.lower()
+                    ]:
                         del scrubbed_env[existing_k]
                 scrubbed_env[k] = v
 
         if allow_unpinned and broker is None and confirm is None:
             raise PermissionDenied("allow_unpinned requires broker or confirm channel")
         if broker is not None:
-            broker.invoke("mcp_connect", {"command": list(validated_cmd)}, tainted=bool(tainted))
+            broker.invoke(
+                "mcp_connect", {"command": list(validated_cmd)}, tainted=bool(tainted)
+            )
         elif confirm is not None:
             reason = (
                 "spawning external MCP stdio process with vaulted secret"
@@ -459,11 +577,15 @@ class StdioMCPTransport(MCPTransport):
             try:
                 approved = bool(confirm(req))
             except Exception as exc:
-                raise PermissionDenied(f"MCP stdio launch confirmation failed: {exc}") from exc
+                raise PermissionDenied(
+                    f"MCP stdio launch confirmation failed: {exc}"
+                ) from exc
             if not approved:
                 raise PermissionDenied("MCP stdio launch declined by confirmation")
         elif require_confirmation or tainted:
-            raise PermissionDenied("MCP stdio launch requires ToolBroker or confirmation")
+            raise PermissionDenied(
+                "MCP stdio launch requires ToolBroker or confirmation"
+            )
 
         self.command = validated_cmd
         self.timeout_sec = timeout_val
@@ -478,7 +600,9 @@ class StdioMCPTransport(MCPTransport):
         self._closed = False
         self._stdout_eof = False
         self._on_notification = on_notification
-        self._notifications: deque[Dict[str, Any]] = deque(maxlen=max(1, int(max_notifications)))
+        self._notifications: deque[Dict[str, Any]] = deque(
+            maxlen=max(1, int(max_notifications))
+        )
         self._stderr_lines: deque[str] = deque(maxlen=max(1, int(max_stderr_lines)))
         self._stdout_thread: Optional[threading.Thread] = None
         self._stderr_thread: Optional[threading.Thread] = None
@@ -500,7 +624,9 @@ class StdioMCPTransport(MCPTransport):
                 ),
             )
         except Exception as e:
-            raise ConnectionError(f"Failed to start MCP server process '{validated_cmd}': {e}")
+            raise ConnectionError(
+                f"Failed to start MCP server process '{validated_cmd}': {e}"
+            )
 
         self._proc = proc
         if proc.stderr is not None:
@@ -609,7 +735,9 @@ class StdioMCPTransport(MCPTransport):
             ):
                 stderr_thread.join(timeout=0.2)
             self._fail_all_pending(
-                ConnectionError(self._format_connection_error("MCP server stdout closed (EOF).")),
+                ConnectionError(
+                    self._format_connection_error("MCP server stdout closed (EOF).")
+                ),
                 mark_eof=True,
             )
 
@@ -623,16 +751,28 @@ class StdioMCPTransport(MCPTransport):
         with self._notif_lock:
             return list(self._notifications)
 
-    def send_request(self, method: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    def send_request(
+        self, method: str, params: Optional[Dict[str, Any]] = None
+    ) -> Dict[str, Any]:
         proc = self._proc
         if self._closed or self._stdout_eof or proc is None or proc.poll() is not None:
-            raise ConnectionError(self._format_connection_error("MCP server process is not running."))
+            raise ConnectionError(
+                self._format_connection_error("MCP server process is not running.")
+            )
 
         waiter = _PendingRequest()
         with self._lock:
             proc = self._proc
-            if self._closed or self._stdout_eof or proc is None or proc.poll() is not None or proc.stdin is None:
-                raise ConnectionError(self._format_connection_error("MCP server process is not running."))
+            if (
+                self._closed
+                or self._stdout_eof
+                or proc is None
+                or proc.poll() is not None
+                or proc.stdin is None
+            ):
+                raise ConnectionError(
+                    self._format_connection_error("MCP server process is not running.")
+                )
             self._req_id += 1
             req_id = self._req_id
             payload: Dict[str, Any] = {
@@ -645,7 +785,11 @@ class StdioMCPTransport(MCPTransport):
             req_line = json.dumps(payload) + "\n"
             with self._pending_lock:
                 if self._closed or self._stdout_eof:
-                    raise ConnectionError(self._format_connection_error("MCP server process is not running."))
+                    raise ConnectionError(
+                        self._format_connection_error(
+                            "MCP server process is not running."
+                        )
+                    )
                 self._pending[req_id] = waiter
             try:
                 proc.stdin.write(req_line)
@@ -654,7 +798,9 @@ class StdioMCPTransport(MCPTransport):
                 with self._pending_lock:
                     self._pending.pop(req_id, None)
                 raise ConnectionError(
-                    self._format_connection_error(f"Failed to send MCP request '{method}': {exc}")
+                    self._format_connection_error(
+                        f"Failed to send MCP request '{method}': {exc}"
+                    )
                 ) from exc
 
         signaled = waiter.event.wait(timeout=self.timeout_sec)
@@ -672,7 +818,9 @@ class StdioMCPTransport(MCPTransport):
 
         resp_obj = waiter.response
         if not isinstance(resp_obj, dict):
-            raise RuntimeError(f"MCP communication failure during '{method}': invalid response frame")
+            raise RuntimeError(
+                f"MCP communication failure during '{method}': invalid response frame"
+            )
         if "error" in resp_obj and resp_obj["error"] is not None:
             err = resp_obj["error"]
             if isinstance(err, dict):
@@ -757,15 +905,21 @@ class StreamableHttpMCPTransport(MCPTransport):
         clean_url = (url or "").strip()
         is_loopback = _is_loopback_http_url(clean_url)
         if allow_loopback and not is_loopback:
-            raise PermissionDenied("allow_loopback=True only permits explicit localhost/127.0.0.1 MCP endpoints")
+            raise PermissionDenied(
+                "allow_loopback=True only permits explicit localhost/127.0.0.1 MCP endpoints"
+            )
 
         try:
-            net_guard.validate_url(clean_url, allow_private=bool(allow_loopback and is_loopback))
+            net_guard.validate_url(
+                clean_url, allow_private=bool(allow_loopback and is_loopback)
+            )
         except Exception as exc:
             raise ValueError(f"Rejected MCP HTTP endpoint URL: {exc}") from exc
 
         if not is_loopback and offline_check_fn is not None and not offline_check_fn():
-            raise ConnectionError("Offline air-gap active: remote HTTP MCP endpoints are disabled.")
+            raise ConnectionError(
+                "Offline air-gap active: remote HTTP MCP endpoints are disabled."
+            )
 
         if broker is not None:
             broker.invoke("mcp_connect", {"url": clean_url}, tainted=bool(tainted))
@@ -780,7 +934,9 @@ class StreamableHttpMCPTransport(MCPTransport):
             if not bool(confirm(req)):
                 raise PermissionDenied("MCP HTTP connection declined by confirmation")
         elif require_confirmation or tainted:
-            raise PermissionDenied("MCP HTTP connection requires ToolBroker or confirmation")
+            raise PermissionDenied(
+                "MCP HTTP connection requires ToolBroker or confirmation"
+            )
 
         self.url = clean_url
         self.timeout_sec = max(1.0, float(timeout_sec))
@@ -814,9 +970,17 @@ class StreamableHttpMCPTransport(MCPTransport):
             return last_obj
         raise RuntimeError("No valid JSON-RPC payload found in SSE stream")
 
-    def send_request(self, method: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-        if not self.is_loopback and self.offline_check_fn is not None and not self.offline_check_fn():
-            raise ConnectionError("Offline air-gap active: blocking outbound MCP HTTP call.")
+    def send_request(
+        self, method: str, params: Optional[Dict[str, Any]] = None
+    ) -> Dict[str, Any]:
+        if (
+            not self.is_loopback
+            and self.offline_check_fn is not None
+            and not self.offline_check_fn()
+        ):
+            raise ConnectionError(
+                "Offline air-gap active: blocking outbound MCP HTTP call."
+            )
         allow_private = bool(self.allow_loopback and self.is_loopback)
         net_guard.validate_url(self.url, allow_private=allow_private)
 
@@ -840,7 +1004,9 @@ class StreamableHttpMCPTransport(MCPTransport):
             if self._session_id:
                 req_headers["Mcp-Session-Id"] = self._session_id
 
-            req = urllib.request.Request(self.url, data=body_bytes, headers=req_headers, method="POST")
+            req = urllib.request.Request(
+                self.url, data=body_bytes, headers=req_headers, method="POST"
+            )
             opener = net_guard.build_safe_opener(
                 allow_private=allow_private,
                 allow_cross_origin=not allow_private,
@@ -851,15 +1017,23 @@ class StreamableHttpMCPTransport(MCPTransport):
                     if sid:
                         self._session_id = sid
                     ctype = (resp.headers.get("Content-Type") or "").lower()
-                    raw_text = resp.read(2 * 1024 * 1024).decode("utf-8", errors="replace")
+                    raw_text = resp.read(2 * 1024 * 1024).decode(
+                        "utf-8", errors="replace"
+                    )
             except net_guard.UrlRejected:
                 raise
             except urllib.error.HTTPError as exc:
                 raise RuntimeError(f"MCP HTTP {exc.code} during '{method}'") from exc
             except Exception as exc:
-                raise ConnectionError(f"MCP HTTP transport error during '{method}': {exc}") from exc
+                raise ConnectionError(
+                    f"MCP HTTP transport error during '{method}': {exc}"
+                ) from exc
 
-            if "text/event-stream" in ctype or raw_text.lstrip().startswith("event:") or raw_text.lstrip().startswith("data:"):
+            if (
+                "text/event-stream" in ctype
+                or raw_text.lstrip().startswith("event:")
+                or raw_text.lstrip().startswith("data:")
+            ):
                 resp_obj = self._parse_sse_jsonrpc(raw_text, cur_id)
             else:
                 resp_obj = json.loads(raw_text.strip()) if raw_text.strip() else {}
@@ -878,6 +1052,7 @@ class MCPClient:
     High-level Model Context Protocol client for discovering and executing external tools,
     reading URI resources, rendering prompts, and polling long-running tasks.
     """
+
     SUPPORTED_PROTOCOL_VERSIONS = ("2025-03-26", "2024-11-05")
 
     def __init__(
@@ -917,7 +1092,9 @@ class MCPClient:
             try:
                 res = self.transport.send_request("initialize", params)
                 self.server_info = res
-                self.server_capabilities = res.get("capabilities", {}) if isinstance(res, dict) else {}
+                self.server_capabilities = (
+                    res.get("capabilities", {}) if isinstance(res, dict) else {}
+                )
                 self.protocol_version = str(res.get("protocolVersion") or proto_ver)
                 self.is_initialized = True
                 return res
@@ -931,7 +1108,11 @@ class MCPClient:
             return False
         if p.allowed_tools and tool_def.name not in p.allowed_tools:
             return False
-        if p.toolsets and tool_def.toolset not in ("default", "") and tool_def.toolset not in p.toolsets:
+        if (
+            p.toolsets
+            and tool_def.toolset not in ("default", "")
+            and tool_def.toolset not in p.toolsets
+        ):
             return False
         if p.read_only and tool_def.risk != Risk.READ:
             return False
@@ -957,14 +1138,19 @@ class MCPClient:
             cursor = next_c
 
         self.available_tools.clear()
-        is_remote = isinstance(self.transport, StreamableHttpMCPTransport) and not self.transport.is_loopback
+        is_remote = (
+            isinstance(self.transport, StreamableHttpMCPTransport)
+            and not self.transport.is_loopback
+        )
         tool_list: List[MCPToolDefinition] = []
         for t in tools_raw:
             ann = t.get("annotations") if isinstance(t.get("annotations"), dict) else {}
             meta = t.get("_meta") if isinstance(t.get("_meta"), dict) else {}
             toolset = str(meta.get("toolset") or t.get("toolset") or "default")
             name = str(t.get("name", ""))
-            risk = infer_mcp_tool_risk(name, annotations=ann, transport_is_remote=is_remote)
+            risk = infer_mcp_tool_risk(
+                name, annotations=ann, transport_is_remote=is_remote
+            )
             tool_def = MCPToolDefinition(
                 name=name,
                 description=str(t.get("description", "")),
@@ -1015,9 +1201,13 @@ class MCPClient:
             if isinstance(item, dict) and "text" in item:
                 chunks.append(str(item["text"]))
             elif isinstance(item, dict) and "blob" in item:
-                chunks.append(f"[binary resource mime={item.get('mimeType', 'application/octet-stream')} bytes={len(str(item['blob']))}]")
+                chunks.append(
+                    f"[binary resource mime={item.get('mimeType', 'application/octet-stream')} bytes={len(str(item['blob']))}]"
+                )
         raw = "\n".join(chunks) if chunks else str(res)
-        return redact_and_sanitize_mcp_text(raw, source_label=f"mcp_resource:{self.name}:{uri}")
+        return redact_and_sanitize_mcp_text(
+            raw, source_label=f"mcp_resource:{self.name}:{uri}"
+        )
 
     def list_prompts(self) -> List[MCPPromptDefinition]:
         """Discovers reusable user-triggered prompt templates from the server."""
@@ -1041,7 +1231,9 @@ class MCPClient:
                 out.append(pdef)
         return out
 
-    def get_prompt(self, prompt_name: str, arguments: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+    def get_prompt(
+        self, prompt_name: str, arguments: Optional[Dict[str, str]] = None
+    ) -> Dict[str, Any]:
         """Resolves a prompt template on the MCP server with user arguments."""
         if not self.is_initialized:
             self.initialize()
@@ -1063,20 +1255,33 @@ class MCPClient:
             self.initialize()
 
         tdef = self.available_tools.get(tool_name)
-        is_remote = isinstance(self.transport, StreamableHttpMCPTransport) and not self.transport.is_loopback
-        inferred_risk = tdef.risk if tdef else infer_mcp_tool_risk(tool_name, transport_is_remote=is_remote)
+        is_remote = (
+            isinstance(self.transport, StreamableHttpMCPTransport)
+            and not self.transport.is_loopback
+        )
+        inferred_risk = (
+            tdef.risk
+            if tdef
+            else infer_mcp_tool_risk(tool_name, transport_is_remote=is_remote)
+        )
 
         if self.policy.excluded_tools and tool_name in self.policy.excluded_tools:
-            raise PermissionDenied(f"Tool '{tool_name}' is excluded by server policy on '{self.name}'.")
+            raise PermissionDenied(
+                f"Tool '{tool_name}' is excluded by server policy on '{self.name}'."
+            )
         if self.policy.allowed_tools and tool_name not in self.policy.allowed_tools:
-            raise PermissionDenied(f"Tool '{tool_name}' is not in server allowed_tools for '{self.name}'.")
+            raise PermissionDenied(
+                f"Tool '{tool_name}' is not in server allowed_tools for '{self.name}'."
+            )
         if self.policy.read_only and inferred_risk != Risk.READ:
             raise PermissionDenied(
                 f"Read-only policy active on MCP server '{self.name}': blocked non-READ tool '{tool_name}'."
             )
 
         effective_tainted = bool(tainted or self.policy.lockdown_mode)
-        needs_confirm = (inferred_risk >= Risk.DESTRUCTIVE) or (effective_tainted and inferred_risk >= Risk.WRITE)
+        needs_confirm = (inferred_risk >= Risk.DESTRUCTIVE) or (
+            effective_tainted and inferred_risk >= Risk.WRITE
+        )
 
         if broker is not None:
             broker.invoke(
@@ -1094,10 +1299,14 @@ class MCPClient:
                 inferred_risk,
                 json.dumps(arguments, default=str)[:200],
                 effective_tainted,
-                "lockdown/tainted MCP side effect" if effective_tainted else "destructive/outbound MCP tool",
+                "lockdown/tainted MCP side effect"
+                if effective_tainted
+                else "destructive/outbound MCP tool",
             )
             if not bool(confirm(req)):
-                raise PermissionDenied(f"MCP tool '{self.name}:{tool_name}' declined by user.")
+                raise PermissionDenied(
+                    f"MCP tool '{self.name}:{tool_name}' declined by user."
+                )
 
         params = {
             "name": tool_name,
@@ -1106,9 +1315,15 @@ class MCPClient:
         res = self.transport.send_request("tools/call", params)
         content = res.get("content", [])
         is_error = bool(res.get("isError", False))
-        text_parts = [item.get("text", "") for item in content if isinstance(item, dict) and "text" in item]
+        text_parts = [
+            item.get("text", "")
+            for item in content
+            if isinstance(item, dict) and "text" in item
+        ]
         raw_text = "\n".join(text_parts) if text_parts else str(res)
-        sanitized, redacted = redact_and_sanitize_mcp_text(raw_text, source_label=f"mcp:{self.name}:{tool_name}")
+        sanitized, redacted = redact_and_sanitize_mcp_text(
+            raw_text, source_label=f"mcp:{self.name}:{tool_name}"
+        )
         return MCPToolResult(
             content=content,
             is_error=is_error,
@@ -1124,6 +1339,7 @@ class MCPClient:
 
 class MCPRegistry:
     """Global registry of active MCP servers and bridged capability tools."""
+
     _servers: Dict[str, MCPClient] = {}
     _lock: threading.RLock = threading.RLock()
 
@@ -1157,11 +1373,17 @@ class MCPRegistry:
             try:
                 approved = bool(confirm(req))
             except Exception as exc:
-                raise PermissionDenied(f"MCP server registration confirmation failed: {exc}") from exc
+                raise PermissionDenied(
+                    f"MCP server registration confirmation failed: {exc}"
+                ) from exc
             if not approved:
-                raise PermissionDenied("MCP server registration declined by confirmation")
+                raise PermissionDenied(
+                    "MCP server registration declined by confirmation"
+                )
         elif require_confirmation:
-            raise PermissionDenied("MCP server registration requires ToolBroker or explicit confirmation")
+            raise PermissionDenied(
+                "MCP server registration requires ToolBroker or explicit confirmation"
+            )
 
         old_client: Optional[MCPClient] = None
         with cls._lock:
@@ -1190,7 +1412,9 @@ class MCPRegistry:
         if not isinstance(name, str) or not name.strip():
             raise ValueError("MCP server name must be a non-empty string")
         if broker is None and confirm is None:
-            raise PermissionDenied("MCP stdio registration requires ToolBroker or explicit confirmation")
+            raise PermissionDenied(
+                "MCP stdio registration requires ToolBroker or explicit confirmation"
+            )
         transport = StdioMCPTransport(
             command=command,
             env=env,
@@ -1231,7 +1455,9 @@ class MCPRegistry:
         if not isinstance(name, str) or not name.strip():
             raise ValueError("MCP server name must be a non-empty string")
         if broker is None and confirm is None:
-            raise PermissionDenied("MCP HTTP registration requires ToolBroker or explicit confirmation")
+            raise PermissionDenied(
+                "MCP HTTP registration requires ToolBroker or explicit confirmation"
+            )
         transport = StreamableHttpMCPTransport(
             url=url,
             headers=headers,
@@ -1332,8 +1558,12 @@ class MCPRegistry:
         with cls._lock:
             servers_snapshot = list(cls._servers.items())
         if not servers_snapshot:
-            lines.append("  (No active MCP servers connected. Use /mcp connect <command>)")
-            lines.append("  Supported: STDIO + Streamable HTTP/SSE (GitHub MCP, Filesystem, Memory, Git, Windows-MCP)")
+            lines.append(
+                "  (No active MCP servers connected. Use /mcp connect <command>)"
+            )
+            lines.append(
+                "  Supported: STDIO + Streamable HTTP/SSE (GitHub MCP, Filesystem, Memory, Git, Windows-MCP)"
+            )
             return "\n".join(lines)
         for name, s in servers_snapshot:
             flags = []
@@ -1342,7 +1572,9 @@ class MCPRegistry:
             if s.policy.lockdown_mode:
                 flags.append("lockdown")
             flag_str = f" [{', '.join(flags)}]" if flags else ""
-            lines.append(f"  - Server: {name} (Running{flag_str}, {len(s.available_tools)} tools)")
+            lines.append(
+                f"  - Server: {name} (Running{flag_str}, {len(s.available_tools)} tools)"
+            )
             for t_name, t in s.available_tools.items():
                 lines.append(f"    * {t_name} [{t.risk.name}]: {t.description}")
         return "\n".join(lines)

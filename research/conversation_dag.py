@@ -46,7 +46,9 @@ def _sanitize_text_for_dag(text: str, max_len: int = 8000) -> str:
     clipped = raw[:max_len]
     secret_hit = ingest.scan_secret_content(clipped)
     if secret_hit:
-        raise ValueError(f"Blocked secret-bearing text from DAG persistence ({secret_hit}).")
+        raise ValueError(
+            f"Blocked secret-bearing text from DAG persistence ({secret_hit})."
+        )
     safe = ingest.defang_envelope_markers(clipped)
     safe = _OVERRIDE_TAG_RE.sub(
         lambda m: f"[DEFANGED:{(m.group(1) or m.group(2) or '').strip()}]",
@@ -140,7 +142,10 @@ class ConversationDAG:
     """Topic-scoped conversation tree isolating distinct discussion branches inside one chat."""
 
     def __init__(self, session_id: str = "default") -> None:
-        clean_sid = re.sub(r"[^a-zA-Z0-9_\-]", "_", (session_id or "default").strip()) or "default"
+        clean_sid = (
+            re.sub(r"[^a-zA-Z0-9_\-]", "_", (session_id or "default").strip())
+            or "default"
+        )
         self.session_id: str = clean_sid
         self.active_topic_id: Optional[str] = None
         self.branches: Dict[str, TopicBranch] = {}
@@ -222,7 +227,10 @@ class ConversationDAG:
         activate: bool = True,
         root_turn_id: Optional[str] = None,
     ) -> TopicBranch:
-        safe_label = _sanitize_text_for_dag(label or "General Topic", max_len=120) or "General Topic"
+        safe_label = (
+            _sanitize_text_for_dag(label or "General Topic", max_len=120)
+            or "General Topic"
+        )
         if self.active_topic_id and self.active_topic_id in self.branches and activate:
             self.branches[self.active_topic_id].status = "dormant"
         tid = f"topic_{uuid.uuid4().hex[:8]}"
@@ -232,7 +240,9 @@ class ConversationDAG:
             status="active" if activate else "dormant",
             parent_topic_id=parent_topic_id or self.active_topic_id,
             domain=domain or "general_knowledge",
-            centroid_terms=list(dict.fromkeys([str(t) for t in (centroid_terms or ()) if t]))[:12],
+            centroid_terms=list(
+                dict.fromkeys([str(t) for t in (centroid_terms or ()) if t])
+            )[:12],
             uses_workspace=bool(uses_workspace),
             last_active_at=self._next_timestamp(),
             root_turn_id=root_turn_id,
@@ -292,11 +302,17 @@ class ConversationDAG:
             return []
         return self._sync_branch_path(self.branches[tid])
 
-    def _record_path_selections(self, branch: TopicBranch, path: Sequence[ChatTurnNode]) -> None:
+    def _record_path_selections(
+        self, branch: TopicBranch, path: Sequence[ChatTurnNode]
+    ) -> None:
         for node in path:
-            branch.selected_children[self._parent_key(node.parent_turn_id)] = node.turn_id
+            branch.selected_children[self._parent_key(node.parent_turn_id)] = (
+                node.turn_id
+            )
 
-    def get_siblings(self, turn_id: str, topic_id: Optional[str] = None) -> List[ChatTurnNode]:
+    def get_siblings(
+        self, turn_id: str, topic_id: Optional[str] = None
+    ) -> List[ChatTurnNode]:
         """Returns ordered sibling turns sharing the same parent_turn_id and role."""
         node = self.turns.get(turn_id)
         if node is None:
@@ -306,16 +322,24 @@ class ConversationDAG:
         siblings: List[ChatTurnNode] = []
         for cid in self._children_by_parent.get(parent_key, ()):
             candidate = self.turns.get(cid)
-            if candidate is None or candidate.parent_turn_id != parent_id or candidate.role != node.role:
+            if (
+                candidate is None
+                or candidate.parent_turn_id != parent_id
+                or candidate.role != node.role
+            ):
                 continue
             # Root turns on separate automatic topic branches stay isolated per topic_id
             if parent_id is None and candidate.topic_id != node.topic_id:
                 continue
             siblings.append(candidate)
-        siblings.sort(key=lambda t: (t.created_at, self._turn_order.get(t.turn_id, 0), t.turn_id))
+        siblings.sort(
+            key=lambda t: (t.created_at, self._turn_order.get(t.turn_id, 0), t.turn_id)
+        )
         return siblings
 
-    def _children_of(self, parent_turn_id: Optional[str], prefer_topic_id: Optional[str] = None) -> List[ChatTurnNode]:
+    def _children_of(
+        self, parent_turn_id: Optional[str], prefer_topic_id: Optional[str] = None
+    ) -> List[ChatTurnNode]:
         parent_key = self._parent_key(parent_turn_id)
         children: List[ChatTurnNode] = []
         for cid in self._children_by_parent.get(parent_key, ()):
@@ -323,7 +347,11 @@ class ConversationDAG:
             if (
                 t is not None
                 and t.parent_turn_id == parent_turn_id
-                and (parent_turn_id is not None or not prefer_topic_id or t.topic_id == prefer_topic_id)
+                and (
+                    parent_turn_id is not None
+                    or not prefer_topic_id
+                    or t.topic_id == prefer_topic_id
+                )
             ):
                 children.append(t)
         children.sort(
@@ -341,14 +369,21 @@ class ConversationDAG:
         if turn_id in branch.turn_ids:
             return True
         if branch.active_leaf_turn_id:
-            if any(n.turn_id == turn_id for n in self.get_path_to_turn(branch.active_leaf_turn_id)):
+            if any(
+                n.turn_id == turn_id
+                for n in self.get_path_to_turn(branch.active_leaf_turn_id)
+            ):
                 return True
         if branch.root_turn_id:
-            if any(n.turn_id == turn_id for n in self.get_path_to_turn(branch.root_turn_id)):
+            if any(
+                n.turn_id == turn_id for n in self.get_path_to_turn(branch.root_turn_id)
+            ):
                 return True
         return False
 
-    def switch_to_turn(self, turn_id: str, topic_id: Optional[str] = None) -> List[ChatTurnNode]:
+    def switch_to_turn(
+        self, turn_id: str, topic_id: Optional[str] = None
+    ) -> List[ChatTurnNode]:
         """Switches the active branch path to include `turn_id` and descends to its remembered/latest leaf."""
         target = self.turns.get(turn_id)
         if target is None:
@@ -366,7 +401,9 @@ class ConversationDAG:
                 if target.topic_id in self.branches:
                     tid = target.topic_id
                 else:
-                    raise ValueError(f"Turn {turn_id} is outside the lineage of branch {tid}")
+                    raise ValueError(
+                        f"Turn {turn_id} is outside the lineage of branch {tid}"
+                    )
 
         branch = self.switch_active_branch(tid)
         assert branch is not None
@@ -386,7 +423,9 @@ class ConversationDAG:
                 if cand.parent_turn_id == cur.turn_id and cand.turn_id not in visited:
                     next_node = cand
             if next_node is None:
-                children = self._children_of(cur.turn_id, prefer_topic_id=branch.topic_id)
+                children = self._children_of(
+                    cur.turn_id, prefer_topic_id=branch.topic_id
+                )
                 for cand in children:
                     if cand.turn_id not in visited:
                         next_node = cand
@@ -414,7 +453,11 @@ class ConversationDAG:
 
         src_branch = self.branches.get(turn.topic_id) or self.get_active_branch()
         ancestors = self.get_path_to_turn(turn_id)
-        default_label = f"Fork: {turn.content[:42].strip()}" if turn.content.strip() else "Forked Branch"
+        default_label = (
+            f"Fork: {turn.content[:42].strip()}"
+            if turn.content.strip()
+            else "Forked Branch"
+        )
         branch_label = (label or "").strip() or default_label
 
         new_branch = self.spawn_branch(
@@ -458,7 +501,9 @@ class ConversationDAG:
         branch = self.branches.get(turn.topic_id)
         if branch is not None:
             branch.last_active_at = turn.updated_at
-            if turn.role == "assistant" and (branch.active_leaf_turn_id == turn_id or not branch.branch_summary):
+            if turn.role == "assistant" and (
+                branch.active_leaf_turn_id == turn_id or not branch.branch_summary
+            ):
                 branch.branch_summary = turn.distilled_conclusion or safe_content[:180]
             elif turn.role == "user" and not branch.branch_summary:
                 branch.branch_summary = safe_content[:220]
@@ -486,12 +531,16 @@ class ConversationDAG:
                 candidate.parent_turn_id = parent_id
                 reparented_children.append(candidate)
                 if parent_children is None:
-                    parent_children = self._children_by_parent.setdefault(parent_key, [])
+                    parent_children = self._children_by_parent.setdefault(
+                        parent_key, []
+                    )
                 parent_children.append(cid)
         if parent_children is not None and not parent_children:
             self._children_by_parent.pop(parent_key, None)
 
-        reparented_children.sort(key=lambda t: (t.created_at, self._turn_order.get(t.turn_id, 0), t.turn_id))
+        reparented_children.sort(
+            key=lambda t: (t.created_at, self._turn_order.get(t.turn_id, 0), t.turn_id)
+        )
 
         # Remove the turn before syncing branch paths
         del self.turns[turn_id]
@@ -501,10 +550,15 @@ class ConversationDAG:
         for branch in self.branches.values():
             selected_child_of_deleted = branch.selected_children.pop(turn_id, None)
             if branch.selected_children.get(parent_key) == turn_id:
-                if selected_child_of_deleted and selected_child_of_deleted in self.turns:
+                if (
+                    selected_child_of_deleted
+                    and selected_child_of_deleted in self.turns
+                ):
                     branch.selected_children[parent_key] = selected_child_of_deleted
                 elif reparented_children:
-                    branch.selected_children[parent_key] = reparented_children[-1].turn_id
+                    branch.selected_children[parent_key] = reparented_children[
+                        -1
+                    ].turn_id
                 else:
                     # Fall back to another remaining sibling under parent_id if any
                     remaining_siblings = [
@@ -516,16 +570,25 @@ class ConversationDAG:
                     ]
                     if remaining_siblings:
                         remaining_siblings.sort(
-                            key=lambda t: (t.created_at, self._turn_order.get(t.turn_id, 0), t.turn_id)
+                            key=lambda t: (
+                                t.created_at,
+                                self._turn_order.get(t.turn_id, 0),
+                                t.turn_id,
+                            )
                         )
-                        branch.selected_children[parent_key] = remaining_siblings[-1].turn_id
+                        branch.selected_children[parent_key] = remaining_siblings[
+                            -1
+                        ].turn_id
                     else:
                         branch.selected_children.pop(parent_key, None)
 
             if branch.root_turn_id == turn_id:
                 branch.root_turn_id = parent_id
             if branch.active_leaf_turn_id == turn_id:
-                if selected_child_of_deleted and selected_child_of_deleted in self.turns:
+                if (
+                    selected_child_of_deleted
+                    and selected_child_of_deleted in self.turns
+                ):
                     branch.active_leaf_turn_id = selected_child_of_deleted
                 elif reparented_children:
                     branch.active_leaf_turn_id = reparented_children[-1].turn_id
@@ -554,7 +617,11 @@ class ConversationDAG:
         safe_conclusion = (
             _sanitize_text_for_dag(distilled_conclusion, max_len=450)
             if distilled_conclusion
-            else (extract_distilled_conclusion(safe_content) if role_norm == "assistant" else "")
+            else (
+                extract_distilled_conclusion(safe_content)
+                if role_norm == "assistant"
+                else ""
+            )
         )
         branch = self.branches.get(topic_id)
         if branch is None:
@@ -563,12 +630,20 @@ class ConversationDAG:
 
         prev_leaf_id = branch.active_leaf_turn_id
         if parent_turn_id is _UNSET:
-            resolved_parent_id = prev_leaf_id or (branch.turn_ids[-1] if branch.turn_ids else None)
+            resolved_parent_id = prev_leaf_id or (
+                branch.turn_ids[-1] if branch.turn_ids else None
+            )
         else:
             raw_pid = str(parent_turn_id).strip() if parent_turn_id is not None else ""
-            resolved_parent_id = raw_pid if (raw_pid and raw_pid in self.turns) else None
+            resolved_parent_id = (
+                raw_pid if (raw_pid and raw_pid in self.turns) else None
+            )
 
-        entities = list(key_entities) if key_entities else _extract_topic_salience_terms(safe_content, max_terms=6)
+        entities = (
+            list(key_entities)
+            if key_entities
+            else _extract_topic_salience_terms(safe_content, max_terms=6)
+        )
         turn = ChatTurnNode(
             turn_id=f"turn_{uuid.uuid4().hex[:10]}",
             parent_turn_id=resolved_parent_id,
@@ -583,16 +658,19 @@ class ConversationDAG:
         self.turns[turn.turn_id] = turn
         self._index_turn(turn.turn_id, resolved_parent_id)
         branch.active_leaf_turn_id = turn.turn_id
-        can_fast_append = (
-            resolved_parent_id == prev_leaf_id
-            and (
-                (resolved_parent_id is not None and bool(branch.turn_ids) and branch.turn_ids[-1] == resolved_parent_id)
-                or (resolved_parent_id is None and not branch.turn_ids)
+        can_fast_append = resolved_parent_id == prev_leaf_id and (
+            (
+                resolved_parent_id is not None
+                and bool(branch.turn_ids)
+                and branch.turn_ids[-1] == resolved_parent_id
             )
+            or (resolved_parent_id is None and not branch.turn_ids)
         )
         if can_fast_append:
             branch.turn_ids.append(turn.turn_id)
-            branch.selected_children[self._parent_key(resolved_parent_id)] = turn.turn_id
+            branch.selected_children[self._parent_key(resolved_parent_id)] = (
+                turn.turn_id
+            )
         else:
             path = self._sync_branch_path(branch)
             self._record_path_selections(branch, path)
@@ -613,7 +691,9 @@ class ConversationDAG:
             branch.branch_summary = safe_content[:220]
         return turn
 
-    def get_branch_history(self, topic_id: Optional[str] = None, max_turns: int = 16) -> List[Dict[str, str]]:
+    def get_branch_history(
+        self, topic_id: Optional[str] = None, max_turns: int = 16
+    ) -> List[Dict[str, str]]:
         path = self.get_active_path(topic_id=topic_id)
         if not path:
             return []
@@ -644,21 +724,25 @@ class ConversationDAG:
 
     def list_branch_cards(self) -> List[Dict[str, Any]]:
         cards: List[Dict[str, Any]] = []
-        for tid, b in sorted(self.branches.items(), key=lambda kv: kv[1].last_active_at, reverse=True):
+        for tid, b in sorted(
+            self.branches.items(), key=lambda kv: kv[1].last_active_at, reverse=True
+        ):
             path = self._sync_branch_path(b)
-            cards.append({
-                "topic_id": tid,
-                "label": b.label,
-                "status": "active" if tid == self.active_topic_id else b.status,
-                "domain": b.domain,
-                "turn_count": len(path),
-                "uses_workspace": b.uses_workspace,
-                "centroid_terms": b.centroid_terms[:6],
-                "summary": b.branch_summary[:180],
-                "root_turn_id": b.root_turn_id,
-                "active_leaf_turn_id": b.active_leaf_turn_id,
-                "parent_topic_id": b.parent_topic_id,
-            })
+            cards.append(
+                {
+                    "topic_id": tid,
+                    "label": b.label,
+                    "status": "active" if tid == self.active_topic_id else b.status,
+                    "domain": b.domain,
+                    "turn_count": len(path),
+                    "uses_workspace": b.uses_workspace,
+                    "centroid_terms": b.centroid_terms[:6],
+                    "summary": b.branch_summary[:180],
+                    "root_turn_id": b.root_turn_id,
+                    "active_leaf_turn_id": b.active_leaf_turn_id,
+                    "parent_topic_id": b.parent_topic_id,
+                }
+            )
         return cards
 
     def serialize_tree_response(self) -> Dict[str, Any]:
@@ -701,7 +785,9 @@ class ConversationDAG:
         first_user_text = ""
         for item in messages:
             if isinstance(item, dict):
-                role = str(item.get("role") or ("user" if item.get("is_user") else "assistant")).lower()
+                role = str(
+                    item.get("role") or ("user" if item.get("is_user") else "assistant")
+                ).lower()
                 txt = str(item.get("content") or item.get("text") or "").strip()
                 if role == "user" and txt:
                     first_user_text = txt
@@ -717,7 +803,9 @@ class ConversationDAG:
         for item in messages:
             if not isinstance(item, dict):
                 continue
-            role = str(item.get("role") or ("user" if item.get("is_user") else "assistant")).lower()
+            role = str(
+                item.get("role") or ("user" if item.get("is_user") else "assistant")
+            ).lower()
             if role not in ("user", "assistant"):
                 continue
             txt = str(item.get("content") or item.get("text") or "").strip()
@@ -740,14 +828,18 @@ class ConversationDAG:
         }
 
     @classmethod
-    def from_dict(cls, payload: Dict[str, Any], session_id: str = "default") -> "ConversationDAG":
+    def from_dict(
+        cls, payload: Dict[str, Any], session_id: str = "default"
+    ) -> "ConversationDAG":
         dag = cls(session_id=str(payload.get("session_id") or session_id))
         dag.active_topic_id = payload.get("active_topic_id")
         max_ts = 0.0
         for tid, raw_b in (payload.get("branches") or {}).items():
             if isinstance(raw_b, dict):
                 turn_ids = list(raw_b.get("turn_ids") or [])
-                active_leaf = raw_b.get("active_leaf_turn_id") or (turn_ids[-1] if turn_ids else None)
+                active_leaf = raw_b.get("active_leaf_turn_id") or (
+                    turn_ids[-1] if turn_ids else None
+                )
                 sel_children = raw_b.get("selected_children")
                 last_active = float(raw_b.get("last_active_at") or 0.0)
                 if last_active > max_ts:
@@ -765,12 +857,18 @@ class ConversationDAG:
                     last_active_at=last_active,
                     root_turn_id=raw_b.get("root_turn_id"),
                     active_leaf_turn_id=active_leaf,
-                    selected_children=dict(sel_children) if isinstance(sel_children, dict) else {},
+                    selected_children=dict(sel_children)
+                    if isinstance(sel_children, dict)
+                    else {},
                 )
         for tid, raw_t in (payload.get("turns") or {}).items():
             if isinstance(raw_t, dict):
                 created_at = float(raw_t.get("created_at") or 0.0)
-                updated_at = float(raw_t["updated_at"]) if raw_t.get("updated_at") is not None else None
+                updated_at = (
+                    float(raw_t["updated_at"])
+                    if raw_t.get("updated_at") is not None
+                    else None
+                )
                 if created_at > max_ts:
                     max_ts = created_at
                 if updated_at is not None and updated_at > max_ts:
@@ -801,7 +899,9 @@ class ConversationDAG:
         base = Path(sessions_dir).resolve()
         base.mkdir(parents=True, exist_ok=True)
         target = (base / f"{self.session_id}_dag.json").resolve()
-        if not target.is_relative_to(base) or ingest._is_symlink_or_reparse(str(target)):
+        if not target.is_relative_to(base) or ingest._is_symlink_or_reparse(
+            str(target)
+        ):
             raise ValueError("Unsafe DAG session path rejected.")
 
         # Screen top-level metadata fail-closed (T48)
@@ -821,7 +921,9 @@ class ConversationDAG:
             if self._verified_branch_digests.get(tid) != b_digest:
                 secret_hit = ingest.scan_secret_content(b_json)
                 if secret_hit:
-                    raise ValueError(f"Blocked secret-bearing DAG write ({secret_hit}).")
+                    raise ValueError(
+                        f"Blocked secret-bearing DAG write ({secret_hit})."
+                    )
             new_branch_digests[tid] = b_digest
             branch_entries.append((tid, b_json))
 
@@ -833,7 +935,9 @@ class ConversationDAG:
             if self._verified_turn_digests.get(tid) != t_digest:
                 secret_hit = ingest.scan_secret_content(t_json)
                 if secret_hit:
-                    raise ValueError(f"Blocked secret-bearing DAG write ({secret_hit}).")
+                    raise ValueError(
+                        f"Blocked secret-bearing DAG write ({secret_hit})."
+                    )
             new_turn_digests[tid] = t_digest
             turn_entries.append((tid, t_json))
 
@@ -846,10 +950,12 @@ class ConversationDAG:
             }
         )[:-1]
         branches_str = ",".join(
-            f"{json.dumps(tid, ensure_ascii=False)}:{b_json}" for tid, b_json in branch_entries
+            f"{json.dumps(tid, ensure_ascii=False)}:{b_json}"
+            for tid, b_json in branch_entries
         )
         turns_str = ",".join(
-            f"{json.dumps(tid, ensure_ascii=False)}:{t_json}" for tid, t_json in turn_entries
+            f"{json.dumps(tid, ensure_ascii=False)}:{t_json}"
+            for tid, t_json in turn_entries
         )
         raw_json = f'{header},"branches":{{{branches_str}}},"turns":{{{turns_str}}}}}'
 
@@ -875,10 +981,17 @@ class ConversationDAG:
 
     @classmethod
     def load(cls, sessions_dir: Path, session_id: str) -> "ConversationDAG":
-        clean_sid = re.sub(r"[^a-zA-Z0-9_\-]", "_", (session_id or "default").strip()) or "default"
+        clean_sid = (
+            re.sub(r"[^a-zA-Z0-9_\-]", "_", (session_id or "default").strip())
+            or "default"
+        )
         base = Path(sessions_dir).resolve()
         target = (base / f"{clean_sid}_dag.json").resolve()
-        if not target.is_relative_to(base) or ingest._is_symlink_or_reparse(str(target)) or not target.is_file():
+        if (
+            not target.is_relative_to(base)
+            or ingest._is_symlink_or_reparse(str(target))
+            or not target.is_file()
+        ):
             return cls(session_id=clean_sid)
         try:
             payload = json.loads(target.read_text(encoding="utf-8"))

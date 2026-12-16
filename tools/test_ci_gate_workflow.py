@@ -65,7 +65,9 @@ def extract_job_block(workflow_text: str, job_id: str) -> str:
 
     end = len(lines)
     for idx in range(start + 1, len(lines)):
-        if re.match(r"^  [A-Za-z0-9_-]+:\s*$", lines[idx]) or re.match(r"^\S", lines[idx]):
+        if re.match(r"^  [A-Za-z0-9_-]+:\s*$", lines[idx]) or re.match(
+            r"^\S", lines[idx]
+        ):
             end = idx
             break
     return "\n".join(lines[start:end])
@@ -87,7 +89,9 @@ class TestCiGateWorkflow(unittest.TestCase):
         cls.ci_gate_block = extract_job_block(cls.workflow_text, "ci-gate")
         cls.ci_gate_script = extract_ci_gate_python_script(cls.workflow_text)
 
-    def _run_gate_script(self, needs_payload: str | None) -> tuple[subprocess.CompletedProcess[str], str]:
+    def _run_gate_script(
+        self, needs_payload: str | None
+    ) -> tuple[subprocess.CompletedProcess[str], str]:
         with tempfile.NamedTemporaryFile("w+", encoding="utf-8", delete=False) as tmp:
             summary_path = tmp.name
         try:
@@ -115,10 +119,14 @@ class TestCiGateWorkflow(unittest.TestCase):
             self.workflow_text,
             flags=re.MULTILINE,
         )
-        self.assertIsNotNone(m, "Top-level concurrency block missing from windows-ci.yml")
+        self.assertIsNotNone(
+            m, "Top-level concurrency block missing from windows-ci.yml"
+        )
         body = m.group("body")
         self.assertIn("github.event.pull_request.number || github.ref", body)
-        self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", body)
+        self.assertIn(
+            "cancel-in-progress: ${{ github.event_name == 'pull_request' }}", body
+        )
 
     def test_ci_gate_job_definition_and_needs(self) -> None:
         self.assertIn("runs-on: ubuntu-latest", self.ci_gate_block)
@@ -127,15 +135,21 @@ class TestCiGateWorkflow(unittest.TestCase):
         # Keep runtime minimal: ci-gate does not need actions/checkout.
         self.assertNotIn("actions/checkout", self.ci_gate_block)
 
-        needs_match = re.search(r"^\s+needs:\s*\[([^\]]+)\]", self.ci_gate_block, flags=re.MULTILINE)
+        needs_match = re.search(
+            r"^\s+needs:\s*\[([^\]]+)\]", self.ci_gate_block, flags=re.MULTILINE
+        )
         self.assertIsNotNone(needs_match, "ci-gate must declare a needs list")
-        declared_needs = [item.strip() for item in needs_match.group(1).split(",") if item.strip()]
+        declared_needs = [
+            item.strip() for item in needs_match.group(1).split(",") if item.strip()
+        ]
 
         for job in REQUIRED_UPSTREAM_JOBS:
             self.assertIn(job, declared_needs)
 
         # Every non-gate job in windows-ci.yml must be registered in ci-gate.needs.
-        all_non_gate_jobs = [j for j in extract_top_level_jobs(self.workflow_text) if j != "ci-gate"]
+        all_non_gate_jobs = [
+            j for j in extract_top_level_jobs(self.workflow_text) if j != "ci-gate"
+        ]
         self.assertEqual(set(declared_needs), set(all_non_gate_jobs))
 
     def test_live_network_step_remains_informational(self) -> None:
@@ -144,13 +158,21 @@ class TestCiGateWorkflow(unittest.TestCase):
             r"- name: Verify Ingestion & Raw Transport \(live network - informational, must not block merges\)\n(?P<step>(?:        .*\n)+)",
             py_block,
         )
-        self.assertIsNotNone(m, "Informational live-network step missing from python-research")
+        self.assertIsNotNone(
+            m, "Informational live-network step missing from python-research"
+        )
         self.assertIn("continue-on-error: true", m.group("step"))
 
     def test_ci_gate_script_positive_control_all_success(self) -> None:
-        payload = json.dumps({job: {"result": "success"} for job in REQUIRED_UPSTREAM_JOBS})
+        payload = json.dumps(
+            {job: {"result": "success"} for job in REQUIRED_UPSTREAM_JOBS}
+        )
         proc, summary = self._run_gate_script(payload)
-        self.assertEqual(proc.returncode, 0, f"Expected pass, got stderr={proc.stderr!r} stdout={proc.stdout!r}")
+        self.assertEqual(
+            proc.returncode,
+            0,
+            f"Expected pass, got stderr={proc.stderr!r} stdout={proc.stdout!r}",
+        )
         self.assertIn("all 4 required upstream jobs succeeded", proc.stdout)
         for job in REQUIRED_UPSTREAM_JOBS:
             self.assertIn(f"| `{job}` | `success` | PASS |", summary)
@@ -161,9 +183,13 @@ class TestCiGateWorkflow(unittest.TestCase):
                 data = {job: {"result": "success"} for job in REQUIRED_UPSTREAM_JOBS}
                 data["linux-portability"] = {"result": bad_result}
                 proc, summary = self._run_gate_script(json.dumps(data))
-                self.assertNotEqual(proc.returncode, 0, f"ci-gate must fail when a job is {bad_result}")
+                self.assertNotEqual(
+                    proc.returncode, 0, f"ci-gate must fail when a job is {bad_result}"
+                )
                 self.assertIn(f"linux-portability={bad_result}", proc.stdout)
-                self.assertIn(f"| `linux-portability` | `{bad_result}` | FAIL |", summary)
+                self.assertIn(
+                    f"| `linux-portability` | `{bad_result}` | FAIL |", summary
+                )
 
         # Future job added to needs also fails closed if non-success.
         with self.subTest(case="future_job_failure"):
@@ -174,10 +200,16 @@ class TestCiGateWorkflow(unittest.TestCase):
             self.assertIn("desktop-tauri-ci=failure", proc.stdout)
 
         # Empty, missing, and malformed payloads must fail closed.
-        for label, payload in (("empty_dict", "{}"), ("missing_env", None), ("malformed_json", "{not-json")):
+        for label, payload in (
+            ("empty_dict", "{}"),
+            ("missing_env", None),
+            ("malformed_json", "{not-json"),
+        ):
             with self.subTest(case=label):
                 proc, _ = self._run_gate_script(payload)
-                self.assertNotEqual(proc.returncode, 0, f"ci-gate must fail closed for {label}")
+                self.assertNotEqual(
+                    proc.returncode, 0, f"ci-gate must fail closed for {label}"
+                )
 
 
 class TestMasterRulesetAndDocs(unittest.TestCase):

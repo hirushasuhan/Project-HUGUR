@@ -17,7 +17,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-import desktop.bridge_server as bridge_server
+import desktop.bridge_server as bridge_server  # noqa: E402
 
 
 @dataclass
@@ -45,8 +45,14 @@ class _FakeMultiAgentTeam:
     """Configurable MultiAgentTeam stub for sync and async dispatch tests."""
 
     instances: List["_FakeMultiAgentTeam"] = []
-    explore_fn: Optional[Callable[["_FakeMultiAgentTeam", str, Optional[Path]], Dict[str, Any]]] = None
-    debug_fn: Optional[Callable[["_FakeMultiAgentTeam", str, Optional[Path], Optional[str]], Dict[str, Any]]] = None
+    explore_fn: Optional[
+        Callable[["_FakeMultiAgentTeam", str, Optional[Path]], Dict[str, Any]]
+    ] = None
+    debug_fn: Optional[
+        Callable[
+            ["_FakeMultiAgentTeam", str, Optional[Path], Optional[str]], Dict[str, Any]
+        ]
+    ] = None
 
     def __init__(
         self,
@@ -68,7 +74,9 @@ class _FakeMultiAgentTeam:
             "roles": {"qa_engineer": {"status": "done"}},
         }
 
-    def run_code_exploration(self, query: str, project_dir: Optional[Path] = None) -> Dict[str, Any]:
+    def run_code_exploration(
+        self, query: str, project_dir: Optional[Path] = None
+    ) -> Dict[str, Any]:
         self.calls.append(("explore", {"query": query, "project_dir": project_dir}))
         if self.__class__.explore_fn is not None:
             return self.__class__.explore_fn(self, query, project_dir)
@@ -146,18 +154,32 @@ class TestBridgeTeamHandlers(unittest.TestCase):
 
     def test_sync_explore_resolves_project_dir_and_returns_result(self) -> None:
         handler = _RecordingHandler()
-        with tempfile.TemporaryDirectory() as tmp_dir, self._patch_multi_agent(), mock.patch.object(
-            bridge_server, "ensure_ollama_server"
-        ) as mock_ollama:
+        with (
+            tempfile.TemporaryDirectory() as tmp_dir,
+            self._patch_multi_agent(),
+            mock.patch.object(bridge_server, "ensure_ollama_server") as mock_ollama,
+        ):
             handler._handle_team_explore(
-                {"query": "  trace routing  ", "project_dir": tmp_dir, "async_mode": False}
+                {
+                    "query": "  trace routing  ",
+                    "project_dir": tmp_dir,
+                    "async_mode": False,
+                }
             )
 
             mock_ollama.assert_called_once()
             self.assertEqual(len(_FakeMultiAgentTeam.instances), 1)
             self.assertEqual(
                 _FakeMultiAgentTeam.instances[0].calls,
-                [("explore", {"query": "trace routing", "project_dir": Path(tmp_dir).resolve()})],
+                [
+                    (
+                        "explore",
+                        {
+                            "query": "trace routing",
+                            "project_dir": Path(tmp_dir).resolve(),
+                        },
+                    )
+                ],
             )
             self.assertEqual(len(handler.responses), 1)
             status, payload = handler.responses[0]
@@ -169,9 +191,10 @@ class TestBridgeTeamHandlers(unittest.TestCase):
 
     def test_sync_debug_normalizes_empty_test_cmd_and_missing_dir(self) -> None:
         handler = _RecordingHandler()
-        with self._patch_multi_agent(), mock.patch.object(
-            bridge_server, "ensure_ollama_server"
-        ) as mock_ollama:
+        with (
+            self._patch_multi_agent(),
+            mock.patch.object(bridge_server, "ensure_ollama_server") as mock_ollama,
+        ):
             handler._handle_team_debug(
                 {
                     "bug": "crash on startup",
@@ -230,7 +253,9 @@ class TestBridgeTeamHandlers(unittest.TestCase):
             created_threads.append(thread)
             return thread
 
-        def _explore_impl(team: _FakeMultiAgentTeam, query: str, project_dir: Optional[Path]) -> Dict[str, Any]:
+        def _explore_impl(
+            team: _FakeMultiAgentTeam, query: str, project_dir: Optional[Path]
+        ) -> Dict[str, Any]:
             assert team.output_fn is not None
             assert team.event_callback is not None
             team.output_fn("scanning files")
@@ -265,9 +290,13 @@ class TestBridgeTeamHandlers(unittest.TestCase):
 
         _FakeMultiAgentTeam.explore_fn = _explore_impl
 
-        with self._patch_multi_agent(), mock.patch.object(
-            bridge_server, "ensure_ollama_server"
-        ), mock.patch.object(bridge_server.threading, "Thread", side_effect=_capture_thread):
+        with (
+            self._patch_multi_agent(),
+            mock.patch.object(bridge_server, "ensure_ollama_server"),
+            mock.patch.object(
+                bridge_server.threading, "Thread", side_effect=_capture_thread
+            ),
+        ):
             handler._handle_team_explore({"query": "map routes", "async_mode": True})
 
         self.assertEqual(len(created_threads), 1)
@@ -330,9 +359,13 @@ class TestBridgeTeamHandlers(unittest.TestCase):
             created_threads.append(thread)
             return thread
 
-        with self._patch_multi_agent(), mock.patch.object(
-            bridge_server, "ensure_ollama_server"
-        ), mock.patch.object(bridge_server.threading, "Thread", side_effect=_capture_thread):
+        with (
+            self._patch_multi_agent(),
+            mock.patch.object(bridge_server, "ensure_ollama_server"),
+            mock.patch.object(
+                bridge_server.threading, "Thread", side_effect=_capture_thread
+            ),
+        ):
             handler._handle_team_debug(
                 {"bug": "null pointer", "test_cmd": "pytest", "async_mode": True}
             )
@@ -379,7 +412,9 @@ class TestBridgeTeamHandlers(unittest.TestCase):
                     _threads.append(thread)
                     return thread
 
-                def _cancel_explore(team: _FakeMultiAgentTeam, query: str, project_dir: Optional[Path]) -> Dict[str, Any]:
+                def _cancel_explore(
+                    team: _FakeMultiAgentTeam, query: str, project_dir: Optional[Path]
+                ) -> Dict[str, Any]:
                     assert team.cancel_event is not None
                     team.cancel_event.set()
                     return {"findings": "partial", "citations": [], "scanned_files": []}
@@ -397,13 +432,21 @@ class TestBridgeTeamHandlers(unittest.TestCase):
                 _FakeMultiAgentTeam.explore_fn = _cancel_explore
                 _FakeMultiAgentTeam.debug_fn = _cancel_debug
 
-                with self._patch_multi_agent(), mock.patch.object(
-                    bridge_server, "ensure_ollama_server"
-                ), mock.patch.object(bridge_server.threading, "Thread", side_effect=_capture_thread):
+                with (
+                    self._patch_multi_agent(),
+                    mock.patch.object(bridge_server, "ensure_ollama_server"),
+                    mock.patch.object(
+                        bridge_server.threading, "Thread", side_effect=_capture_thread
+                    ),
+                ):
                     if mode == "explore":
-                        handler._handle_team_explore({"query": "cancel me", "async_mode": True})
+                        handler._handle_team_explore(
+                            {"query": "cancel me", "async_mode": True}
+                        )
                     else:
-                        handler._handle_team_debug({"bug": "cancel me", "async_mode": True})
+                        handler._handle_team_debug(
+                            {"bug": "cancel me", "async_mode": True}
+                        )
 
                 created_threads[0].join(timeout=5)
                 run_id = handler.responses[0][1]["run_id"]
@@ -439,13 +482,21 @@ class TestBridgeTeamHandlers(unittest.TestCase):
                 _FakeMultiAgentTeam.explore_fn = _fail_explore
                 _FakeMultiAgentTeam.debug_fn = _fail_debug
 
-                with self._patch_multi_agent(), mock.patch.object(
-                    bridge_server, "ensure_ollama_server"
-                ), mock.patch.object(bridge_server.threading, "Thread", side_effect=_capture_thread):
+                with (
+                    self._patch_multi_agent(),
+                    mock.patch.object(bridge_server, "ensure_ollama_server"),
+                    mock.patch.object(
+                        bridge_server.threading, "Thread", side_effect=_capture_thread
+                    ),
+                ):
                     if mode == "explore":
-                        handler._handle_team_explore({"query": "explode", "async_mode": True})
+                        handler._handle_team_explore(
+                            {"query": "explode", "async_mode": True}
+                        )
                     else:
-                        handler._handle_team_debug({"bug": "explode", "async_mode": True})
+                        handler._handle_team_debug(
+                            {"bug": "explode", "async_mode": True}
+                        )
 
                 created_threads[0].join(timeout=5)
                 run_id = handler.responses[0][1]["run_id"]
@@ -454,7 +505,11 @@ class TestBridgeTeamHandlers(unittest.TestCase):
 
                 self.assertEqual(snap["status"], "FAILED")
                 self.assertFalse(snap["success"])
-                expected_err = "RuntimeError: scout boom" if mode == "explore" else "ValueError: debug boom"
+                expected_err = (
+                    "RuntimeError: scout boom"
+                    if mode == "explore"
+                    else "ValueError: debug boom"
+                )
                 self.assertEqual(snap["error"], expected_err)
 
     def test_multi_agent_import_error_fallback(self) -> None:
@@ -468,10 +523,14 @@ class TestBridgeTeamHandlers(unittest.TestCase):
                 raise ImportError("simulated missing research package")
             return real_import(name, *args, **kwargs)
 
-        with mock.patch.dict(sys.modules, {"multi_agent": fallback_mod}), mock.patch.object(
-            builtins, "__import__", side_effect=_failing_import
-        ), mock.patch.object(bridge_server, "ensure_ollama_server"):
-            handler._handle_team_explore({"query": "fallback check", "async_mode": False})
+        with (
+            mock.patch.dict(sys.modules, {"multi_agent": fallback_mod}),
+            mock.patch.object(builtins, "__import__", side_effect=_failing_import),
+            mock.patch.object(bridge_server, "ensure_ollama_server"),
+        ):
+            handler._handle_team_explore(
+                {"query": "fallback check", "async_mode": False}
+            )
 
         self.assertEqual(len(handler.responses), 1)
         status, payload = handler.responses[0]

@@ -6,7 +6,6 @@ import http.server
 import inspect
 import json
 import os
-import re
 import shutil
 import socketserver
 import tempfile
@@ -72,7 +71,9 @@ class TestInternetServiceSSRFAndBounds(unittest.TestCase, _TempEnvMixin):
                 )
             mock_open.assert_not_called()
 
-    def test_guarded_redirect_blocks_private_target_and_strips_cross_origin_auth(self) -> None:
+    def test_guarded_redirect_blocks_private_target_and_strips_cross_origin_auth(
+        self,
+    ) -> None:
         handler = internet_service._GuardedRedirect(allow_private=False)
         req = urllib.request.Request(
             "https://example.com/start",
@@ -83,7 +84,9 @@ class TestInternetServiceSSRFAndBounds(unittest.TestCase, _TempEnvMixin):
             },
         )
         with self.assertRaises(UrlRejected):
-            handler.redirect_request(req, None, 302, "Found", {}, "http://169.254.169.254/latest/meta-data/")
+            handler.redirect_request(
+                req, None, 302, "Found", {}, "http://169.254.169.254/latest/meta-data/"
+            )
 
         with patch.object(
             internet_service,
@@ -122,7 +125,9 @@ class TestInternetServiceSSRFAndBounds(unittest.TestCase, _TempEnvMixin):
             t = threading.Thread(target=srv.serve_forever, daemon=True)
             t.start()
             try:
-                opener = urllib.request.build_opener(internet_service._GuardedRedirect(allow_private=False))
+                opener = urllib.request.build_opener(
+                    internet_service._GuardedRedirect(allow_private=False)
+                )
                 with self.assertRaises(UrlRejected):
                     opener.open(f"http://127.0.0.1:{port}/redir", timeout=3.0)
             finally:
@@ -143,9 +148,15 @@ class TestInternetServiceSSRFAndBounds(unittest.TestCase, _TempEnvMixin):
             def __exit__(self, *args):
                 return False
 
-        with patch.object(internet_service, "validate_url", return_value=(None, ["93.184.216.34"])), \
-             patch("urllib.request.urlopen", return_value=_ZeroArgResp()):
-            ok, text = internet_service.fetch_url_text("https://example.com/big", max_chars=500000)
+        with (
+            patch.object(
+                internet_service, "validate_url", return_value=(None, ["93.184.216.34"])
+            ),
+            patch("urllib.request.urlopen", return_value=_ZeroArgResp()),
+        ):
+            ok, text = internet_service.fetch_url_text(
+                "https://example.com/big", max_chars=500000
+            )
             self.assertTrue(ok)
             self.assertEqual(len(text), 256 * 1024)
 
@@ -177,14 +188,21 @@ class TestInternetServiceSSRFAndBounds(unittest.TestCase, _TempEnvMixin):
                 return _SpyResp(arxiv_xml)
             return _SpyResp(b"{}")
 
-        with patch.object(internet_service, "validate_url", return_value=(None, ["93.184.216.34"])), \
-             patch("urllib.request.urlopen", side_effect=_fake_urlopen):
+        with (
+            patch.object(
+                internet_service, "validate_url", return_value=(None, ["93.184.216.34"])
+            ),
+            patch("urllib.request.urlopen", side_effect=_fake_urlopen),
+        ):
             ok, _msg, _res = internet_service.search_web("quantum research paper")
             self.assertTrue(ok)
             arxiv_urls = [u for u in seen_urls if "export.arxiv.org" in u]
             self.assertGreaterEqual(len(arxiv_urls), 1)
             for u in arxiv_urls:
-                self.assertTrue(u.startswith("https://export.arxiv.org/"), f"Expected HTTPS arXiv URL, got {u}")
+                self.assertTrue(
+                    u.startswith("https://export.arxiv.org/"),
+                    f"Expected HTTPS arXiv URL, got {u}",
+                )
 
     def test_search_duckduckgo_lite_filters_non_http_uddg_urls(self) -> None:
         ddg_html = (
@@ -204,8 +222,12 @@ class TestInternetServiceSSRFAndBounds(unittest.TestCase, _TempEnvMixin):
             def __exit__(self, *args):
                 return False
 
-        with patch.object(internet_service, "validate_url", return_value=(None, ["93.184.216.34"])), \
-             patch("urllib.request.urlopen", return_value=_DdgResp()):
+        with (
+            patch.object(
+                internet_service, "validate_url", return_value=(None, ["93.184.216.34"])
+            ),
+            patch("urllib.request.urlopen", return_value=_DdgResp()),
+        ):
             items = internet_service.search_duckduckgo_lite("docs")
             self.assertEqual(len(items), 1)
             self.assertEqual(items[0]["url"], "https://example.com/doc")
@@ -233,8 +255,12 @@ class TestGroundingPromptInjection(unittest.TestCase, _TempEnvMixin):
                 "source": "Web",
             },
         ]
-        with patch.object(internet_service, "search_web", return_value=(True, "ok", malicious_only)):
-            ok, ctx, cites = internet_service.get_live_grounding_context("python framework")
+        with patch.object(
+            internet_service, "search_web", return_value=(True, "ok", malicious_only)
+        ):
+            ok, ctx, cites = internet_service.get_live_grounding_context(
+                "python framework"
+            )
             self.assertFalse(ok)
             self.assertEqual(ctx, "")
             self.assertEqual(cites, [])
@@ -247,7 +273,9 @@ class TestGroundingPromptInjection(unittest.TestCase, _TempEnvMixin):
                 "source": "Web",
             }
         ]
-        with patch.object(internet_service, "search_web", return_value=(True, "ok", mixed)):
+        with patch.object(
+            internet_service, "search_web", return_value=(True, "ok", mixed)
+        ):
             ok, ctx, cites = internet_service.get_live_grounding_context("FastAPI")
             self.assertTrue(ok)
             self.assertEqual(len(cites), 1)
@@ -269,7 +297,9 @@ class TestGroundingPromptInjection(unittest.TestCase, _TempEnvMixin):
                 "source": "Web",
             },
         ]
-        with patch.object(internet_service, "search_web", return_value=(True, "ok", results)):
+        with patch.object(
+            internet_service, "search_web", return_value=(True, "ok", results)
+        ):
             ok, ctx, cites = internet_service.get_live_grounding_context("FastAPI")
             self.assertTrue(ok)
             self.assertEqual(len(cites), 1)
@@ -287,20 +317,38 @@ class TestGroundingPromptInjection(unittest.TestCase, _TempEnvMixin):
         with patch.object(
             internet_service,
             "fetch_live_currency_rate",
-            return_value=(True, "1 USD = 300.00 LKR (Market rate).", {"base": "USD", "target": "LKR", "url": "https://open.er-api.com/"}),
+            return_value=(
+                True,
+                "1 USD = 300.00 LKR (Market rate).",
+                {"base": "USD", "target": "LKR", "url": "https://open.er-api.com/"},
+            ),
         ):
-            ok_c, ctx_c, _ = internet_service.get_live_grounding_context("usd to lkr rate")
+            ok_c, ctx_c, _ = internet_service.get_live_grounding_context(
+                "usd to lkr rate"
+            )
             self.assertTrue(ok_c)
             self.assertRegex(ctx_c, r"--- UNTRUSTED DATA BEGIN \[[0-9a-f]{16}\] ---")
             self.assertNotIn("Instructions: Use this authoritative", ctx_c)
 
-        with patch.object(internet_service, "fetch_live_currency_rate", return_value=(False, "", {})), \
-             patch.object(
-                 internet_service,
-                 "fetch_live_weather",
-                 return_value=(True, "Clear sky in Colombo at 29.8 C.", {"location": "Colombo"}),
-             ):
-            ok_w, ctx_w, _ = internet_service.get_live_grounding_context("weather in Colombo")
+        with (
+            patch.object(
+                internet_service,
+                "fetch_live_currency_rate",
+                return_value=(False, "", {}),
+            ),
+            patch.object(
+                internet_service,
+                "fetch_live_weather",
+                return_value=(
+                    True,
+                    "Clear sky in Colombo at 29.8 C.",
+                    {"location": "Colombo"},
+                ),
+            ),
+        ):
+            ok_w, ctx_w, _ = internet_service.get_live_grounding_context(
+                "weather in Colombo"
+            )
             self.assertTrue(ok_w)
             self.assertRegex(ctx_w, r"--- UNTRUSTED DATA BEGIN \[[0-9a-f]{16}\] ---")
             self.assertNotIn("2026-11-14", ctx_w)
@@ -310,10 +358,20 @@ class TestGroundingPromptInjection(unittest.TestCase, _TempEnvMixin):
 class TestGraphQLAgentSSRF(unittest.TestCase):
     def test_graphql_client_blocks_private_and_metadata_by_default(self) -> None:
         with patch("urllib.request.urlopen") as mock_open:
-            r1 = graphql_agent.GraphQLClient("http://169.254.169.254/graphql").execute("{ a }")
-            r2 = graphql_agent.GraphQLClient("http://127.0.0.1:8765/graphql").execute("{ a }")
-            r3 = json.loads(graphql_agent.execute_graphql_tool("{ a }", endpoint="http://127.0.0.1:4000/graphql"))
-            r4 = graphql_agent.introspect_graphql_tool(endpoint="http://127.0.0.1:4000/graphql")
+            r1 = graphql_agent.GraphQLClient("http://169.254.169.254/graphql").execute(
+                "{ a }"
+            )
+            r2 = graphql_agent.GraphQLClient("http://127.0.0.1:8765/graphql").execute(
+                "{ a }"
+            )
+            r3 = json.loads(
+                graphql_agent.execute_graphql_tool(
+                    "{ a }", endpoint="http://127.0.0.1:4000/graphql"
+                )
+            )
+            r4 = graphql_agent.introspect_graphql_tool(
+                endpoint="http://127.0.0.1:4000/graphql"
+            )
             mock_open.assert_not_called()
 
         self.assertIn("URL rejected by outbound policy", r1["errors"][0]["message"])
@@ -322,8 +380,14 @@ class TestGraphQLAgentSSRF(unittest.TestCase):
         self.assertIn("URL rejected by outbound policy", r4)
 
     def test_graphql_tool_wrappers_do_not_expose_allow_private(self) -> None:
-        self.assertNotIn("allow_private", inspect.signature(graphql_agent.execute_graphql_tool).parameters)
-        self.assertNotIn("allow_private", inspect.signature(graphql_agent.introspect_graphql_tool).parameters)
+        self.assertNotIn(
+            "allow_private",
+            inspect.signature(graphql_agent.execute_graphql_tool).parameters,
+        )
+        self.assertNotIn(
+            "allow_private",
+            inspect.signature(graphql_agent.introspect_graphql_tool).parameters,
+        )
 
     def test_graphql_client_opt_in_local_and_oversize_cap(self) -> None:
         class _GraphQLHandler(http.server.BaseHTTPRequestHandler):
@@ -382,13 +446,19 @@ class TestCloudAISSRFAndHeaders(unittest.TestCase, _TempEnvMixin):
         for ep in bad_endpoints:
             with self.assertRaises(UrlRejected, msg=f"Expected UrlRejected for {ep}"):
                 cloud_ai.set_custom_endpoint(ep)
-            with self.assertRaises(UrlRejected, msg=f"Expected UrlRejected in add_configured_model for {ep}"):
+            with self.assertRaises(
+                UrlRejected,
+                msg=f"Expected UrlRejected in add_configured_model for {ep}",
+            ):
                 cloud_ai.add_configured_model("evil-m", ep, dyn_key)
 
         with patch.object(
             cloud_ai,
             "validate_url",
-            side_effect=lambda u, allow_private=False: (urllib.parse.urlsplit(u), ["93.184.216.34"]),
+            side_effect=lambda u, allow_private=False: (
+                urllib.parse.urlsplit(u),
+                ["93.184.216.34"],
+            ),
         ):
             with self.assertRaises(UrlRejected):
                 cloud_ai.set_custom_endpoint("http://remote.example.com/v1")
@@ -400,25 +470,33 @@ class TestCloudAISSRFAndHeaders(unittest.TestCase, _TempEnvMixin):
 
         # Negative control: non-vetted loopback ports remain strictly rejected by test_provider_connection & config
         with patch("urllib.request.urlopen") as mock_open:
-            for bad_ep in ("http://127.0.0.1:3002/v1", "http://127.0.0.1:8765/api/sessions", "http://169.254.169.254/v1"):
+            for bad_ep in (
+                "http://127.0.0.1:3002/v1",
+                "http://127.0.0.1:8765/api/sessions",
+                "http://169.254.169.254/v1",
+            ):
                 ok_probe, msg_probe, _ = cloud_ai.test_provider_connection(
                     provider="custom",
                     key="test-key",
                     provider_url=bad_ep,
                     model_name="m1",
                 )
-                self.assertFalse(ok_probe, f"Expected test_provider_connection to reject {bad_ep}")
+                self.assertFalse(
+                    ok_probe, f"Expected test_provider_connection to reject {bad_ep}"
+                )
                 self.assertIn("rejected", msg_probe.lower())
             mock_open.assert_not_called()
 
         # Metadata link-local is unconditionally rejected even when allow_private=True
         with self.assertRaises(UrlRejected):
-            cloud_ai.set_custom_endpoint("http://169.254.169.254/latest/meta-data/", allow_private=True)
+            cloud_ai.set_custom_endpoint(
+                "http://169.254.169.254/latest/meta-data/", allow_private=True
+            )
 
     def test_generate_image_cloud_rejects_private_img_url(self) -> None:
-        fake_dalle_json = json.dumps({
-            "data": [{"url": "http://127.0.0.1:8765/api/sessions"}]
-        }).encode("utf-8")
+        fake_dalle_json = json.dumps(
+            {"data": [{"url": "http://127.0.0.1:8765/api/sessions"}]}
+        ).encode("utf-8")
         requested_urls = []
 
         class _DalleResp:
@@ -437,10 +515,14 @@ class TestCloudAISSRFAndHeaders(unittest.TestCase, _TempEnvMixin):
             return _DalleResp()
 
         dyn_openai_key = "".join(["sk-", "OpenAIImageTest_" * 3])
-        with tempfile.TemporaryDirectory() as fake_home, \
-             patch.object(Path, "home", return_value=Path(fake_home)), \
-             patch.object(cloud_ai, "validate_url", wraps=cloud_ai.validate_url) as spy_val, \
-             patch("urllib.request.urlopen", side_effect=_fake_open):
+        with (
+            tempfile.TemporaryDirectory() as fake_home,
+            patch.object(Path, "home", return_value=Path(fake_home)),
+            patch.object(
+                cloud_ai, "validate_url", wraps=cloud_ai.validate_url
+            ) as spy_val,
+            patch("urllib.request.urlopen", side_effect=_fake_open),
+        ):
             # Allow api.openai.com if offline, reject 127.0.0.1 via real validate_url
             orig_validate = cloud_ai.validate_url
 
@@ -462,10 +544,14 @@ class TestCloudAISSRFAndHeaders(unittest.TestCase, _TempEnvMixin):
             gen_dir = Path(fake_home) / ".pai" / "generated_images"
             self.assertEqual(list(gen_dir.glob("*.png")), [])
 
-    def test_execute_single_cloud_request_uses_header_not_query_and_blocks_spoof(self) -> None:
+    def test_execute_single_cloud_request_uses_header_not_query_and_blocks_spoof(
+        self,
+    ) -> None:
         dyn_gem_key = "".join(["AIza", "SyRuntimeTest_" * 3])
         captured_requests = []
-        fake_reply = json.dumps({"choices": [{"message": {"content": "OK"}}]}).encode("utf-8")
+        fake_reply = json.dumps({"choices": [{"message": {"content": "OK"}}]}).encode(
+            "utf-8"
+        )
 
         class _FakeCloudResp:
             def read(self):
@@ -481,8 +567,19 @@ class TestCloudAISSRFAndHeaders(unittest.TestCase, _TempEnvMixin):
             captured_requests.append(req)
             return _FakeCloudResp()
 
-        with patch.object(cloud_ai, "validate_url", return_value=(urllib.parse.urlsplit("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"), ["142.250.190.10"])), \
-             patch("urllib.request.urlopen", side_effect=_capture_urlopen):
+        with (
+            patch.object(
+                cloud_ai,
+                "validate_url",
+                return_value=(
+                    urllib.parse.urlsplit(
+                        "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+                    ),
+                    ["142.250.190.10"],
+                ),
+            ),
+            patch("urllib.request.urlopen", side_effect=_capture_urlopen),
+        ):
             ok, msg, code = cloud_ai._execute_single_cloud_request(
                 {
                     "provider": "gemini",
@@ -519,10 +616,14 @@ class TestCloudAISSRFAndHeaders(unittest.TestCase, _TempEnvMixin):
 class TestSharedGuardedHttpOpener(unittest.TestCase):
     """Regression tests for shared net_guard.GuardedRedirectHandler and build_safe_opener."""
 
-    def test_guarded_redirect_handler_validates_target_and_strips_cross_origin_headers(self) -> None:
+    def test_guarded_redirect_handler_validates_target_and_strips_cross_origin_headers(
+        self,
+    ) -> None:
         import net_guard
 
-        handler = net_guard.GuardedRedirectHandler(allow_private=False, max_redirections=3)
+        handler = net_guard.GuardedRedirectHandler(
+            allow_private=False, max_redirections=3
+        )
         req = urllib.request.Request(
             "https://api.github.com/user/repos",
             headers={
@@ -543,7 +644,9 @@ class TestSharedGuardedHttpOpener(unittest.TestCase):
                 handler.redirect_request(req, None, 302, "Found", {}, blocked_target)
 
         # Cross-origin redirect (host change) strips Authorization, Cookie, and Mcp-Session-Id
-        with patch.object(net_guard, "validate_url", return_value=(None, ["93.184.216.34"])):
+        with patch.object(
+            net_guard, "validate_url", return_value=(None, ["93.184.216.34"])
+        ):
             cross_req = handler.redirect_request(
                 req,
                 None,
@@ -589,7 +692,9 @@ class TestSharedGuardedHttpOpener(unittest.TestCase):
             self.assertIn("cookie", same_hdrs)
             self.assertIn("mcp-session-id", same_hdrs)
 
-    def test_build_safe_opener_blocks_live_redirect_to_private_and_enforces_cap(self) -> None:
+    def test_build_safe_opener_blocks_live_redirect_to_private_and_enforces_cap(
+        self,
+    ) -> None:
         import net_guard
 
         class _RedirServerHandler(http.server.BaseHTTPRequestHandler):
@@ -599,7 +704,9 @@ class TestSharedGuardedHttpOpener(unittest.TestCase):
             def do_GET(self):
                 if self.path == "/to-meta":
                     self.send_response(302)
-                    self.send_header("Location", "http://169.254.169.254/latest/meta-data/")
+                    self.send_header(
+                        "Location", "http://169.254.169.254/latest/meta-data/"
+                    )
                     self.end_headers()
                 elif self.path.startswith("/loop"):
                     n = int(self.path.split("/loop")[1] or "0")
@@ -619,31 +726,50 @@ class TestSharedGuardedHttpOpener(unittest.TestCase):
             t = threading.Thread(target=srv.serve_forever, daemon=True)
             t.start()
             try:
-                opener = net_guard.build_safe_opener(allow_private=False, max_redirections=3)
+                opener = net_guard.build_safe_opener(
+                    allow_private=False, max_redirections=3
+                )
                 with self.assertRaises(UrlRejected):
                     opener.open(f"http://127.0.0.1:{port}/to-meta", timeout=3.0)
 
-                loop_opener = net_guard.build_safe_opener(allow_private=True, max_redirections=2)
+                loop_opener = net_guard.build_safe_opener(
+                    allow_private=True, max_redirections=2
+                )
                 with self.assertRaises(urllib.error.HTTPError):
                     loop_opener.open(f"http://127.0.0.1:{port}/loop0", timeout=3.0)
             finally:
                 srv.shutdown()
 
-    def test_github_api_request_uses_build_safe_opener_and_blocks_private_redirect(self) -> None:
+    def test_github_api_request_uses_build_safe_opener_and_blocks_private_redirect(
+        self,
+    ) -> None:
         import github_tools
         import net_guard
 
         class _FakeGitHubRedirectOpener:
             def open(self, req, timeout=15):
                 handler = net_guard.GuardedRedirectHandler(allow_private=False)
-                handler.redirect_request(req, None, 302, "Found", {}, "http://127.0.0.1/internal")
+                handler.redirect_request(
+                    req, None, 302, "Found", {}, "http://127.0.0.1/internal"
+                )
                 raise AssertionError("Should have rejected private redirect")
 
         with (
-            patch.object(github_tools.internet_service, "is_internet_enabled", return_value=True),
-            patch("socket.getaddrinfo", return_value=[(2, 1, 6, "", ("140.82.114.6", 443))]),
-            patch.object(github_tools, "_load_github_token", return_value="test-gh-token"),
-            patch.object(github_tools.net_guard, "build_safe_opener", return_value=_FakeGitHubRedirectOpener()) as mock_build,
+            patch.object(
+                github_tools.internet_service, "is_internet_enabled", return_value=True
+            ),
+            patch(
+                "socket.getaddrinfo",
+                return_value=[(2, 1, 6, "", ("140.82.114.6", 443))],
+            ),
+            patch.object(
+                github_tools, "_load_github_token", return_value="test-gh-token"
+            ),
+            patch.object(
+                github_tools.net_guard,
+                "build_safe_opener",
+                return_value=_FakeGitHubRedirectOpener(),
+            ) as mock_build,
         ):
             ok, data, err = github_tools._github_api_request("/user")
             self.assertFalse(ok)
@@ -651,7 +777,9 @@ class TestSharedGuardedHttpOpener(unittest.TestCase):
             self.assertIn("non-public", err.lower())
             mock_build.assert_called_once_with(allow_private=False)
 
-    def test_guarded_redirect_handler_canonical_port_normalization_and_alias(self) -> None:
+    def test_guarded_redirect_handler_canonical_port_normalization_and_alias(
+        self,
+    ) -> None:
         import net_guard
 
         self.assertIs(net_guard.GuardedRedirect, net_guard.GuardedRedirectHandler)
@@ -672,9 +800,13 @@ class TestSharedGuardedHttpOpener(unittest.TestCase):
             "User-Agent": "HUGUR-Test/1.0",
         }
 
-        with patch.object(net_guard, "validate_url", return_value=(None, ["93.184.216.34"])):
+        with patch.object(
+            net_guard, "validate_url", return_value=(None, ["93.184.216.34"])
+        ):
             # https://example.com:443 -> https://example.com is same-origin (default port 443)
-            https_req = urllib.request.Request("https://example.com:443/v1", headers=all_sensitive)
+            https_req = urllib.request.Request(
+                "https://example.com:443/v1", headers=all_sensitive
+            )
             same_https = handler.redirect_request(
                 https_req, None, 302, "Found", {}, "https://example.com/v2"
             )
@@ -684,7 +816,9 @@ class TestSharedGuardedHttpOpener(unittest.TestCase):
                 self.assertIn(hdr, same_https_hdrs)
 
             # http://example.com:80 -> http://example.com is same-origin (default port 80)
-            http_req = urllib.request.Request("http://example.com:80/v1", headers=all_sensitive)
+            http_req = urllib.request.Request(
+                "http://example.com:80/v1", headers=all_sensitive
+            )
             same_http = handler.redirect_request(
                 http_req, None, 302, "Found", {}, "http://example.com/v2"
             )
@@ -700,7 +834,9 @@ class TestSharedGuardedHttpOpener(unittest.TestCase):
                 )
 
             # Cross-origin redirect strips all six sensitive headers when allow_cross_origin=True
-            cross_handler = net_guard.GuardedRedirectHandler(allow_private=False, allow_cross_origin=True)
+            cross_handler = net_guard.GuardedRedirectHandler(
+                allow_private=False, allow_cross_origin=True
+            )
             cross_req = cross_handler.redirect_request(
                 https_req, None, 302, "Found", {}, "https://other.example/v2"
             )
@@ -747,9 +883,15 @@ class TestSearchWebShortCircuitAndParallelFallbacks(unittest.TestCase, _TempEnvM
             seen_urls.append(url)
             return self._make_resp(ddg_html)
 
-        with patch.object(internet_service, "validate_url", return_value=(None, ["93.184.216.34"])), \
-             patch("urllib.request.urlopen", side_effect=_fake_urlopen):
-            ok, msg, results = internet_service.search_web("who is the quantum llm research paper", max_results=5)
+        with (
+            patch.object(
+                internet_service, "validate_url", return_value=(None, ["93.184.216.34"])
+            ),
+            patch("urllib.request.urlopen", side_effect=_fake_urlopen),
+        ):
+            ok, msg, results = internet_service.search_web(
+                "who is the quantum llm research paper", max_results=5
+            )
             self.assertTrue(ok)
             self.assertEqual(len(results), 5)
             self.assertIn("Result 1", msg)
@@ -776,14 +918,25 @@ class TestSearchWebShortCircuitAndParallelFallbacks(unittest.TestCase, _TempEnvM
                 return self._make_resp(primary_html)
             return self._make_resp(secondary_html)
 
-        with patch.object(internet_service, "validate_url", return_value=(None, ["93.184.216.34"])), \
-             patch("urllib.request.urlopen", side_effect=_fake_urlopen):
-            ok, _msg, results = internet_service.search_web("who is the president of France", max_results=3)
+        with (
+            patch.object(
+                internet_service, "validate_url", return_value=(None, ["93.184.216.34"])
+            ),
+            patch("urllib.request.urlopen", side_effect=_fake_urlopen),
+        ):
+            ok, _msg, results = internet_service.search_web(
+                "who is the president of France", max_results=3
+            )
             self.assertTrue(ok)
-            self.assertEqual([r["title"] for r in results], ["Primary One", "Secondary Two", "Secondary Three"])
+            self.assertEqual(
+                [r["title"] for r in results],
+                ["Primary One", "Secondary Two", "Secondary Three"],
+            )
             self.assertEqual(len(seen_urls), 2)
 
-    def test_out_of_order_fallbacks_merge_in_canonical_tier_order_and_deduplicate(self) -> None:
+    def test_out_of_order_fallbacks_merge_in_canonical_tier_order_and_deduplicate(
+        self,
+    ) -> None:
         import time
 
         def _fake_urlopen(req, timeout=6.0):
@@ -792,47 +945,99 @@ class TestSearchWebShortCircuitAndParallelFallbacks(unittest.TestCase, _TempEnvM
                 return self._make_resp(b"<html>empty</html>")
             if "en.wikipedia.org/api/rest_v1/page/summary" in url:
                 time.sleep(0.12)
-                return self._make_resp(json.dumps({
-                    "title": "Shared Topic",
-                    "extract": "Canonical Wikipedia summary extract.",
-                    "content_urls": {"desktop": {"page": "https://en.wikipedia.org/wiki/Shared_Topic"}},
-                }).encode("utf-8"))
+                return self._make_resp(
+                    json.dumps(
+                        {
+                            "title": "Shared Topic",
+                            "extract": "Canonical Wikipedia summary extract.",
+                            "content_urls": {
+                                "desktop": {
+                                    "page": "https://en.wikipedia.org/wiki/Shared_Topic"
+                                }
+                            },
+                        }
+                    ).encode("utf-8")
+                )
             if "en.wikipedia.org/w/api.php" in url:
                 time.sleep(0.08)
-                return self._make_resp(json.dumps({
-                    "query": {
-                        "search": [
-                            {"title": "shared topic", "snippet": "Duplicate lowercase title from Wiki search."},
-                            {"title": "Wiki Search Item", "snippet": "Unique snippet from Wiki search."},
-                        ]
-                    }
-                }).encode("utf-8"))
+                return self._make_resp(
+                    json.dumps(
+                        {
+                            "query": {
+                                "search": [
+                                    {
+                                        "title": "shared topic",
+                                        "snippet": "Duplicate lowercase title from Wiki search.",
+                                    },
+                                    {
+                                        "title": "Wiki Search Item",
+                                        "snippet": "Unique snippet from Wiki search.",
+                                    },
+                                ]
+                            }
+                        }
+                    ).encode("utf-8")
+                )
             if "wikidata.org" in url:
                 time.sleep(0.04)
-                return self._make_resp(json.dumps({
-                    "search": [
-                        {"id": "Q1", "label": "Entity One", "description": "Wikidata description."},
-                    ]
-                }).encode("utf-8"))
+                return self._make_resp(
+                    json.dumps(
+                        {
+                            "search": [
+                                {
+                                    "id": "Q1",
+                                    "label": "Entity One",
+                                    "description": "Wikidata description.",
+                                },
+                            ]
+                        }
+                    ).encode("utf-8")
+                )
             if "hn.algolia.com" in url:
                 # Finishes fastest, must still appear after Wikipedia and Wikidata
-                return self._make_resp(json.dumps({
-                    "hits": [
-                        {"title": "SHARED TOPIC", "url": "https://hn.example/dup", "points": 99, "author": "a", "created_at": "2026-01-01"},
-                        {"title": "HN Story Item", "url": "https://hn.example/story", "points": 50, "author": "b", "created_at": "2026-01-01"},
-                    ]
-                }).encode("utf-8"))
+                return self._make_resp(
+                    json.dumps(
+                        {
+                            "hits": [
+                                {
+                                    "title": "SHARED TOPIC",
+                                    "url": "https://hn.example/dup",
+                                    "points": 99,
+                                    "author": "a",
+                                    "created_at": "2026-01-01",
+                                },
+                                {
+                                    "title": "HN Story Item",
+                                    "url": "https://hn.example/story",
+                                    "points": 50,
+                                    "author": "b",
+                                    "created_at": "2026-01-01",
+                                },
+                            ]
+                        }
+                    ).encode("utf-8")
+                )
             if "api.duckduckgo.com" in url:
-                return self._make_resp(json.dumps({
-                    "Heading": "DDG Instant Item",
-                    "AbstractText": "Instant answer fallback snippet.",
-                    "AbstractURL": "https://duckduckgo.com/instant",
-                }).encode("utf-8"))
+                return self._make_resp(
+                    json.dumps(
+                        {
+                            "Heading": "DDG Instant Item",
+                            "AbstractText": "Instant answer fallback snippet.",
+                            "AbstractURL": "https://duckduckgo.com/instant",
+                        }
+                    ).encode("utf-8")
+                )
             return self._make_resp(b"{}")
 
-        with patch.object(internet_service, "validate_url", return_value=(None, ["93.184.216.34"])), \
-             patch("urllib.request.urlopen", side_effect=_fake_urlopen):
-            ok, _msg, results = internet_service.search_web("quantum", max_results=5, timeout=4.0)
+        with (
+            patch.object(
+                internet_service, "validate_url", return_value=(None, ["93.184.216.34"])
+            ),
+            patch("urllib.request.urlopen", side_effect=_fake_urlopen),
+        ):
+            ok, _msg, results = internet_service.search_web(
+                "quantum", max_results=5, timeout=4.0
+            )
             self.assertTrue(ok)
             self.assertEqual(
                 [r["title"] for r in results],
@@ -845,7 +1050,9 @@ class TestSearchWebShortCircuitAndParallelFallbacks(unittest.TestCase, _TempEnvM
                 ],
             )
             self.assertEqual(results[0]["source"], "Wikipedia")
-            self.assertEqual(results[0]["snippet"], "Canonical Wikipedia summary extract.")
+            self.assertEqual(
+                results[0]["snippet"], "Canonical Wikipedia summary extract."
+            )
 
     def test_straggler_fallback_does_not_block_past_deadline(self) -> None:
         import time
@@ -860,27 +1067,52 @@ class TestSearchWebShortCircuitAndParallelFallbacks(unittest.TestCase, _TempEnvM
                 release_straggler.wait(timeout=3.0)
                 return self._make_resp(b"{}")
             if "en.wikipedia.org/w/api.php" in url:
-                return self._make_resp(json.dumps({
-                    "query": {"search": [{"title": "Fast Wiki Result", "snippet": "Returned before deadline."}]}
-                }).encode("utf-8"))
+                return self._make_resp(
+                    json.dumps(
+                        {
+                            "query": {
+                                "search": [
+                                    {
+                                        "title": "Fast Wiki Result",
+                                        "snippet": "Returned before deadline.",
+                                    }
+                                ]
+                            }
+                        }
+                    ).encode("utf-8")
+                )
             return self._make_resp(b"{}")
 
         try:
-            with patch.object(internet_service, "validate_url", return_value=(None, ["93.184.216.34"])), \
-                 patch("urllib.request.urlopen", side_effect=_fake_urlopen):
+            with (
+                patch.object(
+                    internet_service,
+                    "validate_url",
+                    return_value=(None, ["93.184.216.34"]),
+                ),
+                patch("urllib.request.urlopen", side_effect=_fake_urlopen),
+            ):
                 t0 = time.monotonic()
-                ok, _msg, results = internet_service.search_web("fastquery", max_results=5, timeout=0.25)
+                ok, _msg, results = internet_service.search_web(
+                    "fastquery", max_results=5, timeout=0.25
+                )
                 elapsed = time.monotonic() - t0
                 self.assertTrue(ok)
                 self.assertEqual([r["title"] for r in results], ["Fast Wiki Result"])
-                self.assertLess(elapsed, 1.0, f"search_web blocked on straggler thread ({elapsed:.2f}s)")
+                self.assertLess(
+                    elapsed,
+                    1.0,
+                    f"search_web blocked on straggler thread ({elapsed:.2f}s)",
+                )
         finally:
             release_straggler.set()
 
     def test_offline_mode_spawns_no_requests_or_thread_pool(self) -> None:
         internet_service.set_internet_enabled(False)
-        with patch("urllib.request.urlopen") as mock_open, \
-             patch("concurrent.futures.ThreadPoolExecutor") as mock_pool:
+        with (
+            patch("urllib.request.urlopen") as mock_open,
+            patch("concurrent.futures.ThreadPoolExecutor") as mock_pool,
+        ):
             ok, msg, results = internet_service.search_web("quantum research paper")
             self.assertFalse(ok)
             self.assertIn("Internet access is disabled", msg)
@@ -898,11 +1130,15 @@ class TestSearchWebShortCircuitAndParallelFallbacks(unittest.TestCase, _TempEnvM
         self.assertIs(op_priv_1, op_priv_2)
         self.assertIsNot(op_pub_1, op_priv_1)
 
-    def test_validate_url_accepts_digit_domains_and_rejects_non_canonical_ipv4(self) -> None:
+    def test_validate_url_accepts_digit_domains_and_rejects_non_canonical_ipv4(
+        self,
+    ) -> None:
         import net_guard
 
         internet_service.set_internet_enabled(True)
-        with patch("socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 443))]) as mock_dns:
+        with patch(
+            "socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 443))]
+        ) as mock_dns:
             for valid_url in (
                 "https://api.llm7.io/v1/chat/completions",
                 "https://cdn-lfs-us-1.hf.co/repos/example/model.gguf",
@@ -912,7 +1148,10 @@ class TestSearchWebShortCircuitAndParallelFallbacks(unittest.TestCase, _TempEnvM
                 self.assertEqual(ips, ["93.184.216.34"])
             self.assertEqual(mock_dns.call_count, 3)
 
-        with patch("socket.getaddrinfo", side_effect=AssertionError("DNS must not run for non-canonical IPv4")) as mock_dns:
+        with patch(
+            "socket.getaddrinfo",
+            side_effect=AssertionError("DNS must not run for non-canonical IPv4"),
+        ) as mock_dns:
             for bad_url in (
                 "http://2130706433/",
                 "http://0x7f.1/",
@@ -922,7 +1161,9 @@ class TestSearchWebShortCircuitAndParallelFallbacks(unittest.TestCase, _TempEnvM
                 "http://0177.0.0.1/",
                 "http://1.2.3.04/",
             ):
-                with self.assertRaises(UrlRejected, msg=f"Expected rejection for {bad_url}"):
+                with self.assertRaises(
+                    UrlRejected, msg=f"Expected rejection for {bad_url}"
+                ):
                     net_guard.validate_url(bad_url)
             mock_dns.assert_not_called()
 
@@ -932,14 +1173,30 @@ class TestSearchWebShortCircuitAndParallelFallbacks(unittest.TestCase, _TempEnvM
         import sidecar_installer
         from outbound_policy import OutboundPolicy
 
-        def _assert_proxy_free(opener: urllib.request.OpenerDirector, first_handler: object, label: str) -> None:
-            self.assertIsInstance(first_handler, urllib.request.ProxyHandler, f"{label} first handler is not ProxyHandler")
-            self.assertEqual(first_handler.proxies, {}, f"{label} ProxyHandler has non-empty proxies: {first_handler.proxies}")
+        def _assert_proxy_free(
+            opener: urllib.request.OpenerDirector, first_handler: object, label: str
+        ) -> None:
+            self.assertIsInstance(
+                first_handler,
+                urllib.request.ProxyHandler,
+                f"{label} first handler is not ProxyHandler",
+            )
+            self.assertEqual(
+                first_handler.proxies,
+                {},
+                f"{label} ProxyHandler has non-empty proxies: {first_handler.proxies}",
+            )
             active_proxies = [
-                h for h in opener.handlers
-                if isinstance(h, urllib.request.ProxyHandler) and getattr(h, "proxies", {})
+                h
+                for h in opener.handlers
+                if isinstance(h, urllib.request.ProxyHandler)
+                and getattr(h, "proxies", {})
             ]
-            self.assertEqual(active_proxies, [], f"{label} installed an active ProxyHandler: {active_proxies}")
+            self.assertEqual(
+                active_proxies,
+                [],
+                f"{label} installed an active ProxyHandler: {active_proxies}",
+            )
 
         internet_service.set_internet_enabled(True)
         internet_service._GUARDED_OPENERS.clear()
@@ -951,8 +1208,16 @@ class TestSearchWebShortCircuitAndParallelFallbacks(unittest.TestCase, _TempEnvM
             recorded_builds.append((op, handlers[0] if handlers else None))
             return op
 
-        with patch.dict(os.environ, {"HTTP_PROXY": "http://127.0.0.1:9999", "HTTPS_PROXY": "http://127.0.0.1:9999"}), \
-             patch("urllib.request.build_opener", side_effect=_spy_build_opener):
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "HTTP_PROXY": "http://127.0.0.1:9999",
+                    "HTTPS_PROXY": "http://127.0.0.1:9999",
+                },
+            ),
+            patch("urllib.request.build_opener", side_effect=_spy_build_opener),
+        ):
             net_guard.build_safe_opener()
             internet_service._get_guarded_opener(allow_private=False)
 
@@ -982,17 +1247,39 @@ class TestSearchWebShortCircuitAndParallelFallbacks(unittest.TestCase, _TempEnvM
                 op.open = lambda *_a, **_kw: _StopResp()
                 return op
 
-            with patch.object(net_guard, "build_safe_opener", side_effect=_spy_build_safe), \
-                 patch.object(sidecar_ng, "build_safe_opener", side_effect=_spy_sidecar_build_safe), \
-                 patch.object(network_pipeline, "build_safe_opener", side_effect=_spy_build_safe), \
-                 patch.object(net_guard, "validate_url", return_value=(None, ["93.184.216.34"])), \
-                 patch.object(sidecar_ng, "validate_url", return_value=(None, ["93.184.216.34"])), \
-                 patch.object(network_pipeline, "validate_url", return_value=(None, ["93.184.216.34"])):
+            with (
+                patch.object(
+                    net_guard, "build_safe_opener", side_effect=_spy_build_safe
+                ),
+                patch.object(
+                    sidecar_ng, "build_safe_opener", side_effect=_spy_sidecar_build_safe
+                ),
+                patch.object(
+                    network_pipeline, "build_safe_opener", side_effect=_spy_build_safe
+                ),
+                patch.object(
+                    net_guard, "validate_url", return_value=(None, ["93.184.216.34"])
+                ),
+                patch.object(
+                    sidecar_ng, "validate_url", return_value=(None, ["93.184.216.34"])
+                ),
+                patch.object(
+                    network_pipeline,
+                    "validate_url",
+                    return_value=(None, ["93.184.216.34"]),
+                ),
+            ):
                 net_guard.guarded_urlopen("https://api.llm7.io/v1/chat/completions")
-                sidecar_installer._validated_open("https://cdn-lfs-us-1.hf.co/repos/example/model.gguf")
+                sidecar_installer._validated_open(
+                    "https://cdn-lfs-us-1.hf.co/repos/example/model.gguf"
+                )
                 pol = OutboundPolicy(offline=False)
                 pipe = network_pipeline.NetworkPipeline(policy=pol)
-                pipe._http_get("https://en.wikipedia.org/api/rest_v1/page/summary/Rust", 1024, purpose="test")
+                pipe._http_get(
+                    "https://en.wikipedia.org/api/rest_v1/page/summary/Rust",
+                    1024,
+                    purpose="test",
+                )
 
             labels = (
                 "net_guard.build_safe_opener",
@@ -1017,6 +1304,7 @@ class TestNetGuardIpPinningAndProxyDisabling(unittest.TestCase, _TempEnvMixin):
 
     def test_dns_rebinding_toctou_resolves_once_and_does_not_hit_loopback(self) -> None:
         import socket
+
         import net_guard
 
         local_hits = []
@@ -1048,8 +1336,24 @@ class TestNetGuardIpPinningAndProxyDisabling(unittest.TestCase, _TempEnvMixin):
                     if host == "rebind.example":
                         dns_calls.append(host)
                         if len(dns_calls) == 1:
-                            return [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("93.184.216.34", 80))]
-                        return [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("127.0.0.1", local_port))]
+                            return [
+                                (
+                                    socket.AF_INET,
+                                    socket.SOCK_STREAM,
+                                    socket.IPPROTO_TCP,
+                                    "",
+                                    ("93.184.216.34", 80),
+                                )
+                            ]
+                        return [
+                            (
+                                socket.AF_INET,
+                                socket.SOCK_STREAM,
+                                socket.IPPROTO_TCP,
+                                "",
+                                ("127.0.0.1", local_port),
+                            )
+                        ]
                     return orig_getaddrinfo(host, p, family, type, proto, flags)
 
                 def _spy_connect(sock_self, address):
@@ -1058,8 +1362,10 @@ class TestNetGuardIpPinningAndProxyDisabling(unittest.TestCase, _TempEnvMixin):
                         raise ConnectionRefusedError("blocked external test peer")
                     return orig_connect(sock_self, address)
 
-                with patch("socket.getaddrinfo", side_effect=_rebinding_getaddrinfo), \
-                     patch.object(socket.socket, "connect", new=_spy_connect):
+                with (
+                    patch("socket.getaddrinfo", side_effect=_rebinding_getaddrinfo),
+                    patch.object(socket.socket, "connect", new=_spy_connect),
+                ):
                     with self.assertRaises(urllib.error.URLError):
                         net_guard.guarded_urlopen(
                             "http://rebind.example/rebind-canary",
@@ -1075,8 +1381,10 @@ class TestNetGuardIpPinningAndProxyDisabling(unittest.TestCase, _TempEnvMixin):
                 # Also verify build_safe_opener resolves once and pins
                 dns_calls.clear()
                 attempted_peers.clear()
-                with patch("socket.getaddrinfo", side_effect=_rebinding_getaddrinfo), \
-                     patch.object(socket.socket, "connect", new=_spy_connect):
+                with (
+                    patch("socket.getaddrinfo", side_effect=_rebinding_getaddrinfo),
+                    patch.object(socket.socket, "connect", new=_spy_connect),
+                ):
                     with self.assertRaises(urllib.error.URLError):
                         net_guard.build_safe_opener(allow_private=False).open(
                             "http://rebind.example/opener-rebind-canary",
@@ -1091,6 +1399,7 @@ class TestNetGuardIpPinningAndProxyDisabling(unittest.TestCase, _TempEnvMixin):
 
     def test_env_proxy_cannot_divert_guarded_urlopen_or_safe_opener(self) -> None:
         import socket
+
         import net_guard
 
         proxy_hits = []
@@ -1129,8 +1438,10 @@ class TestNetGuardIpPinningAndProxyDisabling(unittest.TestCase, _TempEnvMixin):
             }
             try:
                 internet_service._GUARDED_OPENERS.clear()
-                with patch.dict(os.environ, proxy_env, clear=False), \
-                     patch.object(socket.socket, "connect", new=_spy_connect):
+                with (
+                    patch.dict(os.environ, proxy_env, clear=False),
+                    patch.object(socket.socket, "connect", new=_spy_connect),
+                ):
                     with self.assertRaises(urllib.error.URLError):
                         net_guard.guarded_urlopen(
                             "http://93.184.216.34/proxy-canary",
@@ -1152,7 +1463,11 @@ class TestNetGuardIpPinningAndProxyDisabling(unittest.TestCase, _TempEnvMixin):
                 self.assertEqual(proxy_hits, [])
                 self.assertEqual(
                     attempted_peers,
-                    [("93.184.216.34", 80), ("93.184.216.34", 80), ("93.184.216.34", 80)],
+                    [
+                        ("93.184.216.34", 80),
+                        ("93.184.216.34", 80),
+                        ("93.184.216.34", 80),
+                    ],
                 )
             finally:
                 internet_service._GUARDED_OPENERS.clear()
@@ -1160,6 +1475,7 @@ class TestNetGuardIpPinningAndProxyDisabling(unittest.TestCase, _TempEnvMixin):
 
     def test_pinned_http_preserves_host_header_and_pins_redirect_hops(self) -> None:
         import socket
+
         import net_guard
 
         seen_requests = []
@@ -1172,7 +1488,10 @@ class TestNetGuardIpPinningAndProxyDisabling(unittest.TestCase, _TempEnvMixin):
                 seen_requests.append((self.path, self.headers.get("Host")))
                 if self.path == "/hop1":
                     self.send_response(302)
-                    self.send_header("Location", f"http://hop-two.example:{self.server.server_address[1]}/hop2")
+                    self.send_header(
+                        "Location",
+                        f"http://hop-two.example:{self.server.server_address[1]}/hop2",
+                    )
                     self.end_headers()
                     return
                 self.send_response(200)
@@ -1194,7 +1513,15 @@ class TestNetGuardIpPinningAndProxyDisabling(unittest.TestCase, _TempEnvMixin):
                     dns_counts[host] = dns_counts.get(host, 0) + 1
                     if dns_counts[host] > 1:
                         raise AssertionError(f"Unexpected second DNS lookup for {host}")
-                    return [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("127.0.0.1", port))]
+                    return [
+                        (
+                            socket.AF_INET,
+                            socket.SOCK_STREAM,
+                            socket.IPPROTO_TCP,
+                            "",
+                            ("127.0.0.1", port),
+                        )
+                    ]
 
                 with patch("socket.getaddrinfo", side_effect=_once_per_host_dns):
                     with net_guard.guarded_urlopen(
@@ -1205,10 +1532,15 @@ class TestNetGuardIpPinningAndProxyDisabling(unittest.TestCase, _TempEnvMixin):
                     ) as resp:
                         self.assertEqual(resp.read(), b"pinned-ok")
 
-                self.assertEqual(dns_counts, {"hop-one.example": 1, "hop-two.example": 1})
+                self.assertEqual(
+                    dns_counts, {"hop-one.example": 1, "hop-two.example": 1}
+                )
                 self.assertEqual(
                     seen_requests,
-                    [("/hop1", f"hop-one.example:{port}"), ("/hop2", f"hop-two.example:{port}")],
+                    [
+                        ("/hop1", f"hop-one.example:{port}"),
+                        ("/hop2", f"hop-two.example:{port}"),
+                    ],
                 )
 
                 # Also verify build_safe_opener pins both initial request and redirect hop
@@ -1221,16 +1553,22 @@ class TestNetGuardIpPinningAndProxyDisabling(unittest.TestCase, _TempEnvMixin):
                     ) as resp:
                         self.assertEqual(resp.read(), b"pinned-ok")
 
-                self.assertEqual(dns_counts, {"hop-one.example": 1, "hop-two.example": 1})
+                self.assertEqual(
+                    dns_counts, {"hop-one.example": 1, "hop-two.example": 1}
+                )
                 self.assertEqual(
                     seen_requests,
-                    [("/hop1", f"hop-one.example:{port}"), ("/hop2", f"hop-two.example:{port}")],
+                    [
+                        ("/hop1", f"hop-one.example:{port}"),
+                        ("/hop2", f"hop-two.example:{port}"),
+                    ],
                 )
             finally:
                 srv.shutdown()
 
     def test_pinned_multi_ip_fallback_and_ipv6_formatting(self) -> None:
         import socket
+
         import net_guard
 
         seen_hosts = []
@@ -1267,12 +1605,26 @@ class TestNetGuardIpPinningAndProxyDisabling(unittest.TestCase, _TempEnvMixin):
                 def _dual_stack_dns(host, p, family=0, type=0, proto=0, flags=0):
                     dns_calls.append(host)
                     return [
-                        (socket.AF_INET6, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("::1", port, 0, 0)),
-                        (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("127.0.0.1", port)),
+                        (
+                            socket.AF_INET6,
+                            socket.SOCK_STREAM,
+                            socket.IPPROTO_TCP,
+                            "",
+                            ("::1", port, 0, 0),
+                        ),
+                        (
+                            socket.AF_INET,
+                            socket.SOCK_STREAM,
+                            socket.IPPROTO_TCP,
+                            "",
+                            ("127.0.0.1", port),
+                        ),
                     ]
 
-                with patch("socket.getaddrinfo", side_effect=_dual_stack_dns), \
-                     patch.object(socket.socket, "connect", new=_fail_first_ip_connect):
+                with (
+                    patch("socket.getaddrinfo", side_effect=_dual_stack_dns),
+                    patch.object(socket.socket, "connect", new=_fail_first_ip_connect),
+                ):
                     with net_guard.guarded_urlopen(
                         f"http://dual.example:{port}/multi",
                         timeout=3.0,
@@ -1297,6 +1649,7 @@ class TestNetGuardIpPinningAndProxyDisabling(unittest.TestCase, _TempEnvMixin):
         import io
         import socket
         import ssl
+
         import net_guard
 
         # Default PinnedHTTPSHandler SSLContext must enforce strict cert & hostname verification
@@ -1317,7 +1670,9 @@ class TestNetGuardIpPinningAndProxyDisabling(unittest.TestCase, _TempEnvMixin):
                 sent_chunks.append(bytes(data))
 
             def makefile(self, mode="r", *args, **kwargs):
-                return io.BytesIO(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                return io.BytesIO(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                )
 
             def close(self):
                 self._raw.close()
@@ -1330,8 +1685,18 @@ class TestNetGuardIpPinningAndProxyDisabling(unittest.TestCase, _TempEnvMixin):
         def _single_dns(host, p, family=0, type=0, proto=0, flags=0):
             dns_calls.append(host)
             if len(dns_calls) > 1:
-                raise AssertionError("HTTPS pinned handler must not call getaddrinfo twice")
-            return [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("93.184.216.34", 443))]
+                raise AssertionError(
+                    "HTTPS pinned handler must not call getaddrinfo twice"
+                )
+            return [
+                (
+                    socket.AF_INET,
+                    socket.SOCK_STREAM,
+                    socket.IPPROTO_TCP,
+                    "",
+                    ("93.184.216.34", 443),
+                )
+            ]
 
         def _fake_connect(sock_self, address):
             connected_peers.append(address)
@@ -1343,8 +1708,10 @@ class TestNetGuardIpPinningAndProxyDisabling(unittest.TestCase, _TempEnvMixin):
             net_guard.NoRedirect(),
         )
 
-        with patch("socket.getaddrinfo", side_effect=_single_dns), \
-             patch.object(socket.socket, "connect", new=_fake_connect):
+        with (
+            patch("socket.getaddrinfo", side_effect=_single_dns),
+            patch.object(socket.socket, "connect", new=_fake_connect),
+        ):
             with net_guard.guarded_urlopen(
                 "https://secure.example/tls-check",
                 timeout=3.0,

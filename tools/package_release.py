@@ -31,8 +31,9 @@ TOOLS_DIR = Path(__file__).resolve().parent
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
-from check_release_version import normalize_version, verify_release_versions
-from desktop.asset_manifest import DESKTOP_BACKEND_FILES
+from check_release_version import normalize_version, verify_release_versions  # noqa: E402
+
+from desktop.asset_manifest import DESKTOP_BACKEND_FILES  # noqa: E402
 
 ARTIFACT_MANIFEST_REL = Path("packaging") / "release_artifacts.json"
 REQUIRED_ARCHIVE_MEMBERS = (
@@ -46,7 +47,9 @@ REQUIRED_ARCHIVE_MEMBERS = (
 def load_artifact_manifest(repo_root: Path = REPO_ROOT) -> dict[str, object]:
     manifest_path = repo_root / ARTIFACT_MANIFEST_REL
     if not manifest_path.is_file():
-        raise FileNotFoundError(f"Shared release artifact manifest not found: {manifest_path}")
+        raise FileNotFoundError(
+            f"Shared release artifact manifest not found: {manifest_path}"
+        )
     data = json.loads(manifest_path.read_text(encoding="utf-8"))
     if not isinstance(data, dict):
         raise ValueError(f"Invalid artifact manifest format in {manifest_path}")
@@ -54,11 +57,17 @@ def load_artifact_manifest(repo_root: Path = REPO_ROOT) -> dict[str, object]:
     required_paths = data.get("required_paths")
     forbidden_paths = data.get("forbidden_paths")
     if not isinstance(research_files, list) or not research_files:
-        raise ValueError(f"Artifact manifest missing non-empty 'research_data_files': {manifest_path}")
+        raise ValueError(
+            f"Artifact manifest missing non-empty 'research_data_files': {manifest_path}"
+        )
     if not isinstance(required_paths, dict) or not required_paths:
-        raise ValueError(f"Artifact manifest missing non-empty 'required_paths': {manifest_path}")
+        raise ValueError(
+            f"Artifact manifest missing non-empty 'required_paths': {manifest_path}"
+        )
     if not isinstance(forbidden_paths, list):
-        raise ValueError(f"Artifact manifest missing 'forbidden_paths' list: {manifest_path}")
+        raise ValueError(
+            f"Artifact manifest missing 'forbidden_paths' list: {manifest_path}"
+        )
     return data
 
 
@@ -134,13 +143,17 @@ def smoke_test_release(version: str, output_dir: Path) -> None:
         raise FileNotFoundError(f"Missing release manifest: {manifest_path}")
 
     recorded_sums: dict[str, str] = {}
-    for line_no, raw_line in enumerate(checksums_path.read_text(encoding="utf-8").splitlines(), 1):
+    for line_no, raw_line in enumerate(
+        checksums_path.read_text(encoding="utf-8").splitlines(), 1
+    ):
         line = raw_line.strip()
         if not line:
             continue
         parts = line.split()
         if len(parts) != 2 or len(parts[0]) != 64:
-            raise ValueError(f"Malformed SHA256SUMS.txt entry on line {line_no}: {raw_line!r}")
+            raise ValueError(
+                f"Malformed SHA256SUMS.txt entry on line {line_no}: {raw_line!r}"
+            )
         digest, fname = parts[0].lower(), parts[1]
         recorded_sums[fname] = digest
 
@@ -183,22 +196,34 @@ def smoke_test_release(version: str, output_dir: Path) -> None:
         with zipfile.ZipFile(zip_path, "r") as zf:
             bad_member = zf.testzip()
             if bad_member is not None:
-                raise RuntimeError(f"Corrupted member '{bad_member}' detected in {zip_name}")
+                raise RuntimeError(
+                    f"Corrupted member '{bad_member}' detected in {zip_name}"
+                )
 
-            member_map = {info.filename.replace("\\", "/"): info for info in zf.infolist()}
+            member_map = {
+                info.filename.replace("\\", "/"): info for info in zf.infolist()
+            }
             for required in REQUIRED_ARCHIVE_MEMBERS:
                 if required not in member_map:
-                    raise ValueError(f"Required entry '{required}' missing from {zip_name}")
+                    raise ValueError(
+                        f"Required entry '{required}' missing from {zip_name}"
+                    )
                 if member_map[required].file_size <= 0:
-                    raise ValueError(f"Required entry '{required}' is empty in {zip_name}")
+                    raise ValueError(
+                        f"Required entry '{required}' is empty in {zip_name}"
+                    )
 
-            inner_version = zf.read(member_map["VERSION"]).decode("utf-8").strip().lstrip("vV")
+            inner_version = (
+                zf.read(member_map["VERSION"]).decode("utf-8").strip().lstrip("vV")
+            )
             if inner_version != version:
                 raise ValueError(
                     f"VERSION inside {zip_name} mismatch: expected '{version}', found '{inner_version}'"
                 )
 
-            inner_manifest = json.loads(zf.read(member_map["manifest.json"]).decode("utf-8"))
+            inner_manifest = json.loads(
+                zf.read(member_map["manifest.json"]).decode("utf-8")
+            )
             if inner_manifest.get("version") != version:
                 raise ValueError(
                     f"Inner manifest.json version mismatch in {zip_name}: "
@@ -206,7 +231,9 @@ def smoke_test_release(version: str, output_dir: Path) -> None:
                 )
             inner_files = inner_manifest.get("files")
             if not isinstance(inner_files, dict) or not inner_files:
-                raise ValueError(f"Inner manifest.json in {zip_name} has no file entries")
+                raise ValueError(
+                    f"Inner manifest.json in {zip_name} has no file entries"
+                )
             for rel_path, meta in inner_files.items():
                 if rel_path not in member_map:
                     raise ValueError(
@@ -222,7 +249,9 @@ def smoke_test_release(version: str, output_dir: Path) -> None:
                         f"manifest={meta['size']}, zip={member_map[rel_path].file_size}"
                     )
 
-    print("  [Smoke Test PASS] Checked both archives, required binaries, manifest.json, and SHA256SUMS.txt")
+    print(
+        "  [Smoke Test PASS] Checked both archives, required binaries, manifest.json, and SHA256SUMS.txt"
+    )
 
 
 def package_release(
@@ -261,7 +290,12 @@ def package_release(
 
     # 1. Locate hugur-desktop.exe (prefer new binary, fallback to pai-desktop.exe)
     desktop_candidates = [
-        repo_root / "desktop" / "src-tauri" / "target" / "release" / "hugur-desktop.exe",
+        repo_root
+        / "desktop"
+        / "src-tauri"
+        / "target"
+        / "release"
+        / "hugur-desktop.exe",
         repo_root / "desktop" / "target" / "release" / "hugur-desktop.exe",
         repo_root / "desktop" / "hugur-desktop.exe",
         repo_root / "desktop" / "src-tauri" / "target" / "release" / "pai-desktop.exe",
@@ -272,7 +306,7 @@ def package_release(
     desktop_bin = find_binary(desktop_candidates, "hugur-desktop.exe / pai-desktop.exe")
     if not desktop_bin:
         raise FileNotFoundError(
-            f"Could not find hugur-desktop.exe or pai-desktop.exe in any expected path:\n"
+            "Could not find hugur-desktop.exe or pai-desktop.exe in any expected path:\n"
             + "\n".join(str(p) for p in desktop_candidates)
         )
     shutil.copy2(desktop_bin, staging_dir / "hugur-desktop.exe")
@@ -325,7 +359,9 @@ def package_release(
         raise FileNotFoundError(f"UI assets directory not found: {ui_src / 'assets'}")
     shutil.copytree(assets_src, staging_dir / "assets", dirs_exist_ok=True)
 
-    openui_required = artifact_manifest.get("required_paths", {}).get("openui_assets", [])
+    openui_required = artifact_manifest.get("required_paths", {}).get(
+        "openui_assets", []
+    )
     for rel_asset in openui_required:
         staged_asset = staging_dir / rel_asset
         if not staged_asset.is_file() or staged_asset.stat().st_size == 0:
@@ -346,7 +382,9 @@ def package_release(
     for bin_name in ("pai_folder_picker.exe", "pai_ui_agent.exe"):
         helper_exe = repo_root / "desktop" / "bin" / bin_name
         if not helper_exe.is_file() or helper_exe.stat().st_size == 0:
-            raise FileNotFoundError(f"Required Win32 helper binary missing or empty: {helper_exe}")
+            raise FileNotFoundError(
+                f"Required Win32 helper binary missing or empty: {helper_exe}"
+            )
         shutil.copy2(helper_exe, bin_dir / bin_name)
 
     # 5a. Bundle native CLI launchers (bin/hugur.exe, bin/pai.exe), core binaries, and PATH helper
@@ -359,7 +397,9 @@ def package_release(
 
     built_pai_exe = build_launcher(bin_dir / "pai.exe")
     shutil.copy2(built_pai_exe, bin_dir / "hugur.exe")
-    print(f"  [Built Native CLI Launchers]: bin/hugur.exe & bin/pai.exe ({built_pai_exe.stat().st_size:,} bytes)")
+    print(
+        f"  [Built Native CLI Launchers]: bin/hugur.exe & bin/pai.exe ({built_pai_exe.stat().st_size:,} bytes)"
+    )
 
     update_path_ps1 = repo_root / "packaging" / "update_path.ps1"
     if update_path_ps1.is_file():
@@ -379,12 +419,16 @@ def package_release(
     for data_name in research_data_files:
         src_data = research_src / data_name
         if not src_data.is_file() or src_data.stat().st_size == 0:
-            raise FileNotFoundError(f"Required research data file missing or empty: {src_data}")
+            raise FileNotFoundError(
+                f"Required research data file missing or empty: {src_data}"
+            )
         shutil.copy2(src_data, research_dst / data_name)
 
     const_src = repo_root / "docs" / "CONSTITUTION.md"
     if not const_src.is_file() or const_src.stat().st_size == 0:
-        raise FileNotFoundError(f"Required constitution file missing or empty: {const_src}")
+        raise FileNotFoundError(
+            f"Required constitution file missing or empty: {const_src}"
+        )
     (staging_dir / "docs").mkdir(parents=True, exist_ok=True)
     shutil.copy2(const_src, staging_dir / "docs" / "CONSTITUTION.md")
 
@@ -424,17 +468,21 @@ def package_release(
     missing_or_empty = [
         rel_p
         for rel_p in required_paths
-        if not (staging_dir / rel_p).is_file() or (staging_dir / rel_p).stat().st_size == 0
+        if not (staging_dir / rel_p).is_file()
+        or (staging_dir / rel_p).stat().st_size == 0
     ]
     if missing_or_empty:
         raise FileNotFoundError(
             "Staged release is missing required artifacts from packaging/release_artifacts.json: "
             + ", ".join(missing_or_empty)
         )
-    present_forbidden = [rel_p for rel_p in forbidden_paths if (staging_dir / rel_p).exists()]
+    present_forbidden = [
+        rel_p for rel_p in forbidden_paths if (staging_dir / rel_p).exists()
+    ]
     if present_forbidden:
         raise RuntimeError(
-            "Staged release contains forbidden fallback artifacts: " + ", ".join(present_forbidden)
+            "Staged release contains forbidden fallback artifacts: "
+            + ", ".join(present_forbidden)
         )
 
     # 6. Create Zip Archives
@@ -482,16 +530,26 @@ def package_release(
     smoke_test_release(version, output_dir)
 
     print(f"\n[OK] Release artifacts created successfully in {output_dir}")
-    print(f"  - {payload_zip.name} ({size_payload:,} bytes, sha256: {hash_payload[:16]}...)")
-    print(f"  - {desktop_zip.name} ({size_desktop:,} bytes, sha256: {hash_desktop[:16]}...)")
+    print(
+        f"  - {payload_zip.name} ({size_payload:,} bytes, sha256: {hash_payload[:16]}...)"
+    )
+    print(
+        f"  - {desktop_zip.name} ({size_desktop:,} bytes, sha256: {hash_desktop[:16]}...)"
+    )
     print(f"  - {manifest_path.name}")
     print(f"  - {checksums_path.name}")
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Package PAI Desktop release artifacts.")
-    parser.add_argument("--version", "-v", required=True, help="Release version (e.g. 1.3.0)")
-    parser.add_argument("--channel", "-c", default="stable", help="Release channel (stable|beta)")
+    parser = argparse.ArgumentParser(
+        description="Package PAI Desktop release artifacts."
+    )
+    parser.add_argument(
+        "--version", "-v", required=True, help="Release version (e.g. 1.3.0)"
+    )
+    parser.add_argument(
+        "--channel", "-c", default="stable", help="Release channel (stable|beta)"
+    )
     parser.add_argument("--output-dir", "-o", default="dist", help="Output directory")
     parser.add_argument(
         "--repo-root",

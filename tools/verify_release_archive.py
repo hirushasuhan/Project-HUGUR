@@ -41,7 +41,10 @@ class ReleaseVerificationError(RuntimeError):
 
     def __init__(self, errors: list[str]) -> None:
         self.errors = errors
-        super().__init__("Release archive verification failed:\n" + "\n".join(f"  - {e}" for e in errors))
+        super().__init__(
+            "Release archive verification failed:\n"
+            + "\n".join(f"  - {e}" for e in errors)
+        )
 
 
 def _sha256_file(filepath: Path) -> str:
@@ -58,18 +61,26 @@ def _sha256_bytes(data: bytes) -> str:
 
 def _load_artifact_manifest(manifest_path: Path) -> tuple[list[str], list[str]]:
     if not manifest_path.is_file():
-        raise ReleaseVerificationError([f"Shared artifact manifest not found: {manifest_path}"])
+        raise ReleaseVerificationError(
+            [f"Shared artifact manifest not found: {manifest_path}"]
+        )
     try:
         data = json.loads(manifest_path.read_text(encoding="utf-8"))
     except Exception as exc:
-        raise ReleaseVerificationError([f"Failed to parse artifact manifest {manifest_path}: {exc}"]) from exc
+        raise ReleaseVerificationError(
+            [f"Failed to parse artifact manifest {manifest_path}: {exc}"]
+        ) from exc
 
     if not isinstance(data, dict):
-        raise ReleaseVerificationError([f"Artifact manifest must be a JSON object: {manifest_path}"])
+        raise ReleaseVerificationError(
+            [f"Artifact manifest must be a JSON object: {manifest_path}"]
+        )
 
     required_groups = data.get("required_paths")
     if not isinstance(required_groups, dict) or not required_groups:
-        raise ReleaseVerificationError([f"Artifact manifest missing non-empty 'required_paths': {manifest_path}"])
+        raise ReleaseVerificationError(
+            [f"Artifact manifest missing non-empty 'required_paths': {manifest_path}"]
+        )
 
     required_paths: list[str] = []
     seen: set[str] = set()
@@ -91,18 +102,24 @@ def _load_artifact_manifest(manifest_path: Path) -> tuple[list[str], list[str]]:
                     required_paths.append(rel)
 
     if not required_paths:
-        raise ReleaseVerificationError([f"Artifact manifest defines zero required paths: {manifest_path}"])
+        raise ReleaseVerificationError(
+            [f"Artifact manifest defines zero required paths: {manifest_path}"]
+        )
 
     raw_forbidden = data.get("forbidden_paths", [])
     if not isinstance(raw_forbidden, list):
-        raise ReleaseVerificationError([f"Artifact manifest 'forbidden_paths' must be a list: {manifest_path}"])
+        raise ReleaseVerificationError(
+            [f"Artifact manifest 'forbidden_paths' must be a list: {manifest_path}"]
+        )
     forbidden_paths = [str(p) for p in raw_forbidden if isinstance(p, str) and p]
     return required_paths, forbidden_paths
 
 
 def _parse_sha256sums(sums_path: Path) -> dict[str, str]:
     entries: dict[str, str] = {}
-    for line_no, raw_line in enumerate(sums_path.read_text(encoding="utf-8").splitlines(), start=1):
+    for line_no, raw_line in enumerate(
+        sums_path.read_text(encoding="utf-8").splitlines(), start=1
+    ):
         line = raw_line.strip()
         if not line:
             continue
@@ -111,7 +128,9 @@ def _parse_sha256sums(sums_path: Path) -> dict[str, str]:
             raise ValueError(f"Malformed SHA256SUMS.txt line {line_no}: {raw_line!r}")
         digest, fname = parts[0].lower(), parts[1].lstrip("*").strip()
         if not _HEX64_RE.match(digest):
-            raise ValueError(f"Invalid SHA-256 hex on SHA256SUMS.txt line {line_no}: {digest!r}")
+            raise ValueError(
+                f"Invalid SHA-256 hex on SHA256SUMS.txt line {line_no}: {digest!r}"
+            )
         entries[fname] = digest
     return entries
 
@@ -167,7 +186,9 @@ def _verify_single_archive(
         for forbidden in forbidden_paths:
             norm_forbidden = forbidden.replace("\\", "/").lower()
             if norm_forbidden in lower_members:
-                errors.append(f"{label}: forbidden fallback artifact present: {lower_members[norm_forbidden]}")
+                errors.append(
+                    f"{label}: forbidden fallback artifact present: {lower_members[norm_forbidden]}"
+                )
 
         # 2. Required paths present and non-empty
         for req in required_paths:
@@ -176,7 +197,9 @@ def _verify_single_archive(
             if info is None:
                 errors.append(f"{label}: missing required artifact: {norm_req}")
             elif info.file_size <= 0:
-                errors.append(f"{label}: required artifact is empty (0 bytes): {norm_req}")
+                errors.append(
+                    f"{label}: required artifact is empty (0 bytes): {norm_req}"
+                )
 
         # 3. Inner manifest.json validation
         if "manifest.json" not in member_infos:
@@ -190,7 +213,9 @@ def _verify_single_archive(
             errors.append(f"{label}: invalid inner manifest.json ({exc})")
             return
 
-        if not isinstance(inner_manifest, dict) or not isinstance(inner_manifest.get("files"), dict):
+        if not isinstance(inner_manifest, dict) or not isinstance(
+            inner_manifest.get("files"), dict
+        ):
             errors.append(f"{label}: inner manifest.json missing 'files' object")
             return
 
@@ -204,21 +229,29 @@ def _verify_single_archive(
 
         unmanifested = sorted(archive_non_manifest - manifested_paths)
         if unmanifested:
-            errors.append(f"{label}: archive contains files missing from inner manifest.json: {', '.join(unmanifested)}")
+            errors.append(
+                f"{label}: archive contains files missing from inner manifest.json: {', '.join(unmanifested)}"
+            )
 
         missing_from_zip = sorted(manifested_paths - archive_non_manifest)
         if missing_from_zip:
-            errors.append(f"{label}: inner manifest.json references missing archive files: {', '.join(missing_from_zip)}")
+            errors.append(
+                f"{label}: inner manifest.json references missing archive files: {', '.join(missing_from_zip)}"
+            )
 
         for rel_path in sorted(manifested_paths & archive_non_manifest):
             meta = inner_files[rel_path]
             if not isinstance(meta, dict):
-                errors.append(f"{label}: inner manifest.json entry for {rel_path} is not an object")
+                errors.append(
+                    f"{label}: inner manifest.json entry for {rel_path} is not an object"
+                )
                 continue
             expected_sha = str(meta.get("sha256", "")).lower()
             expected_size = meta.get("size")
             if not _HEX64_RE.match(expected_sha):
-                errors.append(f"{label}: inner manifest.json has invalid sha256 for {rel_path}: {expected_sha!r}")
+                errors.append(
+                    f"{label}: inner manifest.json has invalid sha256 for {rel_path}: {expected_sha!r}"
+                )
                 continue
             data = zf.read(member_infos[rel_path])
             actual_size = len(data)
@@ -272,9 +305,15 @@ def verify_release_archives(
     else:
         try:
             outer_manifest = json.loads(outer_manifest_path.read_text(encoding="utf-8"))
-            outer_files = outer_manifest.get("files") if isinstance(outer_manifest, dict) else None
+            outer_files = (
+                outer_manifest.get("files")
+                if isinstance(outer_manifest, dict)
+                else None
+            )
             if not isinstance(outer_files, dict):
-                errors.append(f"Outer manifest.json missing 'files' object: {outer_manifest_path}")
+                errors.append(
+                    f"Outer manifest.json missing 'files' object: {outer_manifest_path}"
+                )
             else:
                 for name in archive_names:
                     entry = outer_files.get(name)
@@ -328,8 +367,15 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description="Verify HUGUR/PAI Windows release zip archives, manifests, and SHA-256 checksums."
     )
-    parser.add_argument("--version", "-v", required=True, help="Release version (e.g. 1.5.2)")
-    parser.add_argument("--dist-dir", "-d", default="dist", help="Directory containing release artifacts")
+    parser.add_argument(
+        "--version", "-v", required=True, help="Release version (e.g. 1.5.2)"
+    )
+    parser.add_argument(
+        "--dist-dir",
+        "-d",
+        default="dist",
+        help="Directory containing release artifacts",
+    )
     parser.add_argument(
         "--artifact-manifest",
         "-m",
@@ -352,12 +398,17 @@ def main() -> int:
 
     clean_version = args.version.lstrip("vV")
     if errors:
-        print(f"[FAIL] Release archive verification failed for v{clean_version} ({len(errors)} error(s)):", file=sys.stderr)
+        print(
+            f"[FAIL] Release archive verification failed for v{clean_version} ({len(errors)} error(s)):",
+            file=sys.stderr,
+        )
         for err in errors:
             print(f"  - {err}", file=sys.stderr)
         return 1
 
-    print(f"[OK] Release archive verification passed for v{clean_version} in {dist_dir}")
+    print(
+        f"[OK] Release archive verification passed for v{clean_version} in {dist_dir}"
+    )
     return 0
 
 
