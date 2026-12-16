@@ -91,13 +91,25 @@ class TestFocusTokensAndTargetSizes(unittest.TestCase):
             self.style_css,
             r":focus-visible,\s*\.toggle-pill:has\(input:focus-visible\),\s*\.radio-pill:has\(input:focus-visible\)",
         )
-        self.assertTrue(focus_block, "Global :focus-visible block not found in style.css")
-        self.assertIn("outline: var(--focus-ring-width) solid var(--focus-ring-color);", focus_block)
+        self.assertTrue(
+            focus_block, "Global :focus-visible block not found in style.css"
+        )
+        self.assertIn(
+            "outline: var(--focus-ring-width) solid var(--focus-ring-color);",
+            focus_block,
+        )
         self.assertIn("outline-offset: var(--focus-ring-offset);", focus_block)
-        self.assertIn("box-shadow: 0 0 0 var(--focus-ring-offset) var(--focus-ring-offset-color);", focus_block)
+        self.assertIn(
+            "box-shadow: 0 0 0 var(--focus-ring-offset) var(--focus-ring-offset-color);",
+            focus_block,
+        )
 
-        forced_match = re.search(r"@media\s*\(\s*forced-colors\s*:\s*active\s*\)\s*\{", self.style_css)
-        self.assertIsNotNone(forced_match, "style.css missing @media (forced-colors: active)")
+        forced_match = re.search(
+            r"@media\s*\(\s*forced-colors\s*:\s*active\s*\)\s*\{", self.style_css
+        )
+        self.assertIsNotNone(
+            forced_match, "style.css missing @media (forced-colors: active)"
+        )
         forced_block = _extract_brace_block(self.style_css, forced_match.end() - 1)
         for required in (
             ":focus-visible",
@@ -113,8 +125,12 @@ class TestFocusTokensAndTargetSizes(unittest.TestCase):
             self.assertIn(required, forced_block)
 
         # OpenUI focus-visible + forced-colors
-        openui_focus = _find_rule_block(self.openui_css, r"\.hugur-openui-root\s+:focus-visible")
-        self.assertTrue(openui_focus, "openui_theme.css missing .hugur-openui-root :focus-visible")
+        openui_focus = _find_rule_block(
+            self.openui_css, r"\.hugur-openui-root\s+:focus-visible"
+        )
+        self.assertTrue(
+            openui_focus, "openui_theme.css missing .hugur-openui-root :focus-visible"
+        )
         self.assertIn("--focus-ring-color", openui_focus)
         self.assertIn("--focus-ring-offset-color", openui_focus)
         self.assertIn("@media (forced-colors: active)", self.openui_css)
@@ -122,7 +138,9 @@ class TestFocusTokensAndTargetSizes(unittest.TestCase):
 
     def test_no_bare_outline_none_outside_chat_textarea(self) -> None:
         clean_css = _strip_comments(self.style_css)
-        outline_none_matches = list(re.finditer(r"outline\s*:\s*none\b", clean_css, re.IGNORECASE))
+        outline_none_matches = list(
+            re.finditer(r"outline\s*:\s*none\b", clean_css, re.IGNORECASE)
+        )
         self.assertEqual(
             len(outline_none_matches),
             1,
@@ -159,7 +177,10 @@ class TestFocusTokensAndTargetSizes(unittest.TestCase):
             r"\.chat-history-item:focus-within \.btn-delete-session,\s*"
             r"\.chat-history-item\.active \.btn-delete-session",
         )
-        self.assertTrue(reveal_block, "Missing focus-within/active reveal rule for .btn-delete-session")
+        self.assertTrue(
+            reveal_block,
+            "Missing focus-within/active reveal rule for .btn-delete-session",
+        )
         self.assertIn("opacity: 1;", reveal_block)
 
     def test_compact_controls_meet_24px_minimum_target_size(self) -> None:
@@ -177,8 +198,12 @@ class TestFocusTokensAndTargetSizes(unittest.TestCase):
         for selector_re in square_min_selectors:
             block = _find_rule_block(self.style_css, selector_re)
             self.assertTrue(block, f"Missing CSS rule for {selector_re}")
-            self.assertIn("min-width: 24px;", block, f"{selector_re} missing min-width: 24px")
-            self.assertIn("min-height: 24px;", block, f"{selector_re} missing min-height: 24px")
+            self.assertIn(
+                "min-width: 24px;", block, f"{selector_re} missing min-width: 24px"
+            )
+            self.assertIn(
+                "min-height: 24px;", block, f"{selector_re} missing min-height: 24px"
+            )
 
         # .custom-model-trigger has min-width >= 24px and min-height >= 24px
         trigger_block = _find_rule_block(self.style_css, r"^\.custom-model-trigger")
