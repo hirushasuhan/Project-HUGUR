@@ -13,6 +13,7 @@ Approved production modules:
 5. shell.py               (Win32 console mode query and Virtual Terminal Processing enablement/restoration per Finding EY, ADR-014)
 6. credential_store.py    (Win32 DPAPI CryptProtectData/CryptUnprotectData + LocalFree per FINDING-11, ADR-011)
 7. hardware_deep_probe.py (System32-pinned Win32 kernel32/psapi & NVML GPU telemetry per T53, ADR-011)
+8. pai_core_ext.py        (SHA-256-pinned in-process Rust core C-ABI shared library loader per T57, ADR-009 Amendment)
 """
 
 import ast
@@ -29,6 +30,7 @@ APPROVED_CTYPES_MODULES = {
     "sandbox_win32.py",
     "shell.py",
     "credential_store.py",
+    "pai_core_ext.py",
 }
 
 
@@ -59,11 +61,15 @@ class TestCtypesAllowlist(unittest.TestCase):
                 for node in ast.walk(tree):
                     if isinstance(node, ast.Import):
                         for alias in node.names:
-                            if alias.name == "ctypes" or alias.name.startswith("ctypes."):
+                            if alias.name == "ctypes" or alias.name.startswith(
+                                "ctypes."
+                            ):
                                 has_ctypes = True
                                 break
                     elif isinstance(node, ast.ImportFrom):
-                        if node.module == "ctypes" or (node.module and node.module.startswith("ctypes.")):
+                        if node.module == "ctypes" or (
+                            node.module and node.module.startswith("ctypes.")
+                        ):
                             has_ctypes = True
                             break
 
@@ -75,7 +81,7 @@ class TestCtypesAllowlist(unittest.TestCase):
             offending_modules,
             [],
             f"Unauthorized 'ctypes' imports detected outside policy allow-list: {offending_modules}. "
-            f"Only {sorted(list(APPROVED_CTYPES_MODULES))} are permitted per ADR-011 and ADR-014."
+            f"Only {sorted(list(APPROVED_CTYPES_MODULES))} are permitted per ADR-011 and ADR-014.",
         )
 
     def test_shell_ctypes_usage_restricted_to_approved_console_apis(self):
@@ -84,7 +90,9 @@ class TestCtypesAllowlist(unittest.TestCase):
         other than the three approved console mode functions and standard types.
         """
         shell_path = os.path.join(ROOT_DIR, "shell.py")
-        self.assertTrue(os.path.isfile(shell_path), "shell.py must exist in research root")
+        self.assertTrue(
+            os.path.isfile(shell_path), "shell.py must exist in research root"
+        )
 
         with open(shell_path, "r", encoding="utf-8") as f:
             tree = ast.parse(f.read(), filename="shell.py")
@@ -110,7 +118,7 @@ class TestCtypesAllowlist(unittest.TestCase):
             unauthorized,
             [],
             f"Unauthorized ctypes/kernel32 attribute usage detected in shell.py: {unauthorized}. "
-            f"shell.py is restricted exclusively to {sorted(list(ALLOWED_KERNEL32_FUNCS))} per ADR-011 and ADR-014."
+            f"shell.py is restricted exclusively to {sorted(list(ALLOWED_KERNEL32_FUNCS))} per ADR-011 and ADR-014.",
         )
 
     def test_credential_store_ctypes_usage_restricted_to_approved_dpapi_apis(self):
@@ -120,7 +128,9 @@ class TestCtypesAllowlist(unittest.TestCase):
         approved DPAPI allow-list.
         """
         cred_path = os.path.join(ROOT_DIR, "credential_store.py")
-        self.assertTrue(os.path.isfile(cred_path), "credential_store.py must exist in research root")
+        self.assertTrue(
+            os.path.isfile(cred_path), "credential_store.py must exist in research root"
+        )
 
         with open(cred_path, "r", encoding="utf-8") as f:
             tree = ast.parse(f.read(), filename="credential_store.py")
@@ -128,10 +138,23 @@ class TestCtypesAllowlist(unittest.TestCase):
         ALLOWED_CRYPT32_FUNCS = {"CryptProtectData", "CryptUnprotectData"}
         ALLOWED_KERNEL32_FUNCS = {"LocalFree"}
         ALLOWED_CTYPES_ATTRS = {
-            "WinDLL", "Structure", "POINTER", "byref", "cast", "memset", "get_last_error"
+            "WinDLL",
+            "Structure",
+            "POINTER",
+            "byref",
+            "cast",
+            "memset",
+            "get_last_error",
         }
         ALLOWED_WINTYPES_ATTRS = {
-            "DWORD", "PBYTE", "BYTE", "BOOL", "LPCWSTR", "LPWSTR", "LPVOID", "HLOCAL"
+            "DWORD",
+            "PBYTE",
+            "BYTE",
+            "BOOL",
+            "LPCWSTR",
+            "LPWSTR",
+            "LPVOID",
+            "HLOCAL",
         }
 
         unauthorized = []
@@ -142,9 +165,15 @@ class TestCtypesAllowlist(unittest.TestCase):
                         if alias.name != "ctypes":
                             unauthorized.append(f"import {alias.name}")
             elif isinstance(node, ast.ImportFrom):
-                if node.module == "ctypes" or (node.module and node.module.startswith("ctypes.")):
-                    if node.module != "ctypes" or [a.name for a in node.names] != ["wintypes"]:
-                        unauthorized.append(f"from {node.module} import {[a.name for a in node.names]}")
+                if node.module == "ctypes" or (
+                    node.module and node.module.startswith("ctypes.")
+                ):
+                    if node.module != "ctypes" or [a.name for a in node.names] != [
+                        "wintypes"
+                    ]:
+                        unauthorized.append(
+                            f"from {node.module} import {[a.name for a in node.names]}"
+                        )
             elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
                 target = node.value.id
                 if target in ("crypt32", "_crypt32"):
@@ -164,27 +193,48 @@ class TestCtypesAllowlist(unittest.TestCase):
             unauthorized,
             [],
             f"Unauthorized ctypes/DPAPI usage detected in credential_store.py: {unauthorized}. "
-            f"Allowed crypt32={sorted(ALLOWED_CRYPT32_FUNCS)}, kernel32={sorted(ALLOWED_KERNEL32_FUNCS)} per ADR-011."
+            f"Allowed crypt32={sorted(ALLOWED_CRYPT32_FUNCS)}, kernel32={sorted(ALLOWED_KERNEL32_FUNCS)} per ADR-011.",
         )
 
     def test_hardware_deep_probe_ctypes_usage_restricted_to_pinned_apis(self):
         """T53: Ensures hardware_deep_probe.py never uses unpinned ctypes.windll and uses only reviewed ctypes APIs."""
         probe_path = os.path.join(ROOT_DIR, "hardware_deep_probe.py")
-        self.assertTrue(os.path.isfile(probe_path), "hardware_deep_probe.py must exist in research root")
+        self.assertTrue(
+            os.path.isfile(probe_path),
+            "hardware_deep_probe.py must exist in research root",
+        )
 
         with open(probe_path, "r", encoding="utf-8") as f:
             tree = ast.parse(f.read(), filename="hardware_deep_probe.py")
 
         ALLOWED_CTYPES_ATTRS = {
-            "WinDLL", "CDLL", "Structure", "POINTER", "byref", "sizeof",
-            "create_string_buffer", "c_uint", "c_uint32", "c_int",
-            "c_size_t", "c_ulonglong", "c_void_p",
+            "WinDLL",
+            "CDLL",
+            "Structure",
+            "POINTER",
+            "byref",
+            "sizeof",
+            "create_string_buffer",
+            "c_uint",
+            "c_uint32",
+            "c_int",
+            "c_size_t",
+            "c_ulonglong",
+            "c_void_p",
         }
         unauthorized = []
         for node in ast.walk(tree):
-            if isinstance(node, ast.ImportFrom) and node.module and "wintypes" in node.module:
+            if (
+                isinstance(node, ast.ImportFrom)
+                and node.module
+                and "wintypes" in node.module
+            ):
                 unauthorized.append(f"from {node.module}")
-            elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "ctypes":
+            elif (
+                isinstance(node, ast.Attribute)
+                and isinstance(node.value, ast.Name)
+                and node.value.id == "ctypes"
+            ):
                 if node.attr not in ALLOWED_CTYPES_ATTRS:
                     unauthorized.append(f"ctypes.{node.attr}")
 
@@ -192,6 +242,53 @@ class TestCtypesAllowlist(unittest.TestCase):
             unauthorized,
             [],
             f"Unauthorized ctypes usage in hardware_deep_probe.py: {unauthorized}",
+        )
+
+    def test_pai_core_ext_ctypes_usage_restricted_to_pinned_apis(self):
+        """T57 / ADR-009 Amendment: Ensures pai_core_ext.py uses only reviewed ctypes.CDLL and C-ABI primitives."""
+        ext_path = os.path.join(ROOT_DIR, "pai_core_ext.py")
+        self.assertTrue(
+            os.path.isfile(ext_path), "pai_core_ext.py must exist in research root"
+        )
+
+        with open(ext_path, "r", encoding="utf-8") as f:
+            tree = ast.parse(f.read(), filename="pai_core_ext.py")
+
+        ALLOWED_CTYPES_ATTRS = {
+            "CDLL",
+            "POINTER",
+            "byref",
+            "string_at",
+            "c_char_p",
+            "c_void_p",
+            "c_size_t",
+            "c_int32",
+        }
+        unauthorized = []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name.startswith("ctypes."):
+                        unauthorized.append(f"import {alias.name}")
+            elif isinstance(node, ast.ImportFrom):
+                if node.module == "ctypes" or (
+                    node.module and node.module.startswith("ctypes.")
+                ):
+                    unauthorized.append(
+                        f"from {node.module} import {[a.name for a in node.names]}"
+                    )
+            elif (
+                isinstance(node, ast.Attribute)
+                and isinstance(node.value, ast.Name)
+                and node.value.id == "ctypes"
+            ):
+                if node.attr not in ALLOWED_CTYPES_ATTRS:
+                    unauthorized.append(f"ctypes.{node.attr}")
+
+        self.assertEqual(
+            unauthorized,
+            [],
+            f"Unauthorized ctypes usage in pai_core_ext.py: {unauthorized}",
         )
 
 

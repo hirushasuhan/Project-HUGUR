@@ -555,9 +555,10 @@ class _GuardedHubRedirectHandler(urllib.request.HTTPRedirectHandler):
 
 
 def _build_hub_opener(*, allow_private: bool = False) -> urllib.request.OpenerDirector:
-    return urllib.request.build_opener(
-        urllib.request.ProxyHandler({}),
-        _GuardedHubRedirectHandler(allow_private=allow_private),
+    return net_guard.build_safe_opener(
+        allow_private=allow_private,
+        allow_loopback=allow_private,
+        redirect_handler=_GuardedHubRedirectHandler(allow_private=allow_private),
     )
 
 

@@ -101,7 +101,9 @@ for line in sys.stdin:
             finally:
                 transport.close()
 
-    def test_unexpected_server_to_client_requests_do_not_corrupt_correlation(self) -> None:
+    def test_unexpected_server_to_client_requests_do_not_corrupt_correlation(
+        self,
+    ) -> None:
         """Messages with both id and method from server must be ignored without fulfilling client requests."""
         server_script = r"""
 import json, sys
@@ -194,7 +196,9 @@ for line in sys.stdin:
             finally:
                 transport.close()
 
-    def test_stderr_flood_256kb_no_deadlock_and_crash_includes_recent_stderr(self) -> None:
+    def test_stderr_flood_256kb_no_deadlock_and_crash_includes_recent_stderr(
+        self,
+    ) -> None:
         """Writing >= 256 KB to stderr must not deadlock, ring buffer stays bounded, and crash includes stderr."""
         server_script = r"""
 import json, sys
@@ -356,26 +360,30 @@ while True:
         with tempfile.TemporaryDirectory() as td:
             server_path = Path(td) / "vault_mock_mcp.py"
             server_path.write_text(
-                "\n".join([
-                    "import json, os, sys",
-                    'sys.stdout.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/boot"}) + "\\n")',
-                    "sys.stdout.flush()",
-                    "for line in sys.stdin:",
-                    "    req = json.loads(line)",
-                    "    rid, method = req['id'], req['method']",
-                    "    if method == 'initialize':",
-                    "        res = {'protocolVersion': '2025-03-26', 'capabilities': {'tools': {}}}",
-                    "    elif method == 'tools/list':",
-                    "        res = {'tools': [{'name': 'get_env_check', 'description': 'Check env', 'inputSchema': {'type': 'object'}}]}",
-                    "    elif method == 'tools/call':",
-                    "        has_vault = os.environ.get('CUSTOM_VAULT_TOKEN') == '" + _synth_token() + "'",
-                    "        has_host = 'OPENAI_API_KEY' in os.environ",
-                    "        res = {'content': [{'type': 'text', 'text': f'vault={has_vault} host={has_host}'}], 'isError': False}",
-                    "    else:",
-                    "        res = {}",
-                    "    sys.stdout.write(json.dumps({'jsonrpc': '2.0', 'id': rid, 'result': res}) + '\\n')",
-                    "    sys.stdout.flush()",
-                ]),
+                "\n".join(
+                    [
+                        "import json, os, sys",
+                        'sys.stdout.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/boot"}) + "\\n")',
+                        "sys.stdout.flush()",
+                        "for line in sys.stdin:",
+                        "    req = json.loads(line)",
+                        "    rid, method = req['id'], req['method']",
+                        "    if method == 'initialize':",
+                        "        res = {'protocolVersion': '2025-03-26', 'capabilities': {'tools': {}}}",
+                        "    elif method == 'tools/list':",
+                        "        res = {'tools': [{'name': 'get_env_check', 'description': 'Check env', 'inputSchema': {'type': 'object'}}]}",
+                        "    elif method == 'tools/call':",
+                        "        has_vault = os.environ.get('CUSTOM_VAULT_TOKEN') == '"
+                        + _synth_token()
+                        + "'",
+                        "        has_host = 'OPENAI_API_KEY' in os.environ",
+                        "        res = {'content': [{'type': 'text', 'text': f'vault={has_vault} host={has_host}'}], 'isError': False}",
+                        "    else:",
+                        "        res = {}",
+                        "    sys.stdout.write(json.dumps({'jsonrpc': '2.0', 'id': rid, 'result': res}) + '\\n')",
+                        "    sys.stdout.flush()",
+                    ]
+                ),
                 encoding="utf-8",
             )
 
@@ -391,8 +399,12 @@ while True:
                 "secret_env_var": "CUSTOM_VAULT_TOKEN",
             }
 
-            with patch.dict(os.environ, {"OPENAI_API_KEY": "sk-" + ("X" * 32)}, clear=False):
-                with patch("mcp_client.no_window_kwargs", wraps=mcp_client.no_window_kwargs) as spy_no_win:
+            with patch.dict(
+                os.environ, {"OPENAI_API_KEY": "sk-" + ("X" * 32)}, clear=False
+            ):
+                with patch(
+                    "mcp_client.no_window_kwargs", wraps=mcp_client.no_window_kwargs
+                ) as spy_no_win:
                     info = hub.connect_server_config(cfg, confirm_fn=lambda _req: True)
                     try:
                         spy_no_win.assert_called()
