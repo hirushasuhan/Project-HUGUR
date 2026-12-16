@@ -277,18 +277,38 @@ class ConversationDAG:
         )
         return children
 
+    def _is_turn_in_branch_lineage(self, turn_id: str, branch: TopicBranch) -> bool:
+        """Returns True if `turn_id` belongs to `branch`'s current path or root/leaf ancestor lineage."""
+        if turn_id in branch.turn_ids:
+            return True
+        if branch.active_leaf_turn_id:
+            if any(n.turn_id == turn_id for n in self.get_path_to_turn(branch.active_leaf_turn_id)):
+                return True
+        if branch.root_turn_id:
+            if any(n.turn_id == turn_id for n in self.get_path_to_turn(branch.root_turn_id)):
+                return True
+        return False
+
     def switch_to_turn(self, turn_id: str, topic_id: Optional[str] = None) -> List[ChatTurnNode]:
         """Switches the active branch path to include `turn_id` and descends to its remembered/latest leaf."""
         target = self.turns.get(turn_id)
         if target is None:
             raise KeyError(f"Turn not found: {turn_id}")
 
-        tid = topic_id or self.active_topic_id or target.topic_id
+        tid = topic_id or target.topic_id or self.active_topic_id
         if tid not in self.branches:
             if target.topic_id in self.branches:
                 tid = target.topic_id
             else:
                 raise KeyError(f"Branch not found: {tid}")
+        elif topic_id and tid != target.topic_id:
+            candidate_branch = self.branches[tid]
+            if not self._is_turn_in_branch_lineage(turn_id, candidate_branch):
+                if target.topic_id in self.branches:
+                    tid = target.topic_id
+                else:
+                    raise ValueError(f"Turn {turn_id} is outside the lineage of branch {tid}")
+
         branch = self.switch_active_branch(tid)
         assert branch is not None
 
@@ -307,7 +327,7 @@ class ConversationDAG:
                 if cand.parent_turn_id == cur.turn_id and cand.turn_id not in visited:
                     next_node = cand
             if next_node is None:
-                children = self._children_of(cur.turn_id, prefer_topic_id=target.topic_id)
+                children = self._children_of(cur.turn_id, prefer_topic_id=branch.topic_id)
                 for cand in children:
                     if cand.turn_id not in visited:
                         next_node = cand
