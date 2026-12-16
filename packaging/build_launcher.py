@@ -55,7 +55,9 @@ def get_toolchain_info(compiler: Optional[str] = None) -> Dict[str, str]:
     comp_ver = "unknown"
     if rustc_exec:
         try:
-            p = subprocess.run([rustc_exec, "--version"], capture_output=True, text=True, timeout=5)
+            p = subprocess.run(
+                [rustc_exec, "--version"], capture_output=True, text=True, timeout=5
+            )
             lines = (p.stdout or p.stderr).strip().splitlines()
             if lines:
                 comp_ver = lines[0].strip()
@@ -66,7 +68,11 @@ def get_toolchain_info(compiler: Optional[str] = None) -> Dict[str, str]:
     rc_ver = "none"
     if rc_exec:
         try:
-            cmd = [rc_exec, "--version"] if "windres" in Path(rc_exec).stem.lower() else [rc_exec, "/?"]
+            cmd = (
+                [rc_exec, "--version"]
+                if "windres" in Path(rc_exec).stem.lower()
+                else [rc_exec, "/?"]
+            )
             p = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
             lines = (p.stdout or p.stderr).strip().splitlines()
             if lines:
@@ -86,7 +92,9 @@ def get_toolchain_info(compiler: Optional[str] = None) -> Dict[str, str]:
 def verify_launcher_pe(binary_path: Path) -> None:
     """Verifies that the compiled binary is a valid Windows PE (on win32) or ELF (on Linux)."""
     if not binary_path.is_file():
-        raise LauncherBuildError(f"Compiled launcher binary does not exist at {binary_path}")
+        raise LauncherBuildError(
+            f"Compiled launcher binary does not exist at {binary_path}"
+        )
 
     size = binary_path.stat().st_size
     if size < 512:
@@ -110,7 +118,9 @@ def verify_launcher_pe(binary_path: Path) -> None:
 def detect_rustc_host_triple(rustc_exec: str) -> Optional[str]:
     """Parses the `host: <triple>` line from `rustc -vV`."""
     try:
-        proc = subprocess.run([rustc_exec, "-vV"], capture_output=True, text=True, timeout=10)
+        proc = subprocess.run(
+            [rustc_exec, "-vV"], capture_output=True, text=True, timeout=10
+        )
         if proc.returncode == 0:
             for line in proc.stdout.splitlines():
                 if line.startswith("host:"):
@@ -145,13 +155,19 @@ def build_launcher(
 
     cargo_exec, rustc_exec = find_cargo_toolchain()
     if compiler and compiler not in ("cargo", "rustc"):
-        logger.debug("Ignoring legacy C compiler flag '%s'; using Cargo (%s)", compiler, cargo_exec)
+        logger.debug(
+            "Ignoring legacy C compiler flag '%s'; using Cargo (%s)",
+            compiler,
+            cargo_exec,
+        )
 
     target = Path(out_path).resolve()
     target.parent.mkdir(parents=True, exist_ok=True)
 
     tc_info = get_toolchain_info()
-    logger.info("Building Rust native launcher using %s...", tc_info["compiler_version"])
+    logger.info(
+        "Building Rust native launcher using %s...", tc_info["compiler_version"]
+    )
 
     env = os.environ.copy()
     env["SOURCE_DATE_EPOCH"] = "1767225600"  # 2026-01-01 00:00:00 UTC
@@ -203,7 +219,11 @@ def build_launcher(
             f"Cargo build for pai-launcher failed with exit code {proc.returncode}:\n{proc.stderr}\n{proc.stdout}"
         )
 
-    effective_target_dir = Path(target_dir).resolve() if target_dir is not None else (REPO_ROOT / "core" / "target")
+    effective_target_dir = (
+        Path(target_dir).resolve()
+        if target_dir is not None
+        else (REPO_ROOT / "core" / "target")
+    )
     built_name = "pai-launcher.exe" if sys.platform == "win32" else "pai-launcher"
     if explicit_target:
         built_bin = effective_target_dir / explicit_target / "release" / built_name
@@ -214,12 +234,16 @@ def build_launcher(
 
     shutil.copy2(str(built_bin), str(target))
     verify_launcher_pe(target)
-    logger.info("Native Rust launcher built at %s (%d bytes)", target, target.stat().st_size)
+    logger.info(
+        "Native Rust launcher built at %s (%d bytes)", target, target.stat().st_size
+    )
     return target
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Compile PAI native Rust launcher via Cargo.")
+    parser = argparse.ArgumentParser(
+        description="Compile PAI native Rust launcher via Cargo."
+    )
     parser.add_argument(
         "--out",
         "-o",

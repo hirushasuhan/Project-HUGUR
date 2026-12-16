@@ -11,7 +11,6 @@ from __future__ import annotations
 import hashlib
 import io
 import json
-import os
 import shutil
 import subprocess
 import sys
@@ -106,7 +105,9 @@ class TestTrustRootNegativeControls(unittest.TestCase):
     def test_mismatched_constitution_digest_fails_closed(self):
         self._write_trust(
             {
-                "keys": [{"id": "rel-test", "public_hex": TEST_PUB_HEX, "revoked": False}],
+                "keys": [
+                    {"id": "rel-test", "public_hex": TEST_PUB_HEX, "revoked": False}
+                ],
                 "constitution_sha256": self.const_sha,
             }
         )
@@ -139,7 +140,9 @@ class TestTrustRootNegativeControls(unittest.TestCase):
         for bad_hex in ("00" * 32, "zzzz" * 16, "abcd"):
             self._write_trust(
                 {
-                    "keys": [{"id": "bad-key", "public_hex": bad_hex, "revoked": False}],
+                    "keys": [
+                        {"id": "bad-key", "public_hex": bad_hex, "revoked": False}
+                    ],
                     "constitution_sha256": self.const_sha,
                 }
             )
@@ -148,13 +151,17 @@ class TestTrustRootNegativeControls(unittest.TestCase):
                 constitution_path=self.const_path,
             )
             report = "\n".join(lines)
-            self.assertFalse(passed, f"Invalid Ed25519 key {bad_hex!r} must fail closed")
+            self.assertFalse(
+                passed, f"Invalid Ed25519 key {bad_hex!r} must fail closed"
+            )
             self.assertIn("TRUST.JSON PARSE & ED25519 KEY VALIDATION: FAIL", report)
 
     def test_all_revoked_keys_fail_closed(self):
         self._write_trust(
             {
-                "keys": [{"id": "rel-revoked", "public_hex": TEST_PUB_HEX, "revoked": True}],
+                "keys": [
+                    {"id": "rel-revoked", "public_hex": TEST_PUB_HEX, "revoked": True}
+                ],
                 "constitution_sha256": self.const_sha,
             }
         )
@@ -275,7 +282,9 @@ class TestTrustRootNegativeControls(unittest.TestCase):
         )
         self.assertEqual(empty_labels, set())
 
-    def test_initial_codeowners_bootstrap_passes_when_valid_and_fails_when_existing_or_invalid(self):
+    def test_initial_codeowners_bootstrap_passes_when_valid_and_fails_when_existing_or_invalid(
+        self,
+    ):
         # 1. Initial bootstrap of valid .github/CODEOWNERS (did not exist in base ref) passes
         with (
             mock.patch.object(
@@ -291,7 +300,9 @@ class TestTrustRootNegativeControls(unittest.TestCase):
         ):
             buf = io.StringIO()
             with redirect_stdout(buf):
-                rc = check_trust_root.main(["--pr-base-ref", "origin/master", "--pr-labels", ""])
+                rc = check_trust_root.main(
+                    ["--pr-base-ref", "origin/master", "--pr-labels", ""]
+                )
             self.assertEqual(rc, 0, buf.getvalue())
             self.assertIn("bootstrapped governance files", buf.getvalue())
 
@@ -310,7 +321,9 @@ class TestTrustRootNegativeControls(unittest.TestCase):
         ):
             buf = io.StringIO()
             with redirect_stdout(buf):
-                rc = check_trust_root.main(["--pr-base-ref", "origin/master", "--pr-labels", ""])
+                rc = check_trust_root.main(
+                    ["--pr-base-ref", "origin/master", "--pr-labels", ""]
+                )
             self.assertEqual(rc, 1, buf.getvalue())
             self.assertIn("PR DIFF GUARD: FAIL", buf.getvalue())
 
@@ -334,7 +347,9 @@ class TestTrustRootNegativeControls(unittest.TestCase):
         ):
             buf = io.StringIO()
             with redirect_stdout(buf):
-                rc = check_trust_root.main(["--pr-base-ref", "origin/master", "--pr-labels", ""])
+                rc = check_trust_root.main(
+                    ["--pr-base-ref", "origin/master", "--pr-labels", ""]
+                )
             self.assertEqual(rc, 1, buf.getvalue())
             self.assertIn("PR DIFF GUARD: FAIL", buf.getvalue())
 
@@ -353,7 +368,9 @@ class TestTrustRootNegativeControls(unittest.TestCase):
         ):
             buf = io.StringIO()
             with redirect_stdout(buf):
-                rc = check_trust_root.main(["--pr-base-ref", "origin/master", "--pr-labels", ""])
+                rc = check_trust_root.main(
+                    ["--pr-base-ref", "origin/master", "--pr-labels", ""]
+                )
             self.assertEqual(rc, 1, buf.getvalue())
             self.assertIn("docs/CONSTITUTION.md", buf.getvalue())
             self.assertIn("PR DIFF GUARD: FAIL", buf.getvalue())
