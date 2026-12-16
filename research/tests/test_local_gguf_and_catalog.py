@@ -115,7 +115,9 @@ class TestLocalGgufImport(unittest.TestCase):
         self.assertIn("symlink", res["error"].lower())
 
     def test_inspect_rejects_newline_injection_path(self):
-        res = bridge_server.inspect_local_gguf_target(f"{self.gguf_file}\nSYSTEM injected")
+        res = bridge_server.inspect_local_gguf_target(
+            f"{self.gguf_file}\nSYSTEM injected"
+        )
         self.assertFalse(res["success"])
         self.assertIn("newline", res["error"].lower())
 
@@ -127,23 +129,37 @@ class TestLocalGgufImport(unittest.TestCase):
             captured["body"] = json.loads(req.data.decode("utf-8"))
             return _FakeHTTPResponse(json.dumps({"status": "success"}).encode("utf-8"))
 
-        with mock.patch.object(bridge_server, "ensure_ollama_server", return_value=True), \
-             mock.patch.object(bridge_server.urllib.request, "urlopen", side_effect=fake_urlopen):
-            res = bridge_server.import_local_gguf_models(str(self.gguf_file), runtime="ollama")
+        with (
+            mock.patch.object(bridge_server, "ensure_ollama_server", return_value=True),
+            mock.patch.object(
+                bridge_server.urllib.request, "urlopen", side_effect=fake_urlopen
+            ),
+        ):
+            res = bridge_server.import_local_gguf_models(
+                str(self.gguf_file), runtime="ollama"
+            )
 
         self.assertTrue(res["success"], res)
         self.assertEqual(captured["url"], "http://127.0.0.1:11434/api/create")
-        self.assertEqual(captured["body"]["modelfile"], f"FROM {self.gguf_file.resolve()}")
+        self.assertEqual(
+            captured["body"]["modelfile"], f"FROM {self.gguf_file.resolve()}"
+        )
         self.assertEqual(captured["body"]["from"], str(self.gguf_file.resolve()))
         self.assertFalse(captured["body"]["stream"])
 
     def test_register_gguf_in_llamacpp_persists_and_discovers_and_unlinks_safely(self):
-        with mock.patch.object(local_sidecars, "_get_pai_home", return_value=self.pai_home):
-            res = bridge_server.import_local_gguf_models(str(self.gguf_file), runtime="llamacpp")
+        with mock.patch.object(
+            local_sidecars, "_get_pai_home", return_value=self.pai_home
+        ):
+            res = bridge_server.import_local_gguf_models(
+                str(self.gguf_file), runtime="llamacpp"
+            )
             self.assertTrue(res["success"], res)
             reg_name = res["registered"][0]["registered_name"]
 
-            sc = local_sidecars.SidecarRuntimeManager(storage_root=self.tmp_path / "storage")
+            sc = local_sidecars.SidecarRuntimeManager(
+                storage_root=self.tmp_path / "storage"
+            )
             installed = sc.list_installed_gguf_models()
             names = [m["name"] for m in installed]
             self.assertIn(reg_name, names)
@@ -159,12 +175,20 @@ class TestLocalGgufImport(unittest.TestCase):
         folder = self.tmp_path / "models_dir"
         folder.mkdir()
         good = folder / "qwen-coder.gguf"
-        good.write_bytes(_build_synthetic_gguf(arch="qwen2", name="Qwen2.5-Coder-7B", layers=28, ctx=32768))
+        good.write_bytes(
+            _build_synthetic_gguf(
+                arch="qwen2", name="Qwen2.5-Coder-7B", layers=28, ctx=32768
+            )
+        )
         bad = folder / "broken.gguf"
         bad.write_bytes(b"BAD!" + b"\x00" * 32)
 
-        with mock.patch.object(local_sidecars, "_get_pai_home", return_value=self.pai_home):
-            res = bridge_server.import_local_gguf_models(str(folder), runtime="llamacpp")
+        with mock.patch.object(
+            local_sidecars, "_get_pai_home", return_value=self.pai_home
+        ):
+            res = bridge_server.import_local_gguf_models(
+                str(folder), runtime="llamacpp"
+            )
             self.assertTrue(res["success"], res)
             self.assertEqual(len(res["registered"]), 1)
             self.assertEqual(res["registered"][0]["arch"], "qwen2")
@@ -196,12 +220,28 @@ class TestRemoteCatalogRefresh(unittest.TestCase):
         ]
         payload = json.dumps(remote_feed).encode("utf-8")
 
-        with mock.patch.object(bridge_server, "get_recommended_catalog_path", return_value=self.catalog_path), \
-             mock.patch.object(bridge_server, "is_internet_enabled", return_value=True), \
-             mock.patch("net_guard.is_internet_enabled", return_value=True), \
-             mock.patch.object(bridge_server, "get_all_installed_local_models", return_value=([], False)), \
-             mock.patch("net_guard.validate_url", return_value=(None, ["93.184.216.34"])), \
-             mock.patch.object(bridge_server.urllib.request, "urlopen", return_value=_FakeHTTPResponse(payload)):
+        with (
+            mock.patch.object(
+                bridge_server,
+                "get_recommended_catalog_path",
+                return_value=self.catalog_path,
+            ),
+            mock.patch.object(bridge_server, "is_internet_enabled", return_value=True),
+            mock.patch("net_guard.is_internet_enabled", return_value=True),
+            mock.patch.object(
+                bridge_server,
+                "get_all_installed_local_models",
+                return_value=([], False),
+            ),
+            mock.patch(
+                "net_guard.validate_url", return_value=(None, ["93.184.216.34"])
+            ),
+            mock.patch.object(
+                bridge_server.urllib.request,
+                "urlopen",
+                return_value=_FakeHTTPResponse(payload),
+            ),
+        ):
             models, sync = bridge_server.refresh_recommended_catalog_with_status(
                 feed_url="https://example.com/catalog.json"
             )
@@ -216,45 +256,94 @@ class TestRemoteCatalogRefresh(unittest.TestCase):
         self.assertTrue(self.catalog_path.is_file())
 
     def test_offline_refresh_makes_zero_network_calls_and_uses_defaults(self):
-        with mock.patch.object(bridge_server, "get_recommended_catalog_path", return_value=self.catalog_path), \
-             mock.patch.object(bridge_server, "is_internet_enabled", return_value=False), \
-             mock.patch.object(bridge_server, "get_all_installed_local_models", return_value=([], False)), \
-             mock.patch.object(bridge_server.urllib.request, "urlopen") as mock_open:
+        with (
+            mock.patch.object(
+                bridge_server,
+                "get_recommended_catalog_path",
+                return_value=self.catalog_path,
+            ),
+            mock.patch.object(bridge_server, "is_internet_enabled", return_value=False),
+            mock.patch.object(
+                bridge_server,
+                "get_all_installed_local_models",
+                return_value=([], False),
+            ),
+            mock.patch.object(bridge_server.urllib.request, "urlopen") as mock_open,
+        ):
             models, sync = bridge_server.refresh_recommended_catalog_with_status()
 
         mock_open.assert_not_called()
         self.assertFalse(sync["synced"])
         self.assertEqual(sync["source"], "offline_cache")
-        self.assertGreaterEqual(len(models), len(bridge_server.DEFAULT_RECOMMENDED_MODELS))
+        self.assertGreaterEqual(
+            len(models), len(bridge_server.DEFAULT_RECOMMENDED_MODELS)
+        )
 
     def test_ssrf_private_url_blocked_by_net_guard_with_graceful_fallback(self):
-        for bad_url in ("http://127.0.0.1:8080/catalog.json", "http://169.254.169.254/latest/meta-data/"):
-            with mock.patch.object(bridge_server, "get_recommended_catalog_path", return_value=self.catalog_path), \
-                 mock.patch.object(bridge_server, "is_internet_enabled", return_value=True), \
-                 mock.patch.object(bridge_server, "get_all_installed_local_models", return_value=([], False)), \
-                 mock.patch.object(bridge_server.urllib.request, "urlopen") as mock_open:
-                models, sync = bridge_server.refresh_recommended_catalog_with_status(feed_url=bad_url)
+        for bad_url in (
+            "http://127.0.0.1:8080/catalog.json",
+            "http://169.254.169.254/latest/meta-data/",
+        ):
+            with (
+                mock.patch.object(
+                    bridge_server,
+                    "get_recommended_catalog_path",
+                    return_value=self.catalog_path,
+                ),
+                mock.patch.object(
+                    bridge_server, "is_internet_enabled", return_value=True
+                ),
+                mock.patch.object(
+                    bridge_server,
+                    "get_all_installed_local_models",
+                    return_value=([], False),
+                ),
+                mock.patch.object(bridge_server.urllib.request, "urlopen") as mock_open,
+            ):
+                models, sync = bridge_server.refresh_recommended_catalog_with_status(
+                    feed_url=bad_url
+                )
 
             mock_open.assert_not_called()
             self.assertFalse(sync["synced"])
             self.assertEqual(sync["source"], "fallback_defaults")
             self.assertIn("blocked", sync["message"].lower())
-            self.assertGreaterEqual(len(models), len(bridge_server.DEFAULT_RECOMMENDED_MODELS))
+            self.assertGreaterEqual(
+                len(models), len(bridge_server.DEFAULT_RECOMMENDED_MODELS)
+            )
 
     def test_timeout_or_malformed_json_falls_back_gracefully(self):
-        with mock.patch.object(bridge_server, "get_recommended_catalog_path", return_value=self.catalog_path), \
-             mock.patch.object(bridge_server, "is_internet_enabled", return_value=True), \
-             mock.patch("net_guard.is_internet_enabled", return_value=True), \
-             mock.patch.object(bridge_server, "get_all_installed_local_models", return_value=([], False)), \
-             mock.patch("net_guard.validate_url", return_value=(None, ["93.184.216.34"])), \
-             mock.patch.object(bridge_server.urllib.request, "urlopen", side_effect=TimeoutError("timed out")):
+        with (
+            mock.patch.object(
+                bridge_server,
+                "get_recommended_catalog_path",
+                return_value=self.catalog_path,
+            ),
+            mock.patch.object(bridge_server, "is_internet_enabled", return_value=True),
+            mock.patch("net_guard.is_internet_enabled", return_value=True),
+            mock.patch.object(
+                bridge_server,
+                "get_all_installed_local_models",
+                return_value=([], False),
+            ),
+            mock.patch(
+                "net_guard.validate_url", return_value=(None, ["93.184.216.34"])
+            ),
+            mock.patch.object(
+                bridge_server.urllib.request,
+                "urlopen",
+                side_effect=TimeoutError("timed out"),
+            ),
+        ):
             models, sync = bridge_server.refresh_recommended_catalog_with_status(
                 feed_url="https://example.com/slow.json"
             )
 
         self.assertFalse(sync["synced"])
         self.assertEqual(sync["source"], "fallback_defaults")
-        self.assertGreaterEqual(len(models), len(bridge_server.DEFAULT_RECOMMENDED_MODELS))
+        self.assertGreaterEqual(
+            len(models), len(bridge_server.DEFAULT_RECOMMENDED_MODELS)
+        )
 
 
 if __name__ == "__main__":

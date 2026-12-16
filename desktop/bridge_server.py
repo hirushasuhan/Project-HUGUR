@@ -4011,7 +4011,9 @@ def _build_default_recommended_models() -> List[Dict[str, Any]]:
 DEFAULT_RECOMMENDED_MODELS: Any = _LazySingletonProxy(_build_default_recommended_models)
 
 
-DEFAULT_REMOTE_CATALOG_URL = "https://huggingface.co/api/models?filter=gguf&sort=downloads&direction=-1&limit=12"
+DEFAULT_REMOTE_CATALOG_URL = (
+    "https://huggingface.co/api/models?filter=gguf&sort=downloads&direction=-1&limit=12"
+)
 REMOTE_CATALOG_TIMEOUT_SECS = 10.0
 MAX_REMOTE_CATALOG_BYTES = 2 * 1024 * 1024
 MAX_GGUF_FOLDER_SCAN = 64
@@ -4037,9 +4039,34 @@ def _parse_size_gb(size_val: Any) -> float:
 def _infer_catalog_category(name: str, tags: List[str], desc: str) -> str:
     """Normalize a remote model's category into Coding, Reasoning, Vision, or Chat."""
     hay = f"{name} {' '.join(tags)} {desc}".lower()
-    if any(k in hay for k in ("vision", "llava", "moondream", "vl", "multimodal", "image-text", "pixtral", "flux", "sdxl")):
+    if any(
+        k in hay
+        for k in (
+            "vision",
+            "llava",
+            "moondream",
+            "vl",
+            "multimodal",
+            "image-text",
+            "pixtral",
+            "flux",
+            "sdxl",
+        )
+    ):
         return "Vision Understanding"
-    if any(k in hay for k in ("coder", "coding", "starcoder", "codestral", "devstral", "code-llama", "codellama", "software")):
+    if any(
+        k in hay
+        for k in (
+            "coder",
+            "coding",
+            "starcoder",
+            "codestral",
+            "devstral",
+            "code-llama",
+            "codellama",
+            "software",
+        )
+    ):
         return "Software Engineering"
     if any(k in hay for k in ("r1", "reason", "qwq", "think", "math", "distill", "o1")):
         return "Deep Reasoning"
@@ -4062,8 +4089,14 @@ def _validate_and_normalize_catalog_item(item: Any) -> Optional[Dict[str, Any]]:
         if not name:
             return None
         size = str(item.get("size") or "Variable").strip()[:40]
-        desc = str(item.get("desc") or item.get("description") or f"Curated open-weight model ({tag})").strip()[:280]
-        cat = str(item.get("category") or _infer_catalog_category(name, [], desc)).strip()[:80]
+        desc = str(
+            item.get("desc")
+            or item.get("description")
+            or f"Curated open-weight model ({tag})"
+        ).strip()[:280]
+        cat = str(
+            item.get("category") or _infer_catalog_category(name, [], desc)
+        ).strip()[:80]
         entry: Dict[str, Any] = {
             "name": name,
             "tag": tag,
@@ -4083,7 +4116,9 @@ def _validate_and_normalize_catalog_item(item: Any) -> Optional[Dict[str, Any]]:
     repo_id = item.get("id") or item.get("modelId")
     if isinstance(repo_id, str) and "/" in repo_id:
         repo_id = repo_id.strip()
-        if len(repo_id) > 140 or not re.match(r"^[a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+$", repo_id):
+        if len(repo_id) > 140 or not re.match(
+            r"^[a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+$", repo_id
+        ):
             return None
         tags_raw = item.get("tags") if isinstance(item.get("tags"), list) else []
         tags = [str(t)[:40] for t in tags_raw[:25] if isinstance(t, str)]
@@ -4109,13 +4144,23 @@ def fetch_remote_recommended_catalog(
 ) -> Tuple[List[Dict[str, Any]], str, Optional[str]]:
     """Fetch and validate remote curated catalog obeying is_internet_enabled() and net_guard."""
     if not is_internet_enabled():
-        return [], "offline_cache", "Offline Mode is active; using cached default catalog."
+        return (
+            [],
+            "offline_cache",
+            "Offline Mode is active; using cached default catalog.",
+        )
 
-    url = (feed_url or os.environ.get("HUGUR_CATALOG_URL") or DEFAULT_REMOTE_CATALOG_URL).strip()
+    url = (
+        feed_url or os.environ.get("HUGUR_CATALOG_URL") or DEFAULT_REMOTE_CATALOG_URL
+    ).strip()
     try:
         net_guard.validate_url(url, allow_private=False)
     except Exception as exc:
-        return [], "fallback_defaults", f"Remote catalog URL blocked by outbound policy: {exc}"
+        return (
+            [],
+            "fallback_defaults",
+            f"Remote catalog URL blocked by outbound policy: {exc}",
+        )
 
     effective_timeout = max(1.0, min(float(timeout), REMOTE_CATALOG_TIMEOUT_SECS))
     req = urllib.request.Request(
@@ -4135,16 +4180,30 @@ def fetch_remote_recommended_catalog(
         ) as resp:
             raw_bytes = resp.read(MAX_REMOTE_CATALOG_BYTES + 1)
             if len(raw_bytes) > MAX_REMOTE_CATALOG_BYTES:
-                return [], "fallback_defaults", "Remote catalog payload exceeded 2 MiB size limit."
+                return (
+                    [],
+                    "fallback_defaults",
+                    "Remote catalog payload exceeded 2 MiB size limit.",
+                )
             payload = json.loads(raw_bytes.decode("utf-8"))
     except Exception as exc:
-        return [], "fallback_defaults", f"Remote catalog unreachable ({exc}); using cached defaults."
+        return (
+            [],
+            "fallback_defaults",
+            f"Remote catalog unreachable ({exc}); using cached defaults.",
+        )
 
     raw_items: Any = payload
     if isinstance(payload, dict):
-        raw_items = payload.get("models") or payload.get("recommended") or payload.get("items")
+        raw_items = (
+            payload.get("models") or payload.get("recommended") or payload.get("items")
+        )
     if not isinstance(raw_items, list):
-        return [], "fallback_defaults", "Remote catalog returned invalid JSON schema; using cached defaults."
+        return (
+            [],
+            "fallback_defaults",
+            "Remote catalog returned invalid JSON schema; using cached defaults.",
+        )
 
     normalized: List[Dict[str, Any]] = []
     seen: set[str] = set()
@@ -4155,7 +4214,11 @@ def fetch_remote_recommended_catalog(
             normalized.append(norm)
 
     if not normalized:
-        return [], "fallback_defaults", "Remote catalog contained no valid model entries; using cached defaults."
+        return (
+            [],
+            "fallback_defaults",
+            "Remote catalog contained no valid model entries; using cached defaults.",
+        )
     return normalized, "remote", None
 
 
@@ -4243,7 +4306,11 @@ def load_recommended_catalog(
         entry = dict(item)
         entry["is_installed"] = entry.get("tag", "").lower() in installed_names
         est_gb = _parse_size_gb(entry.get("size_gb") or entry.get("size"))
-        if est_gb > 0 and entry.get("runtime") in sidecar_runtimes and probed_hw is not None:
+        if (
+            est_gb > 0
+            and entry.get("runtime") in sidecar_runtimes
+            and probed_hw is not None
+        ):
             try:
                 avail_ram_mb, vram_mb = probed_hw
                 entry["vram_fit"] = assess_model_hardware_fit(
@@ -4350,7 +4417,11 @@ def _validate_gguf_path_safety(raw_path: str) -> Tuple[bool, Optional[Path], str
     if not p_str:
         return False, None, "Please provide a path to a .gguf file or folder."
     if any(ord(c) < 32 for c in p_str) or "\r" in p_str or "\n" in p_str:
-        return False, None, "Control characters or newlines are not permitted in GGUF paths."
+        return (
+            False,
+            None,
+            "Control characters or newlines are not permitted in GGUF paths.",
+        )
     try:
         from research import ingest
     except ImportError:
@@ -4359,7 +4430,11 @@ def _validate_gguf_path_safety(raw_path: str) -> Tuple[bool, Optional[Path], str
         return False, None, "Reserved device or alternate data stream path rejected."
     p = Path(p_str)
     if p.is_symlink() or ingest._is_symlink_or_reparse(str(p)):
-        return False, None, "Symlink or reparse point paths are rejected for GGUF import."
+        return (
+            False,
+            None,
+            "Symlink or reparse point paths are rejected for GGUF import.",
+        )
     if not p.exists():
         return False, None, f"Path does not exist: {p_str}"
     return True, p, ""
@@ -4397,41 +4472,62 @@ def inspect_local_gguf_target(target_path: str) -> Dict[str, Any]:
                 "success": False,
                 "error": "Selected file must have a .gguf extension.",
                 "models": [],
-                "rejected": [{"path": str(p), "error": "Selected file must have a .gguf extension."}],
+                "rejected": [
+                    {
+                        "path": str(p),
+                        "error": "Selected file must have a .gguf extension.",
+                    }
+                ],
             }
         candidates = [p]
     else:
-        return {"success": False, "error": "Selected path is neither a file nor a directory.", "models": [], "rejected": []}
+        return {
+            "success": False,
+            "error": "Selected path is neither a file nor a directory.",
+            "models": [],
+            "rejected": [],
+        }
 
     valid_models: List[Dict[str, Any]] = []
     rejected: List[Dict[str, str]] = []
     for cand in candidates:
         if cand.is_symlink() or ingest._is_symlink_or_reparse(str(cand)):
-            rejected.append({"path": str(cand), "error": "Symlink or reparse point rejected."})
+            rejected.append(
+                {"path": str(cand), "error": "Symlink or reparse point rejected."}
+            )
             continue
         meta = inspect_gguf_metadata(cand)
         if not meta.get("valid"):
-            rejected.append({"path": str(cand), "error": str(meta.get("error") or "Invalid GGUF header.")})
+            rejected.append(
+                {
+                    "path": str(cand),
+                    "error": str(meta.get("error") or "Invalid GGUF header."),
+                }
+            )
             continue
         size_gb = float(meta.get("file_size_gb") or 0.0)
         fit_dict: Dict[str, Any] = {}
         try:
-            fit_dict = assess_model_hardware_fit(str(meta.get("name") or cand.stem), max(0.1, size_gb)).to_dict()
+            fit_dict = assess_model_hardware_fit(
+                str(meta.get("name") or cand.stem), max(0.1, size_gb)
+            ).to_dict()
         except Exception:
             fit_dict = {}
-        valid_models.append({
-            "path": str(cand.resolve()),
-            "filename": cand.name,
-            "name": str(meta.get("name") or cand.stem),
-            "suggested_tag": _sanitize_ollama_model_tag(cand.stem),
-            "arch": str(meta.get("arch") or "llama"),
-            "num_layers": int(meta.get("num_layers") or 0),
-            "native_ctx": int(meta.get("native_ctx") or 0),
-            "file_size_bytes": int(meta.get("file_size_bytes") or 0),
-            "file_size_gb": size_gb,
-            "version": int(meta.get("version") or 0),
-            "vram_fit": fit_dict,
-        })
+        valid_models.append(
+            {
+                "path": str(cand.resolve()),
+                "filename": cand.name,
+                "name": str(meta.get("name") or cand.stem),
+                "suggested_tag": _sanitize_ollama_model_tag(cand.stem),
+                "arch": str(meta.get("arch") or "llama"),
+                "num_layers": int(meta.get("num_layers") or 0),
+                "native_ctx": int(meta.get("native_ctx") or 0),
+                "file_size_bytes": int(meta.get("file_size_bytes") or 0),
+                "file_size_gb": size_gb,
+                "version": int(meta.get("version") or 0),
+                "vram_fit": fit_dict,
+            }
+        )
 
     if not valid_models:
         first_err = rejected[0]["error"] if rejected else "No valid GGUF files found."
@@ -4450,7 +4546,9 @@ def inspect_local_gguf_target(target_path: str) -> Dict[str, Any]:
     }
 
 
-def register_gguf_in_ollama(gguf_path: Path, model_tag: str, timeout: float = 120.0) -> Tuple[bool, str]:
+def register_gguf_in_ollama(
+    gguf_path: Path, model_tag: str, timeout: float = 120.0
+) -> Tuple[bool, str]:
     """Register a validated local GGUF file in Ollama via POST http://127.0.0.1:11434/api/create."""
     ok, safe_p, err = _validate_gguf_path_safety(str(gguf_path))
     if not ok or safe_p is None:
@@ -4465,13 +4563,15 @@ def register_gguf_in_ollama(gguf_path: Path, model_tag: str, timeout: float = 12
 
     tag = _sanitize_ollama_model_tag(model_tag or safe_p.stem)
     ensure_ollama_server(timeout=6.0)
-    payload = json.dumps({
-        "name": tag,
-        "model": tag,
-        "from": abs_str,
-        "modelfile": f"FROM {abs_str}",
-        "stream": False,
-    }).encode("utf-8")
+    payload = json.dumps(
+        {
+            "name": tag,
+            "model": tag,
+            "from": abs_str,
+            "modelfile": f"FROM {abs_str}",
+            "stream": False,
+        }
+    ).encode("utf-8")
     req = urllib.request.Request(
         "http://127.0.0.1:11434/api/create",
         data=payload,
@@ -4512,7 +4612,10 @@ def import_local_gguf_models(
     """Inspect and register one local GGUF file or directory into Ollama or llama.cpp sidecar."""
     rt = (runtime or "ollama").strip().lower()
     if rt not in ("ollama", "llamacpp"):
-        return {"success": False, "error": "Unsupported target runtime. Use 'ollama' or 'llamacpp'."}
+        return {
+            "success": False,
+            "error": "Unsupported target runtime. Use 'ollama' or 'llamacpp'.",
+        }
 
     inspected = inspect_local_gguf_target(target_path)
     if not inspected.get("success"):
@@ -4530,7 +4633,11 @@ def import_local_gguf_models(
     errors: List[str] = []
 
     for idx, m in enumerate(models):
-        tag = _sanitize_ollama_model_tag(custom_name) if (custom_name and len(models) == 1) else m["suggested_tag"]
+        tag = (
+            _sanitize_ollama_model_tag(custom_name)
+            if (custom_name and len(models) == 1)
+            else m["suggested_tag"]
+        )
         if rt == "ollama":
             ok_reg, msg_reg = register_gguf_in_ollama(Path(m["path"]), tag)
             if ok_reg:
@@ -4538,18 +4645,22 @@ def import_local_gguf_models(
             else:
                 errors.append(msg_reg)
         else:
-            saved = save_external_gguf_entry({
-                "name": tag,
-                "path": m["path"],
-                "runtime": "llama.cpp",
-                "arch": m.get("arch", ""),
-                "native_ctx": m.get("native_ctx", 0),
-                "category": "Imported Local GGUF",
-            })
+            saved = save_external_gguf_entry(
+                {
+                    "name": tag,
+                    "path": m["path"],
+                    "runtime": "llama.cpp",
+                    "arch": m.get("arch", ""),
+                    "native_ctx": m.get("native_ctx", 0),
+                    "category": "Imported Local GGUF",
+                }
+            )
             if saved:
                 registered.append({**m, "registered_name": tag, "runtime": "llama.cpp"})
             else:
-                errors.append(f"Failed to persist external GGUF link for '{m['filename']}'.")
+                errors.append(
+                    f"Failed to persist external GGUF link for '{m['filename']}'."
+                )
 
     if not registered:
         return {
@@ -5430,8 +5541,12 @@ def open_native_file_dialog(
     if sys.platform == "win32":
         try:
             temp_dir = tempfile.gettempdir()
-            out_txt = os.path.join(temp_dir, f"pai_picked_file_{os.getpid()}_{int(time.time()*1000)}.txt")
-            ps1_file = os.path.join(temp_dir, f"pai_file_picker_{os.getpid()}_{int(time.time()*1000)}.ps1")
+            out_txt = os.path.join(
+                temp_dir, f"pai_picked_file_{os.getpid()}_{int(time.time() * 1000)}.txt"
+            )
+            ps1_file = os.path.join(
+                temp_dir, f"pai_file_picker_{os.getpid()}_{int(time.time() * 1000)}.ps1"
+            )
             ps_code = """param([string]$dlgTitle, [string]$targetOut, [string]$initPath, [string]$flt)
 Add-Type -AssemblyName System.Windows.Forms
 $top = New-Object System.Windows.Forms.Form
@@ -5459,40 +5574,73 @@ if ($res -eq [System.Windows.Forms.DialogResult]::OK -and $f.FileName) {
 """
             with open(ps1_file, "w", encoding="utf-8") as f:
                 f.write(ps_code)
-            cmd = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ps1_file, title, out_txt, initial_path or "", file_filter]
-            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
-            proc = subprocess.run(cmd, capture_output=True, creationflags=flags, timeout=300.0)
+            cmd = [
+                "powershell",
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                ps1_file,
+                title,
+                out_txt,
+                initial_path or "",
+                file_filter,
+            ]
+            proc = subprocess.run(
+                cmd, capture_output=True, timeout=300.0, **no_window_kwargs()
+            )
             try:
                 if os.path.isfile(ps1_file):
                     os.remove(ps1_file)
             except Exception:
-                _log.debug('open_native_file_dialog failed to remove temp ps1_file', exc_info=True)
+                _log.debug(
+                    "open_native_file_dialog failed to remove temp ps1_file",
+                    exc_info=True,
+                )
             if proc.returncode == 0 and os.path.isfile(out_txt):
                 selected = Path(out_txt).read_text(encoding="utf-8").strip()
                 try:
                     os.remove(out_txt)
                 except Exception:
-                    _log.debug('open_native_file_dialog failed to remove temp out_txt', exc_info=True)
+                    _log.debug(
+                        "open_native_file_dialog failed to remove temp out_txt",
+                        exc_info=True,
+                    )
                 if selected and os.path.isfile(selected):
                     return os.path.normpath(selected)
         except Exception:
-            _log.debug('open_native_file_dialog win32 suppressed exception', exc_info=True)
+            _log.debug(
+                "open_native_file_dialog win32 suppressed exception", exc_info=True
+            )
         return None
 
     # Linux / POSIX fallback via zenity or kdialog if available
     for tool_cmd in (
-        ["zenity", "--file-selection", f"--title={title}", "--file-filter=GGUF Models (*.gguf) | *.gguf", "--file-filter=All files | *"],
-        ["kdialog", "--getopenfilename", initial_path or str(Path.home()), "*.gguf|GGUF Models"],
+        [
+            "zenity",
+            "--file-selection",
+            f"--title={title}",
+            "--file-filter=GGUF Models (*.gguf) | *.gguf",
+            "--file-filter=All files | *",
+        ],
+        [
+            "kdialog",
+            "--getopenfilename",
+            initial_path or str(Path.home()),
+            "*.gguf|GGUF Models",
+        ],
     ):
         if shutil.which(tool_cmd[0]):
             try:
-                proc = subprocess.run(tool_cmd, capture_output=True, text=True, timeout=120.0)
+                proc = subprocess.run(
+                    tool_cmd, capture_output=True, text=True, timeout=120.0
+                )
                 if proc.returncode == 0:
                     selected = (proc.stdout or "").strip()
                     if selected and os.path.isfile(selected):
                         return os.path.normpath(selected)
             except Exception:
-                _log.debug('open_native_file_dialog posix picker failed', exc_info=True)
+                _log.debug("open_native_file_dialog posix picker failed", exc_info=True)
             break
     return None
 
@@ -9882,10 +10030,18 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             elif action == "register":
                 runtime = str(body.get("runtime") or "ollama").strip().lower()
                 custom_name = str(body.get("name") or "").strip()
-                res = import_local_gguf_models(target_p, runtime=runtime, custom_name=custom_name)
+                res = import_local_gguf_models(
+                    target_p, runtime=runtime, custom_name=custom_name
+                )
                 self._send_json(res, status=200 if res.get("success") else 400)
             else:
-                self._send_json({"success": False, "error": "Invalid action. Use 'inspect' or 'register'."}, status=400)
+                self._send_json(
+                    {
+                        "success": False,
+                        "error": "Invalid action. Use 'inspect' or 'register'.",
+                    },
+                    status=400,
+                )
         # 2d. Model Storage Path Update
         elif path == "/api/models/storage":
             custom_p = body.get("path", "").strip()
@@ -10463,10 +10619,24 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             )
             self._handle_select_folder(dlg_title, initial_path=initial_path)
         elif path == "/api/utils/select_file":
-            dlg_title = body.get("title") if isinstance(body, dict) and body.get("title") else "Select GGUF Model File"
-            initial_path = body.get("initial_path") if isinstance(body, dict) and body.get("initial_path") else ""
-            file_filter = body.get("filter") if isinstance(body, dict) and body.get("filter") else "GGUF Models (*.gguf)|*.gguf|All Files (*.*)|*.*"
-            self._handle_select_file(dlg_title, initial_path=initial_path, file_filter=file_filter)
+            dlg_title = (
+                body.get("title")
+                if isinstance(body, dict) and body.get("title")
+                else "Select GGUF Model File"
+            )
+            initial_path = (
+                body.get("initial_path")
+                if isinstance(body, dict) and body.get("initial_path")
+                else ""
+            )
+            file_filter = (
+                body.get("filter")
+                if isinstance(body, dict) and body.get("filter")
+                else "GGUF Models (*.gguf)|*.gguf|All Files (*.*)|*.*"
+            )
+            self._handle_select_file(
+                dlg_title, initial_path=initial_path, file_filter=file_filter
+            )
         # 13b. Desktop Control Governance Routes
         elif path == "/api/desktop/control_toggle":
             global _desktop_control_enabled
@@ -14508,9 +14678,13 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         file_filter: str = "GGUF Models (*.gguf)|*.gguf|All Files (*.*)|*.*",
     ) -> None:
         """Open native file picker dialog for .gguf selection and return selected path."""
-        selected = open_native_file_dialog(title=title, initial_path=initial_path, file_filter=file_filter)
+        selected = open_native_file_dialog(
+            title=title, initial_path=initial_path, file_filter=file_filter
+        )
         if selected:
-            self._send_json({"success": True, "path": selected, "name": Path(selected).name})
+            self._send_json(
+                {"success": True, "path": selected, "name": Path(selected).name}
+            )
         else:
             self._send_json({"success": False, "cancelled": True})
 

@@ -298,20 +298,22 @@ def load_external_gguf_entries() -> List[Dict[str, Any]]:
             continue
         seen_names.add(name)
         try:
-            size_gb = round(p.stat().st_size / (1024 ** 3), 2)
+            size_gb = round(p.stat().st_size / (1024**3), 2)
         except OSError:
             continue
-        valid_entries.append({
-            "name": name,
-            "path": str(p),
-            "size_gb": size_gb,
-            "runtime": str(item.get("runtime") or "llama.cpp"),
-            "model_type": "text",
-            "category": str(item.get("category") or "Imported Local GGUF"),
-            "arch": str(item.get("arch") or ""),
-            "native_ctx": int(item.get("native_ctx") or 0),
-            "external_linked": True,
-        })
+        valid_entries.append(
+            {
+                "name": name,
+                "path": str(p),
+                "size_gb": size_gb,
+                "runtime": str(item.get("runtime") or "llama.cpp"),
+                "model_type": "text",
+                "category": str(item.get("category") or "Imported Local GGUF"),
+                "arch": str(item.get("arch") or ""),
+                "native_ctx": int(item.get("native_ctx") or 0),
+                "external_linked": True,
+            }
+        )
     return valid_entries
 
 
@@ -371,7 +373,11 @@ def remove_external_gguf_entry(model_name: str) -> bool:
             return False
     except Exception:
         return False
-    kept = [x for x in raw if isinstance(x, dict) and str(x.get("name") or "").strip().lower() != target]
+    kept = [
+        x
+        for x in raw
+        if isinstance(x, dict) and str(x.get("name") or "").strip().lower() != target
+    ]
     if len(kept) == len(raw):
         return False
     tmp = reg.with_suffix(".json.tmp")
