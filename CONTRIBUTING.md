@@ -88,10 +88,10 @@ Local verification suites supplement—and do not replace—the automated GitHub
 - Every pull request targeting `master` or `build-stage` must pass two required status checks: `ci-gate` (from `.github/workflows/windows-ci.yml`) and `Desktop CI Gate` (from `.github/workflows/desktop-ci.yml`).
 - `ci-gate` (`runs-on: ubuntu-latest`, `if: always()`) aggregates all upstream jobs in `.github/workflows/windows-ci.yml`, including `python-lint`, `trust-root-guard` (which also executes `tools/test_ci_gate_workflow.py` and `tools/test_check_ruleset_drift.py`), `threat-model-sync`, `codeowners-parity`, `python-research`, `rust-core`, `linux-portability`, and `packaging-ci`.
 - On `pull_request` events, `ci-gate` requires `threat-model-sync` to return `success` (it may return `skipped` only on `push` or `workflow_call` events).
-- `Desktop CI Gate` (`desktop-ci-gate`) runs on every pull request and push targeting `master` or `build-stage`, enforcing `Desktop Build (Reusable)`, `Desktop Rust Lint & Unit Tests`, and `OpenUI Bundle & Tauri Config Validation` whenever desktop-relevant paths change.
+- `Desktop CI Gate` (`desktop-ci-gate`, `runs-on: ubuntu-latest`, `if: always()`) runs on every pull request and push targeting `master` or `build-stage`, evaluating path filters via `changes` and enforcing `desktop-build` (`Desktop Build (Reusable)`), `desktop-checks` (`Desktop Rust Lint & Unit Tests`), and `desktop-frontend-and-config` (`OpenUI Bundle & Tauri Config Validation`) whenever desktop-relevant paths change (and skipping heavy desktop jobs cleanly with exit `0` when no desktop paths change).
 - The informational live-network step in `python-research` remains `continue-on-error: true` so external network outages do not block unrelated merges.
 - Workflow concurrency automatically cancels superseded in-progress runs for older commits on the same pull request while preserving in-progress runs on `master` and `build-stage`.
-- Any new CI job added to `.github/workflows/windows-ci.yml` must be registered in `ci-gate`'s `needs` list so it is enforced without editing GitHub Ruleset check names.
+- Any new CI job added to `.github/workflows/windows-ci.yml` or `.github/workflows/desktop-ci.yml` must be registered in its respective gate's `needs` list (`ci-gate` or `Desktop CI Gate`) so it is enforced without editing GitHub Ruleset check names.
 
 ---
 
@@ -111,7 +111,7 @@ Look for issues tagged `good first issue` or `help wanted`, or propose improveme
 2. Keep commits focused and descriptive using Conventional Commit prefixes (`feat:`, `fix:`, `docs:`, `security:`, `test:`).
 3. Verify all relevant Python, Rust, claims-lint, and secret checks pass locally.
 4. Open a Pull Request targeting `master` and complete every item in `.github/PULL_REQUEST_TEMPLATE.md`.
-5. Wait for both required status checks—`ci-gate` (aggregating `python-research`, `rust-core`, `linux-portability`, `packaging-ci`, `python-lint`, `trust-root-guard`, `threat-model-sync`, and `codeowners-parity`) and `Desktop CI Gate`—to pass on the latest head commit.
+5. Wait for both required status checks—`ci-gate` (aggregating `python-research`, `rust-core`, `linux-portability`, `packaging-ci`, `python-lint`, `trust-root-guard`, `threat-model-sync`, and `codeowners-parity`) and `Desktop CI Gate` (aggregating `changes`, `desktop-build`, `desktop-checks`, and `desktop-frontend-and-config`)—to pass on the latest head commit.
 
 ### Protected Branch Ruleset Policy (`master` and `build-stage`)
 The repository tracks its protected-branch specification in `.github/rulesets/master-ci-gate.json` targeting `master` and `build-stage`:

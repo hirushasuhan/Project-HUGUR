@@ -1753,6 +1753,310 @@ class TestNetGuardIpPinningAndProxyDisabling(unittest.TestCase, _TempEnvMixin):
         raw_req = b"".join(sent_chunks).decode("iso-8859-1")
         self.assertIn("Host: secure.example\r\n", raw_req)
 
+    def test_net_guard_has_single_authoritative_redirect_and_opener_definitions(
+        self,
+    ) -> None:
+        import ast
+
+        net_guard_path = Path(__file__).resolve().parents[1] / "net_guard.py"
+        tree = ast.parse(net_guard_path.read_text(encoding="utf-8"))
+        redirect_defs = [
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.ClassDef) and node.name == "GuardedRedirectHandler"
+        ]
+        opener_defs = [
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.FunctionDef) and node.name == "build_safe_opener"
+        ]
+        self.assertEqual(len(redirect_defs), 1)
+        self.assertEqual(len(opener_defs), 1)
+
+    def test_sidecar_validated_open_pins_initial_ips_without_second_dns_lookup(
+        self,
+    ) -> None:
+        import socket
+
+        import sidecar_installer
+
+        sidecar_ng = sidecar_installer.net_guard
+        dns_calls = []
+        captured_reqs = []
+
+        def _single_dns(host, port, type=0):
+            dns_calls.append((host, port))
+            return [
+                (
+                    socket.AF_INET,
+                    socket.SOCK_STREAM,
+                    socket.IPPROTO_TCP,
+                    "",
+                    ("93.184.216.34", port),
+                )
+            ]
+
+        class _CaptureOpener:
+            def open(self, req, timeout=None):
+                captured_reqs.append(req)
+                https_handler = sidecar_ng.PinnedHTTPSHandler(allow_private=False)
+                resolved = https_handler._resolve_pinned_ips(req)
+                self.assert_resolved = resolved
+                return "ok-response"
+
+        capture_opener = _CaptureOpener()
+        with (
+            patch("socket.getaddrinfo", side_effect=_single_dns),
+            patch.object(sidecar_ng, "build_safe_opener", return_value=capture_opener),
+        ):
+            res = sidecar_installer._validated_open(
+                "https://huggingface.co/org/model/resolve/main/model.gguf",
+                timeout=10.0,
+            )
+
+        self.assertEqual(res, "ok-response")
+        self.assertEqual(len(captured_reqs), 1)
+        self.assertEqual(
+            sidecar_ng._get_pinned_ips(captured_reqs[0]), ["93.184.216.34"]
+        )
+        self.assertEqual(capture_opener.assert_resolved, ["93.184.216.34"])
+        self.assertEqual(dns_calls, [("huggingface.co", 443)])
+
+    def test_sidecar_redirect_handler_pins_ips_and_rejects_disallowed_hosts(
+        self,
+    ) -> None:
+        import socket
+
+        import sidecar_installer
+
+        sidecar_ng = sidecar_installer.net_guard
+        handler = sidecar_installer._SafeProvisionRedirectHandler()
+        orig_req = urllib.request.Request(
+            "https://huggingface.co/org/model/resolve/main/model.gguf",
+            headers={"Authorization": "Bearer hf_tok"},
+        )
+
+        def _dns(host, port, type=0):
+            return [
+                (
+                    socket.AF_INET,
+                    socket.SOCK_STREAM,
+                    socket.IPPROTO_TCP,
+                    "",
+                    ("93.184.216.34", port),
+                )
+            ]
+
+        with patch("socket.getaddrinfo", side_effect=_dns):
+            next_req = handler.redirect_request(
+                orig_req,
+                None,
+                302,
+                "Found",
+                {},
+                "https://cdn-lfs-us-1.hf.co/repos/blob123",
+            )
+            self.assertIsNotNone(next_req)
+            self.assertEqual(sidecar_ng._get_pinned_ips(next_req), ["93.184.216.34"])
+
+            with self.assertRaises(sidecar_ng.UrlRejected):
+                handler.redirect_request(
+                    orig_req,
+                    None,
+                    302,
+                    "Found",
+                    {},
+                    "https://evil.example.com/payload.gguf",
+                )
+
+    def test_port_scoped_loopback_policy_and_redirect_enforcement(self) -> None:
+        import net_guard
+
+        # Direct validate_url port-scoped loopback checks
+        _, ips_11434 = net_guard.validate_url(
+            "http://127.0.0.1:11434/v1/chat/completions",
+            allow_private=False,
+            allow_loopback=True,
+            allowed_loopback_ports=(11434, 3001),
+        )
+        self.assertEqual(ips_11434, ["127.0.0.1"])
+
+        _, ips_3001 = net_guard.validate_url(
+            "http://127.0.0.1:3001/v1/models",
+            allow_private=False,
+            allow_loopback=True,
+            allowed_loopback_ports=(11434, 3001),
+        )
+        self.assertEqual(ips_3001, ["127.0.0.1"])
+
+        for blocked_url in (
+            "http://127.0.0.1:8080/admin",
+            "http://localhost:8080/admin",
+            "http://[::1]:8080/admin",
+            "http://127.0.0.1/admin",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://10.0.0.1:11434/v1/chat/completions",
+        ):
+            with self.assertRaises(net_guard.UrlRejected):
+                net_guard.validate_url(
+                    blocked_url,
+                    allow_private=False,
+                    allow_loopback=True,
+                    allowed_loopback_ports=(11434, 3001),
+                )
+
+        # Redirect handler with port-scoped loopback (11434, 3001)
+        handler = net_guard.GuardedRedirectHandler(
+            allow_private=False,
+            allow_loopback=True,
+            allowed_loopback_ports=(11434, 3001),
+        )
+        req_11434 = urllib.request.Request(
+            "http://127.0.0.1:11434/v1/chat/completions",
+            headers={
+                "Authorization": "Bearer secret",
+                "X-Api-Key": "k-secret",
+            },
+        )
+
+        # Cross-port loopback redirect to 8080 must raise UrlRejected
+        with self.assertRaises(net_guard.UrlRejected):
+            handler.redirect_request(
+                req_11434,
+                None,
+                302,
+                "Found",
+                {},
+                "http://127.0.0.1:8080/admin",
+            )
+
+        # Private/link-local redirect must remain blocked
+        with self.assertRaises(net_guard.UrlRejected):
+            handler.redirect_request(
+                req_11434,
+                None,
+                302,
+                "Found",
+                {},
+                "http://169.254.169.254/latest/meta-data/",
+            )
+
+        # Same-port redirects on 11434 and 3001 succeed and attach pinned IPs
+        same_11434 = handler.redirect_request(
+            req_11434,
+            None,
+            302,
+            "Found",
+            {},
+            "http://127.0.0.1:11434/v2/chat/completions",
+        )
+        self.assertIsNotNone(same_11434)
+        self.assertEqual(net_guard._get_pinned_ips(same_11434), ["127.0.0.1"])
+
+        req_3001 = urllib.request.Request("http://127.0.0.1:3001/v1/chat/completions")
+        same_3001 = handler.redirect_request(
+            req_3001,
+            None,
+            302,
+            "Found",
+            {},
+            "http://127.0.0.1:3001/v2/chat/completions",
+        )
+        self.assertIsNotNone(same_3001)
+        self.assertEqual(net_guard._get_pinned_ips(same_3001), ["127.0.0.1"])
+
+        # Cross-origin loopback redirect still strips sensitive headers
+        cross_origin_loop = handler.redirect_request(
+            req_11434,
+            None,
+            302,
+            "Found",
+            {},
+            "http://[::1]:11434/v2/chat/completions",
+        )
+        self.assertIsNotNone(cross_origin_loop)
+        hdrs = {k.lower() for k, _ in cross_origin_loop.header_items()}
+        self.assertNotIn("authorization", hdrs)
+        self.assertNotIn("x-api-key", hdrs)
+
+        # guarded_urlopen defaults redirect_allow_loopback=False and forwards allowed_loopback_ports when enabled
+        captured_handlers = []
+
+        def _spy_opener(*args, **kwargs):
+            captured_handlers.append(kwargs.get("redirect_handler"))
+
+            class _DummyOpener:
+                def open(self, req, timeout=None):
+                    return "ok"
+
+            return _DummyOpener()
+
+        with patch.object(net_guard, "build_safe_opener", side_effect=_spy_opener):
+            net_guard.guarded_urlopen(
+                "http://127.0.0.1:11434/v1/chat/completions",
+                allow_private=False,
+                allow_loopback=True,
+                allowed_loopback_ports=(11434, 3001),
+            )
+            net_guard.guarded_urlopen(
+                "http://127.0.0.1:11434/v1/chat/completions",
+                allow_private=False,
+                allow_loopback=True,
+                redirect_allow_loopback=True,
+                allowed_loopback_ports=(11434, 3001),
+            )
+
+        self.assertEqual(len(captured_handlers), 2)
+        default_handler, enabled_handler = captured_handlers
+        self.assertFalse(default_handler.allow_loopback)
+        self.assertIsNone(default_handler.allowed_loopback_ports)
+        with self.assertRaises(net_guard.UrlRejected):
+            default_handler.redirect_request(
+                req_11434,
+                None,
+                302,
+                "Found",
+                {},
+                "http://127.0.0.1:11434/v2/chat/completions",
+            )
+
+        self.assertTrue(enabled_handler.allow_loopback)
+        self.assertEqual(
+            enabled_handler.allowed_loopback_ports, frozenset({11434, 3001})
+        )
+        with self.assertRaises(net_guard.UrlRejected):
+            enabled_handler.redirect_request(
+                req_11434,
+                None,
+                302,
+                "Found",
+                {},
+                "http://127.0.0.1:8080/admin",
+            )
+        self.assertIsNotNone(
+            enabled_handler.redirect_request(
+                req_11434,
+                None,
+                302,
+                "Found",
+                {},
+                "http://127.0.0.1:11434/v2/chat/completions",
+            )
+        )
+
+        # Backward compatibility with strict 2-argument validator mocks via _call_validator
+        seen_calls = []
+
+        def _two_arg_mock(url: str, allow_private: bool = False):
+            seen_calls.append((url, allow_private))
+            return (None, ["93.184.216.34"])
+
+        res_2arg = net_guard._call_validator(
+            _two_arg_mock, "https://example.com/", allow_private=False
+        )
+        self.assertEqual(res_2arg, (None, ["93.184.216.34"]))
+        self.assertEqual(seen_calls, [("https://example.com/", False)])
+
 
 if __name__ == "__main__":
     unittest.main()
