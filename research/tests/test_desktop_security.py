@@ -396,6 +396,8 @@ class TestUpdaterSecurity(unittest.TestCase):
                 td,
                 version="1.5.2",
                 files={
+                    "VERSION": "1.5.2",
+                    "ui/VERSION": "1.5.2",
                     "ui/index.html": "<html>updated</html>",
                     "research/thought_graph.py": "# updated research module\n",
                     "bridge_server.py": 'PAI_CURRENT_VERSION = "1.5.2"\n',
@@ -469,6 +471,7 @@ class TestUpdaterSecurity(unittest.TestCase):
                 td,
                 version="1.5.2",
                 files={
+                    "VERSION": "1.5.2",
                     "ui/index.html": "<html>HUGUR Studio v1.5.2</html>",
                     "ui/VERSION": "1.5.2",
                     "ui/assets/hugur-logo-512.png": b"\x89PNG\r\n\x1a\nfake",
@@ -978,18 +981,98 @@ class TestUpdaterSecurity(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             hugur_dir = Path(td) / "Programs" / "HUGUR"
             (hugur_dir / "ui").mkdir(parents=True, exist_ok=True)
+            (hugur_dir / "releases").mkdir(parents=True, exist_ok=True)
             (hugur_dir / "VERSION").write_text("1.5.1", encoding="utf-8")
+            (hugur_dir / "state.json").write_text(json.dumps({"highest_seen": "1.5.1"}), encoding="utf-8")
+            (hugur_dir / "releases" / "current.json").write_text(
+                json.dumps({"version": "1.5.1", "previous": None}),
+                encoding="utf-8",
+            )
+
+            # Negative control: simulated update is rejected when signed updates are required
+            (hugur_dir / "pending_update.json").write_text(json.dumps({
+                "target_version": "999.0.0",
+                "staged_path": str(hugur_dir / "releases" / "v999.0.0"),
+                "is_simulated": True,
+            }), encoding="utf-8")
+            with patch.dict(
+                os.environ,
+                {
+                    "LOCALAPPDATA": td,
+                    "PAI_REQUIRE_SIGNED_UPDATE": "1",
+                    "PAI_ENV": "production",
+                },
+            ):
+                self.assertFalse(check_and_apply_pending())
+            self.assertFalse((hugur_dir / "pending_update.json").exists())
+            curr_before = json.loads((hugur_dir / "releases" / "current.json").read_text(encoding="utf-8"))
+            self.assertEqual(curr_before["version"], "1.5.1")
+            state_before = json.loads((hugur_dir / "state.json").read_text(encoding="utf-8"))
+            self.assertEqual(state_before["highest_seen"], "1.5.1")
+
+            # Positive control: explicit non-production developer override permits valid simulated update
+            # without advancing state.json['highest_seen']
             (hugur_dir / "pending_update.json").write_text(json.dumps({
                 "target_version": "1.5.4",
                 "staged_path": str(hugur_dir / "releases" / "v1.5.4"),
                 "is_simulated": True,
             }), encoding="utf-8")
-            with patch.dict(os.environ, {"LOCALAPPDATA": td}):
+            with patch.dict(
+                os.environ,
+                {
+                    "LOCALAPPDATA": td,
+                    "PAI_ALLOW_UNSIGNED_DEV_UPDATE": "1",
+                    "PAI_ENV": "test",
+                },
+            ):
                 os.environ.pop("PAI_REQUIRE_SIGNED_UPDATE", None)
                 self.assertTrue(check_and_apply_pending())
             curr_doc = json.loads((hugur_dir / "releases" / "current.json").read_text(encoding="utf-8"))
             self.assertEqual(curr_doc["version"], "1.5.4")
             self.assertEqual((hugur_dir / "releases" / "1.5.4" / "VERSION").read_text(encoding="utf-8").strip(), "1.5.4")
+            state_after = json.loads((hugur_dir / "state.json").read_text(encoding="utf-8"))
+            self.assertEqual(state_after["highest_seen"], "1.5.1")
+
+    def test_signed_release_slot_remains_immutable_and_verifies_after_promotion(self):
+        import desktop.apply_pending_update as apu
+        from updater import Updater
+
+        with tempfile.TemporaryDirectory() as td:
+            pai_dir = Path(td) / "Programs" / "HUGUR"
+            (pai_dir / "ui").mkdir(parents=True, exist_ok=True)
+            (pai_dir / "VERSION").write_text("1.5.1", encoding="utf-8")
+
+            signed_zip, manifest_path, sig_path, _, _ = self._make_signed_desktop_release(
+                td,
+                version="1.5.3",
+                files={
+                    "VERSION": "1.5.3",
+                    "ui/VERSION": "1.5.3",
+                    "ui/index.html": "<html>signed v1.5.3</html>",
+                    "bridge_server.py": 'PAI_CURRENT_VERSION = "1.5.3"\n',
+                },
+                trust_dir=pai_dir / "research",
+                embed_manifest=False,
+            )
+            (pai_dir / "pending_update.json").write_text(json.dumps({
+                "target_version": "1.5.3",
+                "staged_path": str(signed_zip),
+                "manifest_path": str(manifest_path),
+                "signature_path": str(sig_path),
+            }), encoding="utf-8")
+
+            with patch.dict(
+                os.environ,
+                {"LOCALAPPDATA": td, "PAI_REQUIRE_SIGNED_UPDATE": "1", "PAI_ENV": "production"},
+            ), patch.object(apu, "_stamp_slot_metadata", wraps=apu._stamp_slot_metadata) as mock_stamp:
+                self.assertTrue(apu.check_and_apply_pending())
+                mock_stamp.assert_not_called()
+
+            dest_dir = pai_dir / "releases" / "1.5.3"
+            self.assertTrue(dest_dir.is_dir())
+            verifier = Updater(str(pai_dir / "research"), str(pai_dir), product="pai-desktop")
+            verified = verifier.verify_release(str(dest_dir), check_rollback=False)
+            self.assertEqual(verified.version, "1.5.3")
 
     def test_update_manager_verify_staged_rejects_spoofed_zip_bomb(self):
         spoofed_zip_bytes = _build_spoofed_zip([
