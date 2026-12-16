@@ -1,0 +1,56 @@
+{
+  "format": 1,
+  "research_data_files": [
+    "trust.json",
+    "model_profiles.json",
+    "catalog.json",
+    "openui_spec.json",
+    "agency_agents_catalog.json",
+    "ecc_skills_catalog.json",
+    "ecc_commands_catalog.json"
+  ],
+  "required_paths": {
+    "desktop_binaries": [
+      "hugur-desktop.exe",
+      "pai-desktop.exe"
+    ],
+    "core_binaries": [
+      "core/hugur-core.exe",
+      "core/pai-core.exe",
+      "bin/hugur-core.exe",
+      "bin/pai-core.exe"
+    ],
+    "win32_helpers": [
+      "bin/pai_folder_picker.exe",
+      "bin/pai_ui_agent.exe"
+    ],
+    "native_launchers": [
+      "bin/hugur.exe",
+      "bin/pai.exe"
+    ],
+    "openui_assets": [
+      "ui/assets/openui/openui-bundle.min.js",
+      "ui/assets/openui/openui-styles.css",
+      "assets/openui/openui-bundle.min.js",
+      "assets/openui/openui-styles.css"
+    ],
+    "research_data": [
+      "research/trust.json",
+      "research/model_profiles.json",
+      "research/catalog.json",
+      "research/openui_spec.json",
+      "research/agency_agents_catalog.json",
+      "research/ecc_skills_catalog.json",
+      "research/ecc_commands_catalog.json"
+    ],
+    "runtime_metadata": [
+      "manifest.json",
+      "docs/CONSTITUTION.md",
+      "packaging/release_artifacts.json"
+    ]
+  },
+  "forbidden_paths": [
+    "bin/hugur.cmd",
+    "bin/pai.cmd"
+  ]
+}

@@ -183,6 +183,63 @@ class TestConversationDAGTreeOperations(unittest.TestCase):
             self.assertEqual(calls["count"], 2)
             self.assertTrue(saved.is_file())
 
+    def test_switch_to_turn_across_branches_preserves_prior_branch_history(self) -> None:
+        dag = conversation_dag.ConversationDAG(session_id="cross_branch_switch")
+        b_alpha = dag.spawn_branch("Alpha Topic")
+        a_u1 = dag.append_turn(b_alpha.topic_id, "user", "Alpha question 1")
+        a_a1 = dag.append_turn(b_alpha.topic_id, "assistant", "Alpha answer 1")
+
+        b_beta = dag.spawn_branch("Beta Topic")
+        b_u1 = dag.append_turn(b_beta.topic_id, "user", "Beta question 1")
+        b_a1 = dag.append_turn(b_beta.topic_id, "assistant", "Beta answer 1")
+        self.assertEqual(dag.active_topic_id, b_beta.topic_id)
+
+        # Switching to a turn on Alpha with topic_id=None must activate Alpha and leave Beta intact
+        path = dag.switch_to_turn(a_u1.turn_id, topic_id=None)
+        self.assertEqual(dag.active_topic_id, b_alpha.topic_id)
+        self.assertEqual([n.turn_id for n in path], [a_u1.turn_id, a_a1.turn_id])
+        self.assertEqual(dag.branches[b_beta.topic_id].turn_ids, [b_u1.turn_id, b_a1.turn_id])
+        self.assertEqual(dag.branches[b_beta.topic_id].active_leaf_turn_id, b_a1.turn_id)
+        self.assertEqual(dag.branches[b_alpha.topic_id].turn_ids, [a_u1.turn_id, a_a1.turn_id])
+        self.assertEqual(dag.branches[b_alpha.topic_id].active_leaf_turn_id, a_a1.turn_id)
+
+    def test_switch_to_turn_explicit_topic_id_enforces_branch_lineage(self) -> None:
+        dag = conversation_dag.ConversationDAG(session_id="lineage_guard_test")
+        b_alpha = dag.spawn_branch("Alpha Topic")
+        a_u1 = dag.append_turn(b_alpha.topic_id, "user", "Alpha question 1")
+        a_a1 = dag.append_turn(b_alpha.topic_id, "assistant", "Alpha answer 1")
+
+        b_beta = dag.spawn_branch("Beta Topic")
+        b_u1 = dag.append_turn(b_beta.topic_id, "user", "Beta question 1")
+        b_a1 = dag.append_turn(b_beta.topic_id, "assistant", "Beta answer 1")
+
+        # Supplying an unrelated explicit topic_id must not overwrite Beta's history
+        path = dag.switch_to_turn(a_u1.turn_id, topic_id=b_beta.topic_id)
+        self.assertEqual(dag.active_topic_id, b_alpha.topic_id)
+        self.assertEqual([n.turn_id for n in path], [a_u1.turn_id, a_a1.turn_id])
+        self.assertEqual(dag.branches[b_beta.topic_id].turn_ids, [b_u1.turn_id, b_a1.turn_id])
+        self.assertEqual(dag.branches[b_beta.topic_id].active_leaf_turn_id, b_a1.turn_id)
+
+        # Forked branch legitimately shares ancestor lineage with a_u1/a_a1
+        b_fork = dag.fork_from_turn(a_a1.turn_id, label="Alpha Fork", activate=True)
+        f_u1 = dag.append_turn(b_fork.topic_id, "user", "Fork follow-up")
+        fork_path = dag.switch_to_turn(a_u1.turn_id, topic_id=b_fork.topic_id)
+        self.assertEqual(dag.active_topic_id, b_fork.topic_id)
+        self.assertEqual([n.turn_id for n in fork_path], [a_u1.turn_id, a_a1.turn_id, f_u1.turn_id])
+
+        # Orphaned turn outside explicit branch lineage raises ValueError instead of mutating branch
+        orphan = conversation_dag.ChatTurnNode(
+            turn_id="turn_orphan_1",
+            parent_turn_id=None,
+            topic_id="missing_branch",
+            role="user",
+            content="Orphaned turn",
+        )
+        dag.turns[orphan.turn_id] = orphan
+        with self.assertRaises(ValueError):
+            dag.switch_to_turn(orphan.turn_id, topic_id=b_beta.topic_id)
+        self.assertEqual(dag.branches[b_beta.topic_id].turn_ids, [b_u1.turn_id, b_a1.turn_id])
+
 
 class TestSessionDAGHttpEndpoints(unittest.TestCase):
     """Integration & negative-control tests for authenticated /api/sessions/<id>/* routes."""
@@ -349,6 +406,34 @@ class TestSessionDAGHttpEndpoints(unittest.TestCase):
         status, payload = self._request("GET", "/api/sessions/..%2Fevil/dag")
         self.assertEqual(status, 400)
         self.assertFalse(payload.get("success", True))
+
+    def test_http_branch_switch_with_only_turn_id_preserves_other_branches(self) -> None:
+        sid = "switch_turn_only_sess"
+        dag = conversation_dag.ConversationDAG(session_id=sid)
+        b1 = dag.spawn_branch("First Topic")
+        b1_u1 = dag.append_turn(b1.topic_id, "user", "First topic prompt")
+        b1_a1 = dag.append_turn(b1.topic_id, "assistant", "First topic reply")
+
+        b2 = dag.spawn_branch("Second Topic")
+        b2_u1 = dag.append_turn(b2.topic_id, "user", "Second topic prompt")
+        b2_a1 = dag.append_turn(b2.topic_id, "assistant", "Second topic reply")
+        dag.save(bridge_server._chat_job_manager.sessions_dir)
+
+        status, switched = self._request(
+            "POST",
+            f"/api/sessions/{sid}/branches/switch",
+            body={"turn_id": b1_u1.turn_id},
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(switched["success"])
+        self.assertEqual(switched["active_topic_id"], b1.topic_id)
+        self.assertEqual([n["turn_id"] for n in switched["active_path"]], [b1_u1.turn_id, b1_a1.turn_id])
+
+        # Reload persisted DAG and verify Second Topic was not overwritten
+        reloaded = conversation_dag.ConversationDAG.load(bridge_server._chat_job_manager.sessions_dir, sid)
+        self.assertEqual(reloaded.active_topic_id, b1.topic_id)
+        self.assertEqual(reloaded.branches[b2.topic_id].turn_ids, [b2_u1.turn_id, b2_a1.turn_id])
+        self.assertEqual(reloaded.branches[b2.topic_id].active_leaf_turn_id, b2_a1.turn_id)
 
 
 if __name__ == "__main__":
