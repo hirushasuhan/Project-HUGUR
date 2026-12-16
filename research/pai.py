@@ -49,6 +49,11 @@ from config import (
 from hardware_telemetry import HardwareTelemetry
 from router import ModelRouter
 
+if __package__:
+    from .code_extraction import extract_python_code
+else:
+    from code_extraction import extract_python_code
+
 
 # -----------------------------------------------------------------------------
 # Cross-Platform Hardware Diagnostics
@@ -1349,22 +1354,6 @@ def _generate_or_exit(
             extra_json_fields=extra_json_fields,
         )
     return output, None
-
-
-def extract_python_code(raw: str) -> str:
-    """Extracts python code block from model response or returns raw text."""
-    text = raw.strip()
-    if "```python" in text:
-        parts = text.split("```python", 1)[1]
-        if "```" in parts:
-            return parts.split("```", 1)[0].strip()
-        return parts.strip()
-    if "```" in text:
-        parts = text.split("```", 1)[1]
-        if "```" in parts:
-            return parts.split("```", 1)[0].strip()
-        return parts.strip()
-    return text
 
 
 def enforce_sandbox_boundary(json_mode: bool = False) -> None:
