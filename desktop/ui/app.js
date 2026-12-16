@@ -484,27 +484,33 @@ document.addEventListener("DOMContentLoaded", async () => {
   setupDeveloperLocalServer();
   setupDesktopContextMenu();
 
-  await reportStartupProgress("Loading AI models, hardware profile & storage...", 48);
+  await reportStartupProgress("Loading AI models, hardware profile, projects & agents...", 55);
   let deferredPreflight = null;
-  const loadTasks = Promise.allSettled([
-    checkServerHealth(),
-    checkStartupPreflight(true).then((pf) => { deferredPreflight = pf; }),
-    loadInstalledModels(),
+  let startupWindowRevealed = false;
+  const maybeShowPreflightModal = (pf) => {
+    if (pf && pf.success && pf.models) {
+      if (!preflightDismissed && (!pf.ready || (pf.ollama && !pf.ollama.running))) {
+        showPreflightModal(pf);
+      }
+    }
+  };
+  const startupTasks = Promise.allSettled([
+    checkStartupPreflight(true).then((pf) => {
+      deferredPreflight = pf;
+      if (startupWindowRevealed) {
+        maybeShowPreflightModal(pf);
+      }
+    }),
     loadCloudModels(),
     loadModelStoragePath(),
     refreshMemoryOptimizerPill(false),
-  ]);
-  await Promise.race([loadTasks, new Promise((r) => setTimeout(r, 7000))]);
-
-  await reportStartupProgress("Loading specialist agents, ECC skills & commands...", 78);
-  const catalogTasks = Promise.allSettled([
     loadProjects(),
     loadSkills(),
     loadAgencyCatalog(),
     loadMcpServers(),
     syncDynamicMcpPromptsToSlashCommands(),
   ]);
-  await Promise.race([catalogTasks, new Promise((r) => setTimeout(r, 7000))]);
+  await Promise.race([startupTasks, new Promise((r) => setTimeout(r, 3000))]);
 
   initLiveEnvironmentTelemetry();
   await reportStartupProgress("Workstation ready.", 100);
@@ -516,11 +522,8 @@ document.addEventListener("DOMContentLoaded", async () => {
   }
   await invokeTauri("app_window_ready");
 
-  if (deferredPreflight && deferredPreflight.success && deferredPreflight.models) {
-    if (!preflightDismissed && (!deferredPreflight.ready || (deferredPreflight.ollama && !deferredPreflight.ollama.running))) {
-      showPreflightModal(deferredPreflight);
-    }
-  }
+  startupWindowRevealed = true;
+  maybeShowPreflightModal(deferredPreflight);
 
   setInterval(checkServerHealth, 5000);
 });
@@ -1537,26 +1540,38 @@ function setupSlashCommands() {
 let agencyCatalog = [];
 let agencyDivisions = [];
 let agencyCatalogLoaded = false;
+let agencyCatalogInFlight = null;
 let activeMentionIndex = 0;
 let activeMentionDivision = "all";
 let currentMentionRange = null; // { start, end, query }
 
 async function loadAgencyCatalog(forceRefresh = false) {
   if (agencyCatalogLoaded && !forceRefresh && agencyCatalog.length > 0) return agencyCatalog;
-  try {
-    const res = await fetch(`${API_BASE}/api/agents/catalog?limit=600`);
-    const data = await res.json();
-    if (data && data.success && Array.isArray(data.agents)) {
-      agencyCatalog = data.agents;
-      agencyDivisions = Array.isArray(data.divisions) ? data.divisions : [];
-      agencyCatalogLoaded = true;
-      renderAgencyDivisionOptions();
-      renderAgencyDirectory();
+  if (agencyCatalogInFlight && !forceRefresh) return agencyCatalogInFlight;
+  const requestPromise = (async () => {
+    try {
+      const res = await fetch(`${API_BASE}/api/agents/catalog?limit=600`);
+      const data = await res.json();
+      if (data && data.success && Array.isArray(data.agents)) {
+        agencyCatalog = data.agents;
+        agencyDivisions = Array.isArray(data.divisions) ? data.divisions : [];
+        agencyCatalogLoaded = true;
+        renderAgencyDivisionOptions();
+        renderAgencyDirectory();
+      }
+    } catch (err) {
+      console.warn("Agency catalog load skipped/failed:", err);
     }
-  } catch (err) {
-    console.warn("Agency catalog load skipped/failed:", err);
+    return agencyCatalog;
+  })();
+  agencyCatalogInFlight = requestPromise;
+  try {
+    return await requestPromise;
+  } finally {
+    if (agencyCatalogInFlight === requestPromise) {
+      agencyCatalogInFlight = null;
+    }
   }
-  return agencyCatalog;
 }
 
 function getFilteredAgencyAgents(query = "", division = "all", limit = 45) {

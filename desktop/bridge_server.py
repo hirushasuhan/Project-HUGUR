@@ -1759,6 +1759,34 @@ def set_current_model(m: str) -> None:
 
 
 _CURRENT_ACTIVE_OLLAMA_PATH: Optional[str] = None
+_OLLAMA_BOOT_LOCK = threading.Lock()
+_OLLAMA_BOOT_THREAD: Optional[threading.Thread] = None
+
+
+def _trigger_ollama_background_boot(timeout: float = 8.0) -> bool:
+    """Start Ollama asynchronously in a single lock-guarded daemon thread.
+
+    Returns True when a new boot thread is started, or False if one is already running.
+    """
+    global _OLLAMA_BOOT_THREAD
+    with _OLLAMA_BOOT_LOCK:
+        if _OLLAMA_BOOT_THREAD is not None and _OLLAMA_BOOT_THREAD.is_alive():
+            return False
+
+        def _boot_worker() -> None:
+            try:
+                ensure_ollama_server(timeout=timeout)
+            except Exception:
+                _log.debug("Background Ollama boot thread failed", exc_info=True)
+
+        thread = threading.Thread(
+            target=_boot_worker,
+            name="hugur-ollama-boot",
+            daemon=True,
+        )
+        _OLLAMA_BOOT_THREAD = thread
+        thread.start()
+        return True
 
 
 def _spawn_ollama_daemon(models_path: str, timeout: float = 8.0) -> bool:
@@ -3707,12 +3735,11 @@ def parse_uploaded_file_content(filename: str, raw_bytes: bytes, max_chars: int 
 
 
 def get_system_preflight() -> Dict[str, Any]:
-    """Inspect local prerequisites, start Ollama if offline, and scan models."""
+    """Inspect local prerequisites without blocking on Ollama boot, and scan models."""
     py_ver = platform.python_version()
     py_exe = sys.executable
 
-    # 1. Auto-boot Ollama daemon if offline
-    ollama_online = ensure_ollama_server(timeout=4.0)
+    # 1. Fast read-only Ollama probe; trigger background boot if installed and offline
     ollama_path = shutil.which("ollama")
     if not ollama_path:
         cand_paths = [
@@ -3725,6 +3752,10 @@ def get_system_preflight() -> Dict[str, Any]:
                 ollama_path = str(c)
                 break
     ollama_installed = bool(ollama_path and os.path.isfile(ollama_path))
+
+    ollama_online = is_ollama_running()
+    if not ollama_online and ollama_installed:
+        _trigger_ollama_background_boot(timeout=8.0)
 
     # 2. Local models scan
     models_list, _ = get_all_installed_local_models()

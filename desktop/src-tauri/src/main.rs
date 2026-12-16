@@ -730,10 +730,10 @@ fn main() {
             if let Some(window) = app.get_webview_window("main") {
                 apply_native_titlebar_theme(&window, true);
             }
-            // Fail-safe startup watchdog: reveal main window after 14s even if frontend resource gate stalls
+            // Fail-safe startup watchdog: reveal main window after 6s even if frontend resource gate stalls
             let watchdog_handle = app.handle().clone();
             std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_secs(14));
+                std::thread::sleep(Duration::from_secs(6));
                 let state = watchdog_handle.state::<AppState>();
                 if !state.main_revealed.load(Ordering::SeqCst) {
                     reveal_main_and_close_splash(&watchdog_handle);
