@@ -15,11 +15,14 @@ Key Dimensions:
 from __future__ import annotations
 
 import json
+import os
 import re
+import stat
 import statistics
-from dataclasses import asdict, dataclass, field
+import threading
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
-from typing import List, Optional
+from typing import Dict, List, Optional, Tuple
 
 # AI cliché words to track and avoid
 AI_CLICHE_WORDS = {
@@ -125,6 +128,33 @@ class WritingVoiceProfile:
     guidelines: List[str] = field(default_factory=list)
     forbidden_words: List[str] = field(default_factory=list)
     created_at: str = ""
+
+
+_VOICE_PROFILE_CACHE_LOCK = threading.RLock()
+_VOICE_PROFILE_CACHE: Dict[
+    str, Tuple[Optional[Tuple[int, int, int]], Optional[WritingVoiceProfile]]
+] = {}
+
+
+def _voice_profile_cache_key(path: Path) -> str:
+    return os.path.normcase(os.path.abspath(os.fspath(path)))
+
+
+def _clone_voice_profile(profile: WritingVoiceProfile) -> WritingVoiceProfile:
+    return WritingVoiceProfile(
+        user_id=profile.user_id,
+        sample_count=profile.sample_count,
+        metrics=replace(profile.metrics),
+        guidelines=list(profile.guidelines),
+        forbidden_words=list(profile.forbidden_words),
+        created_at=profile.created_at,
+    )
+
+
+def _invalidate_voice_profile_cache(path: Path) -> None:
+    key = _voice_profile_cache_key(path)
+    with _VOICE_PROFILE_CACHE_LOCK:
+        _VOICE_PROFILE_CACHE.pop(key, None)
 
 
 class StylometryAnalyzer:
@@ -296,6 +326,7 @@ class StylometryAnalyzer:
         dest_path.write_text(
             json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8"
         )
+        _invalidate_voice_profile_cache(dest_path)
         return dest_path
 
     def delete_profile(self, dest_path: Optional[Path] = None) -> bool:
@@ -305,25 +336,47 @@ class StylometryAnalyzer:
         if dest_path.is_file():
             try:
                 dest_path.unlink()
+                _invalidate_voice_profile_cache(dest_path)
                 return True
             except Exception:
                 return False
+        _invalidate_voice_profile_cache(dest_path)
         return False
 
     def load_profile(
         self, source_path: Optional[Path] = None
     ) -> Optional[WritingVoiceProfile]:
-        """Loads writing voice profile from disk."""
+        """Loads writing voice profile from disk with stat-validated caching."""
         if source_path is None:
             source_path = Path.home() / ".pai" / "memory" / "voice_profile.json"
 
-        if not source_path.is_file():
+        cache_key = _voice_profile_cache_key(source_path)
+        try:
+            st = os.stat(source_path)
+            stat_sig: Optional[Tuple[int, int, int]] = (
+                (st.st_mtime_ns, st.st_size, st.st_ino)
+                if stat.S_ISREG(st.st_mode)
+                else None
+            )
+        except OSError:
+            stat_sig = None
+
+        with _VOICE_PROFILE_CACHE_LOCK:
+            cached = _VOICE_PROFILE_CACHE.get(cache_key)
+            if cached is not None and cached[0] == stat_sig:
+                return (
+                    _clone_voice_profile(cached[1]) if cached[1] is not None else None
+                )
+
+        if stat_sig is None:
+            with _VOICE_PROFILE_CACHE_LOCK:
+                _VOICE_PROFILE_CACHE[cache_key] = (None, None)
             return None
 
         try:
             data = json.loads(source_path.read_text(encoding="utf-8"))
             m = StylometricMetrics(**data["metrics"])
-            return WritingVoiceProfile(
+            profile = WritingVoiceProfile(
                 user_id=data.get("user_id", "default"),
                 sample_count=data.get("sample_count", 0),
                 metrics=m,
@@ -333,6 +386,10 @@ class StylometryAnalyzer:
             )
         except Exception:
             return None
+
+        with _VOICE_PROFILE_CACHE_LOCK:
+            _VOICE_PROFILE_CACHE[cache_key] = (stat_sig, profile)
+        return _clone_voice_profile(profile)
 
     def format_voice_prompt(self, profile: WritingVoiceProfile) -> str:
         """Formats writing style profile into clear prompt instructions."""

@@ -291,6 +291,126 @@ class TestAutoMemorySecretAndInjectionGuards(unittest.TestCase):
             parsed = json.loads(feedback_file.read_text(encoding="utf-8"))
             self.assertIsInstance(parsed, dict)
 
+    def test_auto_memory_warm_cache_zero_reads_fresh_nonces_and_disk_invalidation(
+        self,
+    ) -> None:
+        self.mgr.save("user", "role", "Systems engineer")
+        self.mgr.save("project", "stack", "Python and Rust")
+
+        # Cold turn populates stat-validated cache.
+        ctx1 = self.mgr.format_context_for_prompt()
+        self.assertIn("Systems engineer", ctx1)
+        self.assertIn("Python and Rust", ctx1)
+
+        # Warm turn must do 0 Path.read_text and 0 scan_secret_content calls with a fresh nonce.
+        with (
+            patch.object(
+                Path, "read_text", side_effect=Path.read_text
+            ) as mock_read_text,
+            patch.object(
+                auto_memory,
+                "scan_secret_content",
+                side_effect=auto_memory.scan_secret_content,
+            ) as mock_scan,
+        ):
+            ctx2 = self.mgr.format_context_for_prompt()
+
+        self.assertEqual(mock_read_text.call_count, 0)
+        self.assertEqual(mock_scan.call_count, 0)
+        nonce1 = ctx1.splitlines()[0]
+        nonce2 = ctx2.splitlines()[0]
+        self.assertNotEqual(nonce1, nonce2)
+        self.assertEqual(ctx1.splitlines()[1:-1], ctx2.splitlines()[1:-1])
+
+        # Mutating returned MemoryEntry objects must not mutate cached entries.
+        listed = self.mgr.list_all("user")["user"]
+        listed[0].content = "MUTATED_BY_CALLER"
+        listed[0].tags.append("mutated")
+        fresh_listed = self.mgr.list_all("user")["user"]
+        self.assertEqual(fresh_listed[0].content, "Systems engineer")
+        self.assertEqual(fresh_listed[0].tags, [])
+
+        # Direct disk write to project.json must invalidate cache immediately.
+        proj_path = Path(self.tmp_dir) / "project.json"
+        proj_path.write_text(
+            json.dumps(
+                {
+                    "direct_key": {
+                        "key": "direct_key",
+                        "mem_type": "project",
+                        "content": "Updated directly on disk",
+                        "source": "user",
+                        "tags": [],
+                        "created_at": 2.0,
+                        "updated_at": 2.0,
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        st = os.stat(proj_path)
+        os.utime(proj_path, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
+
+        ctx3 = self.mgr.format_context_for_prompt()
+        self.assertIn("Updated directly on disk", ctx3)
+        self.assertNotIn("Python and Rust", ctx3)
+
+        # Explicit delete and clear invalidate cache immediately.
+        self.assertTrue(self.mgr.delete("user", "role"))
+        self.assertIsNone(self.mgr.get("user", "role"))
+        self.mgr.clear("project")
+        self.assertEqual(self.mgr.format_context_for_prompt(), "")
+
+    def test_stylometry_load_profile_warm_cache_zero_reads_and_invalidation(
+        self,
+    ) -> None:
+        import stylometry
+
+        analyzer = stylometry.StylometryAnalyzer()
+        vp_path = Path(self.tmp_dir) / "voice_profile.json"
+        prof1 = analyzer.analyze_samples(
+            [
+                "Keep technical explanations concise, direct, and grounded in measured data."
+            ],
+            user_id="tester_v1",
+        )
+        analyzer.save_profile(prof1, dest_path=vp_path)
+
+        # Cold load reads from disk.
+        loaded1 = analyzer.load_profile(vp_path)
+        self.assertIsNotNone(loaded1)
+        self.assertEqual(loaded1.user_id, "tester_v1")
+
+        # Warm load must do 0 Path.read_text calls.
+        with patch.object(
+            Path, "read_text", side_effect=Path.read_text
+        ) as mock_read_text:
+            loaded2 = analyzer.load_profile(vp_path)
+        self.assertEqual(mock_read_text.call_count, 0)
+        self.assertIsNotNone(loaded2)
+        self.assertEqual(loaded2.user_id, "tester_v1")
+
+        # Mutating returned profile must not corrupt cached copy.
+        loaded2.guidelines.append("CORRUPTED")
+        loaded3 = analyzer.load_profile(vp_path)
+        self.assertNotIn("CORRUPTED", loaded3.guidelines)
+
+        # save_profile invalidates cache immediately.
+        prof2 = analyzer.analyze_samples(
+            [
+                "Write structured engineering notes with concrete metrics and clear next steps."
+            ],
+            user_id="tester_v2",
+        )
+        analyzer.save_profile(prof2, dest_path=vp_path)
+        loaded4 = analyzer.load_profile(vp_path)
+        self.assertIsNotNone(loaded4)
+        self.assertEqual(loaded4.user_id, "tester_v2")
+
+        # delete_profile invalidates cache immediately.
+        self.assertTrue(analyzer.delete_profile(vp_path))
+        self.assertIsNone(analyzer.load_profile(vp_path))
+
 
 class TestCredentialStore(unittest.TestCase):
     def test_dpapi_roundtrip_and_fail_closed_corruption(self) -> None:

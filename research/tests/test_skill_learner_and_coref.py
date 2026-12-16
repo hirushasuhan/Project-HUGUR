@@ -1424,6 +1424,111 @@ class TestSelfEvolvingSkillLearnerAndAgency(unittest.TestCase):
             self.assertIsNotNone(d1)
             self.assertIs(d1, d2)
 
+    def test_warm_skills_and_instincts_zero_scandir_zero_reads_and_invalidation(
+        self,
+    ) -> None:
+        import json
+        import os
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            pm = plugin_manager.PluginBundleManager(
+                plugins_json_path=td_p / "plugins.json",
+                bundles_dir=td_p / "plugins",
+            )
+            dist = skill_learner.SkillDistiller(plugin_mgr=pm)
+            dist.ensure_agency_presets_seeded(enable_core=True)
+
+            ws = td_p / "ws_warm"
+            ws.mkdir(parents=True, exist_ok=True)
+            ok_ws, _ = pm.save_workspace_skill(
+                ws,
+                {
+                    "slug": "rust-audit-helper",
+                    "name": "Rust Audit Helper",
+                    "description": "Audit Rust unsafe blocks and clippy lints.",
+                    "tags": ["rust", "audit", "clippy"],
+                    "skill_prompt": "# Rust Audit\nRun cargo clippy and deny unsafe_code.",
+                },
+            )
+            self.assertTrue(ok_ws)
+
+            dist.record_instinct(
+                trigger="when auditing rust crates",
+                action="Run cargo clippy with -D warnings before committing",
+                domain="rust",
+                project_path=str(ws),
+                confidence_delta=0.25,
+            )
+
+            # Warmup call
+            ctx1, meta1 = dist.build_skills_context(
+                query="audit rust clippy warnings",
+                project_path=str(ws),
+            )
+            self.assertIn("cargo clippy", ctx1)
+            self.assertTrue(meta1)
+
+            # Warm turn must do 0 os.scandir and 0 Path.read_text calls.
+            with (
+                mock.patch.object(
+                    os, "scandir", side_effect=os.scandir
+                ) as mock_scandir,
+                mock.patch.object(
+                    Path, "read_text", side_effect=Path.read_text
+                ) as mock_read_text,
+            ):
+                ctx2, meta2 = dist.build_skills_context(
+                    query="audit rust clippy warnings",
+                    project_path=str(ws),
+                )
+
+            self.assertEqual(mock_scandir.call_count, 0)
+            self.assertEqual(mock_read_text.call_count, 0)
+            self.assertEqual(ctx1, ctx2)
+            self.assertEqual(meta1, meta2)
+
+            # Recording a new instinct invalidates _load_instincts cache immediately.
+            dist.record_instinct(
+                trigger="when testing python caches",
+                action="Verify stat-validated invalidation with negative controls",
+                domain="testing",
+                project_path=str(ws),
+                confidence_delta=0.30,
+            )
+            instincts_after_save = dist.list_instincts(project_path=str(ws))
+            self.assertTrue(
+                any(
+                    "stat-validated invalidation" in i.get("action", "")
+                    for i in instincts_after_save
+                )
+            )
+
+            # Direct disk modification to instincts.json invalidates cache via stat signature.
+            inst_path = dist._instincts_path()
+            payload = json.loads(inst_path.read_text(encoding="utf-8"))
+            payload["instincts"].append(
+                {
+                    "id": "ext_disk_01",
+                    "trigger": "external edit",
+                    "action": "External disk instinct visible immediately",
+                    "domain": "ops",
+                    "confidence": 0.9,
+                    "scope": "global",
+                    "project_ids": ["global"],
+                    "evidence_count": 2,
+                    "updated_at": 100.0,
+                }
+            )
+            inst_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+            st = os.stat(inst_path)
+            os.utime(inst_path, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
+            instincts_after_disk = dist.list_instincts(project_path=str(ws))
+            self.assertTrue(
+                any(i.get("id") == "ext_disk_01" for i in instincts_after_disk)
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

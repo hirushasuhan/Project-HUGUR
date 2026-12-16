@@ -235,8 +235,50 @@ def _precompute_skill_index(p: Dict[str, Any]) -> _PrecomputedSkillIndex:
 @dataclass(frozen=True, slots=True)
 class _CachedBundleEntry:
     fingerprint: Tuple[Any, ...]
-    plugin: Dict[str, Any]
-    index: _PrecomputedSkillIndex
+    tracked_stats: Tuple[Tuple[str, Tuple[int, int, int, int]], ...]
+    plugin: Optional[Dict[str, Any]]
+    index: Optional[_PrecomputedSkillIndex]
+
+
+@dataclass(frozen=True, slots=True)
+class _SkillInvertedIndex:
+    tag_token_to_indices: Dict[str, Tuple[int, ...]]
+    hay_token_to_indices: Dict[str, Tuple[int, ...]]
+    pinned_indices: Tuple[int, ...]
+    id_or_slug_to_indices: Dict[str, Tuple[int, ...]]
+
+
+def _build_skill_inverted_index(
+    skills: Sequence[Dict[str, Any]],
+    indices: Sequence[_PrecomputedSkillIndex],
+) -> _SkillInvertedIndex:
+    tag_buckets: Dict[str, List[int]] = {}
+    hay_buckets: Dict[str, List[int]] = {}
+    pinned_list: List[int] = []
+    id_slug_buckets: Dict[str, List[int]] = {}
+
+    for pos, (p, idx) in enumerate(zip(skills, indices)):
+        if p.get("scan_blocked") or not idx.has_body:
+            continue
+        pid = str(p.get("id") or "")
+        slug = str(p.get("slug") or "")
+        if pid:
+            id_slug_buckets.setdefault(pid, []).append(pos)
+        if slug and slug != pid:
+            id_slug_buckets.setdefault(slug, []).append(pos)
+        if p.get("pinned") or p.get("category") == "User Workflow Style":
+            pinned_list.append(pos)
+        for tok in idx.tag_lookup:
+            tag_buckets.setdefault(tok, []).append(pos)
+        for tok in idx.hay_tokens:
+            hay_buckets.setdefault(tok, []).append(pos)
+
+    return _SkillInvertedIndex(
+        tag_token_to_indices={tok: tuple(v) for tok, v in tag_buckets.items()},
+        hay_token_to_indices={tok: tuple(v) for tok, v in hay_buckets.items()},
+        pinned_indices=tuple(pinned_list),
+        id_or_slug_to_indices={k: tuple(v) for k, v in id_slug_buckets.items()},
+    )
 
 
 def parse_skill_md_frontmatter(skill_text: str) -> tuple[Dict[str, str], str]:
@@ -325,6 +367,7 @@ def normalize_skill_id(
 _ECC_CACHE_LOCK = threading.RLock()
 _ECC_SKILLS_CACHE: Optional[List[Dict[str, Any]]] = None
 _ECC_SKILLS_INDEX: Optional[List[_PrecomputedSkillIndex]] = None
+_ECC_SKILLS_INVERTED_INDEX: Optional[_SkillInvertedIndex] = None
 _ECC_COMMANDS_CACHE: Optional[List[Dict[str, Any]]] = None
 
 
@@ -341,12 +384,13 @@ def _find_catalog_file(filename: str) -> Optional[Path]:
 
 
 def load_ecc_skills_catalog(force_reload: bool = False) -> List[Dict[str, Any]]:
-    """Loads curated ECC skills compiled from affaan-m/ECC (cached with precomputed token index)."""
-    global _ECC_SKILLS_CACHE, _ECC_SKILLS_INDEX
+    """Loads curated ECC skills compiled from affaan-m/ECC (cached with precomputed token & inverted index)."""
+    global _ECC_SKILLS_CACHE, _ECC_SKILLS_INDEX, _ECC_SKILLS_INVERTED_INDEX
     with _ECC_CACHE_LOCK:
         if (
             _ECC_SKILLS_CACHE is not None
             and _ECC_SKILLS_INDEX is not None
+            and _ECC_SKILLS_INVERTED_INDEX is not None
             and not force_reload
         ):
             return _ECC_SKILLS_CACHE
@@ -354,6 +398,7 @@ def load_ecc_skills_catalog(force_reload: bool = False) -> List[Dict[str, Any]]:
         if path is None:
             _ECC_SKILLS_CACHE = []
             _ECC_SKILLS_INDEX = []
+            _ECC_SKILLS_INVERTED_INDEX = _build_skill_inverted_index([], [])
             return _ECC_SKILLS_CACHE
         try:
             raw = json.loads(path.read_text(encoding="utf-8", errors="replace"))
@@ -362,11 +407,16 @@ def load_ecc_skills_catalog(force_reload: bool = False) -> List[Dict[str, Any]]:
                 for s in (raw.get("skills") or [])
                 if isinstance(s, dict) and s.get("id")
             ]
+            precomputed = [_precompute_skill_index(s) for s in skills]
             _ECC_SKILLS_CACHE = skills
-            _ECC_SKILLS_INDEX = [_precompute_skill_index(s) for s in skills]
+            _ECC_SKILLS_INDEX = precomputed
+            _ECC_SKILLS_INVERTED_INDEX = _build_skill_inverted_index(
+                skills, precomputed
+            )
         except Exception:
             _ECC_SKILLS_CACHE = []
             _ECC_SKILLS_INDEX = []
+            _ECC_SKILLS_INVERTED_INDEX = _build_skill_inverted_index([], [])
         return _ECC_SKILLS_CACHE
 
 
@@ -556,9 +606,15 @@ class PluginBundleManager:
             Tuple[Optional[Tuple[int, int, int]], List[Dict[str, Any]]]
         ] = None
         self._bundle_dir_cache: Dict[Tuple[str, str, str, str], _CachedBundleEntry] = {}
+        self._parent_dir_cache: Dict[
+            str, Tuple[Tuple[int, int, int, int], Tuple[Path, ...]]
+        ] = {}
         self._bundle_index_map: Dict[
             int, Tuple[Dict[str, Any], _PrecomputedSkillIndex]
         ] = {}
+        self._custom_inverted_cache: Optional[
+            Tuple[Tuple[int, ...], List[_PrecomputedSkillIndex], _SkillInvertedIndex]
+        ] = None
 
     def _register_precomputed(
         self, plugin: Dict[str, Any], index: _PrecomputedSkillIndex
@@ -586,16 +642,22 @@ class PluginBundleManager:
 
     def _invalidate_bundle_dir(self, target_dir: Path) -> None:
         target_strs = {str(target_dir)}
+        parent_strs = {str(target_dir.parent)}
         try:
-            target_strs.add(str(target_dir.resolve()))
+            resolved = target_dir.resolve()
+            target_strs.add(str(resolved))
+            parent_strs.add(str(resolved.parent))
         except Exception:
             pass
         with self._cache_lock:
+            for p_str in parent_strs:
+                self._parent_dir_cache.pop(p_str, None)
             stale_keys = [k for k in self._bundle_dir_cache if k[0] in target_strs]
             for k in stale_keys:
                 entry = self._bundle_dir_cache.pop(k, None)
-                if entry is not None:
+                if entry is not None and entry.plugin is not None:
                     self._unregister_precomputed(entry.plugin)
+            self._custom_inverted_cache = None
 
     @staticmethod
     def _stat_is_symlink_or_reparse(st: os.stat_result) -> bool:
@@ -604,8 +666,55 @@ class PluginBundleManager:
         attrs = getattr(st, "st_file_attributes", 0)
         return bool(attrs & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))
 
-    def _compute_bundle_dir_fingerprint(self, sub: Path) -> Optional[Tuple[Any, ...]]:
-        """Computes a lightweight lstat fingerprint across a bundle directory, manifest, SKILL.md, and Level-3 folders."""
+    def _list_cached_subpaths(self, parent_dir: Path) -> Optional[Tuple[Path, ...]]:
+        """Lists sorted child paths of a skills directory using lstat validation (0 scandir on warm hits)."""
+        parent_str = str(parent_dir)
+        try:
+            st = os.lstat(parent_dir)
+        except OSError:
+            with self._cache_lock:
+                self._parent_dir_cache.pop(parent_str, None)
+            return None
+        if self._stat_is_symlink_or_reparse(st) or not stat.S_ISDIR(st.st_mode):
+            with self._cache_lock:
+                self._parent_dir_cache.pop(parent_str, None)
+            return None
+        parent_sig = (st.st_mode, st.st_mtime_ns, st.st_size, st.st_ino)
+        with self._cache_lock:
+            cached = self._parent_dir_cache.get(parent_str)
+            if cached is not None and cached[0] == parent_sig:
+                return cached[1]
+        try:
+            with os.scandir(parent_dir) as it:
+                sub_paths = tuple(
+                    Path(e.path) for e in sorted(it, key=lambda entry: entry.name)
+                )
+        except OSError:
+            with self._cache_lock:
+                self._parent_dir_cache.pop(parent_str, None)
+            return None
+        with self._cache_lock:
+            self._parent_dir_cache[parent_str] = (parent_sig, sub_paths)
+        return sub_paths
+
+    @staticmethod
+    def _is_bundle_entry_fresh(cached: _CachedBundleEntry) -> bool:
+        """Validates all tracked paths in a cached bundle via os.lstat without calling os.scandir."""
+        for p_str, expected_sig in cached.tracked_stats:
+            try:
+                st = os.lstat(p_str)
+            except OSError:
+                return False
+            if (st.st_mode, st.st_mtime_ns, st.st_size, st.st_ino) != expected_sig:
+                return False
+        return True
+
+    def _compute_bundle_dir_fingerprint_and_stats(
+        self, sub: Path
+    ) -> Optional[
+        Tuple[Tuple[Any, ...], Tuple[Tuple[str, Tuple[int, int, int, int]], ...]]
+    ]:
+        """Computes a lightweight lstat fingerprint and tracked lstat table across a bundle directory."""
         try:
             st_dir = os.lstat(sub)
         except OSError:
@@ -613,9 +722,9 @@ class PluginBundleManager:
         if self._stat_is_symlink_or_reparse(st_dir) or not stat.S_ISDIR(st_dir.st_mode):
             return None
 
-        parts: List[Any] = [
-            (".", st_dir.st_mode, st_dir.st_mtime_ns, st_dir.st_size, st_dir.st_ino),
-        ]
+        dir_sig = (st_dir.st_mode, st_dir.st_mtime_ns, st_dir.st_size, st_dir.st_ino)
+        parts: List[Any] = [(".", *dir_sig)]
+        tracked: List[Tuple[str, Tuple[int, int, int, int]]] = [(str(sub), dir_sig)]
 
         has_core_file = False
         level3_dirs: List[Tuple[str, str]] = []
@@ -645,14 +754,14 @@ class PluginBundleManager:
             except OSError:
                 continue
             name = entry.name
+            entry_sig = (est.st_mode, est.st_mtime_ns, est.st_size, est.st_ino)
             if name in ("pai-plugin.json", "SKILL.md"):
                 if self._stat_is_symlink_or_reparse(est):
                     return None
                 if stat.S_ISREG(est.st_mode):
                     has_core_file = True
-                parts.append(
-                    (name, est.st_mode, est.st_mtime_ns, est.st_size, est.st_ino)
-                )
+                parts.append((name, *entry_sig))
+                tracked.append((entry.path, entry_sig))
             else:
                 if self._stat_is_symlink_or_reparse(est) or not stat.S_ISDIR(
                     est.st_mode
@@ -660,10 +769,10 @@ class PluginBundleManager:
                     parts.append(
                         (name, "skip", est.st_mode, est.st_mtime_ns, est.st_ino)
                     )
+                    tracked.append((entry.path, entry_sig))
                 else:
-                    parts.append(
-                        (name, est.st_mode, est.st_mtime_ns, est.st_size, est.st_ino)
-                    )
+                    parts.append((name, *entry_sig))
+                    tracked.append((entry.path, entry_sig))
                     level3_dirs.append((name, entry.path))
 
         if not has_core_file:
@@ -677,19 +786,23 @@ class PluginBundleManager:
                             est = entry.stat(follow_symlinks=False)
                         except OSError:
                             continue
-                        parts.append(
-                            (
-                                f"{sub_name}/{entry.name}",
-                                est.st_mode,
-                                est.st_mtime_ns,
-                                est.st_size,
-                                est.st_ino,
-                            )
+                        entry_sig = (
+                            est.st_mode,
+                            est.st_mtime_ns,
+                            est.st_size,
+                            est.st_ino,
                         )
+                        parts.append((f"{sub_name}/{entry.name}", *entry_sig))
+                        tracked.append((entry.path, entry_sig))
             except OSError:
                 continue
 
-        return tuple(parts)
+        return tuple(parts), tuple(tracked)
+
+    def _compute_bundle_dir_fingerprint(self, sub: Path) -> Optional[Tuple[Any, ...]]:
+        """Computes a lightweight lstat fingerprint across a bundle directory, manifest, SKILL.md, and Level-3 folders."""
+        res = self._compute_bundle_dir_fingerprint_and_stats(sub)
+        return res[0] if res is not None else None
 
     def _get_or_hydrate_bundle(
         self,
@@ -700,17 +813,44 @@ class PluginBundleManager:
     ) -> Optional[Dict[str, Any]]:
         """Returns a stat-validated cached bundle or re-hydrates & scans it fail-closed on any disk change."""
         cache_key = (str(sub), str(root_boundary), default_scope, workspace_source)
-        fp = self._compute_bundle_dir_fingerprint(sub)
-        if fp is None:
-            with self._cache_lock:
-                old = self._bundle_dir_cache.pop(cache_key, None)
-                if old is not None:
-                    self._unregister_precomputed(old.plugin)
-            return None
-
         with self._cache_lock:
             cached = self._bundle_dir_cache.get(cache_key)
-            if cached is not None and cached.fingerprint == fp:
+        if cached is not None and self._is_bundle_entry_fresh(cached):
+            return cached.plugin
+
+        fp_and_stats = self._compute_bundle_dir_fingerprint_and_stats(sub)
+        if fp_and_stats is None:
+            with self._cache_lock:
+                old = self._bundle_dir_cache.pop(cache_key, None)
+                if old is not None and old.plugin is not None:
+                    self._unregister_precomputed(old.plugin)
+                try:
+                    st_sub = os.lstat(sub)
+                    if not self._stat_is_symlink_or_reparse(st_sub):
+                        sub_sig = (
+                            st_sub.st_mode,
+                            st_sub.st_mtime_ns,
+                            st_sub.st_size,
+                            st_sub.st_ino,
+                        )
+                        self._bundle_dir_cache[cache_key] = _CachedBundleEntry(
+                            fingerprint=(),
+                            tracked_stats=((str(sub), sub_sig),),
+                            plugin=None,
+                            index=None,
+                        )
+                except OSError:
+                    pass
+            return None
+
+        fp, tracked_stats = fp_and_stats
+        with self._cache_lock:
+            cached = self._bundle_dir_cache.get(cache_key)
+            if (
+                cached is not None
+                and cached.plugin is not None
+                and cached.fingerprint == fp
+            ):
                 return cached.plugin
 
         item = self._hydrate_bundle_from_dir(
@@ -722,17 +862,20 @@ class PluginBundleManager:
         if item is None:
             with self._cache_lock:
                 old = self._bundle_dir_cache.pop(cache_key, None)
-                if old is not None:
+                if old is not None and old.plugin is not None:
                     self._unregister_precomputed(old.plugin)
             return None
 
         idx = _precompute_skill_index(item)
         with self._cache_lock:
             old = self._bundle_dir_cache.get(cache_key)
-            if old is not None:
+            if old is not None and old.plugin is not None:
                 self._unregister_precomputed(old.plugin)
             self._bundle_dir_cache[cache_key] = _CachedBundleEntry(
-                fingerprint=fp, plugin=item, index=idx
+                fingerprint=fp,
+                tracked_stats=tracked_stats,
+                plugin=item,
+                index=idx,
             )
             self._register_precomputed(item, idx)
         return item
@@ -759,7 +902,7 @@ class PluginBundleManager:
             ]
             for k in stale:
                 old = self._bundle_dir_cache.pop(k, None)
-                if old is not None:
+                if old is not None and old.plugin is not None:
                     self._unregister_precomputed(old.plugin)
 
     def _load_legacy_plugins(self) -> List[Dict[str, Any]]:
@@ -984,11 +1127,15 @@ class PluginBundleManager:
             return None
 
     def _load_directory_bundles(self) -> List[Dict[str, Any]]:
-        if not self.bundles_dir.is_dir():
+        sub_paths = self._list_cached_subpaths(self.bundles_dir)
+        if sub_paths is None:
+            self._prune_bundle_cache_for_parent(
+                self.bundles_dir, self.bundles_dir, "global", "", set()
+            )
             return []
         out: List[Dict[str, Any]] = []
         active_subs: set[str] = set()
-        for sub in sorted(self.bundles_dir.iterdir()):
+        for sub in sub_paths:
             active_subs.add(str(sub))
             item = self._get_or_hydrate_bundle(
                 sub, root_boundary=self.bundles_dir, default_scope="global"
@@ -1009,7 +1156,11 @@ class PluginBundleManager:
         if not workspace_dir:
             return []
         ws_path = Path(str(workspace_dir))
-        if not ws_path.is_dir() or ingest._is_symlink_or_reparse(ws_path):
+        try:
+            st_ws = os.lstat(ws_path)
+        except OSError:
+            return []
+        if self._stat_is_symlink_or_reparse(st_ws) or not stat.S_ISDIR(st_ws.st_mode):
             return []
         try:
             ws_root = ws_path.resolve(strict=True)
@@ -1031,7 +1182,8 @@ class PluginBundleManager:
         out: List[Dict[str, Any]] = []
         seen_slugs: set[str] = set()
         for skills_root, src_label in roots_to_scan:
-            if not skills_root.is_dir() or ingest._is_symlink_or_reparse(skills_root):
+            sub_paths = self._list_cached_subpaths(skills_root)
+            if sub_paths is None:
                 self._prune_bundle_cache_for_parent(
                     skills_root, ws_root, "project", src_label, set()
                 )
@@ -1042,7 +1194,7 @@ class PluginBundleManager:
             except Exception:
                 continue
             active_subs: set[str] = set()
-            for sub in sorted(skills_root.iterdir()):
+            for sub in sub_paths:
                 active_subs.add(str(sub))
                 item = self._get_or_hydrate_bundle(
                     sub,
@@ -1273,6 +1425,56 @@ class PluginBundleManager:
             expanded.update({"web", "html", "css", "javascript", "frontend", "webapp"})
         return expanded
 
+    def _get_custom_inverted_index(
+        self, all_custom: Sequence[Dict[str, Any]]
+    ) -> Tuple[List[_PrecomputedSkillIndex], _SkillInvertedIndex]:
+        key = tuple(id(p) for p in all_custom)
+        with self._cache_lock:
+            cached = self._custom_inverted_cache
+            if cached is not None and cached[0] == key:
+                return cached[1], cached[2]
+        precomputed = [self._lookup_precomputed(p) for p in all_custom]
+        inv = _build_skill_inverted_index(all_custom, precomputed)
+        with self._cache_lock:
+            self._custom_inverted_cache = (key, precomputed, inv)
+        return precomputed, inv
+
+    @staticmethod
+    def _collect_indexed_matches(
+        skills: Sequence[Dict[str, Any]],
+        indices: Sequence[_PrecomputedSkillIndex],
+        inv: _SkillInvertedIndex,
+        q_tokens: set[str],
+        q_eligible: set[str],
+        forced_set: set[str],
+    ) -> List[Tuple[Dict[str, Any], _PrecomputedSkillIndex]]:
+        matched_pos: set[int] = set(inv.pinned_indices)
+        tag_map = inv.tag_token_to_indices
+        for tok in q_tokens:
+            hits = tag_map.get(tok)
+            if hits:
+                matched_pos.update(hits)
+        if len(q_eligible) >= 3:
+            hay_map = inv.hay_token_to_indices
+            hay_counts: Dict[int, int] = {}
+            for tok in q_eligible:
+                hits = hay_map.get(tok)
+                if hits:
+                    for pos in hits:
+                        if pos not in matched_pos:
+                            cnt = hay_counts.get(pos, 0) + 1
+                            if cnt >= 3:
+                                matched_pos.add(pos)
+                            else:
+                                hay_counts[pos] = cnt
+        if forced_set:
+            id_map = inv.id_or_slug_to_indices
+            for fid in forced_set:
+                hits = id_map.get(fid)
+                if hits:
+                    matched_pos.update(hits)
+        return [(skills[i], indices[i]) for i in sorted(matched_pos)]
+
     def select_active_skills(
         self,
         query: str = "",
@@ -1299,22 +1501,57 @@ class PluginBundleManager:
             str(fid).strip() for fid in (force_skill_ids or []) if str(fid).strip()
         }
 
-        indexed_skills: List[Tuple[Dict[str, Any], _PrecomputedSkillIndex]] = [
-            (p, self._lookup_precomputed(p)) for p in all_custom
-        ]
-        if q_tokens or forced_set:
+        indexed_skills: List[Tuple[Dict[str, Any], _PrecomputedSkillIndex]] = []
+        if q_tokens:
+            custom_indices, custom_inv = self._get_custom_inverted_index(all_custom)
+            indexed_skills.extend(
+                self._collect_indexed_matches(
+                    all_custom,
+                    custom_indices,
+                    custom_inv,
+                    q_tokens,
+                    q_eligible,
+                    forced_set,
+                )
+            )
             ecc_skills = load_ecc_skills_catalog()
             with _ECC_CACHE_LOCK:
                 if (
                     ecc_skills is _ECC_SKILLS_CACHE
                     and _ECC_SKILLS_INDEX is not None
+                    and _ECC_SKILLS_INVERTED_INDEX is not None
                     and len(_ECC_SKILLS_INDEX) == len(ecc_skills)
                 ):
-                    indexed_skills.extend(zip(ecc_skills, _ECC_SKILLS_INDEX))
+                    ecc_indices = _ECC_SKILLS_INDEX
+                    ecc_inv = _ECC_SKILLS_INVERTED_INDEX
                 else:
-                    indexed_skills.extend(
-                        (p, _precompute_skill_index(p)) for p in ecc_skills
-                    )
+                    ecc_indices = [_precompute_skill_index(p) for p in ecc_skills]
+                    ecc_inv = _build_skill_inverted_index(ecc_skills, ecc_indices)
+            indexed_skills.extend(
+                self._collect_indexed_matches(
+                    ecc_skills,
+                    ecc_indices,
+                    ecc_inv,
+                    q_tokens,
+                    q_eligible,
+                    forced_set,
+                )
+            )
+        else:
+            indexed_skills.extend((p, self._lookup_precomputed(p)) for p in all_custom)
+            if forced_set:
+                ecc_skills = load_ecc_skills_catalog()
+                with _ECC_CACHE_LOCK:
+                    if (
+                        ecc_skills is _ECC_SKILLS_CACHE
+                        and _ECC_SKILLS_INDEX is not None
+                        and len(_ECC_SKILLS_INDEX) == len(ecc_skills)
+                    ):
+                        indexed_skills.extend(zip(ecc_skills, _ECC_SKILLS_INDEX))
+                    else:
+                        indexed_skills.extend(
+                            (p, _precompute_skill_index(p)) for p in ecc_skills
+                        )
 
         for p, idx in indexed_skills:
             pid = str(p.get("id") or "")

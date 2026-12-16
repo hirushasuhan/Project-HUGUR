@@ -19,7 +19,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+import stat
+import threading
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -1009,6 +1012,10 @@ class SkillDistiller:
 
     def __init__(self, plugin_mgr: Optional[PluginBundleManager] = None) -> None:
         self.plugin_mgr = plugin_mgr or PluginBundleManager()
+        self._instincts_lock = threading.RLock()
+        self._instincts_cache: Optional[
+            Tuple[str, Optional[Tuple[int, int, int]], List[Dict[str, Any]]]
+        ] = None
 
     def ensure_agency_presets_seeded(self, enable_core: bool = True) -> int:
         """Seeds curated Agency Specialist skills as safe local bundles if not yet present."""
@@ -1725,15 +1732,53 @@ class SkillDistiller:
     def _instincts_path(self) -> Path:
         return self.plugin_mgr.bundles_dir.parent / "instincts.json"
 
+    @staticmethod
+    def _clone_instinct_records(
+        items: Sequence[Dict[str, Any]],
+    ) -> List[Dict[str, Any]]:
+        out: List[Dict[str, Any]] = []
+        for x in items:
+            copied = dict(x)
+            if "project_ids" in copied and isinstance(copied["project_ids"], list):
+                copied["project_ids"] = list(copied["project_ids"])
+            out.append(copied)
+        return out
+
     def _load_instincts(self) -> List[Dict[str, Any]]:
         p = self._instincts_path()
-        if not p.is_file():
+        path_key = os.path.normcase(os.path.abspath(os.fspath(p)))
+        try:
+            st = os.stat(p)
+            stat_sig: Optional[Tuple[int, int, int]] = (
+                (st.st_mtime_ns, st.st_size, st.st_ino)
+                if stat.S_ISREG(st.st_mode)
+                else None
+            )
+        except OSError:
+            stat_sig = None
+
+        with self._instincts_lock:
+            if (
+                self._instincts_cache is not None
+                and self._instincts_cache[0] == path_key
+                and self._instincts_cache[1] == stat_sig
+            ):
+                return self._clone_instinct_records(self._instincts_cache[2])
+
+        if stat_sig is None:
+            with self._instincts_lock:
+                self._instincts_cache = (path_key, None, [])
             return []
+
         try:
             data = json.loads(p.read_text(encoding="utf-8", errors="replace"))
-            return [x for x in (data.get("instincts") or []) if isinstance(x, dict)]
+            parsed = [x for x in (data.get("instincts") or []) if isinstance(x, dict)]
         except Exception:
             return []
+
+        with self._instincts_lock:
+            self._instincts_cache = (path_key, stat_sig, parsed)
+        return self._clone_instinct_records(parsed)
 
     def _save_instincts(self, items: List[Dict[str, Any]]) -> None:
         p = self._instincts_path()
@@ -1744,6 +1789,8 @@ class SkillDistiller:
             encoding="utf-8",
         )
         tmp.replace(p)
+        with self._instincts_lock:
+            self._instincts_cache = None
 
     def record_instinct(
         self,

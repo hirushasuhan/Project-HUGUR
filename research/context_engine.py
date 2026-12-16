@@ -338,6 +338,7 @@ class _CachedFileEntry:
     ext: str = ""
     text_len: int = 0
     head_low: str = ""
+    head_trigrams: frozenset[str] = frozenset()
     snippet_2800: str = ""
     symbols: Tuple[str, ...] = ()
     sym_low: str = ""
@@ -385,10 +386,286 @@ _WORKSPACE_CANDIDATE_CACHE = _CandidateIndexCache(
     max_entries=_RETRIEVAL_CACHE_MAX_ENTRIES
 )
 
+_RETRIEVAL_TREE_CACHE_MAX_ENTRIES = 64
+_RETRIEVAL_DENIED_FILENAMES = frozenset(
+    {".env", "cloud_ai.json", "credentials.json", "tokens.json"}
+)
+
+
+def _stat_is_symlink_or_reparse(st: os.stat_result) -> bool:
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    attrs = getattr(st, "st_file_attributes", 0)
+    return bool(attrs & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))
+
+
+@dataclass(frozen=True, slots=True)
+class _SnapshotCandidateRef:
+    path_str: str
+    cache_key: str
+    rel_str: str
+    stem_low: str
+    ext_low: str
+
+
+@dataclass(frozen=True, slots=True)
+class _WorkspaceTreeSnapshot:
+    dir_sigs: Tuple[Tuple[str, Tuple[int, int, int, int]], ...]
+    candidate_refs: Tuple[_SnapshotCandidateRef, ...]
+    truncated: bool
+
+
+class _WorkspaceTreeCache:
+    """Thread-safe bounded LRU cache for workspace directory traversal snapshots."""
+
+    def __init__(self, max_entries: int = _RETRIEVAL_TREE_CACHE_MAX_ENTRIES) -> None:
+        self._max_entries = max(1, int(max_entries))
+        self._lock = threading.RLock()
+        self._entries: OrderedDict[str, _WorkspaceTreeSnapshot] = OrderedDict()
+
+    def get(self, key: str) -> Optional[_WorkspaceTreeSnapshot]:
+        with self._lock:
+            snap = self._entries.get(key)
+            if snap is None:
+                return None
+            self._entries.move_to_end(key)
+            return snap
+
+    def put(self, key: str, snapshot: _WorkspaceTreeSnapshot) -> None:
+        with self._lock:
+            self._entries[key] = snapshot
+            self._entries.move_to_end(key)
+            while len(self._entries) > self._max_entries:
+                self._entries.popitem(last=False)
+
+    def invalidate(self, key: str) -> None:
+        with self._lock:
+            self._entries.pop(key, None)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._entries.clear()
+
+    def __len__(self) -> int:
+        with self._lock:
+            return len(self._entries)
+
+
+_WORKSPACE_TREE_CACHE = _WorkspaceTreeCache(
+    max_entries=_RETRIEVAL_TREE_CACHE_MAX_ENTRIES
+)
+
 
 def clear_workspace_context_cache() -> None:
-    """Clears the in-memory workspace retrieval candidate index cache."""
+    """Clears both the workspace retrieval candidate index cache and tree snapshot cache."""
     _WORKSPACE_CANDIDATE_CACHE.clear()
+    _WORKSPACE_TREE_CACHE.clear()
+
+
+def _is_tree_snapshot_valid(snapshot: _WorkspaceTreeSnapshot) -> bool:
+    """Validates all visited directory lstat signatures in a cached workspace tree snapshot."""
+    for dir_path, expected_sig in snapshot.dir_sigs:
+        try:
+            st = os.lstat(dir_path)
+        except OSError:
+            return False
+        if _stat_is_symlink_or_reparse(st) or not stat.S_ISDIR(st.st_mode):
+            return False
+        if (st.st_mode, st.st_mtime_ns, st.st_size, st.st_ino) != expected_sig:
+            return False
+    return True
+
+
+def _load_or_cache_candidate_entry(
+    p_str: str,
+    cache_key: str,
+    rel_str: str,
+    stem_low: str,
+    ext_low: str,
+    st: os.stat_result,
+) -> _CachedFileEntry:
+    stat_sig = (st.st_mtime_ns, st.st_size, st.st_ino)
+    entry = _WORKSPACE_CANDIDATE_CACHE.get(cache_key, stat_sig)
+    if entry is not None:
+        return entry
+
+    if st.st_size > _RETRIEVAL_MAX_FILE_BYTES:
+        entry = _CachedFileEntry(
+            stat_sig=stat_sig,
+            rejected=True,
+            reject_reason="oversized",
+        )
+        _WORKSPACE_CANDIDATE_CACHE.put(cache_key, entry)
+        return entry
+
+    raw_bytes = Path(p_str).read_bytes()
+    if b"\x00" in raw_bytes or len(raw_bytes) > _RETRIEVAL_MAX_FILE_BYTES:
+        reason = "binary" if b"\x00" in raw_bytes else "oversized"
+        entry = _CachedFileEntry(stat_sig=stat_sig, rejected=True, reject_reason=reason)
+        _WORKSPACE_CANDIDATE_CACHE.put(cache_key, entry)
+        return entry
+
+    text = raw_bytes.decode("utf-8", errors="replace")
+    if ingest.scan_secret_content(text, file_path=rel_str) is not None:
+        entry = _CachedFileEntry(
+            stat_sig=stat_sig, rejected=True, reject_reason="secret"
+        )
+        _WORKSPACE_CANDIDATE_CACHE.put(cache_key, entry)
+        return entry
+
+    symbols = tuple(_SYMBOL_DEF_RE.findall(text[:8000])[:24])
+    imports_list: List[str] = []
+    for im in _IMPORT_REF_RE.findall(text[:4000]):
+        for grp in im:
+            if grp:
+                imports_list.extend(
+                    part.strip().split(".")[-1].lower()
+                    for part in grp.split(",")
+                    if part.strip()
+                )
+    head_low = text[:1500].lower()
+    head_trigrams = (
+        frozenset(head_low[i : i + 3] for i in range(len(head_low) - 2))
+        if len(head_low) >= 3
+        else frozenset()
+    )
+    entry = _CachedFileEntry(
+        stat_sig=stat_sig,
+        rejected=False,
+        rel=rel_str,
+        rel_low=rel_str.lower(),
+        stem=stem_low,
+        ext=ext_low,
+        text_len=len(text),
+        head_low=head_low,
+        head_trigrams=head_trigrams,
+        snippet_2800=text[:2800],
+        symbols=symbols,
+        sym_low=" ".join(s.lower() for s in symbols),
+        imports=tuple(dict.fromkeys(imports_list)),
+    )
+    _WORKSPACE_CANDIDATE_CACHE.put(cache_key, entry)
+    return entry
+
+
+def _entry_to_candidate_dict(entry: _CachedFileEntry, rel_str: str) -> Dict[str, Any]:
+    cand_rel = entry.rel if entry.rel == rel_str else rel_str
+    cand_rel_low = entry.rel_low if entry.rel == rel_str else rel_str.lower()
+    return {
+        "rel": cand_rel,
+        "rel_low": cand_rel_low,
+        "stem": entry.stem,
+        "ext": entry.ext,
+        "text_len": entry.text_len,
+        "head_low": entry.head_low,
+        "head_trigrams": entry.head_trigrams,
+        "snippet_2800": entry.snippet_2800,
+        "symbols": entry.symbols,
+        "sym_low": entry.sym_low,
+        "imports": entry.imports,
+        "score": 0.0,
+    }
+
+
+def _scan_workspace_tree_scandir(
+    folder_str: str,
+) -> Tuple[List[Dict[str, Any]], _WorkspaceTreeSnapshot]:
+    """Single-pass pre-order os.scandir traversal matching sorted os.walk order."""
+    candidates: List[Dict[str, Any]] = []
+    dir_sigs: List[Tuple[str, Tuple[int, int, int, int]]] = []
+    candidate_refs: List[_SnapshotCandidateRef] = []
+    truncated = False
+
+    # Stack holds (dir_path, rel_prefix) in reverse sorted order for pre-order DFS
+    stack: List[Tuple[str, str]] = [(folder_str, "")]
+    while stack:
+        root, rel_prefix = stack.pop()
+        try:
+            st_dir = os.lstat(root)
+        except OSError:
+            continue
+        if _stat_is_symlink_or_reparse(st_dir) or not stat.S_ISDIR(st_dir.st_mode):
+            continue
+        dir_sigs.append(
+            (root, (st_dir.st_mode, st_dir.st_mtime_ns, st_dir.st_size, st_dir.st_ino))
+        )
+
+        subdirs: List[Tuple[str, str]] = []
+        files: List[Tuple[str, os.DirEntry[str]]] = []
+        try:
+            with os.scandir(root) as it:
+                for de in it:
+                    name = de.name
+                    try:
+                        est = de.stat(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    if _stat_is_symlink_or_reparse(est):
+                        continue
+                    if stat.S_ISDIR(est.st_mode):
+                        if (
+                            name.lower() not in _RETRIEVAL_EXCLUDED_DIRS
+                            and not name.startswith(".")
+                            and not ingest.is_junk_dir(name)
+                        ):
+                            subdirs.append((name, de.path))
+                    elif stat.S_ISREG(est.st_mode):
+                        files.append((name, de))
+        except OSError:
+            continue
+
+        files.sort(key=lambda item: item[0])
+        for fname, de in files:
+            stem_raw, ext_raw = os.path.splitext(fname)
+            ext_low = ext_raw.lower()
+            if ext_low not in _RETRIEVAL_CODE_EXTS:
+                continue
+            p_str = de.path
+            if fname.lower() in _RETRIEVAL_DENIED_FILENAMES or ingest.is_secret_file(
+                p_str
+            ):
+                continue
+            try:
+                st = de.stat(follow_symlinks=False)
+                if _stat_is_symlink_or_reparse(st) or not stat.S_ISREG(st.st_mode):
+                    continue
+                cache_key = os.path.normcase(os.path.abspath(p_str))
+                rel_str = rel_prefix + fname
+                stem_low = stem_raw.lower()
+                candidate_refs.append(
+                    _SnapshotCandidateRef(
+                        path_str=p_str,
+                        cache_key=cache_key,
+                        rel_str=rel_str,
+                        stem_low=stem_low,
+                        ext_low=ext_low,
+                    )
+                )
+                entry = _load_or_cache_candidate_entry(
+                    p_str, cache_key, rel_str, stem_low, ext_low, st
+                )
+                if entry.rejected:
+                    continue
+                candidates.append(_entry_to_candidate_dict(entry, rel_str))
+            except Exception:
+                continue
+            if len(candidates) >= 120:
+                truncated = True
+                break
+
+        if len(candidates) >= 120:
+            break
+
+        subdirs.sort(key=lambda item: item[0], reverse=True)
+        for dname, dpath in subdirs:
+            stack.append((dpath, f"{rel_prefix}{dname}/"))
+
+    snapshot = _WorkspaceTreeSnapshot(
+        dir_sigs=tuple(dir_sigs),
+        candidate_refs=tuple(candidate_refs),
+        truncated=truncated,
+    )
+    return candidates, snapshot
 
 
 def iterative_retrieve_workspace_context(
@@ -402,134 +679,56 @@ def iterative_retrieve_workspace_context(
     Preserves all symlink/reparse-point checks, secret-file filtering, secret-content scanning,
     and nonce-wrapped <untrusted_content> boundaries while prioritizing high-relevance files.
     """
-    if not folder_path.is_dir() or ingest._is_symlink_or_reparse(str(folder_path)):
+    folder_str = os.fspath(folder_path)
+    try:
+        st_root = os.lstat(folder_str)
+    except OSError:
+        return ""
+    if _stat_is_symlink_or_reparse(st_root) or not stat.S_ISDIR(st_root.st_mode):
         return ""
 
     # Pass 1 (DISPATCH): Discover safe files + extract lightweight symbol indexes
-    candidates: List[Dict[str, Any]] = []
-    folder_str = os.fspath(folder_path)
-    for root, dirs, files in os.walk(folder_path, followlinks=False):
-        dirs[:] = [
-            d
-            for d in sorted(dirs)
-            if d.lower() not in _RETRIEVAL_EXCLUDED_DIRS
-            and not d.startswith(".")
-            and not ingest.is_junk_dir(d)
-            and not ingest._is_symlink_or_reparse(os.path.join(root, d))
-        ]
-        rel_root = os.path.relpath(root, folder_str)
-        rel_prefix = "" if rel_root == "." else rel_root.replace("\\", "/") + "/"
-        for fname in sorted(files):
-            p_str = os.path.join(root, fname)
-            if ingest._is_symlink_or_reparse(p_str):
-                continue
-            if ingest.is_secret_file(p_str) or fname.lower() in (
-                ".env",
-                "cloud_ai.json",
-                "credentials.json",
-                "tokens.json",
-            ):
-                continue
-            stem_raw, ext_raw = os.path.splitext(fname)
-            ext_low = ext_raw.lower()
-            if ext_low not in _RETRIEVAL_CODE_EXTS:
-                continue
+    root_key = os.path.normcase(os.path.abspath(folder_str))
+    candidates: Optional[List[Dict[str, Any]]] = None
+    snapshot = _WORKSPACE_TREE_CACHE.get(root_key)
+    if snapshot is not None and _is_tree_snapshot_valid(snapshot):
+        warm_candidates: List[Dict[str, Any]] = []
+        snapshot_stale = False
+        for ref in snapshot.candidate_refs:
             try:
-                st = os.lstat(p_str)
-                if not stat.S_ISREG(st.st_mode):
-                    continue
-                stat_sig = (st.st_mtime_ns, st.st_size, st.st_ino)
-                cache_key = os.path.normcase(os.path.abspath(p_str))
-                rel_str = rel_prefix + fname
-
-                entry = _WORKSPACE_CANDIDATE_CACHE.get(cache_key, stat_sig)
-                if entry is None:
-                    if st.st_size > _RETRIEVAL_MAX_FILE_BYTES:
-                        _WORKSPACE_CANDIDATE_CACHE.put(
-                            cache_key,
-                            _CachedFileEntry(
-                                stat_sig=stat_sig,
-                                rejected=True,
-                                reject_reason="oversized",
-                            ),
-                        )
-                        continue
-                    raw_bytes = Path(p_str).read_bytes()
-                    if (
-                        b"\x00" in raw_bytes
-                        or len(raw_bytes) > _RETRIEVAL_MAX_FILE_BYTES
-                    ):
-                        reason = "binary" if b"\x00" in raw_bytes else "oversized"
-                        _WORKSPACE_CANDIDATE_CACHE.put(
-                            cache_key,
-                            _CachedFileEntry(
-                                stat_sig=stat_sig, rejected=True, reject_reason=reason
-                            ),
-                        )
-                        continue
-                    text = raw_bytes.decode("utf-8", errors="replace")
-                    if ingest.scan_secret_content(text, file_path=rel_str) is not None:
-                        _WORKSPACE_CANDIDATE_CACHE.put(
-                            cache_key,
-                            _CachedFileEntry(
-                                stat_sig=stat_sig, rejected=True, reject_reason="secret"
-                            ),
-                        )
-                        continue
-                    symbols = tuple(_SYMBOL_DEF_RE.findall(text[:8000])[:24])
-                    imports_list: List[str] = []
-                    for im in _IMPORT_REF_RE.findall(text[:4000]):
-                        for grp in im:
-                            if grp:
-                                imports_list.extend(
-                                    part.strip().split(".")[-1].lower()
-                                    for part in grp.split(",")
-                                    if part.strip()
-                                )
-                    entry = _CachedFileEntry(
-                        stat_sig=stat_sig,
-                        rejected=False,
-                        rel=rel_str,
-                        rel_low=rel_str.lower(),
-                        stem=stem_raw.lower(),
-                        ext=ext_low,
-                        text_len=len(text),
-                        head_low=text[:1500].lower(),
-                        snippet_2800=text[:2800],
-                        symbols=symbols,
-                        sym_low=" ".join(s.lower() for s in symbols),
-                        imports=tuple(dict.fromkeys(imports_list)),
-                    )
-                    _WORKSPACE_CANDIDATE_CACHE.put(cache_key, entry)
-
-                if entry.rejected:
-                    continue
-
-                cand_rel = entry.rel if entry.rel == rel_str else rel_str
-                cand_rel_low = (
-                    entry.rel_low if entry.rel == rel_str else rel_str.lower()
-                )
-                candidates.append(
-                    {
-                        "rel": cand_rel,
-                        "rel_low": cand_rel_low,
-                        "stem": entry.stem,
-                        "ext": entry.ext,
-                        "text_len": entry.text_len,
-                        "head_low": entry.head_low,
-                        "snippet_2800": entry.snippet_2800,
-                        "symbols": entry.symbols,
-                        "sym_low": entry.sym_low,
-                        "imports": entry.imports,
-                        "score": 0.0,
-                    }
+                st = os.lstat(ref.path_str)
+            except OSError:
+                snapshot_stale = True
+                break
+            if _stat_is_symlink_or_reparse(st) or not stat.S_ISREG(st.st_mode):
+                snapshot_stale = True
+                break
+            try:
+                entry = _load_or_cache_candidate_entry(
+                    ref.path_str,
+                    ref.cache_key,
+                    ref.rel_str,
+                    ref.stem_low,
+                    ref.ext_low,
+                    st,
                 )
             except Exception:
                 continue
-            if len(candidates) >= 120:
+            if entry.rejected:
+                continue
+            warm_candidates.append(_entry_to_candidate_dict(entry, ref.rel_str))
+            if len(warm_candidates) >= 120:
                 break
-        if len(candidates) >= 120:
-            break
+        if not snapshot_stale and not (
+            snapshot.truncated and len(warm_candidates) < 120
+        ):
+            candidates = warm_candidates
+        else:
+            _WORKSPACE_TREE_CACHE.invalidate(root_key)
+
+    if candidates is None:
+        candidates, new_snapshot = _scan_workspace_tree_scandir(folder_str)
+        _WORKSPACE_TREE_CACHE.put(root_key, new_snapshot)
 
     if not candidates:
         return ""
@@ -554,36 +753,53 @@ def iterative_retrieve_workspace_context(
     }
 
     # Pass 2 & 3 (EVALUATE -> REFINE up to max_cycles): score relevance and follow local imports
-    target_tokens = set(q_tokens)
-    for _cycle in range(max(1, min(3, int(max_cycles)))):
-        discovered_refs: set[str] = set()
+    if not q_tokens:
         for cand in candidates:
-            if not target_tokens:
-                # Default ranking favors key entrypoints & lean config files
-                cand["score"] = (
-                    1.0
-                    if cand["stem"]
-                    in ("main", "app", "index", "server", "cli", "readme")
-                    else 0.4
-                )
-                continue
-            rel_low = cand["rel_low"]
-            sym_low = cand["sym_low"]
-            head_low = cand["head_low"]
-            score = 0.0
-            for t in target_tokens:
-                if t in cand["stem"] or t in rel_low:
-                    score += 0.45
-                elif t in sym_low:
-                    score += 0.35
-                elif t in head_low:
-                    score += 0.15
-            cand["score"] = round(min(1.5, score), 3)
-            if cand["score"] >= 0.45:
-                discovered_refs.update(cand["imports"][:8])
-        if not discovered_refs or discovered_refs.issubset(target_tokens):
-            break
-        target_tokens.update(discovered_refs)
+            # Default ranking favors key entrypoints & lean config files
+            cand["score"] = (
+                1.0
+                if cand["stem"] in ("main", "app", "index", "server", "cli", "readme")
+                else 0.4
+            )
+    else:
+        target_tokens = set(q_tokens)
+        delta_pairs: Tuple[Tuple[str, str], ...] = tuple(
+            (t, t[:3] if len(t) >= 3 else "") for t in target_tokens
+        )
+        n_cands = len(candidates)
+        raw_scores = [0] * n_cands
+        imports_collected = [False] * n_cands
+        max_iter = max(1, min(3, int(max_cycles)))
+        for _cycle in range(max_iter):
+            discovered_refs: set[str] = set()
+            for idx_c, cand in enumerate(candidates):
+                score_int = raw_scores[idx_c]
+                if score_int < 150:
+                    rel_low = cand["rel_low"]
+                    sym_low = cand["sym_low"]
+                    head_low = cand["head_low"]
+                    head_tri = cand["head_trigrams"]
+                    for t, tri in delta_pairs:
+                        if t in rel_low:
+                            score_int += 45
+                        elif sym_low and t in sym_low:
+                            score_int += 35
+                        elif (not tri or tri in head_tri) and t in head_low:
+                            score_int += 15
+                        if score_int >= 150:
+                            score_int = 150
+                            break
+                    raw_scores[idx_c] = score_int
+                if score_int >= 45 and not imports_collected[idx_c]:
+                    imports_collected[idx_c] = True
+                    discovered_refs.update(cand["imports"][:8])
+            new_refs = discovered_refs - target_tokens
+            if not new_refs:
+                break
+            target_tokens.update(new_refs)
+            delta_pairs = tuple((t, t[:3] if len(t) >= 3 else "") for t in new_refs)
+        for cand, score_int in zip(candidates, raw_scores):
+            cand["score"] = score_int / 100.0
 
     candidates.sort(key=lambda c: (-float(c["score"]), c["text_len"], c["rel"]))
 

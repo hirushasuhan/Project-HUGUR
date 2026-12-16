@@ -340,6 +340,66 @@ class TestWorkspaceCandidateIndexCache(unittest.TestCase):
                 t.join()
             self.assertEqual(errors, [])
 
+    def test_warm_turn_zero_walk_and_scandir_and_subdir_invalidation(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td)
+            pkg = ws / "pkg"
+            pkg.mkdir()
+            (ws / "main.py").write_text(
+                "from pkg.worker import run_worker\ndef entry():\n    return run_worker()\n",
+                encoding="utf-8",
+            )
+            (pkg / "worker.py").write_text(
+                "def run_worker():\n    return 'ok'\n", encoding="utf-8"
+            )
+
+            # Cold turn populates both candidate cache and workspace tree snapshot cache.
+            ctx1 = context_engine.iterative_retrieve_workspace_context(
+                ws, query="run_worker entry", max_chars=4000
+            )
+            self.assertIn("main.py", ctx1)
+            self.assertIn("pkg/worker.py", ctx1)
+            self.assertGreater(len(context_engine._WORKSPACE_CANDIDATE_CACHE), 0)
+            self.assertGreater(len(context_engine._WORKSPACE_TREE_CACHE), 0)
+
+            # Warm turn must execute 0 os.walk, 0 os.scandir, and 0 read_bytes calls.
+            with (
+                mock.patch.object(os, "walk", side_effect=os.walk) as mock_walk,
+                mock.patch.object(
+                    os, "scandir", side_effect=os.scandir
+                ) as mock_scandir,
+                mock.patch.object(
+                    Path, "read_bytes", side_effect=Path.read_bytes
+                ) as mock_read,
+            ):
+                ctx2 = context_engine.iterative_retrieve_workspace_context(
+                    ws, query="run_worker entry", max_chars=4000
+                )
+
+            self.assertEqual(mock_walk.call_count, 0)
+            self.assertEqual(mock_scandir.call_count, 0)
+            self.assertEqual(mock_read.call_count, 0)
+            self.assertEqual(_normalize_nonces(ctx1), _normalize_nonces(ctx2))
+
+            # Adding a new file in a subdirectory must invalidate the tree snapshot immediately.
+            new_file = pkg / "metrics_collector.py"
+            new_file.write_text(
+                "def collect_metrics():\n    return {'latency_ms': 1}\n",
+                encoding="utf-8",
+            )
+            st_pkg = os.lstat(pkg)
+            os.utime(pkg, ns=(st_pkg.st_atime_ns, st_pkg.st_mtime_ns + 1_000_000_000))
+
+            ctx3 = context_engine.iterative_retrieve_workspace_context(
+                ws, query="collect_metrics", max_chars=4000
+            )
+            self.assertIn("pkg/metrics_collector.py", ctx3)
+
+            # clear_workspace_context_cache must clear both candidate and tree snapshot caches.
+            context_engine.clear_workspace_context_cache()
+            self.assertEqual(len(context_engine._WORKSPACE_CANDIDATE_CACHE), 0)
+            self.assertEqual(len(context_engine._WORKSPACE_TREE_CACHE), 0)
+
 
 if __name__ == "__main__":
     unittest.main()
