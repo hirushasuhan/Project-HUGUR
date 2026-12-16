@@ -1266,6 +1266,9 @@ import sys
 import os
 import json
 
+_ipc_out = sys.stdout
+sys.stdout = sys.stderr
+
 scratch_dir = os.path.dirname(os.path.abspath(__file__))
 if scratch_dir not in sys.path:
     sys.path.insert(0, scratch_dir)
@@ -1281,14 +1284,23 @@ except BaseException as e:
     import_error = f"{type(e).__name__}: {e}"
 
 symbols = []
+callable_symbols = []
 if solution is not None:
     symbols = [s for s in dir(solution) if not s.startswith("_")]
+    for s in symbols:
+        try:
+            if callable(getattr(solution, s)):
+                callable_symbols.append(s)
+        except BaseException:
+            pass
 
-print(json.dumps({
+_ipc_out.write(json.dumps({
     "status": "ready" if import_error is None else "import_error",
     "error": import_error,
-    "symbols": symbols
-}), flush=True)
+    "symbols": symbols,
+    "callable_symbols": callable_symbols,
+}) + "\\n")
+_ipc_out.flush()
 
 while True:
     line = sys.stdin.readline()
@@ -1297,7 +1309,8 @@ while True:
     try:
         req = json.loads(line)
     except Exception as e:
-        print(json.dumps({"status": "error", "error_type": "ValueError", "error": f"Invalid JSON: {e}"}), flush=True)
+        _ipc_out.write(json.dumps({"status": "error", "error_type": "ValueError", "error": f"Invalid JSON: {e}"}) + "\\n")
+        _ipc_out.flush()
         continue
 
     op = req.get("op")
@@ -1335,7 +1348,8 @@ while True:
                         }
                 except BaseException as ex:
                     resp = {"status": "error", "error_type": type(ex).__name__, "error": str(ex)}
-        print(json.dumps(resp), flush=True)
+        _ipc_out.write(json.dumps(resp) + "\\n")
+        _ipc_out.flush()
     elif op == "getattr":
         attr_name = req.get("name")
         if solution is None:
@@ -1352,7 +1366,8 @@ while True:
                     resp = {"status": "ok", "value": enc_val}
                 except Exception as e:
                     resp = {"status": "error", "error_type": "TypeError", "error": f"Attribute '{attr_name}' cannot be serialized: {e}"}
-        print(json.dumps(resp), flush=True)
+        _ipc_out.write(json.dumps(resp) + "\\n")
+        _ipc_out.flush()
     elif op == "exit":
         break
 '''
@@ -1438,8 +1453,25 @@ worker_proc = subprocess.Popen(
     creationflags=(0x08000000 if sys.platform == "win32" else 0),
 )
 
+def _drain_worker_stderr(pipe):
+    try:
+        while pipe.read(4096):
+            pass
+    except Exception:
+        pass
+    finally:
+        try:
+            pipe.close()
+        except Exception:
+            pass
+
+if worker_proc.stderr is not None:
+    import threading
+    threading.Thread(target=_drain_worker_stderr, args=(worker_proc.stderr,), daemon=True).start()
+
 handshake_line = worker_proc.stdout.readline()
 worker_symbols = []
+worker_callable_symbols = []
 worker_ready = False
 worker_init_error = None
 
@@ -1449,6 +1481,7 @@ if handshake_line:
         if hs.get("status") == "ready":
             worker_ready = True
             worker_symbols = hs.get("symbols", [])
+            worker_callable_symbols = hs.get("callable_symbols", worker_symbols)
         else:
             worker_init_error = hs.get("error")
     except Exception as e:
@@ -1540,7 +1573,7 @@ sol_mod.__file__ = os.path.abspath("solution.py")
 sol_mod.__package__ = ""
 sol_mod.__path__ = None
 sol_mod.__all__ = list(worker_symbols)
-for sym in worker_symbols:
+for sym in worker_callable_symbols:
     setattr(sol_mod, sym, _make_proxy_callable(sym))
 
 sys.modules["solution"] = sol_mod
