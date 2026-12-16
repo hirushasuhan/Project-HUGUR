@@ -27,33 +27,46 @@ _WIN32_CREATE_BREAKAWAY_FROM_JOB = 0x01000000
 _WIN32_CREATE_NEW_PROCESS_GROUP = 0x00000200
 _MAX_U32 = 4294967295
 
-try:
-    from research.subprocess_win32 import no_window_kwargs
-except ImportError:
+
+def no_window_kwargs(
+    kwargs: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Lazily delegate to ``research.subprocess_win32.no_window_kwargs``.
+
+    Deferred import keeps cold startup of ``desktop.bridge_server`` free of
+    eager ``research.*`` imports while retaining a standalone fallback when
+    ``apply_pending_update.py`` runs outside the repository tree.
+    """
     try:
-        from subprocess_win32 import no_window_kwargs  # type: ignore[no-redef]
+        from research.subprocess_win32 import no_window_kwargs as _impl
     except ImportError:
-        # Standalone fallback when apply_pending_update.py runs outside the repo tree.
-        def no_window_kwargs(
-            kwargs: Optional[Dict[str, Any]] = None,
-        ) -> Dict[str, Any]:
-            out: Dict[str, Any] = dict(kwargs or {})
-            if sys.platform != "win32":
+        try:
+            from subprocess_win32 import no_window_kwargs as _impl  # type: ignore[no-redef]
+        except ImportError:
+            # Standalone fallback when apply_pending_update.py runs outside the repo tree.
+            def no_window_kwargs(
+                inner_kwargs: Optional[Dict[str, Any]] = None,
+            ) -> Dict[str, Any]:
+                out: Dict[str, Any] = dict(inner_kwargs or {})
+                if sys.platform != "win32":
+                    return out
+                flags = int(out.get("creationflags") or 0)
+                if flags & getattr(subprocess, "CREATE_NEW_CONSOLE", 0x00000010):
+                    return out
+                out["creationflags"] = flags | getattr(
+                    subprocess, "CREATE_NO_WINDOW", 0x08000000
+                )
+                if "startupinfo" not in out or out["startupinfo"] is None:
+                    startupinfo_cls = getattr(subprocess, "STARTUPINFO", None)
+                    if startupinfo_cls is not None:
+                        si = startupinfo_cls()
+                        si.dwFlags |= getattr(subprocess, "STARTF_USESHOWWINDOW", 1)
+                        si.wShowWindow = getattr(subprocess, "SW_HIDE", 0)
+                        out["startupinfo"] = si
                 return out
-            flags = int(out.get("creationflags") or 0)
-            if flags & getattr(subprocess, "CREATE_NEW_CONSOLE", 0x00000010):
-                return out
-            out["creationflags"] = flags | getattr(
-                subprocess, "CREATE_NO_WINDOW", 0x08000000
-            )
-            if "startupinfo" not in out or out["startupinfo"] is None:
-                startupinfo_cls = getattr(subprocess, "STARTUPINFO", None)
-                if startupinfo_cls is not None:
-                    si = startupinfo_cls()
-                    si.dwFlags |= getattr(subprocess, "STARTF_USESHOWWINDOW", 1)
-                    si.wShowWindow = getattr(subprocess, "SW_HIDE", 0)
-                    out["startupinfo"] = si
-            return out
+
+            _impl = no_window_kwargs
+    return _impl(kwargs)
 
 
 _PRERELEASE_IDENT_RE = r"(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
