@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -21,6 +22,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "windows-ci.yml"
+DESKTOP_WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "desktop-ci.yml"
 RULESET_PATH = REPO_ROOT / ".github" / "rulesets" / "master-ci-gate.json"
 PR_TEMPLATE_PATH = REPO_ROOT / ".github" / "PULL_REQUEST_TEMPLATE.md"
 CONTRIBUTING_PATH = REPO_ROOT / "CONTRIBUTING.md"
@@ -32,6 +34,13 @@ REQUIRED_UPSTREAM_JOBS = (
     "rust-core",
     "linux-portability",
     "packaging-ci",
+)
+
+DESKTOP_UPSTREAM_JOBS = (
+    "changes",
+    "desktop-build",
+    "desktop-checks",
+    "desktop-frontend-and-config",
 )
 
 
@@ -80,6 +89,38 @@ def extract_ci_gate_python_script(workflow_text: str) -> str:
     if not m:
         raise AssertionError("Could not locate python3 heredoc inside ci-gate job")
     return textwrap.dedent(m.group(1))
+
+
+def extract_desktop_ci_gate_bash_script(workflow_text: str) -> str:
+    """Extract the inline bash script executed by the `desktop-ci-gate` job."""
+    block = extract_job_block(workflow_text, "desktop-ci-gate")
+    lines = block.splitlines()
+    run_idx = None
+    run_indent = 0
+    for idx, line in enumerate(lines):
+        m = re.match(r"^(\s+)run:\s*\|\s*$", line)
+        if m:
+            run_idx = idx
+            run_indent = len(m.group(1))
+            break
+    if run_idx is None:
+        raise AssertionError(
+            "Could not locate `run: |` block inside desktop-ci-gate job"
+        )
+
+    script_lines: list[str] = []
+    for line in lines[run_idx + 1 :]:
+        if line.strip() == "":
+            script_lines.append("")
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        if indent <= run_indent:
+            break
+        script_lines.append(line)
+    script = textwrap.dedent("\n".join(script_lines)).strip()
+    if not script:
+        raise AssertionError("Extracted empty bash script from desktop-ci-gate job")
+    return script
 
 
 class TestCiGateWorkflow(unittest.TestCase):
@@ -212,9 +253,147 @@ class TestCiGateWorkflow(unittest.TestCase):
                 )
 
 
+class TestDesktopCiGateWorkflow(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.workflow_text = DESKTOP_WORKFLOW_PATH.read_text(encoding="utf-8")
+        cls.gate_block = extract_job_block(cls.workflow_text, "desktop-ci-gate")
+        cls.gate_script = extract_desktop_ci_gate_bash_script(cls.workflow_text)
+        cls.bash_bin = shutil.which("bash") or "bash"
+
+    def _run_desktop_gate(
+        self,
+        *,
+        changes_result: str = "success",
+        desktop_changed: str = "true",
+        build_result: str = "success",
+        checks_result: str = "success",
+        frontend_result: str = "success",
+    ) -> subprocess.CompletedProcess[str]:
+        env = dict(os.environ)
+        env["CHANGES_RESULT"] = changes_result
+        env["DESKTOP_CHANGED"] = desktop_changed
+        env["BUILD_RESULT"] = build_result
+        env["CHECKS_RESULT"] = checks_result
+        env["FRONTEND_RESULT"] = frontend_result
+        return subprocess.run(
+            [self.bash_bin, "-c", self.gate_script],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def test_desktop_ci_gate_job_definition_and_needs(self) -> None:
+        self.assertIn("name: Desktop CI Gate", self.gate_block)
+        self.assertIn("runs-on: ubuntu-latest", self.gate_block)
+        self.assertIn("if: always()", self.gate_block)
+        self.assertNotIn("actions/checkout", self.gate_block)
+
+        needs_match = re.search(
+            r"^[ \t]+needs:[ \t]*\n(?P<items>(?:[ \t]+-[ \t]+[A-Za-z0-9_-]+[ \t]*\n?)+)",
+            self.gate_block,
+            flags=re.MULTILINE,
+        )
+        self.assertIsNotNone(needs_match, "desktop-ci-gate must declare a needs list")
+        declared_needs = re.findall(
+            r"^[ \t]+-[ \t]+([A-Za-z0-9_-]+)",
+            needs_match.group("items"),
+            flags=re.MULTILINE,
+        )
+
+        for job in DESKTOP_UPSTREAM_JOBS:
+            self.assertIn(job, declared_needs)
+
+        all_non_gate_jobs = [
+            j
+            for j in extract_top_level_jobs(self.workflow_text)
+            if j != "desktop-ci-gate"
+        ]
+        self.assertEqual(set(declared_needs), set(all_non_gate_jobs))
+
+    def test_desktop_ci_gate_positive_control_desktop_changed_all_success(self) -> None:
+        proc = self._run_desktop_gate(
+            changes_result="success",
+            desktop_changed="true",
+            build_result="success",
+            checks_result="success",
+            frontend_result="success",
+        )
+        self.assertEqual(
+            proc.returncode,
+            0,
+            f"Expected pass, got stderr={proc.stderr!r} stdout={proc.stdout!r}",
+        )
+        self.assertIn("All desktop verification jobs succeeded.", proc.stdout)
+
+    def test_desktop_ci_gate_positive_control_non_desktop_change_skips_cleanly(
+        self,
+    ) -> None:
+        proc = self._run_desktop_gate(
+            changes_result="success",
+            desktop_changed="false",
+            build_result="skipped",
+            checks_result="skipped",
+            frontend_result="skipped",
+        )
+        self.assertEqual(
+            proc.returncode,
+            0,
+            f"Expected pass when DESKTOP_CHANGED=false, got stderr={proc.stderr!r} stdout={proc.stdout!r}",
+        )
+        self.assertIn(
+            "No desktop paths modified; heavy desktop verification skipped.",
+            proc.stdout,
+        )
+
+    def test_desktop_ci_gate_negative_controls_fail_closed(self) -> None:
+        for bad_changes in ("failure", "cancelled", "skipped", ""):
+            for desktop_changed in ("true", "false"):
+                with self.subTest(
+                    changes_result=bad_changes, desktop_changed=desktop_changed
+                ):
+                    proc = self._run_desktop_gate(
+                        changes_result=bad_changes,
+                        desktop_changed=desktop_changed,
+                        build_result="success",
+                        checks_result="success",
+                        frontend_result="success",
+                    )
+                    self.assertNotEqual(
+                        proc.returncode,
+                        0,
+                        f"Desktop CI Gate must fail closed when changes={bad_changes!r}",
+                    )
+                    self.assertIn("changes job did not succeed", proc.stdout)
+
+        for field in ("build_result", "checks_result", "frontend_result"):
+            for bad_result in ("failure", "cancelled", "skipped", ""):
+                with self.subTest(field=field, bad_result=bad_result):
+                    kwargs = {
+                        "changes_result": "success",
+                        "desktop_changed": "true",
+                        "build_result": "success",
+                        "checks_result": "success",
+                        "frontend_result": "success",
+                    }
+                    kwargs[field] = bad_result
+                    proc = self._run_desktop_gate(**kwargs)
+                    self.assertNotEqual(
+                        proc.returncode,
+                        0,
+                        f"Desktop CI Gate must fail closed when {field}={bad_result!r}",
+                    )
+                    self.assertIn(
+                        "One or more desktop verification jobs failed.", proc.stdout
+                    )
+
+
 class TestMasterRulesetAndDocs(unittest.TestCase):
     def test_ruleset_json_configuration(self) -> None:
         data = json.loads(RULESET_PATH.read_text(encoding="utf-8"))
+        self.assertIn("ci-gate", data["name"])
+        self.assertIn("Desktop CI Gate", data["name"])
         self.assertEqual(data["target"], "branch")
         self.assertEqual(data["enforcement"], "active")
         includes = set(data["conditions"]["ref_name"]["include"])
@@ -231,13 +410,14 @@ class TestMasterRulesetAndDocs(unittest.TestCase):
         status_params = rules_by_type["required_status_checks"]["parameters"]
         self.assertTrue(status_params["strict_required_status_checks_policy"])
         contexts = [c["context"] for c in status_params["required_status_checks"]]
-        self.assertEqual(contexts, ["ci-gate"])
+        self.assertEqual(contexts, ["ci-gate", "Desktop CI Gate"])
 
     def test_documentation_lists_ci_gate_and_all_four_jobs(self) -> None:
         for path in (CONTRIBUTING_PATH, DOD_PATH, FREEZE_PATH, PR_TEMPLATE_PATH):
             with self.subTest(doc=path.relative_to(REPO_ROOT).as_posix()):
                 content = path.read_text(encoding="utf-8")
                 self.assertIn("ci-gate", content)
+                self.assertIn("Desktop CI Gate", content)
                 for job in REQUIRED_UPSTREAM_JOBS:
                     self.assertIn(job, content)
 

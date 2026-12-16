@@ -1,5 +1,5 @@
 {
-  "name": "Protect master and build-stage with ci-gate",
+  "name": "Protect master and build-stage with ci-gate and Desktop CI Gate",
   "target": "branch",
   "enforcement": "active",
   "conditions": {
@@ -37,6 +37,9 @@
         "required_status_checks": [
           {
             "context": "ci-gate"
+          },
+          {
+            "context": "Desktop CI Gate"
           }
         ]
       }

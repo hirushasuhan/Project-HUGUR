@@ -15,7 +15,7 @@ Purpose: reduce review round trips without lowering quality. A milestone report 
 
 ## 3. Both platforms or an explicit statement
 - Windows and Linux both run, or the report states which one was not run and why. CI that exists but has not been seen green is reported as "not seen".
-- For merges to `master` and `build-stage`, the enforced pre-merge gate is the `ci-gate` aggregator check in `.github/workflows/windows-ci.yml`, which passes only when all four underlying jobs (`python-research`, `rust-core`, `linux-portability`, and `packaging-ci`) finish with `success`.
+- For merges to `master` and `build-stage`, the enforced pre-merge gates are the `ci-gate` aggregator check in `.github/workflows/windows-ci.yml` (passing only when `python-research`, `rust-core`, `linux-portability`, and `packaging-ci` finish with `success`) and the `Desktop CI Gate` aggregator check in `.github/workflows/desktop-ci.yml` (enforcing `desktop-build`, `desktop-checks`, and `desktop-frontend-and-config` when desktop paths change, and passing cleanly when skipped on non-desktop changes).
 
 ## 4. Secrets and trust boundaries
 - No secret, nonce or key in `argv`, in a world-readable file, or in a path the untrusted code can read or write.
@@ -28,7 +28,7 @@ Purpose: reduce review round trips without lowering quality. A milestone report 
 
 ## 6. Quality gates before submitting
 - `python -m unittest discover -s tests` passes, the claims lint passes, Rust `cargo test` and `cargo clippy -- -D warnings` pass when `core/` changed.
-- Pull requests targeting `master` or `build-stage` must pass the enforced `ci-gate` status check (covering `python-research`, `rust-core`, `linux-portability`, and `packaging-ci`) on a branch that is up to date with the base branch head under the repository ruleset (`.github/rulesets/master-ci-gate.json`).
+- Pull requests targeting `master` or `build-stage` must pass both enforced status checks — `ci-gate` (covering `python-research`, `rust-core`, `linux-portability`, and `packaging-ci`) and `Desktop CI Gate` (covering `changes`, `desktop-build`, `desktop-checks`, and `desktop-frontend-and-config`) — on a branch that is up to date with the base branch head under the repository ruleset (`.github/rulesets/master-ci-gate.json`).
 - Public text makes no absolute security claims that a test cannot falsify; state what was tested and against which cases (see the claims lint).
 - New code has tests for failure paths: malformed input, timeout, oversize, path escape, injection text, low RAM.
 
