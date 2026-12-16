@@ -1266,6 +1266,9 @@ import sys
 import os
 import json
 
+_ipc_out = sys.stdout
+sys.stdout = sys.stderr
+
 scratch_dir = os.path.dirname(os.path.abspath(__file__))
 if scratch_dir not in sys.path:
     sys.path.insert(0, scratch_dir)
@@ -1281,14 +1284,23 @@ except BaseException as e:
     import_error = f"{type(e).__name__}: {e}"
 
 symbols = []
+callable_symbols = []
 if solution is not None:
     symbols = [s for s in dir(solution) if not s.startswith("_")]
+    for s in symbols:
+        try:
+            if callable(getattr(solution, s)):
+                callable_symbols.append(s)
+        except BaseException:
+            pass
 
-print(json.dumps({
+_ipc_out.write(json.dumps({
     "status": "ready" if import_error is None else "import_error",
     "error": import_error,
-    "symbols": symbols
-}), flush=True)
+    "symbols": symbols,
+    "callable_symbols": callable_symbols,
+}) + "\\n")
+_ipc_out.flush()
 
 while True:
     line = sys.stdin.readline()
@@ -1297,7 +1309,8 @@ while True:
     try:
         req = json.loads(line)
     except Exception as e:
-        print(json.dumps({"status": "error", "error_type": "ValueError", "error": f"Invalid JSON: {e}"}), flush=True)
+        _ipc_out.write(json.dumps({"status": "error", "error_type": "ValueError", "error": f"Invalid JSON: {e}"}) + "\\n")
+        _ipc_out.flush()
         continue
 
     op = req.get("op")
@@ -1335,7 +1348,8 @@ while True:
                         }
                 except BaseException as ex:
                     resp = {"status": "error", "error_type": type(ex).__name__, "error": str(ex)}
-        print(json.dumps(resp), flush=True)
+        _ipc_out.write(json.dumps(resp) + "\\n")
+        _ipc_out.flush()
     elif op == "getattr":
         attr_name = req.get("name")
         if solution is None:
@@ -1352,7 +1366,8 @@ while True:
                     resp = {"status": "ok", "value": enc_val}
                 except Exception as e:
                     resp = {"status": "error", "error_type": "TypeError", "error": f"Attribute '{attr_name}' cannot be serialized: {e}"}
-        print(json.dumps(resp), flush=True)
+        _ipc_out.write(json.dumps(resp) + "\\n")
+        _ipc_out.flush()
     elif op == "exit":
         break
 '''
@@ -1438,8 +1453,25 @@ worker_proc = subprocess.Popen(
     creationflags=(0x08000000 if sys.platform == "win32" else 0),
 )
 
+def _drain_worker_stderr(pipe):
+    try:
+        while pipe.read(4096):
+            pass
+    except Exception:
+        pass
+    finally:
+        try:
+            pipe.close()
+        except Exception:
+            pass
+
+if worker_proc.stderr is not None:
+    import threading
+    threading.Thread(target=_drain_worker_stderr, args=(worker_proc.stderr,), daemon=True).start()
+
 handshake_line = worker_proc.stdout.readline()
 worker_symbols = []
+worker_callable_symbols = []
 worker_ready = False
 worker_init_error = None
 
@@ -1449,6 +1481,7 @@ if handshake_line:
         if hs.get("status") == "ready":
             worker_ready = True
             worker_symbols = hs.get("symbols", [])
+            worker_callable_symbols = hs.get("callable_symbols", worker_symbols)
         else:
             worker_init_error = hs.get("error")
     except Exception as e:
@@ -1540,7 +1573,7 @@ sol_mod.__file__ = os.path.abspath("solution.py")
 sol_mod.__package__ = ""
 sol_mod.__path__ = None
 sol_mod.__all__ = list(worker_symbols)
-for sym in worker_symbols:
+for sym in worker_callable_symbols:
     setattr(sol_mod, sym, _make_proxy_callable(sym))
 
 sys.modules["solution"] = sol_mod
@@ -2145,17 +2178,16 @@ def sanitize_untrusted_diagnostics(test_result: TestExecutionResult, max_chars: 
     )
 
 
-def stage_artifacts(
+def _stage_single_file_atomic(
     out_dir: str,
-    solution_code: str,
-    test_code: str,
+    filename: str,
+    content: str,
     overwrite: bool = False,
-) -> Tuple[str, str]:
+) -> str:
     """
-    Race-free safe staging of verified artifacts (M2b Section 3.7 / ADR-011 v2.1).
-    - Strictly rejects symlinks in out_dir and destination files.
-    - Rejects directories matching target filenames.
-    - Uses fixed filenames: solution.py and test_solution.py.
+    Shared race-free atomic file staging helper (ADR-011 v2.1).
+    - Strictly rejects symlinks in out_dir and destination file.
+    - Rejects directories matching target filename.
     - If overwrite is False: uses atomic os.O_CREAT | os.O_EXCL to prevent collisions.
     - If overwrite is True: writes to temporary file, fsyncs, and atomically replaces via os.replace.
     """
@@ -2167,88 +2199,15 @@ def stage_artifacts(
 
     os.makedirs(abs_out, exist_ok=True)
 
-    sol_dest = os.path.join(abs_out, "solution.py")
-    test_dest = os.path.join(abs_out, "test_solution.py")
+    dest_path = os.path.join(abs_out, filename)
 
-    files_to_stage = [
-        (sol_dest, solution_code, "solution.py"),
-        (test_dest, test_code, "test_solution.py"),
-    ]
-
-    for dest_path, content, label in files_to_stage:
-        # Check destination is not an existing directory
-        if os.path.isdir(dest_path):
-            raise IsADirectoryError(f"Target destination is a directory, not a regular file: {dest_path}")
-
-        # Reject symlink destination both with and without overwrite
-        if os.path.islink(dest_path):
-            raise ValueError(f"Symlink destination rejected: {dest_path}")
-
-        if not overwrite:
-            flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
-            try:
-                fd = os.open(dest_path, flags, 0o644)
-                with os.fdopen(fd, "w", encoding="utf-8") as f:
-                    f.write(content)
-                    f.flush()
-                    os.fsync(f.fileno())
-            except FileExistsError:
-                raise FileExistsError(
-                    f"Refusing to overwrite existing file '{dest_path}'. Use --overwrite to replace."
-                )
-        else:
-            # Atomic replace via temporary file in target directory
-            tmp_path = os.path.join(abs_out, f".{label}.tmp.{uuid.uuid4().hex}")
-            try:
-                flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
-                fd = os.open(tmp_path, flags, 0o644)
-                with os.fdopen(fd, "w", encoding="utf-8") as f:
-                    f.write(content)
-                    f.flush()
-                    os.fsync(f.fileno())
-                os.replace(tmp_path, dest_path)
-            finally:
-                if os.path.exists(tmp_path):
-                    try:
-                        os.remove(tmp_path)
-                    except Exception:
-                        pass
-
-    return sol_dest, test_dest
-
-
-def stage_unverified_artifact(
-    out_dir: str,
-    solution_code: str,
-    rejection_reason: str,
-    overwrite: bool = False,
-) -> str:
-    """
-    Race-free safe staging of an unverified candidate solution when `--allow-unverified` is enabled.
-    - Writes exclusively to `solution.unverified.py` (never `solution.py`).
-    - Prepends an explicit `# [UNVERIFIED]` header documenting why the gate rejected the candidate.
-    - Enforces symlink rejection, directory checks, and atomic O_CREAT|O_EXCL or os.replace.
-    """
-    abs_out = os.path.abspath(out_dir)
-
-    if os.path.islink(abs_out):
-        raise ValueError(f"Symlinks strictly rejected in staging target: {abs_out}")
-
-    os.makedirs(abs_out, exist_ok=True)
-
-    dest_path = os.path.join(abs_out, "solution.unverified.py")
+    # Check destination is not an existing directory
     if os.path.isdir(dest_path):
         raise IsADirectoryError(f"Target destination is a directory, not a regular file: {dest_path}")
 
+    # Reject symlink destination both with and without overwrite
     if os.path.islink(dest_path):
         raise ValueError(f"Symlink destination rejected: {dest_path}")
-
-    clean_reason = "".join(ch for ch in str(rejection_reason) if 32 <= ord(ch) <= 126)
-    header = (
-        f"# [UNVERIFIED] Rejected by HUGUR verification gate: {clean_reason}\n"
-        "# WARNING: This candidate solution did NOT pass verification. Inspect before use.\n\n"
-    )
-    content = header + solution_code.lstrip()
 
     if not overwrite:
         flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
@@ -2263,7 +2222,8 @@ def stage_unverified_artifact(
                 f"Refusing to overwrite existing file '{dest_path}'. Use --overwrite to replace."
             )
     else:
-        tmp_path = os.path.join(abs_out, f".solution.unverified.py.tmp.{uuid.uuid4().hex}")
+        # Atomic replace via temporary file in target directory
+        tmp_path = os.path.join(abs_out, f".{filename}.tmp.{uuid.uuid4().hex}")
         try:
             flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
             fd = os.open(tmp_path, flags, 0o644)
@@ -2280,4 +2240,44 @@ def stage_unverified_artifact(
                     pass
 
     return dest_path
+
+
+def stage_artifacts(
+    out_dir: str,
+    solution_code: str,
+    test_code: str,
+    overwrite: bool = False,
+) -> Tuple[str, str]:
+    """
+    Race-free safe staging of verified artifacts (M2b Section 3.7 / ADR-011 v2.1).
+    - Strictly rejects symlinks in out_dir and destination files.
+    - Rejects directories matching target filenames.
+    - Uses fixed filenames: solution.py and test_solution.py.
+    - If overwrite is False: uses atomic os.O_CREAT | os.O_EXCL to prevent collisions.
+    - If overwrite is True: writes to temporary file, fsyncs, and atomically replaces via os.replace.
+    """
+    sol_dest = _stage_single_file_atomic(out_dir, "solution.py", solution_code, overwrite=overwrite)
+    test_dest = _stage_single_file_atomic(out_dir, "test_solution.py", test_code, overwrite=overwrite)
+    return sol_dest, test_dest
+
+
+def stage_unverified_artifact(
+    out_dir: str,
+    solution_code: str,
+    rejection_reason: str,
+    overwrite: bool = False,
+) -> str:
+    """
+    Race-free safe staging of an unverified candidate solution when `--allow-unverified` is enabled.
+    - Writes exclusively to `solution.unverified.py` (never `solution.py`).
+    - Prepends an explicit `# [UNVERIFIED]` header documenting why the gate rejected the candidate.
+    - Enforces symlink rejection, directory checks, and atomic O_CREAT|O_EXCL or os.replace.
+    """
+    clean_reason = "".join(ch for ch in str(rejection_reason) if 32 <= ord(ch) <= 126)
+    header = (
+        f"# [UNVERIFIED] Rejected by HUGUR verification gate: {clean_reason}\n"
+        "# WARNING: This candidate solution did NOT pass verification. Inspect before use.\n\n"
+    )
+    content = header + solution_code.lstrip()
+    return _stage_single_file_atomic(out_dir, "solution.unverified.py", content, overwrite=overwrite)
 
