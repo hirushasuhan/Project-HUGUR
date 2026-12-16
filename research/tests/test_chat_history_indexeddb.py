@@ -1,0 +1,696 @@
+"""Regression tests and benchmarks for IndexedDB chat history persistence (desktop/ui/app.js).
+
+Verifies:
+1. Static regression guard: saveChatSessions must not revert to full-array
+   localStorage.setItem("pai_chat_sessions", ...).
+2. One-time idempotent migration from legacy pai_chat_sessions into hugur_chat_db
+   (session_meta + session_messages), preserving pai_active_chat_session_id and
+   deleting pai_chat_sessions only after transaction completion.
+3. Startup hydration at 50 and 100 sessions reads only session_meta + 1 active
+   session from session_messages.
+4. Lazy-loading and in-memory caching on switchChatSession.
+5. 250 ms debounce coalescing for rapid OpenUI onStateUpdate and multi-write turns.
+6. Immediate flush on pagehide, beforeunload, deleteChatSession, and clearAllChatSessions.
+7. Deletion of both session_meta and session_messages records and clearing both stores.
+8. Preservation of all message fields (thinking, factcheck, grounding, teamData,
+   visual_data, pending_confirmation, openui_state, DAG turn metadata).
+9. Error surfacing via showToast and graceful fallback when IndexedDB is unavailable.
+10. Before-and-after main-thread persistence benchmark at 5, 20, 50, and 100 sessions.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import subprocess
+import unittest
+from pathlib import Path
+
+RESEARCH_DIR = Path(__file__).resolve().parent.parent
+REPO_ROOT = RESEARCH_DIR.parent
+APP_JS_PATH = REPO_ROOT / "desktop" / "ui" / "app.js"
+
+
+def _find_node() -> str | None:
+    return shutil.which("node")
+
+
+_NODE_HARNESS = r"""
+const fs = require("fs");
+const vm = require("vm");
+const { performance } = require("perf_hooks");
+
+const appJsPath = process.argv[1];
+const src = fs.readFileSync(appJsPath, "utf8");
+
+function extractBlock(startMarker, endMarker) {
+  const startIdx = src.indexOf(startMarker);
+  if (startIdx === -1) throw new Error("Missing startMarker: " + startMarker);
+  const endIdx = src.indexOf(endMarker, startIdx);
+  if (endIdx === -1) throw new Error("Missing endMarker: " + endMarker);
+  return src.slice(startIdx, endIdx);
+}
+
+const storageAndInitBlock = extractBlock(
+  "// Chat History & Saved Conversation Sessions Engine (IndexedDB: hugur_chat_db)",
+  "// ConversationDAG: Branch Drawer, Version Switcher & Non-Destructive Actions"
+);
+
+const createSessionBlock = extractBlock(
+  "function createNewChatSession(render = true) {",
+  "function loadSessionMessages(session) {"
+);
+
+const switchDeleteSaveBlock = extractBlock(
+  "async function switchChatSession(id) {",
+  "function showSystemNotification(title, body) {"
+);
+
+const saveTurnBlock = extractBlock(
+  "function saveTurnToSessionById(sessionId, userRecord, assistantRecord) {",
+  "function isSessionGenerating(sessionId) {"
+);
+
+function createMockLocalStorage(initial = {}) {
+  const map = new Map(Object.entries(initial));
+  const ops = { setItem: [], removeItem: [], getItem: [] };
+  return {
+    _map: map,
+    _ops: ops,
+    getItem(k) {
+      ops.getItem.push(k);
+      return map.has(k) ? map.get(k) : null;
+    },
+    setItem(k, v) {
+      ops.setItem.push({ key: k, value: String(v) });
+      map.set(k, String(v));
+    },
+    removeItem(k) {
+      ops.removeItem.push(k);
+      map.delete(k);
+    },
+    clear() {
+      map.clear();
+    },
+  };
+}
+
+function createMockIndexedDB(options = {}) {
+  const databases = new Map();
+  const stats = {
+    openCount: 0,
+    metaGetAllCount: 0,
+    msgGetCount: 0,
+    metaPutCount: 0,
+    msgPutCount: 0,
+    metaDeleteCount: 0,
+    msgDeleteCount: 0,
+    clearCount: 0,
+    writeTxCount: 0,
+  };
+  const cfg = {
+    failOpen: !!options.failOpen,
+    failNextWriteTx: false,
+    failWriteError: new Error("QuotaExceededError: simulated IDB write failure"),
+  };
+
+  function cloneValue(val) {
+    return val === undefined ? undefined : JSON.parse(JSON.stringify(val));
+  }
+
+  function makeDb(name) {
+    if (!databases.has(name)) {
+      databases.set(name, {
+        stores: new Map(),
+      });
+    }
+    const dbState = databases.get(name);
+    const dbObj = {
+      name,
+      objectStoreNames: {
+        contains(storeName) {
+          return dbState.stores.has(storeName);
+        },
+      },
+      createObjectStore(storeName, opts) {
+        if (!dbState.stores.has(storeName)) {
+          dbState.stores.set(storeName, {
+            keyPath: opts && opts.keyPath ? opts.keyPath : "id",
+            data: new Map(),
+          });
+        }
+        return dbState.stores.get(storeName);
+      },
+      close() {},
+      transaction(storeNames, mode) {
+        const isWrite = mode === "readwrite";
+        if (isWrite) stats.writeTxCount += 1;
+        const shouldFail = isWrite && cfg.failNextWriteTx;
+        if (shouldFail) cfg.failNextWriteTx = false;
+
+        const tx = {
+          oncomplete: null,
+          onerror: null,
+          onabort: null,
+          error: null,
+          _pendingOps: [],
+          objectStore(storeName) {
+            const st = dbState.stores.get(storeName);
+            if (!st) throw new Error("Missing object store: " + storeName);
+            return {
+              put(record) {
+                const req = { onsuccess: null, onerror: null, result: null, error: null };
+                tx._pendingOps.push(() => {
+                  const key = record[st.keyPath];
+                  st.data.set(key, cloneValue(record));
+                  if (storeName === "session_meta") stats.metaPutCount += 1;
+                  if (storeName === "session_messages") stats.msgPutCount += 1;
+                  req.result = key;
+                  if (req.onsuccess) req.onsuccess({ target: req });
+                });
+                return req;
+              },
+              get(key) {
+                const req = { onsuccess: null, onerror: null, result: null, error: null };
+                tx._pendingOps.push(() => {
+                  if (storeName === "session_messages") stats.msgGetCount += 1;
+                  req.result = st.data.has(key) ? cloneValue(st.data.get(key)) : undefined;
+                  if (req.onsuccess) req.onsuccess({ target: req });
+                });
+                return req;
+              },
+              getAll() {
+                const req = { onsuccess: null, onerror: null, result: null, error: null };
+                tx._pendingOps.push(() => {
+                  if (storeName === "session_meta") stats.metaGetAllCount += 1;
+                  req.result = Array.from(st.data.values()).map(cloneValue);
+                  if (req.onsuccess) req.onsuccess({ target: req });
+                });
+                return req;
+              },
+              delete(key) {
+                const req = { onsuccess: null, onerror: null, result: null, error: null };
+                tx._pendingOps.push(() => {
+                  st.data.delete(key);
+                  if (storeName === "session_meta") stats.metaDeleteCount += 1;
+                  if (storeName === "session_messages") stats.msgDeleteCount += 1;
+                  if (req.onsuccess) req.onsuccess({ target: req });
+                });
+                return req;
+              },
+              clear() {
+                const req = { onsuccess: null, onerror: null, result: null, error: null };
+                tx._pendingOps.push(() => {
+                  st.data.clear();
+                  stats.clearCount += 1;
+                  if (req.onsuccess) req.onsuccess({ target: req });
+                });
+                return req;
+              },
+            };
+          },
+        };
+
+        queueMicrotask(() => {
+          if (shouldFail) {
+            tx.error = cfg.failWriteError;
+            if (tx.onerror) tx.onerror({ target: tx });
+            return;
+          }
+          try {
+            for (const op of tx._pendingOps) op();
+            if (tx.oncomplete) tx.oncomplete({ target: tx });
+          } catch (err) {
+            tx.error = err;
+            if (tx.onerror) tx.onerror({ target: tx });
+          }
+        });
+
+        return tx;
+      },
+    };
+    return dbObj;
+  }
+
+  return {
+    _databases: databases,
+    _stats: stats,
+    _cfg: cfg,
+    open(name) {
+      stats.openCount += 1;
+      const req = {
+        onupgradeneeded: null,
+        onsuccess: null,
+        onerror: null,
+        onblocked: null,
+        result: null,
+        error: null,
+      };
+      queueMicrotask(() => {
+        if (cfg.failOpen) {
+          req.error = new Error("Simulated IndexedDB open failure");
+          if (req.onerror) req.onerror({ target: req });
+          return;
+        }
+        const existed = databases.has(name);
+        const dbObj = makeDb(name);
+        req.result = dbObj;
+        if (!existed && req.onupgradeneeded) {
+          req.onupgradeneeded({ target: req });
+        }
+        if (req.onsuccess) req.onsuccess({ target: req });
+      });
+      return req;
+    },
+  };
+}
+
+function buildSandbox({ localStorage, indexedDB }) {
+  const listeners = {};
+  const toasts = [];
+  const loadedSessions = [];
+  const sandbox = {
+    console: { warn: () => {}, log: () => {}, error: () => {} },
+    setTimeout,
+    clearTimeout,
+    Date,
+    Math,
+    JSON,
+    Promise,
+    Set,
+    Map,
+    Array,
+    Object,
+    Error,
+    localStorage,
+    indexedDB,
+    window: {
+      innerWidth: 1280,
+      addEventListener(evt, fn) {
+        listeners[evt] = listeners[evt] || [];
+        listeners[evt].push(fn);
+      },
+      HugurOpenUIHost: null,
+    },
+    document: {
+      getElementById: () => null,
+      addEventListener: () => {},
+    },
+    chatHistorySidebar: null,
+    btnToggleChatHistory: null,
+    btnNewChat: null,
+    btnClearAllHistory: null,
+    currentChatTitle: { textContent: "" },
+    chatInput: { focus: () => {} },
+    messagesList: { innerHTML: "" },
+    chatSessions: [],
+    activeSessionId: null,
+    chatHistory: [],
+    showToast(msg, type) {
+      toasts.push({ msg, type });
+    },
+    showPaiConfirm: async () => true,
+    initBranchesDrawer: () => {},
+    resetActiveDagState: () => {},
+    renderChatHistorySidebar: () => {},
+    loadSessionMessages(session) {
+      loadedSessions.push({
+        id: session.id,
+        count: Array.isArray(session.messages) ? session.messages.length : -1,
+      });
+    },
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(
+    storageAndInitBlock + "\n" + createSessionBlock + "\n" + switchDeleteSaveBlock + "\n" + saveTurnBlock + "\n" +
+    "globalThis.__exports = { chatHistoryStore, initChatHistory, ensureChatHistoryReady, ensureSessionMessagesLoaded, createNewChatSession, switchChatSession, deleteChatSession, clearAllChatSessions, saveChatSessions, saveTurnToSessionById, getState: () => ({ chatSessions, activeSessionId }) };",
+    sandbox
+  );
+  return {
+    api: sandbox.__exports,
+    listeners,
+    toasts,
+    loadedSessions,
+    dispatchWindowEvent(name) {
+      for (const fn of (listeners[name] || [])) fn();
+    },
+  };
+}
+
+function makeRichSession(idx, turns = 20) {
+  const msgs = [];
+  const baseTs = Date.UTC(2026, 11, 1, 0, idx, 0);
+  for (let t = 0; t < turns; t++) {
+    const isTeam = (t % 5 === 0);
+    msgs.push({
+      role: "user",
+      text: `Session ${idx} Turn ${t}: Analyze architecture and synthesize benchmarks.`,
+      turn_id: `u_${idx}_${t}`,
+      parent_turn_id: t > 0 ? `a_${idx}_${t - 1}` : null,
+      topic_id: `topic_${idx}`,
+      sibling_index: 0,
+      sibling_count: 1,
+      sibling_ids: [`u_${idx}_${t}`],
+      edited: false,
+      timestamp: "10:00",
+    });
+    msgs.push({
+      role: "assistant",
+      text: `Detailed answer for session ${idx} turn ${t}. ` + "x".repeat(350),
+      thinking: `Reasoning trace for ${idx}:${t} ` + "r".repeat(200),
+      factcheck: { status: "verified", score: 0.96 },
+      grounding: [{ title: "Ref", url: "https://example.org" }],
+      is_team: isTeam,
+      teamData: isTeam ? { response: "Team deliverable " + "d".repeat(6000), roles: ["architect", "security", "qa"] } : null,
+      visual_data: { chart: "bar", values: [1, 2, 3] },
+      pending_confirmation: t === turns - 1 ? { action_id: `act_${idx}`, resolved: true, resolution_status: "approved" } : null,
+      openui_state: { "0": { selectedTab: "metrics", filter: `s${idx}` } },
+      turn_id: `a_${idx}_${t}`,
+      parent_turn_id: `u_${idx}_${t}`,
+      topic_id: `topic_${idx}`,
+      sibling_index: 0,
+      sibling_count: 1,
+      sibling_ids: [`a_${idx}_${t}`],
+      edited: false,
+      timestamp: "10:01",
+    });
+  }
+  return {
+    id: `session_${idx}`,
+    title: `Conversation ${idx}`,
+    createdAt: new Date(baseTs).toISOString(),
+    updatedAt: new Date(baseTs + 1000).toISOString(),
+    messages: msgs,
+  };
+}
+
+function assert(cond, msg) {
+  if (!cond) throw new Error("ASSERTION FAILED: " + msg);
+}
+
+async function sleep(ms) {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+async function runAll() {
+  const results = {};
+
+  // 1. Legacy migration + idempotency + rich field preservation
+  {
+    const legacySessions = [0, 1, 2, 3, 4].map((i) => makeRichSession(i, 2));
+    const ls = createMockLocalStorage({
+      pai_chat_sessions: JSON.stringify(legacySessions),
+      pai_active_chat_session_id: "session_3",
+    });
+    const idb = createMockIndexedDB();
+    const env = buildSandbox({ localStorage: ls, indexedDB: idb });
+    await env.api.initChatHistory();
+
+    assert(ls.getItem("pai_chat_sessions") === null, "Legacy pai_chat_sessions should be removed after migration");
+    assert(ls.getItem("pai_active_chat_session_id") === "session_3", "Active session ID must be preserved");
+    const st = env.api.getState();
+    assert(st.activeSessionId === "session_3", "Active session should be session_3");
+    assert(st.chatSessions.length === 5, "All 5 sessions should be migrated");
+    assert(idb._stats.msgGetCount === 1, "Only active session messages should be read at startup");
+
+    const activeSes = st.chatSessions.find((s) => s.id === "session_3");
+    assert(activeSes._messagesLoaded === true, "Active session messages must be loaded");
+    const asst = activeSes.messages[1];
+    assert(asst.thinking.includes("Reasoning trace"), "thinking field preserved");
+    assert(asst.factcheck.status === "verified", "factcheck field preserved");
+    assert(asst.grounding.length === 1, "grounding field preserved");
+    assert(asst.teamData && asst.teamData.roles.length === 3, "teamData field preserved");
+    assert(asst.visual_data.chart === "bar", "visual_data field preserved");
+    assert(asst.openui_state["0"].filter === "s3", "openui_state field preserved");
+    assert(asst.turn_id === "a_3_0", "DAG turn metadata preserved");
+
+    // Non-active sessions must NOT have messages loaded yet
+    const otherSes = st.chatSessions.find((s) => s.id === "session_0");
+    assert(otherSes._messagesLoaded === false && otherSes.messages === null, "Non-active session must remain unloaded");
+    results.legacy_migration = "ok";
+  }
+
+  // 2. Failed migration preserves legacy key and reports error via showToast
+  {
+    const legacySessions = [makeRichSession(0, 1)];
+    const ls = createMockLocalStorage({
+      pai_chat_sessions: JSON.stringify(legacySessions),
+      pai_active_chat_session_id: "session_0",
+    });
+    const idb = createMockIndexedDB();
+    idb._cfg.failNextWriteTx = true;
+    const env = buildSandbox({ localStorage: ls, indexedDB: idb });
+    await env.api.initChatHistory();
+
+    assert(ls.getItem("pai_chat_sessions") !== null, "Legacy key must NOT be deleted when migration fails");
+    assert(env.toasts.some((t) => t.type === "error"), "Failure must be surfaced via showToast");
+    results.failed_migration_preserves_legacy = "ok";
+  }
+
+  // 3. Startup hydration at 50 and 100 sessions reads only session_meta + 1 active session
+  for (const count of [50, 100]) {
+    const idb = createMockIndexedDB();
+    const ls = createMockLocalStorage({ pai_active_chat_session_id: "session_10" });
+    // Pre-populate IDB directly
+    const db = await new Promise((resolve) => {
+      const req = idb.open("hugur_chat_db", 1);
+      req.onupgradeneeded = (e) => {
+        e.target.result.createObjectStore("session_meta", { keyPath: "id" });
+        e.target.result.createObjectStore("session_messages", { keyPath: "sessionId" });
+      };
+      req.onsuccess = (e) => resolve(e.target.result);
+    });
+    await new Promise((resolve) => {
+      const tx = db.transaction(["session_meta", "session_messages"], "readwrite");
+      for (let i = 0; i < count; i++) {
+        const s = makeRichSession(i, 4);
+        tx.objectStore("session_meta").put({ id: s.id, title: s.title, createdAt: s.createdAt, updatedAt: s.updatedAt });
+        tx.objectStore("session_messages").put({ sessionId: s.id, messages: s.messages });
+      }
+      tx.oncomplete = resolve;
+    });
+    idb._stats.metaGetAllCount = 0;
+    idb._stats.msgGetCount = 0;
+
+    const env = buildSandbox({ localStorage: ls, indexedDB: idb });
+    await env.api.initChatHistory();
+
+    assert(idb._stats.metaGetAllCount === 1, `Expected 1 meta getAll for ${count} sessions`);
+    assert(idb._stats.msgGetCount === 1, `Expected 1 msg get for ${count} sessions, got ${idb._stats.msgGetCount}`);
+    const st = env.api.getState();
+    assert(st.chatSessions.length === count, `Expected ${count} session metadata items`);
+
+    // 4. Lazy-load + memory cache on switchChatSession
+    await env.api.switchChatSession("session_25");
+    assert(idb._stats.msgGetCount === 2, "Switching to unloaded session should perform 1 IDB get");
+    await env.api.switchChatSession("session_10");
+    await env.api.switchChatSession("session_25");
+    assert(idb._stats.msgGetCount === 2, "Switching back to cached sessions should perform 0 IDB gets");
+
+    if (count === 50) {
+      // 5. Debouncing: 10 rapid OpenUI state updates coalesce to 1 IDB write for 1 dirty session
+      idb._stats.writeTxCount = 0;
+      idb._stats.msgPutCount = 0;
+      const ses25 = st.chatSessions.find((s) => s.id === "session_25");
+      for (let k = 0; k < 10; k++) {
+        ses25.messages[1].openui_state["0"].step = k;
+        env.api.saveChatSessions("session_25");
+      }
+      assert(idb._stats.writeTxCount === 0, "Writes should be debounced before 250 ms");
+      await sleep(320);
+      assert(idb._stats.writeTxCount === 1, `Expected 1 coalesced write tx, got ${idb._stats.writeTxCount}`);
+      assert(idb._stats.msgPutCount === 1, `Expected 1 dirty session written, got ${idb._stats.msgPutCount}`);
+
+      // 6. Immediate flush on pagehide and beforeunload
+      idb._stats.writeTxCount = 0;
+      ses25.messages[1].openui_state["0"].step = 99;
+      env.api.saveChatSessions("session_25");
+      assert(idb._stats.writeTxCount === 0, "Pending before pagehide");
+      env.dispatchWindowEvent("pagehide");
+      await sleep(20);
+      assert(idb._stats.writeTxCount === 1, "pagehide must flush immediately");
+
+      idb._stats.writeTxCount = 0;
+      ses25.messages[1].openui_state["0"].step = 100;
+      env.api.saveChatSessions("session_25");
+      env.dispatchWindowEvent("beforeunload");
+      await sleep(20);
+      assert(idb._stats.writeTxCount === 1, "beforeunload must flush immediately");
+
+      // 7. deleteChatSession cancels pending dirty write and removes both stores
+      env.api.saveChatSessions("session_25");
+      await env.api.deleteChatSession("session_25");
+      await sleep(300);
+      const dbStores = idb._databases.get("hugur_chat_db").stores;
+      assert(!dbStores.get("session_meta").data.has("session_25"), "session_meta record must be deleted");
+      assert(!dbStores.get("session_messages").data.has("session_25"), "session_messages record must be deleted");
+
+      // 8. Storage write failure surfaces via showToast
+      idb._cfg.failNextWriteTx = true;
+      env.api.saveChatSessions(env.api.getState().activeSessionId, { immediate: true });
+      await sleep(30);
+      assert(env.toasts.some((t) => t.type === "error"), "Write failure must surface via showToast");
+
+      // 9. clearAllChatSessions clears both stores
+      await env.api.clearAllChatSessions();
+      await sleep(300);
+      assert(dbStores.get("session_meta").data.size === 1, "Only newly created empty session should remain after clearAll");
+      assert(dbStores.get("session_messages").data.size === 1, "Only newly created empty session messages should remain after clearAll");
+    }
+  }
+  results.hydration_lazy_debounce_lifecycle = "ok";
+
+  // 10. Fallback when IndexedDB is unavailable
+  {
+    const ls = createMockLocalStorage();
+    const env = buildSandbox({ localStorage: ls, indexedDB: undefined });
+    await env.api.initChatHistory();
+    assert(env.api.chatHistoryStore.isFallbackMode() === true, "Should enter fallback mode without indexedDB");
+    const activeId = env.api.getState().activeSessionId;
+    env.api.saveTurnToSessionById(
+      activeId,
+      { role: "user", text: "offline fallback test" },
+      { role: "assistant", text: "persisted in active fallback" }
+    );
+    await env.api.chatHistoryStore.flushDirty();
+    assert(ls.getItem("pai_chat_sessions") === null, "Fallback must not write full-array pai_chat_sessions");
+    const fb = JSON.parse(ls.getItem("pai_active_chat_session_fallback") || "null");
+    assert(fb && fb.id === activeId && fb.messages.length === 2, "Active session persisted in fallback key");
+    results.indexeddb_unavailable_fallback = "ok";
+  }
+
+  // 11. Before-and-after benchmark at 5, 20, 50, and 100 sessions (20 turns, 20% AI Team)
+  const benchmarks = {};
+  for (const n of [5, 20, 50, 100]) {
+    const sessions = [];
+    for (let i = 0; i < n; i++) sessions.push(makeRichSession(i, 20));
+    const lsOld = createMockLocalStorage();
+
+    // Legacy: 3 synchronous full-array localStorage writes per turn (submit + completion + DAG sync)
+    const t0Old = performance.now();
+    for (let w = 0; w < 3; w++) {
+      lsOld.setItem("pai_chat_sessions", JSON.stringify(sessions));
+    }
+    const oldMs = performance.now() - t0Old;
+    const payloadBytesUtf16 = JSON.stringify(sessions).length * 2;
+
+    // New: 3 calls to saveChatSessions(activeSessionId) per turn (debounced dirty tracking)
+    const idbBench = createMockIndexedDB();
+    const lsNew = createMockLocalStorage({ pai_active_chat_session_id: "session_0" });
+    const envNew = buildSandbox({ localStorage: lsNew, indexedDB: idbBench });
+    await envNew.api.initChatHistory();
+    // Seed in-memory session list with metadata + active session loaded
+    const state = envNew.api.getState();
+    state.chatSessions.length = 0;
+    for (let i = 0; i < n; i++) {
+      state.chatSessions.push({
+        id: sessions[i].id,
+        title: sessions[i].title,
+        createdAt: sessions[i].createdAt,
+        updatedAt: sessions[i].updatedAt,
+        messages: i === 0 ? sessions[i].messages : null,
+        _messagesLoaded: i === 0,
+      });
+    }
+    const t0New = performance.now();
+    for (let w = 0; w < 3; w++) {
+      envNew.api.saveChatSessions("session_0");
+    }
+    const newMainThreadMs = performance.now() - t0New;
+    await envNew.api.chatHistoryStore.flushDirty();
+
+    benchmarks[String(n)] = {
+      legacy_3x_turn_ms: Number(oldMs.toFixed(3)),
+      legacy_utf16_mb: Number((payloadBytesUtf16 / (1024 * 1024)).toFixed(2)),
+      new_3x_turn_main_thread_ms: Number(newMainThreadMs.toFixed(3)),
+    };
+    assert(newMainThreadMs < 2.0, `New main-thread persistence at ${n} sessions took ${newMainThreadMs} ms (>= 2.0 ms)`);
+  }
+  results.benchmarks = benchmarks;
+
+  console.log(JSON.stringify(results, null, 2));
+}
+
+runAll().catch((err) => {
+  console.error(err && err.stack ? err.stack : String(err));
+  process.exit(1);
+});
+"""
+
+
+class TestChatHistoryIndexedDB(unittest.TestCase):
+    """Regression guards and functional tests for IndexedDB chat history storage."""
+
+    def test_no_monolithic_localstorage_serialization_regression(self):
+        """Regression test: fail if saveChatSessions reverts to full-array localStorage serialization."""
+        app_js = APP_JS_PATH.read_text(encoding="utf-8")
+        # Must never write pai_chat_sessions back to localStorage
+        self.assertIsNone(
+            re.search(r'localStorage\.setItem\(\s*["\']pai_chat_sessions["\']', app_js),
+            "Regression detected: localStorage.setItem('pai_chat_sessions', ...) found in desktop/ui/app.js",
+        )
+        self.assertIsNone(
+            re.search(r"localStorage\.setItem\(\s*LEGACY_CHAT_SESSIONS_KEY", app_js),
+            "Regression detected: localStorage.setItem(LEGACY_CHAT_SESSIONS_KEY, ...) found in desktop/ui/app.js",
+        )
+
+        # Verify IndexedDB schema and lifecycle hooks are present
+        self.assertIn('const CHAT_DB_NAME = "hugur_chat_db"', app_js)
+        self.assertIn('const CHAT_STORE_META = "session_meta"', app_js)
+        self.assertIn('const CHAT_STORE_MESSAGES = "session_messages"', app_js)
+        self.assertIn("const CHAT_SAVE_DEBOUNCE_MS = 250", app_js)
+        self.assertIn('window.addEventListener("pagehide"', app_js)
+        self.assertIn('window.addEventListener("beforeunload"', app_js)
+        self.assertIn("showToast(`Chat history ${action} failed:", app_js)
+
+        # Ensure saveChatSessions delegates to dirty-session store
+        m = re.search(r"function saveChatSessions\([^)]*\)\s*\{([\s\S]*?)\n\}", app_js)
+        self.assertIsNotNone(m, "saveChatSessions function not found")
+        body = m.group(1)
+        self.assertIn("chatHistoryStore.markDirty", body)
+        self.assertNotIn("JSON.stringify(chatSessions)", body)
+
+    def test_no_new_static_js_files_in_desktop_ui(self):
+        """Constraint: keep all new storage logic inside desktop/ui/app.js without adding static JS files."""
+        ui_dir = REPO_ROOT / "desktop" / "ui"
+        js_files = sorted(p.name for p in ui_dir.glob("*.js"))
+        self.assertIn("app.js", js_files)
+        self.assertNotIn("chat_db.js", js_files)
+        self.assertNotIn("chat_storage.js", js_files)
+        self.assertNotIn("indexeddb.js", js_files)
+
+    def test_indexeddb_storage_lifecycle_and_benchmarks(self):
+        """Run full behavioral suite and before/after benchmarks in Node against extracted app.js logic."""
+        node_bin = _find_node()
+        if not node_bin:
+            self.skipTest("node binary not available in PATH")
+
+        proc = subprocess.run(
+            [node_bin, "-e", _NODE_HARNESS, str(APP_JS_PATH)],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        self.assertEqual(
+            proc.returncode,
+            0,
+            f"Node IndexedDB harness failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}",
+        )
+        data = json.loads(proc.stdout)
+        self.assertEqual(data["legacy_migration"], "ok")
+        self.assertEqual(data["failed_migration_preserves_legacy"], "ok")
+        self.assertEqual(data["hydration_lazy_debounce_lifecycle"], "ok")
+        self.assertEqual(data["indexeddb_unavailable_fallback"], "ok")
+
+        # Verify benchmark assertions at 50 and 100 sessions
+        b50 = data["benchmarks"]["50"]
+        b100 = data["benchmarks"]["100"]
+        self.assertLess(b50["new_3x_turn_main_thread_ms"], 2.0)
+        self.assertLess(b100["new_3x_turn_main_thread_ms"], 2.0)
+        self.assertGreater(b50["legacy_3x_turn_ms"], b50["new_3x_turn_main_thread_ms"])
+        self.assertGreater(b100["legacy_3x_turn_ms"], b100["new_3x_turn_main_thread_ms"])
+
+
+if __name__ == "__main__":
+    unittest.main()
