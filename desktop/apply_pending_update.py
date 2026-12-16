@@ -27,6 +27,58 @@ _MAX_UNCOMPRESSED_ZIP_BYTES = 250 * 1024 * 1024  # 250 MiB zip-bomb cap
 _STRICT_SEMVER_RE = re.compile(r"\A[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?\Z")
 _SAFE_VERSION_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z][0-9A-Za-z.-]*)?$")
 
+_FALLBACK_RESEARCH_DATA_FILES: Tuple[str, ...] = (
+    "trust.json",
+    "model_profiles.json",
+    "catalog.json",
+    "openui_spec.json",
+    "agency_agents_catalog.json",
+    "ecc_skills_catalog.json",
+    "ecc_commands_catalog.json",
+)
+
+
+def _load_research_data_files(pai_dir: Path) -> Tuple[str, ...]:
+    """Loads required research JSON filenames from packaging/release_artifacts.json with standalone fallback."""
+    candidates = [
+        pai_dir / "packaging" / "release_artifacts.json",
+        Path(__file__).resolve().parent.parent / "packaging" / "release_artifacts.json",
+    ]
+    for manifest_path in candidates:
+        if not manifest_path.is_file():
+            continue
+        try:
+            data = json.loads(manifest_path.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                continue
+            raw_list = data.get("research_data_files")
+            if not isinstance(raw_list, list) or not raw_list:
+                req = data.get("required_paths", {})
+                if isinstance(req, dict) and isinstance(req.get("research_data"), list):
+                    raw_list = [
+                        str(p).split("/", 1)[1]
+                        for p in req["research_data"]
+                        if isinstance(p, str) and p.startswith("research/")
+                    ]
+            if not isinstance(raw_list, list) or not raw_list:
+                continue
+            validated = []
+            for item in raw_list:
+                if (
+                    isinstance(item, str)
+                    and item.endswith(".json")
+                    and "/" not in item
+                    and "\\" not in item
+                    and ".." not in item
+                    and item not in validated
+                ):
+                    validated.append(item)
+            if validated:
+                return tuple(validated)
+        except Exception:
+            continue
+    return _FALLBACK_RESEARCH_DATA_FILES
+
 
 def _is_valid_semver(v: Any) -> bool:
     """Return True only for strict SemVer strings without path traversal or injection characters."""
